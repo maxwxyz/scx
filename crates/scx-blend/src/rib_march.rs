@@ -663,15 +663,15 @@ fn hermite<const N: usize>(
     (x, dx)
 }
 
-/// The Bezier points of the cubic from the first of `at` to the last, with the rates `rates`
-/// there over `w[2]`, cut at `share`, less those of the two cubics through the middle one over
-/// `w[0]` and `w[1]`: each part's four.
-fn parts_differ<const N: usize>(
+/// The two parts, cut at `share`, of the cubic from the first of `at` to the last, with the rates
+/// `rates` there over `w[2]`, each beside the cubic it replaces, through the middle one over
+/// `w[0]` and `w[1]`: their Bezier points.
+fn joined_parts<const N: usize>(
     at: [[f64; N]; 3],
     rates: [[f64; N]; 3],
     w: [f64; 3],
     share: f64,
-) -> [[[f64; N]; 4]; 2] {
+) -> [[[[f64; N]; 4]; 2]; 2] {
     let [a, m, b] = at;
     let [ra, rm, rb] = rates;
     // `p + r d`, coordinate by coordinate
@@ -681,18 +681,15 @@ fn parts_differ<const N: usize>(
         }
         p
     };
-    let less = |p: [f64; N], q: [f64; N]| along(p, q, -1.0);
-    let mix = |p: [f64; N], q: [f64; N]| along(p, less(q, p), share);
+    let mix = |p: [f64; N], q: [f64; N]| along(p, along(q, p, -1.0), share);
     let cubic = |p, rp, q, rq, w: f64| [p, along(p, rp, w / 3.0), along(q, rq, -w / 3.0), q];
     let [p0, p1, p2, p3] = cubic(a, ra, b, rb, w[2]);
     let (q0, q1, q2) = (mix(p0, p1), mix(p1, p2), mix(p2, p3));
     let (r0, r1) = (mix(q0, q1), mix(q1, q2));
     let cut = mix(r0, r1);
-    let [c1, c2, c3, c4] = cubic(a, ra, m, rm, w[0]);
-    let [d1, d2, d3, d4] = cubic(m, rm, b, rb, w[1]);
     [
-        [less(p0, c1), less(q0, c2), less(r0, c3), less(cut, c4)],
-        [less(cut, d1), less(r1, d2), less(q2, d3), less(p3, d4)],
+        [[p0, q0, r0, cut], cubic(a, ra, m, rm, w[0])],
+        [[cut, r1, q2, p3], cubic(m, rm, b, rb, w[1])],
     ]
 }
 
@@ -753,56 +750,68 @@ impl Rib {
         let Some(gap) = pair.span(&a, &la, &b, &lb) else {
             return;
         };
-        if gap <= fit && Self::start_moved([&a, &m, &b], [&la, &lm, &lb]) <= fit {
+        let moved = Self::start_moved(pair, [&a, &m, &b], [&la, &lm, &lb]);
+        if gap <= fit && moved.is_some_and(|d| d <= fit) {
             self.states.remove(1);
             self.leads.splice(..2, [[la, lb]]);
             self.gap = self.gap.max(gap);
         }
     }
 
-    /// How far the cubic from the first of `at` to the last stands from the two through the
-    /// middle one, at the same share of their lengths, and its pcurves from theirs (each by the
-    /// surface's partials at the middle state): the most any of their Bezier points differ, which
-    /// bounds the curves between.
-    fn start_moved(at: [&State; 3], leads: [&Rate; 3]) -> f64 {
+    /// The most the cubic from the first of `at` to the last stands from the two through the
+    /// middle one, at the same share of their lengths, and its pcurves' lifts from theirs, to the
+    /// rounding of the points: a piece's difference lies in the hull of its Bezier points'. A
+    /// lift moves by the surface's partials along that difference, somewhere between the two
+    /// pcurves, so they are enclosed over a box of both: a reading at any one place misses a
+    /// surface that runs faster beside it (review 1302B). `None` where a surface has no
+    /// enclosure there.
+    fn start_moved(pair: &Pair<'_>, at: [&State; 3], leads: [&Rate; 3]) -> Option<f64> {
         let [a, m, b] = at;
         let [la, lm, lb] = leads;
         let (w0, w1) = ((m.p - a.p).length(), (b.p - m.p).length());
-        let w = (b.p - a.p).length();
+        let w = [w0, w1, (b.p - a.p).length()];
         let share = w0 / (w0 + w1);
         let d3 = |v: Vec3| [v.x, v.y, v.z];
         let from = |p: Point3| d3(p - a.p);
         let mut most: f64 = 0.0;
-        let [one, two] = parts_differ(
+        let parts = joined_parts(
             [from(a.p), from(m.p), from(b.p)],
             [la.t, lm.t, lb.t].map(d3),
-            [w0, w1, w],
+            w,
             share,
         );
-        for d in one.into_iter().chain(two) {
-            most = most.max(Vec3::new(d[0], d[1], d[2]).length());
+        for (x, y) in parts.iter().flat_map(|[new, old]| new.iter().zip(old)) {
+            let d = Vec3::new(x[0] - y[0], x[1] - y[1], x[2] - y[2]).length();
+            most = d.is_finite().then(|| most.max(d))?;
         }
-        let v2 = |p: Point2| [p.x, p.y];
-        for (k, e) in m.at.iter().enumerate() {
-            let uv = |st: &State| st.uv.get(k).copied().map_or([f64::NAN; 2], v2);
-            let rate = |l: &Rate| l.uv.get(k).copied().map_or([f64::NAN; 2], v2);
-            let [one, two] = parts_differ(
-                [uv(a), uv(m), uv(b)],
-                [rate(la), rate(lm), rate(lb)],
-                [w0, w1, w],
+        for (k, surface) in pair.s.iter().enumerate() {
+            let uv = |st: &State| st.uv.get(k).map(|p| [p.x, p.y]);
+            let rate = |l: &Rate| l.uv.get(k).map(|p| [p.x, p.y]);
+            let parts = joined_parts(
+                [uv(a)?, uv(m)?, uv(b)?],
+                [rate(la)?, rate(lm)?, rate(lb)?],
+                w,
                 share,
             );
-            for d in one.into_iter().chain(two) {
-                let off = (e.su * d[0] + e.sv * d[1]).length();
-                // one with no value is never within a tolerance
-                most = if off.is_nan() {
-                    f64::INFINITY
-                } else {
-                    most.max(off)
-                };
+            // a blend's face is the net it is: a procedural surface has no enclosure of its own
+            let surface = surface.exact();
+            for [new, old] in &parts {
+                let points = new.iter().chain(old).map(|q| Point2::new(q[0], q[1]));
+                let jet = surface.jet1_over(Extent2d::hull(points)?)?;
+                for (x, y) in new.iter().zip(old) {
+                    let (du, dv) = (Ivl::from(x[0] - y[0]), Ivl::from(x[1] - y[1]));
+                    let along = |u: Ivl, v: Ivl| u * du + v * dv;
+                    let d = Vec3::new(
+                        along(jet.su.x, jet.sv.x),
+                        along(jet.su.y, jet.sv.y),
+                        along(jet.su.z, jet.sv.z),
+                    );
+                    let d = d.norm().hi;
+                    most = d.is_finite().then(|| most.max(d))?;
+                }
             }
         }
-        most
+        Some(most)
     }
 
     /// [`close`]'s run from `from` pushed, each piece straight; `None` where a piece has no
@@ -5507,6 +5516,76 @@ mod tests {
                 &Stop::new(),
             );
             assert!(matches!(rib, Err(Miss::Declined)), "{wide:e}: {rib:?}");
+        }
+    }
+
+    /// Row `PF9100`, review 1302B: a flat wall whose parameter lines run 2,000 times as fast at half
+    /// the first span as at its ends and wherever the fit is read. One cubic for the first two spans
+    /// moves the pcurve by 1e-8 there and its lift by 2e-5; with no such peak it stays within the
+    /// fit. The joined pcurve's lift holds to the rib either way.
+    #[test]
+    fn a_short_join_must_hold_the_lift_between_readings() {
+        let h = 6.4e-7;
+        let f = |x: f64| -> (f64, f64) {
+            let (t, d) = if x <= 1. {
+                (x, 1.)
+            } else if x <= 2.5 {
+                ((2.5 - x) / 1.5, -1. / 1.5)
+            } else {
+                (0., 0.)
+            };
+            (2e-8 * t * t * (3. - 2. * t), 2e-8 * 6. * t * (1. - t) * d)
+        };
+        for peak in [1., 2000.] {
+            let s = |x: f64| if x == 0.5 { peak } else { 1. };
+            let mut p = Vec::new();
+            let mut k = vec![0.; 5];
+            for ab in [0., 0.4, 0.5, 0.6, 1., 2.5, 32.].windows(2) {
+                let (a, b) = (ab[0], ab[1]);
+                let w = b - a;
+                k.extend([b * h; 4]);
+                let (l, dl) = f(a);
+                let (r, dr) = f(b);
+                let q = [l, l + dl * w / 3., r - dr * w / 3., r];
+                for j in usize::from(a != 0.)..=4usize {
+                    let t = j as f64 / 4.;
+                    for v in [-1e-5, 1e-5] {
+                        let z = (1. - t) * s(a) * (v - q[j.min(3)])
+                            + t * s(b) * (v - q[j.saturating_sub(1)]);
+                        p.push([(a + t * w) * h, 0., z]);
+                    }
+                }
+            }
+            k.push(32. * h);
+            let net = NurbsSurface::new(
+                KnotVector::new(4, k).unwrap(),
+                KnotVector::new(1, vec![-1e-5, -1e-5, 1e-5, 1e-5]).unwrap(),
+                Net::new(p.len() / 2, 2, p).unwrap(),
+                None,
+            )
+            .unwrap();
+            let wall = Surface::Nurbs(Arc::new(net));
+            let flat = plane(Point3::ORIGIN, Vec3::new(0., 0., 1.));
+            let ends = [0., 32. * h].map(|x| (Point3::new(x, 0., 0.), [Point2::new(x, 0.); 2]));
+            let rib = between(
+                &wall,
+                &flat,
+                [None, None],
+                ends,
+                5e-6,
+                5e-6,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let t = 0.5 * h;
+            let actual = (wall.point(rib.on[0].point(t)) - rib.curve.point(t)).length();
+            assert!(
+                actual <= FIT * 5e-6,
+                "peak {peak}, read {}, actual {actual}",
+                rib.gap
+            );
         }
     }
 
