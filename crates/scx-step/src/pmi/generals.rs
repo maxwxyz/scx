@@ -12,9 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 use scx_p21::product::representation_params;
 
+use super::losses::{attributes, members};
 use super::notes::described;
 use super::{
-    Allowed, Applies, Cell, FileItem, General, Pmi, Reader, RecordIds, Skip, Skipped, Why,
+    Allowed, Applies, Cell, FileItem, General, NOWHERE, Pmi, Reader, RecordIds, Skip, Skipped, Why,
+    refers,
 };
 
 /// The name of the representation with the class.
@@ -58,18 +60,10 @@ struct Budget {
 
 impl Budget {
     fn new(all: &InIdOrder<'_>, entities: usize) -> Self {
-        // The entities whose names or texts are taken.
-        const TEXTS: [&str; 5] = [
-            "DEFAULT_TOLERANCE_TABLE_CELL",
-            "DOCUMENT",
-            "PRODUCT",
-            "PRODUCT_DEFINITION_FORMATION",
-            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
-        ];
         let texts = all.iter().map(|(_, e)| match described(e) {
             Some((_, text)) => text.len(),
-            None if TEXTS.contains(&e.name()) => text(e.params(), 0).len(),
-            None => 0,
+            None if e.has(CELL) => text(attributes(e, "REPRESENTATION_ITEM", 0), 0).len(),
+            None => text(identified(e), 0).len(),
         });
         Self {
             entries: entities.saturating_mul(SHARED).max(ALWAYS),
@@ -101,6 +95,29 @@ impl Links {
     }
 }
 
+const CELL: &str = "DEFAULT_TOLERANCE_TABLE_CELL";
+
+/// The attributes, its id the first, of the document, product or edition of one `e`; none for any
+/// other entity.
+fn identified(e: &Instance) -> &[Param] {
+    let kinds = [EDITION, "DOCUMENT", "PRODUCT"];
+    let of = |kind: &str| {
+        if e.is_complex() {
+            return e.has(kind);
+        }
+        // Their subtypes add attributes after their own.
+        let more = e.name().strip_prefix(kind);
+        more.is_some_and(|more| ["", "_FILE", "_WITH_SPECIFIED_SOURCE"].contains(&more))
+    };
+    kinds
+        .iter()
+        .find(|kind| of(kind))
+        .map_or(&[], |kind| attributes(e, kind, 0))
+}
+
+/// The edition of a product.
+const EDITION: &str = "PRODUCT_DEFINITION_FORMATION";
+
 /// Whether the file has a general tolerance, read or not.
 pub(super) fn any(all: &InIdOrder<'_>) -> bool {
     all.iter().any(|(_, e)| is_general(e))
@@ -130,46 +147,55 @@ impl Reader<'_> {
         skipped: &mut Vec<Skipped>,
     ) -> BTreeSet<u64> {
         let is_general = |rep: u64| self.find(rep).is_some_and(is_general);
-        let found: Vec<(u64, u64)> = self
-            .all
-            .iter()
-            .filter_map(|(_, e)| {
-                let p = e.record("PROPERTY_DEFINITION_REPRESENTATION")?;
-                let rep = reference(p, 1).filter(|&rep| is_general(rep))?;
-                Some((reference(p, 0)?, rep))
-            })
-            .collect();
+        let mut found = Vec::new();
+        for (id, e) in self.all.iter() {
+            let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
+                continue;
+            };
+            let Some(rep) = reference(p, 1).filter(|&rep| is_general(rep)) else {
+                continue;
+            };
+            match reference(p, 0) {
+                Some(property) => found.push((property, rep)),
+                // Of nothing, so there is no property to name.
+                None => skipped.push(Skipped {
+                    entity: id,
+                    why: Skip::Broken,
+                    lost: Vec::new(),
+                }),
+            }
+        }
         let mut documents = BTreeSet::new();
         if found.is_empty() {
             return documents;
         }
         let mut links = Links::default();
         for (_, e) in self.all.iter() {
-            let p = e.params();
             if let Some(p) = e.record("REPRESENTATION_RELATIONSHIP") {
-                if text(p, 0).trim().eq_ignore_ascii_case(DEFINITION)
-                    && let (Some(table), Some(rep)) = (reference(p, 2), reference(p, 3))
-                {
+                if text(p, 0).trim().eq_ignore_ascii_case(DEFINITION) {
                     // Figure 3 does not say which of the two is which; the module's rule WR2
-                    // has the table first.
-                    let (table, rep) = if is_table(self.find(table)) {
-                        (table, rep)
-                    } else {
-                        (rep, table)
-                    };
+                    // has the table first. One the file does not have is taken for the table.
+                    let at = |k| p.get(k).map_or(NOWHERE, refers);
+                    let (a, b) = (at(2), at(3));
+                    let second =
+                        is_table(self.find(b)) || (!is_table(self.find(a)) && is_general(a));
+                    let (table, rep) = if second { (b, a) } else { (a, b) };
                     links.tables.entry(rep).or_default().push(table);
                 }
-            } else if e.name() == "APPLIED_DOCUMENT_REFERENCE" {
-                let items = p.get(2).and_then(Param::as_list).unwrap_or(&[]);
-                if let Some(document) = reference(p, 0) {
-                    for item in items.iter().filter_map(Param::as_ref_id) {
-                        links.applied.entry(item).or_default().push(document);
-                    }
+            } else if e.has("APPLIED_DOCUMENT_REFERENCE") {
+                // As `standards` reads the two, simple or complex.
+                let document = attributes(e, "DOCUMENT_REFERENCE", 0).first();
+                let document = document.map_or(NOWHERE, refers);
+                let items = attributes(e, "APPLIED_DOCUMENT_REFERENCE", 2).first();
+                for item in members(items).iter().filter_map(Param::as_ref_id) {
+                    links.applied.entry(item).or_default().push(document);
                 }
-            } else if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE"
-                && let (Some(document), Some(product)) = (reference(p, 2), reference(p, 3))
-            {
-                links.products.entry(document).or_insert(product);
+            } else if e.has("DOCUMENT_PRODUCT_EQUIVALENCE") {
+                let p = attributes(e, "DOCUMENT_PRODUCT_ASSOCIATION", 0);
+                let product = members(p.get(3)).first().map_or(NOWHERE, refers);
+                for document in members(p.get(2)).iter().filter_map(Param::as_ref_id) {
+                    links.products.entry(document).or_insert(product);
+                }
             }
         }
         let mut budget = Budget::new(&self.all, self.ex.len());
@@ -229,13 +255,17 @@ impl Reader<'_> {
         if let Some(document) = links.document(property) {
             // An edition is named by its own id where it has one, as ASME's are.
             let e = self.get(*links.products.get(&document).unwrap_or(&document))?;
-            let id = text(e.params(), 0);
-            let id = match (id, reference(e.params(), 2)) {
-                ("", Some(product)) if e.name() == "PRODUCT_DEFINITION_FORMATION" => {
-                    text(self.get(product)?.params(), 0)
-                }
-                _ => id,
-            };
+            let p = identified(e);
+            let mut id = text(p, 0);
+            let edition = e.records().iter().any(|r| r.name.starts_with(EDITION));
+            if id.is_empty() && edition {
+                let product = p.get(2).map_or(NOWHERE, refers);
+                id = text(identified(self.get(product)?), 0);
+            }
+            // A standard without a name is not to be taken for none.
+            if id.is_empty() {
+                return Err(Skip::NoValue);
+            }
             out.standard = budget.copy(id)?;
         }
         if out.is_empty() {
@@ -264,12 +294,11 @@ impl Reader<'_> {
 
     /// The cell `e` is.
     fn cell(&self, e: &Instance, budget: &mut Budget) -> Why<Cell> {
-        // Simple: the name and the items, which are a select's set, so typed.
-        let p = e
-            .record("DEFAULT_TOLERANCE_TABLE_CELL")
-            .filter(|p| p.len() >= 2)
-            .ok_or(Skip::Broken)?;
-        let items = match p.get(1) {
+        if !e.has(CELL) {
+            return Err(Skip::Broken);
+        }
+        // The items are a select's set, so typed.
+        let items = match attributes(e, "COMPOUND_REPRESENTATION_ITEM", 1).first() {
             Some(Param::Typed { value, .. }) => value.as_list(),
             Some(p) => p.as_list(),
             None => None,
@@ -317,7 +346,7 @@ impl Reader<'_> {
             _ => return Err(Skip::NoValue),
         };
         Ok(Cell {
-            class: budget.copy(text(p, 0))?,
+            class: budget.copy(text(attributes(e, "REPRESENTATION_ITEM", 0), 0))?,
             of,
             limits,
             text: out,

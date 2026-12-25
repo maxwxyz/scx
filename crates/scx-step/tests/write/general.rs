@@ -670,3 +670,98 @@ fn a_general_tolerance_of_a_complex_part_shape_is_read() {
     let part = got.parts.iter().find(|p| p.shape == 90_010).unwrap();
     assert_eq!(part.pmi.general, [General::new("", "ISO 2768-mK")]);
 }
+
+/// The links to the standard, the standard and a table's cell written as complex instances have
+/// their attributes in the records of the entities these are from.
+#[test]
+fn a_standard_and_a_cell_in_complex_instances_are_read() {
+    let own = "#90001=PROPERTY_DEFINITION('',$,$PDS);\n\
+         #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=DEFAULT_TOLERANCE_TABLE('',(#90004),$);\n\
+         #90005=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2),$);\n\
+         #90013=PRODUCT('ISO 2768-1','',$,());\n";
+    let cells = [
+        "#90004=DEFAULT_TOLERANCE_TABLE_CELL('m',SET_REPRESENTATION_ITEM((#90005)));\n",
+        "#90004=(COMPOUND_REPRESENTATION_ITEM(SET_REPRESENTATION_ITEM((#90005))) \
+         DEFAULT_TOLERANCE_TABLE_CELL() REPRESENTATION_ITEM('m'));\n",
+    ];
+    let applied = [
+        "#90010=APPLIED_DOCUMENT_REFERENCE(#90011,'',(#90001));\n",
+        "#90010=(APPLIED_DOCUMENT_REFERENCE((#90001)) DOCUMENT_REFERENCE(#90011,''));\n",
+    ];
+    let documents = [
+        "#90011=DOCUMENT('ISO 2768-1','',$,$);\n",
+        "#90011=(CHARACTERIZED_OBJECT('','') DOCUMENT('ISO 2768-1','',$,$) DOCUMENT_FILE());\n",
+        "#90011=DOCUMENT_FILE('ISO 2768-1','',$,$,'',$);\n",
+        "#90011=DOCUMENT('d','',$,$);\n\
+         #90012=DOCUMENT_PRODUCT_EQUIVALENCE('',$,#90011,#90013);\n",
+        "#90011=DOCUMENT('d','',$,$);\n\
+         #90012=(DOCUMENT_PRODUCT_ASSOCIATION('',$,#90011,#90014) DOCUMENT_PRODUCT_EQUIVALENCE());\n\
+         #90014=PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('','',#90013,.NOT_KNOWN.);\n",
+        "#90011=DOCUMENT('d','',$,$);\n\
+         #90012=DOCUMENT_PRODUCT_EQUIVALENCE('',$,#90011,#90014);\n\
+         #90014=(PRODUCT_DEFINITION_FORMATION('','',#90013) \
+         PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE(.NOT_KNOWN.));\n",
+    ];
+    let mut want = General::new("ISO 2768-1", "");
+    want.cells = vec![Cell {
+        class: "m".into(),
+        ..decimals(2, None)
+    }];
+    for cell in cells {
+        for applied in applied {
+            for document in documents {
+                let got = read_pmi(&file_with(&format!("{own}{cell}{applied}{document}")));
+                assert_eq!(got.skipped, vec![], "{cell}{applied}{document}");
+                assert_eq!(
+                    got.parts[0].pmi.general,
+                    [want.clone()],
+                    "{cell}{applied}{document}"
+                );
+            }
+        }
+    }
+}
+
+/// A general tolerance whose table, standard or property the file refers to and does not have is
+/// skipped, and not read without it.
+#[test]
+fn a_general_tolerance_that_refers_to_what_the_file_lacks_is_skipped() {
+    let own = "#90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=REPRESENTATION('default tolerances',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','ISO 2768-mK');\n";
+    let property = "#90001=PROPERTY_DEFINITION('',$,$PDS);\n";
+    let table = |a: &str, b: &str| {
+        format!("#90005=REPRESENTATION_RELATIONSHIP('general tolerance definition',$,{a},{b});\n")
+    };
+    let applied = "#90006=APPLIED_DOCUMENT_REFERENCE(#90007,'',(#90001));\n";
+    for (more, why) in [
+        (table("#99999", "#90003"), Skip::Broken),
+        (table("#90003", "#99999"), Skip::Broken),
+        (table("$", "#90003"), Skip::Broken),
+        (table("#90003", "$"), Skip::Broken),
+        (applied.to_owned(), Skip::Broken),
+        (applied.replace("#90007", "$"), Skip::Broken),
+        (
+            applied.to_owned()
+                + "#90007=DOCUMENT('d','',$,$);\n\
+                   #90008=DOCUMENT_PRODUCT_EQUIVALENCE('',$,#90007,#99999);\n",
+            Skip::Broken,
+        ),
+        (
+            applied.to_owned() + "#90007=DOCUMENT('','',$,$);\n",
+            Skip::NoValue,
+        ),
+    ] {
+        let got = read_pmi(&file_with(&format!("{property}{own}{more}")));
+        assert!(got.parts.iter().all(|p| p.pmi.general.is_empty()), "{more}");
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(skipped, [(90_001, &why)], "{more}");
+    }
+    // Of no property.
+    let got = read_pmi(&file_with(&own.replace("#90001", "$")));
+    let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(skipped, [(90_002, &Skip::Broken)]);
+    let got = read_pmi(&file_with(&format!("{property}{own}")));
+    assert_eq!(got.skipped, vec![]);
+}
