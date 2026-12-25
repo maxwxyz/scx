@@ -217,16 +217,15 @@ impl Seen {
 /// The number an attribute on item `#id`, some geometry or a set of it, is in.
 fn other(ex: &Exchange, id: u64) -> Option<AttributeCount> {
     let e = ex.get(id)?;
-    let set = ["GEOMETRIC_CURVE_SET", "GEOMETRIC_SET"]
-        .into_iter()
-        .find_map(|n| e.record(n)?.get(1)?.as_list());
-    match set {
-        Some(set) => only(
-            set.iter()
-                .map(|x| AttributeCount::of_geometry(ex.get(x.as_ref_id()?)?)),
-        ),
-        None => AttributeCount::of_geometry(e),
+    let sets = ["GEOMETRIC_CURVE_SET", "GEOMETRIC_SET"];
+    if !sets.iter().any(|n| e.has(n)) {
+        return AttributeCount::of_geometry(e);
     }
+    // Of a complex one the GEOMETRIC_SET has the list alone.
+    let at = usize::from(!e.is_complex());
+    let list = sets.iter().find_map(|n| e.record(n)?.get(at)?.as_list())?;
+    let of = |x: &Param| AttributeCount::of_geometry(ex.get(x.as_ref_id()?)?);
+    only(list.iter().map(of))
 }
 
 /// The groups of a file: the group each `PROPERTY_DEFINITION` is in, by a `decomposition`.

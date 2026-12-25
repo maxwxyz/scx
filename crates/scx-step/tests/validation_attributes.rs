@@ -293,7 +293,8 @@ fn attributes_on_geometry_are_counted_by_what_they_are_on() {
 }
 
 /// Points, curves and surfaces that no body has count with the vertices, the edges and the faces,
-/// alone and in a set of one kind. A set of points and curves is of neither.
+/// alone and in a set of one kind, which is not read as a curve for its name. A set of points and
+/// curves is of neither.
 #[test]
 fn attributes_on_geometry_of_no_body_are_counted_too() {
     let geometry = "#70=CARTESIAN_POINT('',(0.,0.,0.));\n#71=LINE('',#70,$);\n\
@@ -301,7 +302,10 @@ fn attributes_on_geometry_of_no_body_are_counted_too() {
                     GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') );\n\
                     #73=PLANE('',$);\n#74=CURVE_BOUNDED_SURFACE('',#73,(),.F.);\n\
                     #75=GEOMETRIC_CURVE_SET('',(#71,#72));\n#76=GEOMETRIC_CURVE_SET('',(#70));\n\
-                    #77=GEOMETRIC_SET('',(#70,#71));\n#78=AXIS2_PLACEMENT_3D('',#70,$,$);\n";
+                    #77=GEOMETRIC_SET('',(#70,#71));\n#78=AXIS2_PLACEMENT_3D('',#70,$,$);\n\
+                    #79=( GEOMETRIC_CURVE_SET() GEOMETRIC_REPRESENTATION_ITEM() \
+                    GEOMETRIC_SET((#70)) REPRESENTATION_ITEM('') );\n\
+                    #80=GEOMETRIC_CURVE_SET('',$);\n";
     for (item, of) in [
         (70, Some(Of::Vertex)),
         (71, Some(Of::Edge)),
@@ -312,6 +316,8 @@ fn attributes_on_geometry_of_no_body_are_counted_too() {
         (76, Some(Of::Vertex)),
         (77, None),
         (78, None),
+        (79, Some(Of::Vertex)),
+        (80, None),
     ] {
         let entities = format!(
             "{geometry}#50=SHAPE_ASPECT('','',#13,.F.);\n\
