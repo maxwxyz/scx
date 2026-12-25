@@ -25,7 +25,7 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::item::name_of;
 use super::lines::Lines;
-use super::pieces::{Form, Piece};
+use super::pieces::{Form, Piece, Pieces};
 use super::soup::{GivenNormals, TessellatedFace, TessellatedMesh};
 use super::{
     Counted, MAX_COORDINATE, MAX_CORNERS, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES, Malformed,
@@ -300,8 +300,30 @@ impl<'a> Reader<'a> {
 
     /// Item `id` as [`Reader::read`] gives it, its closedness not looked at
     /// ([`TessellatedMesh::closed`] says empty).
-    pub(super) fn soup(&mut self, id: u64, mm: f64) -> Result<TessellatedMesh> {
+    fn soup(&mut self, id: u64, mm: f64) -> Result<TessellatedMesh> {
         let pieces = self.pieces(id, mm)?;
+        self.joined(id, &pieces, mm)
+    }
+
+    /// The triangles of item `id` as [`Reader::soup`] gives them, or `None` where it has curves
+    /// and points only. Those are neither read nor counted, so that they leave the limits to the
+    /// items that have triangles.
+    pub(super) fn triangles(&mut self, id: u64, mm: f64) -> Result<Option<TessellatedMesh>> {
+        let form = self.ex.get(id).map(Form::of);
+        if matches!(form, Some(Form::Wire | Form::Curves | Form::Points)) {
+            return Ok(None);
+        }
+        let mut pieces = self.pieces(id, mm)?;
+        let any = !pieces.of.is_empty();
+        pieces.of.retain(|p| matches!(p.form, Form::Facets { .. }));
+        if any && pieces.of.is_empty() {
+            return Ok(None);
+        }
+        self.joined(id, &pieces, mm).map(Some)
+    }
+
+    /// The pieces `pieces` of item `id` as one mesh.
+    fn joined(&mut self, id: u64, pieces: &Pieces, mm: f64) -> Result<TessellatedMesh> {
         let mut checked = Vec::with_capacity(pieces.of.len());
         let (mut triangles, mut corners) = (0_usize, 0_usize);
         for piece in &pieces.of {

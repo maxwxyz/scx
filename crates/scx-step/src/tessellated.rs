@@ -288,6 +288,10 @@ pub(crate) fn is_item(e: &Instance) -> bool {
 /// Every tessellated item the file's representations list, by entity id, each read as a mesh
 /// in millimetres within `doc` (welded exactly, [`TessellatedMesh::weld`]), or why not. A
 /// representation's units are its context's, `opts`'s assumed units where it names none.
+///
+/// Curves and points are no part of such a mesh: an item that has nothing else is
+/// [`TessellatedError::Unsupported`], and a set that has triangles too is read without them.
+/// [`Reader`] and [`import`](crate::import) give them.
 #[must_use]
 pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tessellated> {
     let mut reader = Reader::new(ex);
@@ -319,19 +323,20 @@ pub fn mesh(ex: &Exchange, id: u64, len: f64, doc: &Document) -> Result<TriMesh,
     welded(&mut Reader::new(ex), id, len, *doc)
 }
 
-/// Item `id` as `reader` reads it, welded. One that has no triangles is no mesh.
+/// The triangles of item `id` as `reader` reads them, welded. One that has none is no mesh.
 fn welded(
     reader: &mut Reader<'_>,
     id: u64,
     mm: f64,
     doc: Document,
 ) -> Result<TriMesh, TessellatedError> {
-    let soup = reader.soup(id, mm)?;
-    if soup.triangles.is_empty()
-        && let Some(e) = reader.ex.get(id)
-    {
+    let Some(soup) = reader.triangles(id, mm)? else {
+        let e = reader.ex.get(id).ok_or(TessellatedError::Malformed {
+            entity: id,
+            what: Malformed::Item,
+        })?;
         return Err(unsupported(id, e));
-    }
+    };
     soup.weld(&doc)
         .map_err(|cause| TessellatedError::Mesh { entity: id, cause })
 }
