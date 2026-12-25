@@ -429,7 +429,8 @@ holds everything that is written, one kind of validation property aside (below);
 to stay on a lower one. A named edition is taken, also where a lower one would do. What it does not
 hold is left out, with what would be wrong without it, and each is in `Written::omitted` with its
 cause (`PmiCause::Edition`, `DatumLeftOut`, `DatumTargetLeftOut`); never the shape, which is all in
-edition 1. What no edition has a form for is a record that does not write, whatever the edition.
+edition 1. That kind of validation property is an exception here too: a named edition 1 has it. What
+no edition has a form for is a record that does not write, whatever the edition.
 `WriteOptions::edition` is that choice (`EditionChoice::LowestThatFits`, the default, or `Named`),
 `Written::edition` the edition taken and `Written::needing` what in the file edition 1 does not hold,
 with the first edition that does, those validation properties again aside: an empty list is no proof
@@ -454,9 +455,11 @@ reference), which what is written fits as it did. The schemas' rules were not ev
 **One value does not fit edition 1.** `property_definition.definition` is a
 `characterized_definition`, which takes in a `characterized_item`, and with it a tolerance or a
 `dimensional_size`, from edition 2 on. The validation property of one record (RP 4.1 §10.1.2) is
-written on just these, by default, in edition 1 too. It stays so: the files are as they were before
-there was a choice. Of NIST's six files that state edition 1, CTC 04 has 13 such properties and the
-others none. Whether they should ask for edition 2 is open; it would be one more need, and every
+written on just these, by default, in edition 1 too, also where edition 1 is the one named: it is
+then neither left out nor in `Written::omitted`, and `OnUnwritable::Refuse` does not refuse the file
+for it. Only `WriteOptions::without_validation` gives a file without it, and without all other
+validation properties. It stays so: the files are as they were before there was a choice. Of NIST's
+six files that state edition 1, CTC 04 has 13 such properties and the others none. Whether they should ask for edition 2 is open; it would be one more need, and every
 file with a size or a tolerance and its validation properties would be in edition 2.
 
 To come with a need of their own: persistent identifiers and composite layers (edition 4),

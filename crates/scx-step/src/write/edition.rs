@@ -45,7 +45,10 @@ pub enum EditionChoice {
     /// This one, also where a lower one would do. What it does not hold is left out, with what
     /// would be wrong without it (a tolerance without its datum), and listed in
     /// [`Written::omitted`](super::Written::omitted) with the cause, or refuses the file
-    /// ([`WriteOptions::unwritable`](super::WriteOptions::unwritable)).
+    /// ([`WriteOptions::unwritable`](super::WriteOptions::unwritable)). The validation property
+    /// of a size or a tolerance is the exception here too: with
+    /// [`WriteOptions::validation`](super::WriteOptions::validation) set it is written in edition
+    /// 1, whose schema does not allow it, is not listed and refuses no file.
     Named(Ap242Edition),
 }
 
