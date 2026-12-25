@@ -90,7 +90,8 @@ impl Count {
         }
     }
 
-    fn of(name: &str) -> Option<Self> {
+    /// The one a representation item named `name` states.
+    pub(crate) fn of(name: &str) -> Option<Self> {
         let mut all = [Self::DatumFeatures]
             .into_iter()
             .chain(Self::WRITTEN)
@@ -184,7 +185,8 @@ pub struct Stated {
     pub shape: u64,
     /// Which count.
     pub count: Count,
-    /// The figure (the file writes it as a real).
+    /// The figure (the file writes it as a real, in an `INTEGER_REPRESENTATION_ITEM` or in a
+    /// `VALUE_REPRESENTATION_ITEM`).
     pub value: u64,
 }
 
@@ -193,6 +195,8 @@ pub struct Stated {
 /// one of Table 22's, or not a whole non-negative number, is not read.
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
+    use crate::validation;
+
     let mut out = Vec::new();
     for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
@@ -228,23 +232,14 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
             .and_then(Param::as_list)
             .unwrap_or(&[]);
         for item in items.iter().filter_map(Param::as_ref_id) {
-            let Some(e) = ex
-                .get(item)
-                .and_then(|e| e.record("INTEGER_REPRESENTATION_ITEM"))
-            else {
-                continue;
-            };
-            let count = e.first().and_then(Param::as_str).and_then(Count::of);
-            let value = e
-                .get(1)
-                .and_then(Param::as_f64)
-                .filter(|v| *v >= 0.0 && v.fract() == 0.0 && *v <= f64::from(u32::MAX));
-            if let (Some(count), Some(value)) = (count, value) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let Some(e) = ex.get(item) else { continue };
+            if let (Some(count), Some(value)) =
+                (Count::of(validation::item_name(e)), validation::count(e))
+            {
                 out.push(Stated {
                     shape,
                     count,
-                    value: value as u64,
+                    value,
                 });
             }
         }

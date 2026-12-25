@@ -2081,7 +2081,8 @@ fn the_values_of_the_nist_file_match() {
     let of = |on: On| {
         said(&report)
             .into_iter()
-            .filter(|a| a.0 == on)
+            // The part's PMI property has values of other names.
+            .filter(|a| a.0 == on && a.1 != Kind::Other)
             .map(|a| (a.1, a.2))
             .collect::<Vec<_>>()
     };

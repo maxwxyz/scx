@@ -101,6 +101,8 @@ pub struct Attribute {
     /// Its `GENERAL_PROPERTY_ASSOCIATION`, or its `PROPERTY_DEFINITION` where that stands alone
     /// (entity id).
     pub entity: u64,
+    /// The representation item that gives the value (entity id).
+    pub item: u64,
 }
 
 /// Values of an attribute that are not among [`Read::attributes`].
@@ -639,12 +641,12 @@ impl<'a> Reader<'a> {
                     Some(item) => self
                         .values
                         .read(item, reference(p, 2))
-                        .and_then(|value| Ok((value, self.component(item, several, &name)?))),
+                        .and_then(|value| Ok((value, self.component(item, several, &name)?, item))),
                     None => Err(Reason::Unread { entity: rep }),
                 };
                 match value {
                     Err(reason) => leave(self, 1, reason),
-                    Ok((value, component)) => {
+                    Ok((value, component, item)) => {
                         *self.taken.entry(on.holder()).or_default() += 1;
                         self.out.attributes.push(Attribute {
                             name: Arc::clone(&name),
@@ -653,6 +655,7 @@ impl<'a> Reader<'a> {
                             group: group.clone(),
                             component,
                             entity: found.entity,
+                            item,
                         });
                     }
                 }

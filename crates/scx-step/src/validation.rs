@@ -27,7 +27,9 @@
 //! part's bodies, faces or edges, or of an occurrence, a part where an assembly places it. An
 //! `assembly validation property` has an assembly's `number of children` and its
 //! `notional solids centroid`. A `tessellated validation property` has the number of facets, the
-//! area, the centre and the box of a part's meshes, or of one mesh.
+//! area, the centre and the box of a part's meshes, or of one mesh. An `attribute validation
+//! property` has the numbers of a part's user attributes, and a `pmi validation property` those
+//! of its PMI records.
 //!
 //! [`read`] takes a part's values and passes over the rest, and over a figure in a unit whose
 //! size the file does not state (a `CONTEXT_DEPENDENT_UNIT`). A centre whose context names no
@@ -51,13 +53,16 @@ use scx_p21::units::{UnitKind, length_mm, listed};
 use crate::units::scaled;
 
 mod assembly;
+mod attributes;
 mod compare;
 mod items;
 mod limits;
 mod meshes;
 mod outcome;
+mod pmi;
 pub(crate) mod sums;
 
+pub use attributes::AttributeCount;
 pub use compare::{Found, compare, needed, unit_name};
 pub use items::measure_items;
 pub(crate) use items::within;
@@ -213,6 +218,12 @@ fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
 /// The file's properties named `wanted`, in the order of their
 /// `PROPERTY_DEFINITION_REPRESENTATION`s.
 fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
+    properties_that(ex, |_, p| named(p.first(), wanted))
+}
+
+/// The file's properties that `wanted` picks by id and parameters, in the order of their
+/// `PROPERTY_DEFINITION_REPRESENTATION`s.
+fn properties_that(ex: &Exchange, wanted: impl Fn(u64, &[Param]) -> bool) -> Vec<Property<'_>> {
     let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
     let mut out = Vec::new();
     for (_, e) in ex.instances() {
@@ -225,7 +236,7 @@ fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
         let Some(p) = ex.get(id).and_then(|e| e.record("PROPERTY_DEFINITION")) else {
             continue;
         };
-        if !named(p.first(), wanted) {
+        if !wanted(id, p) {
             continue;
         }
         let representation = link.get(1).and_then(Param::as_ref_id);
@@ -383,7 +394,7 @@ enum Unread<'e> {
 }
 
 /// The name of a representation item (empty: it has none).
-fn item_name(e: &Instance) -> &str {
+pub(crate) fn item_name(e: &Instance) -> &str {
     // A simple item carries its name first; a complex one in its REPRESENTATION_ITEM record.
     let name = if e.is_complex() {
         e.record("REPRESENTATION_ITEM").and_then(<[Param]>::first)
@@ -466,17 +477,22 @@ fn figure<'e>(
 }
 
 /// The count item `e` states: an `INTEGER_REPRESENTATION_ITEM`, whose value is a real number in
-/// the file (`4.`), or a `VALUE_REPRESENTATION_ITEM` of a `COUNT_MEASURE`. A simple item has its
-/// name before it; a complex one has the name in its `REPRESENTATION_ITEM`, and an integer item's
-/// number in the `LITERAL_NUMBER` it is (some files have it in the `INTEGER_REPRESENTATION_ITEM`).
-fn count(e: &Instance) -> Option<u64> {
+/// the file (`4.`), or a `VALUE_REPRESENTATION_ITEM` of a `COUNT_MEASURE` or, as older files
+/// write it, of a `NUMERIC_MEASURE`. A simple item has its name before it; a complex one has the
+/// name in its `REPRESENTATION_ITEM`, and an integer item's number in the `LITERAL_NUMBER` it is
+/// (some files have it in the `INTEGER_REPRESENTATION_ITEM`).
+pub(crate) fn count(e: &Instance) -> Option<u64> {
     let at = usize::from(!e.is_complex());
     let count = if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
         let own = item.get(at);
         own.or_else(|| e.record("LITERAL_NUMBER")?.first())?
     } else {
         match e.record("VALUE_REPRESENTATION_ITEM")?.get(at)? {
-            Param::Typed { name, value } if name == "COUNT_MEASURE" => value,
+            Param::Typed { name, value }
+                if matches!(name.as_str(), "COUNT_MEASURE" | "NUMERIC_MEASURE") =>
+            {
+                value
+            }
             _ => return None,
         }
     };

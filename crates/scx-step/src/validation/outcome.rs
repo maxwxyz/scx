@@ -6,7 +6,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+use super::attributes::AttributeCount;
 use super::{Unchecked, apart};
+use crate::pmi::counts::Count;
 
 /// What a value is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,6 +22,8 @@ pub enum On {
     /// Some of a part's geometry, bodies, faces or edges: the `SHAPE_ASPECT` that names them
     /// (entity id). Its values are their totals.
     Aspect(u64),
+    /// A group of user attributes: the `PROPERTY_DEFINITION` that defines it (entity id).
+    Group(u64),
     /// Anything else a file states a value of (the entity its `PROPERTY_DEFINITION` names;
     /// `None`: it names none). Its values are not compared.
     Other(Option<u64>),
@@ -66,6 +70,10 @@ pub enum Kind {
     PointsCentre,
     /// The box about the tessellated shapes, as [`Kind::BoundingBox`].
     MeshBox,
+    /// A number of user attributes.
+    Attributes(AttributeCount),
+    /// A number of a part's PMI records.
+    Pmi(Count),
     /// A value of another name, which this crate does not compare ([`Why::Unsupported`]).
     Other,
 }
@@ -114,6 +122,8 @@ impl Kind {
             Self::CurveLength => "tessellated curve length",
             Self::CurveCentre => "tessellated curve centre point",
             Self::PointsCentre => "tessellated point set centre point",
+            Self::Attributes(count) => count.name(),
+            Self::Pmi(count) => count.name(),
             Self::Other => "",
         }
     }
@@ -150,6 +160,8 @@ impl Kind {
             Self::CurveCentre => "tessellated curve centre",
             Self::PointsCentre => "point set centre",
             Self::MeshBox => "tessellated bounding box",
+            Self::Attributes(count) => count.words(),
+            Self::Pmi(count) => count.name(),
             Self::Other => "value",
         }
     }
@@ -194,7 +206,12 @@ impl Kind {
             | Self::CurveLength
             | Self::BoundingBox
             | Self::MeshBox => " mm",
-            Self::Children | Self::Facets | Self::Segments | Self::Other => "",
+            Self::Children
+            | Self::Facets
+            | Self::Segments
+            | Self::Attributes(_)
+            | Self::Pmi(_)
+            | Self::Other => "",
         }
     }
 }
@@ -313,6 +330,18 @@ pub enum Why {
     NoBoxes,
     /// The caller gave no meshes ([`Found::meshes`](super::Found::meshes)).
     NoMeshes,
+    /// The caller gave no user attributes ([`Found::attributes`](super::Found::attributes)).
+    NoAttributes,
+    /// The number is not the one found, and attributes the file may count another way make up
+    /// for it: on a part it does not say, on items of several kinds or of none, on a geometric
+    /// set the writing program keeps for itself, a material or a note written as an attribute, or
+    /// a whole number in a form that older files have for real numbers too.
+    Attribute {
+        /// The first such attribute ([`Attribute::entity`](crate::attributes::Attribute::entity)).
+        entity: u64,
+    },
+    /// The caller gave no PMI ([`Found::pmi`](super::Found::pmi)).
+    NoPmi,
     /// A tessellated item it is of did not read as a mesh, is not one a representation of a
     /// shape lists, or has no place in the part; or a mapped item that may have one was left out.
     Mesh {
@@ -360,8 +389,8 @@ pub enum Why {
     /// solid, of which the centre of the volume is measured.
     CentreOfVolume,
     /// The file's validation properties list more items than it has entities, several times over,
-    /// or its parts have more representations, items or meshes than are placed or measured: the
-    /// rest is not read.
+    /// or its parts have more representations, items or meshes than are placed or measured, or more
+    /// groups of attributes than are counted: the rest is not read.
     TooMany,
 }
 
@@ -383,6 +412,11 @@ impl fmt::Display for Why {
             Self::Item { item } => write!(f, "scx does not compare one of #{item}"),
             Self::NoBoxes => f.write_str("the bodies' boxes were not given"),
             Self::NoMeshes => f.write_str("the tessellated shapes were not given"),
+            Self::NoAttributes => f.write_str("the user attributes were not given"),
+            Self::Attribute { entity } => {
+                write!(f, "the file may count attribute #{entity} another way")
+            }
+            Self::NoPmi => f.write_str("the PMI was not given"),
             Self::Mesh { item } => write!(f, "its tessellated shape #{item} was not read"),
             Self::LeftOut { item } => write!(f, "mapped item #{item} was left out of the part"),
             Self::Alternatives => f.write_str("the part has several alternative shapes"),
@@ -477,6 +511,8 @@ impl fmt::Display for Answer {
             (On::Occurrence(_), name) => write!(f, "placed part '{name}'")?,
             (On::Aspect(id), "") => write!(f, "shape aspect #{id}")?,
             (On::Aspect(id), name) => write!(f, "shape aspect #{id} '{name}'")?,
+            (On::Group(id), "") => write!(f, "attribute group #{id}")?,
+            (On::Group(_), name) => write!(f, "attribute group '{name}'")?,
             (On::Other(Some(id)), _) => write!(f, "#{id}")?,
             (On::Other(None), _) => f.write_str("the file")?,
         }
@@ -519,7 +555,8 @@ impl fmt::Display for Answer {
 #[non_exhaustive]
 pub struct Report {
     /// An answer for each value the file states, in the file's order (the geometric ones, those of
-    /// assemblies, then those of tessellated shapes), then one
+    /// assemblies, those of tessellated shapes, the numbers of user attributes, then those of
+    /// PMI), then one
     /// ([`Outcome::NotStated`]) for each value the practice asks every file to state and this
     /// one does not.
     pub answers: Vec<Answer>,
