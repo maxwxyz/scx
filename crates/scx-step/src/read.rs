@@ -12,7 +12,7 @@ use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
-use crate::tessellated::{self, Contexts, ListedMesh};
+use crate::tessellated::{self, Contexts, ListedMesh, Reads};
 use crate::units::{self, Resolved, UnitsFault};
 
 /// What the caller decides about a read.
@@ -203,6 +203,16 @@ pub struct Imported {
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
+    Ok(read_with(ex, opts, None)?.0)
+}
+
+/// [`read`], and the tessellated solids, shells, wires and sets that others are left out of the
+/// meshes for. Of these, those that did not read with `reads`, where given, are taken for none.
+pub(crate) fn read_with(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    reads: Option<&mut Reads<'_>>,
+) -> Result<(Imported, BTreeSet<u64>), StepError> {
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
     }
@@ -370,7 +380,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         }
     }
     let mut contexts = Contexts::new(ex, opts);
-    let (meshes, mut holders) = tessellated::listed(ex, &mut contexts);
+    let (meshes, mut holders, holding) = tessellated::listed(ex, &mut contexts, reads);
     let read_in: BTreeMap<u64, u64> = meshes
         .iter()
         .map(|m| (m.entity, m.representation))
@@ -428,6 +438,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             warnings.push(unknown_prefix(ex, Some(representation), unit, mm));
         }
     }
+    // Those of the bodies came first, whatever their representations.
+    assumed.sort_by_key(|a| a.representation);
     let alternatives = shapes::alternatives(ex, &products);
     let (products, left_out) =
         products::tree(&products, &lengths, &read_in, &mut holders, &alternatives)?;
@@ -446,7 +458,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             }
         });
     }
-    Ok(Imported {
+    let read = Imported {
         bodies,
         products,
         meshes,
@@ -457,7 +469,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             assumed,
             raised: Vec::new(),
         },
-    })
+    };
+    Ok((read, holding))
 }
 
 /// The warning that length unit `unit` of `representation`'s context names an SI prefix STEP
