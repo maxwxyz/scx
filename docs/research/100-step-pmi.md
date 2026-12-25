@@ -688,6 +688,9 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
   it.
 - **Carried** by `Pmi::map`: a note on a record keeps to it when its index moves, and is left out
   with the record's own refusal when the record is.
+- **Left out** with the record it is on (`step_pmi_record_left_out`). A note on a tolerance or an
+  ordinary size is a `PROPERTY_DEFINITION` on that record, which AP242 takes from edition 2 on
+  (D153): it takes the file there, and is left out of a file named to be edition 1.
 - **Counted** (§7.4.3, Table 17) by `Pmi::note_counts`, stated beside the counts of Table 22 for
   a part that has a note, all four then. A part without one states what it did before. A note is
   no semantic PMI element (§10.1.1).
@@ -699,7 +702,7 @@ and its figures agree.
 ctc_01 has two texts more, in properties without a name on an aspect described `NOTE`: they are
 not the practice's form and are not read as notes.
 
-Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `scx-pmi-model`'s `part`.
+Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `pmi/part.rs`.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
