@@ -324,6 +324,7 @@ pub(crate) fn tree<'a>(
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let walk = Walk {
         ps,
+        apart: shapes::apart(ps, &plain, alternatives),
         plain,
         lengths,
         read_in,
@@ -334,7 +335,7 @@ pub(crate) fn tree<'a>(
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
     // mapped items (bounded by TEMPLATE_WORK); +0.74M instructions (+7.9% of the test) on a
     // solid mapped three times in a part (PF3209).
-    let templates = walk.templates();
+    let templates = walk.templates(alternatives);
     // Relies on every node's `parent` being `None` for a root: a placed child is never a template.
     let nodes: Vec<_> = nodes
         .into_iter()
@@ -435,7 +436,7 @@ type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
 enum Shape {
     /// That of a definition: its main one, or its alternative of a representation.
     Part(usize, Option<usize>),
-    /// What a mapped item copies: this representation and those related to it.
+    /// What a mapped item copies: this representation and those that are one shape with it.
     Mapped(usize),
 }
 
@@ -734,6 +735,8 @@ struct Walk<'a> {
     /// Representations related to each by a relationship without a transformation: the same
     /// shape written in another representation.
     plain: Vec<Vec<usize>>,
+    /// What tells a part's alternatives from its main shape ([`shapes::apart`]).
+    apart: Vec<usize>,
     lengths: &'a Lengths,
     /// The representation each body is read in (the first, in id order, that lists it).
     read_in: BTreeMap<u64, u64>,
@@ -748,12 +751,12 @@ impl Walk<'_> {
     /// `mapped_template_products`, kernel `step_in/mod.rs`): a flat file (two roots or more and no
     /// assembly occurrence) can define a part's shape once and copy it with `MAPPED_ITEM`s, and
     /// write a `PRODUCT` for that shape too. Such a product is a template, not a part placed at
-    /// the world's origin, where every representation of its shape is reached by a regular
-    /// mapping from the roots that are kept (those whose shapes are not all mapped). A root
+    /// the world's origin, where every representation of its main shape is reached by a regular
+    /// mapping from those of the roots that are kept (whose shapes are not all mapped). A root
     /// mapped only by other templates (a cycle) is kept. Where the walk would pass
     /// [`TEMPLATE_WORK`] steps (or the body or visit limit) nothing is a template, and every
     /// root is read as before.
-    fn templates(&self) -> BTreeSet<usize> {
+    fn templates(&self, alternatives: &Alternatives) -> BTreeSet<usize> {
         let roots = &self.ps.roots;
         if roots.len() < 2 || roots.len() > TEMPLATE_WORK || !self.ps.occurrences.is_empty() {
             return BTreeSet::new();
@@ -764,9 +767,9 @@ impl Walk<'_> {
             let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
                 continue;
             };
-            let mut shapes: Vec<usize> = def.shapes.iter().flat_map(|&s| self.closure(s)).collect();
-            shapes.sort_unstable();
-            shapes.dedup();
+            let all = shapes::given(self.ps, def, &self.plain, alternatives);
+            let main = all.iter().filter(|g| !g.alternative);
+            let shapes: Vec<usize> = main.map(|g| g.rep).collect();
             work += shapes.len();
             if work > TEMPLATE_WORK {
                 return BTreeSet::new();
@@ -843,7 +846,7 @@ impl Walk<'_> {
                                 continue;
                             }
                             let regular = placement.inverse().is_some();
-                            let shapes = self.closure(m.representation);
+                            let shapes = self.copied(m.representation);
                             *work += shapes.len();
                             if *work > TEMPLATE_WORK {
                                 return None;
@@ -880,6 +883,15 @@ impl Walk<'_> {
             }
         }
         seen
+    }
+
+    /// What a mapped item of `rep` copies: it and those related to it as the same shape. An
+    /// alternative of a part is another shape than its main one, related to it or not.
+    fn copied(&self, rep: usize) -> Vec<usize> {
+        let mut shape = self.closure(rep);
+        let own = self.apart.get(rep);
+        shape.retain(|&r| self.apart.get(r) == own);
+        shape
     }
 
     /// The map that places the child of `occurrence` in its parent.
@@ -1064,7 +1076,7 @@ impl Walk<'_> {
                     };
                     via.push(item.entity);
                     reach.path.push((item.entity, unit));
-                    let shape = self.closure(m.representation);
+                    let shape = self.copied(m.representation);
                     let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);
                     let above = core::mem::replace(&mut reach.had, had);
                     for next in shape {

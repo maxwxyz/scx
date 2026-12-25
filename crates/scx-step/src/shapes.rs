@@ -126,6 +126,32 @@ pub(crate) fn given(
     all
 }
 
+/// A number for each representation, by its place, that is another for two of one part where
+/// one is of the part's main shape and one of an alternative, or both of two alternatives. Two
+/// that are related as the same shape and have one number are one shape of every part.
+pub(crate) fn apart(
+    ps: &ProductStructure,
+    plain: &[Vec<usize>],
+    alternatives: &Alternatives,
+) -> Vec<usize> {
+    let mut numbers = vec![0; ps.representations.len()];
+    let mut last = 0;
+    let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
+    for d in ps.definitions.iter().filter(|d| marked.contains(&d.entity)) {
+        // Those of one number so far that this part keeps apart have two after it.
+        let mut new = BTreeMap::new();
+        for g in given(ps, d, plain, alternatives) {
+            if let Some(number) = numbers.get_mut(g.rep) {
+                *number = *new.entry((*number, g.shape())).or_insert_with(|| {
+                    last += 1;
+                    last
+                });
+            }
+        }
+    }
+    numbers
+}
+
 /// The shapes the walk of the tree met.
 #[derive(Debug, Default)]
 pub(crate) struct Shapes {
