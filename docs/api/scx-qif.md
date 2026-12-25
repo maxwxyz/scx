@@ -5,14 +5,14 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 62 (62 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 65 (65 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_qif::read::results` | `fn results(bytes: &[u8], assume_units: Option<scx_p21::units::Units>) -> Result<Results, ReadError>` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The results in a QIF document. |
-| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in mm and radians. |
+| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit of length and radians. |
 
 ### Types
 
@@ -45,6 +45,7 @@
 | `scx_qif::Written` | `struct Written` | [write.rs](../../crates/scx-qif/src/write.rs) | A written document. The text comes out only with what in it is not certified (`Written::into_parts`), as from the other writers. |
 | `Written::into_parts` | `fn into_parts(self) -> (String, Provenance)` | [write.rs](../../crates/scx-qif/src/write.rs) | The text and what in it is not certified. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-qif/src/write.rs) | What in the text is not certified. |
+| `scx_qif::read::Component` | `struct Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A part that was measured (`ActualComponent`). |
 | `scx_qif::read::Malformed` | `enum Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | What is wrong with an element. |
 | `Malformed::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
 | `scx_qif::read::Measurement` | `struct Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A measured characteristic. |
@@ -116,6 +117,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::Requirements` | `Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::read::Component` | `Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_ATTRIBUTES` | `MAX_ATTRIBUTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_BYTES` | `MAX_BYTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_DEPTH` | `MAX_DEPTH` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |

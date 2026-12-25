@@ -777,7 +777,7 @@ fn two_parts(started: &str, list: &[String], of_set: &str) -> String {
             "</MeasurementResultsSet>",
             &format!(
                 "</MeasurementResultsSet><ActualComponentSets n=\"1\"><ActualComponentSet \
-                 id=\"950\" n=\"2\">{}{}</ActualComponentSet></ActualComponentSets>",
+                 n=\"2\">{}{}</ActualComponentSet></ActualComponentSets>",
                 part(951, "001"),
                 part(952, "002")
             ),
