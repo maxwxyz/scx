@@ -750,3 +750,33 @@ fn a_block_of_inches_is_the_same_when_written_and_read_again() {
     );
     assert_eq!(again.compare().outcome(), Outcome::Matches);
 }
+
+/// A flatness stated as a length in radians, or as an angle, is not a number of millimetres.
+#[test]
+fn a_length_in_an_angle_unit_is_no_figure() {
+    let flatness = |measure: &str, unit: &str| {
+        let ex = scx_p21::parse(&format!(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'4;1');FILE_NAME('','',(''),(''),'','','');\
+             FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));ENDSEC;DATA;\
+             #1={unit};#2=MEASURE_WITH_UNIT({measure}(2.),#1);#3=FLATNESS_TOLERANCE('','',#2,#4);\
+             #4=SHAPE_ASPECT('','',#7,.T.);#5=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#4,$,#6);\
+             #6=ADVANCED_FACE('',(),$,.T.);#7=PRODUCT_DEFINITION_SHAPE('','',$);\
+             ENDSEC;END-ISO-10303-21;"
+        ))
+        .unwrap()
+        .exchange;
+        let read = read_pmi(&ex);
+        let of = |p: &scx_step::pmi::PartPmi| p.pmi.tolerances.first().map(|t| t.value_mm);
+        (read.parts.first().and_then(of), read.skipped.len())
+    };
+    for (cm, rad) in [
+        ("SI_UNIT(*,.CENTI.,.METRE.)", "SI_UNIT(*,$,.RADIAN.)"),
+        (CM, RAD),
+    ] {
+        assert_eq!(flatness("LENGTH_MEASURE", cm), (Some(20.0), 0));
+        assert_eq!(flatness("POSITIVE_LENGTH_MEASURE", cm), (Some(20.0), 0));
+        assert_eq!(flatness("LENGTH_MEASURE", rad), (None, 1));
+        assert_eq!(flatness("PLANE_ANGLE_MEASURE", rad), (None, 1));
+        assert_eq!(flatness("PLANE_ANGLE_MEASURE", cm), (None, 1));
+    }
+}

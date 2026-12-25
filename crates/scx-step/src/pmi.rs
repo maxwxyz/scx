@@ -1195,15 +1195,23 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        let Some((UnitKind::Length | UnitKind::Angle, scale)) = unit_factor(&self.all, unit) else {
-            return Err(Skip::NoValue);
+        // A length is not so many radians, nor an angle so many millimetres.
+        let is_angle = name.ends_with("PLANE_ANGLE_MEASURE");
+        let of = if is_angle {
+            UnitKind::Angle
+        } else {
+            UnitKind::Length
+        };
+        let scale = match unit_factor(&self.all, unit) {
+            Some((kind, scale)) if kind == of => scale,
+            _ => return Err(Skip::NoValue),
         };
         let label = e
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
             .and_then(Param::as_str)
             .unwrap_or("");
-        Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
+        Ok((v * scale, label, is_angle))
     }
 
     fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
