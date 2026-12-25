@@ -92,7 +92,9 @@ fn namespaces_hold_inside_their_element() {
         ["<*a", "<b y=2", "<c", ">", ">", "<*d", ">", "<e", ">", ">"]
     );
     assert_eq!(
-        read(&format!("<a xmlns='{q}'><b xmlns=''/><c xml:lang='de'/></a>")),
+        read(&format!(
+            "<a xmlns='{q}'><b xmlns=''/><c xml:lang='de'/></a>"
+        )),
         ["<*a", "<b", ">", "<*c", ">", ">"]
     );
 }
@@ -164,14 +166,24 @@ fn a_document_that_is_no_xml_is_refused_at_its_place() {
     ] {
         let r = events(text, MAX_NODES);
         let good = matches!(&r, Err(ReadError::Xml { at, fault: XmlFault::Syntax(_) }) if (at.line, at.column) == (line, column));
-        if !good { eprintln!("{text:?} {line},{column}: {r:?}"); }
+        if !good {
+            eprintln!("{text:?} {line},{column}: {r:?}");
+        }
     }
     panic!();
 }
 
 #[test]
 fn a_document_that_ends_too_early_is_refused() {
-    for text in ["", " <!-- x -->\n", "<a><b></b>", "<a", "<a><!-- ", "<a><![CDATA[x]]", "<a>x"] {
+    for text in [
+        "",
+        " <!-- x -->\n",
+        "<a><b></b>",
+        "<a",
+        "<a><!-- ",
+        "<a><![CDATA[x]]",
+        "<a>x",
+    ] {
         assert_eq!(refused(text).2, XmlFault::End, "{text:?}");
     }
 }
@@ -212,7 +224,10 @@ fn each_limit_holds_exactly() {
     let limit = XmlFault::Limit;
     read(&nested(MAX_DEPTH));
     let deep = limit(XmlLimit::Depth);
-    assert_eq!(refused(&nested(MAX_DEPTH + 1)), (MAX_DEPTH + 1, 1, deep.clone()));
+    assert_eq!(
+        refused(&nested(MAX_DEPTH + 1)),
+        (MAX_DEPTH + 1, 1, deep.clone())
+    );
     // Far beyond it, and never closed.
     assert_eq!(refused(&"<a>".repeat(1_000_000)).2, deep);
 
@@ -237,7 +252,11 @@ fn each_limit_holds_exactly() {
         ("<a xmlns:p='", "' p:b='1'/>"),
     ] {
         read(&format!("{before}{name}{after}"));
-        assert_eq!(refused(&format!("{before}{name}n{after}")).2, long, "{before}");
+        assert_eq!(
+            refused(&format!("{before}{name}n{after}")).2,
+            long,
+            "{before}"
+        );
     }
     assert_eq!(refused(&format!("<a>&{name}n;</a>")).2, long);
 
@@ -246,7 +265,10 @@ fn each_limit_holds_exactly() {
     assert!(events(text, 6).is_ok());
     let nodes = limit(XmlLimit::Nodes);
     for (most, column) in [(5, 24), (1, 1), (0, 1)] {
-        assert_eq!(fault_of(events(text, most), text), (1, column, nodes.clone()));
+        assert_eq!(
+            fault_of(events(text, most), text),
+            (1, column, nodes.clone())
+        );
     }
 
     assert!(decode_within(b"<a/>", 4).is_ok());
@@ -284,8 +306,8 @@ fn encodings() {
     }
     for text in [
         body.to_owned(),
-        format!("\u{{FEFF}}{body}"),
-        format!("\u{{FEFF}}<?xml version='1.0' encoding='utf-8'?>{body}"),
+        format!("\u{FEFF}{body}"),
+        format!("\u{FEFF}<?xml version='1.0' encoding='utf-8'?>{body}"),
     ] {
         let decoded = decode(text.as_bytes()).unwrap();
         assert!(matches!(decoded, Cow::Borrowed(_)));
@@ -304,7 +326,12 @@ fn encodings() {
         assert_eq!((l, c), (line, column), "{bytes:?}");
     }
     let encoding = |name: &str| XmlFault::Encoding(name.to_owned());
-    for bytes in [&b"\0\0\xFE\xFF"[..], b"\xFF\xFE\0\0", b"\0\0\0<", b"<\0\0\0"] {
+    for bytes in [
+        &b"\0\0\xFE\xFF"[..],
+        b"\xFF\xFE\0\0",
+        b"\0\0\0<",
+        b"<\0\0\0",
+    ] {
         assert_eq!(fault_of(decode(bytes), "bytes").2, encoding("UTF-32"));
     }
     let latin = "<?xml version='1.0' encoding='ISO-8859-1'?><a/>";
@@ -317,7 +344,7 @@ fn samples() -> [Vec<u8>; 3] {
         "<?xml version='1.0' encoding='UTF-8'?>\n<!-- é --><q:a xmlns:q='{NAMESPACE}' b='1 &lt; 2'>\
          x&#x2300;<![CDATA[<&]]><c xmlns='u' q:d='&amp;'/>\r\n<?p q?></q:a>"
     );
-    let wide = format!("\u{{FEFF}}{}", text.replace("UTF-8", "UTF-16"));
+    let wide = format!("\u{FEFF}{}", text.replace("UTF-8", "UTF-16"));
     [
         text.into_bytes(),
         utf16(&wide, u16::to_le_bytes),
@@ -365,10 +392,48 @@ fn every_flipped_bit_gives_events_or_an_error() {
 #[test]
 fn random_markup_gives_events_or_an_error() {
     const PIECES: &[&str] = &[
-        "<", ">", "/", "</", "/>", "<a", "<a>", "</a>", "<p:a", "a", ":", "=", "'", "\"", " ",
-        "xmlns", "xmlns:p", "='u'", " b='1'", "&", "&#", "&#x", ";", "&lt;", "&#65;", "<!--",
-        "-->", "--", "<![CDATA[", "]]>", "<!", "<!DOCTYPE", "<?", "?>", "<?xml version='1.0'",
-        "\r", "\n", "é", "😀", "\0", "\u{FEFF}", "\u{FFFE}",
+        "<",
+        ">",
+        "/",
+        "</",
+        "/>",
+        "<a",
+        "<a>",
+        "</a>",
+        "<p:a",
+        "a",
+        ":",
+        "=",
+        "'",
+        "\"",
+        " ",
+        "xmlns",
+        "xmlns:p",
+        "='u'",
+        " b='1'",
+        "&",
+        "&#",
+        "&#x",
+        ";",
+        "&lt;",
+        "&#65;",
+        "<!--",
+        "-->",
+        "--",
+        "<![CDATA[",
+        "]]>",
+        "<!",
+        "<!DOCTYPE",
+        "<?",
+        "?>",
+        "<?xml version='1.0'",
+        "\r",
+        "\n",
+        "é",
+        "😀",
+        "\0",
+        "\u{FEFF}",
+        "\u{FFFE}",
     ];
     let mut rng = Rng::new(431);
     let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
