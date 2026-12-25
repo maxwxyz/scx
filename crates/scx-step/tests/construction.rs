@@ -684,6 +684,216 @@ fn free_geometry_of_a_part_is_read_in_the_parts_units() {
     assert_eq!(taken(&inches.placement, [1.0, 0.0, 0.0]), [25.4, 0.0, 0.0]);
 }
 
+/// The part `p` with its square and the sketch #21, which maps #22 by the map #31 and its item
+/// #30 from the origin #32.
+fn mapping_sketch() -> String {
+    square(100, 0.0)
+        + &format!(
+            "#20={SHAPE}('',(#100),#14);
+#21={SKETCH}('',(#30),#14);
+#23={TIE}('','',#20,#21);
+#30=MAPPED_ITEM('',#31,#32);
+#31=REPRESENTATION_MAP(#32,#22);
+#32=AXIS2_PLACEMENT_3D('',#33,$,$);
+#33=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        )
+}
+
+/// What a sketch maps, or a relationship of construction geometry names, is construction
+/// geometry also where its placement cannot be read, for want of units here: it is no body of the
+/// part, and does not refuse it.
+#[test]
+fn construction_geometry_whose_placement_does_not_read_is_no_body() {
+    let target = |context: usize| square(200, 1.0) + &format!("#22={SHAPE}('',(#200),#{context});");
+    let mapped = |context: usize| mapping_sketch() + &target(context);
+    let tied = |context: usize| {
+        square(100, 0.0)
+            + &format!(
+                "#20={SHAPE}('',(#100),#14);
+#24=(REPRESENTATION_RELATIONSHIP('','',#20,#22)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#25){TIE}()SHAPE_REPRESENTATION_RELATIONSHIP());
+#25=ITEM_DEFINED_TRANSFORMATION('','',#32,#32);
+#32=AXIS2_PLACEMENT_3D('',#33,$,$);
+#33=CARTESIAN_POINT('',(0.,0.,0.));\n"
+            )
+            + &target(context)
+    };
+    for text in [&mapped as &dyn Fn(usize) -> String, &tied] {
+        let got = read_in(&file(&text(14)));
+        assert_eq!(numbers(&got.bodies), [(100, 0)]);
+        assert_eq!(numbers(&got.construction), [(200, 1)]);
+        let got = read_in(&file(&text(13)));
+        assert_eq!(numbers(&got.bodies), [(100, 0)]);
+        assert_eq!(got.construction, []);
+        assert_eq!(got.skipped.len(), 1);
+        assert_eq!(got.skipped[0].entity, 200);
+    }
+}
+
+/// What a plain relationship says is the same as what a sketch maps is construction geometry
+/// too, and its missing units do not refuse the part; a part's own shape is not.
+#[test]
+fn construction_geometry_goes_through_plain_relationships() {
+    let text = |context: usize| {
+        mapping_sketch()
+            + &square(200, 1.0)
+            + &format!(
+                "#22={SHAPE}('',(),#14);
+#26={SHAPE}('',(#200),#{context});
+#27={PLAIN}('','',#22,#26);\n"
+            )
+    };
+    let got = read_in(&file(&text(14)));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(numbers(&got.construction), [(200, 1)]);
+    let [item] = &got.products.construction[..] else {
+        panic!("{:?}", got.products.construction)
+    };
+    assert_eq!(
+        (item.entity, item.part, &item.mapped_by[..]),
+        (200, Some(0), &[30][..])
+    );
+    let got = read_in(&file(&text(13)));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(got.skipped[0].entity, 200);
+
+    let own = text(14)
+        + "#42=PRODUCT_DEFINITION('design','',#6,#4);
+#43=PRODUCT_DEFINITION_SHAPE('','',#42);
+#44=SHAPE_DEFINITION_REPRESENTATION(#43,#26);";
+    let got = read_in(&file(&own));
+    assert_eq!(numbers(&got.bodies), [(100, 0), (200, 1)]);
+    assert_eq!(got.construction, []);
+    assert_eq!(entities(&got.products.construction), [200]);
+}
+
+/// The copy a sketch maps of another part's own shape is the sketch's, though a plain
+/// relationship ties the sketch to its part: that part has no body by it, and the other part is
+/// still one of the file, not a template.
+#[test]
+fn a_part_that_a_sketch_maps_is_no_body_of_the_sketchs_part() {
+    let ex = file(
+        &(mapping_sketch()
+            .replace(TIE, PLAIN)
+            .replace("(#100),#14", "(),#14")
+            + &square(200, 1.0)
+            + &format!(
+                "#22={SHAPE}('',(#200),#14);
+#42=PRODUCT_DEFINITION('design','',#6,#4);
+#43=PRODUCT_DEFINITION_SHAPE('','',#42);
+#44=SHAPE_DEFINITION_REPRESENTATION(#43,#22);\n"
+            )),
+    );
+    let products = read_in(&ex).products;
+    let placed = |list: &[scx_step::PlacedBody]| -> Vec<(u64, usize, Vec<u64>)> {
+        let of = |p: &scx_step::PlacedBody| {
+            (
+                p.body,
+                products.instances[p.instance].part,
+                p.mapped_by.clone(),
+            )
+        };
+        list.iter().map(of).collect()
+    };
+    assert_eq!(placed(&products.placed), [(200, 1, vec![])]);
+    assert_eq!(placed(&products.placed_construction), [(200, 0, vec![30])]);
+    assert_eq!(entities(&products.construction), [200]);
+}
+
+/// A surface model that two sketches list is read by the one whose units read, whichever stands
+/// first, and its item says the same one.
+#[test]
+fn a_surface_two_sketches_list_is_read_by_the_one_with_units() {
+    for (first, second, by) in [(13, 14, 22), (14, 13, 21), (14, 14, 21)] {
+        let got = read_in(&file(
+            &(square(100, 0.0)
+                + &square(200, 1.0)
+                + &format!(
+                    "#20={SHAPE}('',(#100),#14);
+#21={SKETCH}('',(#200),#{first});
+#22={SKETCH}('',(#200),#{second});
+#23={TIE}('','',#20,#21);
+#24={TIE}('','',#20,#22);"
+                )),
+        ));
+        assert_eq!(got.skipped, []);
+        assert_eq!(numbers(&got.construction), [(200, 1)]);
+        assert_eq!(got.construction[0].representation, Some(by));
+        for item in &got.products.construction {
+            assert_eq!((item.read_in, &item.numbers[..]), (by, &[1][..]));
+        }
+    }
+}
+
+/// A context that names a length unit but no plane angle unit still says how long a length is:
+/// the part's own representation in it gives free geometry its units, and the ratio.
+#[test]
+fn a_length_unit_counts_without_an_angle_unit() {
+    let ex = file(&format!(
+        "#15=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#18))\
+REPRESENTATION_CONTEXT('',''));
+#20={SHAPE}('',(#30),#15);
+#21={SKETCH}('',(#30),#14);
+#22={TIE}('','',#20,#21);
+#30=CARTESIAN_POINT('',(1.,0.,0.));"
+    ));
+    let got = read_in(&ex);
+    let [item] = &got.products.construction[..] else {
+        panic!("{:?}", got.products.construction)
+    };
+    assert_eq!((item.representation, item.read_in), (21, 20));
+    let [x, ..] = taken(&item.placement, [25.4, 0.0, 0.0]);
+    assert!((x - 1.0).abs() < 1e-12, "{x}");
+}
+
+/// Two relationships that tie one sketch to a part at two places give each of its items twice,
+/// and what is tied to it in turn; two that say the same place give them once, and the way back
+/// along a relationship gives nothing more.
+#[test]
+fn a_sketch_tied_at_two_places_is_at_both() {
+    let text = |second: usize| {
+        let tie = |id: usize, reps: &str, by: usize| {
+            format!(
+                "#{id}=(REPRESENTATION_RELATIONSHIP('','',{reps})\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{by}){TIE}()SHAPE_REPRESENTATION_RELATIONSHIP());\n"
+            )
+        };
+        tie(24, "#20,#21", 50)
+            + &tie(25, "#20,#21", second)
+            + &tie(26, "#21,#22", 50)
+            + &format!(
+                "#20={SHAPE}('',(),#14);
+#21={SKETCH}('',(#30),#14);
+#22={SKETCH}('',(#31),#14);
+#30=CARTESIAN_POINT('',(0.,0.,0.));
+#31=CARTESIAN_POINT('',(0.,1.,0.));
+#40=AXIS2_PLACEMENT_3D('',#30,$,$);
+#41=AXIS2_PLACEMENT_3D('',#43,$,$);
+#42=AXIS2_PLACEMENT_3D('',#44,$,$);
+#43=CARTESIAN_POINT('',(5.,0.,0.));
+#44=CARTESIAN_POINT('',(7.,0.,0.));
+#50=ITEM_DEFINED_TRANSFORMATION('','',#41,#40);
+#51=ITEM_DEFINED_TRANSFORMATION('','',#42,#40);
+#52=ITEM_DEFINED_TRANSFORMATION('','',#41,#40);"
+            )
+    };
+    let at = |second: usize| -> Vec<(u64, f64)> {
+        let got = read_in(&file(&text(second)));
+        assert!(
+            !got.report
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ImportWarning::AssemblyLeftOut(_)))
+        );
+        let items = got.products.construction.iter();
+        items
+            .map(|i| (i.entity, taken(&i.placement, [0.0; 3])[0]))
+            .collect()
+    };
+    assert_eq!(at(51), [(30, 5.0), (31, 10.0), (30, 7.0), (31, 12.0)]);
+    assert_eq!(at(52), [(30, 5.0), (31, 10.0)]);
+}
+
 /// What the contexts give cause to say stands in the order of the representations, though a
 /// part's own are read before a sketch.
 #[test]
