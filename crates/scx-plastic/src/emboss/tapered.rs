@@ -195,7 +195,9 @@ impl Nappe {
             }
         }
         if !inside {
-            return None;
+            // widening from an apex that is not inside the slab's inner circle, it closes on the way in
+            let apex = away(held(self.apex.to_vec()), on);
+            return (widens && apex.hi >= least.lo - zone).then_some(Way::Closes);
         }
         self.part(near.min(far), near.max(far))
     }
