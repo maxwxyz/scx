@@ -17,7 +17,9 @@
 
 use scx_brep::Edge;
 use scx_brep::EdgeShape;
+use scx_num::eft::less_product;
 use scx_num::fmath;
+use scx_num::interval::{norm3_upper, round_up};
 use scx_num::vector3d::Point3;
 use scx_p21::part42::geom::{self as g, Placement};
 use scx_step::write::{Unwritable, geometry};
@@ -49,6 +51,8 @@ pub(super) enum Curve {
         points: Vec<V3>,
         weights: Option<Vec<f64>>,
         domain: [f64; 2],
+        /// How far `points` are from the kernel's own ([`unlike`]), in mm.
+        off: f64,
     },
 }
 
@@ -101,6 +105,12 @@ pub(super) struct Rounding {
 /// Twice the relative error of one rounding.
 const EPS: f64 = f64::EPSILON;
 
+/// How far a point at distance 1 along a frame's axes may be from where exact axes put it: they
+/// are unit, and square to each other, to 8 [`EPS`] in their products
+/// ([`scx_num::frame::AXIS_TOLERANCE`]), and the third is a rounded product. The kernel's points
+/// run along the axes as they are; a diameter is written as if they were exact.
+const AXES: f64 = 10.0 * EPS;
+
 impl Rounding {
     /// In `unit`, but still as mm. A length is rounded as decimal text (which reads back as the
     /// same `f64`, but is another number), and in another unit than mm by the division too: each
@@ -131,6 +141,33 @@ fn size(a: V3) -> f64 {
 /// written exactly.
 fn farthest(points: &[V3]) -> f64 {
     points.iter().map(|p| size(*p)).fold(0.0, f64::max)
+}
+
+/// How far at most any of `points` is from the one the kernel evaluates, rounded up: a rational
+/// spline keeps `P`, which is written, and `w P` rounded, which its points are made of. With
+/// little weight the two are any distance apart: `w P` runs out of digits. As [`farthest`], it
+/// stands for the whole spline. Infinite where no bound is found.
+fn unlike(points: &[V3], weighted: &[V3], weights: &[f64]) -> f64 {
+    /// 2^537. Twice it brings the least weight there is to 1.
+    const UP: f64 = f64::from_bits((1023 + 537) << 52);
+    /// 2^-400, far above where a product loses digits.
+    const SMALL: f64 = f64::from_bits((1023 - 400) << 52);
+    let each = points.iter().zip(weighted).zip(weights);
+    each.map(|((p, h), &w)| {
+        // Exact, or infinite, and then so is the bound.
+        let up = |x: f64| if w < SMALL { x * UP * UP } else { x };
+        let w = up(w);
+        let mut apart = [0.0; 3];
+        for ((apart, h), p) in apart.iter_mut().zip(h).zip(p) {
+            let (gap, err) = less_product(up(*h), *p, w);
+            if gap != 0.0 || err != 0.0 {
+                *apart = round_up(gap.abs() + err);
+            }
+        }
+        let gap = norm3_upper(apart);
+        if gap == 0.0 { 0.0 } else { round_up(gap / w) }
+    })
+    .fold(0.0, f64::max)
 }
 
 /// An origin with its z and x axes, unit vectors square to each other.
@@ -236,6 +273,15 @@ fn curve_over(c: &scx_curve::Curve, domain: [f64; 2], ends: [V3; 2]) -> Result<C
             points: s.points,
             weights: s.weights,
             domain,
+            off: match c {
+                scx_curve::Curve::Nurbs(n) => match (n.weighted_points(), n.weights()) {
+                    (Some(h), Some(w)) => Some(unlike(n.points(), h, w)),
+                    _ => Some(0.0),
+                },
+                _ => None,
+            }
+            .filter(|off| off.is_finite())
+            .ok_or(Unwritable::Curve)?,
         },
         // The schema's text does not say what a parabola's or hyperbola's A and B are.
         _ => return Err(Unwritable::Curve),
@@ -315,6 +361,8 @@ impl Reach {
 ///
 /// What is counted, beside each length's change of unit ([`Rounding::of`]): a plane's `DirV` is
 /// a rounded product, which tilts it about its origin, as the decimals of any direction do; a
+/// diameter is that of exact axes ([`AXES`]); a spline's control points are not quite those the
+/// kernel evaluates ([`unlike`]); a
 /// cylinder's or cone's `AxisPoint` is moved along the axis, which rounds twice at the size of
 /// what is added; a cone's diameters go
 /// through the tangent of its angle, whose error across the wall grows with the wall's length.
@@ -322,7 +370,7 @@ impl Reach {
 /// # Errors
 ///
 /// [`Unwritable::Surface`] for a surface with no form here (a procedural one, a torus that
-/// meets itself), and for a plane, cylinder or cone whose face has no boundary or no height.
+/// meets itself) or whose control points cannot be bounded, and for a plane, cylinder or cone whose face has no boundary or no height.
 pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), Unwritable> {
     let none = Unwritable::Surface;
     let along = |o: V3, d: V3| {
@@ -350,7 +398,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             let [a, b] = along(frame.origin, frame.z)?;
             let far = size(frame.origin) + a.abs();
             let rounding = Rounding {
-                own: EPS * (far + (b - a)),
+                own: EPS * (far + (b - a)) + AXES * radius,
                 lengths: far + radius,
             };
             let shape = Shape::Cylinder {
@@ -376,7 +424,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             let far = size(frame.origin) + a.abs();
             let wall = radius + a.abs().max(b.abs()) * fmath::hypot(1.0, slope);
             let rounding = Rounding {
-                own: EPS * far + 10.0 * EPS * wall,
+                own: EPS * far + (10.0 * EPS + AXES) * wall,
                 lengths: far + 3.0 * wall,
             };
             let shape = Shape::Cone {
@@ -388,7 +436,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
         }
         g::Surface::Sphere { position, radius } => {
             let rounding = Rounding {
-                own: 0.0,
+                own: AXES * radius,
                 lengths: size(position.origin) + radius,
             };
             let shape = Shape::Sphere {
@@ -403,7 +451,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             minor_radius,
         } => {
             let rounding = Rounding {
-                own: EPS * (major_radius + minor_radius),
+                own: (EPS + AXES) * (major_radius + minor_radius),
                 lengths: size(position.origin) + major_radius + minor_radius,
             };
             let shape = Shape::Torus {
@@ -419,8 +467,18 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
                 return Err(none);
             }
             let points = u_fastest(&b.points, nv);
+            let off = match s {
+                Surface::Nurbs(n) => match (n.weighted_points(), n.weights()) {
+                    (Some(h), Some(w)) => unlike(n.points().points(), h.points(), w.points()),
+                    _ => 0.0,
+                },
+                _ => return Err(none),
+            };
+            if !off.is_finite() {
+                return Err(none);
+            }
             let rounding = Rounding {
-                own: 0.0,
+                own: off,
                 lengths: farthest(&points),
             };
             let shape = Shape::Nurbs {
@@ -456,7 +514,7 @@ impl Axes {
 }
 
 impl Curve {
-    /// How far its numbers' rounding moves it. A conic's second axis is the product of the other
+    /// How far its numbers' rounding moves it, and what its control points were off before. A conic's second axis is the product of the other
     /// two, rounded, on directions that are decimals; an ellipse's domain may be a quarter turn
     /// off the kernel's, which rounds at the size of its angles.
     pub fn rounding(&self) -> Rounding {
@@ -466,7 +524,7 @@ impl Curve {
                 lengths: farthest(ends),
             },
             Self::Arc { radius, frame, .. } => Rounding {
-                own: 4.0 * EPS * radius,
+                own: (4.0 * EPS + AXES) * radius,
                 lengths: size(frame.origin) + radius,
             },
             Self::Ellipse {
@@ -474,11 +532,11 @@ impl Curve {
                 frame,
                 domain,
             } => Rounding {
-                own: EPS * a * (6.0 + domain[0].abs().max(domain[1].abs())),
+                own: a * (AXES + EPS * (6.0 + domain[0].abs().max(domain[1].abs()))),
                 lengths: size(frame.origin) + a,
             },
-            Self::Nurbs { points, .. } => Rounding {
-                own: 0.0,
+            Self::Nurbs { points, off, .. } => Rounding {
+                own: *off,
                 lengths: farthest(points),
             },
         }
@@ -503,9 +561,11 @@ impl Curve {
                 points,
                 weights,
                 domain,
+                off,
                 ..
             } => {
-                finite(knots)
+                off.is_finite()
+                    && finite(knots)
                     && finite(points.as_flattened())
                     && weights.as_ref().is_none_or(|w| finite(w))
                     && finite(domain)
@@ -554,9 +614,13 @@ impl Shape {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use std::sync::Arc;
+
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
 
@@ -596,6 +660,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The kernel's points run along a frame's axes as they are, up to 4 `EPS` from unit; the
+    /// diameter written is that of unit axes, and the difference is allowed for.
+    #[test]
+    fn a_diameter_allows_for_axes_that_are_not_quite_unit() {
+        let long = 1.0 + 3.0 * EPS;
+        let axes = [Vec3::new(long, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+        let frame = Frame::from_axes(Point3::ORIGIN, axes[0], axes[1]).unwrap();
+        let (r, out) = (Length::from_mm(1.0), Sense::Forward);
+        let reach = Reach {
+            points: vec![[1.0, 0.0, 0.0], [1.0, 0.0, 1.0]],
+            curves: Vec::new(),
+        };
+        let cylinder = scx_surface::Cylinder::new(frame, r, out).unwrap();
+        let sphere = scx_surface::Sphere::new(frame, r, out).unwrap();
+        for s in [Surface::Cylinder(cylinder), Surface::Sphere(sphere)] {
+            let (shape, rounding) = surface(&s, &reach).unwrap();
+            let (Shape::Cylinder { diameter, .. } | Shape::Sphere { diameter, .. }) = shape else {
+                panic!("neither")
+            };
+            // On the x axis: at any height of the cylinder, half way between the sphere's poles.
+            let at = Point2::new(0.0, 0.5);
+            let off = s.point(at).x - diameter / 2.0;
+            assert!(off > 2.0 * EPS, "{off}");
+            assert!(rounding.of(LengthUnit::Millimetre) >= off, "{off}");
+        }
+    }
+
+    /// The control points written against those the kernel evaluates: none apart where the
+    /// products are exact, the whole of a coordinate that ran out of digits, no more than a
+    /// rounding at common weights, and no document where there is no bound.
+    #[test]
+    fn a_splines_control_points_are_measured_against_its_numerators() {
+        let tiny = f64::from_bits(1 << 14);
+        let off = |p: V3, w: f64| unlike(&[p], &[p.map(|x| x * w)], &[w]);
+        assert_eq!(off([1.0, -2.5, 3.0], tiny), 0.0);
+        assert_eq!(off([0.1, 0.2, 0.3], 0.5), 0.0);
+        let lost = off([5.0, 0.0, 2e-5], tiny);
+        assert!((2e-5..2.000_001e-5).contains(&lost), "{lost}");
+        let common = off([0.1, 0.2, 0.3], 0.7);
+        assert!(common > 0.0 && common < EPS, "{common}");
+        assert!(off([0.1, 0.2, 0.3], 1e300) < EPS);
+
+        let over = |x: f64| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0; 3], [x, 0.0, 0.0]];
+            let n = NurbsCurve::new(knots, points, Some(vec![tiny; 2])).unwrap();
+            let c = scx_curve::Curve::Nurbs(Arc::new(n));
+            curve_over(&c, [0.0, 1.0], [[0.0; 3]; 2])
+        };
+        assert!(over(1.0).is_ok());
+        assert_eq!(over(1e307), Err(Unwritable::Curve));
     }
 
     /// The reach of an arc along a direction is exact: its top counts only if the arc has it.

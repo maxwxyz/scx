@@ -15,6 +15,7 @@ use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_qif::{
     Body, Header, Identified, LengthUnit, LostIdentifier, NoElement, Part, QifError, Uuid, Written,
     write,
@@ -1073,81 +1074,132 @@ fn past_one<const N: usize>(texts: [&str; N]) -> [i128; N] {
     })
 }
 
+/// A weight so small, 2^-1060, that a coordinate below 3e-5 times it is 0.
+fn tiny() -> f64 {
+    f64::from_bits(1 << 14)
+}
+
 /// A trimmed spline ends where its vertex is by the decimals of the document, not only by the
 /// `f64`s they read back as: the knots 1 and 1 + 2^-k, the trim half way (t2, 1300C). Written as
 /// the shortest decimals, each rounded alone, it ended 3e-5 mm off for k = 35.
 #[test]
 fn a_trimmed_spline_ends_at_its_vertex_in_decimals() {
     for k in [35, 40, 41] {
-        let (b, t) = (1.0 + fmath::powi(2.0, -k), 1.0 + fmath::powi(2.0, -k - 1));
-        let knots = || KnotVector::new(1, vec![1.0, 1.0, b, b]).unwrap();
-        let interval = Extent1d::new(1.0, t).unwrap();
-        // On from `p` through `q`, as far again.
-        let twice = |p: f64, q: f64| p + 2.0 * (q - p);
-        let body = block([0.0; 3], [5.0; 3]);
-        let id = bodies::edge_at(&body, [2.5, 0.0, 0.0]);
-        let edge = body.edges().find(|e| e.id() == id).unwrap();
-        let ends = [edge.start(), edge.end()].map(|v| {
-            let p = v.point();
-            [p.x, p.y, p.z]
-        });
-        let far = [0, 1, 2].map(|i| twice(ends[0][i], ends[1][i]));
-        let spline = NurbsCurve::new(knots(), vec![ends[0], far], None).unwrap();
-        let mut draft = body.edit();
-        draft
-            .attach_curve(id, Curve::Nurbs(Arc::new(spline)), interval)
-            .unwrap();
-        for f in body.faces() {
-            for u in &mut draft.face_mut(f.id()).unwrap().loops[0].uses {
-                if u.edge != id {
-                    continue;
-                }
-                let UseGeom::Pcurve { curve, interval: i } = &u.geom else {
-                    panic!("no pcurve")
-                };
-                let [p, q] = [i.min(), i.max()].map(|t| curve.point(t));
-                let net = vec![[p.x, p.y], [twice(p.x, q.x), twice(p.y, q.y)]];
-                let curve = NurbsCurve::new(knots(), net, None).unwrap();
-                let curve = Curve2::Nurbs(Arc::new(curve));
-                u.geom = UseGeom::Pcurve { curve, interval };
+        trimmed_ends_at_its_vertex(k, 0.0, None);
+    }
+}
+
+/// The control points written are not the ones the kernel evaluates: at this weight both
+/// numerators of z are 0, so its curve is at 0 and the document's 2e-5 mm above (t2, 1301F).
+#[test]
+fn a_spline_of_little_weight_ends_at_its_vertex_in_decimals() {
+    trimmed_ends_at_its_vertex(35, 2e-5, Some(vec![tiny(); 2]));
+}
+
+/// Writes a block with one edge a spline on the knots 1 and 1 + 2^-k, trimmed half way, its
+/// control points at the height `z`, and compares its end with its vertex.
+fn trimmed_ends_at_its_vertex(k: i32, z: f64, weights: Option<Vec<f64>>) {
+    let (b, t) = (1.0 + fmath::powi(2.0, -k), 1.0 + fmath::powi(2.0, -k - 1));
+    let knots = || KnotVector::new(1, vec![1.0, 1.0, b, b]).unwrap();
+    let interval = Extent1d::new(1.0, t).unwrap();
+    // On from `p` through `q`, as far again.
+    let twice = |p: f64, q: f64| p + 2.0 * (q - p);
+    let body = block([0.0; 3], [5.0; 3]);
+    let id = bodies::edge_at(&body, [2.5, 0.0, 0.0]);
+    let edge = body.edges().find(|e| e.id() == id).unwrap();
+    let ends = [edge.start(), edge.end()].map(|v| {
+        let p = v.point();
+        [p.x, p.y, p.z]
+    });
+    let far = [0, 1, 2].map(|i| twice(ends[0][i], ends[1][i]));
+    let net = [ends[0], far].map(|[x, y, _]| [x, y, z]).to_vec();
+    let spline = NurbsCurve::new(knots(), net, weights).unwrap();
+    let mut draft = body.edit();
+    draft
+        .attach_curve(id, Curve::Nurbs(Arc::new(spline)), interval)
+        .unwrap();
+    for f in body.faces() {
+        for u in &mut draft.face_mut(f.id()).unwrap().loops[0].uses {
+            if u.edge != id {
+                continue;
             }
+            let UseGeom::Pcurve { curve, interval: i } = &u.geom else {
+                panic!("no pcurve")
+            };
+            let [p, q] = [i.min(), i.max()].map(|t| curve.point(t));
+            let net = vec![[p.x, p.y], [twice(p.x, q.x), twice(p.y, q.y)]];
+            let curve = NurbsCurve::new(knots(), net, None).unwrap();
+            let curve = Curve2::Nurbs(Arc::new(curve));
+            u.geom = UseGeom::Pcurve { curve, interval };
         }
-        let accuracy = Accuracy::new(Length::from_mm(1e-10)).unwrap();
-        draft.edge_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
-            acc: accuracy,
-            basis: Basis::Measured,
-        }));
-        let body = draft.finish(&Document::default()).unwrap().0;
-        for unit in [LengthUnit::Millimetre, LengthUnit::Inch] {
-            let part = Part::new("trim", vec![Body::new("trim", &body)]);
-            let header = Header::default().in_unit(unit);
-            let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
-            let text = kept(&format!("trim-{k}-{unit:?}"), w.into_parts().0);
-            let root = Node::read(&text);
-            let doc = Doc::new(&root);
-            let core = root.named("Nurbs13Core")[0];
-            let all = &core.at("Knots").text;
-            let all: Vec<&str> = all.split(' ').collect();
-            let trim: Vec<&str> = core.given("domain").unwrap().split(' ').collect();
-            let [k0, k1, k2, k3, t0, t1] =
-                past_one([all[0], all[1], all[2], all[3], trim[0], trim[1]]);
-            assert_eq!([k0, k1, t0], [0; 3]);
-            assert_eq!(k2, k3);
-            let edge = root.named("Edge").into_iter();
-            let mut edge = edge.filter(|e| doc.to(e.at("Curve")).name == "Nurbs13");
-            let edge = edge.next().unwrap();
-            let says: f64 = edge.given("tolerance").unwrap().parse().unwrap();
-            let net = core.at("CPs").numbers();
-            let vertex = doc.vertex(edge.at("VertexEnd"));
-            for i in 0..3 {
-                // `t1 / k2` of the way: half, and what the decimals miss that by.
-                let way = net[3 + i] - net[i];
-                let missed = way * ((2 * t1 - k2) as f64 / (2 * k2) as f64);
-                let off = (net[i] + way / 2.0 - vertex[i] + missed).abs();
-                assert!(
-                    off <= says,
-                    "{k} {unit:?}: {off} mm or inches, {says} stated"
-                );
+    }
+    let accuracy = Accuracy::new(Length::from_mm(1e-10)).unwrap();
+    draft.edge_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: accuracy,
+        basis: Basis::Measured,
+    }));
+    let body = draft.finish(&Document::default()).unwrap().0;
+    for unit in [LengthUnit::Millimetre, LengthUnit::Inch] {
+        let part = Part::new("trim", vec![Body::new("trim", &body)]);
+        let header = Header::default().in_unit(unit);
+        let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
+        let text = kept(&format!("trim-{k}-{z}-{unit:?}"), w.into_parts().0);
+        let root = Node::read(&text);
+        let doc = Doc::new(&root);
+        let core = root.named("Nurbs13Core")[0];
+        let all = &core.at("Knots").text;
+        let all: Vec<&str> = all.split(' ').collect();
+        let trim: Vec<&str> = core.given("domain").unwrap().split(' ').collect();
+        let [k0, k1, k2, k3, t0, t1] = past_one([all[0], all[1], all[2], all[3], trim[0], trim[1]]);
+        assert_eq!([k0, k1, t0], [0; 3]);
+        assert_eq!(k2, k3);
+        let edge = root.named("Edge").into_iter();
+        let mut edge = edge.filter(|e| doc.to(e.at("Curve")).name == "Nurbs13");
+        let edge = edge.next().unwrap();
+        let says: f64 = edge.given("tolerance").unwrap().parse().unwrap();
+        let net = core.at("CPs").numbers();
+        let vertex = doc.vertex(edge.at("VertexEnd"));
+        for i in 0..3 {
+            // `t1 / k2` of the way: half, and what the decimals miss that by.
+            let way = net[3 + i] - net[i];
+            let missed = way * ((2 * t1 - k2) as f64 / (2 * k2) as f64);
+            let off = (net[i] + way / 2.0 - vertex[i] + missed).abs();
+            assert!(
+                off <= says,
+                "{k} {unit:?}: {off} mm or inches, {says} stated"
+            );
+        }
+    }
+}
+
+/// The same of a surface: the kernel's is flat at 0, with its edges, and the document's control
+/// points are 2e-5 mm above.
+#[test]
+fn a_surface_of_little_weight_is_as_near_its_edges_as_they_say() {
+    let ku = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = [[0.0, 0.0], [0.0, 10.0], [10.0, 0.0], [10.0, 10.0]].map(|[x, y]| [x, y, 2e-5]);
+    let net = Net::new(2, 2, net.to_vec()).unwrap();
+    let weights = Net::new(2, 2, vec![tiny(); 4]).unwrap();
+    let s = NurbsSurface::new(ku(), ku(), net, Some(weights)).unwrap();
+    let body = run(|cx| scx_make::nurbs_sheet(s, None, cx)).unwrap().body;
+    assert!(body.vertices().all(|v| v.point().z == 0.0));
+    for unit in [LengthUnit::Millimetre, LengthUnit::Inch] {
+        let part = Part::new("light", vec![Body::new("light", &body)]);
+        let header = Header::default().in_unit(unit);
+        let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
+        let root = Node::read(&kept(&format!("light-{unit:?}"), w.into_parts().0));
+        let doc = Doc::new(&root);
+        let heights = |n: &Node| n.at("CPs").numbers().into_iter().skip(2).step_by(3);
+        let face: Vec<f64> = heights(root.named("Nurbs23Core")[0]).collect();
+        let edges = root.named("Edge");
+        assert_eq!((face.len(), edges.len()), (4, 4));
+        for e in edges {
+            let says: f64 = e.given("tolerance").unwrap().parse().unwrap();
+            for v in ["VertexBeg", "VertexEnd"] {
+                let z = doc.vertex(e.at(v))[2];
+                for f in &face {
+                    assert!((f - z).abs() <= says, "{unit:?}: {f} {z}, {says} stated");
+                }
             }
         }
     }

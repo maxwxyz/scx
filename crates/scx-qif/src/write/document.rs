@@ -180,6 +180,7 @@ fn curve(x: &mut Xml<'_>, id: u32, c: &Curve) -> R {
             points,
             weights,
             domain,
+            off: _,
         } => whole(x, "Nurbs13", *domain, &|x| {
             x.0.leaf("Order", &order.to_string())?;
             x.parameters("Knots", knots)?;
