@@ -2,7 +2,7 @@ scx-step: read the saved views of a file: cameras, sections and what they show
 
 Part of #426
 
-Base: `claude/step-drawn-pmi` (stacked on it).
+Base: `claude/step-drawn-pmi` (#468, stacked on it), which needs #487.
 
 ## What changes
 
@@ -23,6 +23,7 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 - **Camera mapping:** the practice's text maps points into the view reference system; the 33 mappings the NIST files state go out of it. The check accepts both.
 - What many models or properties may share (an override's path and styles, a camera's name, a list of figures) is counted against a budget each time.
 - **What a view shows:** what the representations it maps list. Where a part's own shape is mapped and lists no body, as in most NIST files, all of the part's; where it is an assembly's, all of its components (9.4.2.3). A model that maps nothing, as the views of the AP203 files, says nothing and is not in the answer.
+- The import still reports saved views as `ImportWarning::Unused`, as the tests on `main` expect: it does not take them itself, and a caller who does not ask for them should know. The text of the warning's documentation now names the reader. If you want them out of the report, that is one list in `unused/kinds.rs`.
 - A section that does not read leaves the view without one and is listed.
 
 ## Limits
@@ -46,12 +47,12 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 ## Checks
 
-final: `ad242e74981fcb73c08bac58b942fbab5a50ff48`
+final: `6538a6d15d8c49dd9a12cdbe30cd68dc0db816fc`
 
-It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
+It contains `main` at `3d2378fa` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass. The whole crate passed at `7c508781`, before the last fix (992 passed, 0 failed, 11 ignored), and passes with that fix at the head of #478.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `cargo test -p scx-step --no-fail-fast` (the whole crate, with the NIST PMI corpus): 1317 passed, 0 failed, 9 ignored.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` and `cargo xtask lint`: clean at `cb8aa116`; after it only a doc comment and one line in the lock file of `scx-lab`.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
 

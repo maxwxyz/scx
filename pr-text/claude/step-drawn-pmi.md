@@ -2,7 +2,7 @@ scx-step: read the PMI a file draws: callouts, planes, links and placeholders
 
 Part of #426
 
-Base: `main`. The branch contains `claude/pmi-model-crate` (#445), `claude/step-tessellated-solids` (#466) and `claude/step-tessellated-items` (#487), which land first.
+Base: `main` at `3d2378fa`, with the PMI records as modules of `scx-step` (#445). **Needs #487** (`claude/step-tessellated-items`, still open): the branch contains it at `f543d422`, and with it #466 at `302c6d49`. Once #487 is on `main`, only this PR's own changes are left in the diff.
 
 ## What changes
 
@@ -16,7 +16,7 @@ Base: `main`. The branch contains `claude/pmi-model-crate` (#445), `claude/step-
 And for whoever shows them:
 
 - `Drawing::polylines` and `Drawing::areas`: every line, arcs too, as points, and every filled area as triangles, within a distance the caller chooses;
-- `pmi::Read::records_of`: the record of `pmi::read` a link names, through the entities each part's records were read from (`PartPmi::entities`, a new field; the records are as before), and `pmi::place_after` for its place once `on_bodies` has left some out;
+- `pmi::Read::records`: the part and the record that each entity a link can name was read as, from the ids `main` keeps (`PartPmi::ids`); once `on_bodies` has left some out, `PartOnBodies::ids` gives the places;
 - `Read::paths` and `Read::components`: the way to a component of an assembly that a callout is about, and its instances in the product tree; `instances_of` for the uses of a callout's own part;
 - `callouts::figures`: the lengths, areas, counts and centres a file states of each annotation, compared with what was read.
 
@@ -26,6 +26,7 @@ Changes outside the new module:
 
 - The walk from a shape aspect to its items is a loop. It was recursive, so a file with a chain of 200,000 composite aspects overflowed the stack of `pmi::read` on `main`.
 - The set a callout is drawn with is not listed as a mesh of the part.
+- Tessellated items that are read as meshes, and what they hold, are not reported as unused content.
 - An `INVISIBILITY` of a representation hides its items also where the representation is a complex instance or one with accuracy parameters. That of a draughting model does not: it is a view, and what it shows may be shown elsewhere.
 - The search of a style list for a colour looks at 4,096 parameters at most, so a long shared style is not walked to its end for each item.
 
@@ -37,16 +38,17 @@ Changes outside the new module:
 - A line spacing that is not positive reads as none, and a leader line of one point is kept, because NIST files have both.
 - The coordinates of a tessellated drawing are in the unit of the `TESSELLATED_SHAPE_REPRESENTATION` that lists it (recommended practice 4.1, 8.2), else the model's.
 - A callout belongs to the part its links lead to, else the one whose shape its models map, else the only part of its context.
+- The import still reports drawn annotations as `ImportWarning::Unused`, as the tests on `main` expect: it does not take them itself, and a caller who does not ask for them should know. The text of the warning's documentation now names the reader. If you want them out of the report, that is one list in `unused/kinds.rs`.
 - Links and placeholders written as complex instances read as simple ones do.
 - Points, triangles and linked items each have a budget for the whole read, and so have the entries of every list on the way (4,000,000), because many callouts may name one list. Each is asked before the list is walked.
 
 ## Limits
 
 - Text given as characters, symbols and pictures is listed, not read.
-- A link to a record that `pmi::read` does not read finds none: 23 of the NIST files' 999 links to dimensions, tolerances, datums and targets.
+- A link to a record that `pmi::read` does not read finds none: 19 of the NIST files' 999 links to dimensions, tolerances, datums and targets.
 - A file may state the area of the faces an annotation is about (`affected area`); that is not compared.
 - An aspect on a tessellated face is listed as `NotAnItem`.
-
+- `external::join` joins the bodies of external files, not their meshes (#487 beside #464); not changed here.
 - No NIST file has a callout on a component; that test is an assembly written by this crate.
 
 ## Checks of #426
@@ -69,12 +71,12 @@ The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callou
 
 ## Checks
 
-final: `45cc348b21b3f2a31e568bd5ddbba9b47d9f8793`
+final: `9b4002b0b22556ba92a54eebc9e67c04e430bdc0`
 
-It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
+It contains `main` at `3d2378fa` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step --test callouts` with the NIST PMI corpus: pass. The whole crate passed at `ed490317`, before the last fix (974 passed, 0 failed, 11 ignored), and passes with that fix at the head of #478.
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
+- `cargo test -p scx-step --no-fail-fast` (the whole crate, with the NIST PMI corpus): 1298 passed, 0 failed, 9 ignored.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` and `cargo xtask lint`: clean at `1f76c1f8`; after it only one line in the lock file of `scx-lab`.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.
 

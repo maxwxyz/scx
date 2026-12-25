@@ -2,7 +2,7 @@ scx-step: write drawn PMI: planes, callouts, placeholders and saved views
 
 Closes #426 together with #468 and #477
 
-Base: `claude/step-saved-views` (stacked on it). The branch also contains `claude/step-export-omitted` (#446, with #439), which lands first.
+Base: `claude/step-saved-views` (#477, stacked on it), which stands on #468 and needs #487.
 
 ## What changes
 
@@ -16,7 +16,9 @@ Base: `claude/step-saved-views` (stacked on it). The branch also contains `claud
 
 It is an option, as the face names are, so `Part` does not change. With none given the file is the same to the byte.
 
-Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in `scx-pmi-model` shares its sum with the count of the records that are held.
+`write_files` puts the drawn PMI of a part into the file that has the part, and that of an assembly into the structure file.
+
+Outside the new module: `Element` has a variant for drawn PMI.
 
 ## Decisions
 
@@ -24,6 +26,7 @@ Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in 
 - **What goes with what.** The callouts on a plane left out go with it. A placeholder goes alone where its callout is also drawn, and so does the mark of a default view. A placeholder for a PMI record that is left out goes too. A drawn callout stays when its record is left out; only the link goes, and is listed (`Omitted::DrawnLink`).
 - **Editions.** The file takes the lowest edition that holds its pieces: a placeholder asks for edition 3, a default view for edition 2. A lower edition named by the caller leaves them out or refuses. `MODEL_GEOMETRIC_VIEW` alone asks for no edition: in edition 1 a view's name is on its camera.
 - **Schema rules go before the practice's examples** where they differ: the style of an annotation plane, no style on the mapped shape, a placeholder for a datum linked to the `DATUM`, and draughting model names unique in the file.
+- **Records and drawings share the edition.** The validation properties `main` writes on tolerances and sizes ask for edition 2 themselves. A caller who wants edition 1 names it, which leaves those properties out and lists them (`Omitted::Check`), or turns them off with `without_validation()`.
 - **Each part has its own global draughting model.**
 - **Stated figures:** numbers of annotations and views, those of each view by kind, and the scale. The camera's mapping is not stated, because the practice's text and the NIST files disagree on its direction.
 
@@ -48,12 +51,16 @@ The other rows of the issue's table are in the two PRs below this one. All of th
 
 ## Checks
 
-final: `d72d8604f2027347bc1fdb2a084828f1afb33ab8`
+final: `80cb7899e802d58846492cbd7c3e57d70e30076b`
 
-It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
+It contains `main` at `3d2378fa` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the NIST PMI corpus): 1033 passed, 0 failed, 11 ignored.
-- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.
+- `cargo test -p scx-step --no-fail-fast` (the whole crate, with the NIST PMI corpus): 1332 passed, 0 failed, 9 ignored.
+- `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model -p scx-rig --no-fail-fast`: 196 passed, 0 failed.
+- `scx-lab`, whole: 280 passed, 0 failed, 2 ignored, without `tests/points.rs`: its `every_point_of_every_published_case_holds` was stopped by the 15 GB memory limit of the machine, the other 19 of that file passed. It does not use `scx-step`; `tests/step_round_trip.rs`, which does, passed.
+- `scx-difftest`: `t_step_replay`, the one test that uses `scx-step`, passed. The rest of the crate was not run to its end.
+- `scx-bench` and `scx-pin-record` use `scx-step` too, but need the pin, which was not there: not built.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` and `cargo xtask lint`: clean at `c338b05b`; after it only a doc comment and one line in the lock file of `scx-lab`.
 
 A plate with every form of drawn PMI reads back as given, and each callout finds the records it was written with, also after being written once more from what was read (`callouts_keep_their_records_from_file_to_file`). A section written on a box keeps the half its normal points to, both ways round. 32 broken inputs each give their cause and place: listed and left out by default, refused when asked. A file in a lower edition is the same to the byte as one written without the pieces that edition does not hold. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
 
