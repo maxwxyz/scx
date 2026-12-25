@@ -11,6 +11,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Exchange, Param};
+use scx_p21::units::{MissingUnits, UnitsFault};
 use scx_step::ReadOptions;
 use scx_step::callouts::{
     Arc, Callout, Drawing, LeaderEnd, LinkTo, MAX_CALLOUTS, MAX_ITEMS, MAX_POINTS, Read, Role,
@@ -494,6 +495,67 @@ fn a_tessellated_drawing_has_the_unit_of_its_own_representation() {
         let lengths: Vec<f64> = r.callouts[0].drawings.iter().map(Drawing::length).collect();
         assert!((lengths[0] - 76.2).abs() < 1e-12, "{lengths:?}");
         assert!((lengths[1] - 3.0).abs() < 1e-12, "{lengths:?}");
+    }
+}
+
+/// A tessellated drawing needs a length unit and no angle unit (Codex on #468): two points 3 in
+/// apart, moved by the set's own placement, read where the `TESSELLATED_SHAPE_REPRESENTATION`
+/// names inches alone, and where the model itself does. A trimmed circle beside it in the same
+/// context needs the angle, and is listed for it with its callout.
+#[test]
+fn a_tessellated_drawing_needs_no_angle_unit() {
+    let inch = "#90=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#91)) \
+         REPRESENTATION_CONTEXT('','') );\n\
+         #91=( CONVERSION_BASED_UNIT('INCH',#92) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #92=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#93);\n\
+         #93=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n";
+    let own = "#99=TESSELLATED_SHAPE_REPRESENTATION('',(#102),#90);\n";
+    for (listed, context, contents, width) in [
+        (own, "#5", "#102", 0.5),
+        (own, "$", "#102", 12.7),
+        ("", "#90", "#102", 12.7),
+        ("", "#90", "#102,#120", 12.7),
+    ] {
+        let ex = file(
+            AP242,
+            MM,
+            &format!(
+                "{inch}{listed}#100=DRAUGHTING_MODEL('',(#101),{context});\n\
+                 #101=DRAUGHTING_CALLOUT('c',({contents}));\n\
+                 #102=TESSELLATED_ANNOTATION_OCCURRENCE('c',(#110),#103);\n\
+                 #103=( GEOMETRIC_REPRESENTATION_ITEM() REPOSITIONED_TESSELLATED_ITEM(#106) \
+                 REPRESENTATION_ITEM('note') TESSELLATED_GEOMETRIC_SET((#104)) TESSELLATED_ITEM() );\n\
+                 #104=TESSELLATED_CURVE_SET('',#105,((1,2)));\n\
+                 #105=COORDINATES_LIST('',2,((0.,0.,0.),(3.,0.,0.)));\n\
+                 #106=AXIS2_PLACEMENT_3D('',#107,$,$);\n#107=CARTESIAN_POINT('',(1.,0.,0.));\n\
+                 #110=PRESENTATION_STYLE_ASSIGNMENT((#111));\n\
+                 #111=CURVE_STYLE('',$,POSITIVE_LENGTH_MEASURE(0.5),$);\n\
+                 #120=ANNOTATION_CURVE_OCCURRENCE('c',(),#121);\n\
+                 #121=TRIMMED_CURVE('',#122,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+                 #122=CIRCLE('',#106,1.);\n"
+            ),
+        );
+        let r = read(&ex, &ReadOptions::default());
+        let angle = MissingUnits {
+            length: false,
+            angle: true,
+        };
+        let missing = Skip::Units(UnitsFault::Missing(angle));
+        let want = if contents == "#102" {
+            vec![]
+        } else {
+            vec![(101, &missing)]
+        };
+        assert_eq!(why(&r), want, "{listed}{context}");
+        let [d] = &r.callouts[0].drawings[..] else {
+            panic!("{:?}", r.callouts)
+        };
+        let Stroke::Line(l) = &d.paths[0][0] else {
+            panic!()
+        };
+        near(l[0], [25.4, 0.0, 0.0]);
+        near(l[1], [101.6, 0.0, 0.0]);
+        assert!((d.look.width.unwrap() - width).abs() < 1e-12);
     }
 }
 

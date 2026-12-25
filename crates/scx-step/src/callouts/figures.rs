@@ -99,7 +99,7 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated> {
         left = less;
         let context = p.get(2).and_then(Param::as_ref_id);
         let figures = refs(p.get(1)).filter_map(|i| {
-            let figure = figure(ex, i, readers.get(context).ok().as_deref())?;
+            let figure = figure(ex, i, readers.lengths(context).ok())?;
             Some(Stated { on, figure })
         });
         out.extend(figures);
