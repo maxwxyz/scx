@@ -1,0 +1,1156 @@
+diff --git a/crates/scx-difftest/tests/diff/t_p21.rs b/crates/scx-difftest/tests/diff/t_p21.rs
+index f101172904..191198b191 100644
+--- a/crates/scx-difftest/tests/diff/t_p21.rs
++++ b/crates/scx-difftest/tests/diff/t_p21.rs
+@@ -861,11 +861,111 @@ struct PinUnits {
+     last_wins: usize,
+     /// A product read scx refuses for want of a length unit, which the pin reads in mm.
+     refused: usize,
+-    /// A length or plane angle `SI_UNIT` whose base is neither METRE nor RADIAN (scx `None`):
+-    /// the pin reads it as factor 1.
++    /// A length or plane angle whose size no record states, or a conversion of one (scx `None`):
++    /// the pin reads factor 1, or the conversion's number ([`guessed`]).
+     unknown_base: usize,
+ }
+ 
++/// The exchange with a size for every unit whose size no record states: the one the pin takes it
++/// for, 1 mm for a length and 1 rad for a plane angle. That is an `SI_UNIT` whose base is neither
++/// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). A prefix STEP does not define
++/// the pin takes for none. scx refuses such a unit, and a conversion of one; from this exchange it
++/// reads what the pin does in all that is in the unit.
++fn guessed(own: &x::Exchange) -> x::Exchange {
++    let sized = replaced(own, |_, e| guessed_unit(e));
++    replaced(&sized, |id, e| last_of_guessed(own, &sized, id, e))
++}
++
++/// `ex` with each instance `new` gives another for.
++fn replaced(
++    ex: &x::Exchange,
++    new: impl Fn(u64, &x::Instance) -> Option<x::Instance>,
++) -> x::Exchange {
++    let mut ex = ex.clone();
++    for s in &mut ex.sections {
++        let instances = (s.instances().iter())
++            .map(|(id, e)| (*id, new(*id, e).unwrap_or_else(|| e.clone())))
++            .collect();
++        *s = x::DataSection::new(s.params.clone(), instances).0;
++    }
++    ex
++}
++
++/// The context `e`, `#id`, where a guess in `sized` makes two different units of a kind of what
++/// `own`, the file, names one of: with the last of them alone, the one the pin keeps, so that what
++/// is read in it is compared. Two different units the file states stay. `None` for anything else.
++fn last_of_guessed(
++    own: &x::Exchange,
++    sized: &x::Exchange,
++    id: u64,
++    e: &x::Instance,
++) -> Option<x::Instance> {
++    use x::units::{Unit, UnitKind, context, unit_factor};
++    let listed = e
++        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
++        .first()?
++        .as_list()?;
++    let (file, read) = (context(own, id), context(sized, id));
++    let made = |file, read| file != Unit::Conflicting && read == Unit::Conflicting;
++    let kind = |p: &x::Param| Some(unit_factor(sized, p.as_ref_id()?)?.0);
++    let mut kept = listed.to_vec();
++    for (of, made) in [
++        (UnitKind::Length, made(file.length, read.length)),
++        (UnitKind::Angle, made(file.angle, read.angle)),
++    ] {
++        if made && let Some(last) = kept.iter().rfind(|p| kind(p) == Some(of)).cloned() {
++            kept.retain(|p| kind(p) != Some(of) || *p == last);
++        }
++    }
++    if kept.len() == listed.len() {
++        return None;
++    }
++    let mut records = e.records().to_vec();
++    for r in &mut records {
++        if r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT" {
++            r.params = vec![x::Param::List(kept.clone())];
++        }
++    }
++    Some(x::Instance::Complex(records))
++}
++
++/// The unit `e` of no stated size with the pin's; `None` for anything else.
++fn guessed_unit(e: &x::Instance) -> Option<x::Instance> {
++    let unit = |r: &x::Record| r.name.ends_with("_UNIT") && !r.name.ends_with("_WITH_UNIT");
++    let si = e.record("SI_UNIT");
++    let base = si.and_then(|p| p.get(1)?.as_enum());
++    let known = matches!(base, Some("METRE" | "RADIAN"));
++    let prefix = si.and_then(<[x::Param]>::first);
++    let stated = match prefix {
++        Some(p) => known && (*p == x::Param::Unset || p.as_enum().is_some_and(is_si_prefix)),
++        None => e.has("CONVERSION_BASED_UNIT"),
++    };
++    if stated || !e.records().iter().any(unit) {
++        return None;
++    }
++    let name = |n: &str| x::Param::Enum(n.into());
++    let one = match base {
++        Some(base) if known => vec![x::Param::Unset, name(base)],
++        _ if e.has("PLANE_ANGLE_UNIT") && !e.has("LENGTH_UNIT") => {
++            vec![x::Param::Unset, name("RADIAN")]
++        }
++        _ => vec![name("MILLI"), name("METRE")],
++    };
++    let mut records = e.records().to_vec();
++    records.retain(|r| r.name != "SI_UNIT");
++    records.push(x::Record::new("SI_UNIT", one));
++    Some(x::Instance::Complex(records))
++}
++
++/// Whether ISO 10303-41's `si_prefix` has `name`.
++fn is_si_prefix(name: &str) -> bool {
++    [
++        "EXA", "PETA", "TERA", "GIGA", "MEGA", "KILO", "HECTO", "DECA", "DECI", "CENTI", "MILLI",
++        "MICRO", "NANO", "PICO", "FEMTO", "ATTO",
++    ]
++    .contains(&name)
++}
++
+ /// The unit the pin reads where scx reads `u`: the file's, or the pin's default (millimetres,
+ /// radians: `default`, written out here at the comparison) where the file names none, counted
+ /// as the pin's defect. `None` for two different units, which has no pin value to compare (the
+@@ -932,14 +1032,22 @@ fn part42_x(ex: &x::Exchange, ids: &BTreeSet<u64>) -> Vec<(u64, String, Result<S
+     let ctx = ids
+         .iter()
+         .find(|id| ex.get(**id).unwrap().has("GLOBAL_UNIT_ASSIGNED_CONTEXT"));
+-    // The pin reads a missing unit as its default; the same is written out here, so both
+-    // readers read the geometry in the same units (a conflict names no unit: the default).
++    // The pin reads a missing unit as its default and the last of two different ones; the same is
++    // written out here, so both readers read the geometry in the same units.
+     let d = x::units::Units::default();
+     let units = ctx.map_or(d, |id| {
+         let c = x::units::context(ex, *id);
++        let last = |kind| {
++            let listed = ex.get(*id)?.record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
++            (listed.first()?.as_list()?.iter())
++                .filter_map(|u| x::units::unit_factor(ex, u.as_ref_id()?))
++                .rfind(|(k, _)| *k == kind)
++                .map(|(_, f)| f)
++        };
++        let size = |u: x::units::Unit, kind, d| u.named().or_else(|| last(kind)).unwrap_or(d);
+         x::units::Units {
+-            len: c.length.named().unwrap_or(d.len),
+-            ang: c.angle.named().unwrap_or(d.ang),
++            len: size(c.length, x::units::UnitKind::Length, d.len),
++            ang: size(c.angle, x::units::UnitKind::Angle, d.ang),
+         }
+     });
+     let mut r = x::part42::read::Reader::new(ex, units);
+@@ -1053,10 +1161,14 @@ fn product_x(
+ }
+ 
+ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
++    let (row_name, h) = row("file", text);
++    compare_read(name, text, pins().answer(&row_name, h, dec_file), c);
++}
++
++/// scx's read of `text` against the pin's, `os`.
++fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
+     let ox = x::parse(text);
+     let ox2 = x::parse(text);
+-    let (row_name, h) = row("file", text);
+-    let os: PinRead = pins().answer(&row_name, h, dec_file);
+     if fp_x(&ox) != fp_x(&ox2) {
+         c.files.unstable.push(name.to_owned());
+     }
+@@ -1095,28 +1207,32 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
+             format!("{name}: #{id}: scx {a:?}\n  pin hash {b:x}")
+         });
+     }
+-    let ex = &o.exchange;
++    // All that is read in a unit is compared with the size the pin guesses where none is stated.
++    let own = &o.exchange;
++    let ex = &guessed(own);
+     for id in &ids {
+         let e = ex.get(*id).unwrap();
+-        if e.records().iter().any(|r| r.name.ends_with("_UNIT")) {
+-            let a = x::units::unit_factor(ex, *id);
++        if own
++            .get(*id)
++            .unwrap()
++            .records()
++            .iter()
++            .any(|r| r.name.ends_with("_UNIT"))
++        {
++            let read = x::units::unit_factor(own, *id);
++            let a = read.or_else(|| x::units::unit_factor(ex, *id));
+             let kb: Option<(String, f64)> = p.units.get(id).cloned().flatten();
+             let ka = a.map(|(k, f)| (format!("{k:?}"), f));
+-            // scx refuses an SI length/angle unit of an unknown base; the pin reads factor 1.
+-            let unknown_base = ka.is_none()
+-                && kb.as_ref().is_some_and(|(k, f)| k != "Other" && *f == 1.0)
+-                && e.record("SI_UNIT").is_some();
+             let (same, near) = match (&ka, &kb) {
+-                _ if unknown_base => {
+-                    c.pin_units.unknown_base += 1;
+-                    (true, true)
+-                }
+                 (Some((k1, f1)), Some((k2, f2))) => {
+                     (k1 == k2 && same_f(*f1, *f2), k1 == k2 && close(*f1, *f2))
+                 }
+                 (None, None) => (true, true),
+                 _ => (false, false),
+             };
++            // scx refuses the unit: the pin's defect where the pin reads the guess, else a mismatch.
++            let guess = read.is_none() && a.is_some();
++            c.pin_units.unknown_base += usize::from(guess && (same || near));
+             c.units.take(same, near, || {
+                 format!("{name}: unit #{id}: scx {ka:?} pin {kb:?}")
+             });
+@@ -1230,6 +1346,185 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+     }
+ }
+ 
++/// A small part whose length unit is `#3`, an inch of 25.4 `#1`, and whose angle unit is `#6`, a
++/// degree of `#4`; `#8` is its uncertainty.
++fn small_part(length: &str, angle: &str, listed: &str, uncertainty_in: &str) -> String {
++    format!(
++        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
++         FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
++         ENDSEC;\nDATA;\n\
++         #1=(LENGTH_UNIT()NAMED_UNIT(*){length});\n\
++         #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\n\
++         #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));\n\
++         #4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT(){angle});\n\
++         #5=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#4);\n\
++         #6=(CONVERSION_BASED_UNIT('DEGREE',#5)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\n\
++         #7=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
++         #8=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.5),{uncertainty_in},'','');\n\
++         #9=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8))\
++         GLOBAL_UNIT_ASSIGNED_CONTEXT(({listed}))REPRESENTATION_CONTEXT('',''));\n\
++         #10=CARTESIAN_POINT('',(1.,2.,3.));\n#11=DIRECTION('',(0.,0.,1.));\n\
++         #12=DIRECTION('',(1.,0.,0.));\n#13=AXIS2_PLACEMENT_3D('',#10,#11,#12);\n\
++         #14=CIRCLE('',#13,2.);\n#15=CONICAL_SURFACE('',#13,2.,30.);\n\
++         #20=APPLICATION_CONTEXT('');\n#21=PRODUCT_CONTEXT('',#20,'mechanical');\n\
++         #22=PRODUCT('part','part','',(#21));\n#23=PRODUCT_DEFINITION_FORMATION('','',#22);\n\
++         #24=PRODUCT_DEFINITION_CONTEXT('part definition',#20,'design');\n\
++         #25=PRODUCT_DEFINITION('','',#23,#24);\n#26=PRODUCT_DEFINITION_SHAPE('','',#25);\n\
++         #27=SHAPE_REPRESENTATION('',(#13),#9);\n\
++         #28=SHAPE_DEFINITION_REPRESENTATION(#26,#27);\nENDSEC;\nEND-ISO-10303-21;\n"
++    )
++}
++
++/// What the pin reads of `text`, written out as its corpus record has no such file. It takes a unit
++/// of no stated size for 1 mm or 1 rad and an undefined SI prefix for none, so all that is read in
++/// one it reads as scx reads `stated`, the same part with that size stated; `context` is `#9`'s length unit, angle unit and
++/// uncertainty, given as numbers.
++fn pin_of(text: &str, stated: &str, context: (f64, f64, Option<f64>)) -> PinFile {
++    let canon = canon_x(&x::parse(text).unwrap());
++    let ex = x::parse(stated).unwrap().exchange;
++    let ids: BTreeSet<u64> = canon.instances.iter().map(|(id, _)| *id).collect();
++    let protocol = x::protocol::of_exchange(&ex);
++    let units = |id: &u64| {
++        let e = ex.get(*id).unwrap();
++        let unit = e.records().iter().any(|r| r.name.ends_with("_UNIT"));
++        unit.then(|| {
++            let f = x::units::unit_factor(&ex, *id);
++            (*id, f.map(|(k, f)| (format!("{k:?}"), f)))
++        })
++    };
++    PinFile {
++        canon: out_hash(&fingerprint(&canon)),
++        instances: (canon.instances.iter())
++            .map(|(id, r)| (*id, out_hash(&fingerprint(&Rec(r)))))
++            .collect(),
++        units: ids.iter().filter_map(units).collect(),
++        contexts: [(9, context)].into(),
++        protocol: (
++            protocol.protocol.to_string(),
++            protocol.doubt.as_ref().map(ToString::to_string),
++        ),
++        part42: (part42_x(&ex, &ids).iter())
++            .map(|(id, _, r)| (*id, hash_text(r)))
++            .collect(),
++        product: match product_x(&x::product::read(&ex), &mut PinUnits::default()) {
++            ProductRead::Whole { text, .. } => hash_text(&Ok(text)),
++            _ => panic!("the stated part's product is whole"),
++        },
++    }
++}
++
++const MM: &str = "SI_UNIT(.MILLI.,.METRE.)";
++const RAD: &str = "SI_UNIT($,.RADIAN.)";
++const BOGUS: &str = "SI_UNIT(.BOGUS.,.METRE.)";
++
++/// Every mismatch the comparison finds, by category.
++fn mismatches(c: &Corpus) -> Vec<String> {
++    [
++        &c.files,
++        &c.entities,
++        &c.units,
++        &c.contexts,
++        &c.protocols,
++        &c.part42,
++        &c.products,
++    ]
++    .iter()
++    .flat_map(|t| t.bad.iter().chain(&t.unstable).cloned())
++    .collect()
++}
++
++/// scx#292: scx refuses a unit of no stated size, and one converted from it, where the pin reads
++/// factor 1 and the conversion's number. That is the pin's defect, not a mismatch, in all that is
++/// read in the unit.
++#[test]
++fn p21_units_of_no_stated_size() {
++    let deg = 0.0174532925;
++    let (wibble, turn) = ("WIBBLE_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.TURN.)");
++    let bogus = "SI_UNIT(.BOGUS.,.RADIAN.)";
++    let mut bad = Vec::new();
++    // The sizes of `#1` and `#4`, the units listed, the uncertainty's unit; the pin's context.
++    for (length, angle, listed, unc, context) in [
++        // Stated: nothing to excuse.
++        (MM, RAD, "#3,#6", "#3", (25.4, deg, Some(12.7))),
++        // The unit itself, and a conversion of it.
++        (wibble, RAD, "#1,#6", "#1", (1.0, deg, Some(0.5))),
++        (wibble, RAD, "#3,#6", "#3", (25.4, deg, Some(12.7))),
++        (turn, RAD, "#3,#6", "#3", (25.4, deg, Some(12.7))),
++        (MM, wibble, "#3,#4", "#3", (25.4, 1.0, Some(12.7))),
++        (MM, wibble, "#3,#6", "#3", (25.4, deg, Some(12.7))),
++        (MM, turn, "#3,#6", "#3", (25.4, deg, Some(12.7))),
++        // A prefix STEP does not define.
++        (BOGUS, RAD, "#1,#6", "#1", (1000.0, deg, Some(500.0))),
++        (BOGUS, RAD, "#3,#6", "#3", (25400.0, deg, Some(12700.0))),
++        (MM, bogus, "#3,#4", "#3", (25.4, 1.0, Some(12.7))),
++        (MM, bogus, "#3,#6", "#3", (25.4, deg, Some(12.7))),
++        // Only the uncertainty's.
++        (wibble, RAD, "#7,#6", "#3", (1000.0, deg, Some(12.7))),
++        // Beside one that reads: the pin keeps the last.
++        (wibble, RAD, "#7,#3,#6", "#7", (25.4, deg, Some(500.0))),
++        (wibble, RAD, "#3,#7,#6", "#7", (1000.0, deg, Some(500.0))),
++        (turn, RAD, "#7,#1,#6", "#7", (1.0, deg, Some(500.0))),
++        (wibble, RAD, "#1,#3,#6", "#3", (25.4, deg, Some(12.7))),
++        (MM, turn, "#3,#6,#4", "#3", (25.4, 1.0, Some(12.7))),
++    ] {
++        let text = small_part(length, angle, listed, unc);
++        // The unit that the pin reads the geometry in, alone.
++        let last = (listed.replace("#7,#3", "#3").replace("#3,#7", "#7"))
++            .replace("#7,#1", "#1")
++            .replace("#1,#3", "#3")
++            .replace("#6,#4", "#4");
++        let size = if length == BOGUS {
++            "SI_UNIT($,.METRE.)"
++        } else {
++            MM
++        };
++        let stated = small_part(size, RAD, &last, unc);
++        let name = format!("{length} {angle} {listed} {unc}");
++        let pin = || pin_of(&text, &stated, context);
++        let mut c = Corpus::default();
++        compare_read(&name, &text, Ok(pin()), &mut c);
++        bad.extend(mismatches(&c));
++        // `#1` and `#3`, or `#4` and `#6`.
++        let guesses = if (length, angle) == (MM, RAD) { 0 } else { 2 };
++        assert_eq!(c.pin_units.unknown_base, guesses, "{name}");
++        // The guess is compared, not excused: another value is a mismatch and not counted as the
++        // pin's defect.
++        for (id, guess) in [(3, length != MM), (6, angle != RAD)] {
++            let mut other = pin();
++            other.units.get_mut(&id).unwrap().as_mut().unwrap().1 *= 2.0;
++            let mut c = Corpus::default();
++            compare_read(&name, &text, Ok(other), &mut c);
++            assert_eq!(c.units.bad.len(), 1, "{name}: twice the size of #{id}");
++            let left = guesses - usize::from(guess);
++            assert_eq!(c.pin_units.unknown_base, left, "{name}: twice #{id}");
++        }
++        // Nor is what is read in it: the context's length, angle and uncertainty, the product.
++        let (len, ang, unc) = context;
++        for wrong in [
++            (2.0 * len, ang, unc),
++            (len, 2.0 * ang, unc),
++            (len, ang, unc.map(|u| 2.0 * u)),
++        ] {
++            let mut other = pin();
++            other.contexts = [(9, wrong)].into();
++            let mut c = Corpus::default();
++            compare_read(&name, &text, Ok(other), &mut c);
++            assert_eq!(c.contexts.bad.len(), 1, "{name}: {wrong:?}");
++        }
++        let mut other = pin();
++        other.product = hash_text(&Err(()));
++        let mut c = Corpus::default();
++        compare_read(&name, &text, Ok(other), &mut c);
++        assert_eq!(c.products.bad.len(), 1, "{name}: no product");
++    }
++    assert!(
++        bad.is_empty(),
++        "{} mismatches:\n{}",
++        bad.len(),
++        bad.join("\n")
++    );
++}
++
+ #[test]
+ fn p21_corpus() {
+     let mut files = fixtures();
+@@ -1262,7 +1557,7 @@ fn p21_corpus() {
+         t.report(name);
+     }
+     println!(
+-        "difftest t_p21::corpus_pin_units: pin defects: {} missing units read as mm/rad, {} conflicting units read as the last, {} several uncertainties read as the last, {} products read where scx refuses for want of a length unit, {} SI units of an unknown base read as factor 1",
++        "difftest t_p21::corpus_pin_units: pin defects: {} missing units read as mm/rad, {} conflicting units read as the last, {} several uncertainties read as the last, {} products read where scx refuses for want of a length unit, {} units of no stated size, or converted from one, read as if it were 1",
+         c.pin_units.defaulted,
+         c.pin_units.conflicting,
+         c.pin_units.last_wins,
+diff --git a/crates/scx-p21/src/units.rs b/crates/scx-p21/src/units.rs
+index 59195c832e..3ac486ffb3 100644
+--- a/crates/scx-p21/src/units.rs
++++ b/crates/scx-p21/src/units.rs
+@@ -9,7 +9,9 @@
+ //
+ // Changed in solidcorex (research 74 §23): a unit the context does not name is `Unit::Missing`
+ // and two different ones `Unit::Conflicting`, not millimetres and radians; the uncertainty is the
+-// largest the context states, with a flag when it states several.
++// largest the context states, with a flag when it states several. A length or plane angle unit
++// whose size no record states has no factor, not 1 (scx#292), and neither has a unit whose SI
++// prefix STEP does not define; the length unit a context names keeps the pin's reading of it.
+ //
+ // A unit is a factor: millimetres per file length unit, radians per file plane angle unit. An
+ // SI unit is its prefix times its base (`METRE` = 1000 mm, `RADIAN` = 1 rad); a
+@@ -172,9 +174,10 @@ pub struct Context {
+     /// Each `UNCERTAINTY_MEASURE_WITH_UNIT` the context lists with a readable value: the value
+     /// and the factor of its unit (`None` when it names none that reads).
+     pub distances: Vec<(f64, Option<f64>)>,
+-    /// The last length unit the context lists whose `SI_UNIT` names a prefix STEP does not
++    /// The last length unit the context lists whose own `SI_UNIT` names a prefix STEP does not
+     /// define (read as no prefix, as the pin reads it; the pin's `units::length_unit_note`,
+-    /// #34933, says so, and so does the importer's warning).
++    /// #34933, says so, and so does the importer's warning). Any other unit with such a prefix, a
++    /// conversion of this one included, has no stated size.
+     pub unknown_prefix: Option<u64>,
+ }
+ 
+@@ -232,18 +235,39 @@ fn size(f: f64) -> bool {
+     f.is_finite() && f > 0.0
+ }
+ 
+-/// The factor of an SI prefix (`$` or an unknown prefix: 1).
+-fn si_prefix(p: Option<&Param>) -> f64 {
+-    p.and_then(prefix_factor).unwrap_or(1.0)
++/// The factor of an SI prefix (`$`: 1); `None` for one STEP does not define, which leaves the
++/// unit's size unstated.
++fn si_prefix(p: Option<&Param>) -> Option<f64> {
++    match p {
++        None | Some(Param::Unset) => Some(1.0),
++        Some(p) => prefix_factor(p),
++    }
+ }
+ 
+-/// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define: one
+-/// [`si_prefix`] reads as none.
++/// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define.
+ fn unknown_prefix(ex: &Exchange, id: u64) -> bool {
+     ex.get(id)
+         .and_then(|e| e.record("SI_UNIT"))
+-        .and_then(<[Param]>::first)
+-        .is_some_and(|p| !matches!(p, Param::Unset) && prefix_factor(p).is_none())
++        .is_some_and(|si| si_prefix(si.first()).is_none())
++}
++
++/// Length unit `#id` read as if it had no prefix, where its own `SI_UNIT` names one STEP does not
++/// define: how [`context`] reads the length unit it lists, and says so
++/// ([`Context::unknown_prefix`]).
++fn unprefixed_length(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
++    let e = ex.get(id).filter(|e| kind_of(e) == UnitKind::Length)?;
++    let (_, base) = si_base(e.record("SI_UNIT")?)?;
++    unknown_prefix(ex, id).then_some((UnitKind::Length, base))
++}
++
++/// What the base unit of an `SI_UNIT` measures, and its size in this reader's units; `None` for a
++/// base it does not know (a steradian, a gram, ...).
++fn si_base(si: &[Param]) -> Option<(UnitKind, f64)> {
++    match si.get(1).and_then(Param::as_enum)? {
++        "METRE" => Some((UnitKind::Length, 1000.0)),
++        "RADIAN" => Some((UnitKind::Angle, 1.0)),
++        _ => None,
++    }
+ }
+ 
+ /// The factor of an SI prefix STEP defines; `None` for any other parameter.
+@@ -281,8 +305,10 @@ pub enum UnitKind {
+ }
+ 
+ /// A unit's kind and size: millimetres for lengths, radians for plane angles (1 for anything
+-/// else, or a unit that cannot be read). `None` when `#id` is not an entity, is a length or
+-/// plane angle `SI_UNIT` whose base is not `METRE` or `RADIAN`, or is a `CONVERSION_BASED_UNIT`
++/// else whose size is not stated; nobody reads it). `None` when `#id` is not an entity, is a
++/// length or plane angle whose size is not stated (an `SI_UNIT` whose base is not `METRE` or
++/// `RADIAN` or whose prefix STEP does not define, a unit with neither an `SI_UNIT` nor a
++/// `CONVERSION_BASED_UNIT` record, a conversion of any of these), or is a `CONVERSION_BASED_UNIT`
+ /// whose measure cannot be read or is not finite and positive.
+ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
+     factor(ex, id, 0, false)
+@@ -291,9 +317,10 @@ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
+ /// The millimetres in length unit `#id`, when its size is stated: an `SI_UNIT` of the metre with
+ /// its prefix, or a `CONVERSION_BASED_UNIT` of such a length (the pin's `units::length_mm`, #25702).
+ /// `None` for a unit that is not a length, or one whose size is not stated (a
+-/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base, a conversion to
+-/// either), which [`unit_factor`] may still take as 1 so that geometry reads. A quantity that is
+-/// not geometry, such as a density, never guesses a size.
++/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base or a prefix STEP
++/// does not define, a conversion to any of these). Of these [`unit_factor`] still reads the length
++/// whose `SI_UNIT` names the radian, at that base's 1; a quantity that is not geometry, such as a
++/// density, does not.
+ #[must_use]
+ pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
+     match factor(ex, id, 0, true)? {
+@@ -318,7 +345,9 @@ fn grams_at(ex: &Exchange, id: u64, depth: usize) -> Option<f64> {
+         .get(id)
+         .filter(|e| e.has("MASS_UNIT") && depth <= MAX_CONVERSION_DEPTH)?;
+     if let Some(si) = e.record("SI_UNIT") {
+-        return (si.get(1).and_then(Param::as_enum) == Some("GRAM")).then(|| si_prefix(si.first()));
++        return (si.get(1).and_then(Param::as_enum) == Some("GRAM"))
++            .then(|| si_prefix(si.first()))
++            .flatten();
+     }
+     let cb = e.record("CONVERSION_BASED_UNIT")?;
+     let mp = measure_record(ex.get(cb.get(1)?.as_ref_id()?)?)?;
+@@ -335,39 +364,65 @@ fn measure_record(m: &Instance) -> Option<&[Param]> {
+         .map(|r| r.params.as_slice())
+ }
+ 
+-/// [`unit_factor`]; `strict` ([`length_mm`]): `None`, rather than 1, for a unit whose size is not
+-/// stated, for an `SI_UNIT` whose base is not its kind's (the metre for a length, the radian for
+-/// an angle), and for a conversion to a unit of another kind; and a conversion factor read from
+-/// its measure record wherever a complex factor lists it (the pin's `factor(.., strict)`). Not
+-/// strict, a complex factor is read from its first record, as geometry always has: reading it
+-/// otherwise would change the size of existing imports.
++/// [`unit_factor`]; `strict` ([`length_mm`]): `None`, rather than 1, for a unit of another kind
++/// whose size is not stated, for an `SI_UNIT` whose base is not its kind's (the metre for a
++/// length, the radian for an angle), and for a conversion to a unit of another kind; and a
++/// conversion factor read from its measure record wherever a complex factor lists it (the pin's
++/// `factor(.., strict)`). Not strict, a complex factor is read from its first record, as geometry
++/// always has: reading it otherwise would change the size of existing imports.
+ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKind, f64)> {
+-    if depth > MAX_CONVERSION_DEPTH {
+-        return None;
+-    }
+-    let e = ex.get(id)?;
+-    let kind = if e.has("LENGTH_UNIT") {
++    let r = reading(ex, id, depth, strict)?;
++    (r.stated || r.kind == UnitKind::Other && !strict).then_some((r.kind, r.factor))
++}
++
++/// The kind of the unit `e` by the record it has.
++fn kind_of(e: &Instance) -> UnitKind {
++    if e.has("LENGTH_UNIT") {
+         UnitKind::Length
+     } else if e.has("PLANE_ANGLE_UNIT") {
+         UnitKind::Angle
+     } else {
+         UnitKind::Other
++    }
++}
++
++/// What a unit's records say.
++struct Reading {
++    kind: UnitKind,
++    factor: f64,
++    /// Whether `factor` comes from the file alone. Not so where a unit, or the one it is a
++    /// conversion of, says nothing this reader knows of its size, or of its prefix: a 1 stands
++    /// for that.
++    stated: bool,
++}
++
++/// The records of unit `#id`, for [`factor`].
++fn reading(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<Reading> {
++    if depth > MAX_CONVERSION_DEPTH {
++        return None;
++    }
++    let e = ex.get(id)?;
++    let kind = kind_of(e);
++    let unstated = Reading {
++        kind,
++        factor: 1.0,
++        stated: false,
+     };
+     if let Some(si) = e.record("SI_UNIT") {
+-        let (of, base) = match si.get(1).and_then(Param::as_enum) {
+-            Some("METRE") => (UnitKind::Length, 1000.0),
+-            Some("RADIAN") => (UnitKind::Angle, 1.0),
+-            // A length or plane angle in a base this reader does not know has no factor to
+-            // guess; other kinds (steradian, mass, ...) carry a factor nobody reads.
+-            _ if kind != UnitKind::Other || strict => return None,
+-            _ => return Some((kind, 1.0)),
++        let Some((of, base)) = si_base(si) else {
++            return Some(unstated);
+         };
+         // A length unit naming the radian (or an angle unit naming the metre) has no size a
+         // quantity can trust; geometry reads the base's size.
+         if strict && of != kind {
+             return None;
+         }
+-        return Some((kind, si_prefix(si.first()) * base));
++        let prefix = si_prefix(si.first());
++        return Some(Reading {
++            kind,
++            factor: prefix.unwrap_or(1.0) * base,
++            stated: prefix.is_some(),
++        });
+     }
+     if let Some(cb) = e.record("CONVERSION_BASED_UNIT") {
+         let m = ex.get(cb.get(1)?.as_ref_id()?)?;
+@@ -377,14 +432,18 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
+             m.params()
+         };
+         let v = mp.first()?.as_f64()?;
+-        let (of, f) = factor(ex, mp.get(1)?.as_ref_id()?, depth + 1, strict)?;
+-        if strict && of != kind {
++        let of = reading(ex, mp.get(1)?.as_ref_id()?, depth + 1, strict)?;
++        if strict && of.kind != kind {
+             return None;
+         }
+-        let x = v * f;
+-        return (x.is_finite() && x > 0.0).then_some((kind, x));
++        let x = v * of.factor;
++        return (x.is_finite() && x > 0.0).then_some(Reading {
++            kind,
++            factor: x,
++            stated: of.stated,
++        });
+     }
+-    (!strict).then_some((kind, 1.0))
++    Some(unstated)
+ }
+ 
+ /// The units and uncertainty of the representation context `#id` (nothing named when `#id` is
+@@ -395,7 +454,7 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
+ /// several times alike), [`Unit::Conflicting`] for two different ones; a kind it names no
+ /// unit of is [`Unit::Missing`]. Each `UNCERTAINTY_MEASURE_WITH_UNIT` that
+ /// `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` lists with a readable value is kept for
+-/// [`Context::uncertainty`], unless its unit reads as another dimension than length (an angle
++/// [`Context::uncertainty`], unless its unit is of another dimension than length (an angle
+ /// uncertainty is no distance tolerance, as the pin's since #23899).
+ #[must_use]
+ pub fn context(ex: &Exchange, id: u64) -> Context {
+@@ -407,10 +466,10 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
+         .and_then(Param::as_list)
+     {
+         for uid in units.iter().filter_map(Param::as_ref_id) {
+-            if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) {
+-                c.unknown_prefix = unknown_prefix(ex, uid).then_some(uid);
++            if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) && unknown_prefix(ex, uid) {
++                c.unknown_prefix = Some(uid);
+             }
+-            match unit_factor(ex, uid) {
++            match unit_factor(ex, uid).or_else(|| unprefixed_length(ex, uid)) {
+                 Some((UnitKind::Length, f)) if size(f) => c.length.name(f),
+                 Some((UnitKind::Angle, f)) if size(f) => c.angle.name(f),
+                 _ => {}
+@@ -425,18 +484,17 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
+         for uid in unc.iter().filter_map(Param::as_ref_id) {
+             let Some(m) = ex.get(uid) else { continue };
+             if let Some(v) = m.params().first().and_then(Param::as_f64) {
+-                let f = match m
+-                    .params()
+-                    .get(1)
+-                    .and_then(Param::as_ref_id)
+-                    .and_then(|x| unit_factor(ex, x))
++                let unit = m.params().get(1).and_then(Param::as_ref_id);
++                // An angle or other dimension cannot describe a distance tolerance, whether or
++                // not its size reads.
++                if unit
++                    .and_then(|x| ex.get(x))
++                    .is_some_and(|u| kind_of(u) != UnitKind::Length)
+                 {
+-                    Some((UnitKind::Length, f)) => Some(f).filter(|f| size(*f)),
+-                    // An angle or other dimension cannot describe a distance tolerance.
+-                    Some(_) => continue,
+-                    None => None,
+-                };
+-                c.distances.push((v, f));
++                    continue;
++                }
++                let f = unit.and_then(|x| unit_factor(ex, x)).map(|(_, f)| f);
++                c.distances.push((v, f.filter(|f| size(*f))));
+             }
+         }
+     }
+@@ -690,6 +748,128 @@ mod tests {
+         );
+     }
+ 
++    /// scx#292: a length or plane angle unit whose size no record this reader knows states, or
++    /// which is a conversion of one, is no unit. It was read as 1 mm or 1 rad.
++    #[test]
++    fn a_unit_of_no_stated_size_is_missing() {
++        for (kind, base) in [("LENGTH_UNIT", "METRE"), ("PLANE_ANGLE_UNIT", "RADIAN")] {
++            for unit in [
++                format!("({kind}()NAMED_UNIT(*)WIBBLE_UNIT($,.{base}.))"),
++                format!("({kind}()NAMED_UNIT(*))"),
++                format!("(CONTEXT_DEPENDENT_UNIT('u'){kind}()NAMED_UNIT(*))"),
++            ] {
++                // `#1`, `#3` a conversion of it, and `#5` of the same with no record of its kind.
++                let other = unit.replace(&format!("{kind}()"), "");
++                let data = format!(
++                    "#1={unit};#2=MEASURE_WITH_UNIT(RATIO_MEASURE(25.4),#1);\
++                     #3=(CONVERSION_BASED_UNIT('INCH',#2){kind}()NAMED_UNIT(*));\
++                     #4=MEASURE_WITH_UNIT(RATIO_MEASURE(25.4),#6);#6={other};\
++                     #5=(CONVERSION_BASED_UNIT('INCH',#4){kind}()NAMED_UNIT(*));"
++                );
++                let ex = parse(&data);
++                for id in [1, 3, 5] {
++                    assert_eq!(unit_factor(&ex, id), None, "#{id} of {data}");
++                    assert_eq!(length_mm(&ex, id), None, "#{id} of {data}");
++                    let c = ctx(&data, &format!("#{id}"), "");
++                    assert_eq!(
++                        (c.length, c.angle),
++                        (Unit::Missing, Unit::Missing),
++                        "#{id} of {data}"
++                    );
++                }
++            }
++        }
++        // Another kind keeps its factor of 1, and a conversion of it the number it states.
++        let ex = parse(
++            "#1=(MASS_UNIT()NAMED_UNIT(*)WIBBLE_UNIT(.KILO.,.GRAM.));\
++             #2=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(0.45359237),#1);\
++             #3=(CONVERSION_BASED_UNIT('POUND',#2)MASS_UNIT()NAMED_UNIT(*));",
++        );
++        assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Other, 1.0)));
++        assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Other, 0.45359237)));
++    }
++
++    /// A prefix STEP does not define leaves the size unstated (scx#292): of the unit itself, of a
++    /// conversion of it, and of a mass. The length unit a context names is still read as if it had
++    /// none, and reported (`unknown_prefix`).
++    #[test]
++    fn an_undefined_si_prefix_states_no_size() {
++        let ex = parse(
++            "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
++             #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\
++             #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));\
++             #4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.BOGUS.,.RADIAN.));\
++             #5=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.5),#4);\
++             #6=(CONVERSION_BASED_UNIT('HALF',#5)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\
++             #7=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.GRAM.));\
++             #8=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(453.59237),#7);\
++             #9=(CONVERSION_BASED_UNIT('POUND',#8)MASS_UNIT()NAMED_UNIT(*));\
++             #10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT('MILLI',.METRE.));\
++             #11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(*,.METRE.));\
++             #12=(NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));",
++        );
++        // Of no kind this reader reads a size of.
++        assert_eq!(unit_factor(&ex, 12), Some((UnitKind::Other, 1000.0)));
++        for id in [1, 3, 4, 6, 10, 11] {
++            assert_eq!(unit_factor(&ex, id), None, "#{id}");
++            assert_eq!(factor(&ex, id, 0, true), None, "#{id}");
++        }
++        assert_eq!((grams(&ex, 7), grams(&ex, 9)), (None, None));
++        let read = |listed: &str, uncertainty: &str| {
++            let c = ctx(
++                &format!(
++                    "{MM}#4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.BOGUS.,.RADIAN.));\
++                     #5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
++                     #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);\
++                     #7=(CONVERSION_BASED_UNIT('INCH',#6)LENGTH_UNIT()NAMED_UNIT(*));\
++                     #20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.5),{uncertainty},'d','');"
++                ),
++                listed,
++                "#20",
++            );
++            (c.length, c.angle, c.unknown_prefix, c.distances)
++        };
++        let mm = Unit::Named(1.0);
++        let none = Unit::Missing;
++        // The angle, and the length as a conversion: missing, as any unit of no stated size.
++        assert_eq!(
++            read("#1,#4", "#1"),
++            (mm, none, None, vec![(0.5, Some(1.0))])
++        );
++        assert_eq!(read("#7", "#7"), (none, none, None, vec![(0.5, None)]));
++        // The uncertainty's unit alone: it is in the context's length unit.
++        assert_eq!(read("#1", "#5"), (mm, none, None, vec![(0.5, None)]));
++        // The context's own length unit: read as a metre, and named.
++        let metre = Unit::Named(1000.0);
++        assert_eq!(read("#5", "#5"), (metre, none, Some(5), vec![(0.5, None)]));
++    }
++
++    /// The context's length unit with an undefined prefix is named whatever length unit is listed
++    /// beside it (finding 5051135921): the same size with a prefix STEP defines, or a conversion of
++    /// that unit, which states no size, so that the size read is the named unit's alone.
++    #[test]
++    fn an_undefined_prefix_is_named_beside_another_length_unit() {
++        let units = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
++             #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);\
++             #7=(CONVERSION_BASED_UNIT('INCH',#6)LENGTH_UNIT()NAMED_UNIT(*));\
++             #8=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
++             #9=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.WIBBLE.,.METRE.));";
++        for (listed, named) in [
++            ("#5,#8", Some(5)),
++            ("#8,#5", Some(5)),
++            ("#5,#7", Some(5)),
++            ("#5,#9", Some(9)),
++            ("#8", None),
++        ] {
++            let c = ctx(units, listed, "");
++            assert_eq!(
++                (c.length, c.unknown_prefix),
++                (Unit::Named(1000.0), named),
++                "{listed}"
++            );
++        }
++    }
++
+     #[test]
+     fn two_different_units_conflict() {
+         let c = ctx(
+@@ -811,6 +991,18 @@ mod tests {
+             ctx(&data, "#1,#2,#3", "#21,#20").uncertainty(1.0).largest,
+             Some(1e-4)
+         );
++        // So is an angle whose unit cannot be read: it does not turn into a length.
++        for unit in ["WIBBLE_UNIT($,.RADIAN.)", "SI_UNIT($,.TURN.)"] {
++            let c = ctx(
++                &format!(
++                    "{MM}#4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT(){unit});\
++                     #21=UNCERTAINTY_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.1),#4,'angle','');"
++                ),
++                "#1,#2,#3",
++                "#21",
++            );
++            assert_eq!(c.uncertainty(1.0).largest, None, "{unit}");
++        }
+     }
+ 
+     #[test]
+diff --git a/crates/scx-step/src/report.rs b/crates/scx-step/src/report.rs
+index c1f02a6c96..6deb908eb4 100644
+--- a/crates/scx-step/src/report.rs
++++ b/crates/scx-step/src/report.rs
+@@ -102,7 +102,9 @@ pub enum ImportWarning {
+         representation: Option<u64>,
+     },
+     /// A context's length unit names an SI prefix STEP does not define; it is read as no
+-    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings).
++    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings). Any
++    /// other unit with such a prefix, a conversion of one included, has no stated size: a context
++    /// in it is refused ([`StepError::NoUnits`](crate::StepError::NoUnits)).
+     UnknownPrefix {
+         /// The representation (entity id) whose context it is; `None` for the file's unlisted
+         /// topology.
+diff --git a/crates/scx-step/tests/unknown_prefix.rs b/crates/scx-step/tests/unknown_prefix.rs
+new file mode 100644
+index 0000000000..6889e42245
+--- /dev/null
++++ b/crates/scx-step/tests/unknown_prefix.rs
+@@ -0,0 +1,88 @@
++// Written for solidcorex. Apache-2.0.
++//! An SI prefix STEP does not define leaves a unit without a stated size (scx#292), so a figure in
++//! such a unit is not read; it was read as if the unit had no prefix. The bodies of a file whose
++//! own units have one are in `unreadable_units.rs`.
++
++#![allow(clippy::unwrap_used)]
++
++use scx_p21::Exchange;
++use scx_step::validation::Quantity;
++use scx_step::{material, pmi::elements, validation};
++
++/// A part (`PRODUCT_DEFINITION` #12, its shape #13) that states its volume, 2.5 `length` cubed, its
++/// density, 7850 `mass` per `length` cubed, and the 3 `length` of the edges a datum (#40) is on.
++fn part(length: &str, mass: &str) -> Exchange {
++    let text = format!(
++        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','','');\n\
++         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
++         #1={length};\n#2={mass};\n\
++         #3=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
++         #5=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#3)) REPRESENTATION_CONTEXT('','3D') );\n\
++         #6=DERIVED_UNIT((#7));\n#7=DERIVED_UNIT_ELEMENT(#1,3.);\n\
++         #8=DERIVED_UNIT((#9,#14));\n#9=DERIVED_UNIT_ELEMENT(#2,1.);\n#14=DERIVED_UNIT_ELEMENT(#1,-3.);\n\
++         #10=PRODUCT('plate','plate','',());\n#11=PRODUCT_DEFINITION_FORMATION('','',#10);\n\
++         #12=PRODUCT_DEFINITION('design','',#11,$);\n#13=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
++         #20=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
++         #21=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(2.5),#6);\n\
++         #22=REPRESENTATION('',(#21),#5);\n#23=PROPERTY_DEFINITION_REPRESENTATION(#20,#22);\n\
++         #30=PROPERTY_DEFINITION('material property','density',#12);\n\
++         #31=MEASURE_REPRESENTATION_ITEM('density measure',POSITIVE_RATIO_MEASURE(7850.),#8);\n\
++         #32=REPRESENTATION('density',(#31),#5);\n#33=PROPERTY_DEFINITION_REPRESENTATION(#30,#32);\n\
++         #40=DATUM('','',#13,.F.,'A');\n#41=PROPERTY_DEFINITION('pmi validation property','',#40);\n\
++         #42=MEASURE_REPRESENTATION_ITEM('affected curve length',LENGTH_MEASURE(3.),#1);\n\
++         #43=REPRESENTATION('',(#42),#5);\n#44=PROPERTY_DEFINITION_REPRESENTATION(#41,#43);\n\
++         ENDSEC;\nEND-ISO-10303-21;\n"
++    );
++    scx_p21::parse(&text).unwrap().exchange
++}
++
++/// The volume (mm³), the density (g/cm³) and the edges' length (mm) read from `ex`.
++fn figures(ex: &Exchange) -> (Option<f64>, Option<f64>, Option<f64>) {
++    let volume = validation::read(ex).iter().find_map(|s| match s.quantity {
++        Quantity::Volume(v) => Some(v),
++        _ => None,
++    });
++    let density = material::read(ex).iter().find_map(|m| m.density);
++    let length = elements::stated(ex).iter().find_map(|s| s.length);
++    (volume, density, length)
++}
++
++const METRE: &str = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) )";
++const KILOGRAM: &str = "( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.GRAM.) )";
++
++/// Prefixes STEP defines, and none: 2.5 m³ is 2.5e9 mm³, 7850 kg/m³ is 7.85 g/cm³, 3 m is 3000 mm.
++#[test]
++fn a_figure_in_a_defined_prefix_is_read() {
++    let want = (Some(2.5e9), Some(7.85), Some(3000.0));
++    assert_eq!(figures(&part(METRE, KILOGRAM)), want);
++}
++
++/// The unit itself, and a conversion of it.
++#[test]
++fn a_figure_in_an_undefined_prefix_is_not_read() {
++    let metre = METRE.replace('$', ".BOGUS.");
++    let foot = format!(
++        "( CONVERSION_BASED_UNIT('FOOT',#50) LENGTH_UNIT() NAMED_UNIT(*) );\n\
++         #50=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.3048),#51);\n#51={metre}"
++    );
++    for length in [metre, foot] {
++        assert_eq!(
++            figures(&part(&length, KILOGRAM)),
++            (None, None, None),
++            "{length}"
++        );
++    }
++    // Only the density has a mass.
++    let gram = KILOGRAM.replace("KILO", "BOGUS");
++    let pound = format!(
++        "( CONVERSION_BASED_UNIT('POUND',#52) MASS_UNIT() NAMED_UNIT(*) );\n\
++         #52=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(0.45359237),#53);\n#53={gram}"
++    );
++    for mass in [gram, pound] {
++        assert_eq!(
++            figures(&part(METRE, &mass)),
++            (Some(2.5e9), None, Some(3000.0)),
++            "{mass}"
++        );
++    }
++}
+diff --git a/crates/scx-step/tests/unreadable_units.rs b/crates/scx-step/tests/unreadable_units.rs
+new file mode 100644
+index 0000000000..fa581c00b7
+--- /dev/null
++++ b/crates/scx-step/tests/unreadable_units.rs
+@@ -0,0 +1,173 @@
++// Written for solidcorex. Apache-2.0.
++//! A unit whose records scx cannot read has no size, so a file in it is refused or read in the
++//! units the caller assumes, and never read as millimetres or radians without a word
++//! (scx#292). The file is a 20 x 30 x 10 block scx writes, with its units' records replaced;
++//! the truth is 20 * 30 * 10 cubic length units.
++
++#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
++
++use scx_brep::Document;
++use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
++use scx_mass::{RelAccuracy, volume};
++use scx_num::budget::{Budget, Stop};
++use scx_num::error::ErrorKind;
++use scx_num::frame::Frame;
++use scx_num::units::Length;
++use scx_p21::parse;
++use scx_p21::units::Units;
++use scx_step::write::{Body, WriteOptions, write_bodies};
++use scx_step::{Import, MissingUnits, ReadOptions, StepError, import};
++
++/// The length and plane angle units as scx writes them.
++const MM: &str = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))";
++const RAD: &str = "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))";
++
++const LENGTH: MissingUnits = MissingUnits {
++    length: true,
++    angle: false,
++};
++
++fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
++    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
++    let mut scratch = Scratch::default();
++    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
++}
++
++/// The block's file in millimetres and radians, with no validation properties: they state the
++/// size once more, in units of their own.
++fn block() -> String {
++    let size = [20.0, 30.0, 10.0].map(Length::from_mm);
++    let doc = Document::default();
++    let body = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc))
++        .unwrap()
++        .body;
++    let options = WriteOptions::default().without_validation();
++    run(|cx| write_bodies("block", &[Body::new("block", &body)], &options, cx))
++        .unwrap()
++        .into_parts()
++        .0
++        .text
++}
++
++/// The block's file with the unit `old`, written once, replaced by `new`.
++fn block_with(old: &str, new: &str) -> String {
++    let text = block();
++    assert_eq!(text.matches(old).count(), 1, "{old} in\n{text}");
++    text.replace(old, new)
++}
++
++fn read(text: &str, opts: &ReadOptions) -> Result<Import, StepError> {
++    let ex = parse(text).unwrap().exchange;
++    run(|cx| import(&ex, opts, cx))
++}
++
++/// The volume of the file's one body.
++fn volume_of(i: &Import) -> f64 {
++    assert!(i.unbuilt.is_empty(), "{:?}", i.unbuilt);
++    let [built] = i.built.as_slice() else {
++        panic!("{} bodies", i.built.len());
++    };
++    assert_eq!(built.body.faces().len(), 6);
++    volume(
++        &built.body,
++        RelAccuracy::new(1e-9).unwrap(),
++        &mut Scratch::new(),
++        &mut Budget::unlimited(),
++        &Stop::new(),
++    )
++    .unwrap()
++    .value
++}
++
++fn assert_volume(got: f64, want: f64) {
++    assert!(
++        (got - want).abs() <= 1e-9 * want,
++        "{got} mm3 against {want}"
++    );
++}
++
++/// What `text`'s import is refused for.
++fn missing(text: &str) -> MissingUnits {
++    let e = match read(text, &ReadOptions::default()) {
++        Err(e) => e,
++        Ok(i) => panic!(
++            "read as {} mm3 with the report {:?}",
++            volume_of(&i),
++            i.read.report
++        ),
++    };
++    assert_eq!((e.kind(), e.name()), (ErrorKind::Refused, "no_units"));
++    match e {
++        StepError::NoUnits { missing, .. } => missing,
++        e => panic!("{e}"),
++    }
++}
++
++/// The units the tests replace read as the file states them.
++#[test]
++fn a_block_in_readable_units_is_its_size() {
++    let i = read(&block(), &ReadOptions::default()).unwrap();
++    assert_volume(volume_of(&i), 6000.0);
++    let metres = block_with(MM, "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) )");
++    let i = read(&metres, &ReadOptions::default()).unwrap();
++    assert_volume(volume_of(&i), 6000.0 * 1e9);
++}
++
++/// A length unit that states its size in a record scx does not know, in none, in a unit that
++/// has no size of its own, or as a conversion of such a unit. A prefix STEP does not define is
++/// such a record for the unit that is converted; on the context's own length unit it is read as
++/// none and named in the warnings (`synthetic.rs`).
++#[test]
++fn a_length_unit_that_cannot_be_read_is_refused() {
++    for unit in [
++        "( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT($,.METRE.) )",
++        "( LENGTH_UNIT() NAMED_UNIT(*) )",
++        "( CONTEXT_DEPENDENT_UNIT('block') LENGTH_UNIT() NAMED_UNIT(*) )",
++        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
++         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
++         #9002=( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT(.MILLI.,.METRE.) )",
++        // Not even known to be a length.
++        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
++         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
++         #9002=( NAMED_UNIT(*) WIBBLE_UNIT(.MILLI.,.METRE.) )",
++        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
++         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
++         #9002=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.WIBBLE.,.METRE.) )",
++    ] {
++        assert_eq!(missing(&block_with(MM, unit)), LENGTH, "{unit}");
++    }
++}
++
++/// The caller's way to read such a file: the units it assumes stand in, and the report says so.
++#[test]
++fn an_unreadable_length_unit_is_read_as_the_assumed_one_and_reported() {
++    let text = block_with(MM, "( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT($,.METRE.) )");
++    let metres = Units {
++        len: 1000.0,
++        ang: 1.0,
++    };
++    let i = read(&text, &ReadOptions::default().assuming_units(metres)).unwrap();
++    assert_volume(volume_of(&i), 6000.0 * 1e9);
++    let [assumed] = i.read.report.assumed.as_slice() else {
++        panic!("{:?}", i.read.report);
++    };
++    assert_eq!((assumed.units, assumed.which), (metres, LENGTH));
++}
++
++/// The plane angle unit is read by the same rule.
++#[test]
++fn a_plane_angle_unit_that_cannot_be_read_is_refused() {
++    let angle = MissingUnits {
++        length: false,
++        angle: true,
++    };
++    for unit in [
++        "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )",
++        "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )",
++        "( CONVERSION_BASED_UNIT('DEGREE',#9001) NAMED_UNIT(*) PLANE_ANGLE_UNIT() );\n\
++         #9001=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#9002);\n\
++         #9002=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )",
++    ] {
++        assert_eq!(missing(&block_with(RAD, unit)), angle, "{unit}");
++    }
++}
+diff --git a/docs/12-solidcore-bugs.md b/docs/12-solidcore-bugs.md
+index ac1c14b2d5..f235435d33 100644
+--- a/docs/12-solidcore-bugs.md
++++ b/docs/12-solidcore-bugs.md
+@@ -5894,8 +5894,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
+ - Input: `#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLY.,.METRE.) );` as a context's length unit (or as the mass or length unit of a density's `DERIVED_UNIT`).
+ - Truth: `.MILLY.` is not a value of ISO 10303-41 `si_prefix`; the file is invalid there and the unit's size is unknown. Only `$` (no prefix) is factor 1.
+ - solidcore (bbb1e5b47b, `solidcore-record` `step/units.rs::si_prefix` and `solidcore-step` `units.rs::si_prefix`): factor 1 ("`$` or an unknown prefix: 1"): the unit is read as a metre (and a density in it as if unprefixed).
+-- scx: the same, `scx-p21` `units.rs::si_prefix`, ported as written. Suggested follow-up (tier X unless a case needs it): an unrecognised prefix is a unit of unknown size: refused for geometry as an unknown length unit is, and a density in it not read (as `a_density_per_a_length_of_unknown_size_is_not_read`).
+-- Evidence: the two pin functions and scx's, side by side; no file in the corpora is known to carry such a prefix.
++- scx: the same as ported; since scx#292 a unit with an unrecognised prefix has no stated size. A plane angle unit and a conversion of any such unit are missing to geometry, as an unknown length unit is, and a density, a validation value or a PMI length in one is not read. The length unit a context itself names is still read as unprefixed, with `ImportWarning::UnknownPrefix` (pin #34933, ruled 12-20 in 04).
++- Evidence: the two pin functions and scx's, side by side; no file in the corpora is known to carry such a prefix. scx: `scx-p21` `units.rs::an_undefined_si_prefix_states_no_size`, `scx-step` `tests/unknown_prefix.rs` and `tests/unreadable_units.rs`.
+ - Seen: pin bbb1e5b47b.
+ 
+ ### `curve-cusp-split-at-sampled-least`
+diff --git a/docs/research/74-step6-idiom-prep.md b/docs/research/74-step6-idiom-prep.md
+index 3ec907d503..4c49dc51c7 100644
+--- a/docs/research/74-step6-idiom-prep.md
++++ b/docs/research/74-step6-idiom-prep.md
+@@ -2200,6 +2200,25 @@ unit) as equal and counts it as a new defect class, `unknown_base`, appended to
+ as the pin's default, which is 1 for both mm and rad). The pin corpus has no such unit, so the
+ count is 0 as the others are.
+ 
++### 23.7 Units with no size record (scx#292, 12-24)
++
++The rest of the same guess: a length or plane angle unit with neither an `SI_UNIT` nor a
++`CONVERSION_BASED_UNIT` record that reads (a record name scx does not know, a
++`CONTEXT_DEPENDENT_UNIT`, no record at all), and a conversion of such a unit, still took factor 1.
++A 20 x 30 x 10 block in metres whose `SI_UNIT` was spelled another way came in as 6000 mm³ with an
++empty report. `unit_factor` now returns `None` for these too, so the context says `Missing` and the
++import is refused with `NoUnits` or read in the units the caller assumes, which the report names.
++Refused rather than read with a warning, as §23.6 has it for an unknown base: the size is not known,
++and no guess of it is better than another. Kind `Other` keeps its factor, also through a conversion.
++
++An uncertainty whose unit is a plane angle (or any other kind) that does not read is left out, as
++one that reads is; it was taken for a length once its unit had no factor.
++
++difftest: `unknown_base` excused a unit the pin reads as 1, which a conversion of one is not (25.4 for
++an inch of it), nor what is read in it. The comparison now gives such a unit the pin's 1 mm or 1 rad
++and compares all that follows from it: unit, context, geometry and product. Of two different units
++the geometry takes the last, as the pin does. `p21_units_of_no_stated_size` has the cases.
++
+ ## 20. SU7 as built (11-27)
+ 
+ `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`
