@@ -162,7 +162,7 @@ fn of_a_usage_of_several_pieces_no_centre_is_compared() {
         .unwrap();
     let assembly = usage.params()[3].as_ref_id().unwrap();
     let start = text.find(&format!("#{id}=")).unwrap();
-    let line = &text[start..start + text[start..].find(';').unwrap() + 1];
+    let line = &text[start..=start + text[start..].find(';').unwrap()];
     let (inherited, designator) = (line[..line.len() - 2].split_once('(').unwrap().1)
         .rsplit_once(',')
         .unwrap();
