@@ -39,22 +39,23 @@
 //! rest of the circle off it between the two: `C` ends there as at any other point of `G`. On a `G`
 //! that is no plane nothing bounds the rest, so a step onto it short of the period ends `C` always.
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{PI, TAU};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
+use scx_num::trig::Trig;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::blend::Section;
-use scx_surface::{Closed, Surface};
+use scx_surface::{Closed, Plane, Surface};
 
 use super::Missed;
 use super::past_side::{HeldPair, Pair, fit_margin, foot_on};
@@ -374,44 +375,10 @@ impl Walk<'_> {
     /// somewhere between, which no fixed readings are sure to see (`q` is only within tolerance of
     /// `G`, so the farthest point is not half way).
     ///
-    /// The conic's signed distance to the plane is `D + A cos t + B sin t`, farthest at the ends of
-    /// the rest or where `t` is along `(A, B)` or against it. The ends were read as on `G` already
-    /// and are held to the tolerance with the rounding given; an extreme inside is held to it with
-    /// the rounding taken off, so that "on `G`" is never said of a rest that leaves it.
+    /// Decided by [`rest_on`], which says so only where it is sure.
     fn comes_back(&self, lap: &Lap) -> bool {
-        let Surface::Plane(g) = self.pair.g else {
-            return false;
-        };
-        let centre = match &lap.curve {
-            Curve::Circle(c) => c.frame().origin(),
-            Curve::Ellipse(c) => c.frame().origin(),
-            _ => return false,
-        };
-        let (o, n) = (g.frame().origin(), g.frame().z().as_vec());
-        let d = (centre - o).dot(n);
-        let a = (lap.curve.point(0.0) - centre).dot(n);
-        let b = (lap.curve.point(FRAC_PI_2) - centre).dot(n);
-        let far = fmath::hypot(a, b);
-        let large = (centre - Point3::ORIGIN).length() + (o - Point3::ORIGIN).length() + far;
-        let pad = 32.0 * f64::EPSILON * large;
-        let tol = self.pair.on_g_tol;
-
-        let rest = (TAU - lap.round.abs()).max(0.0).copysign(lap.round);
-        let (lo, hi) = (lap.at.min(lap.at + rest), lap.at.max(lap.at + rest));
-        let ends = [lo, hi].iter().all(|&t| {
-            let off = d + a * fmath::cos(t) + b * fmath::sin(t);
-            off.abs() <= tol + pad
-        });
-        // an extreme at `t`, or a whole turn from it, on the rest; one a rounding past an end counts
-        let slack = 32.0 * f64::EPSILON * TAU;
-        let inside = |t: f64| {
-            let first = t + TAU * ((lo - slack - t) / TAU).ceil();
-            first <= hi + slack
-        };
-        let top = fmath::atan2(b, a);
-        ends && [(top, d + far), (top + PI, d - far)]
-            .iter()
-            .all(|&(t, off)| !inside(t) || off.abs() + pad <= tol)
+        matches!(self.pair.g, Surface::Plane(g)
+            if rest_on(&lap.curve, lap.at, lap.round, g, self.pair.on_g_tol))
     }
 
     /// The points of `C` from `start`, the vertex, to its end on `F`, each with its ball's radius,
@@ -532,6 +499,71 @@ impl Walk<'_> {
         // a walk that ran out of steps, or stopped inside F, has not seen all of C
         Ok((ended && walked.len() >= 2).then_some(walked))
     }
+}
+
+/// Whether the rest of the conic `c`, from the parameter `at`, `round` of its period walked, on the
+/// same way to where it began, stays within `tol` of the plane `g`. `false` for another curve, and
+/// wherever rounding leaves it open.
+///
+/// About the rest's middle `m`, `s` from it, the conic's signed distance to the plane is
+/// `D + A cos s + B sin s` over `[-h, h]`: farthest at its two ends, or at `D + |(A, B)|` and
+/// `D - |(A, B)|` where the angle of `(A, B)`, or of `(-A, -B)`, falls in it. All of it is in
+/// outward intervals from the stored radii, axes and origins, as the products in `A` and `B` can
+/// cancel to far less than their own rounding. An extreme counts unless its angle surely lies
+/// outside. (Angles from the middle, as an interval's angle is lost where it meets the cut at a
+/// half turn, which the conic's own zero may put at the vertex.)
+fn rest_on(c: &Curve, at: f64, round: f64, g: &Plane, tol: f64) -> bool {
+    let (frame, rx, ry) = match c {
+        Curve::Circle(c) => {
+            let r = c.radius().mm();
+            (c.frame(), r, r * c.sense().sign())
+        }
+        Curve::Ellipse(c) => (
+            c.frame(),
+            c.semi_x().mm(),
+            c.semi_y().mm() * c.sense().sign(),
+        ),
+        _ => return false,
+    };
+    let ivl = |v: Vec3| v.map(Ivl::from);
+    let n = ivl(g.frame().z().as_vec());
+    let along_x = ivl(frame.x().as_vec()).dot(n) * Ivl::from(rx);
+    let along_y = ivl(frame.y().as_vec()).dot(n) * Ivl::from(ry);
+    let from_g = frame.origin().map(Ivl::from) - g.frame().origin().map(Ivl::from);
+    let d = from_g.dot(n);
+
+    let rest = (TAU - round.abs()).max(0.0).copysign(round);
+    let half = 0.5 * rest.abs();
+    // the rounding of `round`, a sum of up to `WALK_STEPS` turns, of `at` and of the middle
+    let slack = 64.0 * f64::EPSILON * TAU;
+    let half = Ivl::new((half - slack).max(0.0), half + slack);
+    let (sin_m, cos_m) = Ivl::from(at + 0.5 * rest).sin_cos();
+    let a = along_x * cos_m + along_y * sin_m;
+    let b = along_y * cos_m - along_x * sin_m;
+    let on = |off: Ivl| off.is_finite() && off.mag() <= tol;
+
+    let (sin_h, cos_h) = half.sin_cos();
+    let (even, odd) = (d + a * cos_h, b * sin_h);
+    if !(on(even + odd) && on(even - odd)) {
+        return false;
+    }
+    let far = (a.square() + b.square()).sqrt();
+    let outside = |a: Ivl| least_angle(a, b) > half.hi;
+    (outside(a) || on(d + far)) && (outside(-a) || on(d - far))
+}
+
+/// At most the size of the angle between `(a, b)` and the first axis, for every pair in the two
+/// intervals: 0 where they leave it open.
+fn least_angle(a: Ivl, b: Ivl) -> f64 {
+    let b = Ivl::new(b.mig(), b.mag());
+    let angle = if a.is_positive() || b.is_positive() {
+        Ivl::atan2(b, a)
+    } else if (-a).is_positive() {
+        Ivl::new(PI.next_down(), PI.next_up()) - Ivl::atan2(b, -a)
+    } else {
+        return 0.0;
+    };
+    if angle.is_finite() { angle.lo } else { 0.0 }
 }
 
 /// Whether rail `k` of `run` leaves its support's face on the end face's surface `e` at the
@@ -779,6 +811,8 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_curve::Circle;
+    use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::UnitVec3;
@@ -917,6 +951,64 @@ mod tests {
             let step = r * fmath::tan(turn);
             let points = walked(&body, &e, Point3::ORIGIN, step, 1e-6);
             assert!(points.is_none(), "{short}: {points:?}");
+        }
+    }
+
+    /// Row `PF9007`: the wall's plane stands nearly along the circle's axis x, so that the products
+    /// in the distance's amplitude, as large as the radius, cancel to a hundredth or less, and with
+    /// them went the rounding allowed for. The circle stands `off` at angle 0, a hair over the
+    /// tolerance of 1e-5 (exact fractions of the stored numbers), and on the plane at both ends of
+    /// the rest: it leaves the wall. Over a tolerance a thousandth larger it does not.
+    #[test]
+    fn a_rest_whose_distance_cancels_is_not_said_to_stay() {
+        let v = Vec3::new;
+        let rows = [
+            (
+                1_048_576.0,
+                0.017_634_362_356_841_564,
+                [0.600_000_008_08, 0.799_999_993_940_000_1],
+                0.043_459_906_395_578_424,
+            ),
+            (
+                1.0,
+                0.000_316_915_408_836_124_54,
+                [0.600_160_147_974_918_1, 0.799_879_863_968_786_5],
+                0.317_400_423_227_891_5,
+            ),
+        ];
+        let frame = Frame::from_axes(Point3::ORIGIN, v(0.8, -0.6, 0.0), v(0.6, 0.8, 0.0)).unwrap();
+        for (r, x, [nx, ny], t) in rows {
+            let circle =
+                Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
+            let at = Point3::new(x, 0.0, 0.0);
+            let wall = Plane::new(Frame::from_axes(at, Vec3::Z, v(nx, ny, 0.0)).unwrap());
+            for way in [1.0, -1.0] {
+                let from = if way > 0.0 { TAU - t } else { t };
+                let on = |tol| rest_on(&circle, from, way * (TAU - 2.0 * t), &wall, tol);
+                assert!(!on(1e-5), "{r} {way}");
+                assert!(on(1.001e-5), "{r} {way}");
+            }
+        }
+    }
+
+    /// Row `PF9007`: a circle that touches the wall is on it to the end wherever its own zero angle
+    /// lies, the vertex at a half turn from it among them, walked either way.
+    #[test]
+    fn a_tangent_rest_stays_wherever_the_circle_starts() {
+        let wall = Plane::new(Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap());
+        let (r, short) = (0.3, 1e-3);
+        for i in 0..16 {
+            let zero = f64::from(i) * PI / 8.0;
+            let x = Vec3::new(fmath::cos(zero), fmath::sin(zero), 0.0);
+            let frame = Frame::new(Point3::new(r, 0.0, 0.0), Vec3::Z, x).unwrap();
+            let circle =
+                Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
+            for way in [1.0, -1.0] {
+                let at = PI - zero - way * short;
+                let on = |tol| rest_on(&circle, at, way * (TAU - short), &wall, tol);
+                // 1.5e-7 off at the hit
+                assert!(on(1e-6) && !on(1e-7), "{i} {way}");
+            }
         }
     }
 }
