@@ -8,6 +8,10 @@
 //! - **What a body is.** Closed shells of a `Body` are a solid, the one of form `OUTER` (or the
 //!   first) outside and the others its voids, unless the body is a `SHEET`. Open shells, and
 //!   faces of a body without shells, are sheets.
+//! - **Pieces.** The build makes a body of each part that hangs together. A `Body` whose shells
+//!   do not is several [`ModelBody`]s of its number and name.
+//! - **Several parts.** Only one is read. Its bodies are those it lists; where the document has
+//!   one part alone, all are its own.
 //! - **Sides.** QIF's loops run counter-clockwise about the surface's own normal, STEP's about
 //!   the face's: a turned face has its bounds turned.
 //! - **Curves in a surface's parameters** (`Curve12`) are passed over; the build makes its own.
@@ -49,7 +53,7 @@ pub struct Model {
     pub number: String,
     /// Its version.
     pub version: String,
-    /// Its bodies, in the document's order.
+    /// Its bodies, in the document's order. A `Body` in several pieces is one for each.
     pub bodies: Vec<ModelBody>,
     /// What is required of it, on the items of [`bodies`](Self::bodies), with the designators and
     /// identifiers of the records.
@@ -67,7 +71,7 @@ pub struct Model {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ModelBody {
-    /// Its number.
+    /// The number of its `Body`, which the other pieces of that have too.
     pub id: u32,
     /// Its name (`label`).
     pub name: String,
@@ -148,7 +152,7 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         .uuid()?;
     let mut d = Document::new(tree.by_id()?, Units::read(root, opts.assume_units)?);
     let mut skipped = Vec::new();
-    let part = the_part(&mut d, root, &mut skipped);
+    let (part, foreign) = the_part(&mut d, root, &mut skipped);
     let text = |path: &[&str]| {
         part.and_then(|p| p.find(path))
             .map_or_else(String::new, |e| e.text().to_owned())
@@ -171,7 +175,18 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         skipped,
         passed_over,
     };
-    // One part has the document's bodies, whether it lists them or not.
+    // One part has the document's bodies, whether it lists them or not. Of several each has
+    // those it lists.
+    let listed: Option<BTreeSet<u32>> = match (part, &foreign) {
+        (Some(p), Some(_)) => Some(
+            d.list(p, "BodyIds")
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        ),
+        _ => None,
+    };
+    let foreign = foreign.unwrap_or_default();
     let mut used = BTreeSet::new();
     for b in root
         .find(&["Product", "TopologySet", "BodySet"])
@@ -179,7 +194,19 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         .flat_map(At::children)
     {
         let index = out.bodies.len();
-        match body(&mut d, b, index, &mut used, opts, cx) {
+        let id = b.id().ok();
+        if id.is_some_and(|id| foreign.contains(&id)) {
+            continue;
+        }
+        let owned = listed
+            .as_ref()
+            .is_none_or(|l| id.is_some_and(|id| l.contains(&id)));
+        let read = if owned {
+            body(&mut d, b, index, &mut used, opts, cx)
+        } else {
+            Err(Unread::Unowned)
+        };
+        match read {
             Ok(b) => out.bodies.extend(b),
             Err(why) => out.skipped.push(NotRead {
                 id: b.id().ok(),
@@ -188,18 +215,21 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
             }),
         }
     }
-    requirements::read(&mut d, root, &mut out);
+    requirements::read(&mut d, root, &foreign, &mut out);
     Ok(out)
 }
 
 /// The document's part: the one `RootPart` names, or else the first. Others are named as not
-/// read.
+/// read, and where there are any, the numbers of what only they list come with it: bodies,
+/// characteristics, datums and targets.
 fn the_part<'t, 'a>(
     d: &mut Document<'t, 'a>,
     root: At<'t, 'a>,
     skipped: &mut Vec<NotRead>,
-) -> Option<At<'t, 'a>> {
-    let product = root.child("Product")?;
+) -> (Option<At<'t, 'a>>, Option<BTreeSet<u32>>) {
+    let Some(product) = root.child("Product") else {
+        return (None, None);
+    };
     let named = d
         .named(product, "RootPart")
         .ok()
@@ -210,20 +240,42 @@ fn the_part<'t, 'a>(
         .into_iter()
         .flat_map(At::children)
         .collect();
-    let part = parts
+    let Some(part) = parts
         .iter()
         .find(|p| named.is_some() && p.id().ok() == named)
         .or_else(|| parts.first())
-        .copied()?;
+        .copied()
+    else {
+        return (None, None);
+    };
     let own = part.id().ok();
+    let mut lists = |p: At<'t, 'a>| -> Vec<u32> {
+        [
+            "BodyIds",
+            "CharacteristicNominalIds",
+            "DatumDefinitionIds",
+            "DatumTargetDefinitionIds",
+        ]
+        .iter()
+        .flat_map(|name| d.list(p, name).unwrap_or_default())
+        .collect()
+    };
+    let mut foreign = BTreeSet::new();
     for p in parts.iter().filter(|p| p.id().ok() != own) {
+        foreign.extend(lists(*p));
         skipped.push(NotRead {
             id: p.id().ok(),
             element: p.name().to_owned(),
             why: Unread::kind_of(*p),
         });
     }
-    Some(part)
+    if parts.len() == 1 {
+        return (Some(part), None);
+    }
+    for id in lists(part) {
+        foreign.remove(&id);
+    }
+    (Some(part), Some(foreign))
 }
 
 /// A body restated: its exchange, and the STEP ids of its faces, edges and vertices by number.
@@ -240,7 +292,8 @@ struct Restated<'t, 'a> {
     tolerance: f64,
 }
 
-/// The body `b`, or `None` for one without faces (wires and points beside a part).
+/// The body `b`, one for each piece the build makes of it; none for one without faces (wires
+/// and points beside a part). The first is the part's body `index`.
 fn body<'t, 'a>(
     d: &mut Document<'t, 'a>,
     b: At<'t, 'a>,
@@ -248,7 +301,7 @@ fn body<'t, 'a>(
     used: &mut BTreeSet<u32>,
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
-) -> R<Option<ModelBody>> {
+) -> R<Vec<ModelBody>> {
     let id = b.id().map_err(|_| Unread::Number)?;
     if b.child("Transform").is_some() {
         return Err(Unread::Transform);
@@ -289,14 +342,14 @@ fn body<'t, 'a>(
             ids.push(x.face(d, f, false, used)?);
         }
         if ids.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let step = x.simple("OPEN_SHELL", vec![text(""), refs(&ids)])?;
         shells.push((None, false, false, step));
     }
     let name = b.given("label").unwrap_or_default().to_owned();
     let solid = !sheet && shells.iter().all(|s| s.1);
-    let entity = if solid {
+    let items = if solid {
         let outer = shells.iter().position(|s| s.2).unwrap_or(0);
         let voids: Vec<u64> = shells
             .iter()
@@ -306,7 +359,7 @@ fn body<'t, 'a>(
             .collect();
         let outer = shells.get(outer).map(|s| s.3).ok_or(Unread::NoItems)?;
         if voids.is_empty() {
-            x.simple("MANIFOLD_SOLID_BREP", vec![text(&name), Param::Ref(outer)])?
+            vec![x.simple("MANIFOLD_SOLID_BREP", vec![text(&name), Param::Ref(outer)])?]
         } else {
             let mut oriented = Vec::with_capacity(voids.len());
             for v in voids {
@@ -315,17 +368,33 @@ fn body<'t, 'a>(
                     vec![text(""), Param::Derived, Param::Ref(v), boolean(true)],
                 )?);
             }
-            x.simple(
+            vec![x.simple(
                 "BREP_WITH_VOIDS",
                 vec![text(&name), Param::Ref(outer), refs(&oriented)],
-            )?
+            )?]
         }
     } else {
-        let ids: Vec<u64> = shells.iter().map(|s| s.3).collect();
-        x.simple("SHELL_BASED_SURFACE_MODEL", vec![text(&name), refs(&ids)])?
+        // A model of closed and open shells would have its closed ones read as solids, sheet or
+        // not: each closed one is a model of its own then, and the open ones are another.
+        let of = |closed: bool| -> Vec<u64> {
+            let own = shells.iter().filter(|s| s.1 == closed);
+            own.map(|s| s.3).collect()
+        };
+        let (closed, open) = (of(true), of(false));
+        let models: Vec<Vec<u64>> = if open.is_empty() {
+            vec![closed]
+        } else {
+            closed.iter().map(|s| vec![*s]).chain([open]).collect()
+        };
+        let mut items = Vec::with_capacity(models.len());
+        for m in models {
+            let model = vec![text(&name), refs(&m)];
+            items.push(x.simple("SHELL_BASED_SURFACE_MODEL", model)?);
+        }
+        items
     };
     let accuracy = x.tolerance.clamp(ACCURACY, MAX_ACCURACY);
-    let exchange = product(&mut x, entity, solid, accuracy)
+    let exchange = product(&mut x, &items, solid, accuracy)
         .map(|()| std::mem::take(&mut x.w))
         .map(|w| Exchange::new(header(), w.finish(None)))
         .map_err(refused)?;
@@ -338,9 +407,20 @@ fn body<'t, 'a>(
     if let Some(u) = import.unbuilt.pop() {
         return Err(Unread::Unbuilt(Box::new(u.why)));
     }
-    let built = import.built.pop().ok_or(Unread::NoItems)?;
-    let shells = shells.iter().filter_map(|s| s.0);
-    Ok(Some(x.finish(d, id, name, index, built, shells)?))
+    if import.built.is_empty() {
+        return Err(Unread::NoItems);
+    }
+    let shells: Vec<u32> = shells.iter().filter_map(|s| s.0).collect();
+    let uuids = x.identifiers()?;
+    import
+        .built
+        .into_iter()
+        .enumerate()
+        .map(|(k, built)| {
+            let name = d.copy(&name)?;
+            Ok(x.finish(d, (id, index + k), name, built, &shells, &uuids))
+        })
+        .collect()
 }
 
 /// The element `id` of the kind `kind`, which no other uses.
@@ -547,16 +627,28 @@ impl<'t, 'a> Restated<'t, 'a> {
         Ok(())
     }
 
-    /// The body built, with its entities by number and their identifiers.
+    /// The identifiers of the elements that have one, by their numbers.
+    fn identifiers(&self) -> R<BTreeMap<u32, Uuid>> {
+        let mut out = BTreeMap::new();
+        for e in &self.marked {
+            if let Some(uuid) = persistent(*e)? {
+                out.insert(e.id().map_err(|_| Unread::Number)?, uuid);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The piece `built`, the part's body `body`, of the `Body` numbered `id`, with its entities
+    /// by number and their identifiers.
     fn finish(
-        self,
+        &self,
         d: &Document<'t, 'a>,
-        id: u32,
+        (id, body): (u32, usize),
         name: String,
-        body: usize,
         built: Built,
-        shells: impl Iterator<Item = u32>,
-    ) -> R<ModelBody> {
+        shells: &[u32],
+        uuids: &BTreeMap<u32, Uuid>,
+    ) -> ModelBody {
         let b = &built.body;
         let mut entities: Vec<EntityId> = Vec::new();
         let mut add = |entity, id| entities.push(EntityId { body, entity, id });
@@ -601,7 +693,7 @@ impl<'t, 'a> Restated<'t, 'a> {
                 }
             }
         }
-        for s in shells {
+        for &s in shells {
             let first = d
                 .by_id
                 .get(&s)
@@ -617,12 +709,6 @@ impl<'t, 'a> Restated<'t, 'a> {
         if let Some(r) = b.regions().find(|r| r.is_solid()) {
             add(Entity::Region(r.id()), id);
         }
-        let mut uuids = BTreeMap::new();
-        for e in &self.marked {
-            if let Some(uuid) = persistent(*e)? {
-                uuids.insert(e.id().map_err(|_| Unread::Number)?, uuid);
-            }
-        }
         let identifiers = entities
             .iter()
             .filter_map(|e| {
@@ -632,13 +718,13 @@ impl<'t, 'a> Restated<'t, 'a> {
                 })
             })
             .collect();
-        Ok(ModelBody {
+        ModelBody {
             id,
             name,
             built,
             entities,
             identifiers,
-        })
+        }
     }
 }
 
@@ -670,10 +756,10 @@ fn header() -> Header {
     Header::new(&description, &file_name, &[schema.to_owned()])
 }
 
-/// The product that has `item`, in mm and radians with `accuracy` (mm).
+/// The product that has `items`, in mm and radians with `accuracy` (mm).
 fn product(
     x: &mut Restated<'_, '_>,
-    item: u64,
+    items: &[u64],
     solid: bool,
     accuracy: f64,
 ) -> Result<(), P21Error> {
@@ -735,7 +821,7 @@ fn product(
     };
     let rep = w.add_distinct(Instance::simple(
         kind,
-        vec![none(), refs(&[item]), r(context)],
+        vec![none(), refs(items), r(context)],
     ))?;
     w.add_distinct(Instance::simple(
         "SHAPE_DEFINITION_REPRESENTATION",

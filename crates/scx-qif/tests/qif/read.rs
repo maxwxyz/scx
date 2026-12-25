@@ -421,7 +421,7 @@ fn requirements_come_back_as_they_were_written() {
     let w = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap();
     assert_eq!(w.omitted, []);
     let (entities, mut numbers) = (w.entities.clone(), w.requirements.clone());
-    let text = crate::model::kept("round_trip", certified(w));
+    let text = kept("round_trip", certified(w));
     let m = read(&text);
     assert_eq!(m.skipped, []);
     let own = numbered(&r.pmi, &entities);

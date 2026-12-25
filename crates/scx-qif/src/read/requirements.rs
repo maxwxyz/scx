@@ -10,15 +10,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::Entity;
 use scx_num::frame::Frame;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On,
     Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
     Zone,
 };
+use scx_surface::Surface;
 
 use super::document::{Document, R, Unread, V3, cross, direction, finite, moved, need, unit};
-use super::model::{Model, NotRead, persistent};
+use super::model::{Model, ModelBody, NotRead, persistent};
 use super::tree::{At, number};
 use super::units::Quantity;
 use crate::uuid::Uuid;
@@ -64,6 +65,7 @@ const ASIDE: [&str; 5] = [
 
 struct Work<'d, 't, 'a> {
     d: &'d mut Document<'t, 'a>,
+    bodies: &'d [ModelBody],
     /// The items each number of a body's entity stands for.
     items: BTreeMap<u32, Vec<On>>,
     /// The letters of each datum read, by its definition's number.
@@ -75,8 +77,14 @@ struct Work<'d, 't, 'a> {
     skipped: Vec<NotRead>,
 }
 
-/// Reads the requirements of the document `root` into `out`, whose bodies are read.
-pub(super) fn read<'t, 'a>(d: &mut Document<'t, 'a>, root: At<'t, 'a>, out: &mut Model) {
+/// Reads the requirements of the document `root` into `out`, whose bodies are read, but for
+/// those numbered in `foreign`, which are of another part.
+pub(super) fn read<'t, 'a>(
+    d: &mut Document<'t, 'a>,
+    root: At<'t, 'a>,
+    foreign: &BTreeSet<u32>,
+    out: &mut Model,
+) {
     let mut items: BTreeMap<u32, Vec<On>> = BTreeMap::new();
     for e in out.bodies.iter().flat_map(|b| &b.entities) {
         let item = match e.entity {
@@ -90,6 +98,7 @@ pub(super) fn read<'t, 'a>(d: &mut Document<'t, 'a>, root: At<'t, 'a>, out: &mut
     }
     let mut w = Work {
         d,
+        bodies: &out.bodies,
         items,
         letters: BTreeMap::new(),
         taken: BTreeSet::new(),
@@ -97,7 +106,11 @@ pub(super) fn read<'t, 'a>(d: &mut Document<'t, 'a>, root: At<'t, 'a>, out: &mut
         skipped: Vec::new(),
     };
     let list = |path: &[&str]| -> Vec<At<'t, 'a>> {
-        root.find(path).into_iter().flat_map(At::children).collect()
+        root.find(path)
+            .into_iter()
+            .flat_map(At::children)
+            .filter(|e| e.id().map_or(true, |id| !foreign.contains(&id)))
+            .collect()
     };
     let r = &mut out.requirements;
     for e in list(&["DatumDefinitions"]) {
@@ -161,6 +174,10 @@ fn note(
     }
 }
 
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 enum Characteristic {
     Dimension(Dimension<On>),
     Tolerance(Tolerance<On>),
@@ -172,7 +189,7 @@ fn material(e: Option<At<'_, '_>>) -> R<Option<Material>> {
         None | Some("NONE" | "REGARDLESS") => Ok(None),
         Some("MAXIMUM") => Ok(Some(Material::Maximum)),
         Some("LEAST") => Ok(Some(Material::Least)),
-        Some(other) => Err(Unread::Kind(other.to_owned())),
+        Some(other) => Err(Unread::word(other)),
     }
 }
 
@@ -268,7 +285,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         self.taken.insert(letters.clone());
         self.letters.insert(id, letters.clone());
         for t in targets {
-            self.listed.insert(t, letters.clone());
+            let letters = self.d.copy(&letters)?;
+            self.listed.insert(t, letters);
         }
         Ok((Datum { letters, items }, uuid))
     }
@@ -286,7 +304,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let rank = ["PRIMARY", "SECONDARY", "TERTIARY"]
                 .iter()
                 .position(|p| *p == rank)
-                .ok_or_else(|| Unread::Kind(rank.to_owned()))?;
+                .ok_or_else(|| Unread::word(rank))?;
             let all = if let Some(s) = x.child("SimpleDatum") {
                 vec![self.simple(of, s)?]
             } else {
@@ -314,7 +332,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     fn simple(&mut self, of: At<'t, 'a>, s: At<'t, 'a>) -> R<DatumRef> {
         let d = self.d.follow(need(s, "DatumDefinitionId")?)?;
         let id = d.id().map_err(|_| Unread::Number)?;
-        let letters = self.letters.get(&id).ok_or(Unread::Reference(id))?.clone();
+        let letters = self.letters.get(&id).ok_or(Unread::Reference(id))?;
+        let letters = self.d.copy(letters)?;
         self.rest(
             of,
             s,
@@ -342,6 +361,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if let Some((_, k)) = KINDS.iter().find(|(name, _)| *name == kind) {
             return self.tolerance(n, d, *k).map(Characteristic::Tolerance);
         }
+        self.beside(n)?;
         let size = SIZES.iter().find(|(name, _)| *name == kind).map(|s| s.1);
         let (measured, quantity) = match (size, kind) {
             (Some(size), _) => {
@@ -356,6 +376,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             }
             (None, "DistanceBetween") => {
                 let [from, to] = self.pair(n)?;
+                self.straight(n, &from, &to)?;
                 let measured = Measured::Distance {
                     location: Location::Linear,
                     from,
@@ -365,12 +386,102 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             }
             (None, "AngleBetween") => {
                 let [from, to] = self.pair(n)?;
+                // In a plane it is the angle of what the two look like there.
+                match need(n, "AnalysisMode")?.text() {
+                    "THREEDIMENSIONAL" => {}
+                    other => return Err(Unread::word(other)),
+                }
                 (Measured::Angle { from, to }, Quantity::Angle)
             }
             _ => return Err(Unread::kind_of(n)),
         };
         self.dimension(n, d, measured, quantity)
             .map(Characteristic::Dimension)
+    }
+
+    /// Names what the nominal `n` says beside what is read of it.
+    ///
+    /// # Errors
+    ///
+    /// For a characteristic that holds in a zone of its features only, which no record says.
+    fn beside(&mut self, n: At<'t, 'a>) -> R<()> {
+        if let Some(z) = n.child("FeatureZoneIds") {
+            return Err(Unread::kind_of(z));
+        }
+        self.rest(
+            n,
+            n,
+            &[
+                "CharacteristicDefinitionId",
+                "FeatureNominalIds",
+                "FeatureNominalPairs",
+                "TargetValue",
+                // The same in another unit.
+                "TargetDualValue",
+                "AnalysisMode",
+                "AnalysisVector",
+                // The entities of the features again.
+                "EntityInternalIds",
+                "EntityExternalIds",
+                // The normal of the plane of a line profile's own curve.
+                "Vector",
+            ],
+        );
+        Ok(())
+    }
+
+    /// Whether the distance `n` between `from` and `to` is the straight one, as a record's is.
+    /// One along a direction is too, where that is the one the two are apart in: a plane's
+    /// normal, or square to two parallel axes.
+    fn straight(&self, n: At<'t, 'a>, from: &[On], to: &[On]) -> R<()> {
+        let mode = need(n, "AnalysisMode")?.text();
+        if mode == "THREEDIMENSIONAL" {
+            return Ok(());
+        }
+        if mode == "ONEDIMENSIONAL" {
+            let stated = direction(need(n, "AnalysisVector")?)?;
+            if self
+                .apart(from, to)
+                .is_some_and(|own| dot(own, stated).abs() > 1.0 - 1e-9)
+            {
+                return Ok(());
+            }
+        }
+        Err(Unread::word(mode))
+    }
+
+    /// The direction in which `from` and `to` are apart, where their shapes have one.
+    fn apart(&self, from: &[On], to: &[On]) -> Option<V3> {
+        enum End {
+            Plane(V3),
+            Axis(V3, V3),
+            Other,
+        }
+        let vec = |v: UnitVec3| [v.x, v.y, v.z];
+        let end = |on: &[On]| {
+            let on = on.first()?;
+            let (Item::Face(f) | Item::Centre(f)) = on.item else {
+                return Some(End::Other);
+            };
+            let face = self.bodies.get(on.body)?.built.body.face(f)?;
+            Some(match face.surface() {
+                Surface::Plane(p) => End::Plane(vec(p.frame().z())),
+                Surface::Cylinder(c) => {
+                    let o = c.frame().origin();
+                    End::Axis([o.x, o.y, o.z], vec(c.frame().z()))
+                }
+                _ => End::Other,
+            })
+        };
+        match (end(from)?, end(to)?) {
+            (End::Plane(a), End::Plane(b)) => (dot(a, b).abs() > 1.0 - 1e-9).then_some(a),
+            (End::Plane(a), _) | (_, End::Plane(a)) => Some(a),
+            (End::Axis(p, a), End::Axis(q, b)) if dot(a, b).abs() > 1.0 - 1e-9 => {
+                let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                unit(moved(d, a, -dot(d, a)))
+            }
+            _ => None,
+        }
     }
 
     /// The items at the two ends of a distance or angle. A single cylinder is there by its
@@ -429,7 +540,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             None => None,
             Some("BASIC_OR_TED") => Some(Qualifier::Theoretical),
             Some("REFERENCE_OR_AUXILIARY") => Some(Qualifier::Auxiliary),
-            Some(other) => return Err(Unread::Kind(other.to_owned())),
+            Some(other) => return Err(Unread::word(other)),
         };
         let limits = if let Some(t) = d.child("Tolerance") {
             // One side alone, or a tolerance stated elsewhere, is no pair of deviations.
@@ -446,8 +557,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             Some(Limits::Deviations { upper, lower })
         } else if let Some(f) = d.child("LimitsAndFitsSpecification") {
             Some(Limits::Fit {
-                deviation: need(f, "FormVariance")?.text().to_owned(),
-                grade: need(f, "Grade")?.text().to_owned(),
+                deviation: self.d.copy(need(f, "FormVariance")?.text())?,
+                grade: self.d.copy(need(f, "Grade")?.text())?,
             })
         } else {
             need(d, "NonTolerance")?;
@@ -478,6 +589,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let all = self.features(n)?.into_iter().flatten();
             all.filter(|on| seen.insert(*on)).collect()
         };
+        self.beside(n)?;
         let segments = [
             "SecondCompositeSegment",
             "ThirdCompositeSegment",

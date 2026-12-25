@@ -35,6 +35,8 @@ pub enum Unread {
     Shared(u32),
     /// It names no item of a body that is read.
     NoItems,
+    /// A body that no part lists, in a document of several parts.
+    Unowned,
     /// The document's references ask for more than [`MAX_WORK`](super::MAX_WORK) steps.
     Limit,
     /// The STEP reader, which builds the bodies, refuses it.
@@ -46,6 +48,11 @@ pub enum Unread {
 impl Unread {
     pub(super) fn kind_of(e: At<'_, '_>) -> Self {
         Self::Kind(e.name().to_owned())
+    }
+
+    /// The beginning of `word`, which many elements may refer to and none knows.
+    pub(super) fn word(word: &str) -> Self {
+        Self::Kind(word.chars().take(64).collect())
     }
 }
 
@@ -71,6 +78,12 @@ impl<'t, 'a> Document<'t, 'a> {
     /// Counts `n` more of the work.
     pub fn spend(&mut self, n: usize) -> R<()> {
         self.work.spend(n).ok_or(Unread::Limit)
+    }
+
+    /// A copy of `text`, which counts: many elements may refer to the one that holds it.
+    pub fn copy(&mut self, text: &str) -> R<String> {
+        self.spend(text.len())?;
+        Ok(text.to_owned())
     }
 
     /// The element with the number `id`. Looking through it counts, however often.
