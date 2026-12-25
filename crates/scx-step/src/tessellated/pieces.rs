@@ -70,38 +70,39 @@ impl Form {
         Self::Other
     }
 
-    /// The records of a complex instance that hold the attributes, supertypes first.
-    const fn records(self) -> &'static [&'static str] {
+    /// The records of a complex instance that hold the attributes, the supertype's first; no
+    /// name where one record holds them all.
+    const fn records(self) -> [&'static str; 2] {
         match self {
-            Self::Set => &["TESSELLATED_GEOMETRIC_SET"],
-            Self::Solid => &["TESSELLATED_SOLID"],
-            Self::Shell => &["TESSELLATED_SHELL"],
-            Self::Wire => &["TESSELLATED_WIRE"],
+            Self::Set => ["TESSELLATED_GEOMETRIC_SET", ""],
+            Self::Solid => ["TESSELLATED_SOLID", ""],
+            Self::Shell => ["TESSELLATED_SHELL", ""],
+            Self::Wire => ["TESSELLATED_WIRE", ""],
             Self::Facets { face, strips } => match (face, strips) {
-                (true, false) => &["TESSELLATED_FACE", "TRIANGULATED_FACE"],
-                (true, true) => &["TESSELLATED_FACE", "COMPLEX_TRIANGULATED_FACE"],
-                (false, false) => &["TESSELLATED_SURFACE_SET", "TRIANGULATED_SURFACE_SET"],
-                (false, true) => &[
+                (true, false) => ["TESSELLATED_FACE", "TRIANGULATED_FACE"],
+                (true, true) => ["TESSELLATED_FACE", "COMPLEX_TRIANGULATED_FACE"],
+                (false, false) => ["TESSELLATED_SURFACE_SET", "TRIANGULATED_SURFACE_SET"],
+                (false, true) => [
                     "TESSELLATED_SURFACE_SET",
                     "COMPLEX_TRIANGULATED_SURFACE_SET",
                 ],
             },
-            Self::Curves => &["TESSELLATED_CURVE_SET"],
-            Self::Points => &["TESSELLATED_POINT_SET"],
-            Self::Edge | Self::CubicEdge => &["TESSELLATED_EDGE"],
-            Self::Vertex => &["TESSELLATED_VERTEX"],
-            Self::Other => &[],
+            Self::Curves => ["TESSELLATED_CURVE_SET", ""],
+            Self::Points => ["TESSELLATED_POINT_SET", ""],
+            Self::Edge | Self::CubicEdge => ["TESSELLATED_EDGE", ""],
+            Self::Vertex => ["TESSELLATED_VERTEX", ""],
+            Self::Other => ["", ""],
         }
     }
 
     /// The attributes of `e`, an item of this form, after its name.
-    pub(super) fn attributes(self, e: &Instance) -> Vec<&Param> {
-        if e.is_complex() {
-            let of = |name: &&str| e.record(name).unwrap_or_default();
-            self.records().iter().flat_map(of).collect()
+    pub(super) fn attributes(self, e: &Instance) -> Attributes<'_> {
+        Attributes(if e.is_complex() {
+            self.records()
+                .map(|name| e.record(name).unwrap_or_default())
         } else {
-            e.params().iter().skip(1).collect()
-        }
+            [e.params().get(1..).unwrap_or_default(), &[]]
+        })
     }
 
     /// The exact geometry `e`, an item of this form, stands for.
@@ -121,8 +122,7 @@ impl Form {
     ) -> Option<core::result::Result<&[Param], Malformed>> {
         matches!(self, Self::Set | Self::Solid | Self::Shell | Self::Wire).then(|| {
             self.attributes(e)
-                .first()
-                .copied()
+                .get(0)
                 .and_then(Param::as_list)
                 .ok_or(Malformed::List)
         })
@@ -139,6 +139,19 @@ impl Form {
             (Self::Set, form) if !matches!(form, Self::Other | Self::CubicEdge) => Some(true),
             _ => None,
         }
+    }
+}
+
+/// The attributes of an item, in the file: an item can have more than its type does, and be
+/// used many times.
+#[derive(Clone, Copy)]
+pub(super) struct Attributes<'a>([&'a [Param]; 2]);
+
+impl<'a> Attributes<'a> {
+    /// The one at place `at`, 0 for the first after the name.
+    pub(super) fn get(&self, at: usize) -> Option<&'a Param> {
+        let [first, rest] = self.0;
+        first.get(at).or_else(|| rest.get(at - first.len()))
     }
 }
 

@@ -177,17 +177,15 @@ impl<'a> Written<'a> {
         };
         let p = form.attributes(e);
         let list = p
-            .first()
-            .and_then(|p| p.as_ref_id())
+            .get(0)
+            .and_then(Param::as_ref_id)
             .ok_or_else(|| bad(Malformed::Coordinates))?;
         let listed = coordinates(ex, list)
             .ok_or_else(|| bad(Malformed::Coordinates))??
             .len();
-        let couples =
-            count(p.get(1).copied(), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
+        let couples = count(p.get(1), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
         let list_at = |i: usize| {
             p.get(i)
-                .copied()
                 .and_then(Param::as_list)
                 .ok_or_else(|| bad(Malformed::List))
         };
