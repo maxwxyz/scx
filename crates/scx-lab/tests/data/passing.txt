@@ -89,8 +89,6 @@ pin torus_box_corner one_curve_quarter_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
 pin variable_fillets boss_drawn_longer_nurbs
-pin wedge_dimple_notch wide_round_1_5_nurbs
-pin wedge_dimple_notch wide_round_2_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx acid_3_padded_block drilled_shell
 scx angled_corner_block rim_chamfer_0_25

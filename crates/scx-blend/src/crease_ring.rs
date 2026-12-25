@@ -304,7 +304,7 @@ fn round_sheet(
 /// # Errors
 ///
 /// Those of [`Curve::meetings`], an edge or a rail that has no curve passed over.
-fn rail_crossings(
+pub(crate) fn rail_crossings(
     body: &Brep,
     run: &crate::Run,
     tol: f64,

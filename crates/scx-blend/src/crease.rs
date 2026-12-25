@@ -655,6 +655,21 @@ pub(crate) fn crease_stopped(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
+    // a ring of rounds on one net, whose rails leave it across its rim (row PF7501): no closed
+    // form reads a turned section off a net, so the pin's own route takes it, its sheet traced
+    // past the rim with its corners in it ([`crate::crease_sheet::ring_trim`]). Chosen from the
+    // plan and the face's kind before anything is built
+    if stops.is_empty()
+        && let Some(face) = crate::crease_sheet::net_ring(body, plan, asks)
+    {
+        let why = RollWhy::NetRing { face };
+        return crate::crease_sheet::ring_trim(body, asks, face, budget, cx)?.ok_or_else(|| {
+            InsertError::Unrolled {
+                overflow: Box::new(overflow),
+                why,
+            }
+        });
+    }
     let entry = Entry::Overflow;
     let ready = match prepare(
         body,
