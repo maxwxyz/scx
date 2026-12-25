@@ -183,9 +183,10 @@ fn lower_bound_sq(d: &[Bounded; 3], w: &Bounded) -> Result<f64, CurveError> {
             .plus_scaled(&c.mul(c).map_err(|_| UNSUPPORTED)?, 1.0)
             .map_err(|_| UNSUPPORTED)?;
     }
-    // A coefficient which gives zero already settles the minimum.
-    // For nonnegative weight controls the square has nonnegative
-    // coefficients and its rounding allowance is strictly positive.
+    // perf: a coefficient which gives zero already settles the minimum,
+    // so the weights' square is not formed. For nonnegative weight
+    // controls the square has nonnegative coefficients, and its rounding
+    // allowance is at least `f64::MIN_POSITIVE` however small they are.
     // A nonfinite form also gives zero. The degrees are the same as
     // in the three products above, so this skips no degree check.
     if !n.is_finite()
@@ -961,6 +962,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Weights and points at the ends of the doubles' range give the bits of the plain
+    /// formula, on the way that skips the weights' square and on the other.
+    #[test]
+    fn a_lower_bound_is_the_plain_quotient_at_the_ends_of_the_range() {
+        let plain = |d: &[Bounded; 3], w: &Bounded| {
+            let [x, y, z] = d.each_ref().map(|c| c.mul(c).unwrap());
+            let (n, ww) = (x.add(&y).unwrap().add(&z).unwrap(), w.mul(w).unwrap());
+            if !(n.is_finite() && ww.is_finite()) {
+                return 0.0;
+            }
+            // whatever the size of the weights: the reason the skipped quotient is a number
+            assert!(ww.err >= f64::MIN_POSITIVE);
+            let least =
+                n.f.coefficients()
+                    .iter()
+                    .zip(ww.f.coefficients())
+                    .map(|(&x, &y)| (x - n.err).max(0.0) / (y + ww.err))
+                    .fold(f64::INFINITY, f64::min);
+            (least * (1.0 - 4.0 * f64::EPSILON)).max(0.0)
+        };
+        let tiny = f64::from_bits(1);
+        let form = |v: [f64; 3], err| Bounded {
+            f: Bernstein2::new(2, 0, v.to_vec()).unwrap(),
+            err,
+        };
+        let points = [
+            [3.0, 4.0, 5.0],
+            [0.0, 1.0, 2.0],
+            [tiny, 1e-170, 1e-150],
+            [1e150, 1e155, 1.0],
+            [f64::NAN, 1.0, 1.0],
+            [f64::INFINITY, 0.0, 1.0],
+        ];
+        let weights = [
+            [1.0, W, 1.0],
+            [0.0, -0.0, 0.0],
+            [tiny, 1e-310, f64::MIN_POSITIVE],
+            [1.0, -0.5, 1.0],
+            [1e155, 1.0, 1.0],
+            [f64::NAN, 1.0, 1.0],
+        ];
+        let (mut zero, mut above) = (0, 0);
+        for a in points {
+            for b in points {
+                for w in weights {
+                    for err in [0.0, tiny, 1e-16, 0.1] {
+                        let d = [form(a, err), form(b, err), form([0.0; 3], err)];
+                        let w = form(w, err);
+                        let got = lower_bound_sq(&d, &w).unwrap();
+                        assert_eq!(got.to_bits(), plain(&d, &w).to_bits(), "{d:?} {w:?}");
+                        if got > 0.0 {
+                            above += 1;
+                        } else {
+                            zero += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(zero > 100 && above > 50, "{zero} {above}");
     }
 
     #[test]

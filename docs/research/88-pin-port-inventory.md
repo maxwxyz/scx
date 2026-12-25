@@ -167029,3 +167029,16 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+### PF9357 as built (12-25, outside PR #567 by voki6)
+
+**The nearest-point search on a NURBS curve does less per Bezier piece, with the same bits.** `scx-curve` `nurbs_invert`: the halves of a piece are written over its row
+instead of a new row per level, and the lower bound of the squared distance leaves out the weights' square where a coefficient already makes it zero.
+
+- The bound is 0 for either reason: a coefficient of the numerator at or under its error, with no weight below zero. The denominator left out is then above zero
+  whatever the weights' size, since its rounding allowance is at least the least normal double. A form that is not finite gives 0 either way, and the degree is
+  checked by the three products before it.
+- Work, feet and distances are the same, so are the budget's charges.
+- Bought: the STEP import of `ball_screw_flank` takes 12.4 % fewer instructions (3.49G to 3.06G). Rounds, Booleans and full checks on nets and on the
+  other imports measured stay within 0.5 %.
+- Tests: the author's two, and `a_lower_bound_is_the_plain_quotient_at_the_ends_of_the_range`: zeros, subnormal, huge and nonfinite points and weights, one weight below zero.
