@@ -30,7 +30,8 @@ pub struct Limits {
     /// a few thousandths of a millimetre.
     pub corner: Near,
     /// Of a notional solids centroid, by its distance from the assembly's origin: 0.0001 mm, and
-    /// a millionth of it for the digits a file writes.
+    /// a millionth of it for the digits a file writes. How far the reader's own places and their
+    /// sum may be off by rounding is allowed beside it.
     pub notional: Near,
     /// Of the area or the length of tessellated shapes, as a fraction of the file's: 0.001
     /// (0.1 %), from where the practice (3D tessellated geometry 1.1, section 8.6) has a result

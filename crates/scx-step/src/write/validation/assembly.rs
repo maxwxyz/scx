@@ -324,3 +324,51 @@ fn structure(
     property(w, &p)?;
     Ok(None)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Bodies whose weights and centroids are just within the accuracy are so together, however
+    /// far apart they are, and so are assemblies of them; and however each of them is off within
+    /// its errors, the centroid of all is within its own.
+    #[test]
+    fn what_is_known_well_enough_is_so_together() {
+        let accuracy = RelAccuracy::new(1e-6).unwrap();
+        let body = |weight: f64, x: f64, reach: f64| Weighed {
+            weight,
+            weight_error: 0.999e-6 * weight,
+            at: Point3::new(x, 0.0, 0.0),
+            error: 0.999e-6 * reach,
+            reach,
+        };
+        for away in [0.0, 1e3, 1e8] {
+            let all = [
+                body(1.0, away - 50.0, 1.0),
+                body(3.0, away + 50.0, 2.0),
+                body(5.0, away + 70.0, 0.5),
+            ];
+            assert!(all.iter().all(|b| b.known(accuracy)));
+            let sum = Weighed::sum(&all);
+            assert!(sum.known(accuracy), "{} {}", sum.error, sum.reach);
+            assert!((sum.at.x - away - 50.0).abs() < 1e-6, "{:?}", sum.at);
+            let far = body(9.0, away - 1e4, 1.0);
+            assert!(Weighed::sum(&[sum, far]).known(accuracy));
+
+            let ends = [-1.0, 1.0];
+            for (heavier, right) in ends.iter().flat_map(|a| ends.map(|b| (a, b))) {
+                let (mut weight, mut first) = (0.0, 0.0);
+                for b in &all {
+                    // The right ones heavier and the left ones lighter, or the other way round.
+                    let side = (b.at.x - sum.at.x).signum();
+                    let w = b.weight + heavier * side * b.weight_error;
+                    weight += w;
+                    first += w * (b.at.x - away + right * b.error);
+                }
+                let off = (first / weight - (sum.at.x - away)).abs();
+                assert!(off <= sum.error, "{off} {}", sum.error);
+            }
+        }
+    }
+}

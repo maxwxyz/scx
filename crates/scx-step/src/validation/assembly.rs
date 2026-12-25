@@ -203,7 +203,7 @@ impl<'a> Placed<'a> {
                 Ok((local, error)) => {
                     let diagonal = local.apply_vec(Vec3::splat(1.0));
                     origins.point(local.translation_part().to_point(), error);
-                    // Eight digits' last places are more than two maps' product loses.
+                    // Eight last places: more than the turn undone and the product take.
                     let error = 8.0 * f64::EPSILON * diagonal.length();
                     diagonals.point(diagonal.to_point(), error);
                 }
