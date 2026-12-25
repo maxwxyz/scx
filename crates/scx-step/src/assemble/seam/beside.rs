@@ -22,6 +22,7 @@ use scx_surface::{Surface, Torus};
 use super::outside::same_sphere;
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
+use crate::skeleton::ShellRole;
 
 /// A face as the file has it, before the seam pass.
 pub(super) struct Seen {
@@ -306,7 +307,9 @@ impl Assembler<'_> {
     ///   them. Such a face is a patch or the rest of its own surface as this one is: two balls
     ///   joined are each a ball less the cap inside the other, one scooped out of the other is
     ///   that cap. A loop that alone were wrong would run the edge the other way. The two must
-    ///   cross: one tangent along the edge may be this face's own sphere, written a hair off.
+    ///   cross: one tangent along the edge may be this face's own sphere, written a hair off. And
+    ///   this face must look the way its shell does ([`Self::looks_as_its_shell`]): the lens in two
+    ///   balls, one of them with the wrong sense, says all of that ball but the cap too, inside out.
     ///
     /// The void shells the reader leaves out are gone before the assembly
     /// (`without_flat_voids`), so every face here counts, as the pin's faces of its shells do.
@@ -333,8 +336,9 @@ impl Assembler<'_> {
         }
         let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
         let agrees = |k: &usize| self.neighbours.agree.get(k) == Some(&true);
+        let as_written = agrees(&fi) && self.looks_as_its_shell(own);
         let other = |gi: &usize| {
-            agrees(&fi)
+            as_written
                 && agrees(gi)
                 && self
                     .neighbours
@@ -359,6 +363,21 @@ impl Assembler<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `face`, on a sphere or a torus and all of it but a patch, looks the way such a face of
+    /// its shell does: out of its ball or ring where the shell bounds a body from outside, into it
+    /// round a void.
+    fn looks_as_its_shell(&self, face: &Seen) -> bool {
+        let sense = match &face.surface {
+            Surface::Sphere(s) => s.sense(),
+            Surface::Torus(t) => t.sense(),
+            _ => return false,
+        };
+        let out = (sense == Sense::Forward) == face.natural;
+        self.shells
+            .get(face.shell)
+            .is_some_and(|s| out == ((s.role != ShellRole::Void) != s.reversed))
     }
 
     /// Whether faces `fi` and `gi`, each on a sphere or a torus, are tangent along an edge of `mine`
