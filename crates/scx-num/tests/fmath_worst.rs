@@ -109,6 +109,17 @@ struct Outcome {
     misrounded: usize,
 }
 
+/// Whether C99's special values give the result of `erfc.wc`'s and `lgamma.wc`'s functions at `x`.
+/// No theorem known to us keeps their other results from lying halfway between two doubles, and the
+/// reference would leave such a one undecided: it must not pass as special.
+fn may_be_undecided(name: &str, x: f64) -> bool {
+    match name {
+        "erfc" => !x.is_finite(),
+        "lgamma" => !x.is_finite() || (x <= 0.0 && x == x.floor()) || x == 1.0 || x == 2.0,
+        _ => true,
+    }
+}
+
 /// Checks every input of a `.wc` file's text. A result that is neither the correctly
 /// rounded one nor its neighbour fails at once; neighbours are counted.
 fn check(name: &str, text: &str) -> Outcome {
@@ -119,6 +130,10 @@ fn check(name: &str, text: &str) -> Outcome {
         o.inputs += 1;
         for (f, got, reference) in eval(name, x, y) {
             let Some(want) = reference else {
+                assert!(
+                    may_be_undecided(name, x),
+                    "{f}({x:e}) [{line}] is undecided"
+                );
                 o.special += 1;
                 continue;
             };

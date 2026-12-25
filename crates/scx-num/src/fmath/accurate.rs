@@ -763,7 +763,7 @@ pub(super) fn erf_series(a: f64, p: usize) -> Big {
 /// Its partial numerators and denominators are positive, so the convergents `A_n / B_n` lie
 /// on alternating sides of the value: `|A_n/B_n - A_(n-1)/B_(n-1)| = n!'/(B_n B_(n-1))`, with
 /// `n!'` the product of the partial numerators, bounds the rest. The loop stops where that is below
-/// `2^-64p` of the fraction, which is above `1/(2a)`: within 450 steps at 512 bits. `A_n`
+/// `2^-64p` of the fraction, which is above `1/(2a)`: 541 steps at 6, the most, at 512 bits. `A_n`
 /// and `B_n` are sums of positive terms, three units a step.
 fn erfc_tail(a: f64, p: usize) -> Big {
     let x = Big::from_f64(a, p);

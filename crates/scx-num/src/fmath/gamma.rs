@@ -34,7 +34,8 @@ const SERIES_ERR: f64 = 1.6940658945086007e-21; // 2^-69
 /// `2^-102`), against the size of the parts: `2^-97`.
 const PARTS_ERR: f64 = 2.524354896707238e-29; // 2^-95
 /// [`stirling`]'s: at 16, the worst, `ln x` within `2^-73.5` gives `2^-74.3` of the value, the
-/// first term left out `2^-75.2` and the terms in doubles `2^-76.6`; together `2^-73.5`.
+/// first term left out `2^-75.2` and the terms in doubles, within 9 units of `2^-53` of
+/// `1/(360 x^3)`, `2^-75.1`; together `2^-73.2`.
 const STIRLING_ERR: f64 = 2.117582368135751e-22; // 2^-72
 
 /// `1/12` as a double-double.

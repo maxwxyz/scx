@@ -126,7 +126,7 @@ Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `
 | `erfc(-a)`, `1/2 <= a <= 6`: `2 - erfc a` | the same, of a part below a third of the value | `2^-67` |
 | `ln_gamma` next to 2: `z B(z)`, `x = 2 + z` | `2^-70.5` | `2^-69` |
 | `ln_gamma`, `-1/2 < x < 16` | `2^-70.5` of the series, the logarithms' own (§4.2, §4.2a) and `2^-97` of the parts, absolute | ball, twice each |
-| `ln_gamma` from 16: Stirling | `2^-73.5` | `2^-72` |
+| `ln_gamma` from 16: Stirling | `2^-73.2`: `2^-74.3` from `ln x`, `2^-75.2` left out, `2^-75.1` from the terms in doubles | `2^-72` |
 
 - `G(a) = e^(a^2) erfc a` is a Taylor series at the centre of each of 23 quarters of a binade, and
   `e^(-a^2)` is taken at the exact `a^2`. Past `x = 26.54` the result is subnormal: `round_scaled_or`
@@ -143,7 +143,7 @@ Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `
 Special values: `erfc` is 1 up to `2^-55` in size, 2 below -6 and 0 above 27.3. `ln_gamma` is `+inf` at
 zero, at the negative integers and at both infinities, `+0` at 1 and 2, and `+inf` from `2^1015`.
 
-The tables come from `mpmath` at 60 digits and more. CORE-MATH's code was not used; its worst cases are
+The tables come from `mpmath` at 160 digits. CORE-MATH's code was not used; its worst cases are
 (`tests/data/core-math/erfc.wc` and `lgamma.wc`).
 
 ### 4.3 `sin`, `cos`, `sin_cos`, `tan`
@@ -255,8 +255,8 @@ argument that midpoints cannot occur, or an exact decision.
   whose `erfc` agrees with a midpoint in at least 43 bits past the round bit and those whose
   `ln Gamma` does in at least 44 (commit `441f0ee772d5`, found with BaCSeL). The nearest of the
   `erfc` file is `0x1.32cf39dceda5ap-16`, at `2^-113` of the value (measured over the file with
-  `mpmath`). The nearest for `ln Gamma` agrees in 64 bits, at `0x1.129b17eed6bebp+579`, so at about
-  `2^-117`, and in 61 below zero. The 192-bit rung resolves `2^-119` for `erfc` and `2^-143` for
+  `mpmath`). The nearest for `ln Gamma` agrees in 64 bits, at `0x1.129b17eed6bebp+579`, so at
+  `2^-118.05`, and in 61 below zero. The 192-bit rung resolves `2^-119` for `erfc` and `2^-143` for
   `ln_gamma` (of `max(|v|, 1)`), the last rung `2^-439` and `2^-463`. So each value is proved by its
   own rounding test, and that the ladder always ends in one rests on that search. If no rung decided,
   the 512-bit value would be rounded as it is; no input known does that.

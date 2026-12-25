@@ -112,7 +112,7 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// The largest `|dd / big - 1|` over 4,000 inputs a range against 512 bits, as a power
+    /// The largest `|dd / big - 1|` over 1,500 inputs a range against 512 bits, as a power
     /// of two, stays inside each stated bound.
     #[test]
     fn the_double_double_path_is_within_its_bounds() {

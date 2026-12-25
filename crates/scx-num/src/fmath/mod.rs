@@ -57,8 +57,9 @@
 //! promise rests on one thing more. Of the others it is proved that no result lies halfway
 //! between two doubles, or such results are decided exactly. For these two no theorem known to
 //! us says so: that the accurate phase always reaches a decision rests on CORE-MATH's search for
-//! the nearest cases, `2^-117` of the value away where it resolves `2^-439`. Each result it
-//! decides is proved by its own rounding test.
+//! the nearest cases. For `erfc` that is `2^-113` of the value away, where the phase resolves
+//! `2^-439`; for `ln_gamma` `2^-118`, where it resolves `2^-463` of `max(|v|, 1)`. Each result
+//! it decides is proved by its own rounding test.
 //!
 //! `tests/fmath_worst.rs` keeps that, pinning each function's misround count at 0, and
 //! `tests/fmath.rs` holds random inputs and a table of hard

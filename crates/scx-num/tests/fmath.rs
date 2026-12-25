@@ -499,7 +499,8 @@ fn ln_gamma_is_correctly_rounded() {
         1e-310,
         f64::MIN_POSITIVE,
         2.556_348_163_871_69e305,
-        2.556_348_163_871_691e305,
+        2.559_983_327_851_638_3e305,
+        2.559_983_327_851_638_7e305,
         2.56e305,
         3.5e305,
         pow2(52) - 0.5,
@@ -568,6 +569,10 @@ fn erfc_and_ln_gamma_at_known_values() {
     assert_eq!(0.5 * fmath::erfc(z), 0.008_197_535_924_596_136);
     assert_eq!(fmath::ln_gamma(0.5), 0.572_364_942_924_700_1);
     assert_eq!(fmath::ln_gamma(10_001.0), 82_108.927_836_814_36);
+    // The last argument whose result is finite, and the next.
+    let last = 2.559_983_327_851_638_3e305f64;
+    assert_eq!(fmath::ln_gamma(last), f64::MAX);
+    assert_eq!(fmath::ln_gamma(last.next_up()), f64::INFINITY);
     // ln_gamma(n + 1) = ln(n!) while the factorial is a double.
     let mut factorial = 1.0;
     for n in 1..=18 {
