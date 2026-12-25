@@ -56,6 +56,7 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+mod mirror_rings;
 mod spindle_arc;
 mod spindle_edge;
 pub(crate) use march::node_direction;
@@ -443,18 +444,23 @@ pub fn intersect_within_under(
     let ask = |rule: Rule, budget: &mut Budget| {
         within_by([a, b], [ae, be], acc, (res, within), rule, budget, stop).map_err(Refusal::from)
     };
-    march_cert(proofs, budget, ask)
+    march_cert(
+        asked_under(proofs, [a, b], [ae, be], res, within),
+        budget,
+        ask,
+    )
 }
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
 /// method does not: a ring torus and a cylinder on parallel axes off the torus's axis, or on
-/// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723), or two
-/// ring tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205). The
-/// form holds the whole curves, so such a pair is answered over any extents, a crease's
-/// coincident strip included; asked at the tolerances [`intersect`] reads (`res`, `within`).
-/// Decided from the surfaces, and from the extents only where a pair is the form's to its numbers'
-/// rounding at one crossing of its axes and not at the other (PF7390): any smaller extents are
-/// then answered so too.
+/// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723), two ring
+/// tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205), or two
+/// of one size that mirror each other and nearly touch, over extents whose whole crossing lies in
+/// the mirror plane (the `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
+/// answered with a crease's coincident strip included; asked at the tolerances [`intersect`]
+/// reads (`res`, `within`). Decided from the surfaces, and from the extents only for the mirrored
+/// pair and where a pair is the form's to its numbers' rounding at one crossing of its axes and
+/// not at the other (PF7390): any smaller extents are then answered so too.
 #[must_use]
 pub fn in_closed_form(
     a: &Surface,
@@ -468,6 +474,7 @@ pub fn in_closed_form(
     let stored = tube::stored(a, b);
     tube::tangent(a, ae, b, be, (res.approx().mm(), stored), bar).is_some()
         || ring_pair::tangent(a, b, stored, bar)
+        || mirror_rings::takes(a, ae, b, be, res.zone().mm(), bar)
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -690,7 +697,11 @@ pub fn intersect_crossing_under(
         )
         .map_err(Refusal::from)
     };
-    march_cert(proofs, budget, ask)
+    march_cert(
+        asked_under(proofs, [a, b], [ae, be], res, within),
+        budget,
+        ask,
+    )
 }
 
 /// [`intersect_crossing_under`], each surface's cells over its extent, their box tree, its
@@ -739,7 +750,29 @@ pub fn intersect_crossing_kept<'s>(
         )
         .map_err(Refusal::from)
     };
-    march_cert(proofs, &mut (budget, &mut kept.store), ask)
+    march_cert(
+        asked_under(proofs, [a, b], [ae, be], res, within),
+        &mut (budget, &mut kept.store),
+        ask,
+    )
+}
+
+/// The proofs the march is asked under: the caller's, and [`Proofs::Prove`] for two tori the
+/// mirrored form answers (the `mirror_rings` module, PF8508). Nothing is marched there and each
+/// span is proved, so there is no sampled arm to take and no debt to record.
+fn asked_under(
+    proofs: Proofs,
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    res: Resolution,
+    within: Length,
+) -> Proofs {
+    let bar = within.mm().min(res.approx().mm());
+    if mirror_rings::takes(a, ae, b, be, res.zone().mm(), bar) {
+        Proofs::Prove
+    } else {
+        proofs
+    }
 }
 
 /// Where two parts of spindle tori meet (rows PF7135, PF7136): `a` and `b` are the nets the two
@@ -1408,6 +1441,11 @@ fn intersect_here(
     if ring_pair::tangent(a, b, stored, bar)
         && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar)?
     {
+        return Ok(t);
+    }
+    // Two ring tori that mirror each other (PF8508): cut in the mirror plane, however nearly they
+    // touch along it, where the extents are proved to hold no other crossing.
+    if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar)? {
         return Ok(t);
     }
     let near = (res.approx().mm(), stored);
