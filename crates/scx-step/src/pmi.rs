@@ -52,6 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_p21::Exchange;
 use scx_p21::exchange::{InIdOrder, Instance, Param};
+use scx_p21::units::{UnitKind, unit_factor};
 
 use crate::import::Built;
 
@@ -1166,7 +1167,10 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        let scale = self.unit_scale(unit, 0).ok_or(Skip::NoValue)?;
+        let scale = match unit_factor(self.ex, unit) {
+            Some((UnitKind::Length | UnitKind::Angle, scale)) => scale,
+            _ => return Err(Skip::NoValue),
+        };
         let label = e
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
@@ -1486,37 +1490,6 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-    }
-
-    /// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
-    /// prefix, or a conversion-based unit (an inch, a degree) through its measure.
-    fn unit_scale(&self, unit: u64, depth: u8) -> Option<f64> {
-        let e = self.find(unit)?;
-        if let Some(si) = e.record("SI_UNIT") {
-            let prefix = match si.first().and_then(Param::as_enum) {
-                None => 1.0,
-                Some("MILLI") => 1e-3,
-                Some("CENTI") => 1e-2,
-                Some("DECI") => 1e-1,
-                Some("KILO") => 1e3,
-                Some("MICRO") => 1e-6,
-                Some(_) => return None,
-            };
-            return Some(if e.has("LENGTH_UNIT") {
-                prefix * 1e3
-            } else {
-                prefix
-            });
-        }
-        let conversion = e.record("CONVERSION_BASED_UNIT")?;
-        if depth > 4 {
-            return None;
-        }
-        let measure = self.find(conversion.get(1)?.as_ref_id()?)?;
-        let params = measure
-            .record("MEASURE_WITH_UNIT")
-            .unwrap_or_else(|| measure.params());
-        Some(params.first()?.as_f64()? * self.unit_scale(params.get(1)?.as_ref_id()?, depth + 1)?)
     }
 }
 

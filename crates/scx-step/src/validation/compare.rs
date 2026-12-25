@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_p21::Exchange;
+use scx_p21::units::declared;
 
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
@@ -223,7 +224,7 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
         let e = ex.get(id)?;
         ["CONVERSION_BASED_UNIT", "CONTEXT_DEPENDENT_UNIT"]
             .into_iter()
-            .find_map(|n| e.record(n)?.first()?.as_str())
+            .find_map(|n| declared(e, n)?.first()?.as_str())
     };
     own(id).or_else(|| {
         super::elements(ex, id)?
