@@ -18,7 +18,7 @@ const EDITIONS: [Ap242Edition; 4] = [
 /// (40, 15), and PMI on it of every kind a designer gives such a part: datums on a face and on
 /// the hole's size, datum targets, a fit, deviations, a basic distance to the hole's centre, a
 /// composite position, a common datum and a form tolerance.
-pub(super) fn plate() -> (Brep, Pmi<On>) {
+pub(crate) fn plate() -> (Brep, Pmi<On>) {
     let b = block_less_cylinder([80.0, 40.0, 10.0], [40.0, 15.0, -1.0], 6.0, 12.0);
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let hole = cylinders(&b)[0].1;

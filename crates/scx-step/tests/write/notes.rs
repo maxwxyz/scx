@@ -2,6 +2,7 @@
 //! Text notes (CAx-IF recommended practice 4.1 §7.4): written, read back, counted, refused, and
 //! read from files in the forms other systems write.
 
+use super::pmi::edition::plate;
 use super::pmi::{every_kind, export, named, nist_dir, on, on_file};
 use super::*;
 use scx_p21::protocol::Ap242Edition;
@@ -1181,4 +1182,35 @@ fn a_note_on_very_many_items_is_read_in_their_order() {
         got.parts[0].pmi.notes,
         [Note::new("x", NoteOn::Items(items))]
     );
+}
+
+/// Notes on datum targets and on a datum that has targets read back on the same records.
+#[test]
+fn notes_on_datum_targets_read_back() {
+    let (b, mut pmi) = plate();
+    let ons = [Record::Target(1), Record::Target(0), Record::Datum(1)].map(NoteOn::Record);
+    pmi.notes = ons.map(|on| Note::new("SEE FIXTURE", on)).into();
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+    assert_eq!(w.omitted, vec![]);
+    let got = read_pmi(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    assert_eq!(got.parts[0].ids.notes.len(), pmi.notes.len());
+}
+
+/// A tolerance zone and a datum system are shape aspects without items and no feature: a note on
+/// one is not a note of the whole part.
+#[test]
+fn a_note_on_a_zone_or_a_datum_system_is_skipped() {
+    let (text, pds, _, _) = plain();
+    for kind in [
+        format!("TOLERANCE_ZONE('',$,#{pds},.F.,(),$)"),
+        format!("DATUM_SYSTEM('',$,#{pds},.F.,())"),
+    ] {
+        let more = note_on(90_010) + &format!("#90010={kind};\n");
+        let got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+        assert_eq!(got.parts, vec![], "{kind}");
+        let why: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(why, [(90_001, &Skip::NotePlace { entity: 90_010 })]);
+    }
 }

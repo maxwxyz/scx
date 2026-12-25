@@ -19,7 +19,7 @@ use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
 #[path = "edition.rs"]
-mod edition;
+pub(super) mod edition;
 #[path = "ids.rs"]
 mod ids;
 #[path = "left_out.rs"]

@@ -5,6 +5,7 @@
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
+use scx_step::pmi::{Note, NoteOn};
 use scx_step::write::{
     EditionChoice, Element, IdCause, IdPlace, Identifier, Ids, Omitted, OnUnwritable, PRACTICE,
     Target, plan,
@@ -529,11 +530,15 @@ fn one_identifier_on_two_half_cylinders_reads_back_as_one_with_two_faces() {
 /// datum's on its feature: the `DATUM_FEATURE`, or the size that is one, never the `DATUM`.
 #[test]
 fn the_identifier_of_a_datum_stands_on_its_feature() {
-    let (bodies, pmi) = every_kind();
+    let (bodies, mut pmi) = every_kind();
+    pmi.notes = [NoteOn::Part, NoteOn::Record(Record::Datum(1))]
+        .map(|on| Note::new("DEBURR", on))
+        .into();
     let mut records: Vec<Record> = (0..pmi.datums.len()).map(Record::Datum).collect();
     records.extend((0..pmi.dimensions.len()).map(Record::Dimension));
     records.extend((0..pmi.tolerances.len()).map(Record::Tolerance));
     records.extend((0..pmi.targets.len()).map(Record::Target));
+    records.extend((0..pmi.notes.len()).map(Record::Note));
     let identifiers = records
         .iter()
         .enumerate()

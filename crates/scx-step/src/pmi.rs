@@ -231,6 +231,8 @@ pub struct RecordIds {
     pub targets: Vec<u64>,
     /// Each datum target's own entity.
     pub target_entities: Vec<u64>,
+    /// Each note's `PROPERTY_DEFINITION`.
+    pub notes: Vec<u64>,
 }
 
 /// The entities of one frame of a [`Tolerance`].
@@ -276,6 +278,7 @@ impl RecordIds {
         put(&mut out, own(&self.features), Record::Datum);
         put(&mut out, own(&self.dimension_entities), Record::Dimension);
         put(&mut out, own(&self.target_entities), Record::Target);
+        put(&mut out, own(&self.notes), Record::Note);
         for (k, top) in self.tolerances.iter().enumerate() {
             let mut frames = vec![top];
             while let Some(frame) = frames.pop() {
@@ -305,6 +308,7 @@ impl RecordIds {
             }),
             targets: kept(&self.targets, |k| left.contains(&Record::Target(k))),
             target_entities: kept(&self.target_entities, |k| left.contains(&Record::Target(k))),
+            notes: kept(&self.notes, |k| left.contains(&Record::Note(k))),
         }
     }
 }
@@ -602,18 +606,23 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
 
 /// Items in the order they were found, each once.
 #[derive(Default)]
-struct Found {
-    items: Vec<FileItem>,
-    has: BTreeSet<FileItem>,
+struct Items {
+    list: Vec<FileItem>,
+    seen: BTreeSet<FileItem>,
 }
 
-impl Found {
-    /// Puts `item` last unless it is there.
+impl Items {
     fn push(&mut self, item: FileItem) {
-        if self.has.insert(item) {
-            self.items.push(item);
+        if self.seen.insert(item) {
+            self.list.push(item);
         }
     }
+}
+
+/// Takes `n` from `left`; `None`, with nothing taken, where it has fewer.
+fn take(left: &mut usize, n: usize) -> Option<()> {
+    *left = left.checked_sub(n)?;
+    Some(())
 }
 
 /// The documents the dimensioning standards of the file's parts are read from
@@ -969,78 +978,124 @@ impl<'a> Reader<'a> {
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
     fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut out = Found::default();
-        self.gather(aspect, &mut out)?;
-        if out.items.is_empty() {
-            return Err(Skip::NoItems);
-        }
-        Ok(out.items)
+        let mut all = usize::MAX;
+        self.items_within(aspect, &mut all)
+            .unwrap_or(Err(Skip::NoItems))
     }
 
-    /// Goes through `aspect` and its components in file order, each once. They may lead to one
-    /// another to any depth, so there is no recursion.
-    fn gather(&self, aspect: u64, out: &mut Found) -> Why<()> {
+    /// [`Reader::items`], with every list on the way (the relationships of an aspect, the entries
+    /// of its usages) taken from `left` before it is walked; `None` where one is more than that,
+    /// and then no more is taken.
+    fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
+        Some(match self.walk(aspect, left, true)? {
+            Ok((items, _)) if !items.is_empty() => Ok(items),
+            Ok(_) => Err(Skip::NoItems),
+            Err(why) => Err(why),
+        })
+    }
+
+    /// [`Reader::items_within`], and whether `aspect` or a component of it names nothing; with
+    /// `whole` that is [`Skip::NoItems`].
+    fn walk(
+        &self,
+        aspect: u64,
+        left: &mut usize,
+        whole: bool,
+    ) -> Option<Why<(Vec<FileItem>, bool)>> {
+        let mut out = Items::default();
+        take(left, 1)?;
+        // The aspects still to gather, the next last: a file may nest them as deep as it likes.
+        let mut todo = vec![aspect];
         let mut seen = BTreeSet::new();
-        let mut open = vec![aspect];
-        while let Some(aspect) = open.pop() {
-            if seen.insert(aspect) {
-                open.extend(self.gather_one(aspect, out)?.into_iter().rev());
+        let mut missing = false;
+        while let Some(next) = todo.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            match self.gather(next, &mut out, &mut todo, left)? {
+                Ok(true) => {}
+                Ok(false) if whole => return Some(Err(Skip::NoItems)),
+                Ok(false) => missing = true,
+                Err(why) => return Some(Err(why)),
             }
         }
-        Ok(())
+        Some(Ok((out.list, missing)))
     }
 
-    /// Puts the items `aspect` itself names into `out`, or gives the components it stands for.
-    fn gather_one(&self, aspect: u64, out: &mut Found) -> Why<Vec<u64>> {
-        let e = self.get(aspect)?;
+    /// The items `aspect` itself names into `out`, or its components onto `todo`, the first
+    /// last, and whether it has either; `None` where `left` does not have their lists.
+    fn gather(
+        &self,
+        aspect: u64,
+        out: &mut Items,
+        todo: &mut Vec<u64>,
+        left: &mut usize,
+    ) -> Option<Why<bool>> {
+        let e = match self.get(aspect) {
+            Ok(e) => e,
+            Err(why) => return Some(Err(why)),
+        };
         if e.has("CENTRE_OF_SYMMETRY") {
-            let source = self
-                .derived_from
-                .get(&aspect)
-                .ok_or(Skip::CentreNotOfOneFace)?;
-            return match self.usages.get(source).map(Vec::as_slice) {
-                Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
-                    out.push(FileItem::Centre(*face));
-                    Ok(Vec::new())
-                }
-                _ => Err(Skip::CentreNotOfOneFace),
-            };
+            return Some(self.centre(aspect, out).map(|()| true));
         }
         if let Some(list) = self.usages.get(&aspect) {
-            if list.is_empty() {
-                return Err(Skip::NoItems);
-            }
-            for &id in list {
-                out.push(self.item(id)?);
-            }
-            return Ok(Vec::new());
+            take(left, list.len())?;
+            return Some(self.push_all(list, out).map(|()| !list.is_empty()));
         }
+        let related = self.related.get(&aspect).map_or(&[][..], Vec::as_slice);
+        take(left, related.len())?;
         if COMPOSITES.iter().any(|n| e.has(n)) {
-            let parts = self.components(aspect)?;
+            let parts = match self.components(aspect) {
+                Ok(parts) => parts,
+                Err(why) => return Some(Err(why)),
+            };
             if !parts.is_empty() {
-                return Ok(parts);
+                todo.extend(parts.into_iter().rev());
+                return Some(Ok(true));
             }
         }
         // A datum feature with neither: some writers name its items on the `DATUM` it
-        // establishes (NIST ctc_02, ftc_06, stc_08).
+        // establishes (NIST ctc_02, ftc_06, stc_08). They are its own: what a component before
+        // it has says nothing of this one.
+        let mut named = false;
         if e.has("DATUM_FEATURE") {
-            // Of its own: what a component before it has says nothing of this one.
-            let mut named = false;
-            for d in self.related.get(&aspect).into_iter().flatten() {
-                if self.get(*d)?.has("DATUM")
-                    && let Some(list) = self.usages.get(d)
-                {
-                    named |= !list.is_empty();
-                    for &id in list {
-                        out.push(self.item(id)?);
+            for d in related {
+                let datum = match self.get(*d) {
+                    Ok(e) => e.has("DATUM"),
+                    Err(why) => return Some(Err(why)),
+                };
+                if let Some(list) = self.usages.get(d).filter(|_| datum) {
+                    take(left, list.len())?;
+                    if let Err(why) = self.push_all(list, out) {
+                        return Some(Err(why));
                     }
+                    named |= !list.is_empty();
                 }
             }
-            if named {
-                return Ok(Vec::new());
-            }
         }
-        Err(Skip::NoItems)
+        Some(Ok(named))
+    }
+
+    /// The centre of the one face the symmetry `aspect` is derived from.
+    fn centre(&self, aspect: u64, out: &mut Items) -> Why<()> {
+        let source = self
+            .derived_from
+            .get(&aspect)
+            .ok_or(Skip::CentreNotOfOneFace)?;
+        match self.usages.get(source).map(Vec::as_slice) {
+            Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
+                out.push(FileItem::Centre(*face));
+                Ok(())
+            }
+            _ => Err(Skip::CentreNotOfOneFace),
+        }
+    }
+
+    fn push_all(&self, list: &[u64], out: &mut Items) -> Why<()> {
+        for &id in list {
+            out.push(self.item(id)?);
+        }
+        Ok(())
     }
 
     /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature

@@ -13,16 +13,17 @@
 //! [`crate::pmi::read`] lists a note it cannot read as skipped. The lines and characters it reads
 //! are at most a few times what the file holds, however many notes share them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::losses::attributes;
 use super::{
-    COMPOSITES, FileItem, Line, NOWHERE, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip,
-    Skipped, Why, is_record,
+    FileItem, Line, NOWHERE, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip, Skipped, Why,
+    is_record,
 };
+use crate::ids::is_aspect as is_feature;
 
 /// The name of the property a note is.
 pub(crate) const PROPERTY: &str = "semantic text";
@@ -155,7 +156,11 @@ impl Reader<'_> {
         let mut notes = self.gather_notes(on);
         for (id, definition) in found {
             match self.note(id, definition, &mut notes) {
-                Ok((shape, note)) => parts.entry(shape).or_default().0.notes.push(note),
+                Ok((shape, note)) => {
+                    let (pmi, ids) = parts.entry(shape).or_default();
+                    pmi.notes.push(note);
+                    ids.notes.push(id);
+                }
                 Err(why) => skipped.push(Skipped {
                     entity: id,
                     why,
@@ -295,69 +300,21 @@ impl Reader<'_> {
         if !items.is_empty() {
             return Ok((shape, NoteOn::Items(items)));
         }
-        // A datum or another record that is not read is no feature without geometry.
-        if is_record(e) {
+        // A datum or another record that is not read is no feature without geometry, nor is a
+        // tolerance zone or a datum system.
+        if is_record(e) || !is_feature(e) {
             return Err(other());
         }
         Ok((shape, NoteOn::Part))
     }
 
     /// The items of the shape aspect `aspect`, which may stand for nothing at all: none then, and
-    /// a cause where only a part of it does. At most `left` aspects and items are looked at, and
-    /// that before any is gathered.
+    /// a cause where only a part of it does. What it goes through is taken from `left`.
     fn items_or_nothing(&self, aspect: u64, left: &mut usize) -> Why<Vec<FileItem>> {
-        let (mut missing, mut any) = (false, false);
-        let mut seen = BTreeSet::new();
-        let mut open = vec![aspect];
-        let mut visit = |n: usize| -> Why<()> {
-            let after = left.checked_sub(n);
-            *left = after.unwrap_or(0);
-            after.map(|_| ()).ok_or(Skip::TooManyNotes)
-        };
-        visit(1)?;
-        while let Some(aspect) = open.pop() {
-            if !seen.insert(aspect) {
-                continue;
-            }
-            // As `gather` goes through it.
-            let e = self.get(aspect)?;
-            if e.has("CENTRE_OF_SYMMETRY") {
-                any = true;
-                continue;
-            }
-            if let Some(ids) = self.usages.get(&aspect) {
-                visit(ids.len())?;
-                any |= !ids.is_empty();
-                missing |= ids.is_empty();
-                continue;
-            }
-            if COMPOSITES.iter().any(|n| e.has(n)) {
-                // All it relates to is looked at, whether or not it is of use.
-                visit(self.related.get(&aspect).map_or(0, Vec::len))?;
-                let parts = self.components(aspect)?;
-                if !parts.is_empty() {
-                    open.extend(parts);
-                    continue;
-                }
-            }
-            let mut named = false;
-            if e.has("DATUM_FEATURE") {
-                for d in self.related.get(&aspect).into_iter().flatten() {
-                    if self.get(*d)?.has("DATUM") {
-                        // Each list on its own: their sum may be more than a `usize` holds.
-                        let items = self.usages.get(d).map_or(0, Vec::len);
-                        visit(items)?;
-                        named |= items > 0;
-                    }
-                }
-            }
-            any |= named;
-            missing |= !named;
-        }
-        match (missing, any) {
-            (true, false) => Ok(Vec::new()),
-            (true, true) => Err(Skip::NoItems),
-            (false, _) => self.items(aspect),
+        match self.walk(aspect, left, false).ok_or(Skip::TooManyNotes)?? {
+            // Components that only lead to one another name nothing and are no plain aspect.
+            (items, missing) if items.is_empty() != missing => Err(Skip::NoItems),
+            (items, _) => Ok(items),
         }
     }
 }

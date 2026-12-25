@@ -709,14 +709,16 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
   datum target that is read is on that record (of a frame below another, on the uppermost);
   one of any other shape aspect is on its items. An aspect the file gives no items at
   all is a note of the whole part, which is how five of the NIST files write their general notes;
-  one of which only a part has items is skipped (`NoItems`), and so is a datum that is no record
-  (`NotePlace`). The lines are
+  one of which only a part has items is skipped (`NoItems`), and so is a datum that is no record,
+  a tolerance zone or a datum system (`NotePlace`): shape aspects without items, and no feature. The lines are
   the file's: two files part them by lines of `/n`, others
   put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
   each line an item. New skips:
   `NoText`, `NotePlace`, and `TooManyNotes` past the lines and characters read, which are at most
   four times what the file holds (or 65536), so that notes sharing one long text do not multiply
   it.
+- **Identified**: `RecordIds::notes` has each note's property, so an identifier can stand on a note
+  and is read back on it (`FileTarget::Pmi`).
 - **Carried** by `Pmi::map`: a note on a record keeps to it when its index moves, and is left out
   with the record's own refusal when the record is.
 - **Left out** with the record it is on (`step_pmi_record_left_out`). A note on a tolerance or an

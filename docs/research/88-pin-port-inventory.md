@@ -166008,3 +166008,15 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9208 as built (12-25)
+
+**The text notes of a STEP part's PMI are read and written** (#454 by maxwxyz, first part of #425). What the records are and how the file has them is in 100, slice 13.
+
+- On top of the author's change: a feature's aspects are gone through in one loop with a bound (`Reader::walk`, as #468 has it), for every record and for the notes; a note on a tolerance zone or a
+  datum system is skipped and not taken for one of the whole part; `RecordIds::notes`, so an identifier can stand on a note; the writer keeps each record's entity once.
+- A record on a feature of several aspects is skipped where one of them is not in the file or names nothing. It was read on the others alone.
+- 430 STEP files read before and after, the NIST files among them: the datums, dimensions, tolerances, targets, losses and skips are the same, and all 96 notes are read, none skipped.
+- pin: reads and writes no such notes. sampled: none. retries: none. slow-downs: none found (the 17 NIST files read in the same few milliseconds).
+- Left: `pmi::read` takes no stop, as before. The notes read are at most four times what the file holds.
+- Tests: scx-step `write/notes.rs`, `write/ids.rs` `the_identifier_of_a_datum_stands_on_its_feature`.
