@@ -529,6 +529,11 @@ impl BlendFace {
         &self.edges
     }
 
+    /// Its edge that ends at `v` ([`EdgePieces::at_vertex`]).
+    pub(crate) fn at_vertex(&self, body: &Brep, v: VertexId) -> EdgeId {
+        self.edges.at_vertex(body, v)
+    }
+
     /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
     pub(crate) fn sole(&self) -> EdgeId {
         self.edges.sole()
@@ -2259,19 +2264,16 @@ fn least_over_end(
     let runs = planned.trace().map_or(&[][..], crate::trace::Trace::runs);
     for (i, run) in runs.iter().enumerate() {
         let leaves = planned.leaves().get(i).map_or(&[][..], Vec::as_slice);
-        let e = run.sole();
-        let Some(edge) = body.edge(e) else {
+        let Ok(along) = run.along(body) else {
             continue;
         };
-        let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+        let (Ok((_, tv)), Ok(verts), Some(tol)) =
+            (along.curve(body), along.ends(body), along.accuracy(body))
+        else {
             continue;
         };
-        let tol = crate::chain::accuracy(body, edge);
-        let ends = [
-            (edge.start().id(), interval.min()),
-            (edge.end().id(), interval.max()),
-        ];
-        for (end, (v, t_v)) in ends.into_iter().enumerate() {
+        for (end, (v, t_v)) in verts.into_iter().zip(tv).enumerate() {
+            let e = along.at_end(end);
             let f = match plan.corner(v).map(crate::Corner::kind) {
                 Some(CornerKind::End(EndKind::RunsOut)) => {
                     crate::runout::end_face(body, plan, v, e)
@@ -6673,10 +6675,6 @@ impl Ctx<'_> {
         self.run.lead()
     }
 
-    fn sole(&self) -> EdgeId {
-        self.run.sole()
-    }
-
     fn covers(&self, edge: EdgeId) -> bool {
         self.run.covers(edge)
     }
@@ -7770,7 +7768,7 @@ impl Ctx<'_> {
         ends: [EndAt; 2],
         budget: &mut Budget,
     ) -> Result<BlendFace, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let orient = GeomError::Orient { edge: e };
         let surface = round.surface();
         let (centre, radius, at_pole) = match &round {
@@ -7893,7 +7891,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         budget.charge(1)?;
-        let e = self.sole();
+        let e = self.lead();
         let [s0, s1] = self.blend.supports();
         // a still ball's lune (pin #26424, [`crate::closed::still::lune`]): every section is
         // the one ball's arc between its two rails, no station of the spine's solved (its
@@ -7926,7 +7924,7 @@ impl Ctx<'_> {
         c: Point3,
         r: f64,
     ) -> Result<Rib, GeomError> {
-        let (curve, over) = arc_between(self.blend, self.sole(), [f0, f1], c, r)?;
+        let (curve, over) = arc_between(self.blend, self.lead(), [f0, f1], c, r)?;
         let on_blend = self.pcurve(&curve, surface, over)?;
         Ok(Rib {
             grown: None,
@@ -8233,7 +8231,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<(CapPiece, Option<NextCut>), GeomError> {
         budget.charge(1)?;
-        let e = self.sole();
+        let e = self.lead();
         let refuse = |cause: ValleyCap| GeomError::ValleyInCap {
             edge: e,
             t: v.t,
@@ -8518,7 +8516,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<Option<FarCut>, GeomError> {
         budget.charge(1)?;
-        let e = self.sole();
+        let e = self.lead();
         let refuse = |cause: ValleyCap| GeomError::ValleyInCap {
             edge: e,
             t: v.t,
@@ -8776,7 +8774,7 @@ impl Ctx<'_> {
         section: &dyn Fn(f64, &mut Budget) -> Result<Rib, GeomError>,
         budget: &mut Budget,
     ) -> Result<(CrestAt, Rib), GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let refused = GeomError::RunOut { edge: e, face: f };
         let rail = rails.get(k).ok_or(refused)?;
         let o = rail.over();
@@ -8857,7 +8855,7 @@ impl Ctx<'_> {
         section: Rib,
         budget: &mut Budget,
     ) -> Result<FaceEnd, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let refused = GeomError::RunOut { edge: e, face: f };
         let CrestAt {
             support: sk,
@@ -8942,7 +8940,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<FaceEnd, GeomError> {
         budget.charge(1)?;
-        let e = self.sole();
+        let e = self.lead();
         let refused = GeomError::RunOut { edge: e, face: f };
         let reach = self.run.one_point(self.tol);
         let full = self.round_cut(
@@ -9076,7 +9074,7 @@ impl Ctx<'_> {
     ) -> Result<(Vec<(FaceId, Rib)>, Chain), GeomError> {
         budget.charge(1)?;
         let given = (surface, re);
-        let e = self.sole();
+        let e = self.lead();
         let general = GeomError::RibNeedsGeneral {
             edge: e,
             face: chain.head.0,
@@ -9390,10 +9388,9 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<Option<(f64, Point3)>, GeomError> {
         let body = self.body;
-        let (Some(xe), Some(re)) = (body.edge(x), body.edge(self.sole())) else {
+        let (Some(xe), Some(ends)) = (body.edge(x), self.run.pieces().ends(body)) else {
             return Ok(None);
         };
-        let ends = re.ends();
         let Some(v) = xe.ends().into_iter().find(|w| ends.contains(w)) else {
             return Ok(None);
         };
@@ -9819,7 +9816,7 @@ impl Ctx<'_> {
     /// End faces' shared edge `x`, ready to cross the round whose rails end at `q` (row
     /// `BL14h`).
     fn crossed(&self, x: EdgeId, q: [Point3; 2]) -> Result<Crossed, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let crossing = GeomError::Crossing { edge: e, other: x };
         let shared = self.body.edge(x).ok_or(crossing)?;
         let scx_brep::EdgeShape::Curve { curve, interval } = shared.shape() else {
@@ -9840,8 +9837,10 @@ impl Ctx<'_> {
         // crosses `x`'s line on both sides of the vertex. The faces lie past the corner, so the
         // cuts meet there, never behind it
         let [s, t] = shared.ends();
+        let ends = self.run.pieces().ends(self.body);
         let smooth = |v: VertexId| {
-            self.body.edge(e).is_some_and(|y| y.ends().contains(&v))
+            let e = self.run.at_vertex(self.body, v);
+            ends.is_some_and(|y| y.contains(&v))
                 && matches!(crate::chain::runs_on(self.body, e, x, v), Ok(true))
         };
         let back = if smooth(s) { 0.0 } else { reach };
@@ -9866,10 +9865,7 @@ impl Ctx<'_> {
         // beyond, row `BL7n-b`) the crossing is on `x` itself, which bounds both faces
         // there, or past its far end by less than the round's width: beside a concave round
         // the face beyond runs on over the round's end (row `BL16-cove`)
-        let away = self.body.edge(e).is_some_and(|edge| {
-            let ends = [edge.start().id(), edge.end().id()];
-            !shared.ends().iter().any(|w| ends.contains(w))
-        });
+        let away = ends.is_some_and(|ends| !shared.ends().iter().any(|w| ends.contains(w)));
         let tips = [shared.start().point(), shared.end().point()];
         Ok(Crossed {
             x,
@@ -10011,7 +10007,7 @@ impl Ctx<'_> {
             }
         };
         if let Some((s, g)) = past.as_ref().filter(|_| marched) {
-            let (edge, face) = (self.sole(), f);
+            let (edge, face) = (self.lead(), f);
             let past = Some((s.as_ref(), *g));
             return self
                 .marched_rib(surface, re, f, p, on, march, past, None, wide, budget)?
@@ -10348,7 +10344,7 @@ impl Ctx<'_> {
         let Some(v) = at.and_then(|v| self.body.vertex(v)) else {
             return Ok(None);
         };
-        let e = self.sole();
+        let e = self.run.at_vertex(self.body, v.id());
         for o in v.edges().map(scx_brep::Edge::id).filter(|&o| o != e) {
             let on_f = self
                 .body
@@ -10679,7 +10675,7 @@ impl Ctx<'_> {
         traced: bool,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
         let reach = self.rib_reach();
         // a rail end past the face's box: the cut runs on over the surface's continuation
@@ -11152,7 +11148,7 @@ impl Ctx<'_> {
         traced: bool,
         budget: &mut Budget,
     ) -> Result<Vec<CutPiece>, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
         // the closed forms read at the approximation tolerance the pieces are certified to: a
         // plane within the zone of square to a cylinder's axis cuts it in an ellipse, not the
@@ -11512,7 +11508,7 @@ impl Ctx<'_> {
         Ok((
             [cut0, section, cut1],
             Lens {
-                edge: link.sole(),
+                edge: link.lead(),
                 end: gone,
                 surface: lens,
                 blend: link.blend().clone(),
@@ -11524,7 +11520,7 @@ impl Ctx<'_> {
     /// The net as a procedural blend surface turned so its normal agrees with support 0's
     /// at its rail at spine parameter `t` ([`facing`]).
     fn oriented(&self, net: BlendNet, along: Extent1d, t: f64) -> Result<Procedural, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let orient = GeomError::Orient { edge: e };
         let [s0, _] = self.blend.supports();
         let want = s0
@@ -11868,7 +11864,7 @@ impl Ctx<'_> {
         group: Option<Extent1d>,
         budget: &mut Budget,
     ) -> Result<BlendFace, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let orient = GeomError::Orient { edge: e };
         let (leader, proof, wide) = (n.leader, n.proof, n.wide);
         let surface = n.surface.clone();
@@ -12152,12 +12148,9 @@ impl Ctx<'_> {
         // the joints no rib is built at: the face must run on across each unturned
         let mut unsplit = Vec::new();
         if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
-            let corners = self.body.edge(e).and_then(|x| match x.shape() {
-                scx_brep::EdgeShape::Curve { interval, .. } => Some([
-                    (interval.min(), x.start().id()),
-                    (interval.max(), x.end().id()),
-                ]),
-                scx_brep::EdgeShape::Collapsed => None,
+            let corners = self.run.along(self.body).ok().and_then(|x| {
+                let ([a, b], (_, [ta, tb])) = (x.ends(self.body).ok()?, x.curve(self.body).ok()?);
+                Some([(ta, a), (tb, b)])
             });
             // t2 1221zzOZ: each foot is matched to its own rail's corners. A joint is the face's
             // end section already, and splits nothing, only where both feet lie within
@@ -12499,7 +12492,7 @@ impl Ctx<'_> {
         joints: &[f64],
         budget: &mut Budget,
     ) -> Result<Vec<Surface>, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let refused = |cause| GeomError::Net { edge: e, cause };
         let Surface::Procedural(p) = surface else {
             return Err(refused(NetError::Refused));
@@ -12537,7 +12530,7 @@ impl Ctx<'_> {
         along: Extent1d,
         budget: &mut Budget,
     ) -> Result<Surface, GeomError> {
-        let e = self.sole();
+        let e = self.lead();
         let refused = |cause| GeomError::Net { edge: e, cause };
         let Surface::Procedural(p) = surface else {
             return Err(refused(NetError::Refused));
@@ -13543,7 +13536,7 @@ fn extends(
     let Some(vertex) = body.vertex(v) else {
         return Ok(false);
     };
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     let points: Vec<Point3> = run
         .blend()
         .supports()
@@ -13613,7 +13606,7 @@ fn passes_over_stopped(
         Ok(true) => return Ok(None),
         Err(m) => return missed(m),
     }
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     match crate::runout::over_end_fit(body, run, e, k, f, v, t_v, tol, budget, stop) {
         Ok(Some(fits)) => Ok(Some(GeomError::PassesOverEndFace {
             edge: e,
@@ -13858,7 +13851,7 @@ fn end_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Opt
 /// [`GeomError::Exhausted`] and [`GeomError::Stopped`].
 fn crossed_onto(
     body: &Brep,
-    own: EdgeId,
+    own: &EdgePieces,
     face: FaceId,
     q: Point3,
     reach: f64,
@@ -13872,7 +13865,7 @@ fn crossed_onto(
     for lp in f.loops() {
         for u in lp.uses() {
             let edge = u.edge();
-            if edge.id() == own {
+            if own.covers(edge.id()) {
                 continue;
             }
             let Some(onto) = edge.fins().map(|fin| fin.face).find(|g| *g != face) else {
@@ -13924,7 +13917,7 @@ fn uncertified_end(
     {
         let Some(&t) = ends.get(j) else { continue };
         let q = s.surface().point(s.rail().point(t));
-        *slot = crossed_onto(body, run.sole(), face, q, reach, budget, stop)?;
+        *slot = crossed_onto(body, run.pieces(), face, q, reach, budget, stop)?;
     }
     let past = |g: Option<FaceId>| g.filter(|&g| g != f);
     let onto = match onto.map(past) {
@@ -14371,7 +14364,7 @@ fn crest_at(
         res,
         stop,
     } = on;
-    let e = run.sole();
+    let e = run.at_vertex(body, vertex);
     let refused = GeomError::RunOut { edge: e, face: f };
     let hit_err = |cause: SurfaceError| match cause {
         SurfaceError::Exhausted(x) => GeomError::Exhausted(x),

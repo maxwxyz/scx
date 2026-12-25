@@ -3827,7 +3827,7 @@ fn concave_support_corner(
     {
         return Ok(false);
     }
-    let edges = [face_at(all, a)?.sole(), face_at(all, b)?.sole()];
+    let edges = [face_at(all, a)?, face_at(all, b)?].map(|f| f.at_vertex(body, v));
     let on_b: Vec<FaceId> = face_at(all, b)?.rails.iter().map(|r| r.face).collect();
     let Some(shared) = face_at(all, a)?
         .rails
@@ -8429,7 +8429,7 @@ pub(crate) fn mitre(
     };
     let (a, b) = (*a, *b);
     // a turn ending on the face between its two side edges (row `PF1619`)
-    let edges = [face_at(all, a)?.sole(), face_at(all, b)?.sole()];
+    let edges = [face_at(all, a)?, face_at(all, b)?].map(|f| f.at_vertex(body, v));
     if let Some(ring) = crate::end_face::ring(body, v, edges) {
         return crate::end_face::mitre(body, all, v, [a, b], &ring, reach, res, budget, stop)
             .map(|()| Vec::new());
@@ -8639,7 +8639,7 @@ pub(crate) fn mitre(
     let mut points: Vec<(FaceId, Point3)> = Vec::with_capacity(4);
     for x in [a, b] {
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         for rail in &mut f.rails {
             let p = trim_rail(body, &surface, rail, x.2, m, n, res, edge)?;
             points.push((rail.face, p));
@@ -9083,7 +9083,7 @@ fn deep_cut(
         .clone();
     // the deeper round's side rail runs on to the shallower one's side face
     let f = face_at(all, deep)?;
-    let (surface, edge) = (f.surface.clone(), f.sole());
+    let (surface, edge) = (f.surface.clone(), f.lead());
     let rail = f.rails.get_mut(i_deep).ok_or(CornerError::Faces)?;
     let t = rail_meets(rail, deep.2, &side).ok_or(apart)?;
     let low = trim_rail_at(body, &surface, rail, deep.2, t, res, edge)?;
@@ -9268,7 +9268,7 @@ fn trim_both(
     res: Resolution,
 ) -> Result<[(FaceId, Point3); 2], CornerError> {
     let f = face_at(all, x)?;
-    let (surface, edge) = (f.surface.clone(), f.sole());
+    let (surface, edge) = (f.surface.clone(), f.lead());
     let [r0, r1] = &mut f.rails;
     let p0 = trim_rail(body, &surface, r0, x.2, q, n, res, edge)?;
     let p1 = trim_rail(body, &surface, r1, x.2, q, n, res, edge)?;
@@ -9412,7 +9412,7 @@ fn chord_side_turn(
     // the deeper face's side rail runs on to the shallower one's side face
     let f = face_at(all, deep)?;
     let (qd, nd) = plane_of(f).ok_or_else(|| CornerError::NotPlane { edge: f.lead() })?;
-    let (surface, edge) = (f.surface.clone(), f.sole());
+    let (surface, edge) = (f.surface.clone(), f.lead());
     let rail = f.rails.get_mut(i_deep).ok_or(CornerError::Faces)?;
     let t = rail_meets(rail, deep.2, &side).ok_or(apart)?;
     let low = trim_rail_at(body, &surface, rail, deep.2, t, res, edge)?;
@@ -9535,7 +9535,8 @@ pub(crate) fn facet(
     for (k, &(s, i, o, d)) in rails.iter().enumerate() {
         if rails.iter().filter(|r| r.0 == s).count() == 1 {
             // a crowded vertex's sharp edge on this support (row PF1297): the rail meets it
-            let e = face_at(all, at.get(i).copied().ok_or(CornerError::Faces)?)?.sole();
+            let f = face_at(all, at.get(i).copied().ok_or(CornerError::Faces)?)?;
+            let e = f.at_vertex(body, v);
             let j = beside(body, s, e, v).map_err(|_| CornerError::Faces)?;
             let (b, _) = away(body, j, v).map_err(|_| CornerError::Faces)?;
             let m = d.cross(b);
@@ -9868,14 +9869,15 @@ pub(crate) fn apex(
     for &x in &at {
         let f = face_at(all, x)?;
         let plane = plane_of(f).ok_or_else(|| CornerError::NotPlane { edge: f.lead() })?;
-        let (dir, _) = away(body, f.sole(), v).map_err(|_| CornerError::Trim { edge: f.lead() })?;
+        let (dir, _) = away(body, f.at_vertex(body, v), v)
+            .map_err(|_| CornerError::Trim { edge: f.lead() })?;
         let line = |r: &FaceRail| match &r.curve {
             Curve::Line(l) => Ok((r.face, l.origin())),
             _ => Err(CornerError::Trim { edge: f.lead() }),
         };
         let [ra, rb] = &f.rails;
         let rails = [line(ra)?, line(rb)?];
-        edges.push(f.sole());
+        edges.push(f.at_vertex(body, v));
         strips.push(Strip { dir, plane, rails });
     }
     let ends =
@@ -9905,7 +9907,7 @@ pub(crate) fn apex(
         };
         let (c0, c1) = (plane(a0)?, plane(a1)?);
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let [r0, r1] = &mut f.rails;
         let e0 = trim_rail(body, &surface, r0, x.2, c0.0, c0.1, res, edge)?;
         let e1 = trim_rail(body, &surface, r1, x.2, c1.0, c1.1, res, edge)?;
@@ -10015,7 +10017,7 @@ pub(crate) fn ball(
         let point = body.vertex(v).ok_or(CornerError::Faces)?.point();
         let edges: Vec<EdgeId> = at
             .iter()
-            .map(|&x| face_at(all, x).map(|f| f.sole()))
+            .map(|&x| face_at(all, x).map(|f| f.at_vertex(body, v)))
             .collect::<Result<_, _>>()?;
         let floor = RIDGE * res.approx().mm();
         match shrunk_apex(body, v, point, &edges, r, floor) {
@@ -10035,7 +10037,7 @@ pub(crate) fn ball(
     let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(n);
     for (&x, (_, u)) in at.iter().zip(&axes) {
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let [r0, r1] = &mut f.rails;
         let p0 = trim_rail(body, &surface, r0, x.2, centre, *u, res, edge)?;
         let p1 = trim_rail(body, &surface, r1, x.2, centre, *u, res, edge)?;
@@ -10146,7 +10148,7 @@ fn ridge_ball(
     let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(n);
     for ((&x, (_, w)), &k) in at.iter().zip(axes).zip(&side) {
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let [r0, r1] = &mut f.rails;
         let c = centres.get(k).copied().ok_or(CornerError::Faces)?;
         let p0 = trim_rail(body, &surface, r0, x.2, c, *w, res, edge)?;
@@ -10434,7 +10436,7 @@ fn suitcase_ball(
             None => centre,
         };
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let [r0, r1] = &mut f.rails;
         let p0 = trim_rail(body, &surface, r0, x.2, q, *u, res, edge)?;
         let p1 = trim_rail(body, &surface, r1, x.2, q, *u, res, edge)?;
@@ -10559,7 +10561,7 @@ pub(crate) fn setback(
         let rib = matches!(section.form, crate::SectionForm::Rib { .. });
         let (q, n) = section.plane();
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let net = f.exact.is_none();
         for r in &mut f.rails {
             let want = section
