@@ -66,7 +66,6 @@
 //! other chamfer (one rim, a rod or its walls on nets, a coil's helicoidal walls) is the blend's.
 mod host;
 mod host_seam;
-pub(crate) use host::carried;
 
 use std::sync::Arc;
 

@@ -4406,7 +4406,11 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
 ///
 /// The budget's exhaustion, a stop's cancel, and the search's own fault as
 /// [`BooleanDefect::EdgeGap`]: none of them is a measurement.
-const fn reached_by(edge: EdgeId, reached: Bracket, why: Short) -> Result<Bracket, BooleanError> {
+pub(crate) const fn reached_by(
+    edge: EdgeId,
+    reached: Bracket,
+    why: Short,
+) -> Result<Bracket, BooleanError> {
     match why {
         Short::Precision => Ok(reached),
         Short::Exhausted(e) => Err(BooleanError::of_budget(e)),

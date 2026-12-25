@@ -37,7 +37,7 @@
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, marked};
+use scx_brep::op::{Cx, Done, carried, marked};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, VertexId};
 use scx_curve::Curve;
 use scx_num::vector3d::{Point3, Vec3};
@@ -45,7 +45,6 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::crease::{CreaseError, Lone, Nets};
-use crate::groove_tip::carried;
 use crate::insert::reported;
 use crate::keep_features::{carry_made, operand_origins};
 use crate::past_opening::faces_at;

@@ -770,9 +770,9 @@ fn a_profile_across_an_opening_covers_the_wall_that_is_there() {
 }
 
 /// A hole that grazes the profile's side. From outside it takes nothing, and nothing is named.
-/// From inside it leaves two points of the wall's cusps meeting on the side: sunk, the floor and the hole
-/// are one opening and build; raised, the added material would touch itself along a line, and is
-/// refused there.
+/// From inside the letter ends in two sharp edges that meet on its side: sunk, the floor and the hole
+/// are one opening; raised, the two are joined round the hole, and each has an edge of its own there.
+/// Either way one warning says the letter was opened along the line (row PF8542).
 #[test]
 fn a_hole_that_grazes_a_profile_s_side() {
     for kind in [Round::Rod, Round::Halves] {
@@ -786,21 +786,168 @@ fn a_hole_that_grazes_a_profile_s_side() {
                 assert_eq!(cut, []);
                 assert!(open_at(&out, p(29.5, 3.0, 10.8)));
             }
-            let (body, walls) = drilled(kind, 2.0);
-            for face in walls {
-                let got = put(&body, face, [5.0, 3.0], 10.0, depth);
-                if depth < 0.0 {
-                    let (out, cut) = got.unwrap();
+        }
+    }
+    let how = Removal::Opened;
+    let opened = WarningKind::FeatureRemoved { how };
+    let r = rect(5.0, 3.0);
+    for kind in [Round::Rod, Round::Halves] {
+        let (stored, _) = drilled(kind, 2.0);
+        // the hole's wall as a net; the rod's own as one is refused wherever the hole is (`PatchChoice`)
+        let hole: Vec<FaceId> = (stored.faces())
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 1.0))
+            .map(scx_brep::Face::id)
+            .collect();
+        let net = scx_bodyq::nurbs_twin_of(&stored, &hole).unwrap().body;
+        for (form, body) in [("stored", &stored), ("net", &net)] {
+            // the faces of the rod's wall: they reach its side at x 30, and stand up along it
+            let walls = body.faces().filter(|f| {
+                f.bounding_box()
+                    .is_some_and(|b| b.max().x > 29.9 && b.max().z - b.min().z > 19.0)
+            });
+            for (face, proofs) in
+                walls.flat_map(|f| [Proofs::Prove, Proofs::Sample].map(|x| (f.id(), x)))
+            {
+                for depth in [-1.0, 1.0] {
+                    if form == "net" && depth > 0.0 {
+                        continue; // built short, as before this row: PF9031
+                    }
+                    let case = format!("{kind:?} {form} {proofs:?} {depth}");
+                    let ring = ring30(depth);
                     let gone = disc_part(ring, 2.0, 0.5, (-FRAC_PI_2, FRAC_PI_2));
-                    near(volume(&body) - volume(&out), whole - gone, 1e-6);
-                    assert_eq!(cut.len(), 1);
-                } else {
-                    let EmbossCause::Unattached { profile: 1, at } = got.unwrap_err() else {
-                        panic!("{kind:?}");
+                    let want = 3.0 * strip(ring.0, ring.1, 2.5) - gone;
+                    let e = Emboss {
+                        regions: std::slice::from_ref(&r),
+                        plane: frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                        face,
+                        at: p(30.0, 0.0, 10.0),
+                        depth,
                     };
-                    near(at.y, 2.5, 1e-5);
-                    near(at.z, 10.8, 1e-5);
+                    let d = doc();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                    let done =
+                        emboss(body, &e, &mut cx).unwrap_or_else(|x| panic!("{case}: {x:?}"));
+                    let out = done.body.body();
+                    let found = check(out, &mut cx, Scope::Full).unwrap();
+                    assert!(found.is_clean(), "{case}: {found:?}");
+                    let moved = volume(out) - volume(body);
+                    assert!(
+                        (moved - depth * want).abs() < 1e-6,
+                        "{case}: {moved} for {want}"
+                    );
+                    assert_eq!(clips(&done.report.warnings).len(), 1, "{case}");
+                    assert!(out.edges().all(|e| e.fins().len() == 2), "{case}");
+                    assert_eq!(out.lumps().count(), 1, "{case}");
+                    // open through the letter and on into the wall
+                    for x in [28.5, 29.5, 30.5] {
+                        assert!(open_at(out, p(x, 2.0, 10.8)), "{case}: {x}");
+                    }
+                    if depth > 0.0 {
+                        // the hole's own walls go up to the letter's top, 31 from the axis
+                        let through = out.faces().any(|f| {
+                            f.bounding_box().is_some_and(|b| {
+                                b.max().x > 30.8 && b.min().z > 10.29 && b.max().z < 11.31
+                            })
+                        });
+                        assert!(through, "{case}");
+                    }
+                    if form == "net" {
+                        // the last Boolean opens a strip under the resolution there, and names its face
+                        let said = done.report.warnings.iter().filter(|w| w.kind == opened);
+                        let on: Vec<Entity> = said.map(|w| w.entity).collect();
+                        assert!(matches!(on[..], [Entity::Face(_)]), "{case}: {on:?}");
+                        continue;
+                    }
+                    let on = opened_on(out, &done.report.warnings);
+                    assert_eq!(on.len(), 1, "{case}");
+                    beside_the_line(on[0], [2.5, 10.8]);
                 }
+            }
+        }
+    }
+}
+
+/// The middle of each edge of `out` that `warnings` say was opened. Each is one of `out`'s own, between
+/// two faces, along a hole's axis (x) and in the letter's height.
+fn opened_on(out: &Brep, warnings: &[Warning]) -> Vec<Point3> {
+    let how = Removal::Opened;
+    let said = warnings
+        .iter()
+        .filter(|w| w.kind == WarningKind::FeatureRemoved { how });
+    said.map(|w| {
+        let Entity::Edge(e) = w.entity else {
+            panic!("{w:?}");
+        };
+        let e = out.edge(e).unwrap();
+        assert_eq!(e.fins().len(), 2);
+        let [a, b] = e.ends().map(|v| out.vertex(v).unwrap().point());
+        assert!((a.y - b.y).hypot(a.z - b.z) < 1e-4, "{a:?} {b:?}");
+        near((a.x - b.x).abs(), 1.0, 0.1);
+        a + (b - a) * 0.5
+    })
+    .collect()
+}
+
+/// `at` is on one of the two edges that stand where a hole of radius 0.5 meets a side at y and z: within the
+/// zone, 1e-5, of the side, and as far along it as the hole takes to go that deep.
+fn beside_the_line(at: Point3, [y, z]: [f64; 2]) {
+    near(at.y, y, 1e-5);
+    near(at.z, z, (2.0 * 0.5 * 1e-5_f64).sqrt());
+}
+
+/// Two letters alike, one over the other, each with a hole that just meets its side: each step before the
+/// last makes the same edge ids for the two, and each warning still names its own letter's edge of the
+/// result. So it does where one letter has a hole at either side.
+#[test]
+fn each_letter_s_opening_is_named_on_its_own_edge() {
+    let letter = |up: f64| {
+        let c = [
+            [-2.5, up - 1.5],
+            [2.5, up - 1.5],
+            [2.5, up + 1.5],
+            [-2.5, up + 1.5],
+        ];
+        let at = |i: usize| Point2::new(c[i % 4][0], c[i % 4][1]);
+        let sides = (0..4).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    let (stored, _) = drilled(Round::Rod, 2.0);
+    let cases: [([[f64; 2]; 2], Vec<Region>); 2] = [
+        ([[2.5, 10.8], [2.5, 14.8]], vec![letter(0.0), letter(4.0)]),
+        ([[-2.5, 10.8], [2.5, 10.8]], vec![letter(0.0)]),
+    ];
+    for (holes, regions) in cases {
+        let [y, z] = holes.into_iter().find(|h| *h != [2.5, 10.8]).unwrap();
+        let across = frame(
+            [20.0, y - 0.5 * y.signum(), z],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+        let [r, long] = [0.5, 20.0].map(Length::from_mm);
+        let drill = cylinder(&across, r, long, &doc()).unwrap().body;
+        let cut = with_cx(|cx| boolean(&stored, &drill, BooleanOp::Subtract, cx));
+        let body = cut.unwrap().body;
+        let wall = body.faces().find(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9),
+        );
+        for depth in [-1.0, 1.0] {
+            let e = Emboss {
+                regions: &regions,
+                plane: frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                face: wall.unwrap().id(),
+                at: p(30.0, 0.0, 10.0),
+                depth,
+            };
+            let done = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+            let out = done.body.body();
+            assert!(out.edges().all(|e| e.fins().len() == 2));
+            let mut on = opened_on(out, &done.report.warnings);
+            on.sort_by(|a, b| (a.y + a.z).total_cmp(&(b.y + b.z)));
+            assert_eq!(on.len(), 2, "{holes:?} {depth}: {on:?}");
+            for (at, [y, z]) in on.iter().zip(holes) {
+                beside_the_line(*at, [y, z]);
             }
         }
     }
@@ -3001,4 +3148,22 @@ fn a_pick_is_put_on_its_surface() {
     let q = emboss_anchor(&m.body, m.faces.wall, p(10.02, 0.0, 5.0)).unwrap();
     near(q.x, 10.0, 1e-12);
     assert!(emboss_anchor(&m.body, m.faces.wall, p(0.0, 0.0, 5.0)).is_err());
+}
+
+/// A hole as wide as the letter, inside it: the two parts above and below it meet only along the
+/// two lines where it touches the letter's sides, so they stay joined there and the raised letter is
+/// refused, naming a line.
+#[test]
+fn a_letter_held_together_by_a_line_alone_is_unattached() {
+    for kind in [Round::Rod, Round::Halves] {
+        let (body, walls) = drilled(kind, 0.0);
+        for face in walls {
+            let got = put(&body, face, [1.0, 3.0], 10.8, 1.0).unwrap_err();
+            let EmbossCause::Unattached { profile: 1, at } = got else {
+                panic!("{kind:?}: {got:?}");
+            };
+            near(at.y.abs(), 0.5, 1e-5);
+            near(at.z, 10.8, 1e-5);
+        }
+    }
 }
