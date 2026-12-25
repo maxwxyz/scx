@@ -184,7 +184,8 @@ pub struct Ply {
     /// (entity id). `None` also where there are several ([`UnreadKind::Table`]).
     pub table: Option<u64>,
     /// The pieces the ply is put together from, in order, or a core's cores and added material
-    /// (indices into [`Composites::plies`]). Empty on a piece.
+    /// (indices into [`Composites::plies`]), each once for every occurrence that uses it. Empty
+    /// on a piece.
     pub pieces: Vec<usize>,
 }
 
@@ -347,7 +348,7 @@ pub enum UnreadKind {
     /// a table that is a [`TableFault`] or not read, or one a layer's shape maps. The import
     /// leaves its bodies out too.
     Shape,
-    /// The pieces of a ply lead back to one already listed; the list ends there.
+    /// A piece of a ply leads back to itself; it is not listed again there.
     PiecesLoop,
     /// An item of a shape of a kind that is not read (its entity name).
     Item(String),

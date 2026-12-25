@@ -759,11 +759,13 @@ impl Reading<'_> {
                 continue;
             }
             let whole = p.definition;
-            let mut seen = BTreeSet::from([whole]);
+            // A piece is listed for each occurrence; one on its own way down is a loop.
+            let mut way = BTreeSet::from([whole]);
             let mut found = Vec::new();
-            let mut next = vec![graph.used_by(whole).iter()];
-            while let Some(level) = next.last_mut() {
+            let mut next = vec![(whole, graph.used_by(whole).iter())];
+            while let Some((of, level)) = next.last_mut() {
                 let Some(u) = level.next() else {
+                    way.remove(of);
                     next.pop();
                     continue;
                 };
@@ -774,12 +776,12 @@ impl Reading<'_> {
                 if chained.contains(&u.entity) || !matches!(self.role(u.child), Some(Role::Plain)) {
                     continue;
                 }
-                if !seen.insert(u.child) {
+                if !way.insert(u.child) {
                     self.unread.say(u.entity, UnreadKind::PiecesLoop);
                     continue;
                 }
                 found.push(self.ply(u.child, false));
-                next.push(graph.used_by(u.child).iter());
+                next.push((u.child, graph.used_by(u.child).iter()));
             }
             if let Some(p) = self.out.plies.get_mut(at) {
                 p.pieces = found;
