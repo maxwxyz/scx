@@ -40,6 +40,15 @@ fn at(degrees: f64) -> Vec3 {
     Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.)
 }
 
+/// The area of a square corner past the disk of radius 11, of two flats 60 degrees apart at
+/// `d`: the kite to the corner less the 60 degrees of the disk it covers.
+fn past_the_wall(d: f64) -> f64 {
+    let half = ((11. - d) * (11. + d)).sqrt();
+    let sixth = std::f64::consts::PI / 6.;
+    let bar = d * half + 121. * (sixth - scx_num::fmath::atan2(half, d));
+    d * d / 3_f64.sqrt() - bar
+}
+
 /// The volume of the disk less segments that do not overlap, `long` high.
 fn apart(long: f64, flats: &[f64]) -> f64 {
     let cut: f64 = flats.iter().map(|&h| segment(h)).sum();
@@ -143,6 +152,12 @@ fn the_corners_of_a_plate_with_a_bulged_end_stay_square() {
                 "{d}"
             );
             assert_eq!(made.body.faces().count(), 6);
+            // An end alone slides. With the top it is read as flats that may part.
+            let picks = [back, facing(&b, Vec3::Z)];
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            let want = (first / 17. + 16. * d) * (17. + d);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.faces().count(), 6);
         }
     });
 }
@@ -231,14 +246,8 @@ fn half_a_turn_of_wall_reads_the_same_whichever_way_it_faces() {
                 let made = direct::move_faces(&b, &pick, Motion::Offset(mm(5.)), cx).unwrap();
                 let d = h + 5.;
                 let round = apart(17., &[d, d]);
-                // The corner past the wall: the kite to the corner less the 60 degrees of the bar
-                // it covers.
-                let half = ((11. - d) * (11. + d)).sqrt();
-                let sixth = std::f64::consts::PI / 6.;
-                let bar = d * half + 121. * (sixth - scx_num::fmath::atan2(half, d));
-                let kite = d * d / 3_f64.sqrt();
                 let want = if faces == 5 {
-                    round + 17. * (kite - bar)
+                    round + 17. * past_the_wall(d)
                 } else {
                     round
                 };
@@ -352,11 +361,110 @@ fn a_plate_whose_side_is_cut_level_keeps_its_square_corners() {
         let side = facing(&b, -Vec3::Y);
         let line = scx_curve::Line::new(Point3::new(0., -8., 0.), Vec3::X).unwrap();
         let b = cut_level(&b, side, scx_curve::Curve::Line(line), cx);
-        let back = facing(&b, -Vec3::X);
+        let picks = [facing(&b, -Vec3::X), facing(&b, Vec3::Z)];
         for d in [1., 3., 6.] {
-            let made = direct::move_faces(&b, &[back], Motion::Offset(mm(d)), cx).unwrap();
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
             let v = valid(&made.body, cx);
-            assert!((v - first - 16. * 17. * d).abs() < 1e-6, "{d} {v}");
+            let want = (first / 17. + 16. * d) * (17. + d);
+            assert!((v - want).abs() < 1e-6, "{d} {v} {want}");
+        }
+    });
+}
+
+/// A bar of radius 0.55 and height 0.85 times `size` about the origin, its seam on X, with flats
+/// `h` from its axis at the angles.
+fn small(size: f64, h: f64, flats: &[f64], cx: &mut Cx<'_>) -> Brep {
+    let at = frame(0., 0., -0.425 * size);
+    let mut b = scx_make::cylinder(&at, mm(0.55 * size), mm(0.85 * size), cx)
+        .unwrap()
+        .body;
+    for &degrees in flats {
+        b = flat(&b, degrees, Vec3::Y, h * size, cx);
+    }
+    b
+}
+
+/// The wall of `b` cut in two level with the origin.
+fn wall_cut(b: &Brep, r: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = walls.next().unwrap().id();
+    assert!(walls.next().is_none());
+    let sense = scx_num::frame::Sense::Forward;
+    let round = scx_curve::Circle::new(frame(0., 0., 0.), mm(r), sense).unwrap();
+    cut_level(b, wall, scx_curve::Curve::Circle(round), cx)
+}
+
+/// How far a wall goes is an angle at every size: a small bar whose wall cannot be read is
+/// refused as a large one is, with the wall's seam on a flat and inside the wall.
+#[test]
+fn a_wall_that_cannot_be_read_is_refused_at_every_size() {
+    in_both(|cx| {
+        for size in [1., 2., 20.] {
+            for first in [0., 180.] {
+                let angles = [first, first + 40.];
+                let whole = small(size, 0.5, &angles, cx);
+                let cut = wall_cut(&whole, 0.55 * size, cx);
+                for (picks, hs) in [
+                    (&[0_usize][..], [0.54, 0.5]),
+                    (&[1], [0.5, 0.54]),
+                    (&[0, 1], [0.54, 0.54]),
+                ] {
+                    let by = Motion::Offset(mm(0.04 * size));
+                    let ids = |b: &Brep| -> Vec<FaceId> {
+                        picks.iter().map(|&i| facing(b, at(angles[i]))).collect()
+                    };
+                    let made = direct::move_faces(&whole, &ids(&whole), by, cx).unwrap();
+                    // The segments scale from the disk of radius 11.
+                    let to = size / 20.;
+                    let cube = to * to * to;
+                    let want = apart(17., &hs.map(|h| h * 20.)) * cube;
+                    let v = valid(&made.body, cx);
+                    assert!(
+                        (v - want).abs() < 1e-7 * cube.max(1e-3),
+                        "{size} {v} {want}"
+                    );
+                    let refused = direct::move_faces(&cut, &ids(&cut), by, cx);
+                    let said =
+                        format!("{:?}", refused.map(|m| m.body.faces().count()).unwrap_err());
+                    assert!(said.contains("TopologyChanges"), "{size} {said}");
+                    for a in angles {
+                        let id = facing(&cut, at(a));
+                        assert!(said.contains(&format!("{id:?}")), "{size} {said}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A wall that goes less than half way round and cannot be read keeps the square corner at every
+/// size, with the seam inside the wall and on a flat.
+#[test]
+fn a_short_wall_that_cannot_be_read_keeps_its_square_corner_at_every_size() {
+    in_both(|cx| {
+        for size in [1., 2., 20.] {
+            // From the disk of radius 11: flats 60 degrees apart at 4.6 leave 170 degrees.
+            let to = size / 20.;
+            let cube = to * to * to;
+            for first in [0., 180.] {
+                let angles = [first, first + 60.];
+                let whole = small(size, 0.23, &angles, cx);
+                let cut = wall_cut(&whole, 0.55 * size, cx);
+                for (b, faces) in [(&whole, 5), (&cut, 6)] {
+                    let ids = angles.map(|a| facing(b, at(a)));
+                    let by = Motion::Offset(mm(5.4 * to));
+                    let made = direct::move_faces(b, &ids, by, cx).unwrap();
+                    let want = (apart(17., &[10., 10.]) + 17. * past_the_wall(10.)) * cube;
+                    let v = valid(&made.body, cx);
+                    assert!(
+                        (v - want).abs() < 1e-6 * cube.max(1e-3),
+                        "{size} {v} {want}"
+                    );
+                    assert_eq!(made.body.faces().count(), faces);
+                }
+            }
         }
     });
 }

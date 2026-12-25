@@ -144,14 +144,14 @@ fn run<'a>(b: &Brep, e: Edge<'a>, tick: &mut dyn FnMut() -> Option<()>) -> Optio
         ends: [e.start(), e.end()],
     };
     let EdgeShape::Curve {
-        curve: curve @ Curve::Line(_),
+        curve: Curve::Line(line),
         ..
     } = e.shape()
     else {
         return Some(out);
     };
     let zone = b.resolution().zone().mm();
-    let (o, along) = (curve.point(0.), curve.point(1.) - curve.point(0.));
+    let (o, along) = (line.origin(), line.direction());
     let between = |e: Edge<'_>| {
         let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
         on.sort_unstable();
@@ -210,12 +210,13 @@ fn comes_back(
     }
 }
 
-/// An upper bound of how much of the circle the patches of `round` hold at the
+/// An upper bound of how far about the axis the patches of `round` go at the
 /// height of `s`, on whatever contours: the boxes of their charts, laid over
-/// each other.
+/// each other. None where a patch has no box.
 fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
     let zone = b.resolution().zone().mm();
-    let (o, z) = (round.at.origin(), round.at.z().as_vec());
+    let (o, r) = (round.at.origin(), round.r);
+    let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
     let mut arcs: Vec<(f64, f64)> = Vec::new();
     for &id in &round.patches {
         tick()?;
@@ -229,19 +230,24 @@ fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>
         if h.min(k) > zone || h.max(k) < -zone {
             continue;
         }
+        // The chart's u is a length along quarter arcs, not the angle.
+        let long = c.arcs().angle(uv.x_max()) - c.arcs().angle(uv.x_min());
+        // How far the patch's own axis is off at that end, both ways, its lean
+        // from there to the height of `s`, and what its edges may be off by.
+        let axis = c.frame().z().as_vec();
+        let own = c.frame().origin() + axis * (low - c.frame().origin()).dot(axis);
+        let off = 2. * z.cross(own - o).length()
+            + 2. * scx_local::TANGENT_ANGLE * h.abs().max(k.abs())
+            + 2. * zone;
+        let pad = about(off, r);
+        if long + 2. * pad >= TAU {
+            return Some(TAU);
+        }
         // The chart may go about the axis the other way.
-        let from = if c.frame().z().as_vec().dot(z) > 0. {
-            low
-        } else {
-            high
-        } - o;
-        let from = scx_num::fmath::atan2(
-            from.dot(round.at.y().as_vec()),
-            from.dot(round.at.x().as_vec()),
-        );
-        let pad = about(2. * zone, round.r);
+        let first = if axis.dot(z) > 0. { low } else { high } - o;
+        let from = scx_num::fmath::atan2(first.dot(y), first.dot(x));
         let from = (from - pad).rem_euclid(TAU);
-        let to = from + uv.x_max() - uv.x_min() + 2. * pad;
+        let to = from + long + 2. * pad;
         arcs.push((from, to.min(TAU)));
         if to > TAU {
             arcs.push((0., to - TAU));
@@ -997,6 +1003,49 @@ mod tests {
                 for (&(p, off), (q, _)) in near.iter().zip(pass(h, 1e-9)) {
                     assert!((p - q).length() <= off, "{side} {h}");
                     assert!(about(off, 11.) > 0.0968);
+                }
+            }
+        }
+    }
+
+    /// The upper bound is an angle at every size, and holds the wall wherever the chart starts
+    /// and whichever way it goes about the axis.
+    #[test]
+    fn the_most_a_wall_can_go_is_an_angle_at_every_size() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let half = |h: f64| scx_num::fmath::acos(h / 11.);
+        let forty = f64::to_radians(40.);
+        // A bar with two flats, one with the seam on a flat, and a bulge about X.
+        let walls = [
+            (&[(0., 10.), (40., 10.)][..], TAU - forty - 2. * half(10.)),
+            (&[(180., 10.), (220., 10.)], TAU - forty - 2. * half(10.)),
+            (&[(180., -9.)], 2. * half(9.)),
+        ];
+        for size in [0.05, 1., 1.9] {
+            for (flats, turn) in walls {
+                for seam in [0., 20., 50., 130., 180., 300.] {
+                    for up in [Vec3::Z, -Vec3::Z] {
+                        let a = f64::to_radians(seam);
+                        let x = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.);
+                        let at = Frame::new(Point3::ORIGIN - up * (8.5 * size), up, x).unwrap();
+                        let [r, long] = [11. * size, 17. * size].map(Length::from_mm);
+                        let mut b = scx_make::cylinder(&at, r, long, cx).unwrap().body;
+                        for &(degrees, h) in flats {
+                            b = flat(&b, degrees, h * size, -20., cx);
+                        }
+                        let walls = b
+                            .faces()
+                            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+                        let round = Round {
+                            at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+                            r: 11. * size,
+                            patches: walls.map(scx_brep::Face::id).collect(),
+                        };
+                        let got = most(&b, &round, Point3::ORIGIN, &mut || Some(())).unwrap();
+                        assert!(got >= turn, "{size} {flats:?} {seam} {up:?}: {got} {turn}");
+                    }
                 }
             }
         }
