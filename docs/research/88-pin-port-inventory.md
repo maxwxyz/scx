@@ -166008,3 +166008,10 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9016 as built (2026-12-25)
+
+- `narrow_split::starts` traces an edge with a tangent end alone, to read off its rails where the chamfer starts to narrow. Alone, the edge's other end is open, so the run went on past it, over the next edge of the same crease, and crept up to that edge's tangent end, which its blend does not know it closes at: on a joint of two pipes leaning 150 degrees, 21135 and 25048 spans down to `7e-11` long, none of them read.
+- The trace now stops at the edge's own ends (`trace::trace_to`). No step rule, tolerance or bound changed. That blend: 19.4 s to 0.17 s under Sample, 0.21 s under Prove.
+- Over 13 leans from 10 to 170 and six pairs of distances, both modes: every place read is the same to the last bit, and every result the same. One edge of an elbow's test that did not trace alone before does now, and is cut where it starts to narrow.
+- Pin: no such law (its chamfer has no narrowing). Owed as before: `ChamferAlong` (67).

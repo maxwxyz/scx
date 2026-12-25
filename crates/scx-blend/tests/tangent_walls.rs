@@ -445,3 +445,30 @@ fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
         refused.join("\n")
     );
 }
+
+/// Row `PF9016`: where a held chamfer starts to narrow into a tangent end is read off its edge
+/// traced alone, and that trace stops at the edge's own ends. Run on past them, at lean 150, held
+/// 0.1 along B's wall and 0.05 along A's, two traces went over the next edge up to its tangent
+/// vertex by 21135 and 25048 spans, and the blend took over 262144 units of work; it takes under
+/// 16384. What the chamfer adds is each section's area moved along the edge, narrowed by the
+/// vertices and cut off at A's cap, which the sharp branch runs out through, integrated without a
+/// kernel (it gives [`HELD`] at leans 90 and 60; the distances the other way round add 0.0115313).
+#[test]
+fn where_a_chamfer_starts_to_narrow_is_read_without_tracing_past_its_edge() {
+    let body = joint_cut(150.0, Proofs::Sample);
+    let edges = joint_edges(&body);
+    let along = body.edge(edges[0]).unwrap().fins().next().unwrap().face;
+    let ask = sides_ask(edges, 0.1, 0.05, along);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs).with_budget(65_536);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = scx_blend::blend(&body, core::slice::from_ref(&ask), &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e}"))
+            .done
+            .body;
+        let added = vol(&out) - vol(&body);
+        assert!((added - 0.011_560_5).abs() < 1e-5, "{proofs:?}: {added}");
+    }
+}
