@@ -37,11 +37,11 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at dcdd75e244347a19dcf17bdb526ff5cca455455d:
+Run at cdb62259ca8ab6a230d0b247876cb427b74f6044:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 884 passed, 0 failed, 11 ignored. The crate has no doctests.
-- `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `cargo xtask lint`: passed.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint`: STILL RUNNING.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -49,7 +49,24 @@ The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs
 
 ## Review findings
 
-All eight are right and fixed. Each has a test in `tests/composite/findings.rs` that failed at e55f7624.
+All eleven are right and fixed. Each has a test in `tests/composite/findings.rs` that failed before its fix.
+
+On dcdd75e2:
+
+- **5051271227** (read.rs, chain of related representations): fixed. A shape is followed through every relation, each representation once, within the limit of shape items. It ends where a part's shape begins; reader and import now take that border from one place. `a_shape_is_followed_through_every_relation`
+- **5051271233** (shape.rs, complex curves in segments): fixed for any depth, not only segments: the geometry the file's representations list is brought to simple instances once, points, placements, curves and surfaces alike. `complex_instances_are_read_at_any_depth`
+- **5051271238** (read.rs, transformations of the related representations): fixed. Every representation a shape takes geometry from is checked. `a_transformed_related_representation_is_said`
+
+Found in the same places while looking for the same kind of fault, each with a test:
+
+- An aspect's shape was not followed to related representations at all, though the import left their bodies out. `a_shape_is_followed_through_every_relation`
+- A ply's shape related to a part's body took that body too. `a_plys_shape_ends_where_the_parts_begins`
+- A body left out of the import with no table that has it (the shape of a sequence, the plies of a table that is a fault, what a layer's shape maps) is now said as `UnreadKind::Shape`. `a_body_left_out_of_the_import_is_read_or_said`
+- A composite curve joined from composite curves was refused; it is read, within limits. `a_composite_curve_of_composite_curves_is_one_outline`, `empty_nested_curves_are_bounded`
+- A thickness stated of a ply's shape was not found. `a_thickness_of_the_shape_is_the_plys`
+
+On e55f7624:
+
 
 - **5051071121** (shape.rs, complex inch with assumed millimetres): fixed. Reader and body context use the sizes the file's units state; the caller's units fill only what the file leaves out. `a_complex_inch_is_no_missing_unit`
 - **5051071134** (read.rs, scale of the hidden representation): fixed. A layer's representation lists nothing for the import any more, so a shared body is read and placed in the part's own. `a_body_a_layer_lists_in_another_unit_keeps_the_parts_scale`
@@ -58,12 +75,10 @@ All eight are right and fixed. Each has a test in `tests/composite/findings.rs` 
 - **5051071105** (parts.rs, mapped items of a layer): fixed. What a part maps too stays the part's. `a_layers_mapped_body_is_no_body_of_the_import`
 - **5051071110** (read.rs, height over two thicknesses): fixed. The height counts only where no thickness is stated. `a_height_does_not_settle_two_thicknesses`
 - **5051071115** (read.rs, thickness of a nested laminate): fixed. The layer has its table's thickness unless it states its own; one stated twice differently stays unknown. `a_laminate_as_a_layer_has_its_tables_thickness`
-- **5051071126** (shape.rs and orientation.rs, limit reported as malformed): fixed in both. `a_curve_past_the_copying_limit_is_too_many`
+- **5051071126** (shape.rs and orientation.rs, limit reported as malformed): fixed in both. `a_curve_too_deep_is_too_many`. The copying limit itself is gone: the copy is made once for the file, so `complex_curves_over_shared_points_are_all_read` replaces the test that ran into it
 
-Found beside them, on reading the diff for units, placements and nested tables, with a test each:
+Found beside those eight, on reading the diff for units, placements and nested tables, with a test each:
 
 - The shape of a whole ply, with no `SHAPE_ASPECT`, was neither read nor taken out of the import. `a_whole_shape_of_a_ply_is_read_and_is_no_parts`
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
-
-final: dcdd75e244347a19dcf17bdb526ff5cca455455d
