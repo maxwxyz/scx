@@ -163621,7 +163621,8 @@ along one branch and turns off along the other just short of the node. The trace
 - **Creases.** The second partials say how the first go on only where those are continuous. A net's
   inner knot as many times over as its degree, and a closed net's cut, may hide a jump, and the
   crossing may pass through another node there. So no such line may cross the piece, read by the
-  knots' multiplicities before the piece is cut at the extents: the question is asked from nearer,
+  knots' multiplicities before the piece is cut at the extents, its limits rounded outward past the
+  node (at a large parameter they round back onto it): the question is asked from nearer,
   and where the node is itself on one it is not answered. An open net's own end is none, its last
   span going on past it. Rounds' nets do have nodes on inner knots of that kind whose partials agree
   to rounding; those nodes are declined too, and the trace ends there on its last tangent, as before.

@@ -131,17 +131,22 @@ pub(super) fn branch_of(
     }
 }
 
+/// The parameters within `d` of `at`, rounded outward: past `at` itself on both sides, also where it
+/// is so large that `d` is lost beside it. A line through `at` is always strictly inside.
+fn reached(at: f64, d: Ivl) -> Ivl {
+    Ivl::outward_ulp(at + d.lo, at + d.hi)
+}
+
 /// Whether no line of `s` across which its first partials may jump, by the knots' multiplicities,
 /// lies within `d` of the parameters `uv`, whatever extent the surface is read over: the node may
 /// itself be on one at the extent's edge. Else [`Told::Nearer`], and [`Told::Not`] where one is still
 /// within `share` of `d`, as one through `uv` is, or the lines cannot be told.
 fn clear_of_creases(s: &Surface, uv: Point2, d: [Ivl; 2], share: f64) -> Result<(), Told> {
-    let over = |at: f64, d: Ivl| (at + d.lo, at + d.hi);
     let mut told = Ok(());
     let mut meet = |line: f64, at: f64, d: Ivl| {
         let off = line - at;
         let reach = if off < 0.0 { d.lo } else { d.hi };
-        if off / reach < share {
+        if off == 0.0 || off / reach < share {
             told = Err(Told::Not);
         } else if told.is_ok() {
             told = Err(Told::Nearer);
@@ -151,7 +156,7 @@ fn clear_of_creases(s: &Surface, uv: Point2, d: [Ivl; 2], share: f64) -> Result<
     match s {
         Surface::Nurbs(n) => {
             for ((axis, at), d) in axes.into_iter().zip(d) {
-                let (lo, hi) = over(at, d);
+                let Ivl { lo, hi } = reached(at, d);
                 let kv = n.knot_vector(axis);
                 // past an open net's own end its last span goes on, as smooth as within; a closed
                 // one's end is where another copy starts
@@ -168,8 +173,8 @@ fn clear_of_creases(s: &Surface, uv: Point2, d: [Ivl; 2], share: f64) -> Result<
             }
         }
         Surface::Procedural(p) => {
-            let [(u0, u1), (v0, v1)] = [over(uv.x, d[0]), over(uv.y, d[1])];
-            let piece = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(Told::Not)?;
+            let [u, v] = [reached(uv.x, d[0]), reached(uv.y, d[1])];
+            let piece = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi).ok_or(Told::Not)?;
             let lines = p.smoothness(piece).below(1);
             for ((axis, at), d) in axes.into_iter().zip(d) {
                 for &(line, _) in lines.lines(axis) {
@@ -216,11 +221,12 @@ fn height(
         Ivl::new(to.lo - more, to.hi + more)
     });
     clear_of_creases(s, uv, [du, dv], share)?;
+    let [u, v] = [reached(uv.x, du), reached(uv.y, dv)];
     let piece = Extent2d::from_bounds(
-        (uv.x + du.lo).max(e.x_min()),
-        (uv.y + dv.lo).max(e.y_min()),
-        (uv.x + du.hi).min(e.x_max()),
-        (uv.y + dv.hi).min(e.y_max()),
+        u.lo.max(e.x_min()),
+        v.lo.max(e.y_min()),
+        u.hi.min(e.x_max()),
+        v.hi.min(e.y_max()),
     )
     .ok_or(Told::Not)?;
     let j = s.swept_jet_over(piece).ok_or(Told::Not)?;
@@ -311,6 +317,15 @@ mod tests {
             (3.25, Ok(()), nearer),
         ] {
             let d = [Ivl::new(-0.5, 0.5); 2];
+            for (s, want) in [(&open, on_open), (&closed, on_closed)] {
+                let got = clear_of_creases(s, Point2::new(at, 0.0), d, 1e-6);
+                assert_eq!(got, want, "u {at}");
+            }
+        }
+        // a line through the node is met however little of the parameter is asked for
+        let d = [Ivl::new(-1e-30, 1e-30); 2];
+        for (at, on_open, on_closed) in [(1.0, Ok(()), Ok(())), (2.0, not, not), (3.0, Ok(()), not)]
+        {
             for (s, want) in [(&open, on_open), (&closed, on_closed)] {
                 let got = clear_of_creases(s, Point2::new(at, 0.0), d, 1e-6);
                 assert_eq!(got, want, "u {at}");

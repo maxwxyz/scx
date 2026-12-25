@@ -2369,6 +2369,84 @@ mod tests {
         }
     }
 
+    /// `2^-17`, the step of [`bent`]'s parameter: `f64`'s own at `1.5 * 2^35`.
+    const STEP: f64 = 1.0 / 131_072.0;
+
+    /// The floor and the sheet `z = (2 u v - u^2) / 8 + min(u, 0) / 4`, both at `(u - v, v)`, over
+    /// `|u| <= 8` and `|v| <= 2`: past the crease `u = 0` no branch leaves the origin but the crease. The
+    /// parameter of `u` is `h + 2^-17 u`; it is the net's second with `swapped`.
+    fn bent(h: f64, swapped: bool) -> [(Surface, Extent2d); 2] {
+        let at = |u: f64| h + STEP * u;
+        let long = [vec![at(-8.0); 3], vec![h; 2], vec![at(8.0); 3]].concat();
+        let long = KnotVector::new(2, long).unwrap();
+        let across = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+        let rows = [
+            (-8.0, 64.0),
+            (-4.0, 0.0),
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (8.0, 64.0),
+        ];
+        [0.0, 1.0].map(|on| {
+            let to = |(u, uu): (f64, f64), v: f64| {
+                let z = (2.0 * u * v - uu) / 8.0 + u.min(0.0) / 4.0;
+                [u - v, v, on * z]
+            };
+            let mut points = Vec::new();
+            let (ku, kv, [n, m], box_) = if swapped {
+                for v in [-2.0, 2.0] {
+                    points.extend(rows.map(|r| to(r, v)));
+                }
+                let whole = Extent2d::from_bounds(-2.0, at(-8.0), 2.0, at(8.0));
+                (across.clone(), long.clone(), [2, 5], whole)
+            } else {
+                for r in rows {
+                    points.extend([-2.0, 2.0].map(|v| to(r, v)));
+                }
+                let whole = Extent2d::from_bounds(at(-8.0), -2.0, at(8.0), 2.0);
+                (long.clone(), across.clone(), [5, 2], whole)
+            };
+            let net = Net::new(n, m, points).unwrap();
+            let net = NurbsSurface::new(ku, kv, net, None).unwrap();
+            (Surface::Nurbs(Arc::new(net)), box_.unwrap())
+        })
+    }
+
+    /// A node on a crease is not left along a branch, and not stepped onto, also where the parameter
+    /// is so large that the reach asked for is less than its rounding: on [`bent`]'s sheets, whose
+    /// parameter's step is one of `f64`'s at `h = 1.5 * 2^35`, either way round.
+    #[test]
+    fn a_node_on_a_crease_is_told_at_any_parameter() {
+        for (h, swapped) in [0.0, 1.5 * 34_359_738_368.0]
+            .into_iter()
+            .flat_map(|h| [(h, false), (h, true)])
+        {
+            let what = format!("h {h} swapped {swapped}");
+            let [(floor, fe), (sheet, se)] = bent(h, swapped);
+            let on = |u: f64, v: f64| {
+                let u = h + STEP * u;
+                let [u, v] = if swapped { [v, u] } else { [u, v] };
+                [u, v, u, v]
+            };
+            let node = on(0.0, 0.0);
+            let end = End::Point {
+                x: node,
+                p: Point3::new(0.0, 0.0, 0.0),
+                tangent: true,
+            };
+            let pair = Surfaces::ending([&floor, &sheet], [&fe, &se], end, 1e-6);
+            let into = Vec3::new(-1.0, -1.0, 0.0);
+            let prev = pair.station(on(1.0, 0.5), into).unwrap().unwrap();
+            let off = prev.p.distance(Point3::new(0.5, 0.5, 0.0));
+            assert!(off < 1e-12, "{what}: {prev:?}");
+            assert!(prev.t.cross(into).length() < 1e-9, "{what}: {prev:?}");
+            let told = pair.branch_from(&prev, node, Point3::new(0.0, 0.0, 0.0));
+            assert_eq!(told, Told::Not, "{what}");
+            assert!(pair.onward(&prev, node).unwrap().is_none(), "{what}");
+            assert_eq!(pair.node_ahead(&prev, 1.1).unwrap(), Ahead::No, "{what}");
+        }
+    }
+
     /// A span that turns onto the other branch at a node, though within the tolerance of both sides,
     /// is not on their crossing and does not hold: from `x = -1` on [`fooling`]'s first cubic to
     /// the origin along the line.
