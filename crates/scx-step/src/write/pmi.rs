@@ -210,7 +210,7 @@ pub(crate) fn write(
 }
 
 /// The edges and vertices of the part's body `body` that `records` are on. The writer gives each an
-/// entity to refer to even where it is a whole sphere's seam or that seam's end, which it
+/// entity to refer to even where it is a sphere's seam from pole to pole or that seam's end, which it
 /// otherwise leaves out.
 pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
     let measured = records.dimensions.iter().flat_map(|d| match &d.1.measured {

@@ -19,6 +19,12 @@ use scx_surface::{Sphere, Surface};
 
 use super::{Item, point};
 use crate::assemble::seam_has_room;
+use crate::build::MAX_BOUNDS;
+
+/// The share of the file's uncertainty left for the rounding of its coordinates, and of a
+/// reader's own sums on them, wherever the body lies: the reader's `ROUNDING_SHARE` for a point
+/// that something touches a face at. What a reader takes to the last digit is not left to it.
+const ROUNDING_SHARE: f64 = 1e-3;
 
 /// What bounds a sphere's face once its seam is left out.
 pub(super) struct Unseamed<'b> {
@@ -104,8 +110,8 @@ impl Item<'_> {
     ///
     /// The point is the pole's vertex as the body has it. That may be off the pole by its own
     /// accuracy, which the file does not state, and a reader takes a point for the pole by the
-    /// file's uncertainty: a vertex further off than that has the pole itself written, which is on
-    /// the sphere and within the vertex's accuracy of it.
+    /// file's uncertainty: a vertex not nearer than that, less [`ROUNDING_SHARE`], has the pole
+    /// itself written, which is on the sphere and within the vertex's accuracy of it.
     ///
     /// The seam is written, as the body has it,
     /// - where it is a loop of its own beside others: it runs through no hole;
@@ -115,6 +121,7 @@ impl Item<'_> {
     /// - where another face uses it, something else meets a pole, or the file refers to one of its
     ///   pieces or to a pole ([`Self::named`]);
     /// - where two rims share a vertex: a face's bounds share none;
+    /// - where the point and the rims are more bounds than the reader takes ([`MAX_BOUNDS`]);
     /// - and where a reader has no room to put a seam back ([`seam_has_room`]): the holes leave
     ///   no meridian clear, or a rim passes so near a pole that a reader may take it for one that
     ///   runs round it.
@@ -175,7 +182,11 @@ impl Item<'_> {
             return None;
         };
         let exact = pole_of(ball, 1.0);
-        let moved = ((pole.point() - exact).length() > self.uncertainty).then_some(exact);
+        let near = self.uncertainty * (1.0 - ROUNDING_SHARE);
+        let moved = ((pole.point() - exact).length() > near).then_some(exact);
+        if rims.len() >= MAX_BOUNDS {
+            return None;
+        }
         let mut met = BTreeSet::new();
         if !rims.iter().flatten().all(|u| met.insert(u.start().id())) {
             return None;
@@ -188,7 +199,8 @@ impl Item<'_> {
                 EdgeShape::Collapsed => None,
             })
             .collect::<Option<Vec<(&Curve, Extent1d)>>>()?;
-        seam_has_room(face.surface(), &edges, self.uncertainty).then_some(Unseamed {
+        let wide = self.uncertainty * (1.0 + ROUNDING_SHARE);
+        seam_has_room(face.surface(), &edges, wide).then_some(Unseamed {
             pole: pole.id(),
             moved,
             rims,

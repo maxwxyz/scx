@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The persistent identifiers a caller hands in ([`WriteOptions::ids`](super::WriteOptions::ids)),
 //! written after everything else of the file, which keeps its numbers (but where the seam of a
-//! whole sphere carries one: that edge is written for it, as for PMI), as `V4_UUID_ATTRIBUTE`, `V5_UUID_ATTRIBUTE` and
+//! sphere, whole or with holes across it, carries one: it is written then, as for PMI), as `V4_UUID_ATTRIBUTE`, `V5_UUID_ATTRIBUTE` and
 //! `UUID_RELATIONSHIP` (AP242 edition 4; [`crate::ids`] reads them back and names the practice
 //! they follow).
 //!
@@ -348,7 +348,7 @@ impl<'a> Held<'a> {
     }
 
     /// Adds to `named` the edges of body `body` of part `part` that carry an identifier, so that
-    /// each is given an entity (a whole sphere's seam has none otherwise).
+    /// each is given an entity (a sphere's seam from pole to pole has none otherwise).
     pub fn name_edges(&self, part: usize, body: usize, named: &mut Named) {
         let edges = self.edges.get(&(part, body));
         named.edges.extend(edges.into_iter().flatten());

@@ -162,7 +162,7 @@ pub struct WriteOptions {
     /// listed ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
     ///
     /// Everything else in the file keeps its entity number, with one exception: the seam of a
-    /// whole sphere is only written where something names it, so an identifier on it moves the
+    /// sphere, whole or with holes across it, may be written only where something names it, so an identifier on it moves the
     /// numbers after it, as PMI on it does.
     pub ids: Ids,
 }
