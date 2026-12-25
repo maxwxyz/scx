@@ -19,7 +19,9 @@ use scx_step::{ClosedModels, ProductTree, World};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, cells, file, frame, open, open_as, plate, run, sheet};
+use validation_files::{
+    Opened, at, block, cells, cube_with_a_flap, file, frame, open, open_as, plate, run, sheet,
+};
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
 /// `frames`: the text of the file.
@@ -823,15 +825,50 @@ fn a_face_written_twice_counts_twice() {
             "{solid:?}: {report:#?}"
         );
         // Read as the solids they enclose, the closed ones have the centre of their volume, at
-        // x = (0.5 + 2 * 2) / 3 = 1.5: nothing to hold against the file's.
+        // x = (0.5 + 2 * 2) / 3 = 1.5: nothing to hold against the file's, nor for a file that
+        // states that one as the area's.
         if solid == [false, false] {
-            let why = Why::CentreOfVolume;
-            let report = opened.compare();
-            assert_eq!(of_kind(&report, Kind::SheetArea)[0].1, Outcome::Matches);
+            let point = "CARTESIAN_POINT('surface centre point',(";
+            let wrong = text.replacen(&format!("{point}1.4375,"), &format!("{point}1.5,"), 1);
+            assert_ne!(wrong, text);
+            for text in [&text, &wrong] {
+                let report = open(text).compare();
+                assert_eq!(of_kind(&report, Kind::SheetArea)[0].1, Outcome::Matches);
+                let why = Why::CentreOfVolume;
+                let centre = of_kind(&report, Kind::SheetCentre)[0].1;
+                assert_eq!(centre, Outcome::NotChecked { why });
+            }
+            let report = open_as(&wrong, ClosedModels::Surfaces).compare();
             let centre = of_kind(&report, Kind::SheetCentre)[0].1;
-            assert_eq!(centre, Outcome::NotChecked { why });
+            assert!(matches!(centre, Outcome::Differs { .. }), "{centre:?}");
         }
     }
+}
+
+/// A sheet inside a solid has its material on both sides, and the file has it in a surface model
+/// beside the solid: its 16 mm² are the sheets' and none of the solid's 600.
+#[test]
+fn a_sheet_inside_a_solid_is_no_face_of_the_solid() {
+    let body = cube_with_a_flap();
+    assert_eq!(body.faces().len(), 7);
+    let parts = [Part {
+        name: "cube",
+        bodies: vec![Body::new("cube", &body)],
+        ..Part::default()
+    }];
+    let opened = open(&file(&parts, &WriteOptions::default()));
+    let kinds = ["surface area measure", "independent surface area measure"];
+    let areas = kinds.map(|name| measure(&opened.ex, name).unwrap_or(0.0));
+    assert!((areas[0] - 600.0).abs() < 1e-9, "{areas:?}");
+    assert!((areas[1] - 16.0).abs() < 1e-9, "{areas:?}");
+    let centre = points(&opened.ex, "independent surface centroid");
+    assert!(near(centre[0], [2.0, 5.0, 5.0], 1e-9), "{centre:?}");
+    let report = opened.compare();
+    assert_eq!(of_kind(&report, Kind::SheetCentre).len(), 1);
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:#?}"
+    );
 }
 
 /// A cube of a thousandth of a millimetre, 6e-6 mm² of area, beside a sheet of a million: taken
