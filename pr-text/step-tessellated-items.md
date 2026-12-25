@@ -29,7 +29,7 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 ## Decisions to check
 
 - **One limit for the whole file here too**: 1,000,000 items of solids, shells, wires and sets, and 1,000,000 corners of polylines and points. Sets can hold each other, so a file of a few kB can describe a billion items. Each item is charged when it is reached, and memory for geometry is taken only after all counts are known.
-- **Sets nest 32 deep at most**, as assemblies do (`MAX_ASSEMBLY_DEPTH`). A set that holds itself is refused by the same limit, as `Malformed::Nesting`.
+- **Sets nest 32 deep at most**, as assemblies do (`MAX_ASSEMBLY_DEPTH`). A solid, shell or wire in the deepest one reads. A set that holds itself is refused by the same limit, as `Malformed::Nesting`.
 - **An item listed beside the set that has it is not a mesh of its own**, as for the faces of a solid, also where the set has it in further sets. Where a `REPOSITIONED_TESSELLATED_ITEM` puts it at another place in the set, the file shows it twice, so both are read.
 - **An edge or vertex is read in a wire or set only**; alone in a representation it is `Unsupported`.
 - **`tessellated()` and `mesh()` still answer `Unsupported` for curves and points**: they promise a welded mesh.
@@ -43,9 +43,17 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 - A layer or an `INVISIBILITY` that the file gives a single item inside a set is not in the mesh; `presentation()` has it.
 - Colours of curves are not read. The crate's `Presentation` has surface colours only.
 
-## Review of the whole change
+## Review findings
 
-8fefcfc2 merges both review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
+8fefcfc2 and abf954cc merge the review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
+
+At 3e2cc192. Each was checked in the code, and all but the last were reproduced before the fix:
+
+- 5051148429 (a mesh that a shape lists in two units is placed in one only): right, and the code is from the pull request below, so it is fixed there in c88f2ef3 and merged here. A solid or set takes away only what is listed in its own unit, and a mesh listed in two units is placed in each. Tests: `a_face_beside_its_solid_in_another_unit_is_placed_in_that_unit`, `a_mesh_a_shape_lists_in_two_units_is_placed_in_each`, `a_unit_written_in_two_ways_is_one`.
+- 5051148439 (every attribute is copied, those too many as well): fixed in 8f38af15. The attributes are looked at in place, for simple and complex instances. An item with 100,000 attributes too many, used 100,000 times by a set that repeats it and by as many solids, took 11.5 s and takes 0.6 s. The test has that file; it cannot fail by its result, only by its time.
+- 5051148433 (layers in the order of the sections): fixed below in 0cafe291, in `presentation()`, and merged here. Test: `the_layers_and_the_look_are_by_id_whatever_section_they_are_in`.
+- 5051148445 (the limit of nesting refuses a solid in the deepest set): fixed in 1b3f110c. Only sets count. Test: `a_solid_reads_in_the_deepest_set_there_can_be`, with a solid and a wire.
+- 5051148452 (the inventory says nothing of a lone edge or vertex): fixed in 96101f8f, there and in the documentation of the module.
 
 Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
 
@@ -69,4 +77,4 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
-final: 3e2cc192
+Still running, not a result yet: the same checks at 96101f8f, the head of the branch.
