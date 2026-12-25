@@ -53,7 +53,12 @@
 //! (`powf(1781, 5)`).
 //!
 //! `exp_m1`, `ln_1p`, `log`, `asinh`, `acosh` and `atanh` came later (PF5073), built and tested
-//! the same way; they are not in these tables.
+//! the same way; they are not in these tables. Nor are `erfc` and `ln_gamma` (issue 522), whose
+//! promise rests on one thing more. Of the others it is proved that no result lies halfway
+//! between two doubles, or such results are decided exactly. For these two no theorem known to
+//! us says so: that the accurate phase always reaches a decision rests on CORE-MATH's search for
+//! the nearest cases, `2^-117` of the value away where it resolves `2^-439`. Each result it
+//! decides is proved by its own rounding test.
 //!
 //! `tests/fmath_worst.rs` keeps that, pinning each function's misround count at 0, and
 //! `tests/fmath.rs` holds random inputs and a table of hard

@@ -721,7 +721,7 @@ fn stirling_coefficients() -> &'static [Rat] {
         let mut row = vec![Rat::one(), Rat::one()];
         for n in 1..=2 * STIRLING_TERMS {
             let mut next = vec![Rat::one()];
-            next.extend(row.windows(2).map(|w| &w[0] + &w[1]));
+            next.extend(row.iter().zip(row.iter().skip(1)).map(|(a, b)| a + b));
             next.push(Rat::one());
             row = next;
             let sum = b
