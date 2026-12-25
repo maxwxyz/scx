@@ -180,13 +180,15 @@ impl Foot {
         let mut reach = 0.0_f64;
         for (side, (ends, cot)) in [(ta, ca), (tb, cb)].into_iter().enumerate() {
             for (tip, l) in ends {
-                let run = l + off * cot;
+                // never past where the end was: a net has no surface there. Short of the tip the
+                // new vertex then stands off the end by what is left, under the zone or so, and
+                // records it.
+                let run = (l + off * cot).max(0.0);
                 let t = tip.t + tip.rate * run;
                 let EdgeShape::Curve { interval, .. } = d.edge(tip.end.0)?.shape()? else {
                     return None;
                 };
-                // short of the tip a straight end may run on to there by under the zone; it may
-                // not be used up
+                // it may not be used up
                 let kept = if tip.end.1 == 0 {
                     t < interval.max()
                 } else {
