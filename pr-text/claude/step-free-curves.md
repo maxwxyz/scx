@@ -46,12 +46,12 @@ In `tests/unused.rs`, cases expected these kinds to be reported because nothing 
 
 ## Checks
 
-At @SHORT@, with the NIST files present:
+At a9a09804, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): @RESULT@.
-- The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: @IGES@.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1030 passed, 0 failed, 11 ignored.
+- The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: @HEAD@
+final: a9a098049f3a72dc9f1bb81fc906aaf4b8fd49f9
