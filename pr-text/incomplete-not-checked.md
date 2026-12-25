@@ -53,10 +53,11 @@ Builds on #492, which stands on #447, #482 and #488 and on the meshes of #419. O
 - **An assembly is judged where it is whole.** One used in several places can be past a limit in one and have all its children in another. The number of children is taken from the latter.
 - A part whose uses are all left out is still an assembly. The totals of its own shape are `NotChecked` with `Why::Assembly`, as for any other.
 
-## Four faults beside it, found in review
+## Five faults beside it, found in review
 
 - **Triangles back to back alone** (`src/tessellated/soup.rs`, from #466). The weld takes both out. What was left passed as a closed mesh without a triangle, and such a mesh was written as a `TESSELLATED_SOLID`. It is `MeshRefusal::Empty` now, as the docs of `weld` and `closed` say, and is written as a shell.
 - **The notional solids centroid in a file that is not in millimetres** (`src/validation/assembly.rs`, from #482). It can be read in two ways, and only the nearer was held against the limit. With a limit relative to size the other can hold where the nearer does not. Both are tried now; the nearer is what a difference reports.
+- **Distances and sizes past every number** (`src/validation/limits.rs` and `src/validation.rs`, from #488). An infinite distance was within the limit of an infinite size. So a centroid of an assembly in a unit of 1e160 mm matched whatever it was, and so did a centre or box of a part whose size is infinite. An infinite distance or size is near nothing now. The distance of two points is also right where only its square is too large, so a centroid that is right in such a unit still matches.
 - **The box of tessellated shapes** (`src/validation/meshes.rs`, from #492). It is about what the file shows, but was taken of a main shape whose meshes are all hidden, and then not checked. It goes to the part's one alternative now, as where the main shape has no mesh.
 - **The test of the NIST file** (`tests/validation_meshes.rs`, from #492) passed where the file is there and cannot be read. It fails now.
 
@@ -90,17 +91,22 @@ The answers of `compare` before (b761c2d6) and after were compared as text:
 
 The first forms of five of them were run on the code before the change. All five failed: the volume of the part and the centre of the placed assembly matched, and the three numbers of children differed.
 
-For the faults found in review: `triangles_back_to_back_alone_are_no_mesh` (`tests/tessellated/items.rs`), `triangles_back_to_back_are_written_as_a_shell` (`tests/write/mesh.rs`), `each_reading_of_the_ten_has_its_own_limit` (`tests/validation_assembly.rs`) and `a_box_is_not_of_a_main_shape_that_is_hidden` (`tests/validation_meshes.rs`). With the source files of each fix as they were on 7f9b56d8, its tests fail and no other test of these five programs does.
+For the faults found in review: `triangles_back_to_back_alone_are_no_mesh` (`tests/tessellated/items.rs`), `triangles_back_to_back_are_written_as_a_shell` (`tests/write/mesh.rs`), `each_reading_of_the_ten_has_its_own_limit` and `a_reading_past_every_number_is_none` (`tests/validation_assembly.rs`), `a_size_past_every_number_brings_nothing_near` (`tests/validation_items.rs`) and `a_box_is_not_of_a_main_shape_that_is_hidden` (`tests/validation_meshes.rs`). With the source files of each fix as they were before it, its tests fail and no other test of these programs does.
 
 ## Checks
 
-On 59a1c623, which is on #492 at b761c2d6:
+On 660ff1be, which is on #492 at b761c2d6:
 
-- `cargo fmt --all --check`, `cargo metadata --locked` for the workspace and for `crates/scx-lab`, `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- The whole tests of `scx-step`, `scx-p21`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the 33 NIST files: 1490 passed, 0 failed, 9 not run (those the crates mark as ignored). The long ones of `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
+- `cargo fmt --all --check`, `cargo metadata --locked`, `cargo xtask lint` and `cargo clippy -p scx-step --all-targets -- -D warnings`: passed.
+- The whole tests of `scx-step` and `scx-p21`, with the 33 NIST files: 1296 passed, 0 failed, 9 not run (those the crates mark as ignored). The long ones of `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
+- The answers of `compare` on the 33 NIST files (230) and on the 128 STEP files in the repository (224): the same text as on 7f9b56d8.
+
+On 59a1c623:
+
+- `cargo metadata --locked` for `crates/scx-lab` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- The whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`: 196 passed, 0 failed.
 - The cases of `scx-difftest` for STEP files, their replays and recorded calls (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`): 29 passed, 0 failed.
-- The answers of `compare` on the 33 NIST files (230) and on the 128 STEP files in the repository (224) are the same text as on 7f9b56d8.
 
-On 341bf7b5, before the review: the answers before and after the change, and the variants of files, as given above. The commit after it changes only how four expressions are written, for clippy. The variants were not run again on 59a1c623.
+On 341bf7b5: the answers before and after the change, and the variants of files, as given above.
 
 On 7f9b56d8: time of `scx_step::read` for 98,051 instances of parts, before and after the change: 24 ms and 22 to 27 ms.
