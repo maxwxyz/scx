@@ -229,8 +229,8 @@ fn cover(cells: &[Extent2d], domain: UvDomain) -> Option<Vec<Extent2d>> {
 
 /// The hull of `spans` where they run on from one to the next; or, in a direction stored as
 /// periodic, the two hulls of those that do so only across a cut, wherever the face has it: their
-/// outer ends are a period apart, and the high one is carried on to where the low one starts a
-/// period on. `None` for any other gap.
+/// outer ends are a period apart, no less and no more, and the high one is made to hold the place
+/// where the low one starts a period on. `None` for any other gap.
 fn runs(spans: impl Iterator<Item = [f64; 2]>, domain: ParamDomain) -> Option<Vec<[f64; 2]>> {
     let mut spans: Vec<[f64; 2]> = spans.collect();
     spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -244,9 +244,13 @@ fn runs(spans: impl Iterator<Item = [f64; 2]>, domain: ParamDomain) -> Option<Ve
     match (&out[..], domain) {
         ([_], _) => Some(out),
         (&[low, high], ParamDomain::Periodic { period, .. }) => {
-            // (a gap a rounding may leave there is within the high piece, so it is proved)
-            let next = (low[0] + period).next_up();
-            (high[1] >= next - 1e-9 * period).then(|| vec![low, [high[0], high[1].max(next)]])
+            // (the place is enclosed, and a gap a rounding may leave on either side of it is
+            // within the high piece, so it is proved)
+            let place = low[0] + period;
+            ((high[1] - place).abs() <= 1e-9 * period).then(|| {
+                let from = high[0].min(place.next_down());
+                vec![low, [from, high[1].max(place.next_up())]]
+            })
         }
         _ => None,
     }
@@ -350,7 +354,8 @@ mod tests {
 
     /// Two cells on the two sides of a cut make one box that holds both as they stand, though
     /// either, moved by the period, would round: to a shorter one, or to nothing. In a direction
-    /// not stored as periodic, or short of the cut, they are two places.
+    /// not stored as periodic, or short of the cut or past it, they are two places. The place where
+    /// the low one starts a period on is inside the high piece, so nothing is left out between.
     #[test]
     fn cells_across_a_cut_are_held_as_they_stand() {
         let tau = core::f64::consts::TAU;
@@ -358,8 +363,11 @@ mod tests {
         for (period, low, high) in [
             (tau, [0.0, tau / 64.0], [tau - tau / 64.0, tau]),
             (1.0, [0.0, 1e-17], [0.984_375, 1.0]),
+            (1.0, [0.0, 0.015_625], [0.984_375, 1.0]),
             // a face whose own cut is a period lower
             (1.0, [-1.0, -0.984_375], [-1e-17, 0.0]),
+            // the high one starts a rounding past the cut
+            (1.0, [0.0, 1e-17], [1.0 + 2e-10, 1.0 + 3e-10]),
         ] {
             let closed = ParamDomain::periodic(period, 0.0).unwrap();
             for swapped in [false, true] {
@@ -381,9 +389,22 @@ mod tests {
                 for c in &cells {
                     assert!(pieces.iter().any(|d| c.is_contained_by(d, 0.0)), "{c:?}");
                 }
+                let next = low[0] + period;
+                let over_next = |d: &Extent2d| {
+                    let along = if swapped {
+                        d.y_interval()
+                    } else {
+                        d.x_interval()
+                    };
+                    along.min() < next && next < along.max()
+                };
+                assert!(pieces.iter().any(over_next), "{pieces:?}");
                 assert_eq!(cover(&cells, over(bounded(period))), None);
-                let short = [cell([high[0] - 0.02, high[1] - 0.01]), cell(low)];
-                assert_eq!(cover(&short, over(closed)), None);
+                // (past it: with the low one [0, 1 / 64] and the period 1, from 1.125 to 1.140625)
+                for [from, to] in [[-0.02, -0.01], [0.125, 0.140_625]] {
+                    let off = [cell([next + from, next + to]), cell(low)];
+                    assert_eq!(cover(&off, over(closed)), None);
+                }
             }
         }
     }
