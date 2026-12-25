@@ -20,12 +20,13 @@ use super::{edge_top, flat, scan, section, without};
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Edge, EdgeId, EdgeShape, FaceSide, UvSide, Vertex};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, UvSide, Vertex};
 use scx_curve::Curve;
-use scx_local::Motion;
+use scx_local::{Motion, TANGENT_ANGLE};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Cylinder;
 
 use std::f64::consts::{PI, TAU};
 
@@ -96,7 +97,7 @@ fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> 
     let same = |(at, r): (Frame, f64), (to, s): (Frame, f64)| {
         let z = at.z().as_vec();
         (r - s).abs() <= zone
-            && to.z().as_vec().cross(z).length() <= scx_local::TANGENT_ANGLE
+            && to.z().as_vec().cross(z).length() <= TANGENT_ANGLE
             && z.cross(to.origin() - at.origin()).length() <= zone
     };
     let mut out: Vec<Round> = Vec::new();
@@ -214,11 +215,16 @@ fn comes_back(
 /// height of `s`, on whatever contours: the boxes of their charts, laid over
 /// each other. None where a patch has no box. A patch is left out only where
 /// all of its box stands on one side of the section.
+///
+/// A box is as wide as its patch at any height. Where the boxes come to more
+/// than half a turn, each patch whose own edges tell (`held`) counts for what
+/// it holds at the section instead: a plate and the round foot under it can be
+/// one face.
 fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
     let zone = b.resolution().zone().mm();
     let (o, r) = (round.at.origin(), round.r);
     let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
-    let mut arcs: Vec<(f64, f64)> = Vec::new();
+    let mut boxes = Vec::new();
     for &id in &round.patches {
         tick()?;
         let f = b.face(id)?;
@@ -244,30 +250,154 @@ fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>
         let long = c.arcs().angle(uv.x_max()) - c.arcs().angle(uv.x_min());
         // How far the patch's own axis is off at that end, both ways, its lean
         // over the whole patch, and what its edges may be off by.
-        let off = 2. * z.cross(own - o).length()
-            + 2. * scx_local::TANGENT_ANGLE * (high - low).length()
-            + 2. * zone;
+        let off =
+            2. * z.cross(own - o).length() + 2. * TANGENT_ANGLE * (high - low).length() + 2. * zone;
         let pad = about(off, r);
-        if long + 2. * pad >= TAU {
-            return Some(TAU);
-        }
         // The chart may go about the axis the other way.
         let first = if axis.dot(z) > 0. { low } else { high } - o;
         let from = scx_num::fmath::atan2(first.dot(y), first.dot(x));
-        let from = (from - pad).rem_euclid(TAU);
-        let to = from + long + 2. * pad;
-        arcs.push((from, to.min(TAU)));
-        if to > TAU {
-            arcs.push((0., to - TAU));
+        boxes.push((f, c, (from - pad, long + 2. * pad)));
+    }
+    let sum = union(boxes.iter().map(|patch| patch.2));
+    if sum <= PI {
+        return Some(sum);
+    }
+    let mut arcs = Vec::new();
+    for (f, c, whole) in boxes {
+        match held(f, c, round, s, zone, tick) {
+            Some(some) => arcs.extend(some),
+            None => arcs.push(whole),
         }
     }
-    arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(union(arcs))
+}
+
+/// How far arcs about an axis, each a start and a length, go together.
+fn union(arcs: impl IntoIterator<Item = (f64, f64)>) -> f64 {
+    let mut cut: Vec<(f64, f64)> = Vec::new();
+    for (from, long) in arcs {
+        if long >= TAU {
+            return TAU;
+        }
+        let from = from.rem_euclid(TAU);
+        let to = from + long;
+        cut.push((from, to.min(TAU)));
+        if to > TAU {
+            cut.push((0., to - TAU));
+        }
+    }
+    cut.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut sum, mut reach) = (0., 0_f64);
-    for (from, to) in arcs {
+    for (from, to) in cut {
         sum += (to - from.max(reach)).max(0.);
         reach = reach.max(to);
     }
-    Some(sum)
+    sum
+}
+
+/// Arcs about the axis that hold all of the wall patch `f` at the section
+/// through `s`; None where that is not certain.
+///
+/// They are read in a slab about the section wider than any edge may be off
+/// by. Each edge in the slab, the seam too, takes the whole arc it goes over.
+/// No edge passes the slab between two such arcs, so there the patch has all
+/// of it or nothing, and one point says which. An edge level with the section
+/// is in the slab of the patches on both sides of it. Not certain: an edge
+/// that comes near and is neither a line nor a circle of the wall or whose
+/// recorded accuracy is past the resolution, a point that cannot be placed, and
+/// a patch with no edge near.
+fn held(
+    f: Face<'_>,
+    c: &Cylinder,
+    round: &Round,
+    s: Point3,
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<(f64, f64)>> {
+    let (o, r) = (round.at.origin(), round.r);
+    let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
+    let angle = |p: Point3| scx_num::fmath::atan2((p - o).dot(y), (p - o).dot(x));
+    let mut arcs: Vec<(f64, f64)> = Vec::new();
+    for u in f.uses() {
+        tick()?;
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let far = [e.start().point(), s].map(|p| p.to_vec().length());
+        let acc = e.accuracy().map_or(0., |a| a.acc.length().mm());
+        let slab = 4. * zone + acc + 64. * f64::EPSILON * (r + far.iter().sum::<f64>());
+        let range = scx_curve::circle_gap::distance_range(curve, *interval, s, z);
+        let (lo, hi) = if let Some(range) = range {
+            range
+        } else {
+            let [lo, hi] = e.curve_box()?.span_along(s, z);
+            (lo, hi)
+        };
+        if lo > slab || hi < -slab {
+            continue;
+        }
+        if acc > zone {
+            return None;
+        }
+        // Whatever the edge's record owes, it is read here to lie on the wall.
+        let on_wall = |d: f64| (d - r).abs() <= 4. * zone;
+        let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let (from, long, off) = match curve {
+            Curve::Line(_) if [p, q].iter().all(|&p| on_wall(z.cross(p - o).length())) => {
+                let on = (angle(q) - angle(p) + PI).rem_euclid(TAU) - PI;
+                (if on < 0. { q } else { p }, on.abs(), 0.)
+            }
+            Curve::Circle(k)
+                if k.frame().z().as_vec().cross(z).length() <= TANGENT_ANGLE
+                    && on_wall(k.radius().mm()) =>
+            {
+                let ahead = k.frame().z().as_vec().dot(z) * k.sense().sign() > 0.;
+                let off = z.cross(k.frame().origin() - o).length();
+                (if ahead { p } else { q }, interval.length(), off)
+            }
+            _ => return None,
+        };
+        let pad = about(2. * (off + zone), r);
+        arcs.push(((angle(from) - pad).rem_euclid(TAU), long + 2. * pad));
+    }
+    arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Round from the arc that ends last.
+    let mut reach = arcs.iter().map(|a| a.0 + a.1).reduce(f64::max)? - TAU;
+    let mut full = Vec::new();
+    for &(from, long) in &arcs {
+        let gap = from - reach;
+        if gap > 0. && (gap <= about(4. * zone, r) || within(f, c, round, s, (reach, gap))?) {
+            full.push((reach, gap));
+        }
+        reach = reach.max(from + long);
+    }
+    arcs.extend(full);
+    Some(arcs)
+}
+
+/// Whether the wall patch `f` holds the part of the section through `s` that
+/// starts at the angle `from` and goes `long`, where no edge of it passes. One
+/// point says it; a point can stand on the face's own seam, where it does not.
+fn within(
+    f: Face<'_>,
+    c: &Cylinder,
+    round: &Round,
+    s: Point3,
+    (from, long): (f64, f64),
+) -> Option<bool> {
+    let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
+    let o = round.at.origin();
+    let centre = o + z * (s - o).dot(z);
+    [0.5, 0.29, 0.73].into_iter().find_map(|k| {
+        let t = from + k * long;
+        let q = centre + (x * scx_num::fmath::cos(t) + y * scx_num::fmath::sin(t)) * round.r;
+        match f.contains_uv(c.invert(q, None).foot().at)? {
+            UvSide::Inside => Some(true),
+            UvSide::Outside => Some(false),
+            UvSide::Near => None,
+        }
+    })
 }
 
 /// Where an edge passes the section: the run it is of and which of its passes this is,
@@ -378,7 +508,7 @@ fn stretches(
         }
         Surface::Plane(t) => {
             let along = t.frame().z().as_vec().cross(z);
-            if along.length() <= scx_local::TANGENT_ANGLE {
+            if along.length() <= TANGENT_ANGLE {
                 return None;
             }
             let along = along * (1. / along.length());
@@ -406,22 +536,12 @@ fn stretches(
         }
     }
     // The section goes in and out of the face by turns. A line comes in from
-    // outside. About the axis one point between two passes says which it is; a
-    // point can stand on the face's own seam, where it does not say.
+    // outside. About the axis a point between two passes says which it is.
     if let (Some(c), [a, b, ..], Some(last)) = (wall, &passes[..], passes.last()) {
         if !apart(last, a, a.0 + TAU - last.0) {
             return None;
         }
-        let centre = o + z * (s - o).dot(z);
-        let inside = [0.5, 0.29, 0.73].into_iter().find_map(|k| {
-            let t = a.0 + k * (b.0 - a.0);
-            let q = centre + (x * scx_num::fmath::cos(t) + y * scx_num::fmath::sin(t)) * r;
-            match f.contains_uv(c.invert(q, None).foot().at)? {
-                UvSide::Inside => Some(true),
-                UvSide::Outside => Some(false),
-                UvSide::Near => None,
-            }
-        })?;
+        let inside = within(f, c, round, s, (a.0, b.0 - a.0))?;
         if !inside {
             passes.rotate_left(1);
         }
@@ -538,7 +658,7 @@ fn plan(
         let [Some(old), Some(next)] = pair.map(|id| b.face(id).and_then(outward_plane)) else {
             continue;
         };
-        if old.1.cross(next.1).length() <= scx_local::TANGENT_ANGLE {
+        if old.1.cross(next.1).length() <= TANGENT_ANGLE {
             continue;
         }
         // An edge in pieces is read once, as the whole.
@@ -597,7 +717,7 @@ fn plan(
                 let (s, w) = cap;
                 let (nm, mw, wn) = (n.cross(m), m.cross(w), w.cross(n));
                 let det = n.dot(mw);
-                if det.abs() <= scx_local::TANGENT_ANGLE {
+                if det.abs() <= TANGENT_ANGLE {
                     continue;
                 }
                 let [a, c, d] = [(p, n), (q, m), (s, w)].map(|(p, n)| flat::travel(p, *at, n));
@@ -775,7 +895,7 @@ fn segment(b: &Brep, plan: &Plan, high: f64, n: Vec3) -> Option<scx_brep::op::Re
         let Some((q, m)) = outward_plane(f) else {
             continue;
         };
-        if m.cross(z).length() > scx_local::TANGENT_ANGLE {
+        if m.cross(z).length() > TANGENT_ANGLE {
             continue;
         }
         let cap = caps.get_mut(usize::from(m.dot(z) > 0.))?;
@@ -941,7 +1061,7 @@ mod tests {
                         n.z.abs() < 0.5 && (n.dot(p.to_vec()) - 5.4).abs() < 1e-9
                     })
                 })
-                .map(scx_brep::Face::id)
+                .map(Face::id)
                 .collect();
             assert_eq!(sides.len(), 2);
             let by = Motion::Offset(Length::from_mm(5.));
@@ -1049,7 +1169,7 @@ mod tests {
                         let round = Round {
                             at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
                             r: 11. * size,
-                            patches: walls.map(scx_brep::Face::id).collect(),
+                            patches: walls.map(Face::id).collect(),
                         };
                         let got = most(&b, &round, Point3::ORIGIN, &mut || Some(())).unwrap();
                         assert!(got >= turn, "{size} {flats:?} {seam} {up:?}: {got} {turn}");
@@ -1057,6 +1177,101 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A wall and the round foot right under it are one face, whose chart goes all the way
+    /// round. At the height of the wall it counts for the wall alone, whole and cut in two
+    /// level with the section, wherever the seam is and at every size: a plate with a bulged end
+    /// for under half a turn, a bar for more. In the foot, where the seam at most is near, and
+    /// level with its top it counts for a full turn.
+    #[test]
+    fn a_foot_in_one_face_with_the_wall_counts_at_its_own_height() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let plate = 2. * scx_num::fmath::atan2(8., 57_f64.sqrt());
+        let bar = TAU - f64::to_radians(40.) - 2. * scx_num::fmath::acos(10. / 11.);
+        for size in [0.05, 1., 1.9] {
+            for (flats, turn) in [
+                (&[(180., 4.), (90., 8.), (270., 8.)][..], plate),
+                (&[(0., 10.), (40., 10.)], bar),
+            ] {
+                for seam in [0., 20., 130., 180., 300.] {
+                    for up in [Vec3::Z, -Vec3::Z] {
+                        let a = f64::to_radians(seam);
+                        let x = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.);
+                        let low = if up.z > 0. { -12.5 } else { 8.5 };
+                        let at = Frame::new(Point3::new(0., 0., low * size), up, x).unwrap();
+                        let [r, long] = [11. * size, 21. * size].map(Length::from_mm);
+                        let mut b = scx_make::cylinder(&at, r, long, cx).unwrap().body;
+                        for &(degrees, h) in flats {
+                            b = flat(&b, degrees, h * size, -8.5 * size, cx);
+                        }
+                        let of = |b: &Brep| Round {
+                            at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+                            r: 11. * size,
+                            patches: b
+                                .faces()
+                                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                                .map(Face::id)
+                                .collect(),
+                        };
+                        let whole = of(&b);
+                        assert_eq!(whole.patches.len(), 1);
+                        let ring =
+                            scx_curve::Circle::new(whole.at, r, scx_num::frame::Sense::Forward)
+                                .unwrap();
+                        let ring = scx_boolean::Cut::whole(Curve::Circle(ring));
+                        let cut = scx_boolean::imprint_curves(&b, whole.patches[0], &[ring], cx)
+                            .unwrap()
+                            .done
+                            .body;
+                        assert!(of(&cut).patches.len() > 1);
+                        for b in [&b, &cut] {
+                            let read = |z: f64| {
+                                let s = Point3::new(0., 0., z * size);
+                                most(b, &of(b), s, &mut || Some(())).unwrap()
+                            };
+                            let got = read(0.);
+                            assert!(
+                                got >= turn && got < turn + 1e-3,
+                                "{size} {flats:?} {seam} {up:?}: {got} {turn}"
+                            );
+                            for z in [-10., -8.5] {
+                                assert!(read(z) > TAU - 1e-9, "{size} {flats:?} {seam} {z}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An edge that is no line and no level circle, near the section: the box stands.
+    #[test]
+    fn a_patch_with_an_oblique_rim_near_the_section_keeps_its_box() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let b = post(-12.5, 21., cx);
+        let n = Vec3::new(0.3, 0., 1.).normalized().unwrap().as_vec();
+        let at = Frame::new(Point3::ORIGIN - Vec3::new(40., 40., 0.), n, Vec3::Y).unwrap();
+        let tool = scx_make::block(&at, [160.; 3].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        let round = Round {
+            at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            r: 11.,
+            patches: b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .map(Face::id)
+                .collect(),
+        };
+        // The rim comes down to the section where the wall is lowest.
+        let got = most(&b, &round, Point3::ORIGIN, &mut || Some(())).unwrap();
+        assert!(got >= TAU, "{got}");
     }
 
     /// A wide wall whose axis leans within what is one axis: its rim crosses the section though
@@ -1078,7 +1293,7 @@ mod tests {
             let round = Round {
                 at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
                 r: r.mm(),
-                patches: walls.map(scx_brep::Face::id).collect(),
+                patches: walls.map(Face::id).collect(),
             };
             // The rim stands 0.0002 past the section less 0.0008 cos: under it to cos 0.25.
             let turn = TAU - 2. * scx_num::fmath::acos(0.25);

@@ -308,12 +308,12 @@ fn a_vertex_on_a_straight_edge_does_not_change_the_wall() {
     });
 }
 
-/// `b` with its face `id` cut in two along `z = 0`.
+/// `b` with its face `id` cut along `z = 0`, in two or, where its seam stays an edge, in three.
 fn cut_level(b: &Brep, id: FaceId, curve: scx_curve::Curve, cx: &mut Cx<'_>) -> Brep {
     let cut = scx_boolean::Cut::whole(curve);
     let made = scx_boolean::imprint_curves(b, id, &[cut], cx).unwrap();
     let made = made.done.body;
-    assert_eq!(made.faces().count(), b.faces().count() + 1);
+    assert!([1, 2].contains(&(made.faces().count() - b.faces().count())));
     made
 }
 
@@ -502,6 +502,79 @@ fn a_foot_below_a_bulge_that_cannot_be_read_does_not_count() {
                 (v - first - 2. * half * 17. * d).abs() < 1e-6,
                 "{half} {d} {v}"
             );
+        }
+    });
+}
+
+/// A plate with a bulged end right on a round foot of the bulge's radius: the wall and the foot are
+/// one face, which goes all the way round. The bulge goes less than half way at the height of the
+/// corners, so they stay square where its contour cannot be read, a side or the wall being cut
+/// level with it. By hand: under the bulge `w (121 - w^2)^(1/2) + 121 asin (w/11) + 8 w` over
+/// 17, and the foot.
+#[test]
+fn a_foot_right_under_a_bulge_that_cannot_be_read_does_not_count() {
+    in_both(|cx| {
+        for size in [1., 0.05] {
+            for (half, d) in [(5., 1.), (8., 5.), (10., 1.), (10., 3.)] {
+                let at = frame(-4. * size, -half * size, -8.5 * size);
+                let sides = [30., 2. * half, 17.].map(|x| mm(x * size));
+                let block = scx_make::block(&at, sides, cx).unwrap().body;
+                let mut disk = |z: f64, long: f64| {
+                    let at = frame(0., 0., z * size);
+                    scx_make::cylinder(&at, mm(11. * size), mm(long * size), cx)
+                        .unwrap()
+                        .body
+                };
+                let (bar, under) = (disk(-8.5, 17.), disk(-12.5, 4.));
+                let op = scx_boolean::BooleanOp::Intersect;
+                let plate = scx_boolean::boolean(&bar, &block, op, cx).unwrap().body;
+                let op = scx_boolean::BooleanOp::Union;
+                let b = scx_boolean::boolean(&plate, &under, op, cx).unwrap().body;
+                let side = facing(&b, -Vec3::Y);
+                let line = Point3::new(0., -half * size, 0.);
+                let line = scx_curve::Line::new(line, Vec3::X).unwrap();
+                let side = cut_level(&b, side, scx_curve::Curve::Line(line), cx);
+                let out = (121. - half * half).sqrt();
+                let area = half * out + 121. * scx_num::fmath::atan2(half, out) + 8. * half;
+                for (what, b) in [("side", side), ("wall", wall_cut(&b, 11. * size, cx))] {
+                    let back = facing(&b, -Vec3::X);
+                    let made =
+                        direct::move_faces(&b, &[back], Motion::Offset(mm(d * size)), cx).unwrap();
+                    let v = valid(&made.body, cx) / (size * size * size);
+                    let want = (area + 2. * half * d) * 17. + 484. * std::f64::consts::PI;
+                    assert!(
+                        (v - want).abs() < 2e-6,
+                        "{size} {half} {d} {what} {v} {want}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A bar of more than half a turn right on such a foot. Neither flat can come off, as the foot
+/// stands out past both, so the edit is refused by their names, whether its wall is read or is cut
+/// level with the middle of their edge. Its square corner would be outside the bar.
+#[test]
+fn a_bar_right_on_a_foot_is_refused_read_or_not() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let under = scx_make::cylinder(&frame(0., 0., -12.5), mm(11.), mm(4.), cx)
+            .unwrap()
+            .body;
+        let op = scx_boolean::BooleanOp::Union;
+        let whole = scx_boolean::boolean(&bar, &under, op, cx).unwrap().body;
+        let cut = wall_cut(&whole, 11., cx);
+        for b in [&whole, &cut] {
+            let ids = [0., 40.].map(|a| facing(b, at(a)));
+            for picks in [&ids[..1], &ids[1..], &ids[..]] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(0.8)), cx);
+                let said = format!("{:?}", made.map(|m| m.body.faces().count()).unwrap_err());
+                assert!(said.contains("TopologyChanges"), "{said}");
+                for id in ids {
+                    assert!(said.contains(&format!("{id:?}")), "{said}");
+                }
+            }
         }
     });
 }
