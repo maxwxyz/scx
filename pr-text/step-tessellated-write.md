@@ -27,8 +27,16 @@ New code is in `src/write/mesh.rs`. No new dependency: `scx-step` does not tesse
 - **A normal of no length is written as the first good one of its face.** A face without any good normal has none in the file.
 - **A mesh of a part the root does not reach is left out with the part**, not checked and not counted. One for a part that is not in the list is refused all the same.
 
+Three fixes to reading came out of the review of this pull request. They are in the code of the pull request below, which is reviewed already, so they are here:
+
+- **What a solid or set has is not lost with it.** An item listed beside a solid, shell, wire or set that has it is no mesh of its own. Where that one then does not read, as the meshes before it left too few points or triangles, `import` lists the file once more without it: the items beside it are read, listed and placed. What was read stays as it is, so nothing is there twice.
+- **The limit of coordinates (1e9 mm) holds after the placement of a repositioned item too.** Past it the item is refused before anything is counted. Looked at is the box around its coordinates list, not each point.
+- **`ImportReport::assumed` is in the order of representation ids** with the meshes in it, and `tessellated::read` gives the layers of a mesh each time it is asked for.
+
 ## Limits
 
+- An item that a rotation puts within a factor of 1.7 of the limit of coordinates (577 km to 1,000 km from the origin along an axis) can be refused though all its points are within: a corner of its box is not.
+- `scx_step::read` followed by `tessellated::read`, without `import`, reads what `read` lists and does not list again.
 - Polylines, points and sets are not written. `Mesh::of_import` takes the first layer of a mesh that is on several.
 - The representation holds tessellated items only, as edition 1 of AP242 demands (section 4.1 of the practice). Validation properties for tessellated geometry are not written.
 - **`scx-p21` does not read some of these files back.** Its parser refuses a text of fewer than 4 bytes for each parameter, and a mesh of short coordinates is denser. Measured: flat grids of 10 x 10, 30 x 30 and 100 x 100 points with coordinates such as `10.` are refused, one of 300 x 300 points 0.1 mm apart is read. The files are valid; the same limit refuses such files by other programs. A test in `scx-p21` checks the exact number, so this pull request does not change it.
@@ -41,6 +49,13 @@ At 267e79bf, all three fixed in 025d9509, each with a test that failed before:
 - 5052270577 (meshes of parts that are not exported are checked and counted): they are passed over now. Test: `a_mesh_of_a_part_the_root_does_not_reach_is_left_out_with_it`, with a mesh of no faces and one of 1,000,000 points.
 - 5052270579 (the colour of a surface body is lost for its mesh): the mesh is written with it now, also where it has no link. Test: `a_colour_of_the_body_that_the_link_does_not_have_is_the_mesh_s`.
 
+At 025d9509, all fixed in 3aa84a21, each with a test that failed before:
+
+- 5052649038 and 5052696486 (coordinates past the limit after the placement): refused for faces, curves and points, and nothing is counted for them. Test: `a_point_put_too_far_out_is_refused_and_leaves_the_points_to_the_next`.
+- 5052649043 and 5052696490 (an item beside a solid or set that does not read after all is in no mesh): read, listed and placed by itself. Tests: `a_face_beside_its_solid_is_placed_with_it_where_the_points_do_not_suffice_for_that`, with a set, the solid in it and faces of that, of which as many read as the points suffice for and none twice; and `an_item_beside_a_set_that_is_not_looked_through_is_not_lost_with_it`.
+- 5052649049 (a mesh asked for twice has its layers once): `a_mesh_asked_for_twice_has_its_layers_each_time`.
+- 5052696482 (assumed units out of order): `the_lengths_assumed_are_by_representation_whatever_they_are_for`.
+
 ## Checks
 
 Tests in `tests/write/mesh.rs` write a file and read it back: a cylinder beside its exact body with every link, corner and normal compared, a box alone and used twice in an assembly, open meshes, a sheet, colours and layers written from a mesh that was read, and each refusal. The solid of the NIST file `nist_ftc_08_asme1_ap242-e1-tg.stp` (272 faces, 3,388 triangles), written and read again, has the same corners to the bit, the same normals within 1e-14, and the same names and colours.
@@ -49,8 +64,8 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 025d9509 | 161 + 95 + 19 + 90 passed |
-| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 025d9509 | passed |
+| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 3aa84a21 | 161 + 100 + 19 + 90 passed |
+| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 3aa84a21 | passed |
 | `cargo test -p scx-step` with the test files `analytic`, `extras`, `sc_b18_step`, `sc_b20_step`, `synthetic`, `tiny_rounds` and `tp_kernel` | 267e79bf | 286 passed, 2 ignored |
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | bc532160 | 962 passed, 7 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | cb1bdb17 | 2 passed, 3 ignored |
@@ -58,8 +73,8 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 | `cargo test -p scx-p21` | bc532160 | 120 passed |
 | `cargo metadata --locked` (workspace and `crates/scx-lab`) | bc532160 | passed |
 
-The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17, and after the last whole run at bc532160, came merges of the last review fixes of the pull request below. They change the reading of tessellated items and what the report says of assumed units. The last commit, 025d9509, changes the writing of meshes alone.
+The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17, and after the last whole run at bc532160, came merges of the last review fixes of the pull request below. They change the reading of tessellated items and what the report says of assumed units. 025d9509 changes the writing of meshes alone, and 3aa84a21 what is read of them.
 
 On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
 
-final: 025d9509
+final: 3aa84a21
