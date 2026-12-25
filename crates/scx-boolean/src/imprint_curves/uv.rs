@@ -808,7 +808,6 @@ fn touch(
     surface: &Surface,
     coin: f64,
 ) -> Option<(f64, f64)> {
-    let over = |r: [f64; 2]| Ivl::new(r[0], r[1]);
     let [first, second] = [(c[0], t[0], r[0]), (c[1], t[1], r[1])];
     for (turned, (a, ta, ra), (b, tb, rb)) in [(false, first, second), (true, second, first)] {
         for (end, held) in [(ta.min(), ra[0]), (ta.max(), ra[1])] {
@@ -841,66 +840,85 @@ fn touch(
             if !(one_slope(a, ra) && one_slope(b, rb)) {
                 continue;
             }
-            // a curve's slope and second derivative as a graph over x
-            let graph = |c: &Curve2, r: Ivl| -> Option<[Ivl; 2]> {
-                let [d1, d2] = c.enclose_derivs_over::<2>(r).d;
-                let along = d1.x.times_point(dx) + d1.y.times_point(dy);
-                if !(along.lo > 0.0 || along.hi < 0.0) {
-                    return None;
-                }
-                let up = d1.y.times_point(dx) - d1.x.times_point(dy);
-                let turn = d1.x * d2.y - d1.y * d2.x;
-                Some([up / along, turn / (along * along * along)])
-            };
-            let (Some([sa, ka]), Some([sb, kb])) = (graph(a, over(ra)), graph(b, over(rb))) else {
-                continue;
-            };
-            let bend = kb - ka;
-            let least = bend.mig();
-            if !(least.is_finite() && least > 0.0) {
-                continue;
-            }
-            let (Some([s0, _]), Some([s1, _])) = (graph(a, Ivl::from(end)), graph(b, Ivl::from(u)))
-            else {
-                continue;
-            };
-            let (at, foot) = (
-                a.enclose_derivs_over::<1>(Ivl::from(end)).point,
-                b.enclose_derivs_over::<1>(Ivl::from(u)).point,
-            );
-            let (gx, gy) = (foot.x - at.x, foot.y - at.y);
-            let short = (gx.times_point(dx) + gy.times_point(dy)).mag();
-            let gap = (gy.times_point(dx) - gx.times_point(dy)).mag() + sb.mag() * short;
-            let slope = (s1 - s0).mag() + kb.mag() * short;
-            // how far along the tangent a common point may lie, rounded up
-            let far = (slope + (slope * slope + 2.0 * least * gap).sqrt()) / least * (1.0 + 1e-9);
-            if !far.is_finite() {
-                continue;
-            }
-            // the ending curve's points so near its end, on the side it runs to: a box in uv
-            // about the end, met with the curve's own over its range
-            let x = if end == ta.min() {
-                Ivl::new(0.0, far)
-            } else {
-                Ivl::new(-far, 0.0)
-            };
-            let y = sa * x;
-            let whole = a.enclose_over(ra[0], ra[1]);
-            let near = Point2::new(
-                at.x + x.times_point(dx) - y.times_point(dy),
-                at.y + x.times_point(dy) + y.times_point(dx),
-            );
-            let met = |p: Ivl, q: Ivl| Ivl::new(p.lo.max(q.lo), p.hi.min(q.hi).max(p.lo.max(q.lo)));
-            let near = Point2::new(met(near.x, whole.x), met(near.y, whole.y));
-            let place = surface.point(a.point(end));
-            if surface.point(b.point(u)).distance(place) <= coin
-                && space_box(surface, near).is_some_and(|k| k.max_distance_to_point(place) <= coin)
-            {
+            if touches((a, end, ra), (b, u, rb), [dx, dy], surface, coin) {
                 return Some(if turned { (u, end) } else { (end, u) });
             }
         }
     }
     None
+}
+
+/// Whether [`touch`]'s argument holds for the curve `a`, ending at `end` of its range `ra`, and
+/// `b` over `rb` with its foot of that end at `u`, their slopes continuous there: every point the
+/// two share lies within `coin` of the end. The graphs are read on the axes `x = d . (p - end)`
+/// and `y` square to it, for the direction `d` as it is stored, along `a`'s own way and of any length: with `D = d . d` a
+/// graph's second derivative is `D (c' x c'') / (d . c')^3`, and a place `(x, y)` stands at
+/// `(x d + y d') / D` from the end. Every step is an enclosure, a product too small to hold
+/// among them; a bound that is zero, subnormal or not finite proves nothing.
+fn touches(
+    (a, end, ra): (&Curve2, f64, [f64; 2]),
+    (b, u, rb): (&Curve2, f64, [f64; 2]),
+    [dx, dy]: [f64; 2],
+    surface: &Surface,
+    coin: f64,
+) -> bool {
+    let over = |r: [f64; 2]| Ivl::new(r[0], r[1]);
+    let size = Ivl::from(dx).square() + Ivl::from(dy).square();
+    // a curve's slope and second derivative as a graph over x
+    let graph = |c: &Curve2, r: Ivl| -> Option<[Ivl; 2]> {
+        let [d1, d2] = c.enclose_derivs_over::<2>(r).d;
+        let along = d1.x.times_point(dx) + d1.y.times_point(dy);
+        if !(along.lo > 0.0 || along.hi < 0.0) {
+            return None;
+        }
+        let up = d1.y.times_point(dx) - d1.x.times_point(dy);
+        let turn = (d1.x * d2.y - d1.y * d2.x) * size;
+        Some([up / along, turn / (along * along * along)])
+    };
+    let (Some([sa, ka]), Some([sb, kb])) = (graph(a, over(ra)), graph(b, over(rb))) else {
+        return false;
+    };
+    let (Some([s0, _]), Some([s1, _])) = (graph(a, Ivl::from(end)), graph(b, Ivl::from(u))) else {
+        return false;
+    };
+    let (at, foot) = (
+        a.enclose_derivs_over::<1>(Ivl::from(end)).point,
+        b.enclose_derivs_over::<1>(Ivl::from(u)).point,
+    );
+    // the height and slope of `b` over `a` at the end, `b` carried from its foot to there
+    let (gx, gy) = (foot.x - at.x, foot.y - at.y);
+    let short = gx.times_point(dx) + gy.times_point(dy);
+    let gap = (gy.times_point(dx) - gx.times_point(dy) - sb * short).mag();
+    let slope = (s1 - s0 - kb * short).mag();
+    let least = (kb - ka).mig();
+    let split = Ivl::from(least) * Ivl::from(gap).times_point(2.0);
+    // how far along the tangent a common point may lie
+    let under = Ivl::from(slope).square() + split;
+    let far = ((Ivl::from(slope) + under.sqrt()) / Ivl::from(least)).hi;
+    if ![least, gap, slope, split.hi, under.hi, far]
+        .iter()
+        .all(|x| x.is_normal() && *x > 0.0)
+    {
+        return false;
+    }
+    // the ending curve's points so near its end, on the side it runs to: a box in uv about the
+    // end, met with the curve's own over its range
+    let x = if end == ra[0] {
+        Ivl::new(0.0, far)
+    } else {
+        Ivl::new(-far, 0.0)
+    };
+    let y = sa * x;
+    let whole = a.enclose_over(ra[0], ra[1]);
+    let near = Point2::new(
+        at.x + (x.times_point(dx) - y.times_point(dy)) / size,
+        at.y + (x.times_point(dy) + y.times_point(dx)) / size,
+    );
+    let met = |p: Ivl, q: Ivl| Ivl::new(p.lo.max(q.lo), p.hi.min(q.hi).max(p.lo.max(q.lo)));
+    let near = Point2::new(met(near.x, whole.x), met(near.y, whole.y));
+    let place = surface.point(a.point(end));
+    surface.point(b.point(u)).distance(place) <= coin
+        && space_box(surface, near).is_some_and(|k| k.max_distance_to_point(place) <= coin)
 }
 
 /// Whether `c`'s slope is known to be continuous over the range `r`, its ends included: no
@@ -1355,19 +1373,60 @@ mod tests {
         assert!(found.iter().all(Option::is_some), "{found:?}");
     }
 
+    /// The chart `(u, v)` to `(fast u, slow v, 0)`, over `u` in `[-1, 1]` and `slow v` in it.
+    fn chart(fast: f64, slow: f64) -> Surface {
+        let knots = |x: f64| KnotVector::new(1, vec![-x, -x, x, x]).unwrap();
+        let net = [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]]
+            .map(|[u, v]| [fast * u, v, 0.0])
+            .to_vec();
+        let net = scx_nurbs_surface::Net::new(2, 2, net).unwrap();
+        let made = scx_nurbs_surface::NurbsSurface::new(knots(1.0), knots(1.0 / slow), net, None);
+        let made = Surface::Nurbs(Arc::new(made.unwrap()));
+        let at = made.point(Point2::new(0.5, 0.25 / slow));
+        assert!(
+            at.distance(Point3::new(0.5 * fast, 0.25, 0.0)) < 1e-9,
+            "{at:?}"
+        );
+        made
+    }
+
+    /// The argument holds for the tangent as it is stored, of any length and
+    /// leaning a little: a touch is one, the crossing three coincidences off is not.
+    #[test]
+    fn a_touch_is_read_on_a_tangent_of_any_length() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let (a, _) = parabola(0.0, 0.0, 1e-4, true);
+        let of = |gap: f64, d: [f64; 2]| {
+            let (b, _) = parabola(1e4, gap, 1e-4, false);
+            let ending = (&a, 0.0, [0.0, 1e-4]);
+            touches(ending, (&b, 0.0, [-1e-4, 1e-4]), d, &plane, 1e-5)
+        };
+        for size in [1.0 / 64.0, 0.25, 0.5, 1.0, 2.0, 4.0, 64.0] {
+            for d in [[size, 0.0], [size, 1e-9 * size]] {
+                assert!(of(-1e-8, d), "{d:?}");
+                assert!(!of(-9e-6, d), "{d:?}");
+            }
+        }
+    }
+
+    /// The crossing three coincidences from the end on a chart whose `v` is as small as 1e-170:
+    /// the products of a gap and a bend there are under the least double, and no answer may be
+    /// the end alone for it.
+    #[test]
+    fn a_crossing_is_kept_whatever_the_chart_s_scale() {
+        for slow in [1.0, 1e150, 1e160, 1e170] {
+            let a = parabola(0.0, 0.0, 1e-4, true);
+            let b = parabola(1e4 / slow, -9e-6 / slow, 1e-4, false);
+            let found = met_at(&a, &b, &chart(1.0, slow));
+            assert!(kept(&found, 3e-5, 1e-5), "{slow}: {found:?}");
+        }
+    }
+
     /// The same on a chart 1024 times as fast one way as the other: a crossing 5e-6 from the end
     /// in uv is 0.00512 mm from it, so it is measured in space.
     #[test]
     fn a_touch_is_measured_in_space() {
-        let k = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
-        let net = [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]]
-            .map(|[u, v]| [1024.0 * u, v, 0.0])
-            .to_vec();
-        let net = scx_nurbs_surface::Net::new(2, 2, net).unwrap();
-        let chart = scx_nurbs_surface::NurbsSurface::new(k.clone(), k, net, None).unwrap();
-        let chart = Surface::Nurbs(Arc::new(chart));
-        let at = chart.point(Point2::new(0.5, 0.25));
-        assert!(at.distance(Point3::new(512.0, 0.25, 0.0)) < 1e-9, "{at:?}");
+        let chart = chart(1024.0, 1.0);
         let a = parabola(0.0, 0.0, 1e-4, true);
         let b = parabola(1e4, -2.5e-7, 1e-4, false);
         let found = met_at(&a, &b, &chart);
