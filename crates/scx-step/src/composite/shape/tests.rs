@@ -353,3 +353,23 @@ fn a_context_without_units_costs_no_geometry() {
     assert!(g.outline(Some(4), 100).is_ok());
     assert_eq!(g.met.len(), 3);
 }
+
+/// The list of a nested curve is taken entry by entry, each from the limit first: a fault past
+/// the limit is not reached.
+#[test]
+fn a_nested_list_is_charged_entry_by_entry() {
+    let uses = "#101=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#100);\n\
+                #102=COMPOSITE_CURVE('',(#101),.F.);\n";
+    let ex = exchange(
+        &used("", "", "", 102, uses),
+        "COMPOSITE_CURVE('',(#23,#23,.F.),.F.)",
+    );
+    let (normal, opts) = (normalised(&ex), ReadOptions::default());
+    for (left, limit) in [(2, true), (3, false)] {
+        let mut g = Geometry::new(&ex, &normal, &opts);
+        g.joined = Links(left);
+        let why = UnreadKind::of(g.outline(Some(4), 102).unwrap_err());
+        assert_eq!(why == UnreadKind::TooMany, limit, "{why:?}");
+        assert_eq!(g.joined.0, 0);
+    }
+}

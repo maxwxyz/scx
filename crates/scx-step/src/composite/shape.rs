@@ -8,6 +8,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_p21::error::EntityCause;
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
 use scx_p21::part42::read::Reader;
@@ -180,7 +181,7 @@ impl<'a> Geometry<'a> {
                 let id = context.unwrap_or_default();
                 match ex.get(id) {
                     Some(e) => wrong(e, id, "a context with a length and a plane angle unit"),
-                    None => skeleton::fail(id, scx_p21::error::EntityCause::Missing),
+                    None => skeleton::fail(id, EntityCause::Missing),
                 }
             })
     }
@@ -275,19 +276,21 @@ impl<'a> Geometry<'a> {
         if depth >= MAX_JOINED {
             return Err(too_many(id, MAX_JOINED));
         }
-        // Before the list is copied, which wrappers of one curve would each do.
         if depth > 0 && self.joined.0 == 0 {
             return Err(too_many(id, super::MAX_LINKS));
         }
-        let mut listed = skeleton::refs(id, p, usize::from(!e.is_complex()))?;
-        if !forward {
-            listed.reverse();
-        }
-        for s in listed {
+        let index = usize::from(!e.is_complex());
+        let expected = "a list of entity references";
+        let bad = || skeleton::fail(id, EntityCause::BadParam { index, expected });
+        // Not copied: many wrappers can share one long list.
+        let listed = p.get(index).and_then(Param::as_list).ok_or_else(bad)?;
+        for i in 0..listed.len() {
             // The segments of the file once are its own size; those met again are not.
             if depth > 0 && !self.joined.one() {
                 return Err(too_many(id, super::MAX_LINKS));
             }
+            let at = if forward { i } else { listed.len() - 1 - i };
+            let s = listed.get(at).and_then(Param::as_ref_id).ok_or_else(bad)?;
             let e = self.get(s)?;
             let p = e
                 .record("COMPOSITE_CURVE_SEGMENT")
