@@ -416,7 +416,9 @@ impl Reading<'_> {
                         at = of.len();
                         break;
                     }
-                    let own = !self.attached.contains(&r) && !self.border.parts.contains(&r);
+                    // Of a ply that is a part too the shape is a part's.
+                    let part = self.border.parts.contains(&r) && self.border.is_layer(d);
+                    let own = !self.attached.contains(&r) && !part;
                     if own && seen.insert(r) {
                         of.push(r);
                     }
@@ -546,9 +548,7 @@ impl Reading<'_> {
         if percentage {
             // Its makeup is a zone's table that it uses (the practice's figure 11).
             let used = graph.used_by(d).iter().map(|u| u.child);
-            if tables.is_empty() {
-                tables.extend(used.filter(|&u| is_table(self.role(u))));
-            }
+            tables.extend(used.filter(|&u| is_table(self.role(u))));
         }
         let laminate = is_table(role) || !tables.is_empty();
         let table = if is_table(role) {

@@ -221,10 +221,11 @@ pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 /// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
 /// body is read in the units of the first representation (in id order) that lists it, so an
 /// instance placed through another representation with a different length unit is scaled by
-/// the ratio.
+/// the ratio. `read_in` has the representation of each body that is read in another than that.
 pub(crate) fn tree(
     ps: &ProductStructure,
     lengths: &Lengths,
+    mut read_in: BTreeMap<u64, u64>,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -260,7 +261,6 @@ pub(crate) fn tree(
             }
         }
     }
-    let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {
             if matches!(item.kind, ItemKind::Body(_)) {

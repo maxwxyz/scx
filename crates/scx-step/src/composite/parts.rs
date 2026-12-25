@@ -33,7 +33,7 @@ pub(crate) fn without_layers(
     graph.followed().next()?;
     let w = Walk { ex, graph: &graph };
     let mut found = w.layers(ps);
-    w.add_materials(&mut found.layers, ps);
+    w.add_materials(&mut found, ps);
     let (_, representations) = w.representations(ps, &found);
     let shown = &representations;
     let listed = |hidden: bool| {
@@ -65,6 +65,15 @@ pub(super) struct Border {
     pub parts: BTreeSet<u64>,
     /// The representations of layers that list bodies.
     pub bodies: BTreeSet<u64>,
+    /// The plain definitions that tables have and that are parts too.
+    both: BTreeSet<u64>,
+}
+
+impl Border {
+    /// Whether definition `#d` of a table's structure is no part.
+    pub fn is_layer(&self, d: u64) -> bool {
+        !self.both.contains(&d)
+    }
 }
 
 pub(super) fn border(ex: &Exchange, graph: &Graph<'_>, assume: Option<Units>) -> Border {
@@ -79,7 +88,12 @@ pub(super) fn border(ex: &Exchange, graph: &Graph<'_>, assume: Option<Units>) ->
         let rep = at.ok().and_then(|r| ps.representations.get(r));
         rep.is_some_and(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
     });
-    Border { parts, bodies }
+    let both = found.both;
+    Border {
+        parts,
+        bodies,
+        both,
+    }
 }
 
 /// What the tables read are made of.
@@ -88,6 +102,10 @@ struct Found {
     layers: BTreeSet<u64>,
     /// The definitions of a loop that stay parts.
     loose: BTreeSet<u64>,
+    /// The definitions of tables that are parts too.
+    both: BTreeSet<u64>,
+    /// What the tables only listed use: it stays.
+    kept: BTreeSet<u64>,
     /// The tables, their sequences and what else of theirs is no plain definition.
     structure: BTreeSet<u64>,
 }
@@ -164,8 +182,11 @@ impl Walk<'_> {
         // A layer that is also a component of a part is one, and so is what it is built of.
         let entity = |i: usize| ps.definitions.get(i).map(|d| d.entity);
         let ends = |o: &product::Occurrence| Some((entity(o.parent)?, entity(o.child)?));
+        // So is one a table only listed has.
+        let kept = self.kept();
         let mut components: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        let mut next = Vec::new();
+        let mut next: Vec<u64> = kept.iter().copied().collect();
+        let mut both = BTreeSet::new();
         for (parent, child) in ps.occurrences.iter().filter_map(ends) {
             components.entry(parent).or_default().push(child);
             if !layers.contains(&parent) {
@@ -174,19 +195,45 @@ impl Walk<'_> {
         }
         while let Some(d) = next.pop() {
             if layers.remove(&d) {
+                both.insert(d);
                 next.extend(components.get(&d).into_iter().flatten());
             }
         }
         Found {
             layers,
             loose,
+            both,
+            kept,
             structure,
         }
     }
 
+    /// The plain definitions the tables only listed use, through their sequences.
+    fn kept(&self) -> BTreeSet<u64> {
+        let listed = |r: Option<Role>| matches!(r, Some(Role::OldTable(_) | Role::Smeared));
+        let tables = self.graph.tables.iter().map(|t| t.0);
+        let mut next: Vec<u64> = tables.filter(|&t| listed(self.role(t))).collect();
+        let mut seen: BTreeSet<u64> = next.iter().copied().collect();
+        let mut out = BTreeSet::new();
+        while let Some(at) = next.pop() {
+            for u in self.graph.used_by(at) {
+                match self.role(u.child) {
+                    Some(Role::Plain) => {
+                        out.insert(u.child);
+                    }
+                    Some(Role::Table(_)) | None => {}
+                    Some(_) if seen.insert(u.child) => next.push(u.child),
+                    Some(_) => {}
+                }
+            }
+        }
+        out
+    }
+
     /// Adds the stock materials: products made into layers, or of a stock material's category,
     /// that are made into nothing else, have no shape and are in no assembly.
-    fn add_materials(&self, layers: &mut BTreeSet<u64>, ps: &ProductStructure) {
+    fn add_materials(&self, found: &mut Found, ps: &ProductStructure) {
+        let layers = &found.layers;
         let mut assembled = BTreeSet::new();
         for o in &ps.occurrences {
             for d in [o.parent, o.child] {
@@ -203,6 +250,7 @@ impl Walk<'_> {
                 let stock = categories.is_some_and(|c| c.stock);
                 let made = made_into(d.entity);
                 (stock || !made.is_empty())
+                    && !found.kept.contains(&d.entity)
                     && !assembled.contains(&d.entity)
                     && !self.graph.made_from.contains_key(&d.entity)
                     && self.graph.shapes_of(d.entity).next().is_none()
@@ -212,7 +260,7 @@ impl Walk<'_> {
             })
             .map(|d| d.entity)
             .collect();
-        layers.extend(materials);
+        found.layers.extend(materials);
     }
 
     /// The representations `from` as `index` has them; of one it has not, which the product
