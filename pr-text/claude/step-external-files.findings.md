@@ -55,4 +55,9 @@ Head of this round: `0e7102c8` (whole `scx-step` tests with the corpus: all 43 t
 - **5051248227**: Correct, fixed in `8e61b83a`. A simple `PRODUCT_DEFINITION_SHAPE` states a document's `external definition` like the record it is a subtype of. Test: `subtypes_of_the_records_about_documents_are_read`, which failed before.
 - The other records the module reads were checked for subtypes with it, in `8e61b83a` and by the same test: a document that is a `DOCUMENT_WITH_CLASS` and a source that is a `KNOWN_SOURCE` are read too, and a part's own shape that happens to be named `external definition` stays the part's shape.
 
-final: 8e61b83a
+## Sixth round, checked against `8e61b83a`
+
+- **5051478283**: Correct, fixed in `7e0ded04`, the other way round than by one more exclusion: a property, an equivalence or a reference is about a document only if its target is a document. Every link is now read only between the kinds of entity it is for, and the module's documentation has them as a table. Test: `a_link_with_an_end_of_another_kind_says_nothing_of_documents`, which failed before.
+- Two places were looser than that table and are fixed in `77fdf1bf`, with the same test: a property of another property counted as the part's shape, and a document could stand for a product version.
+
+final: 77fdf1bf
