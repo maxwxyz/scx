@@ -222,7 +222,7 @@ const fn broken(entity: u64) -> Skipped {
 }
 
 /// A measure's number, typed or not.
-pub(super) fn measure(p: &Param) -> Option<f64> {
+pub(crate) fn measure(p: &Param) -> Option<f64> {
     match p {
         Param::Typed { value, .. } => value.as_f64(),
         p => p.as_f64(),

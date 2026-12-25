@@ -43,6 +43,9 @@ use scx_p21::units::UnitsFault;
 
 use crate::pmi::FileItem;
 
+mod component;
+pub mod figures;
+mod flat;
 mod placeholder;
 mod reader;
 mod shapes;
@@ -51,9 +54,12 @@ mod tessellated;
 #[cfg(test)]
 mod tests;
 
+pub use component::instances_of;
+pub use flat::NotFlat;
+pub(crate) use placeholder::measure;
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
 pub use reader::read;
-pub(crate) use reader::styled;
+pub(crate) use reader::{Readers, styled};
 pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point
@@ -84,6 +90,10 @@ pub struct Read {
     /// linked to ([`Link::definition`]), a datum feature's too; an aspect that names none is
     /// not here.
     pub aspects: BTreeMap<u64, Vec<FileItem>>,
+    /// The way to each component a callout is linked to ([`LinkTo::Component`]), by the link's
+    /// [`Link::definition`]: the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s from the assembly the callout
+    /// is of down to the component. [`Read::components`] finds it in the product tree.
+    pub paths: BTreeMap<u64, Vec<u64>>,
     /// What was not read, in the order it was met.
     pub skipped: Vec<Skipped>,
 }
@@ -243,7 +253,8 @@ pub enum LinkTo {
     /// Geometry: a shape aspect that is no datum; [`Read::aspects`] has its items.
     Geometry,
     /// Geometry of a component of an assembly (§9.3.4): the `COMPONENT_PATH_SHAPE_ASPECT`'s own
-    /// aspect on the component; [`Read::aspects`] has that one's items.
+    /// aspect on the component; [`Read::aspects`] has that one's items, and [`Read::paths`] the
+    /// way to the component.
     Component {
         /// The shape aspect of the component's part.
         aspect: u64,
@@ -292,6 +303,9 @@ pub enum Skip {
     /// The aspect names something that is not a face, an edge, a vertex or supplemental
     /// geometry, such as a tessellated face: its entity.
     NotAnItem(u64),
+    /// The way to a component of an assembly is missing, or does not lead from one occurrence to
+    /// the next.
+    Path,
     /// It has more points, triangles, items or entries than the budget of the read has left.
     TooMuch,
     /// An entity is missing, or is not what its place needs.

@@ -24,6 +24,8 @@ mod corpus;
 mod files;
 #[path = "callouts/hostile.rs"]
 mod hostile;
+#[path = "callouts/uses.rs"]
+mod uses;
 
 const MM: &str = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
 /// The inch as a conversion of the millimetre #6.
@@ -310,7 +312,8 @@ fn links_say_what_a_callout_is_about() {
          #114=DIMENSIONAL_SIZE(#112,'diameter');\n#115=DIMENSIONAL_LOCATION('linear distance','',#110,#112);\n\
          #116=(GEOMETRIC_TOLERANCE('','',$,#114)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE(())POSITION_TOLERANCE());\n\
          #117=PROPERTY_DEFINITION('semantic text','',#112);\n#118=SHAPE_ASPECT('',$,#13,.T.);\n\
-         #119=COMPONENT_PATH_SHAPE_ASPECT('',$,#13,.T.,$,#112);\n\
+         #119=COMPONENT_PATH_SHAPE_ASPECT('',$,#13,.T.,#120,#112);\n\
+         #120=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#12,#12,$);\n\
          #201=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#110,#100,#101);\n\
          #202=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#112,#100,#101);\n\
          #203=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#114,#100,#101);\n\
