@@ -37,9 +37,10 @@
 //!   point alone gives none, and z is then the world's.
 //! - **x** is the next direction in the list that is not along z, its part square to z. Where
 //!   the last turn is about z it is given by place instead: from the origin toward a point, or
-//!   toward where an axis meets the plane z = 0, when that axis is within about 26 degrees of z
-//!   ([`PLACE_COS`]). An axis that passes through the origin, or was needed to fix the origin,
-//!   has no place of its own and counts by its direction.
+//!   toward where an axis meets the plane z = 0, when that axis is parallel to z by the
+//!   tolerance or within about 26 degrees of it ([`PLACE_COS`]). An axis that passes through the
+//!   origin, or was needed to fix the origin, has no place of its own and counts by its
+//!   direction.
 //! - **y** is z × x.
 //! - **The origin** is where the references meet, moved only along what the earlier ones left
 //!   free: on the first plane or axis, at the first point. Two axes that miss each other have it
@@ -58,12 +59,25 @@
 //!
 //! # Parallel, square and coincident
 //!
-//! These are the decisions of [`super::datum`], made with [`Tolerances`]: a tilt is read over
-//! the [`extent`] of the given points of the references up to the one being seated, and there is
-//! no fixed angle. An axis that leans off square to a plane by more than the tolerance over that
-//! extent is not square to it: the two leave nothing free, not the turn about the normal. The
-//! model's size must be above the linear tolerance: at or below it every tilt would count as
-//! parallel.
+//! These are the decisions of [`super::datum`], made with [`Tolerances`], and there is no fixed
+//! angle: what the tolerance takes as not parallel is not refused as parallel later. A tilt is
+//! read over the [`extent`] of the given points of the references up to the one being seated: of
+//! the two of them that are farthest apart, so that turning the whole list changes no decision
+//! but by rounding. The box round three points would change with the turn. [`three_planes`] keeps
+//! that box, whose diagonal is at most √3 times as long, so right at the tolerance it can find a
+//! point for three planes whose third is refused here.
+//!
+//! An axis that leans off square to a plane by more than the tolerance over that extent is not
+//! square to it: the two leave nothing free, not the turn about the normal. The model's size must
+//! be above the linear tolerance: at or below it every tilt would count as parallel.
+//!
+//! # Far from the world's origin
+//!
+//! The system is worked out from the first reference's given point, which is added at the end. So
+//! where the part lies in the world changes the origin by no more than the rounding of its own
+//! coordinates, and nothing else.
+//!
+//! [`three_planes`]: super::datum::three_planes
 
 use core::fmt;
 
@@ -73,11 +87,12 @@ use scx_num::math::Point3;
 use scx_num::vector3d::{Axis, UnitVec3, Vec3};
 
 use super::datum::{
-    DatumError, Line, Result as DatumResult, Tolerances, check_finite, extent, frame,
-    line_meets_plane, line_through_points, moved, parallel, plane_from_axes, plane_from_normal,
-    plane_new, plane_through_line_and_point, planes_meet, tilt_within, unit_or_no_direction,
+    DatumError, Line, Result as DatumResult, Tolerances, check_finite, crossing_parameter, extent,
+    frame, line_meets_plane, line_through_points, moved, parallel, plane_from_axes,
+    plane_from_normal, plane_new, plane_through_line_and_point, planes_meet, tilt_within,
+    unit_or_no_direction,
 };
-use super::line::{line_closest_point, line_line_closest_point, line_plane_intersect};
+use super::line::line_closest_point;
 
 /// The most references a system takes: primary, secondary and tertiary.
 pub const MAX_REFERENCES: usize = 3;
@@ -85,7 +100,8 @@ pub const MAX_REFERENCES: usize = 3;
 /// The least cosine between a third axis and z at which it stops the turn about z by its place
 /// and not by its direction: within about 26 degrees, the angle at which
 /// [`sketch_plane`](super::datum::sketch_plane) takes a plane as level. No angle a drawing
-/// commonly asks for is near it, so rounding does not decide.
+/// commonly asks for is near it, so rounding does not decide. An axis that is parallel to z by the
+/// tolerance goes by its place at any angle.
 pub const PLACE_COS: f64 = 0.9;
 
 /// One reference of a datum system.
@@ -108,6 +124,20 @@ impl DatumReference {
             Self::Axis(axis) => axis.origin,
             Self::Point(point) => *point,
         }
+    }
+
+    /// The same reference as seen from `base`: its given point less that one.
+    fn seen_from(&self, base: Point3) -> DatumResult<Self> {
+        let at = (self.given_point() - base).to_point();
+        check_finite(&[at], &[])?;
+        Ok(match self {
+            Self::Plane(plane) => Self::Plane(moved(plane, at)?),
+            Self::Axis(axis) => Self::Axis(Line {
+                origin: at,
+                ..*axis
+            }),
+            Self::Point(_) => Self::Point(at),
+        })
     }
 }
 
@@ -362,7 +392,7 @@ struct Seated {
 /// finite or negative, or a model's size not above the linear tolerance;
 /// [`DatumSystemError::TakesNothing`], naming the reference, for one that fixes nothing new;
 /// [`DatumSystemError::Reference`], naming it too, for one with a coordinate not finite, or
-/// whose place in the system is past the range of `f64`.
+/// whose distance from the first or place in the system is past the range of `f64`.
 pub fn datum_system(
     references: &[DatumReference],
     tol: &Tolerances,
@@ -382,28 +412,44 @@ pub fn datum_system(
     let refused = |reference: usize| {
         move |cause: DatumError| DatumSystemError::Reference { reference, cause }
     };
-    let given: Vec<Point3> = references.iter().map(DatumReference::given_point).collect();
-    for (at, point) in given.iter().enumerate() {
-        check_finite(&[*point], &[]).map_err(refused(at))?;
-    }
+    // the world's coordinates of a part far away would take the digits of every difference
+    let base = primary.given_point();
+    let primary = primary.seen_from(base).map_err(refused(0))?;
+    let rest = rest
+        .iter()
+        .zip(1..)
+        .map(|(reference, at)| reference.seen_from(base).map_err(refused(at)))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let mut seated = seat_first(primary).map_err(refused(0))?;
+    let mut given = vec![primary.given_point()];
+    let mut seated = seat_first(&primary).map_err(refused(0))?;
     let mut left = seated.free.motions();
     let mut taken = vec![Motions::ALL.without(left)];
     for (reference, at) in rest.iter().zip(1..) {
-        let ext = extent(given.get(..=at).unwrap_or(&given), tol);
-        seated = seat_next(&seated, reference, ext, tol)
+        given.push(reference.given_point());
+        seated = seat_next(&seated, reference, widest(&given, tol), tol)
             .map_err(refused(at))?
             .ok_or(DatumSystemError::TakesNothing { reference: at })?;
         let still = seated.free.motions();
         taken.push(left.without(still));
         left = still;
     }
+    let origin = base + seated.frame.origin().to_vec();
     Ok(DatumSystem {
-        frame: seated.frame,
+        frame: moved(&seated.frame, origin).map_err(refused(rest.len()))?,
         taken,
         left,
     })
+}
+
+/// The extent a tilt between references given at `points` is read over: the largest [`extent`] of
+/// any two of them, which stays the same but for rounding when they are turned together.
+fn widest(points: &[Point3], tol: &Tolerances) -> f64 {
+    let pairs = points
+        .iter()
+        .zip(1..)
+        .flat_map(|(a, next)| points.iter().skip(next).map(move |b| [*a, *b]));
+    pairs.map(|pair| extent(&pair, tol)).fold(0.0, f64::max)
 }
 
 /// The first reference seated.
@@ -458,10 +504,10 @@ fn on_plane(
     let normal = plane.z();
     match reference {
         DatumReference::Plane(second) => {
-            let line = match planes_meet(plane, second, tol) {
-                Err(DatumError::ParallelPlanes) => return Ok(None),
-                line => line?,
-            };
+            if parallel(*normal, *second.z(), ext, tol) {
+                return Ok(None);
+            }
+            let line = planes_meet(plane, second, tol)?;
             // y along the line, so x is the second normal's part in the first plane
             let x = unit_or_no_direction(line.direction.cross(*normal))?;
             let origin = foot(&line, plane.origin())?;
@@ -573,12 +619,13 @@ fn stop_turn(
         DatumReference::Point(point) => toward(&axis, *point, tol)?,
         DatumReference::Axis(third) => {
             let d = third.direction;
-            let x = if z.dot(*d).abs() > PLACE_COS {
+            let along = parallel(*z, *d, ext, tol);
+            let x = if along || z.dot(*d).abs() > PLACE_COS {
                 toward(&axis, crossing(third, origin, z)?, tol)?
             } else {
                 None
             };
-            if x.is_none() && !parallel(*z, *d, ext, tol) {
+            if x.is_none() && !along {
                 return by_direction(d);
             }
             x
@@ -625,18 +672,16 @@ fn stop_shift(
     leaves(moved(second, origin)?, Free::Nothing)
 }
 
-/// The point of `line` at the parameter `t`.
+/// The point of `line` at the parameter `t`, refused where it is not finite.
 fn point_at(line: &Line, t: f64) -> DatumResult<Point3> {
     let point = line.origin + *line.direction * t;
     check_finite(&[point], &[]).map(|()| point)
 }
 
 /// Where `line` crosses the plane through `point` square to `normal`: the caller has decided from
-/// the tolerances that it does.
+/// the tolerances that it does, and no second angle is asked for.
 fn crossing(line: &Line, point: Point3, normal: UnitVec3) -> DatumResult<Point3> {
-    line_plane_intersect(line.origin, *line.direction, point, *normal)
-        .ok_or(DatumError::LineParallelToPlane)
-        .and_then(|t| point_at(line, t))
+    point_at(line, crossing_parameter(line, point, *normal))
 }
 
 /// The point of `line` nearest `point`.
@@ -646,12 +691,13 @@ fn foot(line: &Line, point: Point3) -> DatumResult<Point3> {
         .and_then(|t| point_at(line, t))
 }
 
-/// The point of `line` nearest `other`: the caller has decided from the tolerances that they are
-/// not parallel.
+/// The point of `line` nearest `other`: where it crosses the plane that holds `other` and the way
+/// between the two, square to both. The caller has decided from the tolerances that they are not
+/// parallel, and no second angle is asked for.
 fn nearest(line: &Line, other: &Line) -> DatumResult<Point3> {
-    line_line_closest_point(line.origin, *line.direction, other.origin, *other.direction)
-        .ok_or(DatumError::ParallelLines)
-        .and_then(|(t, _)| point_at(line, t))
+    let between = unit_or_no_direction(line.direction.cross(*other.direction))?;
+    let normal = unit_or_no_direction(other.direction.cross(*between))?;
+    crossing(line, other.origin, normal)
 }
 
 /// The way from `axis` to `point`, square to the axis; `None` for a point on it.

@@ -521,8 +521,14 @@ pub fn line_meets_plane(l: &Line, p: &Frame, tol: &Tolerances) -> Result<Point3>
     if tilt_within(denom, ext, tol) || denom == 0.0 {
         return Err(DatumError::LineParallelToPlane);
     }
-    let t = (p.origin() - l.origin).dot(*p.z()) / denom;
-    Ok(l.origin + *l.direction * t)
+    Ok(l.origin + *l.direction * crossing_parameter(l, p.origin(), *p.z()))
+}
+
+/// The parameter at which `l` crosses the plane through `point` square to `normal`. No angle is
+/// cut here: the caller has decided from the tolerances that the line meets the plane. For a line
+/// exactly along it the answer is infinite or NaN.
+pub(super) fn crossing_parameter(l: &Line, point: Point3, normal: Vec3) -> f64 {
+    (point - l.origin).dot(normal) / l.direction.dot(normal)
 }
 
 /// The midpoint of the closest points of two lines, and their gap (the distance between

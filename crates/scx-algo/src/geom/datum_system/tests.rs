@@ -345,6 +345,121 @@ fn a_tilt_is_read_over_the_extent_at_every_step() {
     }
 }
 
+/// With an exact tolerance a tilt of 1e-13 is not parallel, and no construction after that
+/// decision refuses it again: the references meet where they are given to.
+#[test]
+fn a_tilt_past_the_tolerance_is_not_refused_again() {
+    let exact = Tolerances {
+        linear: Length::ZERO,
+        ..tol()
+    };
+    let (wall, lean) = (plane(Point3::ORIGIN, X), 1e-13);
+    let (shaft, at) = (axis(Point3::ORIGIN, Z), p(0.0, 1.0, 0.0));
+    for (list, taken, origin) in [
+        // the shift that is left, stopped by a plane and by an axis almost along it
+        (
+            vec![ground(), wall, plane(at, v(1.0, lean, 0.0))],
+            vec![3, 2, 1],
+            at,
+        ),
+        (
+            vec![ground(), wall, axis(at, v(lean, 1.0, 0.0))],
+            vec![3, 2, 1],
+            at,
+        ),
+        // a second plane almost parallel to the first, and two axes that cross at 1e-13
+        (
+            vec![ground(), plane(p(3.0, 0.0, 0.0), v(lean, 0.0, 1.0))],
+            vec![3, 2],
+            p(3.0, 0.0, 0.0),
+        ),
+        (
+            vec![shaft, axis(p(0.0, 0.0, 7.0), v(lean, 0.0, 1.0))],
+            vec![4, 2],
+            p(0.0, 0.0, 7.0),
+        ),
+    ] {
+        let s = datum_system(&list, &exact).expect("they meet");
+        assert_eq!(counts(&s), taken, "{list:?}");
+        assert_near(s.frame.origin().to_vec(), origin.to_vec(), 1e-12);
+    }
+}
+
+/// Three slanted planes 1e12 from the world's origin meet as they do beside it. The shift is
+/// along one of the world's axes, so the two other coordinates show the error.
+#[test]
+fn a_part_far_away_keeps_its_origin() {
+    let system_at = |shift: Vec3| {
+        let slanted = |at: Point3, normal: Vec3| plane(at + shift, normal);
+        system(&[
+            slanted(p(1.0, 0.0, 2.0), v(1.0, 2.0, 3.0)),
+            slanted(p(0.0, 5.0, 0.0), v(-2.0, 1.0, 0.5)),
+            slanted(p(0.0, 0.0, -4.0), v(0.3, -1.0, 2.0)),
+        ])
+    };
+    let near = system_at(Vec3::ZERO);
+    for along in [X, Y, Z] {
+        let shift = along * 1e12;
+        let far = system_at(shift);
+        let off = far.frame.origin() - (near.frame.origin() + shift);
+        let across = off - along * along.dot(off);
+        assert!(across.length() <= 1e-12, "{off:?}");
+        // 1.2e-4 is the step between two numbers at 1e12
+        assert!(off.length() <= 1.3e-4, "{off:?}");
+        assert_eq!((far.taken, far.left), (near.taken.clone(), near.left));
+    }
+}
+
+/// Three given points whose box along the world's axes changes with a turn: the same tilt, just
+/// inside and just outside the tolerance over the longest way between two of them, is decided the
+/// same way however the list is turned.
+#[test]
+fn turning_the_list_does_not_change_a_decision() {
+    let least = tol().linear.mm() / (fmath::hypot(50.0, 100.0) + MODEL_SIZE_ESTIMATE);
+    for degrees in [0.0_f64, 10.0, 26.6, 45.0, 63.4, 90.0] {
+        for about in [Z, v(1.0, 1.0, 0.0), v(1.0, -2.0, 3.0)] {
+            let about = *unit_or_no_direction(about).expect("a direction");
+            let turn = |a: Vec3| a.rotate_vec_about_axis(about, degrees.to_radians());
+            let turned = |at: Vec3, normal: Vec3| plane(turn(at).to_point(), turn(normal));
+            let list = |lean: f64| {
+                [
+                    turned(Vec3::ZERO, Z),
+                    turned(v(100.0, 0.0, 0.0), X),
+                    turned(v(50.0, 100.0, 0.0), v(1.0, lean, 0.0)),
+                ]
+            };
+            let refused = DatumSystemError::TakesNothing { reference: 2 };
+            assert_eq!(refusal(&list(0.999 * least)), refused, "{degrees}");
+            assert_eq!(counts(&system(&list(1.001 * least))), [3, 2, 1]);
+        }
+    }
+}
+
+/// A third axis 27 degrees off z, past [`PLACE_COS`], that a coarse tolerance still takes as
+/// parallel (11 sin 27° + 10.5 sin 27° = 9.8 of 10): it is set by its place, 11 along x, and
+/// refused only where it has none. At 30 degrees it is not parallel and counts by its direction.
+#[test]
+fn a_third_axis_parallel_by_the_tolerance_goes_by_its_place() {
+    let coarse = Tolerances {
+        linear: Length::from_mm(10.0),
+        reach: Length::from_mm(10.5),
+    };
+    let third = |x: f64, degrees: f64| {
+        let lean = degrees.to_radians();
+        let leaning = v(0.0, fmath::sin(lean), fmath::cos(lean));
+        let last = axis(p(x, 0.0, 0.0), leaning);
+        datum_system(&[ground(), axis(Point3::ORIGIN, Z), last], &coarse)
+    };
+    assert!(fmath::cos(27.0_f64.to_radians()) < PLACE_COS);
+    let s = third(11.0, 27.0).expect("a place 11 from the axis");
+    assert_eq!(counts(&s), [3, 2, 1]);
+    assert_near(*s.frame.x(), X, 1e-15);
+    let refused = DatumSystemError::TakesNothing { reference: 2 };
+    assert_eq!(third(0.0, 27.0), Err(refused));
+    let s = third(11.0, 30.0).expect("a direction");
+    assert_near(*s.frame.x(), Y, 1e-15);
+}
+
 /// A reference that takes nothing is refused by its place, whatever it is.
 #[test]
 fn a_reference_that_takes_nothing_is_named() {

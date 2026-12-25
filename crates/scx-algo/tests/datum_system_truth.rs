@@ -19,6 +19,7 @@ use scx_algo::geom::datum::{Line, Tolerances, plane_from_normal, plane_new};
 use scx_algo::geom::datum_system::{
     DatumReference, DatumSystem, DatumSystemError, Motion, Motions, datum_system,
 };
+use scx_num::frame::Frame;
 use scx_num::hash::Rng;
 use scx_num::math::{Affine, Point3};
 use scx_num::vector3d::{Axis, Vec3};
@@ -438,6 +439,40 @@ fn a_rigid_motion_moves_the_frame_with_it() {
         }
     }
     assert!(whole > 10_000, "{whole}");
+}
+
+/// Far from the world's origin nothing changes but the rounding of the coordinates themselves:
+/// the same counts, the same axes to the bit, and the origin moved by the shift within one step
+/// between two numbers at that distance.
+#[test]
+fn a_part_far_away_has_the_same_system() {
+    // whole numbers, so every given point is exact there; the steps are 2^-12, 2^-13 and 2^-11
+    let shift = Vec3::new(1_099_511_627_776.0, -824_633_720_832.0, 2_199_023_255_552.0);
+    let steps = [2.0_f64.powi(-12), 2.0_f64.powi(-13), 2.0_f64.powi(-11)];
+    for (list, system) in systems() {
+        let far: Vec<DatumReference> = list
+            .iter()
+            .map(|r| match *r {
+                DatumReference::Plane(f) => DatumReference::Plane(
+                    Frame::from_axes(f.origin() + shift, *f.x(), *f.z()).unwrap(),
+                ),
+                DatumReference::Axis(l) => DatumReference::Axis(Line {
+                    origin: l.origin + shift,
+                    ..l
+                }),
+                DatumReference::Point(p) => DatumReference::Point(p + shift),
+            })
+            .collect();
+        let got = datum_system(&far, &tol()).unwrap();
+        assert_eq!((&got.taken, got.left), (&system.taken, system.left));
+        let axes = |s: &DatumSystem| (*s.frame.x(), *s.frame.z());
+        assert_eq!(axes(&got), axes(&system), "{list:?}");
+        let off = got.frame.origin() - (system.frame.origin() + shift);
+        assert!(
+            off.to_array().iter().zip(steps).all(|(o, s)| o.abs() <= s),
+            "{list:?}: {off:?}"
+        );
+    }
 }
 
 /// Coordinates of any size, near and far, give a finite frame with every motion counted once or
