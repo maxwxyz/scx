@@ -4,7 +4,7 @@ Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, 
 
 Base: `claude/step-validation-meshes` (`b761c2d6`, merged in, with `main` (`f61b022f`)), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`229eccc4`, merged in), which has `main` and #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
 
-final: `0d5726a85048f3d88d4b32cc16dc9157d7c0b20f`
+final: `af677845183486ae30abd240753e10bc9ceffbeb`
 
 ## What changes and why
 
@@ -39,27 +39,20 @@ The numbers are validation properties, so with `WriteOptions::validation` off th
 
 ## Review findings
 
-The seven findings of the review at `33d27dd1` are right. Each is fixed or, where only a text was wrong, said rightly, in `8ce79514`; `0d5726a8` adds one more case to a test and takes back an import that would have widened the conflict with #425.
+Of the review at `0d5726a8`:
 
-1. **`src/write.rs`, the numbers written without validation.** Fixed: with `WriteOptions::validation` off no `attribute validation property` is written, and no group states the number of its members either; the attributes, their groups and `Written::attributes` stay. Test: `without_validation_no_number_of_attributes_is_stated`.
-2. **`src/validation/attributes.rs`, groups among the general properties.** Fixed: `GENERAL_PROPERTY_RELATIONSHIP` counts like `PROPERTY_DEFINITION_RELATIONSHIP`, and the group and its members go by the `PROPERTY_DEFINITION` that defines the group on the part, so both forms of one group are one. Tests: `a_group_of_general_properties_is_counted_too`, `groups_that_many_parts_share_end`.
-3. **`src/validation/attributes.rs`, a complex shape taken for a group.** Fixed: what a shape is of is looked up first, and a `PRODUCT_DEFINITION_SHAPE` is never a group; the definitions of groups still are, which the same test and `groups_and_their_attributes_are_counted` hold. Test: `a_complex_shape_is_no_group`.
-4. **`src/pmi/counts.rs`, the forms of a number.** Fixed: `pmi::counts::stated` and `compare` read a number with the same function, so a `VALUE_REPRESENTATION_ITEM` and complex instances are compared too. Test: `a_number_of_pmi_records_reads_in_every_form`.
-5. **`src/attributes/measured.rs`, the order of a context's units.** Fixed: a unit that is only inferred to be of the quantity is kept in mind whatever its size and wherever it stands in the list, so the answer is the same in every order. Test: `the_order_of_a_contexts_units_does_not_matter`.
-6. **`docs/research/74-step6-idiom-prep.md`, the limits.** Text only: 256 attributes and 4,096 bytes are named as the defaults, which a caller changes in `attributes::Limits`.
-7. **`src/products.rs`, `same_units`.** Text only, the behaviour stays: the comment now says that a chain of factors, each no more than a rounding above the one before, is one unit also where it goes past `SAME_UNIT`.
-
-Parts of the five fixes were taken back or spoilt one at a time (eleven in all), and a test failed every time.
+1. **`src/validation/attributes.rs`, `Groups::of`.** Right and fixed in `af677845`: the only definition of a general group no longer stands in for the group at another part, so a member at a part without a definition of its own counts there by the general property and not at the first part's definition. Test: `a_group_of_general_properties_is_counted_too`, which has the case of a definition at the first part alone now and fails without the fix.
+2. **`src/pmi/counts.rs`, a typed value in an `INTEGER_REPRESENTATION_ITEM`.** Left as it is: the schema has an INTEGER there and no measure, all validation values are read by this one rule, and none of the 872 such items in the 33 NIST files has a typed value.
 
 ## Checks
 
-On `0d5726a8`:
+On `af677845`:
 
 - `cargo fmt --all --check`, Clippy of `scx-step` with all its targets as CI has it, `cargo xtask lint` and `cargo metadata --locked`: passed.
 - Tests of `scx-step` with the 33 NIST PMI files: 1231 passed, 0 failed, 7 ignored (those the crate marks so), in 52 test programs. Not among them are `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, which passed on `4a6e6dd2`. The one doc test of the crate passed.
 - Whole tests of `scx-p21`: 140 passed, 0 failed.
 
-On `dd26024e`, before the fixes of the review: whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`: 196 passed, 0 failed. They were not run again. The tests of `scx-difftest` were compiled on `0d1e6d2d` and not run.
+On `dd26024e`, before the fixes of the reviews: whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`: 196 passed, 0 failed. They were not run again. The tests of `scx-difftest` were compiled on `0d1e6d2d` and not run.
 
 Nine of the 33 NIST files state 42 numbers of attributes: 40 match, the one of geometric sets and the integers of CTC 05 (two whole numbers written as `NUMERIC_MEASURE`) are `NotChecked`. The PMI numbers differ in the files, and by the numbers, that `pmi::counts::check` gives.
 
