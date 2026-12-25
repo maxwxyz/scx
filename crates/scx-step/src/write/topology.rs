@@ -378,7 +378,6 @@ fn inside<'b>(
 /// where it is a sphere's seam or that seam's end. `uncertainty` is the one the file states, in
 /// mm. `budget` and `stop` serve the volume sign that tells a solid's outer shell from its voids'
 /// (only where a region has several shells).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn body(
     w: &mut Writer,
     b: &Brep,
