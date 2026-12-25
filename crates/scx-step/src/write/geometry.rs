@@ -54,39 +54,117 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
     (knots, mults)
 }
 
-/// The parameters from `a` to `b` at which [`turn`] looks at a line. No line wound evenly some
+/// The parameters from `a` to `b` at which [`least`] looks at a line. No line wound evenly some
 /// few times round is back at its start at all of them.
 fn parts((a, b): (f64, f64)) -> [f64; 3] {
     [0.236, 0.618, 0.854].map(|t| (1.0 - t) * a + t * b)
 }
 
-/// How far the line `at`, its parameter in `ends`, goes from its start, mm, at least: to the
-/// farthest of three points of its own. Its control points say nothing of that, for one of little
-/// weight may be any distance off the line.
-fn turn(ends: (f64, f64), at: impl Fn(f64) -> Option<[f64; 3]>) -> f64 {
+/// How far the line `at`, its parameter in `ends`, goes from its start at least, mm: to the
+/// farthest of three points of its own, less what a point is evaluated to on a net whose largest
+/// coordinate is `far`. Its control points say nothing of that, for one of little weight may be
+/// any distance off the line.
+fn least(ends: (f64, f64), far: f64, at: impl Fn(f64) -> Option<[f64; 3]>) -> f64 {
+    // Far above the rounding of a point, a convex sum of the control points, at any degree.
+    const EVALUATED: f64 = 1e-12;
     let Some(start) = at(ends.0).map(Point3::from) else {
         return 0.0;
     };
-    let far = parts(ends).map(|t| at(t).map_or(0.0, |p| start.distance(Point3::from(p))));
-    far.into_iter().fold(0.0, f64::max)
+    let gone = parts(ends).map(|t| at(t).map_or(0.0, |p| start.distance(Point3::from(p))));
+    (gone.into_iter().fold(0.0, f64::max) - EVALUATED * far).max(0.0)
 }
 
-/// How far apart two ends of a line that goes `turn` mm out are one point, and how far they are
-/// two, mm. One point is within 1e-12 of `turn`, wherever the line lies, and never more than the
-/// zone. Two are apart by more than that and by more than the coordinates of the net `points`
-/// are rounded by: a net a kilometre off is carried there to some 1e-10 mm, and ends that near
-/// each other may have been one point. Between the two nothing is known.
-fn one_or_two<'a>(turn: f64, points: impl Iterator<Item = &'a [f64; 3]>) -> [f64; 2] {
+/// How far a line of `n` along `axis` goes from its start at most, mm, all of them looked at.
+///
+/// Every weight is positive, so a point of the surface is a mean of its control points. Of a
+/// polynomial surface the points at the two ends of a line's piece take the same share of each
+/// line of the net, and the piece is no longer than the farthest control point of a line of the
+/// net is from that line's first. So it is where the weights are products of one along and one
+/// across. Where they are not, by a part `e` of themselves at most, the shares of the net's
+/// lines differ by `2 e / (1 - e)` of themselves at most, which moves a mean of the lines'
+/// first control points by that part of their spread, and by no more than twice the spread.
+fn most(n: &NurbsSurface<3>, axis: ParamAxis) -> f64 {
+    let (net, weights) = (n.points(), n.weights());
+    let (lines, steps) = match axis {
+        ParamAxis::U => (net.ncols(), net.nrows()),
+        ParamAxis::V => (net.nrows(), net.ncols()),
+    };
+    let place = |line: usize, step: usize| match axis {
+        ParamAxis::U => (step, line),
+        ParamAxis::V => (line, step),
+    };
+    let point = |line: usize, step: usize| {
+        let (i, j) = place(line, step);
+        net.get(i, j).map(|&p| Point3::from(p))
+    };
+    // A weight as a part of the first one of its line.
+    let share = |line: usize, step: usize| {
+        let Some(w) = weights else { return 1.0 };
+        let ((i, j), (k, l)) = (place(line, step), place(line, 0));
+        let of = w.get(i, j).zip(w.get(k, l));
+        of.map_or(f64::NAN, |(a, b)| a / b)
+    };
+    let (mut along, mut spread, mut uneven) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for line in 0..lines {
+        let (Some(first), Some(start)) = (point(0, 0), point(line, 0)) else {
+            return f64::INFINITY;
+        };
+        spread = spread.max(start.distance(first));
+        for step in 1..steps {
+            let Some(p) = point(line, step) else {
+                return f64::INFINITY;
+            };
+            along = along.max(start.distance(p));
+            let e = (share(line, step) / share(0, step) - 1.0).abs();
+            // Not a number, two ratios that ran out of range, says nothing either.
+            uneven = if e < 0.5 {
+                uneven.max(e)
+            } else {
+                f64::INFINITY
+            };
+        }
+    }
+    let moved = if uneven < 0.5 {
+        2.0 * uneven / (1.0 - uneven)
+    } else {
+        2.0
+    };
+    along + moved * spread
+}
+
+/// Whether two ends of a line are one point, by the rule that they are where they are no
+/// farther apart than 1e-12 of how far the line goes from its start, and than the zone. Known
+/// of the line is only that it goes `least` mm out and at most `most`, and of the ends that they
+/// are no farther apart than `within`, where given, and at least `apart`. So `.T.` and `.F.` are
+/// written where that proves them, and `.U.` where it does not.
+///
+/// `.F.` needs the ends farther apart too than a net of the largest coordinate `far` is rounded
+/// by: one a kilometre off is carried there to some 1e-10 mm, and ends that near each other may
+/// have been one point.
+fn one_point([least, most]: [f64; 2], far: f64, within: Option<f64>, apart: f64) -> Logical {
     // The roundings of two points taken through a placement, of the largest coordinate.
     const ROUNDINGS: f64 = 16.0 * f64::EPSILON;
-    let one = (1e-12 * turn).min(ZONE_DEFAULT);
-    let far = points.flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
-    [one, one.max(ROUNDINGS * far)]
+    // Above the roundings of the two lengths and below anything 1e-12 of them tells apart.
+    const SLACK: f64 = 1e-9;
+    let measure = |length: f64| (1e-12 * length).min(ZONE_DEFAULT);
+    if within.is_some_and(|gap| gap <= measure(least * (1.0 - SLACK))) {
+        Logical::True
+    } else if apart > measure(most * (1.0 + SLACK)).max(ROUNDINGS * far) {
+        Logical::False
+    } else {
+        Logical::Unknown
+    }
+}
+
+/// The largest coordinate of `points`.
+fn largest<'a>(points: impl Iterator<Item = &'a [f64; 3]>) -> f64 {
+    points.flatten().fold(0.0, |m, x| m.max(x.abs()))
 }
 
 /// `closed_curve` of a spline curve: whether its ends, its first and its last control point where
-/// the knots are clamped, are one point ([`one_or_two`]). Anything else is not known without
-/// searching the curve and is written `.U.`.
+/// the knots are clamped, are one point ([`one_point`]). It goes no farther from its start than
+/// its control points do. Anything else is not known without searching the curve and is written
+/// `.U.`.
 fn closed_flag(n: &NurbsCurve<3>) -> Logical {
     let (Some(&first), Some(&last)) = (n.points().first(), n.points().last()) else {
         return Logical::Unknown;
@@ -94,32 +172,31 @@ fn closed_flag(n: &NurbsCurve<3>) -> Logical {
     if !n.knot_vector().is_clamped() {
         return Logical::Unknown;
     }
-    let turn = turn(n.knot_vector().ends(), |t| n.point(t, Approach::Above).ok());
-    let [one, two] = one_or_two(turn, n.points().iter());
-    let gap = Point3::from(first).distance(Point3::from(last));
-    if gap <= one {
-        Logical::True
-    } else if gap > two {
-        Logical::False
-    } else {
-        Logical::Unknown
-    }
+    let far = largest(n.points().iter());
+    let least = least(n.knot_vector().ends(), far, |t| {
+        n.point(t, Approach::Above).ok()
+    });
+    let from = |p: &[f64; 3]| Point3::from(first).distance(Point3::from(*p));
+    let most = n.points().iter().map(from).fold(0.0, f64::max);
+    let gap = from(&last);
+    one_point([least, most], far, Some(gap), gap)
 }
 
 /// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure of its lines in that
 /// direction, the longest of them (the pin's `BSplineSurface::closure`, which takes the model's
-/// tolerance): closed where the bound on how far its two ends are from each other
-/// ([`NurbsSurface::cut_gap`]) makes them one. Open where a corner of the net, clamped both ways
-/// a point of the surface, and the corner across are two. Anything else is written `.U.`.
+/// tolerance). The two ends are no farther apart than [`NurbsSurface::cut_gap`]'s bound, and as
+/// far as a corner of the net, clamped both ways a point of the surface, is from the corner
+/// across.
 fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
     let net = n.points();
     let (row, col) = (net.nrows().saturating_sub(1), net.ncols().saturating_sub(1));
     let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| n.knot_vector(axis));
     let clamped = u.is_clamped() && v.is_clamped();
+    let far = largest(net.rows().flatten());
     let at = |s: f64, t: f64| n.point([s, t], [Approach::Above; 2]).ok();
-    let longest = |turns: [f64; 3]| turns.into_iter().fold(0.0, f64::max);
-    let along_u = longest(parts(v.ends()).map(|t| turn(u.ends(), |s| at(s, t))));
-    let along_v = longest(parts(u.ends()).map(|s| turn(v.ends(), |t| at(s, t))));
+    let longest = |lines: [f64; 3]| lines.into_iter().fold(0.0, f64::max);
+    let along_u = longest(parts(v.ends()).map(|t| least(u.ends(), far, |s| at(s, t))));
+    let along_v = longest(parts(u.ends()).map(|s| least(v.ends(), far, |t| at(s, t))));
     [
         (
             ParamAxis::U,
@@ -132,19 +209,17 @@ fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
             [[(0, 0), (0, col)], [(row, 0), (row, col)]],
         ),
     ]
-    .map(|(axis, turn, across)| {
-        let [one, two] = one_or_two(turn, net.rows().flatten());
-        let apart = |[(i, j), (k, l)]: [(usize, usize); 2]| {
+    .map(|(axis, least, across)| {
+        let gap = |[(i, j), (k, l)]: [(usize, usize); 2]| {
             let corners = net.get(i, j).zip(net.get(k, l));
-            corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > two)
+            corners.map_or(0.0, |(&a, &b)| Point3::from(a).distance(Point3::from(b)))
         };
-        if n.cut_gap(axis).is_some_and(|gap| gap <= one) {
-            Logical::True
-        } else if clamped && across.into_iter().any(apart) {
-            Logical::False
+        let apart = if clamped {
+            across.map(gap).into_iter().fold(0.0, f64::max)
         } else {
-            Logical::Unknown
-        }
+            0.0
+        };
+        one_point([least, most(n, axis)], far, n.cut_gap(axis), apart)
     })
 }
 
@@ -438,13 +513,16 @@ mod tests {
         assert_eq!(flags(ruled(uniform, &wrapped)), [Unknown, Unknown]);
     }
 
-    /// The flag of the rational curve with these poles `(x, y, weight)`, one Bézier piece.
-    fn curve_flag(poles: &[[f64; 3]]) -> Logical {
-        let ends = [vec![0.0; poles.len()], vec![1.0; poles.len()]].concat();
-        let knots = KnotVector::new(poles.len() - 1, ends).unwrap();
+    /// The knots of one Bézier piece of `n` control points.
+    fn one_piece(n: usize) -> KnotVector {
+        KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap()
+    }
+
+    /// The flag of the rational curve on `knots` with these poles `(x, y, weight)`.
+    fn curve_flag(knots: &KnotVector, poles: &[[f64; 3]]) -> Logical {
         let points = poles.iter().map(|&[x, y, _]| [x, y, 0.0]).collect();
         let weights = poles.iter().map(|&[.., w]| w).collect();
-        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let c = NurbsCurve::new(knots.clone(), points, Some(weights)).unwrap();
         let g::Curve::BSpline(b) = curve(&Curve::Nurbs(Arc::new(c))).unwrap() else {
             panic!("not a spline")
         };
@@ -453,10 +531,8 @@ mod tests {
 
     /// The flags of the wall `height` mm high on that curve, the curve along u and along v: the
     /// curve's own first.
-    fn wall_flags(poles: &[[f64; 3]], height: f64) -> [[Logical; 2]; 2] {
+    fn wall_flags(knots: &KnotVector, poles: &[[f64; 3]], height: f64) -> [[Logical; 2]; 2] {
         let (n, m) = (poles.len(), 2);
-        let ends =
-            |n: usize| KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap();
         [false, true].map(|swapped| {
             let (rows, cols) = if swapped { (m, n) } else { (n, m) };
             let (points, weights) = (0..rows * cols)
@@ -469,7 +545,9 @@ mod tests {
                 .unzip();
             let points = Net::new(rows, cols, points).unwrap();
             let weights = Net::new(rows, cols, weights).unwrap();
-            let s = NurbsSurface::new(ends(rows), ends(cols), points, Some(weights)).unwrap();
+            let (along, up) = (knots.clone(), one_piece(m));
+            let (u, v) = if swapped { (up, along) } else { (along, up) };
+            let s = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
             let g::Surface::BSpline(b) = surface(&Surface::Nurbs(Arc::new(s))).unwrap() else {
                 panic!("not a spline")
             };
@@ -504,8 +582,8 @@ mod tests {
             ([0.0, 0.25], Open),
             ([0.0, 0.0], Closed),
         ] {
-            assert_eq!(curve_flag(&far(end)), want, "{end:?}");
-            let wall = wall_flags(&far(end), 0.25);
+            assert_eq!(curve_flag(&one_piece(4), &far(end)), want, "{end:?}");
+            let wall = wall_flags(&one_piece(4), &far(end), 0.25);
             assert_eq!(wall, [[want, Open]; 2], "{end:?}");
         }
     }
@@ -518,7 +596,7 @@ mod tests {
         use Logical::{False as Open, True as Closed};
 
         let strip = [[0.0, 0.0, 1.0], [1e6, 0.0, 1.0]];
-        assert_eq!(wall_flags(&strip, 1e-7), [[Open; 2]; 2]);
+        assert_eq!(wall_flags(&one_piece(2), &strip, 1e-7), [[Open; 2]; 2]);
         let loops = |gap: f64| {
             [
                 [0.0, 0.0, 1.0],
@@ -527,10 +605,93 @@ mod tests {
                 [gap, 0.0, 1.0],
             ]
         };
-        assert_eq!(curve_flag(&loops(1e-4)), Open);
-        assert_eq!(wall_flags(&loops(1e-4), 1.0), [[Open; 2]; 2]);
-        assert_eq!(curve_flag(&loops(0.0)), Closed);
-        assert_eq!(wall_flags(&loops(0.0), 1.0), [[Closed, Open]; 2]);
+        assert_eq!(curve_flag(&one_piece(4), &loops(1e-4)), Open);
+        assert_eq!(wall_flags(&one_piece(4), &loops(1e-4), 1.0), [[Open; 2]; 2]);
+        assert_eq!(curve_flag(&one_piece(4), &loops(0.0)), Closed);
+        assert_eq!(
+            wall_flags(&one_piece(4), &loops(0.0), 1.0),
+            [[Closed, Open]; 2]
+        );
+    }
+
+    /// A line that goes far out and back between the points looked at may be longer than they
+    /// say, so its ends are not called apart by them: a polyline with a spike of 1e9 mm between
+    /// two knots 0.02 of its range apart, its ends 5e-6 mm from each other, does not say whether
+    /// it is closed. Without a spike, or with ends farther apart than the zone, it is open.
+    #[test]
+    fn a_spike_between_the_points_looked_at_leaves_a_spline_unknown() {
+        use Logical::{False as Open, True as Closed, Unknown};
+
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.4, 0.41, 0.42, 1.0, 1.0]).unwrap();
+        for (spike, gap, want) in [
+            (1e9, 5e-6, Unknown),
+            (1e9, 2e-5, Open),
+            (1e9, 0.0, Closed),
+            (1.0, 5e-6, Open),
+            (0.0, 5e-6, Open),
+        ] {
+            let poles = [0.0, 0.0, spike, 0.0, gap].map(|x| [x, 0.0, 1.0]);
+            let what = format!("a spike of {spike} mm, ends {gap} mm apart");
+            assert_eq!(curve_flag(&knots, &poles), want, "{what}");
+            assert_eq!(wall_flags(&knots, &poles, 1.0), [[want, Open]; 2], "{what}");
+        }
+    }
+
+    /// No line of a surface goes farther from its start than [`most`] says, nor less far than
+    /// [`least`]: nets of 3 by 4 points with weights that are products of one along and one
+    /// across, with weights near such products, and with weights a thousand times apart.
+    #[test]
+    fn a_line_goes_as_far_as_its_two_bounds_say() {
+        // Numbers from 0 to 1, the same ones on every run.
+        let mut state = 7_u64;
+        let mut some = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 40) as f64 / f64::from(1_u32 << 24)
+        };
+        for round in 0..60 {
+            let (rows, cols) = (3, 4);
+            let along: Vec<f64> = (0..rows).map(|_| 0.1 + some()).collect();
+            let across: Vec<f64> = (0..cols).map(|_| 0.1 + some()).collect();
+            let weights = (0..rows * cols).map(|k| match round % 3 {
+                0 => along[k / cols] * across[k % cols],
+                1 => along[k / cols] * across[k % cols] * (0.9 + 0.2 * some()),
+                _ => 0.001 + some() * some() * some(),
+            });
+            let weights = Net::new(rows, cols, weights.collect()).unwrap();
+            // Long across and short along, so that a share that moves shows.
+            let points = (0..rows * cols).map(|k| [some(), 50.0 * (k % cols) as f64, some()]);
+            let points = Net::new(rows, cols, points.collect()).unwrap();
+            let s = NurbsSurface::new(one_piece(rows), one_piece(cols), points, Some(weights));
+            let s = s.unwrap();
+            let at = |u: f64, v: f64| s.point([u, v], [Approach::Above; 2]).unwrap();
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let line = |c: f64, t: f64| match axis {
+                    ParamAxis::U => at(t, c),
+                    ParamAxis::V => at(c, t),
+                };
+                let steps = || (0..=40).map(|k| f64::from(k) / 40.0);
+                let gone = |c: f64| {
+                    let start = Point3::from(line(c, 0.0));
+                    let gone = steps().map(|t| start.distance(Point3::from(line(c, t))));
+                    gone.fold(0.0, f64::max)
+                };
+                let bound = most(&s, axis);
+                for c in steps() {
+                    let seen = gone(c);
+                    assert!(
+                        seen <= bound,
+                        "{round}, {axis:?} at {c}: {seen} past {bound}"
+                    );
+                    let low = least((0.0, 1.0), 200.0, |t| Some(line(c, t)));
+                    assert!(
+                        low <= seen * 1.01,
+                        "{round}, {axis:?} at {c}: {low} past {seen}"
+                    );
+                }
+            }
+        }
     }
 
     /// Where a spline lies says nothing of its ends: a strip round a square and its rim, the end
