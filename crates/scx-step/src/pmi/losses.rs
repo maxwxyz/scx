@@ -605,7 +605,8 @@ impl Reader<'_> {
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
-        let held = material(modifiers);
+        // A reference that is not read holds none of them.
+        let held = self.referred(e).and_then(|_| material(modifiers));
         let letters = reference
             .first()
             .and_then(Param::as_ref_id)

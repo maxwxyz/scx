@@ -1428,22 +1428,26 @@ impl<'a> Reader<'a> {
         out
     }
 
+    /// The letters and the entity of the datum a datum reference compartment or element `r` is
+    /// on; none where it is on no `DATUM`, or on a common one.
+    fn referred(&self, r: &Instance) -> Option<(&'a str, u64)> {
+        let datum = losses::reference(r).first()?.as_ref_id()?;
+        let e = self.find(datum)?;
+        // A `COMMON_DATUM` is a datum of two others and none of its own letters.
+        if e.has("COMMON_DATUM") {
+            return None;
+        }
+        Some((losses::identification(e)?, datum))
+    }
+
     /// The datum a datum reference compartment or element `r` names, with its material
     /// modifier.
     fn datum_ref(&self, r: &Instance) -> Why<DatumRef> {
-        let reference = losses::reference(r);
-        let datum = reference.first().and_then(Param::as_ref_id);
-        // A `COMMON_DATUM` is a datum of two others and none of its own letters.
-        let one = |d: &u64| !self.find(*d).is_some_and(|d| d.has("COMMON_DATUM"));
-        let letters = datum
-            .filter(one)
-            .and_then(|d| self.identification(d))
-            .ok_or(Skip::DatumReference)?
-            .to_owned();
+        let (letters, entity) = self.referred(r).ok_or(Skip::DatumReference)?;
         Ok(DatumRef {
-            letters,
-            entity: datum,
-            material: losses::material(losses::members(reference.get(1))),
+            letters: letters.to_owned(),
+            entity: Some(entity),
+            material: losses::material(losses::members(losses::reference(r).get(1))),
         })
     }
 
@@ -1902,7 +1906,7 @@ impl<'a> Reader<'a> {
                 // elements, each on one datum, with no modifier of the compartment's own.
                 let compartment = match reference.first() {
                     Some(Param::Typed { name, value }) if name == "COMMON_DATUM_LIST" => {
-                        if !matches!(reference.get(1), None | Some(Param::Unset)) {
+                        if !losses::members(reference.get(1)).is_empty() {
                             return Err(Skip::DatumReference);
                         }
                         let elements = value.as_list().ok_or(Skip::DatumReference)?;

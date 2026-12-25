@@ -1496,3 +1496,116 @@ fn a_dimension_that_is_not_read_leads_no_frames() {
     assert_eq!(below(50), want);
     assert_eq!(below(60), want);
 }
+
+/// A material modifier is said wherever no record holds it: one of a reference that is on no
+/// datum of its own, as the second of two is, and as any other modifier. One that a record holds
+/// is not said.
+#[test]
+fn a_material_modifier_is_held_or_said() {
+    const M: &str = "MAXIMUM_MATERIAL_REQUIREMENT";
+    const L: &str = "LEAST_MATERIAL_REQUIREMENT";
+    const T: &str = "TRANSLATION";
+    let compartment = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let listed = |words: &[&str]| {
+        let modifier = |w: &&str| format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.{w}.)");
+        words.iter().map(modifier).collect::<Vec<_>>().join(",")
+    };
+    // The tolerance #43 with `words` on a reference to `base`: its compartment, or an element of
+    // the common datum it is on. What a skip or a record of it says, and the materials it holds.
+    let read = |element: bool, base: &str, words: &[&str]| {
+        let own = format!("{base},({})", listed(words));
+        let (on, of) = if element {
+            ("COMMON_DATUM_LIST((#60,#61)),$", own.as_str())
+        } else {
+            (own.as_str(), "#32,$")
+        };
+        let more = format!(
+            "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,{of});
+#62=(COMMON_DATUM()COMPOSITE_SHAPE_ASPECT()DATUM('A-A')SHAPE_ASPECT('',$,#1,.F.));"
+        );
+        let got = changed(compartment, on, &more);
+        let tolerance = &got.parts[0].pmi.tolerances[0];
+        let held: Vec<_> = match &got.skipped[..] {
+            [] => tolerance.datums[0]
+                .0
+                .iter()
+                .filter_map(|d| d.material)
+                .collect(),
+            [s] => {
+                assert_eq!((s.entity, &s.why), (43, &Skip::DatumReference));
+                vec![]
+            }
+            more => panic!("{more:?}"),
+        };
+        let partial = got.partial.into_iter().map(|p| p.lost);
+        let lost = got
+            .skipped
+            .iter()
+            .flat_map(|s| s.lost.clone())
+            .chain(partial);
+        let said: Vec<_> = lost
+            .map(|l| match l {
+                Loss::DatumModifier {
+                    letters,
+                    word,
+                    value_mm: None,
+                } => (letters, word),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        (got.skipped.is_empty(), held, said)
+    };
+    let (common, max, least) = (
+        "COMMON_DATUM_LIST((#60,#61))",
+        Material::Maximum,
+        Material::Least,
+    );
+    for element in [false, true] {
+        for (words, material, rest) in [
+            (&[M][..], max, &[][..]),
+            (&[L], least, &[]),
+            (&[T, L], least, &[T]),
+            (&[M, L, M], max, &[L]),
+        ] {
+            let rest = rest.iter().map(|w| ("A".to_owned(), (*w).to_owned()));
+            let want = (true, vec![material], rest.collect());
+            assert_eq!(read(element, "#32", words), want, "{element} {words:?}");
+        }
+        // A common datum, by its list or its entity, and a feature are no datum of a reference.
+        for (base, letters) in [(common, ""), ("#62", "A-A"), ("#30", "")] {
+            if element && base == common {
+                continue;
+            }
+            for words in [&[M][..], &[L], &[T], &[M, L, T]] {
+                let said = words.iter().map(|w| (letters.to_owned(), (*w).to_owned()));
+                let want = (false, vec![], said.collect());
+                assert_eq!(
+                    read(element, base, words),
+                    want,
+                    "{element} {base} {words:?}"
+                );
+            }
+        }
+    }
+    // A common datum with an empty list has no modifier of its own.
+    assert_eq!(read(false, common, &[]), (true, vec![], vec![]));
+    let frame = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    for (own, material, other) in [
+        (
+            ".LEAST_MATERIAL_REQUIREMENT.,.MAXIMUM_MATERIAL_REQUIREMENT.",
+            least,
+            M,
+        ),
+        (
+            ".MAXIMUM_MATERIAL_REQUIREMENT.,.LEAST_MATERIAL_REQUIREMENT.",
+            max,
+            L,
+        ),
+    ] {
+        let two = format!("GEOMETRIC_TOLERANCE_WITH_MODIFIERS(({own}))");
+        let got = changed(frame, &two, "");
+        assert_eq!(got.parts[0].pmi.tolerances[0].material, Some(material));
+        assert_eq!(got.partial, [lost(43, Loss::Modifier(other.into()))]);
+    }
+}
