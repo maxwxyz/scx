@@ -163607,6 +163607,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   subtraction's tool leaves one). Each face's own net, over its whole uv box, is proved within the zone of it, the reach PF687 has for a net beside a plane, and
   the loops are written on it before the faces are joined; else they stay two. No plane is read off a net and the merged face stays a net, so the answer is the same with geometry promotion off (PF6194).
 - **One span.** A bilinear net that grew is written as one bilinear net again, and every face is proved on that one, so with promotion on the merged wall is still written as a plane (PF4669), as its two pieces were.
+- **A corner stays.** A face that moves onto the net by more than the records' rounding is asked at each edge with a face outside the group: its move over the sine of the angle between the two
+  is within the zone, as PF7886 holds two planes. A wedge 3.5e-6 beside a plate's wall whose next side leaves it at 9 degrees stays on its own net (2.2e-5 at the corner).
 - **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
 - **Not taken.** Curved nets that run on in each other stay apart, as in the pin. A net with a side that is a point stays apart from another net.
 - Points: nine of `spline_plate`'s twins, seven now a match and the two on the curvature round ahead of the pin, which refuses them.

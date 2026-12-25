@@ -2776,7 +2776,7 @@ fn merge(
             .filter(|&x| roots.contains(&set.root(x)))
             .collect();
         let survivor = survivor_of(m, kept, &group).ok_or_else(defect)?;
-        if let Some(on) = net_over(m, kept, &group, survivor, zone, doc, budget, stop)? {
+        if let Some(on) = net_over(ops, m, kept, &group, survivor, zone, doc, budget, stop)? {
             set.join(f, g);
             grown.insert(survivor, on);
         }
@@ -2852,6 +2852,7 @@ fn survivor_of(m: &Imprint, kept: &BTreeMap<FaceId, Kept>, faces: &[FaceId]) -> 
 // loops per face of a group that two flat nets join; no other merge pays for it.
 #[allow(clippy::too_many_arguments)]
 fn net_over(
+    ops: Operands<'_>,
     m: &Imprint,
     kept: &BTreeMap<FaceId, Kept>,
     faces: &[FaceId],
@@ -2863,32 +2864,37 @@ fn net_over(
 ) -> Result<Option<Surface>, BooleanError> {
     let own = m.draft.face(survivor).ok_or_else(defect)?.surface();
     let back = |f: FaceId| kept.get(&f).map(|k| k.back);
-    let mut run_on = |from: &Surface| -> Result<Option<Surface>, BooleanError> {
-        let mut on = from.clone();
-        for &f in faces {
-            let v = m.draft.face(f).ok_or_else(defect)?;
-            if v.surface() == from && back(f) == back(survivor) {
-                continue;
+    let mut run_on =
+        |from: &Surface| -> Result<Option<(Surface, Vec<(FaceId, f64)>)>, BooleanError> {
+            let mut on = from.clone();
+            let mut moved = Vec::new();
+            for &f in faces {
+                let v = m.draft.face(f).ok_or_else(defect)?;
+                if v.surface() == from && back(f) == back(survivor) {
+                    continue;
+                }
+                let Some(region) = v.uv_box() else {
+                    return Ok(None);
+                };
+                let facing = if back(f) == back(survivor) {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
+                    Ok(Some(c)) => {
+                        moved.push((f, c.apart));
+                        c.surface
+                    }
+                    Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+                    Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+                    // not proved
+                    Ok(None) | Err(_) => return Ok(None),
+                };
             }
-            let Some(region) = v.uv_box() else {
-                return Ok(None);
-            };
-            let facing = if back(f) == back(survivor) {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            };
-            on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
-                Ok(Some(c)) => c.surface,
-                Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
-                Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
-                // not proved
-                Ok(None) | Err(_) => return Ok(None),
-            };
-        }
-        Ok(Some(on))
-    };
-    let Some(mut on) = run_on(own)? else {
+            Ok(Some((on, moved)))
+        };
+    let Some((mut on, mut moved)) = run_on(own)? else {
         return Ok(None);
     };
     // A net of one bilinear span is written as one again, as it was given: the spans the growth
@@ -2898,7 +2904,16 @@ fn net_over(
         let Some(whole) = run_on(&one)? else {
             return Ok(None);
         };
-        on = whole;
+        (on, moved) = whole;
+    }
+    // a hundred or two ulps of the farthest coordinate, the records' own rounding, as the blend's
+    // merge onto a net allows (`made_merge::net_cover`)
+    let rounding = 192.0 * f64::EPSILON * ops.size();
+    if !moved
+        .iter()
+        .all(|&(f, by)| by <= rounding || net_corners_stay(m, faces, f, &on, by, tol))
+    {
+        return Ok(None);
     }
     for &f in faces {
         budget.charge(1)?;
@@ -2911,6 +2926,43 @@ fn net_over(
         }
     }
     Ok(Some(on))
+}
+
+/// Whether no corner of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
+/// `by` away: an edge of it goes where the face beside it meets `on`, `by` over the sine of the
+/// angle between the two (as [`corners_stay`] holds two planes to, PF7886). Every face beside `f` is
+/// asked but those of the group `faces`, which go onto `on` too; one that `f` runs on into smoothly
+/// leaves no room for a move.
+fn net_corners_stay(
+    m: &Imprint,
+    faces: &[FaceId],
+    f: FaceId,
+    on: &Surface,
+    by: f64,
+    tol: f64,
+) -> bool {
+    let Surface::Nurbs(net) = on else {
+        return false;
+    };
+    let above = [Approach::Above; 2];
+    let (Some(n), Some(face)) = (
+        on.normal(net.domain().evaluate(0.5, 0.5), above),
+        m.draft.face(f),
+    ) else {
+        return false;
+    };
+    face.uses().all(|u| {
+        let e = u.record().edge;
+        m.draft.edge(e).is_some_and(|edge| {
+            edge.fins().filter(|x| !faces.contains(&x.face)).all(|x| {
+                let beside = m.draft.face(x.face).and_then(|g| {
+                    let at = g.uses().find(|w| w.record().edge == e)?;
+                    g.surface().normal(use_mid(at.geom())?, above)
+                });
+                beside.is_some_and(|b| by <= tol * n.cross(*b).length())
+            })
+        })
+    })
 }
 
 /// How far past the domain it needs [`one_span`]'s net goes, as a share of its length: past the
