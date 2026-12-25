@@ -36,8 +36,11 @@ On the third row: section 8.8 of the specification gives `⩗` (U+2A57) as Bevel
 - Edge conditions after ISO 13715 have no text form and stay notes, as the issue says.
 - No NIST file has a surface texture or a weld. The specification's examples and files made in the tests check this change; no file from a CAD system does.
 
-**Checks that ran**
-- Whole tests of `scx-step`, with the NIST files in place: 1209 passed, 0 failed, 9 ignored (71502d7d).
-- Clippy for all targets of `scx-step`, warnings as errors: clean (71502d7d).
-- The tests for the second and third review were run against the code before the fixes and failed there.
-- Format, `cargo xtask lint` and Clippy over the whole workspace ran on the top of the stack (#456, 98addad0): clean.
+**Changed since 71502d7d** (c267fc46, with 215b90c4 of #454 merged in)
+- A drawn symbol is in `Drawings::skipped` where its drawing is missing though a link names it, where a text beside the symbol's own is missing, and where it is linked to an aspect without a shape or to an occurrence.
+- A text that many properties share is classified once.
+- A weld sign of plain letters counts only where it is all of its line.
+
+**Validation**
+- `--test write` of `scx-step`, with the NIST files in place: 170 passed, 0 failed (c267fc46).
+- Clippy for all targets of `scx-step`, warnings as errors: clean (c267fc46).

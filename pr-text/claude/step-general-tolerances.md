@@ -9,6 +9,7 @@ Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 **Decisions**
 - A face whose own tolerance does not write stays out of the group. A general tolerance in its place would be another requirement.
 - A general geometric tolerance to a datum that is left out goes with it, as other tolerances do.
+- A face that only a frame below a tolerance of the whole part names is left out of the group too.
 - A face with a tolerance of any kind is left out of the group, as the issue's box has it. Section 6.3 of the practice leaves out only faces with a tolerance of the same type.
 - The practice gives the group no mark, so the writer names it `unless otherwise specified`.
 - Tolerances of the whole part have a list of their own, because every record of `Pmi::tolerances` has at least one item. Both new lists count as geometric tolerances.
@@ -31,9 +32,14 @@ Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 | A standard and a class are a document and text (point 9) | met, `general_tolerances_read_back_as_they_were_written` |
 
 **Limits**
+- A note on a general tolerance is not written. Both are properties in the file, and the practice has no form for a note on a property. The note is left out and listed in `Written::omitted`.
 - `Pmi::standard`, which `main` has already, still reads the standard's product and edition only from simple instances. `Pmi::general` reads both forms.
 - Another system's "unless otherwise specified" group has no mark, so it reads as an ordinary tolerance of its faces and is not checked.
 - No NIST file has a table of general tolerances, so files made in the tests check that part.
+
+**Integration**
+- `value` in `crates/scx-step/src/pmi/generals.rs` calls `Reader::unit_scale`, which #537 removes. The two merge without a text conflict, but do not compile together. Once #537 is in, this one call needs `scx_p21::units::unit_factor`.
+- That call should check the kind it returns: `UnitKind::Length` for a length measure, `UnitKind::Angle` for an angle measure. This PR adds no other call of `unit_scale`.
 
 **Shared round trip (asked for in review)**
 
@@ -41,10 +47,11 @@ Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 
 The test found a fault. `check_unspecified` held a part's general tolerance against every imported body, so in an assembly it reported the other part's faces as missing. It now takes the indices of the part's own bodies (50724bca).
 
-**Checks that ran**
-All on 98addad0, with the NIST files in place:
-- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`: 1415 passed, 0 failed, 9 ignored.
-- `step_replay` of `scx-difftest`: passed.
-- Format, `cargo xtask lint` and Clippy over the whole workspace, warnings as errors: clean.
+**Changed since 98addad0** (1dff6b6f, with c267fc46 of #455 and 215b90c4 of #454 merged in)
+- A face that a frame below a tolerance of the whole part names is not in the "unless otherwise specified" group.
+- `check_unspecified` reports faces of the frames below too, where another tolerance names them or a frame names them twice.
+- A cell whose range or deviations are the wrong way round is skipped on reading, by the check the writer uses.
 
-The tests for the third review were run against the code before the fixes and failed there.
+**Validation**
+- `--test write` of `scx-step`, with the NIST files in place: 188 passed, 0 failed (1dff6b6f).
+- Clippy for all targets of `scx-step`, warnings as errors: clean (1dff6b6f).
