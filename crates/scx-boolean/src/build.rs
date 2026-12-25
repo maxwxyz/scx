@@ -2838,6 +2838,10 @@ fn survivor_of(m: &Imprint, kept: &BTreeMap<FaceId, Kept>, faces: &[FaceId]) -> 
     })
 }
 
+/// A surface run on over a group of faces, and how far at most each face that was not on it is
+/// from it ([`net_over`]).
+type RunOn = (Surface, Vec<(FaceId, f64)>);
+
 /// The surface of `survivor` run on over every face of `faces` (PF7546), as the pin extends the
 /// covering surface (`cover_other_coincident_face`): each face's own surface, over the whole of
 /// its uv box, is proved to lie within `tol` of it (the zone, as a net beside a plane is held to
@@ -2864,36 +2868,35 @@ fn net_over(
 ) -> Result<Option<Surface>, BooleanError> {
     let own = m.draft.face(survivor).ok_or_else(defect)?.surface();
     let back = |f: FaceId| kept.get(&f).map(|k| k.back);
-    let mut run_on =
-        |from: &Surface| -> Result<Option<(Surface, Vec<(FaceId, f64)>)>, BooleanError> {
-            let mut on = from.clone();
-            let mut moved = Vec::new();
-            for &f in faces {
-                let v = m.draft.face(f).ok_or_else(defect)?;
-                if v.surface() == from && back(f) == back(survivor) {
-                    continue;
-                }
-                let Some(region) = v.uv_box() else {
-                    return Ok(None);
-                };
-                let facing = if back(f) == back(survivor) {
-                    Sense::Forward
-                } else {
-                    Sense::Reversed
-                };
-                on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
-                    Ok(Some(c)) => {
-                        moved.push((f, c.apart));
-                        c.surface
-                    }
-                    Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
-                    Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
-                    // not proved
-                    Ok(None) | Err(_) => return Ok(None),
-                };
+    let mut run_on = |from: &Surface| -> Result<Option<RunOn>, BooleanError> {
+        let mut on = from.clone();
+        let mut moved = Vec::new();
+        for &f in faces {
+            let v = m.draft.face(f).ok_or_else(defect)?;
+            if v.surface() == from && back(f) == back(survivor) {
+                continue;
             }
-            Ok(Some((on, moved)))
-        };
+            let Some(region) = v.uv_box() else {
+                return Ok(None);
+            };
+            let facing = if back(f) == back(survivor) {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
+                Ok(Some(c)) => {
+                    moved.push((f, c.apart));
+                    c.surface
+                }
+                Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+                Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+                // not proved
+                Ok(None) | Err(_) => return Ok(None),
+            };
+        }
+        Ok(Some((on, moved)))
+    };
     let Some((mut on, mut moved)) = run_on(own)? else {
         return Ok(None);
     };
