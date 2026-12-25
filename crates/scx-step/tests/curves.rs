@@ -494,7 +494,8 @@ fn a_curve_too_deep_in_one_is_made_by_itself() {
     let limit = MAX_CURVES;
     let said = ImportWarning::CurvesLeftOut { limit };
     assert!(got.read.report.warnings.contains(&said));
-    assert!((5_000..6_000).contains(&got.curves[0].left_out.len()));
+    // Each takes itself and fifteen of the chain, of eleven segments and ten pieces: 316.
+    assert!((3_100..3_200).contains(&got.curves[0].left_out.len()));
 }
 
 /// A curve's colour is its own, else its set's; a surface's colour is not one.
