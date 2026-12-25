@@ -76,6 +76,14 @@ Both apply and are fixed in a805c2f4, with the test `a_trim_by_parameters_counts
 - **5054974510** (a trim by `PARAMETER_VALUE` on a trimmed curve against its basis was left out): The parameter counts from the first trim of that curve on, the way it runs (ISO 10303-42), and is taken to the basis so. This also corrects a case that was not said: on a trimmed curve that runs with its basis but does not start at 0, another piece came back (0 to 45 degrees where 90 to 135 is meant).
 - **5054974516** (the same on a `CURVE_REPLICA` was left out): A replica counts as its parent; the point there is moved with it.
 
+## Review findings at 09e2b6ab
+
+All three apply and are fixed in 7ed37b5e. Each has a test that fails without the fix.
+
+- **5055284271** (a trim by parameters over a whole turn on a replica came back as almost nothing): Two numbers are taken as numbers to the curve under all trims and replicas, and the piece is moved up again, so the turns between them are kept. Test `a_trim_by_parameters_keeps_its_turns`.
+- **5055284272** (a parameter past the seam of a closed spline or polyline under a trimmed curve left the curve out): The count goes on round the closed curve. A parameter outside the domain of the curve itself, or past the end of an open one, is still refused. Test `a_trim_by_parameters_passes_the_seam_of_a_closed_curve`.
+- **5055284275** (a context of two dimensions written as a simple instance was taken for one of three): Its dimension is read as its last attribute, in both forms. Test `a_wireframe_of_the_plane_is_read_from_a_simple_context`.
+
 ## The comparison with the pin
 
 `scx-difftest` stopped because the product structure has fields of scx's own that the pin's has not: `construction` and `unlocated`, and `construction` of a link. The comparison leaves these out at the end of their texts and nothing else.
@@ -91,15 +99,14 @@ a107805a is main merged in, 500f0e30 the fixes after it. Main's own changes to t
 
 ## Checks
 
-At 09e2b6ab: `tests/curves.rs` (19 passed, 0 failed), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`, all clean. Its code is that of a805c2f4; the two commits after it change how one test computes its sines.
+At 7ed37b5e, with the NIST files present:
 
-At a805c2f4, with the NIST files present:
-
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1388 passed, 0 failed, 10 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1391 passed, 0 failed, 10 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
 - The `t_p21` tests of `scx-difftest`, `p21_corpus` and `p21_units_of_no_stated_size` among them: 9 passed, 0 failed.
 - Bodies, placements and warnings of the 33 NIST files: the same as before the merge with main.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: 09e2b6aba087ca93c971d2732aaa82b3f5d7a1e0
+final: 7ed37b5e7fad7c666d705b1c361686a0b1a65141
