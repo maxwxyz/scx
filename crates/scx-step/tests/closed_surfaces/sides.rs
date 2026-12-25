@@ -1431,11 +1431,10 @@ fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
     }
 }
 
-/// A pill, a cylinder with a half ball at either end, their axes across it, with all its loops run
-/// the wrong way round: every face was turned over, the wall too, which its loops bound one way
+/// A rod with domed ends, their balls' axes across it, with all its loops run the wrong way round: every face was turned over, the wall too, which its loops bound one way
 /// only, and then the shell. So each face has the sense the file gives it after all, and the notes stay notes.
 #[test]
-fn a_pill_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
+fn a_domed_rod_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
     let mut p = Part::new();
     let ends = [0.0, 4.0].map(|h| p.vertex(UP * h + ACROSS * 2.0));
     let [low, high] = [0, 1].map(|i| p.arc([ends[i]; 2], (UP * [0.0, 4.0][i], UP, ACROSS), 2.0));
@@ -1448,15 +1447,16 @@ fn a_pill_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
         true,
     );
     p.face(&[b], wall, true);
-    for (rim, h, forward) in [(low, 0.0, true), (high, 4.0, false)] {
+    // Balls of radius 2.5 through the rims, their centres in the rod.
+    for (rim, h, forward) in [(low, 1.5, true), (high, 2.5, false)] {
         let a = p.axes(UP * h, ACROSS, UP);
-        let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},2.)"));
+        let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},2.5)"));
         let b = p.marked(rim, forward, true);
         p.face(&[b], ball, true);
     }
-    let b = read_with("pill", &p.file(1e-5), &ReadOptions::default());
+    let b = read_with("rod", &p.file(1e-5), &ReadOptions::default());
     let (v, _) = measured(&b.body);
-    let volume = 16.0 * PI + 32.0 * PI / 3.0;
+    let volume = 16.0 * PI + 2.0 * cap(2.5, 1.0);
     assert!((v - volume).abs() < millionth(v), "{v}");
     assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
     let count = |k: fn(&Note) -> bool| b.notes.iter().filter(|n| k(n)).count();
