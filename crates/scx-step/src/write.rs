@@ -424,6 +424,7 @@ pub struct Plan {
 /// What of a part is not in the file, and why.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
     /// A PMI record that does not write, one the edition named for the file does not hold
     /// ([`EditionChoice::Named`]), or one that would mean something else without another left

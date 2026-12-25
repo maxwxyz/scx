@@ -93,4 +93,4 @@ pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;
 pub use moved::Motion;
 pub use placed::Placement;
-pub use spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
+pub use spec::{AreaMoment, Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
