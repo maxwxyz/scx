@@ -166043,7 +166043,12 @@ one, with the side face's cut back beside it.
 - **The reach.** Two side rails that end within four tolerances (2e-5) and the runs' bound are one vertex. A closed-form run adds
   next to nothing to that (PF7476), a traced one added its whole bound, 2.7e-6 under Sample and 4.8e-6 under Prove. So ends 2.09e-5
   apart were two vertices on the plane and one on the net, halfway, 1.05e-5 off each round's side: more than the resolution.
-  `Run::reaching` now adds only what a traced bound is over one tolerance: two such errors fit in the four.
+  `Run::reaching` now adds only what a traced bound is over one tolerance, two such errors fitting in the four, and the closed
+  form's share (2.5e-9) alike. Without that share a G2 strip exactly 2e-5 wide was a tie nothing could decide (`OneCurve`).
+- **What else moves with the reach.** Two rounds in a groove 2.1e-5 to 2.4e-5 short of their contact keep the wall between them, and as
+  much past it keep the strips, where the bound took them for the contact: 11 of 52 bodies, same volumes, clean. One operation and two
+  now agree there; before they did not at 0.500021 to 0.500023. `a_hair_off_the_contact_is_the_contact` says so at 0.499977 and
+  0.500022. Strips 1e-5 to 6e-5 wide on a floor (76 bodies, circle and G2): none changed.
 - **The slack past two sides.** Ends 1.65e-5 apart are one vertex on both, 8.2e-6 from the round's corner but past it both ways at
   once. The finish summed the two overshoots, 1.5e-5: its measure of the distance itself had no enclosure for a blend's face. It
   now reads the net that face is.
