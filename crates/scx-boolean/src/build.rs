@@ -2909,12 +2909,13 @@ fn net_over(
         };
         (on, moved) = whole;
     }
-    // a hundred or two ulps of the farthest coordinate, the records' own rounding, as the blend's
-    // merge onto a net allows (`made_merge::net_cover`)
-    let rounding = 192.0 * f64::EPSILON * ops.size();
+    // A hundred or two ulps of the farthest coordinate, the records' own rounding, as the blend's
+    // merge onto a net allows (`made_merge::net_cover`), and never more than a thousandth of the
+    // zone: far from the origin that rounding passes the zone, and such a shift is a real one.
+    let rounding = (192.0 * f64::EPSILON * ops.size()).min(1e-3 * tol);
     if !moved
         .iter()
-        .all(|&(f, by)| by <= rounding || net_corners_stay(m, faces, f, &on, by, tol))
+        .all(|&(f, by)| by <= rounding || net_corners_stay(m, faces, f, &on, by, [rounding, tol]))
     {
         return Ok(None);
     }
@@ -2932,40 +2933,49 @@ fn net_over(
 }
 
 /// Whether no corner of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
-/// `by` away: an edge of it goes where the face beside it meets `on`, `by` over the sine of the
-/// angle between the two (as [`corners_stay`] holds two planes to, PF7886). Every face beside `f` is
-/// asked but those of the group `faces`, which go onto `on` too; one that `f` runs on into smoothly
-/// leaves no room for a move.
+/// `by` away: [`edge_stays`] at every face beside `f` but those of the group `faces`, which go onto
+/// `on` too.
 fn net_corners_stay(
     m: &Imprint,
     faces: &[FaceId],
     f: FaceId,
     on: &Surface,
     by: f64,
-    tol: f64,
+    [rounding, tol]: [f64; 2],
 ) -> bool {
-    let Surface::Nurbs(net) = on else {
-        return false;
-    };
-    let above = [Approach::Above; 2];
-    let (Some(n), Some(face)) = (
-        on.normal(net.domain().evaluate(0.5, 0.5), above),
-        m.draft.face(f),
-    ) else {
-        return false;
-    };
-    face.uses().all(|u| {
-        let e = u.record().edge;
-        m.draft.edge(e).is_some_and(|edge| {
-            edge.fins().filter(|x| !faces.contains(&x.face)).all(|x| {
-                let beside = m.draft.face(x.face).and_then(|g| {
-                    let at = g.uses().find(|w| w.record().edge == e)?;
-                    g.surface().normal(use_mid(at.geom())?, above)
-                });
-                beside.is_some_and(|b| by <= tol * n.cross(*b).length())
+    m.draft.face(f).is_some_and(|face| {
+        face.uses().all(|u| {
+            m.draft.edge(u.record().edge).is_some_and(|edge| {
+                edge.fins().filter(|x| !faces.contains(&x.face)).all(|x| {
+                    let beside = m.draft.face(x.face);
+                    beside.is_some_and(|g| edge_stays(on, g.surface(), by, [rounding, tol]))
+                })
             })
         })
     })
+}
+
+/// Whether the whole of an edge on `beside` stays within `tol` where the face it bounds goes onto
+/// `on`, at most `by` away: the edge goes where `beside` meets `on`, `by` over the sine of the angle
+/// between the two (as [`corners_stay`] holds two planes to, PF7886).
+///
+/// One angle speaks for the whole edge only between two flats, so both are proved flat to
+/// `rounding`, which counts as height too. Beside any other face the angle may change along the
+/// edge (a twisted wall square enough at its middle can lie almost along `on` at an end), and the
+/// answer is no; so it is where the two run on in each other smoothly.
+fn edge_stays(on: &Surface, beside: &Surface, by: f64, [rounding, tol]: [f64; 2]) -> bool {
+    let normal = |s: &Surface| match s {
+        Surface::Plane(p) => Some(p.frame().z()),
+        Surface::Nurbs(net) => s
+            .normal(net.domain().evaluate(0.5, 0.5), [Approach::Above; 2])
+            .filter(|n| flat_within(net, **n, rounding)),
+        _ => None,
+    };
+    let (Some(n), Some(b)) = (normal(on), normal(beside)) else {
+        return false;
+    };
+    // each flat's points stand up to twice `rounding` apart along its normal
+    by + 4.0 * rounding <= tol * n.cross(*b).length()
 }
 
 /// How far past the domain it needs [`one_span`]'s net goes, as a share of its length: past the
@@ -6003,5 +6013,68 @@ mod corner_tests {
         assert!(stays(&wall(&[[2.0, 3.0], [0.0, 3.0]])));
         // 8.5 degrees: the corner would go 2.4e-5
         assert!(!stays(&wall(&[[4.0, 0.3], [4.0, 3.0], [0.0, 3.0]])));
+    }
+}
+
+/// [`edge_stays`]: one angle speaks for an edge only between two flats (PF7546, t2 1280G).
+#[cfg(test)]
+mod edge_tests {
+    use super::edge_stays;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    use std::sync::Arc;
+
+    const TOL: f64 = 1e-5;
+    const ROUNDING: f64 = 1e-12;
+    const SHIFT: f64 = 4e-6;
+
+    fn bilinear(at: [[f64; 3]; 4]) -> Surface {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(k(), k(), Net::new(2, 2, at.to_vec()).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// `(10 s, t, (c0 + (c1 - c0) s) t)`, by `s` then `t`, or the other way round, which turns its
+    /// normal round.
+    fn wall([c0, c1]: [f64; 2], turned: bool) -> Surface {
+        let [a, b, c, d] = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, c0],
+            [10.0, 0.0, 0.0],
+            [10.0, 1.0, c1],
+        ];
+        bilinear(if turned { [a, c, b, d] } else { [a, b, c, d] })
+    }
+
+    /// The net `z = 4e-6` the face at `z = 0` goes onto, either side up.
+    fn on(turned: bool) -> Surface {
+        let at = |x: f64, y: f64| [x, y, SHIFT];
+        let [a, b, c, d] = [at(0.0, -5.0), at(0.0, 5.0), at(10.0, -5.0), at(10.0, 5.0)];
+        bilinear(if turned { [a, c, b, d] } else { [a, b, c, d] })
+    }
+
+    #[test]
+    fn a_wall_whose_slope_changes_along_the_edge_does_not_take_a_shift() {
+        // where the twisted wall meets the net at s = 0: 4e-5 from the old edge
+        let met = wall([0.1, 0.9], false).point(Point2::new(0.0, 4e-5));
+        assert!(met.distance(Point3::new(0.0, 4e-5, SHIFT)) < 1e-15);
+        for net in [false, true] {
+            for beside in [false, true] {
+                let stays =
+                    |c: [f64; 2]| edge_stays(&on(net), &wall(c, beside), SHIFT, [ROUNDING, TOL]);
+                let what = format!("{net} {beside}");
+                // its slope at the middle, all along: the edge goes 8.9e-6
+                assert!(stays([0.5, 0.5]), "{what}");
+                assert!(!stays([0.1, 0.9]), "{what}");
+                assert!(!stays([0.9, 0.1]), "{what}");
+                // the slope it has at an end, all along: 4e-5
+                assert!(!stays([0.1, 0.1]), "{what}");
+                // one that runs on in the net
+                assert!(!stays([0.0, 0.0]), "{what}");
+            }
+        }
     }
 }

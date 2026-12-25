@@ -163607,8 +163607,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   subtraction's tool leaves one). Each face's own net, over its whole uv box, is proved within the zone of it, the reach PF687 has for a net beside a plane, and
   the loops are written on it before the faces are joined; else they stay two. No plane is read off a net and the merged face stays a net, so the answer is the same with geometry promotion off (PF6194).
 - **One span.** A bilinear net that grew is written as one bilinear net again, and every face is proved on that one, so with promotion on the merged wall is still written as a plane (PF4669), as its two pieces were.
-- **A corner stays.** A face that moves onto the net by more than the records' rounding is asked at each edge with a face outside the group: its move over the sine of the angle between the two
-  is within the zone, as PF7886 holds two planes. A wedge 3.5e-6 beside a plate's wall whose next side leaves it at 9 degrees stays on its own net (2.2e-5 at the corner).
+- **A corner stays.** A face that moves onto the net by more than the records' rounding (never more than a thousandth of the zone, however far from the origin) is asked at each edge with a face outside the
+  group: its move over the sine of the angle between the two is within the zone, as PF7886 holds two planes. That one angle holds along the whole edge only between two flats, so the net and the face beside
+  are both proved flat first; beside any other face the faces stay two. A wall `(10s, t, (0.1 + 0.8s)t)` passes at its middle for a move of 4e-6 and moves its corner by 4.02e-5 at `s = 0`.
+  A wedge 3.5e-6 beside a plate's wall whose next side leaves it at 9 degrees stays on its own net (2.2e-5 at the corner).
 - **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
 - **Open: a face with a circle in its loops.** `pt-1c163c6a4a8a2e36`, a cylinder of radius 27.5 joined to a block with both floors on one plane, still has 8 faces for 7 as NURBS. The floors are found and
   proved, and the disc's arc has no exact pcurve on the grown net (`takes_boundary` says no), so they stay two. The survivor's own pcurves stand on the net run on, and the other face's can be fitted

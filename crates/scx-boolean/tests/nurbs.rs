@@ -2641,3 +2641,30 @@ fn flat_nets_that_run_on_in_each_other_are_one_face() {
         }
     }
 }
+
+/// PF7546: a wall 4e-6 beside the wall it runs on in, a real shift, is one face with it where every
+/// face beside it stands square to it, from nets as from planes and in either order.
+#[test]
+fn a_flat_net_a_few_microns_beside_another_is_one_face_with_it() {
+    let doc = Document::default();
+    let low = cuboid([0.0, 0.0, 0.0], [4.0, 3.0, 2.0], doc);
+    let high = cuboid([0.0, 1.0, 2.0], [4.0, 3.0 + 4e-6, 5.0], doc);
+    for (order, a, b) in [("low first", &low, &high), ("high first", &high, &low)] {
+        for (form, a, b, keeps) in [
+            ("planes", a.clone(), b.clone(), false),
+            ("nets", all(a), all(b), true),
+        ] {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let settings = Settings::new().with_geometry_promotion_disabled(keeps);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&a, &b, BooleanOp::Union, &mut cx)
+                .unwrap_or_else(|e| panic!("{order} {form}: {e:?}"))
+                .body;
+            checked(&body);
+            assert_eq!(body.faces().count(), 8, "{order} {form}");
+            // the wall is 4 by 5 and moves by no more than the shift
+            let v = volume(&body).unwrap();
+            assert!((v - 48.0).abs() <= 8.1e-5, "{order} {form}: {v}");
+        }
+    }
+}
