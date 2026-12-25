@@ -79,3 +79,7 @@ cut by a triangle-section coil groove, built from plain values), written by soli
 6c45a2264dc0f39cf6bf706764ca78e9345cdfd7be463aaf4dcea23631a4440c. It is generated from formulas
 by the kernel; none of it comes from another program. Same licence as SolidCraft (MIT OR
 Apache-2.0).
+
+The STEP text in tests/construction.rs is written by hand for that test, record by record; none of
+it comes from another file or program. The NIST PMI files the test also reads are not in this
+repository (cargo xtask corpus fetch nist-pmi).

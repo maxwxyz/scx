@@ -272,8 +272,8 @@ fn a_listed_surface_is_reported() {
 }
 
 /// The surface, the curve and the face of a body that was read are used, also where the file
-/// lists them by themselves beside it; as construction geometry they are not. Those of a body
-/// that was not read count with it.
+/// lists them by themselves beside it or as construction geometry. Those of a body that was not
+/// read count with it.
 #[test]
 fn what_a_read_body_carries_is_used() {
     let plain = block();
@@ -300,28 +300,21 @@ fn what_a_read_body_carries_is_used() {
     assert_eq!(got.bodies.len(), 1);
     assert_eq!(groups(&got.report), []);
 
-    // The plane and the curve; then the face that holds both.
+    // As construction geometry they are read as that, the body's own or not.
     let sketch = "CONSTRUCTIVE_GEOMETRY_REPRESENTATION";
-    for (items, count, first) in [
-        (&[plane, curve][..], 2, plane.min(curve)),
-        (&[plane, curve, face], 1, face),
-    ] {
+    for items in [&[plane, curve][..], &[plane, curve, face]] {
         let got = read(&list(sketch, items), &ReadOptions::default()).unwrap();
-        assert_eq!(
-            groups(&got.report),
-            [("construction geometry", count, first)]
-        );
+        assert_eq!(groups(&got.report), []);
+        let listed = got.products.construction.iter().map(|i| i.entity);
+        assert_eq!(listed.collect::<Vec<_>>(), items);
     }
 
-    // A face that is used does not hide the plane on it from the construction geometry.
+    // Also beside a representation that lists a face on the same plane.
     let both = format!(
         "#9001=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});
 #9002=SHAPE_REPRESENTATION('',(#{face}),#{context});"
     );
-    assert_eq!(
-        groups(&report(&with(&plain, &both))),
-        [("construction geometry", 1, plane)]
-    );
+    assert_eq!(groups(&report(&with(&plain, &both))), []);
 
     // A second body, which no representation lists, is not read: its surface, listed by itself,
     // counts with it.
@@ -504,15 +497,6 @@ fn a_listed_curve_counts_with_what_holds_it() {
             ),
             ("curves", 1, 33),
         ),
-        // A construction sketch of it.
-        (
-            "#18,#30",
-            format!(
-                "{line}\n{}\n#32=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#31),#14);",
-                set(31, 30)
-            ),
-            ("construction geometry", 1, 31),
-        ),
     ] {
         assert_eq!(
             groups(&report(&part(items, &records))),
@@ -520,6 +504,15 @@ fn a_listed_curve_counts_with_what_holds_it() {
             "{records}"
         );
     }
+}
+
+/// A curve listed by itself that a construction sketch holds is read with the sketch.
+#[test]
+fn a_listed_curve_of_a_construction_sketch_is_read() {
+    let records = "#30=POLYLINE('',(#15,#16));
+#31=GEOMETRIC_CURVE_SET('',(#30));
+#32=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#31),#14);";
+    assert_eq!(groups(&report(&part("#18,#30", records))), []);
 }
 
 /// Records that name or point at others do not hide them: an identifier its callout, an
@@ -596,21 +589,20 @@ fn a_ring_of_records_belongs_to_what_holds_it() {
     assert_eq!(groups(&report(&part("#18", &shared))), [("curves", 3, 33)]);
 }
 
-/// What a constructive geometry representation lists is construction geometry, sets of
-/// curves included, but not its placements; what of it a set holds counts with the set.
+/// What a constructive geometry representation lists is read as construction geometry
+/// (`construction.rs`), and a curve set's curves with it: nothing of it is unused.
 #[test]
-fn construction_geometry_is_a_group_of_its_own() {
+fn construction_geometry_is_read() {
     let records = "#30=PLANE('datum plane',#18);
 #31=POLYLINE('',(#15,#16));
 #32=GEOMETRIC_CURVE_SET('sketch',(#31));
 #33=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('supplemental geometry',(#18,#30,#31,#32,#35),#14);
 #34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('supplemental geometry','',#20,#33);
 #35=CARTESIAN_POINT('datum point',(5.,5.,5.));";
-    // The plane, the set with its curve, and the point.
-    assert_eq!(
-        groups(&report(&part("#18", records))),
-        [("construction geometry", 3, 30)]
-    );
+    let got = read(&exchange(&part("#18", records)), &ReadOptions::default()).unwrap();
+    assert_eq!(groups(&got.report), []);
+    let listed = got.products.construction.iter().map(|i| i.entity);
+    assert_eq!(listed.collect::<Vec<_>>(), [18, 30, 31, 32, 35]);
 }
 
 /// A document that stands for a product (a dimensioning standard) is read as that product;

@@ -1,0 +1,733 @@
+// Written for solidcorex. Apache-2.0.
+//! The construction geometry of a file (scx issue 427, step 2): a list of its own for each
+//! part, with the numbers its bodies had. The files are written by hand from a few squares, so
+//! every place and size is known; the NIST files are counted.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
+use scx_num::vector3d::Point3;
+use scx_p21::{Exchange, parse};
+use scx_step::pmi::{FileItem, Item, on_bodies, read as read_pmi};
+use scx_step::{
+    ConstructionItem, ConstructionKind, Import, ImportWarning, Imported, MAX_CONSTRUCTION,
+    ReadOptions, World, import, read,
+};
+
+fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// A file with `records` in its DATA section: millimetres in context #14, inches in #19, no
+/// units at all in #13, one part `p` (definition #7, shape #8) whose representation is #20.
+fn file(records: &str) -> Exchange {
+    let text = format!(
+        "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('part','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('automotive design');
+#3=PRODUCT_CONTEXT('',#1,'mechanical');
+#4=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+#5=PRODUCT('p','p','',(#3));
+#6=PRODUCT_DEFINITION_FORMATION('','',#5);
+#7=PRODUCT_DEFINITION('design','',#6,#4);
+#8=PRODUCT_DEFINITION_SHAPE('','',#7);
+#9=SHAPE_DEFINITION_REPRESENTATION(#8,#20);
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#13=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));
+#14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11))\
+REPRESENTATION_CONTEXT('',''));
+#16=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);
+#17=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#18=(CONVERSION_BASED_UNIT('INCH',#16)LENGTH_UNIT()NAMED_UNIT(#17));
+#19=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#18,#11))\
+REPRESENTATION_CONTEXT('',''));
+{records}
+ENDSEC;
+END-ISO-10303-21;
+"
+    );
+    parse(&text).unwrap().exchange
+}
+
+/// The surface model `#id` of one square of side 10 at height `z`, its records after `#id`: the
+/// face is `#id+1`, the plane `#id+3`, its placement `#id+4`.
+fn square(id: usize, z: f64) -> String {
+    let n = |k: usize| id + k;
+    let mut s = format!(
+        "#{id}=SHELL_BASED_SURFACE_MODEL('s{id}',(#{}));
+#{}=ADVANCED_FACE('',(#{}),#{},.T.);
+#{}=OPEN_SHELL('',(#{}));
+#{}=PLANE('',#{});
+#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});
+#{}=DIRECTION('',(0.,0.,1.));
+#{}=DIRECTION('',(1.,0.,0.));
+#{}=FACE_OUTER_BOUND('',#{},.T.);
+",
+        n(2),
+        n(1),
+        n(7),
+        n(3),
+        n(2),
+        n(1),
+        n(3),
+        n(4),
+        n(4),
+        n(10),
+        n(5),
+        n(6),
+        n(5),
+        n(6),
+        n(7),
+        n(8),
+    );
+    let corners = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    let along = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    for k in 0..4 {
+        let ([x, y], [u, v]) = (corners[k], along[k]);
+        // Point, vertex, direction, vector, line, edge, oriented edge.
+        let (p, a) = (n(10 + 10 * k), n(10 + 10 * ((k + 1) % 4)));
+        s += &format!(
+            "#{p}=CARTESIAN_POINT('',({x}.,{y}.,{z:?}));
+#{}=VERTEX_POINT('',#{p});
+#{}=DIRECTION('',({u}.,{v}.,0.));
+#{}=VECTOR('',#{},1.);
+#{}=LINE('',#{p},#{});
+#{}=EDGE_CURVE('',#{},#{},#{},.T.);
+#{}=ORIENTED_EDGE('',*,*,#{},.T.);
+",
+            p + 1,
+            p + 2,
+            p + 3,
+            p + 2,
+            p + 4,
+            p + 3,
+            p + 5,
+            p + 1,
+            a + 1,
+            p + 4,
+            p + 6,
+            p + 5,
+        );
+    }
+    let edges: Vec<String> = (0..4).map(|k| format!("#{}", n(16 + 10 * k))).collect();
+    s + &format!("#{}=EDGE_LOOP('',({}));\n", n(8), edges.join(","))
+}
+
+fn read_in(ex: &Exchange) -> Imported {
+    read(ex, &ReadOptions::default()).unwrap()
+}
+
+fn imported(ex: &Exchange) -> Import {
+    run(|cx| import(ex, &ReadOptions::default(), cx)).unwrap()
+}
+
+/// Each body's entity and number.
+fn numbers(bodies: &[scx_step::ImportedBody]) -> Vec<(u64, usize)> {
+    bodies.iter().map(|b| (b.entity, b.number)).collect()
+}
+
+fn entities(items: &[ConstructionItem]) -> Vec<u64> {
+    items.iter().map(|i| i.entity).collect()
+}
+
+/// Whether a read says something is unused as construction geometry.
+fn unused(got: &Imported) -> Vec<String> {
+    got.report
+        .warnings
+        .iter()
+        .filter(|w| matches!(w, ImportWarning::Unused { .. }))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Where `world` takes `p`.
+fn taken(world: &World, p: [f64; 3]) -> [f64; 3] {
+    let p = world.placed().unwrap().apply(Point3::new(p[0], p[1], p[2]));
+    [p.x, p.y, p.z]
+}
+
+/// The corners of the one face of `b`: its smallest and largest.
+fn extent(b: &Brep) -> [[f64; 3]; 2] {
+    let points: Vec<[f64; 3]> = b
+        .vertices()
+        .map(|v| v.point())
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let of = |f: fn(f64, f64) -> f64, from: f64| {
+        [0, 1, 2].map(|k| points.iter().fold(from, |m, p| f(m, p[k])))
+    };
+    [of(f64::min, f64::MAX), of(f64::max, f64::MIN)]
+}
+
+const SHAPE: &str = "SHAPE_REPRESENTATION";
+const SKETCH: &str = "CONSTRUCTIVE_GEOMETRY_REPRESENTATION";
+const TIE: &str = "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP";
+const PLAIN: &str = "SHAPE_REPRESENTATION_RELATIONSHIP";
+
+/// Two squares of the part and one of its construction geometry, before, between and after them
+/// in the file: the part has two bodies, which keep the numbers they had, and the third is found
+/// by its own. Where the third representation is a plain one, all three are bodies as they were.
+#[test]
+fn product_bodies_keep_their_numbers_wherever_a_construction_surface_stands() {
+    let squares = square(100, 0.0) + &square(200, 1.0) + &square(300, 2.0);
+    for (at, reps) in [[21, 22, 23], [22, 21, 23], [23, 21, 22]]
+        .iter()
+        .enumerate()
+    {
+        let [sketch, first, second] = reps;
+        let text = |kind: &str, tie: &str| {
+            format!(
+                "{squares}
+#20=SHAPE_REPRESENTATION('',(#104),#14);
+#{first}=SHAPE_REPRESENTATION('',(#100),#14);
+#{second}=SHAPE_REPRESENTATION('',(#200),#14);
+#{sketch}={kind}('supplemental geometry',(#300),#14);
+#31=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#{first});
+#32=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#{second});
+#33={tie}('','',#20,#{sketch});"
+            )
+        };
+        let before = imported(&file(&text(SHAPE, PLAIN)));
+        let all: Vec<u64> = before.built.iter().map(|b| b.entity).collect();
+        let mut want = vec![100, 200];
+        want.insert(at, 300);
+        assert_eq!(all, want);
+        assert_eq!(before.read.construction, []);
+        for tie in [TIE, PLAIN] {
+            let got = imported(&file(&text(SKETCH, tie)));
+            let others: Vec<(u64, usize)> = want.iter().copied().zip(0..).collect();
+            let of = |construction: bool| -> Vec<(u64, usize)> {
+                let of = others.iter().filter(|(e, _)| (*e == 300) == construction);
+                of.copied().collect()
+            };
+            assert_eq!(numbers(&got.read.bodies), of(false), "{at} {tie}");
+            assert_eq!(numbers(&got.read.construction), of(true), "{at} {tie}");
+            for (n, entity) in want.iter().enumerate() {
+                assert_eq!(got.read.numbered(n).unwrap().entity, *entity);
+            }
+            assert_eq!(got.read.numbered(3), None);
+            assert_eq!((got.built.len(), got.construction.len()), (2, 1));
+            let built: Vec<u64> = got.all_built().iter().map(|b| b.entity).collect();
+            assert_eq!(built, want);
+            let [item] = &got.read.products.construction[..] else {
+                panic!("{:?}", got.read.products.construction)
+            };
+            assert_eq!((item.entity, item.numbers.as_slice()), (300, &[at][..]));
+            assert!(matches!(item.kind, ConstructionKind::Body(_)));
+            assert_eq!((item.part, item.representation), (Some(0), *sketch as u64));
+            assert_eq!(unused(&got.read), Vec::<String>::new());
+            // The placed ones: a plain relationship made the third a body of the part, the
+            // relationship of construction geometry never did.
+            let products = &got.read.products;
+            let placed = |of: &[scx_step::PlacedBody]| -> Vec<(u64, usize)> {
+                of.iter().map(|p| (p.body, p.number)).collect()
+            };
+            let was = placed(&before.read.products.placed);
+            if tie == PLAIN {
+                let mut both = placed(&products.placed);
+                both.extend(placed(&products.placed_construction));
+                both.sort_by_key(|p| p.1);
+                assert_eq!(both, was);
+                assert_eq!(products.placed_construction.len(), 1);
+            } else {
+                assert_eq!(placed(&products.placed), [(100, 0), (200, 1)]);
+                assert_eq!(products.placed_construction, []);
+            }
+        }
+    }
+}
+
+/// What the part's own representation lists too stays a body, with the number and the place it
+/// had and in the units of the part's own representation, whichever of the two stands first. It
+/// is an item of the construction geometry as well.
+#[test]
+fn what_the_product_lists_too_stays_a_body() {
+    for (own, sketch) in [(20, 21), (21, 20)] {
+        for (tie, context) in [(TIE, 14), (PLAIN, 14), (TIE, 19), (PLAIN, 19)] {
+            let ex = file(
+                &(square(100, 0.0)
+                    + &square(200, 1.0)
+                    + &format!(
+                        "#30=SHAPE_DEFINITION_REPRESENTATION(#8,#{own});
+#{own}=SHAPE_REPRESENTATION('',(#100,#200),#14);
+#{sketch}={SKETCH}('',(#200),#{context});
+#33={tie}('','',#{own},#{sketch});"
+                    )),
+            );
+            // #9 names #20 as the part's shape, so where that is the sketch it is the part's own.
+            let ex = if own == 21 { without(&ex, 9) } else { ex };
+            let got = imported(&ex);
+            let numbered = if own == 20 {
+                vec![(100, 0), (200, 1)]
+            } else {
+                vec![(200, 0), (100, 1)]
+            };
+            assert_eq!(numbers(&got.read.bodies), numbered, "{own} {tie} {context}");
+            assert_eq!(got.read.construction, []);
+            for b in &got.read.bodies {
+                assert_eq!(b.representation, Some(own));
+            }
+            for b in &got.built {
+                assert_eq!(extent(&b.body)[1][0], 10.0);
+            }
+            assert_eq!(got.read.products.placed.len(), 2);
+            for p in &got.read.products.placed {
+                assert_eq!(p.representation, own);
+                assert_eq!(taken(&p.world, [1.0; 3]), [1.0; 3]);
+            }
+            let [item] = &got.read.products.construction[..] else {
+                panic!()
+            };
+            assert_eq!((item.entity, item.read_in), (200, own));
+            assert_eq!(item.representation, sketch);
+            assert_eq!(
+                item.numbers,
+                [numbered.iter().find(|n| n.0 == 200).unwrap().1]
+            );
+            // The sketch in inches has the same numbers 25.4 times as large.
+            let scale = if context == 19 { 25.4 } else { 1.0 };
+            assert_eq!(taken(&item.placement, [1.0; 3]), [scale; 3]);
+        }
+    }
+}
+
+/// `ex` without the instance `id`.
+fn without(ex: &Exchange, id: u64) -> Exchange {
+    let text = scx_p21::write(ex).unwrap();
+    let start = format!("#{id}=");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with(&start)).collect();
+    parse(&lines.join("\n")).unwrap().exchange
+}
+
+/// A part used twice: `p` holds two of `q`, one moved by (100, 0, 0), one turned a quarter about
+/// z and lifted by 50. The construction geometry of `q` is in each where `q` is, itself moved by
+/// a mapped item (0, 0, 5) or by its relationship (0, 7, 0).
+#[test]
+fn construction_geometry_is_placed_with_its_part() {
+    let ex = file(
+        &(square(100, 0.0)
+            + &square(200, 1.0)
+            + "#20=SHAPE_REPRESENTATION('',(#24,#25,#26),#14);
+#21=CARTESIAN_POINT('',(0.,0.,0.));
+#22=DIRECTION('',(0.,0.,1.));
+#23=DIRECTION('',(1.,0.,0.));
+#24=AXIS2_PLACEMENT_3D('',#21,#22,#23);
+#25=AXIS2_PLACEMENT_3D('',#27,#22,#23);
+#26=AXIS2_PLACEMENT_3D('',#28,#22,#29);
+#27=CARTESIAN_POINT('',(100.,0.,0.));
+#28=CARTESIAN_POINT('',(0.,0.,50.));
+#29=DIRECTION('',(0.,1.,0.));
+#40=PRODUCT('q','q','',(#3));
+#41=PRODUCT_DEFINITION_FORMATION('','',#40);
+#42=PRODUCT_DEFINITION('design','',#41,#4);
+#43=PRODUCT_DEFINITION_SHAPE('','',#42);
+#44=SHAPE_DEFINITION_REPRESENTATION(#43,#45);
+#45=SHAPE_REPRESENTATION('',(#24,#71,#100),#14);
+#50=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#7,#42,$);
+#51=PRODUCT_DEFINITION_SHAPE('','',#50);
+#52=ITEM_DEFINED_TRANSFORMATION('','',#24,#25);
+#53=(REPRESENTATION_RELATIONSHIP('','',#45,#20)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#52)SHAPE_REPRESENTATION_RELATIONSHIP());
+#54=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);
+#55=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#7,#42,$);
+#56=PRODUCT_DEFINITION_SHAPE('','',#55);
+#57=ITEM_DEFINED_TRANSFORMATION('','',#24,#26);
+#58=(REPRESENTATION_RELATIONSHIP('','',#45,#20)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#57)SHAPE_REPRESENTATION_RELATIONSHIP());
+#59=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#58,#56);
+#60=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#203,#61),#14);
+#61=MAPPED_ITEM('',#62,#63);
+#62=REPRESENTATION_MAP(#24,#64);
+#63=AXIS2_PLACEMENT_3D('',#65,#22,#23);
+#64=SHAPE_REPRESENTATION('',(#200),#14);
+#65=CARTESIAN_POINT('',(0.,0.,5.));
+#66=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#45,#60);
+#70=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#103),#14);
+#71=AXIS2_PLACEMENT_3D('',#72,#22,#23);
+#72=CARTESIAN_POINT('',(0.,7.,0.));
+#73=ITEM_DEFINED_TRANSFORMATION('','',#71,#24);
+#74=(REPRESENTATION_RELATIONSHIP('','',#45,#70)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#73)SHAPE_REPRESENTATION_RELATIONSHIP());"),
+    );
+    let got = read_in(&ex);
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(numbers(&got.construction), [(200, 1)]);
+    let products = &got.products;
+    // Once for the part, however often it is used.
+    assert_eq!(entities(&products.construction), [203, 200, 103]);
+    assert!(products.construction.iter().all(|i| i.part == Some(1)));
+    assert_eq!(products.construction[1].mapped_by, [61]);
+    let at = |instance: usize| -> Vec<[f64; 3]> {
+        let of = products.construction_of(instance);
+        of.map(|(_, world)| taken(&world, [1.0, 0.0, 0.0]))
+            .collect()
+    };
+    assert_eq!(products.instances.len(), 3);
+    assert_eq!(at(0), Vec::<[f64; 3]>::new());
+    assert_eq!(
+        at(1),
+        [[101.0, 0.0, 0.0], [101.0, 0.0, 5.0], [101.0, 7.0, 0.0]]
+    );
+    // Turned, x is y and y is -x.
+    assert_eq!(
+        at(2),
+        [[0.0, 1.0, 50.0], [0.0, 1.0, 55.0], [-7.0, 1.0, 50.0]]
+    );
+    assert_eq!(unused(&got), Vec::<String>::new());
+}
+
+/// PMI on a construction plane names an item of the list; PMI on the face of a construction
+/// surface is carried onto that surface where the caller gives it, and is left out with the
+/// face's id where not.
+#[test]
+fn pmi_finds_the_construction_geometry_it_points_at() {
+    let datum = |k: usize, letter: &str, item: usize| {
+        format!(
+            "#{k}=DATUM_FEATURE('',$,#8,.T.);
+#{}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{k},#21,#{item});
+#{}=DATUM('',$,#8,.F.,'{letter}');
+#{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{k},#{});",
+            k + 1,
+            k + 2,
+            k + 3,
+            k + 2
+        )
+    };
+    let ex = file(&format!(
+        "{}{}#20=SHAPE_REPRESENTATION('',(#200),#14);
+#21=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#100,#30),#14);
+#22=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#21);
+#30=PLANE('middle',#104);
+{}\n{}",
+        square(100, 0.0),
+        square(200, 3.0),
+        datum(40, "A", 30),
+        datum(50, "B", 101)
+    ));
+    let pmi = read_pmi(&ex);
+    assert_eq!(pmi.skipped, vec![]);
+    let datums = &pmi.parts[0].pmi.datums;
+    assert_eq!(datums[0].items, [FileItem::Geometry(30)]);
+    assert_eq!(datums[1].items, [FileItem::Face(101)]);
+    let got = imported(&ex);
+    let items = &got.read.products.construction;
+    let plane = items.iter().find(|i| i.entity == 30).unwrap();
+    assert_eq!(plane.name, "middle");
+    assert_eq!(plane.kind, ConstructionKind::Surface);
+
+    let (on, left) = on_bodies(&pmi.parts[0].pmi, got.all_built());
+    let named: Vec<FileItem> = left.iter().map(|l| l.1).collect();
+    assert_eq!(named, [FileItem::Geometry(30)]);
+    let [b] = &on.datums[..] else {
+        panic!("{on:?}")
+    };
+    // The construction surface has its old place among all that were built.
+    assert_eq!((b.letters.as_str(), b.items[0].body), ("B", 1));
+    let face = got.construction[0].body.faces().next().unwrap().id();
+    assert_eq!(b.items[0].item, Item::Face(face));
+    let (_, left) = on_bodies(&pmi.parts[0].pmi, &got.built);
+    let named: Vec<FileItem> = left.iter().map(|l| l.1).collect();
+    assert_eq!(named, [FileItem::Geometry(30), FileItem::Face(101)]);
+}
+
+/// Construction geometry in a context of its own is read in that context's units: a surface of 10
+/// by 10 in is 254 by 254 mm. An item two representations list in two units is read in the
+/// first's, and its placement in the other part has the ratio.
+#[test]
+fn construction_geometry_has_the_units_of_its_representation() {
+    let ex = file(
+        &(square(100, 0.0)
+            + &square(200, 1.0)
+            + "#20=SHAPE_REPRESENTATION('',(#100),#14);
+#21=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#200,#203),#19);
+#22=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#21);
+#40=PRODUCT('q','q','',(#3));
+#41=PRODUCT_DEFINITION_FORMATION('','',#40);
+#42=PRODUCT_DEFINITION('design','',#41,#4);
+#43=PRODUCT_DEFINITION_SHAPE('','',#42);
+#44=SHAPE_DEFINITION_REPRESENTATION(#43,#45);
+#45=SHAPE_REPRESENTATION('',(#104),#14);
+#46=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#203),#14);
+#47=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#45,#46);"),
+    );
+    let got = imported(&ex);
+    assert_eq!(numbers(&got.read.construction), [(200, 1)]);
+    let [_, max] = extent(&got.construction[0].body);
+    for (got, want) in max.iter().zip([254.0, 254.0, 25.4]) {
+        assert!((got - want).abs() < 1e-9, "{max:?}");
+    }
+    assert_eq!(extent(&got.built[0].body)[1], [10.0, 10.0, 0.0]);
+    let items = &got.read.products.construction;
+    let of: Vec<_> = items
+        .iter()
+        .map(|i| (i.entity, i.part, i.representation, i.read_in))
+        .collect();
+    assert_eq!(
+        of,
+        [
+            (200, Some(0), 21, 21),
+            (203, Some(0), 21, 21),
+            (203, Some(1), 46, 21)
+        ]
+    );
+    assert_eq!(taken(&items[1].placement, [1.0; 3]), [1.0; 3]);
+    let there = taken(&items[2].placement, [25.4; 3]);
+    assert!(there.iter().all(|x| (x - 1.0).abs() < 1e-12), "{there:?}");
+}
+
+/// A sketch whose context names no units does not refuse the part beside it: a surface in it is
+/// skipped with that cause, a plane is listed. A part's own representation still needs them.
+#[test]
+fn a_sketch_without_units_does_not_refuse_the_part() {
+    let text = |own: usize, sketch: usize| {
+        square(100, 0.0)
+            + &square(200, 1.0)
+            + &format!(
+                "#20=SHAPE_REPRESENTATION('',(#100),#{own});
+#21=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#200,#203),#{sketch});
+#22=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#21);"
+            )
+    };
+    let got = read_in(&file(&text(14, 13)));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(got.construction, []);
+    let skipped: Vec<u64> = got.skipped.iter().map(|s| s.entity).collect();
+    assert_eq!(skipped, [200]);
+    assert_eq!(entities(&got.products.construction), [200, 203]);
+    assert_eq!(got.products.construction[0].numbers, Vec::<usize>::new());
+    assert!(read(&file(&text(13, 14)), &ReadOptions::default()).is_err());
+}
+
+/// The records as complex instances, the relationship the other way round, one representation
+/// tied to another in turn, and one tied to nothing: all are construction geometry, in the order
+/// they are tied. A sketch a file gives as the part's own shape is the part's shape.
+#[test]
+fn construction_geometry_is_told_in_every_form() {
+    let sketch = "#21=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#200,#203),#14);";
+    let tie = "#22=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#21);";
+    let complex = "#21=(CHARACTERIZED_OBJECT('','')CONSTRUCTIVE_GEOMETRY_REPRESENTATION()\
+REPRESENTATION('',(#200,#203),#14)SHAPE_REPRESENTATION());";
+    let complex_tie = "#22=(CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP()\
+REPRESENTATION_RELATIONSHIP('','',#20,#21)SHAPE_REPRESENTATION_RELATIONSHIP());";
+    let shape = "#21=SHAPE_REPRESENTATION('',(#200,#203),#14);";
+    let turned = "#22=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#21,#20);";
+    let read_with = |records: &str| {
+        let own = "#20=SHAPE_REPRESENTATION('',(#100),#14);\n";
+        read_in(&file(
+            &(square(100, 0.0) + &square(200, 1.0) + own + records),
+        ))
+    };
+    for (sketch, tie, part) in [
+        (sketch, tie, Some(0)),
+        (complex, tie, Some(0)),
+        (sketch, complex_tie, Some(0)),
+        (complex, complex_tie, Some(0)),
+        // Of another kind, but tied as construction geometry.
+        (shape, tie, Some(0)),
+        (shape, complex_tie, Some(0)),
+        (sketch, turned, Some(0)),
+        (sketch, "", None),
+    ] {
+        let got = read_with(&format!("{sketch}\n{tie}"));
+        assert_eq!(numbers(&got.bodies), [(100, 0)], "{sketch} {tie}");
+        assert_eq!(numbers(&got.construction), [(200, 1)], "{sketch} {tie}");
+        let items = &got.products.construction;
+        assert_eq!(entities(items), [200, 203], "{sketch} {tie}");
+        assert!(items.iter().all(|i| i.part == part), "{sketch} {tie}");
+        assert_eq!(got.products.placed.len(), 1);
+        assert_eq!(unused(&got), Vec::<String>::new(), "{sketch} {tie}");
+    }
+    // A plain shape tied to nothing is no construction geometry.
+    let got = read_with(shape);
+    assert_eq!(numbers(&got.bodies), [(100, 0), (200, 1)]);
+    assert_eq!(got.products.construction, []);
+
+    // #21 on the part, #24 on #21, #23 on the part after #21.
+    let got = read_with(&format!(
+        "{sketch}\n{tie}
+#23=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30,#203),#14);
+#24=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#104),#14);
+#25=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#23);
+#26=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#21,#24);
+#27=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#24,#21);
+#30=CARTESIAN_POINT('corner',(1.,2.,3.));"
+    ));
+    let items = &got.products.construction;
+    assert_eq!(entities(items), [200, 203, 104, 30]);
+    let kinds: Vec<ConstructionKind> = items.iter().skip(1).map(|i| i.kind).collect();
+    use ConstructionKind::{Placement, Point, Surface};
+    assert_eq!(kinds, [Surface, Placement, Point]);
+
+    let got = read_in(&file(
+        &(square(200, 1.0) + "#20=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#200),#14);"),
+    ));
+    assert_eq!(numbers(&got.bodies), [(200, 0)]);
+    assert_eq!(got.products.construction, []);
+    assert_eq!(got.products.placed.len(), 1);
+}
+
+/// Parts that share one representation of construction geometry each list it, up to the bound;
+/// what is past it is said, and what no part lists is reported as unused. A long chain of
+/// representations, and one that ties back to its start, are gone through once.
+#[test]
+fn what_parts_share_is_listed_up_to_a_bound() {
+    const POINTS: usize = 1000;
+    let points: Vec<String> = (0..POINTS).map(|k| format!("#{}", 1000 + k)).collect();
+    let mut text: String = points
+        .iter()
+        .map(|p| format!("{p}=CARTESIAN_POINT('',(1.,2.,3.));\n"))
+        .collect();
+    text += &format!(
+        "#20=SHAPE_REPRESENTATION('',(),#14);
+#30=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',({}),#14);
+#31=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#32),#14);
+#32=CARTESIAN_POINT('',(1.,2.,3.));\n",
+        points.join(",")
+    );
+    let parts = MAX_CONSTRUCTION / POINTS + 1;
+    for k in 0..parts {
+        let id = 10_000 + 10 * k;
+        text += &format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#6,#4);
+#{}=PRODUCT_DEFINITION_SHAPE('','',#{id});
+#{}=SHAPE_REPRESENTATION('',(),#14);
+#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});
+#{}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#{},#30);\n",
+            id + 1,
+            id + 2,
+            id + 3,
+            id + 1,
+            id + 2,
+            id + 4,
+            id + 2
+        );
+    }
+    let got = read_in(&file(&text));
+    assert_eq!(got.products.construction.len(), MAX_CONSTRUCTION);
+    let limit = MAX_CONSTRUCTION;
+    let left = ImportWarning::ConstructionLeftOut { limit };
+    assert!(got.report.warnings.contains(&left));
+    assert_eq!(
+        unused(&got),
+        ["not used: construction geometry, 1 record(s), first #32"]
+    );
+
+    let chain: String = (0..30_000)
+        .map(|k| {
+            let (rep, tie) = (1000 + k, 50_000 + k);
+            let next = if k == 29_999 { 1000 } else { rep + 1 };
+            format!(
+                "#{rep}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#32),#14);
+#{tie}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#{rep},#{next});\n"
+            )
+        })
+        .collect();
+    let got = read_in(&file(&format!(
+        "#20=SHAPE_REPRESENTATION('',(),#14);
+#32=CARTESIAN_POINT('',(1.,2.,3.));
+#33=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#1000);\n{chain}"
+    )));
+    assert_eq!(entities(&got.products.construction), [32]);
+}
+
+/// Each NIST file by name: the bodies it had before construction geometry was told apart, their
+/// faces, and its items of construction geometry (counted from its representations' lists).
+const NIST: [(&str, usize, usize, usize); 33] = [
+    ("ctc_01_asme1_rd", 1, 139, 0),
+    ("ctc_02_asme1_rc", 2, 664, 0),
+    ("ctc_03_asme1_rc", 1, 139, 0),
+    ("ctc_04_asme1_rd", 4, 520, 27),
+    ("ctc_05_asme1_rd", 2, 209, 0),
+    ("ftc_06_asme1_rd", 1, 144, 0),
+    ("ftc_07_asme1_rd", 1, 269, 0),
+    ("ftc_08_asme1_rc", 1, 270, 2),
+    ("ftc_09_asme1_rd", 1, 158, 0),
+    ("ftc_10_asme1_rb", 1, 214, 0),
+    ("ftc_11_asme1_rb", 1, 6, 0),
+    ("ctc_01_asme1_ap203", 1, 139, 2),
+    ("ctc_02_asme1_ap203", 1, 487, 5),
+    ("ctc_03_asme1_ap203", 1, 139, 5),
+    ("ctc_04_asme1_ap203", 2, 406, 5),
+    ("ctc_05_asme1_ap203", 1, 156, 1),
+    ("ctc_01_asme1_ap242-e1", 1, 117, 0),
+    ("ctc_02_asme1_ap242-e2", 3, 637, 2),
+    ("ctc_03_asme1_ap242-e2", 1, 120, 2),
+    ("ctc_04_asme1_ap242-e1", 2, 484, 59),
+    ("ctc_05_asme1_ap242-e1", 1, 156, 0),
+    ("ftc_06_asme1_ap242-e2", 1, 187, 22),
+    ("ftc_07_asme1_ap242-e2", 3, 306, 16),
+    ("ftc_08_asme1_ap242-e1-tg", 0, 0, 3),
+    ("ftc_08_asme1_ap242-e2", 1, 247, 7),
+    ("ftc_09_asme1_ap242-e1", 6, 163, 0),
+    ("ftc_10_asme1_ap242-e2", 13, 282, 42),
+    ("ftc_11_asme1_ap242-e2", 1, 42, 1),
+    ("stc_06_asme1_ap242-e3", 1, 144, 107),
+    ("stc_07_asme1_ap242-e3", 3, 306, 41),
+    ("stc_08_asme1_ap242-e3", 2, 271, 12),
+    ("stc_09_asme1_ap242-e3", 1, 125, 0),
+    ("stc_10_asme1_ap242-e2", 1, 256, 20),
+];
+
+/// The 33 STEP files of the NIST PMI corpus (US Government work, fetched by `cargo xtask corpus
+/// fetch nist-pmi`, never committed) have the bodies they had, but for `nist_ctc_04_asme1_rd`:
+/// the solid of 517 faces and the sheet of its part are bodies 0 and 1, and its two
+/// construction surfaces, which were 2 and 3, are none. Without `SCX_CORPUS_CACHE` (or the files) the
+/// test says so and passes.
+#[test]
+fn the_nist_files_keep_their_bodies() {
+    let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
+        eprintln!("SCX_CORPUS_CACHE not set: the NIST PMI files are not read");
+        return;
+    };
+    let dir = dir.join("nist-pmi/NIST-PMI-STEP-Files");
+    for (name, bodies, faces, items) in NIST {
+        let folder = ["", "AP203 geometry only", "AP203 with PMI"].map(|f| dir.join(f));
+        let file = folder.map(|f| f.join(format!("nist_{name}.stp")));
+        let Some(file) = file.iter().find(|f| f.is_file()) else {
+            eprintln!("no {name}: not read");
+            continue;
+        };
+        let text = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_in(&ex);
+        assert_eq!(got.products.construction.len(), items, "{name}");
+        assert!(got.products.construction.iter().all(|i| i.part == Some(0)));
+        assert_eq!(got.bodies.len() + got.construction.len(), bodies, "{name}");
+        let shells = got
+            .bodies
+            .iter()
+            .chain(&got.construction)
+            .flat_map(|b| &b.shells);
+        assert_eq!(
+            shells.map(|s| s.faces.len()).sum::<usize>(),
+            faces,
+            "{name}"
+        );
+        if name != "ctc_04_asme1_rd" {
+            assert_eq!(got.construction, [], "{name}");
+            continue;
+        }
+        assert_eq!(numbers(&got.bodies), [(24, 0), (14152, 1)]);
+        assert_eq!(numbers(&got.construction), [(14574, 2), (14624, 3)]);
+        assert_eq!(got.bodies[0].shells[0].faces.len(), 517);
+        let got = imported(&ex);
+        assert_eq!((got.built.len(), got.construction.len()), (2, 2));
+    }
+}

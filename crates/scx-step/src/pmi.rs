@@ -87,7 +87,9 @@ pub enum FileItem {
     Centre(u64),
     /// Supplemental geometry the file names instead of a face, an edge or a vertex (RP 4.1
     /// §6.8: a point, a curve or a curve set, a surface, an axis, or a whole solid), by its
-    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out.
+    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out; the
+    /// construction geometry of the file ([`ProductTree::construction`](crate::ProductTree))
+    /// lists it by that id.
     Geometry(u64),
 }
 
@@ -965,7 +967,8 @@ pub fn read(ex: &Exchange) -> Read {
     }
 }
 
-/// `pmi` on the imported bodies `built` (an [`Import`](crate::Import)'s `built`): each file
+/// `pmi` on the imported bodies `built` (an [`Import`](crate::Import)'s `built`, or its
+/// [`all_built`](crate::Import::all_built) for PMI on a construction surface): each file
 /// item becomes every item of every body that stands for it, a centre the one face it derives
 /// from. A record with an item that came in as nothing is left out and listed with that item.
 #[must_use]

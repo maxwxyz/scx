@@ -100,7 +100,8 @@ pub struct ProductStructure {
     /// Every `PRODUCT_DEFINITION` (and `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
     pub definitions: Vec<Definition>,
     /// The representations the structure reaches: those a definition's shape uses, those a
-    /// relationship or a representation map names, and every representation that lists a body.
+    /// relationship or a representation map names, and every representation that lists a body or
+    /// is one of construction geometry.
     pub representations: Vec<Representation>,
     /// Every `REPRESENTATION_MAP` a mapped item uses.
     pub maps: Vec<RepresentationMap>,
@@ -1027,7 +1028,8 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     let mut occurrence_ids: Vec<u64> = Vec::new();
     let mut definition_ids: Vec<u64> = Vec::new();
     let mut link_ids: Vec<(u64, [u64; 2])> = Vec::new(); // (relationship, its representations)
-    // Representations to read: those listing a body here, more as they are reached.
+    // Representations to read: those listing a body or construction geometry here, more as they
+    // are reached.
     let mut pending: Vec<u64> = Vec::new();
     let mut products: BTreeMap<u64, usize> = BTreeMap::new();
     let mut faults = Faults::default();
@@ -1080,11 +1082,12 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         if let Some(items) = representation_params(e)
             .and_then(|rp| rp.get(1))
             .and_then(Param::as_list)
-            && items.iter().any(|i| {
-                i.as_ref_id()
-                    .and_then(|i| ex.get(i))
-                    .is_some_and(|i| body_kind(i.name()).is_some())
-            })
+            && (is_construction(e)
+                || items.iter().any(|i| {
+                    i.as_ref_id()
+                        .and_then(|i| ex.get(i))
+                        .is_some_and(|i| body_kind(i.name()).is_some())
+                }))
         {
             pending.push(id);
         }
