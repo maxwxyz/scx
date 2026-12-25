@@ -84,6 +84,7 @@ fn an_ap214_file_s_occurrences_are_its_callouts() {
     );
     let r = read(&ex, &ReadOptions::default());
     assert_eq!(why(&r), [(160, &Skip::NotShown)]);
+    assert!(!r.callouts[0].hidden);
     // Flat.1 is one callout of two occurrences. Note.1 is related to it, but is no part of it:
     // its name is another.
     assert_eq!(
@@ -491,6 +492,98 @@ fn a_tessellated_drawing_has_the_unit_of_its_own_representation() {
         assert!((lengths[0] - 76.2).abs() < 1e-12, "{lengths:?}");
         assert!((lengths[1] - 3.0).abs() < 1e-12, "{lengths:?}");
     }
+}
+
+/// Occurrences that are one callout are hidden when all of them are, whichever comes first; a
+/// `DRAUGHTING_CALLOUT` hides what it has.
+#[test]
+fn a_group_is_hidden_when_all_of_it_is() {
+    for (hidden, want) in [
+        ("#120", [false, false]),
+        ("#130", [false, false]),
+        ("#120,#130", [true, false]),
+        ("#140", [false, true]),
+        ("#141", [false, true]),
+    ] {
+        let ex = file(
+            AP242,
+            MM,
+            &format!(
+                "#100=DRAUGHTING_MODEL('',(#120,#130,#140),#5);\n#103=POLYLINE('',(#104,#104));\n\
+                 #104=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                 #120=ANNOTATION_CURVE_OCCURRENCE('a',(),#103);\n\
+                 #130=ANNOTATION_CURVE_OCCURRENCE('a',(),#103);\n\
+                 #135=ANNOTATION_OCCURRENCE_RELATIONSHIP('','',#130,#120);\n\
+                 #140=DRAUGHTING_CALLOUT('b',(#141));\n#141=ANNOTATION_CURVE_OCCURRENCE('b',(),#103);\n\
+                 #150=INVISIBILITY(({hidden}));\n"
+            ),
+        );
+        let r = read(&ex, &ReadOptions::default());
+        let got: Vec<_> = r.callouts.iter().map(|c| (c.entity, c.hidden)).collect();
+        assert_eq!(got, [(120, want[0]), (140, want[1])], "{hidden}");
+    }
+}
+
+/// Triangles whose set is a complex instance with its own placement (RP 4.1 §8.2) are read where
+/// it puts them: a right triangle of 3 by 4, moved by 10 along x.
+#[test]
+fn a_repositioned_surface_set_is_read_where_it_is_put() {
+    for own in [
+        "COMPLEX_TRIANGULATED_SURFACE_SET((),((1,2,3)),())",
+        "TRIANGULATED_SURFACE_SET((),((1,2,3)))",
+    ] {
+        let ex = file(
+            AP242,
+            MM,
+            &format!(
+                "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102));\n\
+                 #102=TESSELLATED_ANNOTATION_OCCURRENCE('c',(),#103);\n\
+                 #103=TESSELLATED_GEOMETRIC_SET('note',(#104));\n\
+                 #104=( {own} GEOMETRIC_REPRESENTATION_ITEM() REPOSITIONED_TESSELLATED_ITEM(#106) \
+                 REPRESENTATION_ITEM('') TESSELLATED_ITEM() TESSELLATED_SURFACE_SET(#105,3,()) );\n\
+                 #105=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));\n\
+                 #106=AXIS2_PLACEMENT_3D('',#107,$,$);\n#107=CARTESIAN_POINT('',(10.,0.,0.));\n"
+            ),
+        );
+        let r = read(&ex, &ReadOptions::default());
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        let t = &r.callouts[0].drawings[0].triangles;
+        assert!((t.area() - 6.0).abs() < 1e-12);
+        near(t.points[0], [10.0, 0.0, 0.0]);
+    }
+}
+
+/// The planes of a file of two data sections are in the order of their ids.
+#[test]
+fn planes_of_several_data_sections_are_in_id_order() {
+    let plane = |id: u64| {
+        format!(
+            "#{id}=ANNOTATION_PLANE('',(),#{},());\n#{}=PLANE('',#9);\n",
+            id + 1,
+            id + 1
+        )
+    };
+    let whole = file(
+        AP242,
+        MM,
+        "#9=AXIS2_PLACEMENT_3D('',#10,$,$);\n#10=CARTESIAN_POINT('',(0.,0.,0.));\n",
+    );
+    let text = scx_p21::write(&whole).unwrap();
+    let text = text.replacen("DATA;", &format!("DATA('one',('{AP242}'));"), 1);
+    let (first, end) = text.split_at(text.rfind("ENDSEC;").unwrap());
+    let text = format!(
+        "{first}{}#50=DRAUGHTING_MODEL('',(#100,#200,#300),#5);\nENDSEC;\nDATA('two',('{AP242}'));\n{}{}{end}",
+        plane(300),
+        plane(100),
+        plane(200)
+    );
+    let r = read(
+        &scx_p21::parse(&text).unwrap().exchange,
+        &ReadOptions::default(),
+    );
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let ids: Vec<_> = r.planes.iter().map(|p| p.entity).collect();
+    assert_eq!(ids, [100, 200, 300]);
 }
 
 /// A link and a placeholder written as complex instances read as simple ones do.

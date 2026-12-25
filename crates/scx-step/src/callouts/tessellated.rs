@@ -85,10 +85,7 @@ impl Read<'_, '_> {
             Ok(())
         } else if e.has("TESSELLATED_CURVE_SET") {
             self.strips(e, places)
-        } else if matches!(
-            e.name(),
-            "COMPLEX_TRIANGULATED_SURFACE_SET" | "TRIANGULATED_SURFACE_SET"
-        ) {
+        } else if e.has("COMPLEX_TRIANGULATED_SURFACE_SET") || e.has("TRIANGULATED_SURFACE_SET") {
             self.triangles(id, e, places)
         } else {
             Err(Skip::Content(kind(e)))
@@ -129,7 +126,7 @@ impl Read<'_, '_> {
     }
 
     fn triangles(&mut self, id: u64, e: &Instance, places: &[Frame]) -> Result<(), Skip> {
-        let set = Written::of(self.ex, id, e).map_err(|_| Skip::Broken)?;
+        let set = Written::of_set(self.ex, id, e).map_err(|_| Skip::Broken)?;
         let points = listed(self.ex, set.list)?;
         // Counted before they are walked or memory is taken. A strip goes from one patch to the next through
         // triangles with a corner twice; they are no area, and are left out.

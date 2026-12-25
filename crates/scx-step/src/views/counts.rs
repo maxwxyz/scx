@@ -369,17 +369,23 @@ fn tally<'a>(callouts: impl Iterator<Item = &'a Callout>) -> BTreeMap<Count, u64
 /// How many annotations the callouts of a part are, each given as its name and whether it has a
 /// placeholder. AP242 edition 3 files give one annotation as a callout that is drawn and, of the
 /// same name, one or more with its placeholder (NIST `stc_06` and `stc_07`): those are not
-/// counted beside the first. The writer counts by it too.
+/// counted beside the first.
 pub(crate) fn annotations<'a>(callouts: impl Iterator<Item = (&'a str, bool)>) -> u64 {
     // Of each name: the callouts that are drawn alone, and those with a placeholder.
     let mut of: BTreeMap<&str, [u64; 2]> = BTreeMap::new();
+    // Those without a name are not known to be one another's.
+    let mut unnamed = 0;
     for (name, placeholder) in callouts {
+        if name.is_empty() {
+            unnamed += 1;
+            continue;
+        }
         let [plain, placed] = of.entry(name).or_default();
         *(if placeholder { placed } else { plain }) += 1;
     }
-    of.into_values()
-        .map(|[plain, placed]| if plain > 0 { plain } else { placed })
-        .sum()
+    let named = of.into_values();
+    let named = named.map(|[plain, placed]| if plain > 0 { plain } else { placed });
+    unnamed + named.sum::<u64>()
 }
 
 /// The views and annotations of each part.

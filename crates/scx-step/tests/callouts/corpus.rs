@@ -97,7 +97,11 @@ fn per_unit(ex: &Exchange, unit: Option<&Param>) -> f64 {
 #[test]
 fn the_ap242_files_add_up() {
     let mut sums = [0; 6];
-    for (name, ex) in files() {
+    let files = files();
+    if files.is_empty() {
+        return;
+    }
+    for (name, ex) in files {
         if name.ends_with("ap203") {
             continue;
         }
@@ -125,10 +129,7 @@ fn the_ap242_files_add_up() {
             *sum += n;
         }
     }
-    assert!(
-        sums == [840, 900, 355, 116, 693, 1802] || sums == [0; 6],
-        "{sums:?}"
-    );
+    assert_eq!(sums, [840, 900, 355, 116, 693, 1802]);
 }
 
 /// The measure a callout's (or its occurrence's) `pmi validation property` gives under `item`,
@@ -242,7 +243,11 @@ fn measured(c: &Callout) -> [f64; 3] {
 #[test]
 fn nist_tessellated_drawings_measure_what_the_files_say() {
     let mut compared = [0; 3];
-    for (name, ex) in files() {
+    let files = files();
+    if files.is_empty() {
+        return;
+    }
+    for (name, ex) in files {
         let r = read(&ex, &ReadOptions::default());
         for s in &r.skipped {
             assert!(
@@ -273,8 +278,5 @@ fn nist_tessellated_drawings_measure_what_the_files_say() {
             }
         }
     }
-    assert!(
-        compared == [223, 290, 41] || compared == [0; 3],
-        "{compared:?}"
-    );
+    assert_eq!(compared, [223, 290, 41]);
 }

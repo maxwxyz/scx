@@ -93,7 +93,11 @@ fn the_figures_the_nist_files_state_of_their_views_are_what_is_read() {
     let mut compared = [0; 3];
     let mut views_wrong = Vec::new();
     let mut doubled = std::collections::BTreeMap::new();
-    for (name, ex) in files() {
+    let files = files();
+    if files.is_empty() {
+        return;
+    }
+    for (name, ex) in files {
         let (drawn, v) = views(&ex);
         let figures = stated(&ex, &ReadOptions::default());
         for f in &figures {
@@ -122,9 +126,6 @@ fn the_figures_the_nist_files_state_of_their_views_are_what_is_read() {
             }
         }
     }
-    if compared == [0; 3] {
-        return;
-    }
     assert_eq!(compared, [141, 39, 33]);
     let wrong: Vec<_> = views_wrong.iter().map(|w| (&w.0[..6], w.1, w.2)).collect();
     assert_eq!(wrong, [("ctc_05", 10, 2), ("stc_09", 13, 5)]);
@@ -138,7 +139,11 @@ fn the_figures_the_nist_files_state_of_their_views_are_what_is_read() {
 #[test]
 fn the_one_section_view_and_the_number_of_views() {
     let (mut plain, mut cut, mut old) = (0, 0, 0);
-    for (name, ex) in files() {
+    let files = files();
+    if files.is_empty() {
+        return;
+    }
+    for (name, ex) in files {
         let (_, v) = views(&ex);
         if name.ends_with("ap203") {
             old += v.views.len();
@@ -171,6 +176,5 @@ fn the_one_section_view_and_the_number_of_views() {
         // The side with x > 0 stays.
         assert!(x.keeps(Point3::new(1.0, 0.0, 0.0)) && !x.keeps(Point3::new(-1.0, 0.0, 0.0)));
     }
-    let got = [plain, cut, old];
-    assert!(got == [131, 1, 8] || got == [0; 3], "{got:?}");
+    assert_eq!([plain, cut, old], [131, 1, 8]);
 }

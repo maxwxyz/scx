@@ -413,3 +413,34 @@ fn a_set_stop_reads_no_mesh() {
     assert_eq!(*e, TessellatedError::Cancelled { entity: 10 });
     assert_eq!(e.kind(), ErrorKind::Cancelled);
 }
+
+/// The set a callout is drawn with is no mesh of the part where the representation lists the set
+/// itself, simple or complex occurrence, as where it lists the occurrence; a set beside it is.
+#[test]
+fn what_a_callout_is_drawn_with_is_no_mesh() {
+    let set = |id: u64| {
+        format!(
+            "#{id}=COMPLEX_TRIANGULATED_SURFACE_SET('s',#9,3,(),(),((1,2,3)),());\
+             #{}=TESSELLATED_GEOMETRIC_SET('note',(#{id}));",
+            id + 1
+        )
+    };
+    let simple = "#50=TESSELLATED_ANNOTATION_OCCURRENCE('',(),#21);";
+    let complex = "#50=(ANNOTATION_OCCURRENCE()GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')\
+         STYLED_ITEM((),#21)TESSELLATED_ANNOTATION_OCCURRENCE());";
+    for occurrence in [simple, complex] {
+        let data = format!(
+            "#9=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));{}{}{occurrence}",
+            set(20),
+            set(30)
+        );
+        for listed in ["#21", "#50"] {
+            let got = read(&loose(MM, listed, &data));
+            assert!(got.meshes.is_empty(), "{listed}: {:?}", got.meshes);
+            assert!(!format!("{:?}", got.read.report).contains("OnlyMeshes"));
+            let got = read(&loose(MM, &format!("{listed},#30"), &data));
+            let ids: Vec<_> = got.meshes.iter().map(|m| m.entity).collect();
+            assert_eq!(ids, [30]);
+        }
+    }
+}

@@ -11,7 +11,7 @@ use super::camera::camera;
 use super::section::{MAX_SECTION_PARTS, section};
 use super::{MAX_ENTRIES, Model, Override, Skip, Skipped, View, Views};
 use crate::ReadOptions;
-use crate::callouts::{self, Readers, association, name, refs, word};
+use crate::callouts::{self, Readers, association, name_of, refs, word};
 
 /// The saved views of `ex` with the callouts `drawn` ([`crate::callouts::read`] of the same
 /// file); `opts` gives the units a representation leaves out. What is not read is listed in
@@ -90,11 +90,12 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
         for (id, e) in cameras {
             let named = g.named.get(&(id, model));
             let own = named.map_or("", |n| n.name.as_str());
-            // Many models may show one camera, and each has its name.
-            let shared = if own.is_empty() {
-                name(e).len() / 16
+            // Many models may show one camera, and each has its name: paid for, then copied.
+            let (own, shared) = if own.is_empty() {
+                let own = name_of(e);
+                (own, own.len() / 16)
             } else {
-                0
+                (own, 0)
             };
             let read = take(&mut entries, shared)
                 .and_then(|()| view(ex, p42, id, e, &mut left, &mut out.skipped));
@@ -104,11 +105,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
                         entity: named.map(|n| n.entity),
                         camera: id,
                         model,
-                        name: if own.is_empty() {
-                            name(e)
-                        } else {
-                            own.to_owned()
-                        },
+                        name: own.to_owned(),
                         default: named.is_some_and(|n| n.default),
                         at,
                         section,
@@ -300,6 +297,8 @@ impl Graph {
                 _ => {}
             }
         }
+        // A file of several data sections has its ids in the order of each.
+        g.models.sort_unstable();
         for (rep, other) in related {
             if let Some(part) = g.parts.get(&other) {
                 g.through.entry(rep).or_insert(*part);
