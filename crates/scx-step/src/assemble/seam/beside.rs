@@ -309,9 +309,10 @@ impl Assembler<'_> {
     /// - a face on another sphere or ring, where both runs of kin agree with the faces beside
     ///   them. Such a face is a patch or the rest of its own surface as this one is: two balls
     ///   joined are each a ball less the cap inside the other, one scooped out of the other is
-    ///   that cap. A loop that alone were wrong would run the edge the other way.
+    ///   that cap. A loop that alone were wrong would run the edge the other way. The two must
+    ///   cross: one tangent along the edge may be this face's own sphere, written a hair off.
     ///
-    /// Not where the two are tangent along an edge and look opposite ways there
+    /// Not where a face right in itself is tangent along an edge and looks the opposite way there
     /// ([`Self::smooth`]): this face's sense is then what is wrong.
     ///
     /// The void shells the reader leaves out are gone before the assembly
@@ -358,8 +359,12 @@ impl Assembler<'_> {
                     })
         };
         for gi in beside.keys() {
-            if other(gi) || self.runs_right(*gi, &rim, work)? == Some(true) {
-                return Ok(self.smooth(fi, *gi, mine, work) != Some(false));
+            let smooth = self.smooth(fi, *gi, mine, work);
+            if other(gi) && smooth.is_none() {
+                return Ok(true);
+            }
+            if self.runs_right(*gi, &rim, work)? == Some(true) {
+                return Ok(smooth != Some(false));
             }
         }
         Ok(false)

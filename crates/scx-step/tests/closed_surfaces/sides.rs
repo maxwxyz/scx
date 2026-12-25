@@ -1586,6 +1586,143 @@ fn a_whole_ring_run_the_wrong_way_round_is_no_finding() {
     );
 }
 
+/// A ball of radius 5 cut flat at z = 3, its rim one whole circle, with an edge of the face that
+/// runs on `down` radians from the rim and back.
+fn cut_ball_with_edge((z, x): (Vec3, Vec3), down: f64) -> String {
+    let mut p = Part::new();
+    let from = fmath::atan2(4.0, 3.0);
+    let at = |t: f64| UP * (5.0 * fmath::cos(t)) + ACROSS * (5.0 * fmath::sin(t));
+    let start = p.vertex(at(from));
+    let a = p.axes(UP * 3.0, UP, ACROSS);
+    let c = p.add(&format!("CIRCLE('',#{a},4.)"));
+    let rim = p.between([start, start], c);
+    let end = p.vertex(at(from + down));
+    let edge = p.arc([start, end], (Vec3::default(), UP.cross(ACROSS), UP), 5.0);
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.round(&[(rim, false), (edge, true), (edge, false)], true);
+    p.face(&[b], sphere, true);
+    let plane = p.plane(UP * 3.0, UP, ACROSS);
+    let b = p.marked(rim, true, true);
+    p.face(&[b], plane, true);
+    p.file(1e-5)
+}
+
+/// One rim, and an edge that runs from it into the face and ends there: the face is the side of
+/// the rim the edge is on.
+#[test]
+fn a_ball_with_an_edge_that_ends_in_its_face_is_the_ball_less_the_cap() {
+    let volume = 448.0 * PI / 3.0;
+    let mut cases = Vec::new();
+    let axes = AXES.map(|(_, z, x)| (vec(z), vec(x)));
+    for (i, axes) in axes.into_iter().chain(directions()).enumerate() {
+        for down in [0.2, 1.0, 1.8] {
+            cases.push((
+                format!("axes {i} along {:?}, {down} long", axes.0),
+                cut_ball_with_edge(axes, down),
+                volume,
+                millionth(volume),
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// The ring cut flat with an edge that runs from its rim round the ring and ends there: off the
+/// piece the flat cuts away, it says that the face is the rest.
+#[test]
+fn a_ring_with_an_edge_that_ends_in_its_face_is_the_ring_less_the_cap() {
+    let mut cases = Vec::new();
+    for turn in [0.5_f64, 2.0, 4.0] {
+        // From the vertex at (23, 9.798, 0) about the ring's axis, at radius 25.
+        let (sin, cos) = fmath::sin_cos(fmath::atan2(9.797_958_971_132_706, 23.0) + turn);
+        let (x, y) = (25.0 * cos, 25.0 * sin);
+        let bounds = format!(
+            "#2001=CARTESIAN_POINT('',(0.0,0.0,0.0));\n#2002=DIRECTION('',(0.0,0.0,1.0));\n\
+             #2003=DIRECTION('',(23.0,9.797958971132706,0.0));\n\
+             #2004=AXIS2_PLACEMENT_3D('',#2001,#2002,#2003);\n#2005=CIRCLE('',#2004,25.0);\n\
+             #2006=CARTESIAN_POINT('',({x:?},{y:?},0.0));\n#2007=VERTEX_POINT('',#2006);\n\
+             #2008=EDGE_CURVE('',#2,#2007,#2005,.T.);\n#2009=ORIENTED_EDGE('',*,*,#2008,.T.);\n\
+             #2010=ORIENTED_EDGE('',*,*,#2008,.F.);\n#145=EDGE_LOOP('',(#144,#2009,#2010));"
+        );
+        cases.push((
+            format!("{turn} round"),
+            RING.replace(&line_of(RING, "145"), &bounds),
+            9_738.568_039,
+            millionth(9_738.568_039),
+        ));
+    }
+    all_sound(cases);
+}
+
+/// A ball of radius 5 cut flat at z = -1, with two small flats, one at the top and one low on its
+/// side. The cut's rim and the top's are joined by two edges: from the cut's one vertex, below the
+/// small flat, a sixth of a turn round the ball, and up from there. Seen from the second edge the
+/// small flat hides that vertex, so the seam to the cut's rim must meet it elsewhere.
+fn ball_with_a_hidden_vertex((z, x): (Vec3, Vec3)) -> (String, f64) {
+    let at = |lat: f64, turn: f64| {
+        let (up, out) = fmath::sin_cos(lat.to_radians());
+        let (sin, cos) = fmath::sin_cos(turn.to_radians());
+        UP * up + (ACROSS * cos + UP.cross(ACROSS) * sin) * out
+    };
+    let mut p = Part::new();
+    // Each flat about its direction, that far from the centre, its rim from its point along x.
+    let mut rim = |d: Vec3, h: f64, x: Vec3| {
+        let r = (25.0 - h * h).sqrt();
+        let v = p.vertex(d * h + x * r);
+        let a = p.axes(d * h, d, x);
+        let c = p.add(&format!("CIRCLE('',#{a},{r:?})"));
+        let e = p.between([v, v], c);
+        let plane = p.plane(d * h, d, x);
+        let b = p.marked(e, true, true);
+        p.face(&[b], plane, true);
+        (v, e)
+    };
+    let (cut, side) = (UP * -1.0, at(18.0, 24.0));
+    let low = 5.0 * fmath::cos(6_f64.to_radians());
+    let (v, first) = rim(cut, 1.0, ACROSS);
+    let (w, top) = rim(UP, 4.9, at(0.0, 60.0));
+    let (_, small) = rim(side, low, at(-72.0, 24.0));
+    let [from, knee] = [ACROSS * (24_f64.sqrt() / 5.0) - UP * 0.2, at(-5.0, 60.0)];
+    let q = p.vertex(knee * 5.0);
+    let n = from.cross(knee);
+    let round = p.arc([v, q], (Vec3::default(), n * (1.0 / n.length()), from), 5.0);
+    let up = knee.cross(UP);
+    let up = p.arc(
+        [q, w],
+        (Vec3::default(), up * (1.0 / up.length()), knee),
+        5.0,
+    );
+    let sphere = p.sphere(z, x, 5.0);
+    let joined = [
+        (first, false),
+        (round, true),
+        (up, true),
+        (top, false),
+        (up, false),
+        (round, false),
+    ];
+    let bounds = [p.round(&joined, true), p.bound(small, false)];
+    p.face(&bounds, sphere, true);
+    let volume = 500.0 * PI / 3.0 - cap(5.0, 4.0) - cap(5.0, 5.0 - 4.9) - cap(5.0, 5.0 - low);
+    (p.file(1e-5), volume)
+}
+
+/// The rim the new seam meets away from any vertex is split there, and the face goes on with its
+/// two parts, not with the edge that is no more.
+#[test]
+fn a_ball_whose_seam_splits_a_rim_is_the_ball_less_its_caps() {
+    let axes = AXES.map(|(_, z, x)| (vec(z), vec(x)));
+    all_sound(axes.into_iter().chain(directions()).map(|axes| {
+        let (text, volume) = ball_with_a_hidden_vertex(axes);
+        (
+            format!("axis {:?}", axes.0),
+            text,
+            volume,
+            millionth(volume),
+        )
+    }));
+}
+
 /// Each body of scx#417 written and read back is the same body.
 #[test]
 fn the_balls_and_the_ring_are_written_and_read_back() {
