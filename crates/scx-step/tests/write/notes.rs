@@ -919,3 +919,123 @@ fn a_note_on_a_deeply_nested_feature_is_read() {
     let on = NoteOn::Items(vec![FileItem::Face(face)]);
     assert_eq!(got.parts[0].pmi.notes, [Note::new("x", on)]);
 }
+
+/// A feature whose components, items or a note's text the file refers to but does not have, or
+/// leaves out where one has to be, is not all there: the note is skipped, and not on the rest or
+/// on the whole part.
+#[test]
+fn a_note_that_refers_to_what_the_file_lacks_is_skipped() {
+    let (text, pds, rep, [face, other]) = plain();
+    let good = format!(
+        "#90001=PROPERTY_DEFINITION('semantic text',$,#90010);\n\
+         #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=REPRESENTATION('',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n\
+         #90011=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90012=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90011,#{rep},#{face});\n"
+    );
+    let group =
+        format!("#90010=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n");
+    let feature = format!("#90010=DATUM_FEATURE('',$,#{pds},.T.);\n");
+    let part = "#90013=SHAPE_ASPECT_RELATIONSHIP('',$,#90010,#90011);\n";
+    let usage = |items: &str| {
+        format!(
+            "#90010=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+             #90014=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#90010,#{rep},{items});\n"
+        )
+    };
+    let broken = |to: &str| format!("#90015=SHAPE_ASPECT_RELATIONSHIP('',$,#90010,{to});\n");
+    let set = |items: &str| usage(&format!("SET_REPRESENTATION_ITEM(({items}))"));
+    let cases = [
+        group.clone() + &broken("#99999"),
+        group.clone() + &broken("$"),
+        group.clone() + part + &broken("#99999"),
+        group.clone() + part + &broken("$"),
+        feature + &broken("#99999"),
+        set(&format!("#{face},#99999")),
+        set(&format!("#{face},$")),
+        usage("$"),
+        group.clone() + part + "#90016=PROPERTY_DEFINITION_REPRESENTATION(#90001,$);\n",
+        group.clone() + part + "#90016=PROPERTY_DEFINITION_REPRESENTATION(#90001,#99999);\n",
+    ];
+    for case in cases {
+        let got = read_pmi(
+            &parse(&with(&text, &(good.clone() + &case)))
+                .unwrap()
+                .exchange,
+        );
+        let notes: usize = got.parts.iter().map(|p| p.pmi.notes.len()).sum();
+        assert_eq!(notes, 0, "{case}");
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert!(
+            skipped.contains(&(90_001, &Skip::Broken)),
+            "{case} {skipped:?}"
+        );
+    }
+    for case in [group + part, set(&format!("#{face},#{other}"))] {
+        let got = read_pmi(
+            &parse(&with(&text, &(good.clone() + &case)))
+                .unwrap()
+                .exchange,
+        );
+        assert_eq!(got.skipped, vec![], "{case}");
+        assert_eq!(got.parts[0].pmi.notes.len(), 1);
+    }
+}
+
+/// Every record on a feature of several aspects is skipped where the file lacks one of them: a
+/// tolerance, a dimension or a pattern on the others alone would be another requirement.
+#[test]
+fn a_record_on_a_feature_that_lacks_a_component_is_skipped() {
+    let (bodies, pmi) = every_kind();
+    let text = export(&bodies, pmi).unwrap().into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let whole = read_pmi(&ex);
+    assert_eq!(whole.skipped, vec![]);
+    let related: std::collections::BTreeSet<u64> = named(&ex, "SHAPE_ASPECT_RELATIONSHIP")
+        .iter()
+        .filter_map(|(_, e)| e.params()[2].as_ref_id())
+        .collect();
+    let groups: Vec<u64> = ["COMPOSITE_SHAPE_ASPECT", "COMPOSITE_GROUP_SHAPE_ASPECT"]
+        .iter()
+        .flat_map(|n| named(&ex, n))
+        .map(|(id, _)| id)
+        .filter(|id| related.contains(id))
+        .collect();
+    assert!(!groups.is_empty());
+    let more: String = (90_000..)
+        .zip(&groups)
+        .map(|(id, g)| format!("#{id}=SHAPE_ASPECT_RELATIONSHIP('',$,#{g},#99999);\n"))
+        .collect();
+    let got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+    let records = |p: &Pmi<FileItem>| p.dimensions.len() + p.tolerances.len() + p.datums.len();
+    let broken = got.skipped.iter().filter(|s| s.why == Skip::Broken).count();
+    assert!(broken >= groups.len(), "{:?}", got.skipped);
+    assert!(records(&got.parts[0].pmi) < records(&whole.parts[0].pmi));
+}
+
+/// The items of a datum feature's `DATUM`s are more than 32 bits count, and past the limit on
+/// every target.
+#[test]
+fn items_whose_number_is_past_32_bits_are_past_the_limit() {
+    const LONG: usize = 1 << 16;
+    let (text, pds, rep, [face, _]) = plain();
+    let list = vec![format!("#{face}"); LONG].join(",");
+    let mut more = format!(
+        "#90001=PROPERTY_DEFINITION('semantic text',$,#90005);\n\
+         #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=REPRESENTATION('',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n\
+         #90005=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+         #90006=SHAPE_ASPECT_RELATIONSHIP('',$,#90005,#90007);\n\
+         #90007=DATUM_FEATURE('',$,#{pds},.T.);\n\
+         #90008=DATUM('',$,#{pds},.F.,'');\n\
+         #90009=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#90008,#{rep},SET_REPRESENTATION_ITEM(({list})));\n"
+    );
+    for id in 100_000..=100_000 + LONG {
+        more += &format!("#{id}=SHAPE_ASPECT_RELATIONSHIP('',$,#90007,#90008);\n");
+    }
+    let got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+    let why = got.skipped.iter().find(|s| s.entity == 90_001).unwrap();
+    assert_eq!(why.why, Skip::TooManyNotes);
+}
