@@ -22,7 +22,10 @@
 //! whatever its section and whatever holds its sides (private `straight`, PF9031). On a round wall text raised
 //! over any other opening is refused ([`EmbossCause::OpeningNotStraight`]), and so is one cut off where it is not
 //! decided whether there is an opening ([`EmbossCause::OpeningUndecided`]); on a flat wall its cut stands
-//! square to the wall.
+//! square to the wall. A tapered round opening goes on along its cone (private `tapered`, PF9112), and is refused
+//! where that would close ([`EmbossCause::OpeningCloses`]) or meet another opening
+//! ([`EmbossCause::OpeningMeets`]). A keyway that runs out through an end of a round wall goes on straight too
+//! (private `channel`, PF9114).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -73,18 +76,19 @@ pub const DEPTH: core::ops::RangeInclusive<f64> = 1e-6..=1e6;
 pub const MAX_PROFILES: usize = 4096;
 /// The largest coordinate (mm) of the picked point.
 pub const MAX_COORD: f64 = 1e9;
+mod channel;
 mod clip;
 mod footprint;
 mod opening;
 mod rims;
 mod slab;
 mod straight;
+mod tapered;
 mod under;
 pub mod wrap;
 use clip::{From, Labels, traced};
 use footprint::{Placed, Unread};
-use opening::Around;
-use slab::{Lies, Slab};
+use slab::{Flare, Lies, Slab};
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
     infer_cylinder_emboss,
@@ -150,6 +154,26 @@ pub enum EmbossCause {
     /// the rod), so there is no way for it to go on through the
     /// added height: square to the wall its sides would flare off the opening's own.
     OpeningNotStraight {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face of the opening's side.
+        face: FaceId,
+        /// A point of the cut.
+        at: Point3,
+    },
+    /// Raised, a profile is cut off by a tapered opening whose cone comes to its apex inside the profile's
+    /// height: it would close under the text's top.
+    OpeningCloses {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face of the opening's side.
+        face: FaceId,
+        /// A point of the cut.
+        at: Point3,
+    },
+    /// Raised, a profile is cut off by a tapered opening whose cone runs into another opening of the wall
+    /// inside the profile's height.
+    OpeningMeets {
         /// The profile (from 1).
         profile: usize,
         /// The face of the opening's side.
@@ -283,6 +307,8 @@ impl Caused for EmbossCause {
             Self::PatchChoice { .. }
             | Self::OpeningNotStraight { .. }
             | Self::OpeningUndecided { .. }
+            | Self::OpeningCloses { .. }
+            | Self::OpeningMeets { .. }
             | Self::CrossesEdge { .. }
             | Self::OtherTurn { .. }
             | Self::Unsettled { .. }
@@ -311,6 +337,8 @@ impl Caused for EmbossCause {
             Self::Unattached { .. } => "unattached",
             Self::OpeningNotStraight { .. } => "opening_not_straight",
             Self::OpeningUndecided { .. } => "opening_undecided",
+            Self::OpeningCloses { .. } => "opening_closes",
+            Self::OpeningMeets { .. } => "opening_meets",
             Self::NoWall => "no_wall",
             Self::AmbiguousWall => "ambiguous_wall",
             Self::WallShape => "wall_shape",
@@ -808,15 +836,16 @@ pub fn emboss(
             cuts.entry(by).or_insert(at);
         }
         if e.depth > 0.0
-            && let Some((&face, &at, around)) = cuts
+            && let Some((&face, &at, why)) = cuts
                 .iter()
                 .find_map(|(by, at)| Some((by, at, slab.flared.get(by)?)))
         {
             let profile = i + 1;
-            let cause = if *around == Around::Opening {
-                EmbossCause::OpeningNotStraight { profile, face, at }
-            } else {
-                EmbossCause::OpeningUndecided { profile, face, at }
+            let cause = match why {
+                Flare::NotStraight => EmbossCause::OpeningNotStraight { profile, face, at },
+                Flare::Undecided => EmbossCause::OpeningUndecided { profile, face, at },
+                Flare::Closes => EmbossCause::OpeningCloses { profile, face, at },
+                Flare::Meets => EmbossCause::OpeningMeets { profile, face, at },
             };
             return Err(fail(Stage::Make, cause));
         }

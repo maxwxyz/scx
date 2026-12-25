@@ -121,6 +121,18 @@ pub(super) fn drift(s: &Surface, way: Vec3, reach: f64) -> Option<f64> {
     bound.is_finite().then_some(bound)
 }
 
+/// Whether `s` is ruled by lines that may fan out from one another: a cone, or a net of one straight span one
+/// way.
+pub(super) fn fans(s: &Surface) -> bool {
+    match s {
+        Surface::Cone(_) => true,
+        Surface::Nurbs(n) => [ParamAxis::V, ParamAxis::U]
+            .into_iter()
+            .any(|axis| counts(n, axis).0 == 2),
+        _ => false,
+    }
+}
+
 fn held(v: Vec3) -> Vec3<Ivl> {
     v.map(Ivl::from)
 }
@@ -218,6 +230,41 @@ impl Section {
         let mut parts = Vec::new();
         for (e, by, ahead) in walk(body, rim)? {
             parts.extend(images(body, e, by, ahead, &frame, zone)?);
+        }
+        Some(Self { frame, parts })
+    }
+
+    /// The section across `way` of an opening that runs out through the wall's ends: each of `chains` a stretch
+    /// of its rim from one end to another, and between them it is closed past the ends, by the step to there
+    /// from the chain's last point.
+    pub(super) fn open(
+        body: &Brep,
+        chains: &[(Vec<(Edge<'_>, FaceId, bool)>, Vec3)],
+        (way, x): (Vec3, Vec3),
+        zone: f64,
+    ) -> Option<Self> {
+        let ends = |&(e, _, ahead): &(Edge<'_>, FaceId, bool)| {
+            let (a, b) = (e.start().point(), e.end().point());
+            if ahead { [a, b] } else { [b, a] }
+        };
+        let frame = Frame::new(ends(chains.first()?.0.first()?)[0], way, x)?;
+        let (x, y) = (Vec3::from(frame.x()), Vec3::from(frame.y()));
+        let flat = |p: Point3| {
+            let w = p - frame.origin();
+            Point2::new(w.dot(x), w.dot(y))
+        };
+        let mut parts = Vec::new();
+        for (k, (chain, past)) in chains.iter().enumerate() {
+            for &(e, by, ahead) in chain {
+                parts.extend(images(body, e, by, ahead, &frame, zone)?);
+            }
+            let (next, _) = chains.get((k + 1) % chains.len())?;
+            let (from, to) = (ends(chain.last()?)[1], ends(next.first()?)[0]);
+            let corners = [from, from + *past, to + *past, to].map(flat);
+            parts.extend(corners.windows(2).filter_map(|w| match w {
+                [a, b] => Some(Part::Line([*a, *b])),
+                _ => None,
+            }));
         }
         Some(Self { frame, parts })
     }
