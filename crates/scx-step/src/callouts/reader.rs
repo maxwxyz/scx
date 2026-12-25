@@ -426,6 +426,8 @@ impl<'a> Graph<'a> {
                 }
             }
         }
+        // A file of several data sections has its ids in the order of each.
+        g.planes.sort_unstable();
         g
     }
 

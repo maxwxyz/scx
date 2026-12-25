@@ -553,6 +553,39 @@ fn a_repositioned_surface_set_is_read_where_it_is_put() {
     }
 }
 
+/// The planes of a file of two data sections are in the order of their ids.
+#[test]
+fn planes_of_several_data_sections_are_in_id_order() {
+    let plane = |id: u64| {
+        format!(
+            "#{id}=ANNOTATION_PLANE('',(),#{},());\n#{}=PLANE('',#9);\n",
+            id + 1,
+            id + 1
+        )
+    };
+    let whole = file(
+        AP242,
+        MM,
+        "#9=AXIS2_PLACEMENT_3D('',#10,$,$);\n#10=CARTESIAN_POINT('',(0.,0.,0.));\n",
+    );
+    let text = scx_p21::write(&whole).unwrap();
+    let text = text.replacen("DATA;", &format!("DATA('one',('{AP242}'));"), 1);
+    let (first, end) = text.split_at(text.rfind("ENDSEC;").unwrap());
+    let text = format!(
+        "{first}{}#50=DRAUGHTING_MODEL('',(#100,#200,#300),#5);\nENDSEC;\nDATA('two',('{AP242}'));\n{}{}{end}",
+        plane(300),
+        plane(100),
+        plane(200)
+    );
+    let r = read(
+        &scx_p21::parse(&text).unwrap().exchange,
+        &ReadOptions::default(),
+    );
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let ids: Vec<_> = r.planes.iter().map(|p| p.entity).collect();
+    assert_eq!(ids, [100, 200, 300]);
+}
+
 /// A link and a placeholder written as complex instances read as simple ones do.
 #[test]
 fn complex_links_and_placeholders_read() {
