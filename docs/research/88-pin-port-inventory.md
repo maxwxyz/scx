@@ -167029,3 +167029,30 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+## PF9047 as built (2026-12-25): a round that has outgrown the arc beside its edge rolls on the face beyond
+
+- **Case.** A prism on a 20 x 20 square whose corner is cut by an arc r 5 about (5, 3), tangent to the side `x = 0`, its edge at
+  (1, 0) rounded. solidcore builds every size asked from 3 to 19.9; scx refused from 4 on, naming 2.99.
+- **Cause.** `tangent_roll::decide` reads the ball's contact on the two faces' surfaces at the edge's middle and rolls a side whose
+  contact is off its face. Past r 4 no ball touches the arc's cylinder from inside and the floor, so there was no contact to read
+  and no side rolled. 2.99 is the arc's height less the margin: where the rail leaves the arc, not where the round stops building.
+- **Cure.** `tangent_roll::past_unmet`, the pin's `supports_past_unmet_strip`: with no contact at the middle, the ball is solved on
+  the face beyond each smooth far edge and the other face. It rolls where its foot is on that face at the pin's sections, the face's
+  offset does not fold, and its foot on the face kept is on that face's side of the edge (on the face where it has a smooth far
+  edge too). The pin asks planes and rolls one side;
+  here any faces that carry the ball, and both sides where neither rolls alone. That the ball does not cut into the arc is shown in
+  the function's doc for an arc of a circle. Off prismatic faces the roll is sampled, `Owed::RollSections`, as before.
+  A far edge that ends on the asked edge is left out: the sections do not cross the face to reach it. (The rim of a corner round, the
+  round as large as the corner: the ball stands still there, and rolling it lost eight corpus builds under Sample.)
+- **The size named.** A size named has been built, but `TooLarge` said "it builds up to" it and `IntoThePart` "the largest size that
+  fits", which is false: here 1.49 is named where a chamfer of 13 builds, and a plain cube of 10 refused at 20 names 10 where 10.1
+  builds, right by hand (509.95 taken). Both now say that the size builds and that a larger one may too. The numbers are unchanged.
+  Tried and dropped: naming none where a larger size builds. It took the name from 43 tests' refusals, 27 of them within the fit
+  margin and 16 with a larger size that builds.
+- **Left.** An equal chamfer over about 2.5 of the arc's radius is refused (naming 1.49):
+  its first station has no foot past half the arc's circle. solidcore has none of those checked right (docs/12
+  `chamfer-past-a-tangent-arc-doubled`).
+- **Left, beyond the pin.** The same section turned about an axis (a disc r 30, its rim round of 5 cut 2 above its foot) is refused from
+  3.1 on, here and by solidcore; 2.99, named from 4, is the largest there.
+- **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`: the prism and its NURBS twin, an arc on both sides, and the size named.

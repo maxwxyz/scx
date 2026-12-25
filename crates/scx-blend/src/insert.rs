@@ -2332,8 +2332,8 @@ impl fmt::Display for InsertError {
             Self::BreaksThrough(b) => write!(f, "{} breaks through the wall behind it", b.by()),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
-                "the size asked along the edge is too large; it builds up to {fits} mm \
-                 (rows BL42, BL43)"
+                "the size asked along the edge is too large; {fits} mm builds, and a larger \
+                 size may too (rows BL42, BL43, PF9047)"
             ),
             Self::TooLarge { .. } => write!(
                 f,
