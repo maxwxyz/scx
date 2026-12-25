@@ -109,20 +109,20 @@ pub(super) fn quantity(ex: &Exchange, id: u64, e: &Instance) -> Result<Option<Us
     };
     let measure = reference(id, p, at)?;
     let m = entity(ex, measure)?;
-    let own = units::measure_record(m).map(|p| (p, 0));
-    // A simple measure item has its name before the two.
-    let (p, at) = own
-        .or_else(|| Some((m.record("MEASURE_REPRESENTATION_ITEM")?, 1)))
-        .ok_or_else(|| not_a(ex, measure, "a measure with its unit"))?;
-    let written = p.get(at);
+    let p =
+        units::measure_record(m).ok_or_else(|| not_a(ex, measure, "a measure with its unit"))?;
+    // A measure item has its name before the two.
+    let at = usize::from(!m.is_complex() && m.has("MEASURE_REPRESENTATION_ITEM"));
+    let written = p.first();
     let value = written
         .and_then(Param::as_f64)
         .filter(|x| *x > 0.0)
         .ok_or_else(|| bad(measure, at, "a finite number above zero"))?;
-    let unit = match p.get(at + 1) {
+    let unit = match p.get(1) {
         None | Some(Param::Unset | Param::Derived) => None,
-        Some(_) => {
-            let unit = reference(measure, p, at + 1)?;
+        Some(unit) => {
+            let unit =
+                (unit.as_ref_id()).ok_or_else(|| bad(measure, at + 1, "an entity reference"))?;
             entity(ex, unit).map(|_| Some(unit))?
         }
     };

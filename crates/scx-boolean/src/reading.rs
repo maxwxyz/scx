@@ -16,7 +16,8 @@
 //! of both faces ([`CurveBound::ToSurfaces`]). The nearest-point map from the net to the
 //! surface read moves no point by more than the bound, so it covers all of that surface but a
 //! strip that wide along the net's rim, and each point it covers has the net within the
-//! bound.
+//! bound. Past the rim there is no net: a section that ends at a merged point there is farther
+//! off it, which stage 5 records on the edge (`Build::past_rims`, row PF8605).
 
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
@@ -127,8 +128,9 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    /// What is proved of its curves, their distance from each face; `None` where the surfaces
-    /// read are the faces' own. How far a crossing of two faces read as planes is, which is more,
+    /// What is proved of its curves, their distance from each face up to its net's rim; `None`
+    /// where the surfaces read are the faces' own. How far one runs past a rim stage 5 adds
+    /// (`Build::past_rims`, row PF8605). How far a crossing of two faces read as planes is, which is more,
     /// stage 5 writes on the edge (`Build::read_shift`, row PF8316).
     pub(crate) fn bound(&self) -> Option<CurveBound> {
         let [a, b] = self.gaps;
@@ -380,7 +382,7 @@ impl Readings {
     /// Where the faces meet, in closed form, a NURBS face read as the plane or cylinder it
     /// is. `None` where neither is a NURBS face, one is neither, the pair has no closed form,
     /// or the overlap of the surfaces read has no polygon in a net's uv (see [`own_uv`]): the
-    /// general intersector is then asked.
+    /// general intersector is then asked. `beyond` as the closed form takes it.
     ///
     /// # Errors
     ///
@@ -388,7 +390,7 @@ impl Readings {
     pub(crate) fn intersect(
         &mut self,
         ops: Operands<'_>,
-        faces: [Face<'_>; 2],
+        (faces, beyond): ([Face<'_>; 2], scx_ssi::analytic::Beyond<'_>),
         [ua, ub]: [&Extent2d; 2],
         acc: [Option<Accuracy>; 2],
         budget: &mut Budget,
@@ -413,13 +415,15 @@ impl Readings {
             widened(acc_a, ga)?.unwrap_or(Accuracy::ZERO),
             widened(acc_b, gb)?.unwrap_or(Accuracy::ZERO),
         ];
-        let Closed::Solved(met) = ops.closed_form(
+        let Closed::Solved(met) = ops.closed_form_lens(
             [a.surface, b.surface],
             [a.over, b.over],
             Some(wide[0]),
             Some(wide[1]),
             // A read surface (a net read as a plane) has no rim of its own here.
             scx_ssi::analytic::Rims::default(),
+            scx_ssi::analytic::ThinLens::Touch,
+            beyond,
         )?
         else {
             return Ok(None);

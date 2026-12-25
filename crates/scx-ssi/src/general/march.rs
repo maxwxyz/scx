@@ -113,7 +113,8 @@
 //!   over the span's uv box and the pcurve's Bézier derivatives (where a knot line inside
 //!   the box leaves the surface less than three times differentiable, the order-two form
 //!   `delta^2 / 8 (sup |e''| + sup |H''|)`); a knot line the ends straddle is first cut by a
-//!   vertex solved on it;
+//!   vertex solved on it, which takes the place of one so near that its own place would
+//!   bend the span between them (`March::sliver`);
 //! - its distance to the intersection: a parametric Krawczyk test on the four offsets of
 //!   the pcurves' points, `S_A - S_B = 0` and `n . ((S_A + S_B) / 2 - c(t)) = 0` (`n` the
 //!   chord's direction, or the ends' tangents' where the chord is too short to have one),
@@ -7595,6 +7596,84 @@ mod seam_close_tests {
         }
     }
 
+    /// Row PF9141: the plane `z = 0` through the centre of a sphere of radius 5 whose axis leans,
+    /// its extent one turn from `from`, so that the sphere's knot at 0 or at 1 lies `4e-14` of a
+    /// turn inside the seam the loop is seeded on. The end beside the knot is put on it, and the
+    /// loop's other end was put on the same line, a turn away from where it stands: the last span
+    /// ran the whole turn back, and was split to the resolution under the sampled rule.
+    #[test]
+    fn a_loop_from_a_seam_a_rounding_off_a_knot_goes_round_once() {
+        let x = Vec3::new(1.0, 0.2, 0.0);
+        let lean = Frame::new(Point3::ORIGIN, Vec3::new(0.3, -0.4, 0.86), x).unwrap();
+        let ball = Sphere::new(lean, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let level = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let ex = Vec3::from(level.x());
+        let ey = Vec3::from(level.z()).cross(ex);
+        let level = Surface::Plane(Plane::new(level));
+        let flat = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+        for from in [0.0, -4e-14, 4e-14] {
+            let turn = Extent2d::from_bounds(from, 0.0, from + 1.0, 1.0).unwrap();
+            // where the seam's meridian, from the pole below to the one above, is level
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if ball.point(Point2::new(from, mid)).z < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let on = Point2::new(from, 0.5 * (lo + hi));
+            let at = ball.point(on);
+            let foot = {
+                let v = at - Point3::ORIGIN;
+                Point2::new(v.dot(ex), v.dot(ey))
+            };
+            for rule in [Rule::SAMPLED, Rule::CERTIFIED] {
+                let seed = Seed::found(at, [foot, on], super::super::loops::Site::Interior);
+                // 119 steps round, each span tested once or twice
+                let mut budget = Budget::new(2_000);
+                let got = march(
+                    [&level, &ball],
+                    [&flat, &turn],
+                    &[seed],
+                    &[],
+                    &[],
+                    &[],
+                    1e-5,
+                    1e-9,
+                    Some(Length::from_mm(1e-6)),
+                    None,
+                    false,
+                    rule,
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("from {from:e}: {e:?}"));
+                let (mut long, mut gone) = (0.0, 0.0);
+                for b in &got.branches {
+                    let mut ks = b.curve.knots().to_vec();
+                    ks.dedup();
+                    let p = |t: f64| {
+                        let [x, y, z] = b.curve.point(t, Approach::Above).unwrap();
+                        Point3::new(x, y, z)
+                    };
+                    for w in ks.windows(2) {
+                        long += p(w[0]).distance(p(w[1]));
+                        gone += (b.pcurves[1].point(w[1]).x - b.pcurves[1].point(w[0]).x).abs();
+                    }
+                }
+                let once = 10.0 * core::f64::consts::PI;
+                assert!((gone - 1.0).abs() < 1e-9, "from {from:e}: {gone} turns");
+                assert!(
+                    long < once + 1e-6 && long > 0.99 * once,
+                    "from {from:e}: {long}"
+                );
+            }
+        }
+    }
+
     /// Row PF8339: a cylinder and a cone about one axis cross in a circle of radius 10, their
     /// seams `gap` apart along it. The loop is seeded on the cylinder's seam, just before the
     /// cone's or just past it. Just past, the walk met its start again before it was moved across
@@ -9128,5 +9207,116 @@ mod start_tests {
         let got = run([out(1.0), out(0.4)]);
         assert_eq!((got.branches.len(), got.fruitless.len()), (1, 0));
         assert_eq!(refused_at(&got, &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod sliver_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+    use super::*;
+    use scx_num::fmath::sin_cos;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::{Cylinder, Plane};
+
+    /// The run of vertices near the angles `at` on the unit circle a cylinder and a plane meet in, each
+    /// found from where the surfaces stand its second number apart, certified under `rule`. The
+    /// cylinder has a knot line at the quarter turn.
+    fn certified(rule: Rule, at_angles: &[(f64, f64)]) -> Vec<Vert> {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let at = |h: f64| Frame::new(Point3::new(0.0, 0.0, h), z, x).unwrap();
+        let wall = Cylinder::new(at(-1.0), Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (wall, flat) = (Surface::Cylinder(wall), Surface::Plane(Plane::new(at(0.0))));
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let over_wall = Extent2d::from_bounds(0.0, 0.0, 2.0 * quarter, 2.0).unwrap();
+        let over_flat = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(
+            [&wall, &flat],
+            [&over_wall, &over_flat],
+            &[],
+            6.25e-7,
+            1e-5,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let found = |m: &mut March<'_, '_>, angle: f64, gap: f64| {
+            let (s, c) = sin_cos(angle);
+            let fix = Fix::Plane {
+                x0: Point3::new(c, s, 0.0),
+                n: Vec3::new(-s, c, 0.0),
+            };
+            let uv = [Point2::new(angle, 1.0 + gap), Point2::new(c, s)];
+            let Corr::Done(st) = m.correct(uv, fix) else {
+                panic!("no point at {angle}");
+            };
+            let fr = frame(&st).unwrap();
+            March::vert(&st, &fr, if fr.t.x < 0.0 { 1.0 } else { -1.0 })
+        };
+        m.rule = rule;
+        let run = at_angles
+            .iter()
+            .map(|&(angle, gap)| found(&mut m, angle, gap));
+        let run = run.collect();
+        m.certify(run, false).unwrap().0
+    }
+
+    /// A run on the unit circle a cylinder and a plane meet in, one of its vertices 1e-4 short of
+    /// the cylinder's knot line at a quarter turn, or past it, found from where the surfaces stand
+    /// 1.5e-7 apart, within the corrector's bar (row PF8847). The line's cut takes that vertex's
+    /// place: every span proves and bends as the circle does, by 1 (45 beside that vertex where
+    /// it stays). A vertex 0.02 off the line stays beside the cut.
+    #[test]
+    fn a_vertex_a_sliver_off_a_knot_line_gives_way_to_the_cut() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (off, spans) in [(-1e-4, 2), (1e-4, 2), (-0.02, 3), (0.02, 3)] {
+            let run = certified(
+                Rule::CERTIFIED,
+                &[
+                    (quarter - 0.05, 0.0),
+                    (quarter + off, 1.5e-7),
+                    (quarter + 0.05, 0.0),
+                ],
+            );
+            assert_eq!(run.len(), spans + 1, "off {off}");
+            assert!(
+                run.iter().any(|v| v.uv[0].x.to_bits() == quarter.to_bits()),
+                "off {off}: no vertex on the line"
+            );
+            for w in run.windows(2) {
+                let l = span_length(w[0].p, w[0].t, w[1].p, w[1].arriving().t);
+                let span = Hermite::new(w[0].p, w[0].t, w[1].p, w[1].arriving().t);
+                for end in [0.0, 1.0] {
+                    let bend = span.derivs(end).1.length() / (l * l);
+                    assert!((bend - 1.0).abs() < 1e-2, "off {off}: {bend} at {end}");
+                }
+            }
+        }
+    }
+
+    /// The span run on to the cut is proved again, not taken as it was (row PF8847, t2 1295G): with a
+    /// vertex 0.0007 off the quarter turn and a far end the span beyond just reaches, that span no longer
+    /// passes once it starts at the cut and is split, on either side and under either rule.
+    #[test]
+    fn a_span_run_on_to_a_knot_line_s_cut_is_split_where_it_no_longer_passes() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (rule, far) in [(Rule::CERTIFIED, 0.0845), (Rule::SAMPLED, 0.1155)] {
+            for side in [1.0, -1.0] {
+                let near = quarter + side * 0.0007;
+                let mut at = [
+                    (quarter - side * 0.025, 0.0),
+                    (near, 0.0),
+                    (quarter + side * far, 0.0),
+                ];
+                at.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let alone = certified(rule, if side > 0.0 { &at[1..] } else { &at[..2] });
+                assert_eq!(alone.len(), 2, "far {far}, side {side}: passes alone");
+                let run = certified(rule, &at);
+                let angles: Vec<f64> = run.iter().map(|v| v.uv[0].x).collect();
+                assert_eq!(angles.len(), 4, "far {far}, side {side}: {angles:?}");
+                assert!(angles.iter().any(|a| a.to_bits() == quarter.to_bits()));
+                assert!(angles.iter().all(|a| (a - near).abs() > 1e-4), "{angles:?}");
+            }
+        }
     }
 }

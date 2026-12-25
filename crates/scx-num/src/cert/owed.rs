@@ -193,6 +193,7 @@ owed_kinds! {
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
     KeptSpan = 240, "kept_span", "none", pending;
+    StationAxis = 72, "station_axis", "crates/kernel-solidcore/src/loft_rails.rs::unfolded", pending;
     TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
@@ -238,4 +239,5 @@ owed_kinds! {
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
     OtherWallGap = 113, "other_wall_gap", "none", pending;
     RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
+    OneTouchHeld = 234, "one_touch_held", "none", decision;
 }

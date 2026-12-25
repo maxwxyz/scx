@@ -122,6 +122,10 @@ pub struct Leave {
     /// How far outside the surface across the rail passes at its nearest, where the two are not
     /// proved to meet (row `PF6353`, [`Leave::contact`]).
     pub(crate) contact: Option<[f64; 2]>,
+    /// Where the rail's run ends, outside [`Leave::t`]: the spine's end or a turn of the rail
+    /// that a sampled crossing stands beside by its feet's rounding (row `PF6966`,
+    /// [`Leaver::beside`]). `None` where the run ends in the window.
+    pub(crate) beside: Option<f64>,
 }
 
 impl Leave {
@@ -218,7 +222,8 @@ impl Leave {
     }
 
     /// The distance from [`Leave::point`] to [`Leave::on_edge`], rounded up: within
-    /// [`Leave::bound`] plus the edge's accuracy.
+    /// [`Leave::bound`] plus the edge's accuracy. Where the rail's run ends beside a sampled
+    /// crossing (row `PF6966`), with the distance from there to [`Leave::point`] added.
     #[must_use]
     pub const fn gap(&self) -> f64 {
         self.gap
@@ -378,6 +383,7 @@ pub(crate) fn leaves_read(
             slight: false,
             owed: None,
             contact: None,
+            beside: None,
         });
     }
     Ok(out)
@@ -431,7 +437,7 @@ fn at_far_end(
         return Ok(None);
     };
     let zone = body.resolution().zone().mm();
-    let candidates = candidates(body, run.sole(), face)?;
+    let candidates = candidates_beside(body, &run.along(body)?, face)?;
     // the edge beside the rail, both ends of it, and its end the rail runs on to
     let far_end = candidates.iter().find_map(|c| {
         c.curve
@@ -485,9 +491,7 @@ fn at_far_end(
     }
     let lv = Leaver {
         body,
-        end_vertex: body
-            .edge(run.sole())
-            .and_then(|x| [x.start().id(), x.end().id()].get(end).copied()),
+        end_vertex: (run.pieces().ends(body)).and_then(|x| x.get(end).copied()),
         run,
         blend: run.blend(),
         j,
@@ -500,11 +504,7 @@ fn at_far_end(
             Approach::Below
         },
     };
-    let root = Root {
-        t: found.t,
-        point: found.point,
-        bound: found.bound,
-    };
+    let root = Root::at(found.t, found.point, found.bound);
     let mut best = None;
     lv.offer(&mut best, k, c, root, end, budget, stop)?;
     Ok(best.map(|best| Leave {
@@ -523,6 +523,7 @@ fn at_far_end(
         slight: false,
         owed: None,
         contact: found.contact.map(|c| [c.lo, c.hi]),
+        beside: None,
     }))
 }
 
@@ -608,6 +609,23 @@ struct Root {
     t: Ivl,
     point: Point3,
     bound: f64,
+    /// Where the rail's run ends beside the crossing and how far the rail's point there stands
+    /// from `point`, at a sampled crossing with the spine's end or a turn of the rail just beside
+    /// its window ([`Leaver::beside`]). No part of the crossing: which edge and vertex it is on,
+    /// and which crossing comes first, are read from the window, the point and the bound.
+    beside: Option<(f64, f64)>,
+}
+
+impl Root {
+    /// A crossing with nothing read beside it.
+    const fn at(t: Ivl, point: Point3, bound: f64) -> Self {
+        Self {
+            t,
+            point,
+            bound,
+            beside: None,
+        }
+    }
 }
 
 /// The first certified crossing so far: its candidate, root, point and bound, and its
@@ -830,7 +848,7 @@ fn leave_read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
-    let e = run.sole();
+    let e = run.lead();
     let face_id = run
         .faces()
         .get(j)
@@ -841,18 +859,17 @@ fn leave_read(
         .supports()
         .get(j)
         .ok_or(TraceError::NotTwoFaces { edge: e })?;
-    let mut candidates = candidates(body, e, face_id)?;
+    let mut candidates = candidates_beside(body, &run.along(body)?, face_id)?;
     // the face's own sharp seams, listed after its edges onto other faces (row PF1930)
-    let sharp: Vec<(usize, [(usize, f64); 2])> = seam::sharp(body, e, face_id, support.surface())
-        .into_iter()
-        .map(|s| {
-            candidates.push(s.candidate);
-            (candidates.len() - 1, s.isos)
-        })
-        .collect();
-    let end_vertex = body
-        .edge(e)
-        .and_then(|x| [x.start().id(), x.end().id()].get(end).copied());
+    let sharp: Vec<(usize, [(usize, f64); 2])> =
+        seam::sharp(body, run.pieces(), face_id, support.surface())
+            .into_iter()
+            .map(|s| {
+                candidates.push(s.candidate);
+                (candidates.len() - 1, s.isos)
+            })
+            .collect();
+    let end_vertex = run.pieces().ends(body).and_then(|x| x.get(end).copied());
     let lv = Leaver {
         body,
         end_vertex,
@@ -1360,7 +1377,8 @@ fn leave_read(
         edge: c.edge,
         at,
         on_edge,
-        gap,
+        // the rail's end beside the crossing is as much farther from the edge's point
+        gap: root.beside.map_or(gap, |(_, moved)| up(gap + moved)),
         onto: c.onto,
         vertex,
         smooth: fenced.contains(&k),
@@ -1370,6 +1388,7 @@ fn leave_read(
             .held_along()
             .then_some(scx_num::cert::Owed::ChamferAlong),
         contact: None,
+        beside: root.beside.map(|(t, _)| t),
     })
 }
 
@@ -1378,10 +1397,10 @@ fn leave_read(
 /// spine point farther from the spine's at that end than the trace's bound and four of the
 /// edge's accuracies (row `PF1143`). A rail that leaves at or past its end vertex did not.
 fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool, TraceError> {
-    let e = run.sole();
-    let (_, [t0, t1]) = curve_of(body, e)?;
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let reach = run.bound() + 4.0 * accuracy(body, edge);
+    let e = run.along(body)?;
+    let (_, [t0, t1]) = e.curve(body)?;
+    let missing = || TraceError::NoEdge { edge: e.named() };
+    let reach = run.bound() + 4.0 * e.accuracy(body).ok_or_else(missing)?;
     let (own, short) = if end == 0 {
         (t0, a.min(b) > t0)
     } else {
@@ -1391,16 +1410,8 @@ fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool,
     Ok(short && spine.point(b).distance(spine.point(own)) > reach)
 }
 
-/// The boundary edges of face `face` other than `own`, with the surface across each.
-pub(crate) fn candidates(
-    body: &Brep,
-    own: EdgeId,
-    face: FaceId,
-) -> Result<Vec<Candidate<'_>>, TraceError> {
-    candidates_beside(body, &own.into(), face)
-}
-
-/// [`candidates`] of a link's edge: a pair passes over both its own.
+/// The boundary edges of face `face` other than the link's `own`, both of a pair, with the
+/// surface across each.
 pub(crate) fn candidates_beside<'a>(
     body: &'a Brep,
     own: &LinkEdge<'_>,
@@ -1409,7 +1420,7 @@ pub(crate) fn candidates_beside<'a>(
     listed(body, |e| own.covers(e), face)
 }
 
-/// [`candidates`], every boundary edge where `own` is `None`: the list a face's links share,
+/// [`candidates_beside`], every boundary edge where `own` is `None`: the list a face's links share,
 /// each passing over its own edge in it.
 pub(crate) fn candidates_of(
     body: &Brep,
@@ -1832,7 +1843,7 @@ impl<'l> Leaver<'_, 'l> {
                 else {
                     continue;
                 };
-                self.root_sampled(lic, c, form, w, budget)?
+                self.root_sampled(lic, c, form, w, budget, stop)?
             } else if proved {
                 self.root_first(c, form, ends, budget)?
             } else {
@@ -1849,7 +1860,7 @@ impl<'l> Leaver<'_, 'l> {
             let Some(c) = candidates.get(k) else { continue };
             // the Sample arm narrows the proved bracket at the rail's `f64` feet ([`sampled`])
             let root = if let Some(lic) = self.licence {
-                self.root_sampled(lic, c, form, window, budget)?
+                self.root_sampled(lic, c, form, window, budget, stop)?
             } else {
                 self.root(c, form, sa, sb, budget)?
             };
@@ -2004,7 +2015,7 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
-        let Root { t: _, point, bound } = root;
+        let Root { point, bound, .. } = root;
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
         let inv = c
@@ -2113,7 +2124,8 @@ impl<'l> Leaver<'_, 'l> {
         found: &Best,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
-        let Ok((_, ends)) = curve_of(self.body, self.run.sole()) else {
+        let link = self.run.along(self.body);
+        let Ok((_, ends)) = link.and_then(|e| e.curve(self.body)) else {
             return Ok(false);
         };
         let Some(&te) = ends.get(end) else {
@@ -2397,7 +2409,7 @@ impl<'l> Leaver<'_, 'l> {
         let t = self.newton(form, Ivl::new(lo.t(), hi.t()), slope, budget)?;
         let station = self.station(t.mid(), budget)?;
         let (point, bound) = self.reach(t, &station, &sweep, budget)?;
-        Ok(Root { t, point, bound })
+        Ok(Root::at(t, point, bound))
     }
 
     /// Row `PF5771` (t2 1218zzGM): the candidate's first crossing of the graph `form` from
@@ -2448,7 +2460,7 @@ impl<'l> Leaver<'_, 'l> {
         let t = self.newton(form, Ivl::new(lo, hi), slope, budget)?;
         let station = self.station(t.mid(), budget)?;
         let (point, bound) = self.reach(t, &station, &sweep, budget)?;
-        Ok(Root { t, point, bound })
+        Ok(Root::at(t, point, bound))
     }
 
     /// `g'` over the window `lo..hi` on this leaver's blend, with the rail's sweep there
@@ -2519,7 +2531,7 @@ impl<'l> Leaver<'_, 'l> {
             let t = lv.newton(form, t, d, budget)?;
             let station = lv.station(t.mid(), budget)?;
             let (point, bound) = lv.reach(t, &station, r, budget)?;
-            Ok::<_, TraceError>(Root { t, point, bound })
+            Ok::<_, TraceError>(Root::at(t, point, bound))
         };
         let near_part = Ivl::new(lo.t(), tj);
         let far_part = Ivl::new(tj, hi.t());
@@ -2531,11 +2543,11 @@ impl<'l> Leaver<'_, 'l> {
                 let b = read(&far, far_part, df, &rf, budget)?;
                 // one point for both parts: the near part's, its bound reaching the far's
                 let apart = up((b.point - a.point).length());
-                Ok(Some(Root {
-                    t: a.t.hull(b.t),
-                    point: a.point,
-                    bound: a.bound.max(up(apart + b.bound)),
-                }))
+                Ok(Some(Root::at(
+                    a.t.hull(b.t),
+                    a.point,
+                    a.bound.max(up(apart + b.bound)),
+                )))
             }
         }
     }

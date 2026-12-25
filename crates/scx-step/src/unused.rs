@@ -20,12 +20,17 @@
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
 //! document is used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
-//! [`Part::external_files`](crate::Part).
+//! [`Part::external_files`](crate::Part). A laminate table that is read, its layers, and what they
+//! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
+//! table only listed there is not.
 //!
 //! **A record is counted once, as the outermost thing it belongs to** among those counted here, of
 //! whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
 //! three annotations and three curve sets ([`Kinds::held`]).
+//!
+//! A `GENERAL_PROPERTY` is reported only where [`crate::attributes`] does not come to it: that
+//! reader goes by the associations, and lists itself what it leaves out of those.
 //!
 //! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
 //! validation or material, by name), a point a shape representation lists (a centroid for
@@ -39,6 +44,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
+use crate::attributes;
 use crate::pmi::standard_documents;
 use crate::report::ImportWarning;
 use crate::tessellated;
@@ -197,8 +203,9 @@ impl<'a> Group<'a> {
 }
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
-/// `files` the documents it gave as a part's external files, or found those by, and `meshes` its
-/// meshes with all they have, and the marks of the alternative shapes: the named groups
+/// `files` the documents it gave as a part's external files, or found those by, `meshes` its
+/// meshes with all they have, and the marks of the alternative shapes, and `layers` what the
+/// composite read takes or names of the laminate tables (`Parted::taken`): the named groups
 /// in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
@@ -206,9 +213,11 @@ pub(crate) fn warnings(
     taken: &BTreeSet<u64>,
     files: impl Iterator<Item = u64>,
     meshes: &BTreeSet<u64>,
+    layers: BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
-    kinds.documents.extend(files);
+    kinds.layers = layers;
+    kinds.read.extend(files);
     let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
@@ -270,8 +279,11 @@ struct Kinds<'a> {
     /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
-    /// The documents that are read: for a standard by the PMI read, or as a part's external file.
-    documents: BTreeSet<u64>,
+    /// The documents that are read, for a standard by the PMI read or as a part's external file,
+    /// and the general properties that the attribute reader takes ([`attributes::taken`]).
+    read: BTreeSet<u64>,
+    /// The laminate tables that are read, their layers and what gives those.
+    layers: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -289,18 +301,22 @@ impl<'a> Kinds<'a> {
             geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
-            documents: standard_documents(ex),
+            read: standard_documents(ex),
+            layers: BTreeSet::new(),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`] and [`Self::mapped`], in one pass over the file.
+    /// Fills [`Self::placed`], [`Self::mapped`] and [`Self::read`], in one pass over the file and,
+    /// where it has general properties, another over their links.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
+        let mut properties = false;
         for (_, e) in self.ex.instances() {
+            properties |= e.has("GENERAL_PROPERTY");
             if let Some(map) = e.record("REPRESENTATION_MAP") {
                 self.mapped.extend(map.get(1).and_then(Param::as_ref_id));
             }
@@ -338,6 +354,9 @@ impl<'a> Kinds<'a> {
         }
         let shape = |id: &u64| self.ex.get(*id).is_some_and(lists_shape);
         self.mapped.retain(|id| !own.contains(id) && shape(id));
+        if properties {
+            self.read.extend(attributes::taken(self.ex));
+        }
     }
 
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
@@ -346,13 +365,16 @@ impl<'a> Kinds<'a> {
         if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
             return (!taken.contains(&id)).then_some(Group::Bodies);
         }
+        if self.layers.contains(&id) {
+            return None;
+        }
         if let Some(placed) = self.placed.get(&id) {
             return Some(*placed);
         }
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.documents.contains(&id) => return None,
+                Some(Some(_)) if self.read.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}

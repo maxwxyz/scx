@@ -754,7 +754,52 @@ impl March<'_, '_> {
                                 .map(|w| (false, w)),
                             _ => None,
                         };
+                        // An inner vertex beside the cut that its own place would bend the span
+                        // between them for ([`March::sliver`]) gives way to the cut. Not to one
+                        // within the resolution of an end: that cut is the end (below), and a
+                        // vertex there would leave a span shorter than the resolution.
+                        let apart =
+                            |m: &Vert| [&a, &b].iter().all(|v| (m.p - v.p).length() > self.res);
+                        let gives_way = |j: usize, v: &Vert, beyond: Option<&Vert>, m: &Vert| {
+                            inner(j, v)
+                                && v.arrive.is_none()
+                                && apart(m)
+                                && beyond.is_some_and(|z| self.sliver(z, v, m))
+                        };
+                        let gone = m.and_then(|m| {
+                            let before = ja.checked_sub(1).and_then(|j| out_v.get(j));
+                            if gives_way(i, &a, before, &m) {
+                                Some(0)
+                            } else {
+                                gives_way(i + 1, &b, vs.get(i + 2), &m).then_some(1)
+                            }
+                        });
                         match m {
+                            Some(m) if let Some(end) = gone => {
+                                let (v, longer) = if end == 0 {
+                                    (out_v.last_mut(), out_s.last_mut())
+                                } else {
+                                    (vs.get_mut(i + 1), spans.get_mut(i + 1))
+                                };
+                                if let Some(v) = v {
+                                    *v = m;
+                                }
+                                // the span beyond now runs on to the cut: a stretch its
+                                // tests have not read
+                                if let Some(l) = longer {
+                                    *l = Span {
+                                        knots: true,
+                                        turns: true,
+                                        stuck: false,
+                                        ..l.fresh()
+                                    };
+                                }
+                                out_s.push(s.fresh());
+                                reopen(
+                                    &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
+                                    &uncut,
+                                );
+                            }
                             Some(_) if joined.is_some() => {
                                 if let Some((first, w)) = joined {
                                     let Some(next) = s.snap(usize::from(!first), k, axis) else {
@@ -816,8 +861,7 @@ impl March<'_, '_> {
                                 }
                                 if closed && i == 0 {
                                     if let Some(l) = vs.last_mut() {
-                                        set_coord(&mut l.uv, k, axis, at);
-                                        l.sided = false;
+                                        self.copy_moved(l, &a, k, axis, at);
                                     }
                                     if let Some(l) = spans.last_mut() {
                                         l.proved = None;
@@ -845,8 +889,7 @@ impl March<'_, '_> {
                                 }
                                 if closed && i + 2 == vs.len() {
                                     if let Some(f) = out_v.first_mut() {
-                                        set_coord(&mut f.uv, k, axis, at);
-                                        f.sided = false;
+                                        self.copy_moved(f, &b, k, axis, at);
                                     }
                                     if let Some(f) = out_s.first_mut() {
                                         f.proved = None;
@@ -1020,6 +1063,18 @@ impl March<'_, '_> {
                 stretch: None,
             },
         ))
+    }
+
+    /// The end `v` of a closed branch moved with its other end, which stood at `was` and is put
+    /// on the knot line `at` of surface `k`'s `axis`: by as much, within the extent, so that where
+    /// the branch goes round a seam each end keeps to its own side of it. Both put on the one
+    /// line, the last span ran the whole period back (row PF9141: a rim's start `4e-14` before a
+    /// sphere's knot at 0, its end at 1).
+    fn copy_moved(&self, v: &mut Vert, was: &Vert, k: usize, axis: usize, at: f64) {
+        let sd = self.side(k);
+        let x = at + (coord(&v.uv, k, axis) - coord(&was.uv, k, axis));
+        set_coord(&mut v.uv, k, axis, x.max(sd.lo(axis)).min(sd.hi(axis)));
+        v.sided = false;
     }
 
     /// Each vertex not yet `sided`: where it lies on a knot line of a NURBS side across which
@@ -2341,6 +2396,32 @@ impl March<'_, '_> {
             sided: false,
             limited: None,
         }))
+    }
+
+    /// Whether the inner vertex `v` is to give way to the cut `m` a knot line makes beside it, the
+    /// span beyond `v` running to `z` (row PF8847).
+    ///
+    /// The corrector leaves a vertex off the curve by up to `d`, a quarter of the coincidence. Off
+    /// by `d`, it bends a span of length `l` by about `6 d / l^2`, whatever the certificate bounds:
+    /// 1.5e-8 over 6.6e-5 gave a curvature of 21 where the curve has 0.35, and a chamfer along
+    /// the edge a kink. So `v` gives way where that could be more than the curve's own bend, and
+    /// where `l` is at most a quarter of the span beyond. Run on to the cut that span is up to 1.25
+    /// times as long, and on an arc of one curvature its cubic deviates by about `1.25^4` = 2.5
+    /// times what it did (module docs, "The step", asks an eighth of the coincidence of it). That is
+    /// an estimate, no bound: a stretch that was straight can pick up bend. So the span is tested
+    /// again under the march's own rule, and split where it does not pass.
+    /// Two vertices a cut never drops can still stand as near: a run's end, a node, and one
+    /// already on a knot line.
+    /// perf: one evaluation of both surfaces for a cut beside a much longer span.
+    fn sliver(&self, z: &Vert, v: &Vert, m: &Vert) -> bool {
+        let l = (m.p - v.p).length();
+        if l > 0.25 * (v.p - z.p).length() {
+            return false;
+        }
+        let d = 0.25 * self.aim.map_or(self.tol, |aim| aim.min(self.tol));
+        self.state(v.uv)
+            .and_then(|st| frame(&st))
+            .is_some_and(|fr| l * l * fr.kappa <= 6.0 * d)
     }
 
     /// The vertex the corrector finds on the plane across the span at its parameter `s`;
