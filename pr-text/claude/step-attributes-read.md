@@ -181,6 +181,10 @@ Both are one kind of gap, a unit that is there and dropped in silence, so the sa
 
 `Unit::Missing` without an entry is left for a context that names no unit for the quantity, and for the one case under "Decisions to look at". A unit whose type names the quantity goes before one that only has its dimension, so a `newton metre` does not disturb a `joule`. The code is in a module of its own, `attributes/measured.rs`. Each unit is looked through once, however many contexts and values share it.
 
+### Ninth round
+
+Two findings on the code of this branch came in on https://github.com/tangency-labs/scx/pull/469 and are fixed there, in `95da8dc1`, not here: 5052693069 (an entity that is no unit, such as a `CARTESIAN_POINT`, gives a value the unit `cartesian point`) and 5052693062 (the order of the items where an aspect is related twice).
+
 ## Merging
 
 `main` at `f61b022f` is merged here in `22d3fbd3`. Both sides had changed how `crates/scx-p21/src/units.rs` reads a unit, and both rules hold now: a unit whose size no record states has none, as on `main`, and a simple instance is read by its own attributes for everything that is not geometry. `d02bf398` adds a test for units that both rules are about.
@@ -205,9 +209,9 @@ On `d02bf39895`:
 - `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-The larger runs were before `main` was merged in. On `a2bd3be8`: the checks of complex and simple instances described under "Tests", run once, with no difference in the NIST files.
+On `a2bd3be8`, before `main` was merged in: the checks of complex and simple instances described under "Tests", run once, with no difference in the NIST files.
 
-On `eb095b5c` of `claude/step-material-products`, which contains `a2bd3be8`: `scx-step` without the two long tests, 936 passed in 41 test programs, 7 ignored, 0 failed.
+On `ba979a93` of `claude/step-material-products`, which contains this head and `main` at `f61b022f`: `scx-step` without the two long tests, 1,004 passed in 46 test programs, 7 ignored, 0 failed.
 
 On `fd61b886`, where the larger run was:
 
