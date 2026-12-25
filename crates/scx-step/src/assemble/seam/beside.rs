@@ -19,7 +19,7 @@ use scx_num::interval::Ivl;
 use scx_nurbs::Approach;
 use scx_surface::{Surface, Torus};
 
-use super::outside::{Told, same_sphere};
+use super::outside::same_sphere;
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
 
@@ -237,13 +237,13 @@ impl Assembler<'_> {
         self.neighbours.settled.clone_from(&settled);
         // Whether a rim is turned is told by faces on surfaces open one way at least, and only rims
         // on those closed all round are: no turn bears on another.
-        let mut told: Vec<(usize, Told)> = Vec::new();
+        let mut told: Vec<(usize, bool)> = Vec::new();
         for fi in 0..self.faces.len() {
-            told.extend(self.rim_contradicted(fi, work)?.map(|said| (fi, said)));
+            told.extend(self.rim_contradicted(fi, work)?.map(|wrong| (fi, wrong)));
         }
         let mut turned = false;
-        for (fi, said) in told {
-            turned |= self.set_right(fi, said);
+        for (fi, wrong) in told {
+            turned |= wrong && self.turn_rim(fi);
             if matches!(
                 self.faces.get(fi).map(|f| &f.surface),
                 Some(Surface::Sphere(_))
@@ -308,9 +308,6 @@ impl Assembler<'_> {
     ///   that cap. A loop that alone were wrong would run the edge the other way. The two must
     ///   cross: one tangent along the edge may be this face's own sphere, written a hair off.
     ///
-    /// Not where a face right in itself is tangent along an edge and looks the opposite way there
-    /// ([`Self::smooth`]): this face's sense is then what is wrong.
-    ///
     /// The void shells the reader leaves out are gone before the assembly
     /// (`without_flat_voids`), so every face here counts, as the pin's faces of its shells do.
     pub(super) fn patch_beside(
@@ -355,59 +352,48 @@ impl Assembler<'_> {
                     })
         };
         for gi in beside.keys() {
-            let smooth = self.smooth(fi, *gi, mine, work);
-            if other(gi) && smooth.is_none() {
+            if self.runs_right(*gi, &rim, work)? == Some(true)
+                || other(gi) && !self.tangent(fi, *gi, mine, work)
+            {
                 return Ok(true);
-            }
-            if self.runs_right(*gi, &rim, work)? == Some(true) {
-                return Ok(smooth != Some(false));
             }
         }
         Ok(false)
     }
 
-    /// Whether faces `fi`, on a sphere or a torus, and `gi` look the same way where they are
-    /// tangent along an edge of `mine` they share, read at its middle; `None` where they are
-    /// tangent along none. A solid runs on smoothly there and does not fold back on itself, so the
-    /// two lie on opposite sides of the edge.
+    /// Whether faces `fi` and `gi`, each on a sphere or a torus, are tangent along an edge of `mine`
+    /// they share, read at its middle. Where that cannot be read they are taken to be: it only ever
+    /// holds an answer back ([`Self::patch_beside`]).
     ///
     /// Tangent is what the file may have meant so: an edge an allowance off on a surface of radius
-    /// `r` turns its normal by the allowance over `r`, and each of the two may be as far off. Two
-    /// that meet at more than that look opposite ways on a knife edge, which is a body all the
-    /// same (a hollow ball that opens in a flat just under its top).
-    pub(super) fn smooth(
-        &self,
-        fi: usize,
-        gi: usize,
-        mine: &[(EdgeId, Sense)],
-        work: &mut Work<'_>,
-    ) -> Option<bool> {
-        let [f, g] = [self.neighbours.face(fi)?, self.neighbours.face(gi)?];
-        let radius = match &f.surface {
-            Surface::Sphere(s) => s.radius(),
-            Surface::Torus(t) => t.minor(),
-            _ => return None,
+    /// `r` turns its normal by the allowance over `r`, and each of the two may be as far off on
+    /// its own.
+    fn tangent(&self, fi: usize, gi: usize, mine: &[(EdgeId, Sense)], work: &mut Work<'_>) -> bool {
+        let [Some(f), Some(g)] = [self.neighbours.face(fi), self.neighbours.face(gi)] else {
+            return true;
         };
-        let tangent = 2.0 * self.allowance() / radius.mm();
-        mine.iter()
+        let turn = |s: &Surface| match s {
+            Surface::Sphere(s) => Some(self.allowance() / s.radius().mm()),
+            Surface::Torus(t) => Some(self.allowance() / t.minor().mm()),
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (turn(&f.surface), turn(&g.surface)) else {
+            return true;
+        };
+        let sine = mine
+            .iter()
             .filter(|&&(e, _)| self.neighbours.shared(gi, e))
             .find_map(|&(e, _)| {
                 let x = self.edge_in(e)?;
                 let p = x.curve.point(x.interval.mid());
-                let mut looks = |face: &Seen| {
-                    let at = face
-                        .surface
-                        .invert(p, None, None, work.budget, work.stop)
-                        .ok()?;
-                    let n = face
-                        .surface
-                        .normal(at.into_foot().at, [Approach::Above; 2])?
-                        .as_vec();
-                    Some(if face.natural { n } else { -n })
+                let mut normal = |s: &Surface| {
+                    let at = s.invert(p, None, None, work.budget, work.stop).ok()?;
+                    let n = s.normal(at.into_foot().at, [Approach::Above; 2])?;
+                    Some(n.as_vec())
                 };
-                let (a, b) = (looks(f)?, looks(g)?);
-                (a.cross(b).length() <= tangent).then(|| a.dot(b) > 0.0)
-            })
+                Some(normal(&f.surface)?.cross(normal(&g.surface)?).length())
+            });
+        sine.is_none_or(|sine| sine <= a + b)
     }
 
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same

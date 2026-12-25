@@ -43,7 +43,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Sphere, Surface};
 
 use super::about::{Blocked, Perpendicular, Piece, Sweep, sweep};
-use super::beside::has_seam;
+use super::beside::{Seen, has_seam};
 use super::{Lifted, TURN, Work, meridian, poles, revolution};
 use crate::ShellRole;
 use crate::assemble::{Assembler, Result, reversed};
@@ -62,17 +62,6 @@ const EQUATOR: f64 = 0.5;
 
 /// Most pairs of edges [`Assembler::loops_apart`] looks at.
 const MAX_APART: usize = 10_000;
-
-/// What the faces beside a face of one rim say of it ([`Assembler::rim_contradicted`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Told {
-    /// It is written the right way round.
-    Right,
-    /// Its loop is reversed.
-    Reversed,
-    /// The face's sense is wrong: with it the face lies back along the one beside it.
-    Folded,
-}
 
 /// How a sphere face that is the outside of its loops gets its seam.
 pub(super) enum Outside {
@@ -414,28 +403,15 @@ impl Assembler<'_> {
         Some((about, outward))
     }
 
-    /// Sets face `fi` right by what is told of its rim, and returns whether that changed it.
-    pub(super) fn set_right(&mut self, fi: usize, said: Told) -> bool {
-        match said {
-            Told::Right => return false,
-            Told::Reversed => self.turn_rim(fi),
-            Told::Folded => {
-                if let Some(f) = self.faces.get_mut(fi) {
-                    f.natural = !f.natural;
-                    let face = f.entity;
-                    self.notes.push(Note::TurnedFace { face });
-                }
-            }
-        }
-        true
-    }
-
-    /// Turns the one rim of face `fi` ([`Told::Reversed`], [`Note::TurnedFace`]): the face is then
-    /// what the rim encloses.
-    pub(super) fn turn_rim(&mut self, fi: usize) {
+    /// Turns the one rim of face `fi` ([`Note::TurnedFace`]), which is then what the rim encloses,
+    /// and returns whether it did: a face is turned once, whatever is read of it afterwards.
+    pub(super) fn turn_rim(&mut self, fi: usize) -> bool {
         let Some(f) = self.faces.get_mut(fi) else {
-            return;
+            return false;
         };
+        if !self.turned_rims.insert(fi) {
+            return false;
+        }
         for l in &mut f.loops {
             *l = reversed(l);
         }
@@ -444,20 +420,27 @@ impl Assembler<'_> {
         }
         let face = f.entity;
         self.notes.push(Note::TurnedFace { face });
+        true
     }
 
-    /// What the faces beside face `fi` say of its one rim ([`Told`]): each that is right in itself
-    /// ([`Self::runs_right`]) says that the rim is reversed where it runs it the same way as this
-    /// face, for two faces of a closed shell run it against each other. Not in a sheet, whose
-    /// faces may face either way. `None` where nothing tells, or they say both.
+    /// Whether a face beside face `fi` says that its one rim is written the wrong way round, or
+    /// `Some(false)` that it is right: that face's own loops are proved right
+    /// ([`Self::runs_right`]), and it runs the rim the same way as this face, where two faces of a
+    /// closed shell run it against each other. Not in a sheet, whose faces may face either way.
+    /// `None` where nothing tells, or they say both.
     ///
-    /// Where the two are tangent along the rim more is told, on a sphere: they lie on opposite
-    /// sides of it, whichever way each looks ([`Self::smooth`]). A face that runs it against the
-    /// other and looks the other way is folded back along it, and its sense is what is wrong (the
-    /// round tip of a cone). One that runs it the same way and looks the other way is written
-    /// inside out as a whole, and lies where it should.
+    /// How the two lie to each other along the rim tells nothing. Where they are tangent and look
+    /// opposite ways this face lies back along the other, but that is a knife edge and a body all
+    /// the same: a post hollowed out by a half ball of its own radius, a cone with a ball in it that
+    /// opens where the two touch, or the slot round a dome in a bore. Which of the two lies further
+    /// out only tells the edge from the slot. So a face that runs its rim against the other has
+    /// the sense the file gives it.
     ///
-    /// A spline is asked last, where no other face tells: its loops are fitted for it.
+    /// Only a plane its edges lie in, a cylinder or a cone turns a rim ([`Self::may_turn`]). A plane
+    /// a hair off, a spline and any other wall are asked where none of those tells, and only
+    /// whether the rim is right: which of the two faces is written wrong where they disagree is a
+    /// guess, for one turned over as a whole, sense and loops, is right in itself and still runs
+    /// the rim the wrong way.
     ///
     /// On a sphere every rim is asked so, whichever way it runs and wherever the poles are: a rim
     /// round a pole has one on each side, and which of its sides holds none depends on the frame.
@@ -472,49 +455,60 @@ impl Assembler<'_> {
     ///
     /// Not a lune the flats beside it left open ([`Self::settle_lunes`]): a void's shell may face
     /// either way, so there a flat that is right in itself still names no side.
-    pub(super) fn rim_contradicted(&self, fi: usize, work: &mut Work<'_>) -> Result<Option<Told>> {
+    pub(super) fn rim_contradicted(&self, fi: usize, work: &mut Work<'_>) -> Result<Option<bool>> {
         let Some(beside) = self.beside_one_rim(fi) else {
             return Ok(None);
         };
         let Some(f) = self.faces.get(fi) else {
             return Ok(None);
         };
-        let sphere = matches!(f.surface, Surface::Sphere(_));
-        let mine: Vec<(EdgeId, Sense)> = f.loops.iter().flatten().copied().collect();
-        let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
-        let (mut said, mut flat) = (Vec::new(), false);
-        for spline in [false, true] {
-            if flat || !said.is_empty() {
-                break;
-            }
-            for (&gi, &against) in &beside {
-                let Some(g) = self.neighbours.face(gi).filter(|g| {
-                    g.shell == f.shell && matches!(g.surface, Surface::Nurbs(_)) == spline
-                }) else {
-                    continue;
-                };
+        let rim: BTreeSet<EdgeId> = f.loops.iter().flatten().map(|&(e, _)| e).collect();
+        let (turning, others): (Vec<_>, Vec<_>) = beside
+            .iter()
+            .filter_map(|(&gi, &against)| Some((gi, self.neighbours.face(gi)?, against)))
+            .filter(|(_, g, _)| g.shell == f.shell)
+            .partition(|(_, g, _)| self.may_turn(g));
+        let mut say = |asked: Vec<(usize, &Seen, bool)>| -> Result<[bool; 3]> {
+            let [mut right, mut wrong, mut flat] = [false; 3];
+            for (gi, g, against) in asked {
                 match self.runs_right(gi, &rim, work)? {
-                    Some(true) => {
-                        let smooth = sphere.then(|| self.smooth(fi, gi, &mine, work)).flatten();
-                        said.push(match (against, smooth) {
-                            (true, Some(false)) => Told::Folded,
-                            (true, _) | (false, Some(false)) => Told::Right,
-                            (false, _) => Told::Reversed,
-                        });
-                    }
+                    Some(true) if against => right = true,
+                    Some(true) => wrong = true,
                     Some(false) => {
                         flat |= matches!(g.surface, Surface::Plane(_)) && g.loops.len() == 1;
                     }
                     None => {}
                 }
             }
-        }
-        Ok(match said.first() {
-            Some(&first) if said.iter().all(|&s| s == first) => Some(first),
+            Ok([right, wrong, flat])
+        };
+        let flat = match say(turning)? {
+            [false, true, _] => return Ok(Some(true)),
+            [true, false, _] => return Ok(Some(false)),
             // On a sphere they may say both; a revolution's rim that one says is right stays.
-            Some(_) => (!sphere && said.contains(&Told::Right)).then_some(Told::Right),
-            None => flat.then_some(Told::Right),
-        })
+            [true, true, _] => {
+                return Ok((!matches!(f.surface, Surface::Sphere(_))).then_some(false));
+            }
+            [false, false, flat] => flat,
+        };
+        // The others can but say the same as such a flat.
+        if flat {
+            return Ok(Some(false));
+        }
+        let [right, wrong, flat] = say(others)?;
+        Ok((!wrong && (right || flat)).then_some(false))
+    }
+
+    /// Whether what face `g` says of a rim can turn it ([`Self::rim_contradicted`]).
+    fn may_turn(&self, g: &Seen) -> bool {
+        match &g.surface {
+            Surface::Cylinder(_) | Surface::Cone(_) => true,
+            Surface::Plane(_) => self
+                .draft
+                .exact_loops(&g.surface, &g.loops, self.doc)
+                .is_ok(),
+            _ => false,
+        }
     }
 
     /// The faces beside the one rim of face `fi` that are asked whether it is written the wrong
