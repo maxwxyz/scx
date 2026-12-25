@@ -26,7 +26,7 @@ use std::f64::consts::PI;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, settle};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{MassError, MassUnsupported, RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_p21::parse;
@@ -821,6 +821,19 @@ fn a_tube_whose_seam_gap_holds_its_sign_undecided_keeps_its_sides_under_sample()
     let v = vol(&b);
     assert!((v - truth).abs() <= 1e-6 * truth, "{v} vs {truth}");
     assert!(decided, "the decision is noted");
+    let (b, _) = built_under(&tube_file(0.7, 0.01), Proofs::Prove);
+    let e = b.expect_err("under Prove an undecided sign refuses the build");
+    assert!(
+        matches!(
+            e,
+            BuildError::Mass {
+                cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+                ..
+            }
+        ),
+        "{e} ({})",
+        e.name()
+    );
 }
 
 /// `Owed::SolidFacesOut`'s twin: where Prove certifies the sign, the side the Sample arm keeps

@@ -21,8 +21,8 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_mass::{RelAccuracy, area, volume};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_mass::{MassError, MassUnsupported, RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::protocol::Doubt;
@@ -1657,4 +1657,44 @@ fn a_nearly_round_spindle_pin_end_in_halves_imports_whole() {
     assert_eq!(b.body.regions().len(), 2);
     near(vol(&b), v);
     near(sheet_area(&b), a);
+}
+
+/// [`a_nearly_round_spindle_pin_end_in_halves_imports_whole`]'s file with one number changed, as
+/// a fuzz run changed it: a vertex pi mm off its edges, on a pin 0.35 mm in radius. The gap there
+/// may hold more than the pin's whole volume, so no refinement decides the shell's sign. The
+/// import says so by name, for no more than a few times the work of the whole file (it refined to
+/// the cap of 131,072 cells, 21.7 million units and 25 s).
+#[test]
+fn a_vertex_far_off_its_edges_is_undecided_in_little_work() {
+    let whole = include_str!("data/spindle_pin_end_in_halves.step");
+    let work = |text: &str| {
+        let ex = parse(text).unwrap().exchange;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let got = import(&ex, &ReadOptions::default(), &mut plain.cx(&doc)).unwrap();
+        (got, plain.charged())
+    };
+    let (got, sound) = work(whole);
+    assert_eq!(got.built.len(), 1);
+
+    let point = "#15=CARTESIAN_POINT('',(0.3500000000000000,0.,0.));";
+    assert!(whole.contains(point));
+    let off = "#15=CARTESIAN_POINT('',(0.3500000000000000,3.141592653589793,0.));";
+    let (got, spent) = work(&whole.replace(point, off));
+    assert!(got.built.is_empty());
+    let [unbuilt] = &got.unbuilt[..] else {
+        panic!("one body, refused: {:?}", got.unbuilt);
+    };
+    assert!(
+        matches!(
+            unbuilt.why,
+            BuildError::Mass {
+                shell: 64,
+                cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. })
+            }
+        ),
+        "{:?}",
+        unbuilt.why
+    );
+    assert!(spent <= 3 * sound, "{spent} against {sound}");
 }

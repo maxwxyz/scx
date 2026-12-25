@@ -20,6 +20,7 @@
 )]
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Draft, FaceSide, ShellId};
@@ -28,7 +29,9 @@ use scx_mass::{
     enclose_volume, mass, outward, solid_sign, volume, volume_sign,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_testkit::bodies::{Kind, generate, quarter_shell};
@@ -318,43 +321,49 @@ fn a_tiny_body_with_a_wide_gap_has_its_sign() {
     assert_outward(&b, "tiny gapped box");
 }
 
-/// A gap past the volume: the box at `s` by its `4 x 5 x 6`, its face at the far `x` moved
-/// 9e-6 outward. The four corners' caps are bounded by `12 s D^2` whatever is refined, the
-/// volume is `120 s^3 + 30 s^2 D`. At `s = 2.2e-6` it is past the caps and the sign is
-/// decided. At `s = 1e-6` it is within them and no refinement can decide: the sign is
-/// undecided as soon as the cells show it, after a few hundredths of the cell cap's work (a STEP
-/// file with one vertex moved took 25 s to say so).
+/// A box whose far corner's vertex stands `off` from its faces and edges, its accuracy saying so
+/// (as an import of a file with that one number wrong gives it). Each of its three faces has a
+/// cap there bounded by `off^2` times the reach, 3, whatever is refined: `9 off^2` against the
+/// volume, 120. At 3.6 the volume is past the caps and the sign is decided; at 3.7 it is within
+/// them, no refinement can decide, and the sign is undecided as soon as the cells show it, not at
+/// the cell cap (a STEP file with one vertex moved took 25 s and 21.7 million units).
 #[test]
-fn a_gap_past_the_volume_is_undecided_without_the_cell_cap() {
-    const D: f64 = 9e-6;
-    let solid = |s: f64| {
-        let cols = [
-            [4.0 * s, 0.0, 0.0],
-            [0.0, 5.0 * s, 0.0],
-            [0.0, 0.0, 6.0 * s],
-        ];
-        let b = moved_face(|| mapped_draft(Kind::Block, 1, cols, [0.0; 3]), D);
-        let shell = b.regions().find(|r| r.is_solid()).unwrap().shells();
-        let shell = shell.map(|s| s.id()).next().unwrap();
-        (b, shell)
+fn a_gap_that_may_hold_the_volume_is_undecided_without_the_cell_cap() {
+    let gapped = |off: f64| {
+        let mut d = box_draft();
+        let id = d
+            .vertices()
+            .max_by(|a, b| {
+                let sum = |p: Point3| p.x + p.y + p.z;
+                sum(a.point()).total_cmp(&sum(b.point()))
+            })
+            .unwrap()
+            .id();
+        let v = d.vertex_mut(id).unwrap();
+        v.point.x += off;
+        v.accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(off)).unwrap(),
+            basis: Basis::Stated,
+        }));
+        finish(d)
     };
-    let (b, _) = solid(2.2e-6);
-    assert_outward(&b, "a gap within the volume");
+    assert_outward(&gapped(3.6), "a gap short of the volume");
 
-    let (b, shell) = solid(1e-6);
-    let undecided = Err(MassError::Unsupported(MassUnsupported::SignUndecided {
-        shell,
-    }));
+    let b = gapped(3.7);
     let zone = b.resolution().zone().mm();
     let stop = Stop::new();
-    for zone in [None, Some(zone)] {
+    for shell in b.shells().map(|s| s.id()) {
+        let undecided = Err(MassError::Unsupported(MassUnsupported::SignUndecided {
+            shell,
+        }));
         let mut budget = Budget::unlimited();
-        let sign = match zone {
-            None => volume_sign(&b, shell, &mut Scratch::new(), &mut budget, &stop),
-            Some(zone) => solid_sign(&b, shell, zone, &mut Scratch::new(), &mut budget, &stop),
-        };
-        assert_eq!(sign, undecided, "{zone:?}");
-        assert!(budget.used() < 20_000, "{zone:?}: {}", budget.used());
+        let sign = volume_sign(&b, shell, &mut Scratch::new(), &mut budget, &stop);
+        assert_eq!(sign, undecided);
+        assert!(budget.used() < 20_000, "{}", budget.used());
+        let mut budget = Budget::unlimited();
+        let sign = solid_sign(&b, shell, zone, &mut Scratch::new(), &mut budget, &stop);
+        assert_eq!(sign, undecided);
+        assert!(budget.used() < 20_000, "{}", budget.used());
     }
 }
 
