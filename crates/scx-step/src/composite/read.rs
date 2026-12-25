@@ -581,7 +581,8 @@ impl Reading<'_> {
             let sheets = || shapes.iter().filter(bevelled);
             let mut heights = sheets().filter_map(|s| s.length);
             let height = heights.next();
-            if heights.any(|h| Some(h) != height) || sheets().any(|s| s.length_rejected) {
+            let none = |s: &Shape| s.length_rejected || s.length.is_some_and(|h| h < 0.0);
+            if heights.any(|h| Some(h) != height) || sheets().any(none) {
                 self.unread.say(d, UnreadKind::Thickness);
                 None
             } else {

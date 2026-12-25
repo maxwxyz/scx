@@ -1423,3 +1423,30 @@ fn a_piece_used_twice_is_no_loop() {
     assert_eq!(pieces(&[[0, 1], [1, 2], [2, 1]]), (vec![1, 2], vec![2]));
     assert_eq!(pieces(&[[0, 1], [1, 0]]), (vec![1], vec![1]));
 }
+
+/// A bevelled sheet of a height below 0 states none, as a thickness below 0 does, and no other
+/// sheet settles it.
+#[test]
+fn a_height_below_zero_is_rejected() {
+    for (heights, read) in [
+        (&[-10.0][..], None),
+        (&[2.0, -10.0], None),
+        (&[0.0], Some(0.0)),
+        (&[2.0], Some(2.0)),
+    ] {
+        let mut p = plate("COMPOSITE_ASSEMBLY", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let (_, core) = f.product("core", "processed core");
+        f.uses(p.sequences[0], core);
+        for h in heights {
+            let m = f.add(format!(
+                "MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE({h:?}),#1)"
+            ));
+            let rep = f.add(format!("BEVELED_SHEET_REPRESENTATION('',(#{m}),#4)"));
+            f.aspect(core, "core shape", rep);
+        }
+        let c = f.composites();
+        assert_eq!(c.plies[1].thickness, read);
+        assert_eq!(said(&c, core, &UnreadKind::Thickness), read.is_none());
+    }
+}
