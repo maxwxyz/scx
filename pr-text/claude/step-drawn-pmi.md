@@ -13,6 +13,13 @@ Base: `main`. The branch contains `claude/pmi-model-crate` (#445), `claude/step-
 - the links to PMI records, shape aspects, properties and whole parts, by the file's entity ids, with the faces, edges and vertices of each linked aspect;
 - the presentation placeholders, with the leader lines of AP242 edition 3.
 
+And for whoever shows them:
+
+- `Drawing::polylines` and `Drawing::areas`: every line, arcs too, as points, and every filled area as triangles, within a distance the caller chooses;
+- `pmi::Read::records_of`: the record of `pmi::read` a link names, through the entities each part's records were read from (`PartPmi::entities`, a new field; the records are as before), and `pmi::place_after` for its place once `on_bodies` has left some out;
+- `Read::paths` and `Read::components`: the way to a component of an assembly that a callout is about, and its instances in the product tree; `instances_of` for the uses of a callout's own part;
+- `callouts::figures`: the lengths, areas, counts and centres a file states of each annotation, compared with what was read.
+
 It is not on the import's path; a caller asks for it. What is not read is listed with a typed cause.
 
 Changes outside the new module:
@@ -24,7 +31,7 @@ Changes outside the new module:
 
 ## Decisions
 
-- Arcs stay arcs; nothing is approximated.
+- Arcs stay arcs in what is read; `polylines` and `areas` divide them when asked. No point is added to an area's boundaries, so boundaries that cross are refused (`NotFlat::Crossing`) and not guessed.
 - In files with no `DRAUGHTING_CALLOUT` (AP203, AP214) an annotation occurrence that a draughting model or annotation plane shows stands for one; related occurrences of one name are one callout.
 - A representation with no units draws nothing unless the caller assumes them.
 - A line spacing that is not positive reads as none, and a leader line of one point is kept, because NIST files have both.
@@ -36,8 +43,11 @@ Changes outside the new module:
 ## Limits
 
 - Text given as characters, symbols and pictures is listed, not read.
-- A link gives the record's entity id. `pmi::read` does not give ids with its records yet, so a caller cannot go from a link to a `Record` index.
+- A link to a record that `pmi::read` does not read finds none: 23 of the NIST files' 999 links to dimensions, tolerances, datums and targets.
+- A file may state the area of the faces an annotation is about (`affected area`); that is not compared.
 - An aspect on a tessellated face is listed as `NotAnItem`.
+
+- No NIST file has a callout on a component; that test is an assembly written by this crate.
 
 ## Checks of #426
 
@@ -51,17 +61,19 @@ Changes outside the new module:
 | The 5 AP203 files | 21, 46, 29, 23, 22 | same | `every_nist_callout_...` |
 | A callout naming a point outside the list | one entry, the others read | same | `a_callout_naming_a_point_outside_the_list_leaves_the_others` |
 
+Of the 1,026 lengths, areas, counts and centres the NIST files state of their annotations all are what is read, but 20: the length and centre of ten callouts of `ctc_05`, whose writer leaves out the filling of leader ends. Test `the_figures_the_nist_files_state_of_their_callouts_are_what_is_read`.
+
 **`ftc_08`, edition 1:** the file has no `DRAUGHTING_CALLOUT`, which is the issue's 0. It has 60 `TESSELLATED_ANNOTATION_OCCURRENCE`s and states 60 annotations itself. The practice (8.1.1) lets the occurrence stand for the callout, and the AP203 files are counted that way too, so they are read. With them the sum is 900, SolidCraft's figure in the issue. If 0 is wanted here, this has to change.
 
 The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callouts, nesting of 32.
 
 ## Checks
 
-final: `dce5ecf3b77d98f1b2bea704a8c6d2a3c21f66fc`
+final: `ed490317b7e1b67ba3824ab3bb8f357733273e62`
 
 It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 967 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 974 passed, 0 failed, 11 ignored.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.

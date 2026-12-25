@@ -1,6 +1,6 @@
 scx-step: write drawn PMI: planes, callouts, placeholders and saved views
 
-Part of #426 (the last of three)
+Closes #426 together with #468 and #477
 
 Base: `claude/step-saved-views` (stacked on it). The branch also contains `claude/step-export-omitted` (#446, with #439), which lands first.
 
@@ -35,7 +35,8 @@ Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in 
 - An arc of less than 1e-12 radians is no stroke: the file gives an arc by its ends, which are then one.
 - The name of a placeholder's PMI kind is written as given. The schema ties some names to record types; a "linear dimension" for a distance between two features is one it does not list.
 - Hidden or restyled components of a view are read, not written.
-- The curve lengths and centroids of single callouts are not stated.
+- The curve lengths and centroids of single callouts are compared when read (#468), and not stated when written.
+- A callout is written about items of its own part, not about a component of an assembly.
 
 ## Checks of #426
 
@@ -45,25 +46,16 @@ Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in 
 
 The other rows of the issue's table are in the two PRs below this one. All of them pass, with two notes: the 17 files have 132 views, not 131, and `ftc_08` in edition 1 has no `DRAUGHTING_CALLOUT` but 60 annotations that are read.
 
-## Left open of #426
-
-- **Arcs and filled polylines** are given as arcs and boundaries, not as polylines and triangles (item 1). The caller has to divide them.
-- **Records:** a link has the record's entity id, but `pmi::read` gives no ids with its records, so the two cannot be joined yet (item 1).
-- **Shown bodies** of a view are the entity ids of representations, not bodies (item 5).
-- **Assemblies:** a callout on a component gives the component's shape aspect, not the path to the placed instance. No test has callouts on placed parts (item 7).
-- **Callouts in no view** have no list of their own; they follow from the global model and the views (item 6).
-- **Counts per annotation** (curve length, centroid) are not checked by the library, only by the tests.
-
 ## Checks
 
-final: `b1b1f2e6d4c7965331c597e30cc82fddac16660c`
+final: `5adf84ceb90a67189cbec4f9704fc23c8420ab56`
 
 It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the NIST PMI corpus): 1020 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the NIST PMI corpus): 1031 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.
 
-A plate with every form of drawn PMI reads back as given. A section written on a box keeps the half its normal points to, both ways round. 32 broken inputs each give their cause and place: listed and left out by default, refused when asked. A file in a lower edition is the same to the byte as one written without the pieces that edition does not hold. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
+A plate with every form of drawn PMI reads back as given, and each callout finds the records it was written with, also after being written once more from what was read (`callouts_keep_their_records_from_file_to_file`). A section written on a box keeps the half its normal points to, both ways round. 32 broken inputs each give their cause and place: listed and left out by default, refused when asked. A file in a lower edition is the same to the byte as one written without the pieces that edition does not hold. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
 
 ## Review
 

@@ -9,7 +9,9 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 `scx_step::views::read` gives the saved views of a STEP file on the callouts of the base branch:
 
 - each view with its name, its camera, whether it is the default one, and what its section leaves of the model;
-- each draughting model with the callouts and representations it shows and the components it hides or restyles.
+- each draughting model with the callouts and representations it shows and the components it hides or restyles;
+- `Views::shown`: the bodies and meshes each model shows, as places in the product tree and among the built bodies, without what the view hides on its way through an assembly;
+- `Views::unshown`: the callouts no view has.
 
 `scx_step::views::counts` compares what a file states of its views (numbers of views and annotations, scale, camera mapping) with what was read, as `scx_step::pmi::counts` does for the semantic records.
 
@@ -20,10 +22,12 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 - **Names** are the `MODEL_GEOMETRIC_VIEW`'s, else the camera's. `Views::unique_names` follows the practice's import rule for names that repeat.
 - **Camera mapping:** the practice's text maps points into the view reference system; the 33 mappings the NIST files state go out of it. The check accepts both.
 - What many models or properties may share (an override's path and styles, a camera's name, a list of figures) is counted against a budget each time.
+- **What a view shows:** what the representations it maps list. Where a part's own shape is mapped and lists no body, as in most NIST files, all of the part's; where it is an assembly's, all of its components (9.4.2.3). A model that maps nothing, as the views of the AP203 files, says nothing and is not in the answer.
 - A section that does not read leaves the view without one and is listed.
 
 ## Limits
 
+- A part used several times is shown in its first use, and alternative shapes only as meshes.
 - A camera is not checked against the rule that every plane of a section is perpendicular to another.
 - Only `CAMERA_MODEL_D3` and its subtypes are read; others are listed.
 
@@ -35,17 +39,18 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 | `ftc_11`, `MBD_B` | parallel, at (132.4766, 3.7756, -5.8157), along -x, 66.0603 x 66.0603 mm, plane x = 0 | same; x > 0 stays | `the_one_section_view_and_the_number_of_views` |
 | All 17 files, views | 131 | **132** | same test |
 | The 5 AP203 files, views | 8 | 8 | same test |
+| Bodies the 140 views show | not given | one body in 103, one mesh in 4 (`ftc_08` edition 1), nothing in 23 (`ftc_09`: they map the shape of an empty product), not said in 10 (AP203 and `ctc_05`) | `the_views_of_the_nist_files_show_one_body` |
 | Box from x = -10 to 10, cut at x = 0, normal +x | 50 % of the volume, x > 0 | same, from x = 0 to 10 | `a_box_cut_at_nought_keeps_the_half_with_positive_x` |
 
 **131 or 132 views:** the files have 131 `CAMERA_MODEL_D3`s and one `CAMERA_MODEL_D3_MULTI_CLIPPING`, counted in their text. The one is `MBD_B` of `ftc_11`, the section view the issue checks. So 132 is right, and the issue's sum leaves that view out.
 
 ## Checks
 
-final: `bce8550aa66a32f2501ef8ba0088b2dba45aa482`
+final: `7c508781b54e9a8d72aebcddc3ff87bc9cec0dc9`
 
 It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 982 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 992 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
