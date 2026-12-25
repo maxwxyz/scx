@@ -38,9 +38,11 @@ use scx_p21::product::representation_params;
 use crate::material;
 
 mod aspect;
+mod measured;
 mod target;
 mod value;
 
+pub(crate) use measured::{QUANTITIES, dimension_of};
 use target::Targets;
 pub use target::{Item, On};
 use value::{Held, Values, item_name};
@@ -122,9 +124,10 @@ pub enum Reason {
     Shared,
     /// The file gives no value.
     NoValue,
-    /// The value or its unit is of a kind this reader does not read, or not a finite number.
+    /// The value or its unit is of a kind this reader does not read, or not a finite number. Also
+    /// where the context has no unit that says it is the value's, and one that might be.
     Unread {
-        /// The representation item, the representation, or the derived unit or its element.
+        /// The representation item, the representation, the unit or its element, or the context.
         entity: u64,
     },
     /// An entity named on the way to the value, its unit or what it is on is not in the file.

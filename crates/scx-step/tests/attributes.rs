@@ -2714,3 +2714,197 @@ fn a_conversion_factor_may_be_a_measure_item() {
         }
     }
 }
+
+/// The dimensions a unit's test needs: of a length (#40), a force (#41), a temperature (#42) and
+/// none (#43); a metre (#44), a second (#45), a kilogram (#46), a newton (#47) and a kelvin (#48).
+const DIMENSIONS: &str = "#40=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+     #41=DIMENSIONAL_EXPONENTS(1.,1.,-2.,0.,0.,0.,0.);\n\
+     #42=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,1.,0.,0.);\n\
+     #43=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
+     #44=SI_UNIT(*,$,.METRE.);\n#45=SI_UNIT(*,$,.SECOND.);\n#46=SI_UNIT(*,.KILO.,.GRAM.);\n\
+     #47=SI_UNIT(*,$,.NEWTON.);\n#48=SI_UNIT(*,$,.KELVIN.);\n";
+
+/// A named unit whose type does not say what it measures is known by its dimensional exponents, as
+/// the value's own unit and as its context's.
+#[test]
+fn a_named_unit_is_known_by_its_dimensions() {
+    let named = |name: &str| Unit::Named(name.into());
+    let other = |name: &str| Quantity::Other(name.into());
+    for (at, label, kind, quantity) in [
+        (40, "smoot", "LENGTH_MEASURE", Quantity::Length),
+        (40, "smoot", "POSITIVE_LENGTH_MEASURE", Quantity::Length),
+        (41, "kip", "FORCE_MEASURE", other("FORCE_MEASURE")),
+        (
+            42,
+            "degF",
+            "THERMODYNAMIC_TEMPERATURE_MEASURE",
+            other("THERMODYNAMIC_TEMPERATURE_MEASURE"),
+        ),
+    ] {
+        for unit in [
+            format!("CONTEXT_DEPENDENT_UNIT(#{at},'{label}')"),
+            format!("( CONTEXT_DEPENDENT_UNIT('{label}') NAMED_UNIT(#{at}) )"),
+            // A factor without a type says nothing.
+            format!("CONVERSION_BASED_UNIT(#{at},'{label}',#50)"),
+        ] {
+            let expected = measure(quantity.clone(), 2.0, named(label));
+            read_in_unit(DIMENSIONS, &unit, kind, &expected);
+        }
+    }
+}
+
+/// What a derived unit measures follows from all of its elements, also where its size is not
+/// worked out: large, fractional and many exponents.
+#[test]
+fn a_derived_unit_is_known_by_its_dimensions() {
+    let named = |name: &str| Unit::Named(name.into());
+    let other = |name: &str| Quantity::Other(name.into());
+    let many = ["#60"; 5].join(",") + "," + &["#61"; 4].join(",");
+    let elements = "#49=SI_UNIT(*,.CENTI.,.METRE.);\n\
+         #51=DERIVED_UNIT_ELEMENT(#44,12.);\n#52=DERIVED_UNIT_ELEMENT(#49,-10.);\n\
+         #53=DERIVED_UNIT_ELEMENT(#44,0.1);\n#54=DERIVED_UNIT_ELEMENT(#44,2.9);\n\
+         #55=DERIVED_UNIT_ELEMENT(#47,1.);\n#56=DERIVED_UNIT_ELEMENT(#44,-2.);\n\
+         #57=DERIVED_UNIT_ELEMENT(#58,1.);\n#58=CONTEXT_DEPENDENT_UNIT(#40,'smoot');\n\
+         #59=DERIVED_UNIT_ELEMENT(#45,-1.);\n#60=DERIVED_UNIT_ELEMENT(#44,2.);\n\
+         #61=DERIVED_UNIT_ELEMENT(#44,-2.);\n";
+    // The value of a unit of its own is #50 in `read_in_unit`, and #51 its context.
+    let elements = elements.replace("#51", "#62");
+    let long = ["metre^2"; 5].join(" ") + " " + &["metre^-2"; 4].join(" ");
+    for (list, kind, quantity, name) in [
+        (
+            "#62,#52",
+            "AREA_MEASURE",
+            Quantity::Area,
+            "metre^12 centimetre^-10",
+        ),
+        (
+            "#53,#54",
+            "VOLUME_MEASURE",
+            Quantity::Volume,
+            "metre^0.1 metre^2.9",
+        ),
+        (&many, "AREA_MEASURE", Quantity::Area, &long),
+        (
+            "#55,#56",
+            "PRESSURE_MEASURE",
+            other("PRESSURE_MEASURE"),
+            "newton metre^-2",
+        ),
+        (
+            "#57,#59",
+            "VELOCITY_MEASURE",
+            other("VELOCITY_MEASURE"),
+            "smoot second^-1",
+        ),
+    ] {
+        let shared = format!("{DIMENSIONS}{elements}");
+        let expected = measure(quantity, 2.0, named(name));
+        read_in_unit(&shared, &format!("DERIVED_UNIT(({list}))"), kind, &expected);
+    }
+}
+
+/// A value without a unit of its own is without one only where its context has none for it. Where a
+/// unit of the context cannot be read or assigned and might be the value's, it is listed.
+#[test]
+fn a_value_has_no_unit_only_where_its_context_has_none() {
+    let units = format!(
+        "{DIMENSIONS}#50=CONTEXT_DEPENDENT_UNIT(#43,'HRC');\n\
+         #51=DERIVED_UNIT((#61,#62));\n#52=DERIVED_UNIT((#61,#63));\n\
+         #53=DERIVED_UNIT((#61,#998));\n#54=DERIVED_UNIT((#64,#65));\n\
+         #55=SI_UNIT(*,$,.CUBIT.);\n#56=CONTEXT_DEPENDENT_UNIT(#997,'x');\n\
+         #57=CONTEXT_DEPENDENT_UNIT(*,'x');\n#58=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #59=CONTEXT_DEPENDENT_UNIT(#40,'smoot');\n#60=CONTEXT_DEPENDENT_UNIT(#40,'cubit');\n\
+         #61=DERIVED_UNIT_ELEMENT(#46,1.);\n#62=DERIVED_UNIT_ELEMENT(#44,-3.);\n\
+         #63=DERIVED_UNIT_ELEMENT(#44,'three');\n#64=DERIVED_UNIT_ELEMENT(#44,1.E300);\n\
+         #65=DERIVED_UNIT_ELEMENT(#44,-1.E300);\n#66=DERIVED_UNIT_ELEMENT(#47,1.);\n\
+         #67=DERIVED_UNIT_ELEMENT(#44,1.);\n#68=DERIVED_UNIT((#66,#67));\n\
+         #69=DERIVED_UNIT((#67,#66));\n#70=SI_UNIT(*,$,.JOULE.);\n\
+         #71=( CONTEXT_DEPENDENT_UNIT('degF') NAMED_UNIT(#42) THERMODYNAMIC_TEMPERATURE_UNIT() );\n\
+         #72=DERIVED_UNIT((#73));\n#73=DERIVED_UNIT_ELEMENT(#44,2.);\n\
+         #74=AREA_UNIT((#75));\n#75=DERIVED_UNIT_ELEMENT(#76,2.);\n#76=SI_UNIT(*,.CENTI.,.METRE.);\n"
+    );
+    let none = Ok(Unit::Missing);
+    let unread = |entity| Err(Reason::Unread { entity });
+    let missing = |entity| Err(Reason::Dangling { entity });
+    let named = |name: &str| Ok(Unit::Named(name.into()));
+    let cases = [
+        // Of another quantity, each: a time, a hardness, a density, an area.
+        ("#45,#50,#51,#72", "LENGTH", none.clone()),
+        ("", "LENGTH", none.clone()),
+        ("#44,#48", "RATIO", none.clone()),
+        ("#44,#48", "CONTEXT_DEPENDENT", none.clone()),
+        ("#44", "PLANE_ANGLE", none.clone()),
+        ("#48", "CELSIUS_TEMPERATURE", none),
+        // What cannot be read: an element, one that is not there, exponents past any sum, an SI
+        // name, the dimensions, and what is no unit.
+        ("#52", "LENGTH", unread(63)),
+        ("#53", "LENGTH", missing(998)),
+        ("#54", "LENGTH", unread(54)),
+        ("#55", "LENGTH", unread(55)),
+        ("#56", "LENGTH", missing(997)),
+        ("#57", "LENGTH", unread(57)),
+        ("#58", "LENGTH", unread(58)),
+        ("#45,$", "LENGTH", unread(80)),
+        // It matters to no value that has its unit.
+        ("#52,#57,#44,$", "LENGTH", Ok(Unit::Millimetre)),
+        // What can be read and not assigned: of no dimension, of one that no quantity has, a
+        // temperature that may be in degrees Celsius.
+        ("#50", "PLANE_ANGLE", unread(50)),
+        ("#44,#50", "RATIO", unread(50)),
+        ("#50", "CONTEXT_DEPENDENT", named("HRC")),
+        ("#51", "RATIO", unread(51)),
+        ("#51", "CONTEXT_DEPENDENT", unread(51)),
+        ("#71", "CELSIUS_TEMPERATURE", unread(71)),
+        // Two that differ, where one or both do not say what they are of.
+        ("#59,#60", "LENGTH", unread(59)),
+        ("#74,#72", "AREA", unread(72)),
+        ("#59,#59", "LENGTH", named("smoot")),
+        // A torque has the dimension of an energy and gives way to a unit of one.
+        ("#68,#70", "ENERGY", named("joule")),
+        ("#68", "ENERGY", named("newton metre")),
+        ("#68,#69", "ENERGY", unread(68)),
+    ];
+    for (list, kind, expected) in cases {
+        let item = format!("VALUE_REPRESENTATION_ITEM('',{kind}_MEASURE(2.))");
+        let entities = format!(
+            "{units}#80=( GLOBAL_UNIT_ASSIGNED_CONTEXT(({list})) REPRESENTATION_CONTEXT('','') );\n"
+        ) + &attribute(100, "a", PART, &item).replace("),#5);", "),#80);");
+        let read = all(&file(MM, &entities));
+        let found: Vec<Result<Unit, Reason>> = read
+            .attributes
+            .iter()
+            .map(|a| match &a.value {
+                Value::Measure(m) => Ok(m.unit.clone()),
+                value => panic!("{value:?}"),
+            })
+            .chain(read.left_out.iter().map(|l| Err(l.reason)))
+            .collect();
+        assert_eq!(found, [expected], "{kind} in ({list})");
+    }
+}
+
+/// A derived unit of many elements that many contexts and values share is looked through once.
+#[test]
+fn a_unit_that_contexts_share_is_looked_through_in_time() {
+    let list = vec!["#41"; 100_000].join(",");
+    let mut entities = format!(
+        "#40=DERIVED_UNIT(({list}));\n#41=DERIVED_UNIT_ELEMENT(#42,1.);\n#42=SI_UNIT(*,$,.METRE.);\n"
+    );
+    // Each on a part of its own, so that all are read.
+    entities.extend((1000..).step_by(20).take(SHARING / 2).map(|at: u64| {
+        let (part, context) = (at + 6, at + 7);
+        let inherited = "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))";
+        format!(
+            "#{part}=PRODUCT_DEFINITION('','',#11,$);\n\
+             #{context}=( GLOBAL_UNIT_ASSIGNED_CONTEXT((#40)) REPRESENTATION_CONTEXT('','') );\n"
+        ) + &attribute(at, "a", part, inherited).replace("),#5);", &format!("),#{context});"))
+            + &attribute(at + 10, "b", part, "MEASURE_REPRESENTATION_ITEM('',2.,#40)")
+    }));
+    let read = in_time(&file(MM, &entities));
+    assert_eq!(read.attributes, []);
+    // More elements than a sum is taken of, and a name that is too long.
+    let summed = |l: &&LeftOut| l.reason == Reason::Unread { entity: 40 };
+    let named = |l: &&LeftOut| matches!(l.reason, Reason::TooLong { .. });
+    assert_eq!(read.left_out.iter().filter(summed).count(), SHARING / 2);
+    assert_eq!(read.left_out.iter().filter(named).count(), SHARING / 2);
+}
