@@ -1,6 +1,6 @@
 scx-step: read the persistent identifiers of AP242 edition 4
 
-final: cca6f970
+final: 560c0edd
 
 Part of #429. This builds on #444: `claude/step-pmi-losses` is merged in at 03a74c20, so #444 has to land first. What this PR adds is the difference to that branch. That includes four review findings on code that came with #444; they are fixed here to keep #444 small. The writer is stacked on this one (`claude/step-ids-write`).
 
@@ -34,9 +34,10 @@ No public test file we know of holds a UUID, so the tests write their own files.
 
 ## Review findings
 
-- 5051797398 (`ids.rs`, one lookup per DATA section): correct, fixed in cca6f970 and the two commits before it. Every entity an identifier names, wraps or leads to is now looked up in the merged index. `scx_p21` gains `InIdOrder::get` for it, and the PMI reader uses the same function. A test counts the ids asked for: as many with 2048 instances in 2048 sections as in one, at most 12 each. Another reads the same identifiers from a part in one section and with each entity in its own.
-- 5051803358 (`pmi.rs`, kinds neither read nor reported): correct. The three simple kinds are now a `Skip::Kind` and account for the file's counts. A fourth had the same gap and is covered too: `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE`. The list in `is_record` no longer repeats the names of the skipped kinds. The tests for this fail without the fix.
-- 5051803359 (research note): correct. The note no longer claims this for placed datum targets, names the 17 identifiers with their two causes, and also names the simple kinds above, which are skipped while their complex forms are read.
+- 5052123978 (`ids.rs`, one face twice in a step): correct, fixed in 560c0edd. A face or edge and its oriented form are one item of a step and the step's length follows; the same item in another step stays.
+- 5051797398 (`ids.rs`, one lookup per DATA section): correct, fixed in 70d0d54c. Every entity is now looked up in the merged index, with the function the PMI reader uses, and a test counts the steps: as many with 2048 sections as with one.
+- 5051803358 (`pmi.rs`, kinds neither read nor reported): correct, fixed in 70d0d54c, with the file's counts in fd2e2318. The three simple kinds are now a `Skip::Kind`, and so is `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE`, which had the same gap.
+- 5051803359 (research note): correct, fixed in 70d0d54c. The note excepts placed datum targets, names the 17 identifiers with their two causes, and names the simple kinds above, whose complex forms are read.
 
 Round before:
 
@@ -77,10 +78,10 @@ A simple instance names its own type only, a complex one every supertype too, an
 
 ## Checks
 
-At cca6f970, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
+At 560c0edd, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- Every `scx-step` test program, unit tests included: 900 passed, 0 failed, 11 ignored (none of them added here).
+- Every `scx-step` test program, unit tests included: 901 passed, 0 failed, 11 ignored (none of them added here).
 - `cargo test -p scx-p21`: 121 passed, 0 failed.
 
 No expected value of an existing test was changed. Expected records gained the ids their entities have in the file under test.

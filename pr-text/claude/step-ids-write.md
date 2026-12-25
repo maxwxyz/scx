@@ -1,8 +1,8 @@
 scx-step: write persistent identifiers, in edition 4 only
 
-final: 26e8586d
+final: 42e6d5fb
 
-Closes #429. Stacked on three PRs, which have to land first: #461 (`claude/step-ids-read` at cca6f970, with #444 in it), #439 and #446 (`claude/step-export-omitted` at a20d18af). What this PR adds is the difference to those.
+Closes #429. Stacked on three PRs, which have to land first: #461 (`claude/step-ids-read` at 560c0edd, with #444 in it), #439 and #446 (`claude/step-export-omitted` at a20d18af). What this PR adds is the difference to those.
 
 `WriteOptions::ids` lets a caller hand in UUIDs for a part's product and version, each use of a part in an assembly, its bodies, faces and edges, and its PMI records, with the relationships between UUIDs. The kernel carries them; it makes and hashes none.
 
@@ -36,10 +36,10 @@ Also:
 
 ## Checks
 
-At 26e8586d, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
+At 42e6d5fb, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- Every `scx-step` test program, unit tests included: 940 passed, 0 failed, 11 ignored (none of them added here).
+- Every `scx-step` test program, unit tests included: 941 passed, 0 failed, 11 ignored (none of them added here).
 - 15 of these are new, in `tests/write/ids.rs`. Identifiers on the parts and versions of an assembly, each use of a part (one part is used twice), bodies, a face, an edge and every PMI record are read back on what they were written on. A 20 x 30 x 10 box reads back its 21 identifiers, and made 25 long it has the same 21 on the matching faces, edges and dimension. For each way an identifier can fail, the file is byte for byte the one written with the listed identifiers taken out by hand, the plan gives the same list, and the strict option refuses with the first cause.
 
 Issue #429 asks for refusals in editions 1 to 3 and for a repeated, malformed or misplaced identifier. Since the decisions of 24 December these are the behaviour of the strict option, and the default lists them.
