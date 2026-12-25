@@ -1914,3 +1914,35 @@ fn a_sum_that_is_not_finite_is_no_thickness() {
         assert_eq!(f.composites().tables[0].thickness, sum);
     }
 }
+
+/// A shape that names a representation that is not in the file, or an entity that is none, is
+/// listed, by an aspect and as the whole shape.
+#[test]
+fn a_shape_without_its_representation_is_said() {
+    for whole in [false, true] {
+        let shape = |rep: Option<u64>| {
+            let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+            let f = &mut p.file;
+            let o = f.point([0.0; 3]);
+            let rep = rep.unwrap_or(o);
+            if whole {
+                f.shape(p.plies[0], rep);
+            } else {
+                f.aspect(p.plies[0], "outer edge", rep);
+            }
+            let c = f.composites();
+            assert_eq!(c.plies[0].shapes.len(), 1);
+            let [said] = &c.unread[..] else {
+                panic!("{:?}", c.unread)
+            };
+            assert_eq!(said.entity, rep);
+            let UnreadKind::Malformed(why) = &said.what else {
+                panic!("{:?}", said.what)
+            };
+            why.name()
+        };
+        // One that is not there, and a point.
+        assert_eq!(shape(Some(999_999)), "missing");
+        assert_eq!(shape(None), "wrong_type");
+    }
+}

@@ -383,8 +383,16 @@ impl<'a> Geometry<'a> {
         links: &mut Links,
         unread: &mut Unsaid,
     ) -> Option<Shape> {
-        let e = self.ex.get(rep)?;
-        let p = representation(e)?;
+        let of_rep = self
+            .get(rep)
+            .and_then(|e| representation(e).ok_or_else(|| wrong(e, rep, "a representation")));
+        let p = match of_rep {
+            Ok(p) => p,
+            Err(why) => {
+                unread.say(rep, UnreadKind::of(why));
+                return None;
+            }
+        };
         let of = aspect.and_then(|a| aspect_of(self.ex, self.ex.get(a)?));
         let name = of.map_or_else(|| text(p, 0), |a| text(a, 0));
         let (kind, manufacturing) = if of.is_some() {
