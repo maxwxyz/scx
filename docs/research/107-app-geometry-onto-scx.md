@@ -251,6 +251,7 @@ lines to read. They are judgement, not measurement.
 | P2 | the port's own app-geometry sites: 420 keys not on main (adapter `crates/kernel` 261) | scx helpers, grouped by adapter file (`build.rs` 24, `body.rs` 14, `surface_kind.rs` 11, `meshbody.rs` 11, `sew.rs` 10...) | | inventory first, as its own row |
 | P2 inventory (PF5080, 12-22) | of the adapter's 439 keys not on main, 238 are the pin's own adapter or kernel functions under the same file name, 61 the pin's newer `cad-geom` modules, 140 the port's own or matched by name only (§6.1) | `107-data/adapter-sites-f040bb59a7.tsv` | | |
 | P2 part 1 as built (PF5080, 12-22) | `buffer`, `junction`, `in_line`, `loop_lines`, `arc_plane` in `scx_planar`, `scx_profile`, `scx_sheetmetal`, `scx_drawing` | research 88 "PF5080 as built" | ~890 | 6: §6.1 |
+| after the slices (issue 522) | `placement_chain` of SolidCraft's PR 40178, not on its main yet: `scx_algo::geom::placement_chain` (`Chain`, `Link`, `Measure`, `Range`, `Verdict`), rewritten on `Affine`, `Ivl`, `Trig`, `Budget` and `Stop`, with two measures more (an angle, an axis's offset). `process_spread`, `normal_tail`, `failure_limit` and `correlation` of its PR 40179 stay with the application: statistics without geometry | the module's docs | 1,135 | none yet: the tolerance studies of issue 526 |
 
 Each slice is about one to three builder sessions; S1, S3 and S7 are the largest. S2, S5 and S11
 are check-and-port slices.
