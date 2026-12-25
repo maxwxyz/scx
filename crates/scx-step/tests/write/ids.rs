@@ -806,6 +806,61 @@ fn an_identifier_on_a_whole_spheres_seam_has_it_written() {
     assert_eq!(get(&ex.exchange, e).name(), "EDGE_CURVE");
 }
 
+/// The seams of the balls named, and no others, are written, each in its own body, in two parts
+/// whose bodies and edges have the same numbers. Left out for the edition, they name no edge.
+#[test]
+fn each_edge_named_is_written_in_its_own_part_and_body() {
+    let radii = [[5.0, 6.0, 7.0], [8.0, 9.0, 10.0]];
+    let balls = radii.map(|of| of.map(|r| ball(&at([0.0; 3]), r)));
+    let seam = |b: &Brep| b.edges().find(|e| e.ends()[0] != e.ends()[1]).unwrap().id();
+    let one = seam(&balls[0][0]);
+    assert!(balls.iter().flatten().all(|b| seam(b) == one));
+    let part = |k: usize, children| Part {
+        name: ["Top", "Under"][k],
+        bodies: balls[k].iter().map(|b| Body::new("Ball", b)).collect(),
+        children,
+        ..Part::default()
+    };
+    let child = Child {
+        part: 1,
+        placement: at([50.0, 0.0, 0.0]),
+        name: "",
+    };
+    let parts = [part(0, vec![child]), part(1, vec![])];
+    let named = [(1, 0), (0, 1), (1, 2)];
+    let identifiers = named.iter().enumerate().map(|(k, &(part, body))| {
+        let on = on(body, Item::Edge(one));
+        id(k, vec![Target::Item { part, on }])
+    });
+    let opts = carrying(Ids {
+        identifiers: identifiers.collect(),
+        relationships: vec![],
+    });
+    let file = text(&parts, &opts);
+    assert_eq!(file.matches("=EDGE_CURVE(").count(), named.len());
+    let (ex, imp) = read_back(&file);
+    let on = ids::on_bodies(&ids::read(&ex).identifiers, &imp.built);
+    for (found, (part, body)) in on.iter().zip(named) {
+        let [found] = found[..] else {
+            panic!("{found:?}")
+        };
+        let Item::Edge(e) = found.item else {
+            panic!("{found:?}")
+        };
+        let built = &imp.built[found.body].body;
+        let [a, b] = built.edge(e).unwrap().ends().map(|v| point(built, v));
+        let across = (0..3)
+            .map(|k| (a[k] - b[k]) * (a[k] - b[k]))
+            .sum::<f64>()
+            .sqrt();
+        assert!((across - 2.0 * radii[part][body]).abs() < 1e-9, "{across}");
+    }
+    let lower = opts.in_edition(Ap242Edition::First);
+    assert_eq!(left_out(&parts, &lower).len(), named.len());
+    let w = run(|cx| write(&parts, 0, &lower, cx)).unwrap();
+    assert!(!w.into_parts().0.text.contains("=EDGE_CURVE("));
+}
+
 /// A UUID another system made is written as it came: its letters, its kind, also where the
 /// version digit says otherwise (the practice's §4.3.5.1 example has `A`).
 #[test]

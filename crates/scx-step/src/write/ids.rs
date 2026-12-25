@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::EdgeId;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::protocol::Ap242Edition;
@@ -145,6 +146,8 @@ impl Ids {
 pub(super) struct Held<'a> {
     identifiers: Vec<(usize, &'a Identifier)>,
     relationships: Vec<(usize, &'a Relationship)>,
+    /// The edges the identifiers stand on, by part and body.
+    edges: BTreeMap<(usize, usize), Vec<EdgeId>>,
     /// In the order they were handed in.
     pub left: Vec<(IdPlace, IdCause)>,
 }
@@ -160,6 +163,7 @@ impl<'a> Held<'a> {
         let mut out = Self {
             identifiers: Vec::new(),
             relationships: Vec::new(),
+            edges: BTreeMap::new(),
             left: Vec::new(),
         };
         if ids.is_empty() {
@@ -194,6 +198,13 @@ impl<'a> Held<'a> {
             match once(&id.uuid).and_then(|()| stands()) {
                 Ok(()) => out.identifiers.push((k, id)),
                 Err(cause) => out.left.push((IdPlace::Identifier(k), cause)),
+            }
+        }
+        for t in out.identifiers.iter().flat_map(|(_, i)| &i.on) {
+            if let Target::Item { part, on } = *t
+                && let Item::Edge(e) = on.item
+            {
+                out.edges.entry((part, on.body)).or_default().push(e);
             }
         }
         for (k, rel) in ids.relationships.iter().enumerate() {
@@ -248,6 +259,7 @@ impl<'a> Held<'a> {
             self.left.sort_by_key(|(at, _)| *at);
             self.identifiers.clear();
             self.relationships.clear();
+            self.edges.clear();
         }
         self
     }
@@ -255,14 +267,8 @@ impl<'a> Held<'a> {
     /// Adds to `named` the edges of body `body` of part `part` that carry an identifier, so that
     /// each is given an entity (a whole sphere's seam has none otherwise).
     pub fn name_edges(&self, part: usize, body: usize, named: &mut Named) {
-        for t in self.identifiers.iter().flat_map(|(_, i)| &i.on) {
-            if let Target::Item { part: p, on } = *t
-                && (p, on.body) == (part, body)
-                && let Item::Edge(e) = on.item
-            {
-                named.edges.insert(e);
-            }
-        }
+        let edges = self.edges.get(&(part, body));
+        named.edges.extend(edges.into_iter().flatten());
     }
 
     /// Writes them on what the file has of `entities`.
