@@ -1,19 +1,21 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Part of #435 (second of two). Base: `claude/step-composite-plies`, which has to land first. It also contains `claude/step-export-edition` (#422), merged in for `WriteOptions::edition`; that has to land first too.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, dcdd75e2), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
 - **`write::write_composite`** writes the layers of parts beside the parts: laminate tables, sequences, plies, cores, nested laminates, ply pieces, stock materials, the four basis directions, ply shapes and the base surface, as the CAx-IF recommended practice "Composite Materials" 4.4 has them. `write` keeps its signature, and with no layers the file is the same text.
-- **Edition 4 only.** Any other edition is refused with `CompositeCause::Edition`, before anything is written. Edition 1 stays the default for files without layers.
-- **`composite::validation::compare`** answers every value a file states under "Validation Properties for Composites" 1.0: it matches, it `Differs` (stated and found), or it was not checked and why. Compared are the tables, sequences, plies, cores, materials, orientations, rosettes, ply pieces and the area of all plies.
-- **The writer states those values** for the part, each table and each sequence, when `WriteOptions::validation` is on.
+- **The edition (decision 3).** Layers need edition 4. With no edition named the file is in that one; `Written::needing` names the tables. An earlier edition asked for by name is taken as it is: the file is byte for byte the one of the parts alone, and each table is listed.
+- **What does not write (decision 4).** A table that would not read back as it was given is left out whole and listed as `Omitted::Composite { record, cause }`. `refusing_unwritable()` refuses the file with that cause instead. `plan_composite` gives the list and the edition before anything is written.
+- **`composite::validation::compare`** answers every value a file states under "Validation Properties for Composites" 1.0: it matches, it `Differs` (stated and found), or it was not checked and why. Compared are the tables, sequences, plies, cores, materials, orientations, rosettes, ply pieces and the area of all plies. The writer states those of the part, each table and each sequence, of what is in the file.
 
 ## Decisions
 
 - The kernel side stands on its own. Whether and how SolidCraft shows the data is decided later (tangency-labs/solidcraft#36640).
-- Most of these entities are in edition 3's schema as well. Edition 3 is refused all the same, because the practice is written for edition 4 and #435 asks for it.
-- A layered part that would not read back as given is refused with a typed cause: two zones of one name, a ply twice in one chain, a piece in two plies, a ply in no table.
+- **A table goes whole.** With one ply less it would be another laminate. With it go the tables its part is a layer of (`LaminateLeftOut`), and the plies, materials and rosettes only it has. A ply, material or rosette no table has is listed as `Unused`.
+- **A ply's body that does not write refuses the file with either setting**, as a part's body does (the shape is never left out). So does a part that is a layer of itself.
+- Not read back as given, and so left out: two zones of one description, a blank one beside others or over a ply of pieces, a ply twice in one chain, a piece in two plies, a percentage ply of two parts, a laminate whose part has no table.
+- Most of these entities are in edition 3's schema too. The practice is written for edition 4, and #435 asks for it.
 - The practice leaves open how a shared ply counts. Here each ply, core and material counts once however many tables use it, a core is not a ply, and a nested laminate's plies count for its own part.
 - The practice's text still prints the identification string of version 4.3. The file states 4.4 with that version's date, 2025-12-03.
 - The outcomes carry the names #428 uses, in a type of their own, so this does not depend on that branch.
@@ -23,17 +25,25 @@ Part of #435 (second of two). Base: `claude/step-composite-plies`, which has to 
 - Reader and writer are checked against each other, against the practice's text and against the edition 4 schema. No other program has read these files, and none of another program was at hand.
 - Volumes, centres, curve lengths and ordered lists of the validation practice are answered as not checked, and are not written.
 - The total ply area is stated only where every ply has a laid or projected sheet that measures within the accuracy asked.
-- A read `Composites` is not converted to the writer's input; the caller builds the sheets and names them.
+- A read `Composites` is not converted to the writer's input; the caller builds the sheets and names them. The round-trip test shows how.
+- The file is always in millimetres and radians, whatever the layers were read in.
+
+## Tests
+
+In `crates/scx-step/tests/composite/`:
+
+- `a_nested_laminate_comes_back_from_inches_and_millimetres`: plies, a core and a laminate with a table of its own, with angles, turned bases and thicknesses. The same panel as a file in millimetres and one in inches (whose factor is a complex instance) reads alike, and reads alike again once written and read back. Thicknesses, angles, areas and fibre directions are compared to a millionth, and some with values worked out by hand.
+- `an_earlier_edition_has_no_layers`, `layers_take_the_file_to_edition_4`, `a_table_left_out_takes_only_what_rests_on_it`, `a_zone_needs_a_description_of_its_own`.
+- The four-ply plate, an assembly with zones that share plies and all four bases, a percentage table, an assembly's parts, and each cause of a table that does not write.
+- 5 plies stated and 4 found is `Differs`.
+
+One existing test helper in `src/write/edition/tests.rs` (#439) took the only kind of `Element` for granted; it now names it. Its expected values are unchanged.
 
 ## Checks
 
-NOT READY: this branch does not have the review fixes of `claude/step-composite-plies` (e55f7624) yet. It follows after that PR and #439.
+Run at f1c0f1c3485d2d1c1ad3b180b17098f600631119:
 
-Run at 8e38dc9f:
-
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 873 tests passed, 0 failed, 11 ignored. The crate has no doctests.
-- `cargo clippy --workspace --all-targets -- -D warnings`, as CI runs it: clean.
-- `cargo xtask lint-static` (format, layers, headers and the source lints): passed.
-- By hand, outside the tests: every record of four written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
-
-The issue's remaining checks are tests in `crates/scx-step/tests/composite/`: 5 plies stated and 4 found is `Differs`, and editions 1, 2 and 3 are refused. The four-ply plate, and an assembly with a core, a nested laminate, zones that share plies and all four basis directions, are written and read back.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint`: STILL RUNNING.
+- By hand, outside the tests: every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
