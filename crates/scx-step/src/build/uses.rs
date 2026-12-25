@@ -22,9 +22,9 @@ use crate::import::BuildError;
 /// sides of every loop take.
 const TIMES_LISTED: usize = 4;
 
-/// The uses a body may have besides [`TIMES_LISTED`] times those the file lists: as many as the
-/// most bounds of a face ([`MAX_BOUNDS`]), so that a small body is read whatever its faces share.
-const ANY_BODY: usize = 10_000;
+/// The uses a body may have besides [`TIMES_LISTED`] times those the file lists: a small body's
+/// faces may share a loop as often as one face may list it.
+const ANY_BODY: usize = MAX_BOUNDS;
 
 /// Whether `faces`, those of the body `body` in the order it lists them, have few enough uses to
 /// be built.
