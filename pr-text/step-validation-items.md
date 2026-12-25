@@ -4,7 +4,7 @@ Part of #428 (points 4, 7 and 8).
 
 Base: `claude/step-validation-assembly` (`cbf086bc`, merged in). Head: `claude/step-validation-items`. Third of the stack.
 
-final: `800f7fc12a1bd486278bebfdc5c605461405ac59`
+not final: one more commit, `7e16c175`, found while reading the merged stack; its whole tests are running
 
 ## What changes and why
 
