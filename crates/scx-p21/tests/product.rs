@@ -1103,3 +1103,29 @@ GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))REPRESENTATION_CONTEXT('',''));\n",
     let shared = |r: &Representation| std::sync::Arc::ptr_eq(&r.units, &got[0].units);
     assert!(got.iter().all(shared));
 }
+
+/// One mapped item listed by a representation whose units read and by one that names none is
+/// without a placement in the second alone.
+#[test]
+fn a_mapped_item_is_unlocated_where_it_does_not_read() {
+    let t = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))REPRESENTATION_CONTEXT('',''));
+#3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#4,$,$);
+#10=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30),#2);
+#20=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30),#3);
+#30=MAPPED_ITEM('',#31,#5);
+#31=REPRESENTATION_MAP(#5,#40);
+#40=SHAPE_REPRESENTATION('',(#4),#2);";
+    let got = structure(t);
+    let kind = |r: usize| &got.representations[r].items[0].kind;
+    assert!(matches!(kind(0), ItemKind::Mapped { .. }));
+    assert!(matches!(kind(1), ItemKind::Unread(_)));
+    let unlocated: Vec<_> = got
+        .unlocated
+        .iter()
+        .map(|u| (u.entity, u.from, u.to))
+        .collect();
+    assert_eq!(unlocated, [(30, 1, 2)]);
+}

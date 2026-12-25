@@ -203,6 +203,17 @@ pub(crate) fn is_all_read(ex: &Exchange, id: u64) -> bool {
             .is_some_and(|items| items.iter().all(|i| is_curve(ex, *i) || is_point(ex, *i)))
 }
 
+/// The name of the item `id`: of a complex instance, the one its `REPRESENTATION_ITEM` gives.
+pub(crate) fn name(ex: &Exchange, id: u64) -> String {
+    let e = ex.get(id);
+    let p = e.map(|e| {
+        e.record("REPRESENTATION_ITEM")
+            .unwrap_or_else(|| e.params())
+    });
+    let name = p.and_then(<[Param]>::first).and_then(Param::as_str);
+    name.unwrap_or_default().to_owned()
+}
+
 fn is_curve(ex: &Exchange, id: u64) -> bool {
     ex.get(id).is_some_and(|e| CURVES.iter().any(|c| e.has(c)))
 }
@@ -381,9 +392,7 @@ impl<'a> Work<'a> {
             if !seen.insert(id) {
                 continue;
             }
-            let e = self.ex.get(id);
-            let name = e.and_then(|e| e.params().first()).and_then(Param::as_str);
-            let name = name.unwrap_or_default().to_owned();
+            let name = name(self.ex, id);
             let style = self.styles.get(&id).or(out.style.as_ref()).cloned();
             let made = match h {
                 Held::Other(_, why) => Err(Fault::from(why)),

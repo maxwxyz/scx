@@ -465,7 +465,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         match *context {
             Ok(context) => curves.push(ImportedCurves {
                 entity: item.entity,
-                name: item.name.clone(),
+                name: curves::name(ex, item.entity),
                 kind,
                 representation: rep.entity,
                 context,
@@ -501,6 +501,19 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .chain(&own)
         .filter_map(|(&body, &r)| Some((body, products.representations.get(r)?.entity)))
         .collect();
+    // What construction geometry lists is read, or left out at a bound or for its placement and
+    // said to be: it is not unused.
+    let (mut listed, mut mapped) = (BTreeSet::new(), BTreeSet::new());
+    let sketches = products.construction.iter();
+    for rep in sketches.filter_map(|&r| products.representations.get(r)) {
+        for i in &rep.items {
+            match &i.kind {
+                ItemKind::Mapped { .. } | ItemKind::Unread(_) => mapped.insert(i.entity),
+                ItemKind::Other(name) if tessellated::is_name(name) => false,
+                _ => listed.insert(i.entity),
+            };
+        }
+    }
     let (mut products, left_out) = products::tree(ex, &products, &lengths, read_by)?;
     warnings.extend(left_out);
     assumed.sort_by_key(|a: &AssumedUnits| a.representation);
@@ -524,24 +537,15 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let not_read = skipped.iter().map(|s| s.entity);
     let not_read = not_read.filter(|set| set_by.contains_key(set));
     let sets_used: BTreeSet<u64> = placed.chain(not_read).collect();
-    let sets_used = sets_used
-        .into_iter()
-        .filter(|set| curves::is_all_read(ex, *set));
-    // A tessellated item is listed, but its triangles are not read here.
-    let listed = products
-        .construction
-        .iter()
-        .filter(|i| i.kind != ConstructionKind::Tessellated)
-        .map(|i| i.entity)
-        .chain(sets_used)
-        .collect();
-    // The mapped items that lead to one are used, but not all they lead to.
-    let mapped = products
-        .construction
-        .iter()
-        .filter(|i| i.kind != ConstructionKind::Tessellated)
-        .flat_map(|i| i.mapped_by.iter().copied())
-        .collect();
+    let all_read = |set: &u64| curves::is_all_read(ex, *set);
+    listed.extend(sets_used.into_iter().filter(all_read));
+    // A tessellated item is listed, but its triangles are not read here. The mapped items that
+    // lead to one of the others are used, but not all they lead to.
+    let read = products.construction.iter();
+    for i in read.filter(|i| i.kind != ConstructionKind::Tessellated) {
+        listed.insert(i.entity);
+        mapped.extend(i.mapped_by.iter().copied());
+    }
     warnings.extend(unused::warnings(ex, &taken, &listed, &mapped));
     Ok(Imported {
         bodies,

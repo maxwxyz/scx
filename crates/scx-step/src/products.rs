@@ -397,20 +397,20 @@ pub(crate) fn tree(
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        let mut reps: Vec<usize> = definition
-            .shapes
-            .iter()
-            .flat_map(|&s| walk.closure(s))
-            .collect();
+        // What only construction geometry joins to the shape is of the sketch, not of the shape:
+        // another part's own shape, where the two share a sketch. One that both ways reach is
+        // the shape's (`false` sorts first).
+        let shapes = definition.shapes.iter().filter(|_| !reach.full);
+        let mut reps: Vec<(usize, bool)> = shapes.flat_map(|&s| walk.marked(s)).collect();
         reps.sort_unstable();
-        reps.dedup();
+        reps.dedup_by_key(|(rep, _)| *rep);
         let from = placed.len();
-        for rep in reps {
+        for (rep, sketched) in reps {
             walk.rep(
                 rep,
                 &world,
                 &mut Vec::new(),
-                false,
+                sketched,
                 instance,
                 &mut placed,
                 &mut reach,
@@ -688,7 +688,11 @@ impl Walk<'_> {
             let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
                 continue;
             };
-            let mut shapes: Vec<usize> = def.shapes.iter().flat_map(|&s| self.closure(s)).collect();
+            let mut shapes: Vec<usize> = def
+                .shapes
+                .iter()
+                .flat_map(|&s| self.reached(s, sketches))
+                .collect();
             shapes.sort_unstable();
             shapes.dedup();
             work += shapes.len();
@@ -776,7 +780,7 @@ impl Walk<'_> {
                                 continue;
                             }
                             let regular = placement.inverse().is_some();
-                            let shapes = self.closure(m.representation);
+                            let shapes = self.reached(m.representation, sketches);
                             *work += shapes.len();
                             if *work > TEMPLATE_WORK {
                                 return None;
@@ -812,6 +816,28 @@ impl Walk<'_> {
 
     /// `rep` and every representation reachable from it through plain relationships.
     pub fn closure(&self, rep: usize) -> Vec<usize> {
+        self.reached(rep, true)
+    }
+
+    /// [`Self::closure`] but for what only construction geometry joins to `rep`: parts that
+    /// share a sketch are not one shape.
+    pub fn shape_of(&self, rep: usize) -> Vec<usize> {
+        self.reached(rep, false)
+    }
+
+    /// [`Self::closure`], each with whether [`Self::shape_of`] leaves it out.
+    fn marked(&self, rep: usize) -> Vec<(usize, bool)> {
+        let all = self.closure(rep);
+        if self.ps.construction.is_empty() || all.len() == 1 {
+            return all.into_iter().map(|r| (r, false)).collect();
+        }
+        let shape: BTreeSet<usize> = self.shape_of(rep).into_iter().collect();
+        all.into_iter().map(|r| (r, !shape.contains(&r))).collect()
+    }
+
+    /// `rep` and what plain relationships join to it, through construction geometry where
+    /// `sketches` says so.
+    fn reached(&self, rep: usize, sketches: bool) -> Vec<usize> {
         let mut seen = vec![rep];
         if self.plain.get(rep).is_none_or(Vec::is_empty) {
             return seen;
@@ -820,6 +846,9 @@ impl Walk<'_> {
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
             at += 1;
+            if !sketches && self.constructs(r) {
+                continue;
+            }
             for &next in self.plain.get(r).map_or(&[][..], Vec::as_slice) {
                 if found.insert(next) {
                     seen.push(next);
@@ -840,7 +869,9 @@ impl Walk<'_> {
                 occurrence: occurrence.entity,
             });
         }
-        let child_reps: Vec<usize> = child.shapes.iter().flat_map(|&s| self.closure(s)).collect();
+        let shapes = child.shapes.iter();
+        let own: Vec<usize> = shapes.clone().flat_map(|&s| self.shape_of(s)).collect();
+        let mut wide: Option<Vec<usize>> = None;
         let links: Vec<_> = occurrence
             .placements
             .iter()
@@ -858,10 +889,13 @@ impl Walk<'_> {
         }
         let mut maps = Vec::with_capacity(links.len());
         for link in &links {
-            let (first_is_child, second_is_child) = (
-                child_reps.contains(&link.rep_1),
-                child_reps.contains(&link.rep_2),
-            );
+            let sides = |reps: &[usize]| (reps.contains(&link.rep_1), reps.contains(&link.rep_2));
+            let (mut first_is_child, mut second_is_child) = sides(&own);
+            if !first_is_child && !second_is_child {
+                // One that a sketch joins to the child's shape stands for it, as before.
+                let all = || shapes.clone().flat_map(|&s| self.closure(s)).collect();
+                (first_is_child, second_is_child) = sides(wide.get_or_insert_with(all));
+            }
             if first_is_child == second_is_child {
                 return Err(Unplaced::NotAboutChild { link: link.entity });
             }
@@ -973,7 +1007,8 @@ impl Walk<'_> {
                         continue;
                     };
                     via.push(item.entity);
-                    for next in self.closure(m.representation) {
+                    for (next, by_sketch) in self.marked(m.representation) {
+                        let sketched = sketched || by_sketch;
                         self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
                     via.pop();

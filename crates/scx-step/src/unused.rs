@@ -18,8 +18,8 @@
 //! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the read is made of is used. What
 //! a constructive geometry representation lists is read as construction geometry
 //! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
-//! with it; only what is past that list's bound is reported. A document is used where the PMI
-//! read takes a part's dimensioning standard from it.
+//! with it, also where a bound of that list left it out, which is said there. A document is
+//! used where the PMI read takes a part's dimensioning standard from it.
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
