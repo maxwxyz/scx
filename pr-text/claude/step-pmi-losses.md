@@ -2,7 +2,7 @@ scx-step: a PMI import names every modifier, zone and note it does not keep
 
 Closes https://github.com/tangency-labs/scx/issues/421
 
-Branch `claude/step-pmi-losses`, head `c8154b0757cb311803c239d782cca76250f881a4`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
+Branch `claude/step-pmi-losses`, head `45f209cd184830c5e21ed77b49b140b90dd6d55a`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
 
 ## The fault
 
@@ -10,7 +10,7 @@ Branch `claude/step-pmi-losses`, head `c8154b0757cb311803c239d782cca76250f881a4`
 
 ## What changes
 
-This only makes losses visible. Nothing more is kept than before, except the zone names and datum ids below, and Ⓜ or Ⓛ written without its list, as in the recommended practice's own examples.
+This only makes losses visible. Nothing more is kept than before, except the zone names and datum ids below, Ⓜ or Ⓛ written without its list, as in the recommended practice's own examples, and the same entities written as complex instances (next to last item).
 
 - `Read::partial`: one `Partial { entity, lost: Loss }` for each thing a record that was read does not hold, with its numbers where the file has them (a projected zone's length, a unit basis's size). The code is a new module, `src/pmi/losses.rs`.
 - `Skipped::lost`: the same for an entity that was skipped. `Read::losses()` runs over both.
@@ -18,6 +18,7 @@ This only makes losses visible. Nothing more is kept than before, except the zon
 - Zone names of the CAx-IF recommended practice 4.1, Table 13: `within a circle` and `within a cylinder` are Ø, `within a sphere` is SØ, the names between lines or surfaces are a width. Any other name is the new `Zone::Unknown` and one entry.
 - Datums keep the id of their `DATUM` (`Datum::entity`), and datum references, sizes and targets name it. Two datums of a part with the same letters are one entry.
 - `on_bodies` takes the `Read` and returns `OnBodies`: each part on the bodies, and both lists.
+- A datum, a datum system and its references, a value and its notes, a location and a datum target are read alike as simple and as complex instances. Before, a complex `DATUM_SYSTEM` gave a tolerance without datums in silence, and the others were skipped. Of an id that two `DATA` sections define, the first is read, as references find it.
 - Research note 100, slice 12.
 
 **Public API.** `on_bodies` has a new signature. `Datum`, `DatumRef`, `Dimension`, `Target`, `Skipped` and `Read` have new fields, `Zone` a new variant, and `Skipped` is no longer `Eq` (it holds lengths). For PMI that is made and not read, the new ids are `None`; the writer goes by the letters as before.
@@ -60,10 +61,28 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Final, run at `c8154b07`, with the NIST files present:
+Run at `45f209cd`, with the NIST files present:
 
-- `cargo test -p scx-step -j 4 --no-fail-fast`, in one run: library unit tests 153 passed; all 41 integration test programs 703 passed, 0 failed, 11 ignored (all of them ignored before this change); no doctests in the crate. The 50 PMI tests of the `write` program, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo fmt --all -- --check` and `xtask lint-static` (conflicts, layers, headers, test programs): passed.
+- `scx-step`, PMI tests of the `write` program: 57 passed, 0 failed.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
+- All tests of `scx-step` are running at this commit. They passed at `c8154b07`.
 
 Not run: the tests of any other crate.
+
+## Review findings
+
+- **5051065728**: Fixed in `18bd26b3`. `datum_ref` and `datum_letters` read the identification in one place, so a reference to a complex `DATUM` is read with its letters and entity id. A `DATUM` with an empty identification still does not drop the tolerance, and a `COMMON_DATUM` stays skipped, as it is two datums. Test: `a_reference_to_a_datum_written_as_a_complex_instance_is_read`.
+- **5051065734**: Fixed in `83136108`. The index of names takes the first definition of an id, as `Exchange::get` does. The reader's index, its records, the duplicate letters, notes and callouts now walk `in_id_order` too, as they had the same fault. Test: `an_id_defined_twice_is_its_first_definition`.
+
+Found in the same way when reading the whole diff again, each with a test that failed before:
+
+- `2321af71`: a complex `DATUM_SYSTEM`, compartment or element, and a datum system or compartment written without its list. The first gave a tolerance without datums and no entry. Test: `a_datum_system_is_the_same_in_each_way_it_is_written`.
+- `ca2ec5d3`: complex notes and compounds of a dimension's value, and qualifiers that are neither a type nor a number of digits. Test: `a_dimensions_notes_are_the_same_in_each_way_they_are_written`.
+- `b277265c`: complex locations, datum targets and the relationship to a target's feature. Test: `a_location_and_a_target_are_the_same_in_each_way_they_are_written`.
+- `45f209cd`: a complex `ANGULAR_SIZE` is skipped by its kind, and a skipped tolerance of a kind without a record counts for the number the file states. Tests: `a_size_as_an_angle_has_one_cause_in_each_way_it_is_written`, `a_skipped_record_counts_for_the_figure_the_file_states`.
+
+As a cross-check outside the tests, the PMI entities of the 17 NIST files (2829 instances of 35 kinds) were rewritten as complex instances by a script. Each file then reads the same as the original: records, skips, losses and count checks.
+
+The answers to the earlier rounds are in `step-pmi-losses.review-444.md` beside this file.
+
+Status: the whole tests of `scx-step` are running at this head.

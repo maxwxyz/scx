@@ -1,6 +1,6 @@
 # PR 444: the review findings
 
-Status: final. Head `c8154b07`, nothing more is pushed to the branch.
+Rounds one and two, up to `c8154b07`. The third round is in `step-pmi-losses.md`, under Review findings.
 
 The review has eleven findings, not nine: nine on the code, which are six different faults, and two on the research note. Each was first checked against `271cc866`. All eleven apply. For each of the six faults a test failed at `271cc866` and passes now. The fixes are seven commits on `claude/step-pmi-losses`, `271cc866..6391844b`, without a rebase.
 
