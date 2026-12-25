@@ -278,3 +278,40 @@ fn a_lip_and_a_round_on_its_own_slab_stay() {
         );
     }
 }
+
+/// A wall 9 high on a block, its foot rounded, taken down to the block's top and 1 past it: the
+/// points of both notices lie on the finished body (row PF9309).
+#[test]
+fn the_notices_of_a_wall_and_its_round_point_at_the_finished_body() {
+    let part = joined(&[
+        block([0., -30., 0.], [20., 0., 12.]),
+        block([0., -10., 12.], [20., 0., 21.]),
+    ]);
+    let foot = |p: Point3| (p.y + 10.).abs() < 1e-9 && (p.z - 12.).abs() < 1e-9;
+    let edges = part
+        .edges()
+        .filter(|e| foot(e.start().point()) && foot(e.end().point()));
+    let ask = BlendAsk {
+        edges: edges.map(scx_brep::Edge::id).collect(),
+        size: Size::Radius(mm(2.)),
+        section: Section::Circle,
+    };
+    let part = run(|cx| blend(&part, &[ask], cx)).unwrap().done.body;
+    let part = part.compact().0;
+    let end = flat(&part, 2, 21., |_| true);
+    for (d, want) in [(9., 7200.), (10., 7000.)] {
+        let made = run(|cx| offset_faces(&part, &[(end, mm(-d))], Join::Extend, cx)).unwrap();
+        assert!((volume(&made.body) - want).abs() < 1e-8);
+        let said = made.warnings();
+        // by 10 the block's top is said to be left standing as well
+        let at = said.iter().filter_map(|w| match w.kind {
+            WarningKind::FaceUsedUp { at, .. } => Some(at),
+            _ => None,
+        });
+        let at: Vec<_> = at.collect();
+        assert_eq!(
+            at,
+            [[10., -10., 12.], [10., -12., 12.]].map(|p| p.map(Mm::new))
+        );
+    }
+}
