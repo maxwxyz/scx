@@ -543,6 +543,8 @@ struct Sum {
     by_area: [f64; 3],
     /// Whether each has one shell.
     single_shells: bool,
+    /// Whether any has the centre of its volume, which is not its area's.
+    closed: bool,
     /// Whether there is any.
     any: bool,
 }
@@ -555,6 +557,7 @@ impl Sum {
         by_volume: [0.0; 3],
         by_area: [0.0; 3],
         single_shells: true,
+        closed: false,
         any: false,
     };
 
@@ -570,6 +573,7 @@ impl Sum {
             by_volume: sum(self.by_volume, more.by_volume),
             by_area: sum(self.by_area, more.by_area),
             single_shells: self.single_shells && more.single_shells,
+            closed: self.closed || more.closed,
             any: self.any || more.any,
         }
     }
@@ -619,6 +623,7 @@ fn totals(
             by_volume: m.centroid.map(|c| c * m.volume),
             by_area: m.centroid.map(|c| c * m.area),
             single_shells: m.shells <= 1,
+            closed: m.closed,
             any: true,
         });
     }
@@ -785,6 +790,7 @@ fn judged(quantity: Quantity, sum: &Totals) -> Judged {
             by_volume,
             by_area,
             single_shells,
+            closed,
             any: true,
         }) => match quantity {
             Quantity::Volume(v) => scalar(v, volume),
@@ -792,7 +798,10 @@ fn judged(quantity: Quantity, sum: &Totals) -> Judged {
             Quantity::WettedArea(a) if single_shells => scalar(a, area),
             Quantity::WettedArea(_) => Judged::Skipped(Why::InnerShells),
             Quantity::Centre(c) => centre(c, by_volume, volume, cbrt(volume)),
-            Quantity::SheetCentre(c) => centre(c, by_area, area, area.sqrt()),
+            Quantity::SheetCentre(c) => match centre(c, by_area, area, area.sqrt()) {
+                Judged::Off { .. } if closed => Judged::Skipped(Why::CentreOfVolume),
+                judged => judged,
+            },
         },
     }
 }
@@ -809,7 +818,9 @@ fn judged(quantity: Quantity, sum: &Totals) -> Judged {
 /// sheet's its surface models' (an area-weighted centre). A volume or an area matches when it is
 /// within [`RELATIVE`] of the file's figure, a centre when it is within [`RELATIVE`] of the
 /// part's size (the side of a cube of its volume, or of a square of its area); the outer area is
-/// compared only when each body has one shell, the measured area being every shell's.
+/// compared only when each body has one shell, the measured area being every shell's. A surface
+/// model that came in as a closed solid has the centre of its volume, which says nothing against
+/// the file's centre of the area.
 #[must_use]
 pub fn check(
     ex: &Exchange,

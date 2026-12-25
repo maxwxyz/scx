@@ -25,7 +25,7 @@ use scx_p21::Exchange;
 use scx_planar::{Region, Segment};
 use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report};
 use scx_step::write::{Part, WriteOptions, write};
-use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{ClosedModels, Import, ReadOptions, SolidOrSheet, import};
 
 pub fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -105,8 +105,15 @@ pub struct Opened {
 /// `text` read and built, and every built body measured: each part's items are those its
 /// instances' own representations list.
 pub fn open(text: &str) -> Opened {
+    open_as(text, ClosedModels::Solids)
+}
+
+/// [`open`], with the surface models of closed shells read as `closed`.
+pub fn open_as(text: &str, closed: ClosedModels) -> Opened {
     let ex = scx_p21::parse(text).unwrap().exchange;
-    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    let opts = ReadOptions::default()
+        .keeping_refused_as_surfaces()
+        .reading_closed_models(closed);
     let import = run(|cx| import(&ex, &opts, cx)).unwrap();
     let tree = &import.read.products;
     let index = |entity: u64| import.built.iter().position(|b| b.entity == entity);

@@ -208,6 +208,9 @@ pub enum Why {
     /// The value is of the outer shells alone, and a body has an inner one: only the area of all
     /// the shells is measured.
     InnerShells,
+    /// The value is the centre of the surface models' area, and one of them came in as a closed
+    /// solid, of which the centre of the volume is measured.
+    CentreOfVolume,
     /// The file's validation properties list more items than it has entities, several times over:
     /// the rest is not read.
     TooMany,
@@ -239,6 +242,7 @@ impl fmt::Display for Why {
             Self::NoBodies => f.write_str("the part has no body it could be of"),
             Self::NoSize => f.write_str("its bodies have no size"),
             Self::InnerShells => f.write_str("a body has inner shells"),
+            Self::CentreOfVolume => f.write_str("a surface came in as a solid"),
             Self::TooMany => f.write_str("the file lists too many"),
         }
     }
