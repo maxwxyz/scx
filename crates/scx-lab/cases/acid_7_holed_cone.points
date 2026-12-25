@@ -133,7 +133,7 @@ point holes_nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point rounds_seam_inside
-  note The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. 27 faces are right, 15 of the body and 12 of the round; both kernels have 28, one arc's round parted at the hole's seam (docs/12 seam-split-blend-face; in scx PF9139, under Prove too). The volume is not derived.
+  note The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. 27 faces are right, 15 of the body and 12 of the round; scx builds them, under Prove too (PF9139); the pin has 28, one arc's round parted at the hole's seam (docs/12 seam-split-blend-face). The volume is not derived.
   mode sample
   param lean 18_deg
   param nurbs off
@@ -155,5 +155,4 @@ point rounds_seam_inside_nurbs
   param wall 0.0
   pin {"area":133451.90947831946,"edges":76,"faces":28,"outcome":"valid","rank":4,"vertices":50,"volume":3061171.1701659}
   expect match
-  twin scx PF9139 faces:28/27 right=nurbs
   equivalence required the exact NURBS twin is the same solid, so the same round must give the same body on both

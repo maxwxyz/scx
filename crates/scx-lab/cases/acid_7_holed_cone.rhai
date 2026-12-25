@@ -66,8 +66,8 @@ if lean != "none" {
                 picks.push([32.0 * cos_deg(a) + 5.0 * cos_deg(b), 32.0 * sin_deg(a) + 5.0 * sin_deg(b), H]);
             }
         }
-        // a seam `one_inside`: 27 faces with nurbs on, which is right; 28 with nurbs off (PF9139), as the pin's,
-        // and 32 with nurbs on under Prove (PF9138)
+        // a seam `one_inside`: 27 faces, which is right (PF9139, PF6007), for the pin's 28; 32 with nurbs on under
+        // Prove (PF9138)
         out = round(out, edges_at(picks), 0.5);
         expect(out, #{ check: "clean" });
         show(out);
