@@ -34,7 +34,9 @@ use super::outcome::{Kind, Value, Why};
 use super::sums::{Long, norm};
 use super::{Figure, Judged, Limits, corners, counted, diagonal, judged_box, near, scalar};
 use crate::products::{LackingShape, ProductTree, World};
-use crate::tessellated::{ImportedMesh, MAX_CORNERS, MAX_TRIANGLES, PlacedMesh, TessellatedMesh};
+use crate::tessellated::{
+    ImportedMesh, MAX_CORNERS, MAX_TRIANGLES, PlacedMesh, TessellatedMesh, read_error,
+};
 
 /// The name every tessellated validation property carries.
 pub(crate) const NAME: &str = "tessellated validation property";
@@ -86,6 +88,8 @@ pub(crate) struct Sizes {
     moved: f64,
     /// And by itself, mm.
     each: f64,
+    /// What of that is there before the sides are taken, mm: an end of a side is off by it.
+    ends: f64,
     /// How far a side may be off by the turn and scale of all, as a part of its length.
     turn: f64,
 }
@@ -139,6 +143,7 @@ impl Sizes {
         shown: Hull3d::EMPTY,
         moved: 0.0,
         each: 0.0,
+        ends: 0.0,
         turn: 0.0,
     };
 
@@ -254,6 +259,7 @@ impl Sizes {
             shown: self.shown.union(more.shown),
             moved: self.moved.max(more.moved),
             each: self.each.max(more.each),
+            ends: self.ends.max(more.ends),
             turn: self.turn.max(more.turn),
         }
     }
@@ -270,28 +276,34 @@ impl Sizes {
 
     /// The area. Eight last places of the sides' squares are more than the differences, the
     /// product and its length take. Two sides off by a part `t` of theirs take at most `t` times
-    /// their squares, the product of the two errors with it, as `t` is at most 1.
+    /// their squares, the product of the two errors with it, as `t` is at most 1. Ends that are
+    /// `e` off take `e` times the two sides and twice its square; all sides together are at most
+    /// the root of twice their squares and their number.
     pub(crate) fn area(&self) -> Known {
-        let error = (8.0 * f64::EPSILON + self.turned()) * self.sides;
+        let (n, turned) = (number(self.facets), self.turned());
+        let e = (1.0 + turned) * self.ends;
+        let sides = (2.0 * self.sides).sqrt() * n.sqrt();
+        let error = (8.0 * f64::EPSILON + turned) * self.sides + e * sides + 2.0 * e * e * n;
         (self.area.value(), error + LOST * number(self.tiny_facets))
     }
 
     /// The length of the curves.
     fn curves(&self) -> Known {
-        let length = self.length.value();
-        let error = (8.0 * f64::EPSILON + self.turned()) * length;
+        let (length, turned) = (self.length.value(), self.turned());
+        let ends = 2.0 * (1.0 + turned) * self.ends * number(self.segments);
+        let error = (8.0 * f64::EPSILON + turned) * length + ends;
         (length, error + LOST * number(self.tiny_segments))
     }
 
     /// The mean of `weighted` by the `weight` it was added up with. What a weight is off moves the
     /// mean by its part of the weight times how large the whole is; the products, their sum and
-    /// the division take less than eight last places of the farthest point. The products of the
-    /// `tiny` ones that were added take more: they lose a last place that does not go by their size.
+    /// the division take less than eight last places of the farthest point. Each of the
+    /// `products` that were added may lose a last place that does not go by its size.
     fn mean(
         &self,
         weighted: [Long; 3],
         (weight, off): Known,
-        tiny: u64,
+        products: u64,
     ) -> Option<([f64; 3], f64)> {
         let at = weighted.map(|x| x.value() / weight);
         let hull = self.hull.finish()?;
@@ -307,12 +319,12 @@ impl Sizes {
         // far the point is from the origin, and is in `moved`.
         let error = self.moved + self.each + 16.0 * f64::EPSILON * far;
         // A whole of no size has its centre in it, whatever its parts weigh.
-        let size = diagonal(hull);
+        let size = diagonal(hull) + 2.0 * self.each;
         let error = error + if size > 0.0 { share * size } else { 0.0 };
-        let error = if tiny == 0 {
+        let error = if products == 0 {
             error
         } else if off < weight {
-            error + LOST * (1.0 + far) * number(tiny) / (weight - off)
+            error + LOST * (1.0 + (1.0 + far) * number(products) / (weight - off))
         } else {
             f64::INFINITY
         };
@@ -321,7 +333,7 @@ impl Sizes {
 
     /// The centre of the area and how far it may be off; `None` for no area.
     pub(crate) fn centre(&self) -> Option<([f64; 3], f64)> {
-        self.mean(self.by_area, self.area(), self.tiny_facets)
+        self.mean(self.by_area, self.area(), self.facets)
     }
 
     /// The box about what the file does not hide.
@@ -341,8 +353,26 @@ impl Sizes {
 
     /// The file's figure against these.
     fn judged(&self, (kind, stated): Figure, limits: &Limits) -> Judged {
-        let number_of =
-            |stated: f64, (found, error): Known| certain(scalar(stated, found, limits.mesh), error);
+        // The file's own numbers are read as the points are, and a limit goes by one, or by a size
+        // found.
+        let number_of = |stated: f64, (found, error): Known| {
+            let read = read_error(stated.abs());
+            let limit = if limits.mesh.is_finite() {
+                limits.mesh * read
+            } else {
+                0.0
+            };
+            certain(scalar(stated, found, limits.mesh), error + read + limit)
+        };
+        let of_size = |error: f64| {
+            let by = limits.mesh_point.of_size;
+            error
+                + if by.is_finite() {
+                    2.0 * by * error
+                } else {
+                    0.0
+                }
+        };
         let point = |stated: [f64; 3], found: Option<([f64; 3], f64)>| {
             let Some((found, error)) = found else {
                 return Judged::Skipped(Why::NoSize);
@@ -351,7 +381,7 @@ impl Sizes {
             let limit = limits.mesh_point.of(size);
             certain(
                 near(Value::Point(stated), Value::Point(found), limit),
-                error,
+                of_size(error + read_error(norm(stated))),
             )
         };
         match (kind, stated) {
@@ -360,17 +390,18 @@ impl Sizes {
             (Kind::MeshCentre, Value::Point(c)) => point(c, self.centre()),
             (Kind::Segments, Value::Count(n)) => counted(n, self.segments),
             (Kind::CurveLength, Value::Number(l)) => number_of(l, self.curves()),
-            (Kind::CurveCentre, Value::Point(c)) => point(
-                c,
-                self.mean(self.by_length, self.curves(), self.tiny_segments),
-            ),
+            (Kind::CurveCentre, Value::Point(c)) => {
+                point(c, self.mean(self.by_length, self.curves(), self.segments))
+            }
             (Kind::PointsCentre, Value::Point(c)) => {
                 point(c, self.mean(self.by_point, (number(self.points), 0.0), 0))
             }
             (Kind::MeshBox, Value::Box(stated)) => match self.shown() {
                 Some(found) => {
                     let judged = judged_box(stated, found, limits.mesh_point);
-                    certain(judged, self.moved + self.each)
+                    let [low, high] = stated.map(norm);
+                    let error = self.moved + self.each + read_error(low.max(high));
+                    certain(judged, of_size(error))
                 }
                 None => Judged::Skipped(Why::NoSize),
             },
@@ -461,7 +492,12 @@ impl<'a> Meshes<'a> {
         *self.own.entry(item).or_insert_with(|| {
             let m = mesh.ok_or(Why::Mesh { item })?;
             let mesh = m.mesh.as_ref().map_err(|_| Why::Mesh { item })?;
-            Ok(Sizes::of_mesh(mesh, m.invisible, None))
+            let [each, ends] = mesh.off;
+            Ok(Sizes {
+                each,
+                ends,
+                ..Sizes::of_mesh(mesh, m.invisible, None)
+            })
         })
     }
 
@@ -514,7 +550,9 @@ impl<'a> Meshes<'a> {
         sizes.moved = origin + axes * read;
         let applied = 8.0 * f64::EPSILON * scale(&local);
         sizes.turn = (axes + applied) * scale(&local.inverse().ok_or(unread)?);
-        sizes.each = applied * read + 8.0 * f64::EPSILON * moved;
+        let [each, ends] = mesh.off.map(|off| scale(&local) * off + LOST);
+        sizes.ends = ends;
+        sizes.each = applied * read + 8.0 * f64::EPSILON * moved + each;
         Ok(sizes)
     }
 

@@ -1109,6 +1109,176 @@ fn a_mesh_too_small_for_its_products_has_no_size() {
     assert!(v.bounding_box.is_some());
 }
 
+/// The only outcome of `item`, stated of the part of #50 in `data`: its file in metres where
+/// `metres`, and points compared to within `near` mm.
+#[track_caller]
+fn to_within(data: &str, item: &str, metres: bool, near: f64) -> Outcome {
+    let mut text = part("#50", &format!("{data}{}", property(100, 13, 5, &[item])));
+    if metres {
+        text = text.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.METRE.)");
+    }
+    let o = open(&text);
+    let mut limits = Limits::PRACTICE;
+    limits.mesh_point = Near::new(near, 0.0);
+    let report = compare(&o.ex, &found(&o).within(limits));
+    let stated = |a: &&Answer| a.outcome != Outcome::NotStated;
+    let stated: Vec<_> = report.answers.iter().filter(stated).collect();
+    let [only] = stated[..] else {
+        panic!("{stated:?}")
+    };
+    only.outcome
+}
+
+fn centre(kind: &str, at: [f64; 3]) -> String {
+    let at = at.map(real).join(",");
+    format!("CARTESIAN_POINT|tessellated {kind} centre point|({at})")
+}
+
+/// In a file in metres a segment from x = 2^19 to 2^-33 further on has ends that are numbers, and
+/// they are not in millimetres: the length comes out 2.4 % too long. The file's right length is
+/// not said to differ, nor the area of a triangle with two such sides, nor either's centre at a
+/// limit of 1e-9 mm. The counts match, and a size that is wrong by far more differs. At the
+/// origin the same shapes are known, right and wrong.
+#[test]
+fn what_the_unit_takes_of_a_small_mesh_is_not_a_difference() {
+    let d = 1.0 / 8_589_934_592.0;
+    for (x, known) in [(524_288.0, false), (0.0, true)] {
+        let (o, a, b) = ([x, x, 0.0], [x + d, x, 0.0], [x, x + d, 0.0]);
+        let third = x + d / 3.0;
+        for (points, kind, count, what, size, middle) in [
+            (
+                vec![o, a],
+                "curve",
+                "segments",
+                "tessellated curve length",
+                d,
+                [x + d / 2.0, x, 0.0],
+            ),
+            (
+                vec![o, a, b],
+                "surface",
+                "facets",
+                "tessellated surface area",
+                d * d / 2.0,
+                [third, third, 0.0],
+            ),
+        ] {
+            let data = drawn(&points);
+            let of = |item: &str| to_within(&data, item, true, 1e-9);
+            let right = if known {
+                Outcome::Matches
+            } else {
+                not(Why::Uncertain)
+            };
+            assert_eq!(of(&number(what, size)), right, "{kind} {x}");
+            assert_eq!(of(&centre(kind, middle)), right, "{kind} {x}");
+            let count = format!("INTEGER_REPRESENTATION_ITEM|number of {count}|1.");
+            assert_eq!(of(&count), Outcome::Matches, "{kind} {x}");
+            let far = of(&number(what, 1e6 * size));
+            assert!(
+                matches!(far, Outcome::Differs { .. }),
+                "{kind} {x}: {far:?}"
+            );
+            if known {
+                let wrong = of(&number(what, 1.01 * size));
+                assert!(
+                    matches!(wrong, Outcome::Differs { .. }),
+                    "{kind}: {wrong:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A segment of 2^-26 mm that a placement of its own moves 2^28 mm along x has both ends at one
+/// point there: the file's length is not said to differ. Moved out and back by two placements it
+/// keeps its length, and that is known; the 2^-26 mm that a third one around them moves it are
+/// lost, so at a limit of 1e-9 mm its centre is not compared.
+#[test]
+fn what_a_placement_takes_of_a_small_mesh_is_not_a_difference() {
+    let (d, far) = (1.0 / 67_108_864.0, 268_435_456.0);
+    let moved = |id: u64, by: u64, item: u64| {
+        format!(
+            "#{id}=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#{by})\
+             REPRESENTATION_ITEM('')TESSELLATED_GEOMETRIC_SET((#{item}))TESSELLATED_ITEM());\n"
+        )
+    };
+    let place = |id: u64, x: [f64; 3]| {
+        let (x, point) = (x.map(real).join(","), id + 1);
+        format!("#{id}=AXIS2_PLACEMENT_3D('',#{point},$,$);\n#{point}=CARTESIAN_POINT('',({x}));\n")
+    };
+    let segment = drawn(&[[0.0; 3], [d, 0.0, 0.0]]).replace("#50=", "#54=");
+    let length = |data: &str, x: f64| {
+        let item = number("tessellated curve length", x);
+        to_within(data, &item, false, 1e-9)
+    };
+
+    let out = [
+        moved(50, 72, 54),
+        segment.clone(),
+        place(72, [far, 0.0, 0.0]),
+    ]
+    .concat();
+    assert_eq!(length(&out, d), not(Why::Uncertain));
+    assert!(matches!(length(&out, 1e6 * d), Outcome::Differs { .. }));
+
+    let back = [
+        moved(50, 70, 51),
+        moved(51, 74, 53),
+        moved(53, 72, 54),
+        segment,
+        place(70, [d, 0.0, 0.0]),
+        place(74, [far, 0.0, 0.0]),
+        place(72, [-far, 0.0, 0.0]),
+    ]
+    .concat();
+    assert_eq!(length(&back, d), Outcome::Matches);
+    assert!(matches!(length(&back, 1.01 * d), Outcome::Differs { .. }));
+    let middle = centre("curve", [1.5 * d, 0.0, 0.0]);
+    assert_eq!(to_within(&back, &middle, false, 1e-9), not(Why::Uncertain));
+}
+
+/// The triangle (0,0,0), (d,0,0), (0,d,0) with d = 2^-400 mm has an area with all its digits, and
+/// each coordinate times it is below the smallest number there is: the centre came out at the
+/// first corner, off by nothing. So did that of a segment of 2^-600 mm. The size matches; at a
+/// limit of a thousandth of `d` the centre is compared neither there nor where it is.
+#[test]
+fn a_centre_whose_products_are_lost_is_not_compared() {
+    let two = |k: u64| f64::from_bits((1023 - k) << 52);
+    let (d, s) = (two(400), two(600));
+    let o = [0.0; 3];
+    for (points, kind, what, size, side, middle) in [
+        (
+            vec![o, [d, 0.0, 0.0], [0.0, d, 0.0]],
+            "surface",
+            "tessellated surface area",
+            two(801),
+            d,
+            [d / 3.0, d / 3.0, 0.0],
+        ),
+        (
+            vec![o, [s, 0.0, 0.0]],
+            "curve",
+            "tessellated curve length",
+            s,
+            s,
+            [s / 2.0, 0.0, 0.0],
+        ),
+    ] {
+        let data = drawn(&points);
+        let of = |item: &str| to_within(&data, item, false, 1e-3 * side);
+        assert_eq!(of(&number(what, size)), Outcome::Matches, "{kind}");
+        for at in [o, middle] {
+            assert_eq!(of(&centre(kind, at)), not(Why::Uncertain), "{kind} {at:?}");
+        }
+        let wrong = of(&centre(kind, [1.0, 0.0, 0.0]));
+        assert!(
+            matches!(wrong, Outcome::Differs { .. }),
+            "{kind}: {wrong:?}"
+        );
+    }
+}
+
 /// A part that stands 2^28 mm out has a copy of the box 2^-26 mm along x of its origin: the two
 /// places round to one, which says nothing of the copy's. With a limit of 1e-9 mm its centre is
 /// compared neither where it is nor where the box was read; 0.01 mm off is wrong all the same, and

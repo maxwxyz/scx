@@ -172,6 +172,9 @@ pub(super) struct Pieces {
     pub(super) of: Vec<Piece>,
     /// The placements; the first is the identity.
     pub(super) placements: Vec<Affine>,
+    /// For each, how many it is composed of and how far these move things in all, mm. They can
+    /// come back to near where they began.
+    pub(super) carried: Vec<(f64, f64)>,
 }
 
 /// An item met and not looked at yet.
@@ -189,6 +192,7 @@ impl Reader<'_> {
         let mut found = Pieces {
             of: Vec::new(),
             placements: vec![Affine::IDENTITY],
+            carried: vec![(0.0, 0.0)],
         };
         let mut todo = vec![Met {
             id: root,
@@ -232,6 +236,10 @@ impl Reader<'_> {
                     if ![at.x, at.y, at.z].iter().all(|c| c.abs() < MAX_COORDINATE) {
                         return Err(bad(met.id, Malformed::Placement));
                     }
+                    let above = found.carried.get(met.placement as usize);
+                    let (levels, by) = above.copied().unwrap_or_default();
+                    let by = by + own.translation_part().length();
+                    found.carried.push((levels + 1.0, by));
                     found.placements.push(placed);
                     // Within `u32`: one for each item met at most.
                     (found.placements.len() - 1) as u32

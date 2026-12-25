@@ -26,7 +26,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::item::name_of;
 use super::lines::Lines;
 use super::pieces::{Form, Piece, Pieces};
-use super::soup::{GivenNormals, TessellatedFace, TessellatedMesh};
+use super::soup::{GivenNormals, TessellatedFace, TessellatedMesh, read_error};
 use super::{
     Counted, MAX_COORDINATE, MAX_CORNERS, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES, Malformed,
     TessellatedError, count, index, unsupported,
@@ -342,6 +342,7 @@ impl<'a> Reader<'a> {
         }
         self.triangles -= triangles;
         self.corners -= corners;
+        let lists: Vec<u64> = checked.iter().map(|c| c.list).collect();
         let mut mesh = TessellatedMesh::with_capacity(triangles);
         let mut used = Used::default();
         for (piece, c) in pieces.of.iter().zip(checked) {
@@ -351,7 +352,29 @@ impl<'a> Reader<'a> {
             };
             self.fill(piece, c, mm, placed, &mut used, &mut mesh)?;
         }
+        mesh.off = self.off(pieces, &lists, mm, &mesh.positions);
         Ok(mesh)
+    }
+
+    /// How far the `positions` of `pieces`, each of its list, may be from what the file states
+    /// ([`TessellatedMesh::off`]). A placement rounds a point by how far out it is before and after
+    /// it; what it was itself rounded by moves all points of a piece alike.
+    fn off(&self, pieces: &Pieces, lists: &[u64], mm: f64, positions: &[Point3]) -> [f64; 2] {
+        let far = |p: Point3| (p - Point3::ORIGIN).length();
+        let placed = positions.iter().map(|p| far(*p)).fold(0.0_f64, f64::max);
+        let (mut read, mut levels, mut by) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (piece, list) in pieces.of.iter().zip(lists) {
+            if let Some(Some(sides)) = self.boxes.get(list) {
+                let [x, y, z] = sides.map(|ends| ends.iter().fold(0.0, |m: f64, c| m.max(c.abs())));
+                read = read.max(far(Point3::new(x * mm, y * mm, z * mm)));
+            }
+            if let Some(carried) = pieces.carried.get(piece.placement as usize) {
+                levels = levels.max(carried.0);
+                by = by.max(carried.1);
+            }
+        }
+        let ends = read_error((1.0 + levels) * (read + placed));
+        [ends + read_error((1.0 + levels) * by), ends]
     }
 
     /// The pieces `pieces` of item `id`, all that can be wrong with them and their coordinates
