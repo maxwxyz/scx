@@ -11,36 +11,60 @@ use std::collections::BTreeMap;
 
 use scx_brep::EdgeId;
 use scx_num::frame::Sense;
-use scx_surface::Surface;
+use scx_nurbs_surface::Boundary;
+use scx_surface::{Surface, Torus};
 
 use super::beside::one_surface;
-use super::closed_at_two_poles;
 use super::outside::same_sphere;
 use super::sphere_run::outwards;
+use super::{pole_of_side, revolution};
 use crate::assemble::{Assembler, BuildError, FaceIn, Result};
 
-/// Whether `surface` is closed all round: a ball, a ring, one closed one way with a pole at either
-/// end of the other, or one closed both ways. All have two sides, so an edge on one has a side in
-/// every face on it.
+/// How far two rings written as one may differ, over the size of their numbers: the rounding of the
+/// last digits a writer and a change of units leave. Not the file's allowance, nor the resolution: two
+/// rings a hair apart may bound a layer between them, a sound solid thinner than either.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// Whether `a` and `b` are the same torus as numbers, to their last digits ([`ROUNDING`]): the same
+/// centre, axis (either way along it) and radii, wherever their meridians start.
+fn same_torus(a: &Torus, b: &Torus) -> bool {
+    let size = |t: &Torus| t.frame().origin().to_vec().length() + t.major().mm() + t.minor().mm();
+    let [s, o] = [a, b].map(|t| Surface::Torus(t.clone()));
+    one_surface(&s, &o, ROUNDING * size(a).max(size(b)))
+}
+
+/// Whether `surface`, neither a sphere nor a torus, is known to be closed all round: it repeats both
+/// ways, or one way with a pole at either end of the other. A spline's pole is one its control points
+/// prove ([`pole_of_side`] with no debt), never one read from samples. It need not be one point as
+/// numbers: the ends of a spindle torus's apple are rings of a rounding's radius. All such have two
+/// sides, so an edge on one has a side in every face on it; a spline joined to itself with a twist has
+/// not, and repeats neither way.
 fn closed(surface: &Surface) -> bool {
     let domain = surface.domain();
-    match [domain.u.period(), domain.v.period()] {
-        [None, None] => false,
-        [Some(_), Some(_)] => true,
-        _ => closed_at_two_poles(surface),
+    let ends = match [domain.u.period(), domain.v.period()] {
+        [None, None] => return false,
+        [Some(_), Some(_)] => return true,
+        [Some(_), None] => [Boundary::VMin, Boundary::VMax],
+        [None, Some(_)] => [Boundary::UMin, Boundary::UMax],
+    };
+    match surface {
+        Surface::Nurbs(n) => ends
+            .into_iter()
+            .all(|side| pole_of_side(n, side).is_some_and(|p| p.owed.is_none())),
+        _ => revolution(surface).is_some_and(|r| r.poles().len() > 1),
     }
 }
 
 /// Whether faces `f` and `g` look the same way out of the one closed surface they are on: one ball
-/// or one ring within `reach`, or the very same surface of another kind. `None` where they are not
-/// on one.
+/// within `reach`, one ring ([`same_torus`]), or the very same surface of another kind ([`closed`]).
+/// `None` where they are not known to be on one.
 fn look_alike(f: &FaceIn, g: &FaceIn, reach: f64) -> Option<bool> {
     match (&f.surface, &g.surface) {
         (Surface::Sphere(s), Surface::Sphere(o)) => {
             same_sphere(s, o, reach).then(|| outwards(f, s) == outwards(g, o))
         }
-        (a @ Surface::Torus(s), b @ Surface::Torus(o)) => {
-            one_surface(a, b, reach).then(|| (f.natural == g.natural) == (s.sense() == o.sense()))
+        (Surface::Torus(s), Surface::Torus(o)) => {
+            same_torus(s, o).then(|| (f.natural == g.natural) == (s.sense() == o.sense()))
         }
         (a, b) => (a == b && closed(a)).then_some(f.natural == g.natural),
     }
