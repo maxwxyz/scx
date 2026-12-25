@@ -276,7 +276,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let id = e.number().ok_or(Unread::Number)?;
         let letters = need(e, "DatumLabel")?.text().to_owned();
         if letters.is_empty() || self.taken.contains(&letters) {
-            return Err(Unread::Kind(letters));
+            return Err(Unread::word(&letters));
         }
         let items = self.features(e)?.into_iter().flatten().collect();
         let targets = self.d.list(e, "DatumTargetIds")?;
@@ -618,7 +618,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         lower: Vec<Tolerance<On>>,
     ) -> R<Tolerance<On>> {
         let value_mm = self.value(need(d, "ToleranceValue")?, Quantity::Length)?;
-        if value_mm <= 0.0 {
+        // Zero is one, at a material condition: the bonus alone.
+        if value_mm < 0.0 {
             return Err(Unread::Number);
         }
         let zone = match d.child("ZoneShape").and_then(|z| z.children().next()) {
@@ -677,7 +678,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             .ok_or(Unread::NoItems)?;
         let own = label.strip_prefix(datum.as_str()).unwrap_or(label);
         if own.is_empty() {
-            return Err(Unread::Kind(label.to_owned()));
+            return Err(Unread::word(label));
         }
         let zone = self.d.follow(need(e, "TargetZoneId")?)?;
         let feature = e
@@ -690,6 +691,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             .map(|m| direction(need(m, "DatumTargetTranslationDirection")?))
             .transpose()?;
         let kind = self.zone(zone, feature, movable)?;
+        // A target on faces or an edge has no place for it.
+        if movable.is_some() && !matches!(kind, TargetKind::Placed { .. }) {
+            let name = "MovableDatumTarget";
+            self.name(e, name, Unread::word(name));
+        }
         Ok((
             Target {
                 datum,

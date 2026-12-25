@@ -181,7 +181,7 @@ impl<'t, 'a> Document<'t, 'a> {
 }
 
 /// The number `r` holds of an element of this document.
-fn reference(r: At<'_, '_>) -> R<u32> {
+pub(super) fn reference(r: At<'_, '_>) -> R<u32> {
     if r.given("xId").is_some() {
         return Err(Unread::Kind("xId".to_owned()));
     }

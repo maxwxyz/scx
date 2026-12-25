@@ -25,7 +25,7 @@ use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
 use scx_step::{Built, ClosedModels, ReadOptions, StepError};
 
-use super::document::{Document, R, Unread, flag, moved, need};
+use super::document::{Document, R, Unread, flag, moved, need, reference};
 use super::error::{Malformed, ReadError};
 use super::geometry;
 use super::requirements;
@@ -244,7 +244,7 @@ fn the_part<'t, 'a>(
         .named(product, "RootPart")
         .ok()
         .filter(|p| p.name() == "Part")
-        .and_then(|p| p.number());
+        .and_then(At::number);
     let parts: Vec<At<'t, 'a>> = product
         .child("PartSet")
         .into_iter()
@@ -294,7 +294,8 @@ struct Restated<'t, 'a> {
     faces: BTreeMap<u32, u64>,
     edges: BTreeMap<u32, u64>,
     vertices: BTreeMap<u32, u64>,
-    surfaces: BTreeMap<u32, u64>,
+    /// With whether the surface's own normal is turned.
+    surfaces: BTreeMap<u32, (u64, bool)>,
     curves: BTreeMap<u32, u64>,
     /// The elements with an identifier, by number.
     marked: Vec<At<'t, 'a>>,
@@ -420,15 +421,14 @@ fn body<'t, 'a>(
     if import.built.is_empty() {
         return Err(Unread::NoItems);
     }
-    let shells: Vec<u32> = shells.iter().filter_map(|s| s.0).collect();
-    let uuids = x.identifiers()?;
+    let known = x.known(d, shells.iter().filter_map(|s| s.0))?;
     import
         .built
         .into_iter()
         .enumerate()
         .map(|(k, built)| {
             let name = d.copy(&name)?;
-            Ok(x.finish(d, (id, index + k), name, built, &shells, &uuids))
+            Ok(finish((id, index + k), name, built, &known))
         })
         .collect()
 }
@@ -494,20 +494,21 @@ impl<'t, 'a> Restated<'t, 'a> {
     ) -> R<u64> {
         let f = own(d, id, "Face", used)?;
         self.mark(f);
-        let s = d.named(f, "Surface")?;
-        let sid = s.number().ok_or(Unread::Number)?;
-        let surface = if let Some(k) = self.surfaces.get(&sid) {
+        // Looked up before it is looked through: many faces may lie on one large surface.
+        let sid = reference(need(need(f, "Surface")?, "Id")?)?;
+        let (surface, back) = if let Some(k) = self.surfaces.get(&sid) {
             *k
         } else {
+            let s = d.at(sid)?;
             let g = geometry::surface(d, s)?;
             let k = p42::surface(&mut self.w, &g).map_err(refused)?;
-            self.surfaces.insert(sid, k);
-            k
+            self.surfaces.insert(sid, (k, geometry::turned(s)));
+            (k, geometry::turned(s))
         };
         // The face's normal against the surface's own, which the loops run about; STEP knows no
         // turned surface.
         let turned = flag(f, "turned", false) != shell_turned;
-        let same_sense = turned == geometry::turned(s);
+        let same_sense = turned == back;
         let has_outer = flag(f, "hasOuter", true);
         let mut bounds = Vec::new();
         for (k, l) in d.list(f, "LoopIds")?.into_iter().enumerate() {
@@ -521,7 +522,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         }
         if bounds.is_empty() {
             // A whole sphere: STEP asks for a bound, and takes a point.
-            let core = need(s, "Sphere23Core").map_err(|_| Unread::Missing("LoopIds"))?;
+            let core = need(d.at(sid)?, "Sphere23Core").map_err(|_| Unread::Missing("LoopIds"))?;
             let north = need(need(core, "LatitudeLongitudeSweep")?, "DirNorthPole")?;
             let pole = moved(
                 d.point(need(core, "Location")?)?,
@@ -637,104 +638,110 @@ impl<'t, 'a> Restated<'t, 'a> {
         Ok(())
     }
 
-    /// The identifiers of the elements that have one, by their numbers.
-    fn identifiers(&self) -> R<BTreeMap<u32, Uuid>> {
-        let mut out = BTreeMap::new();
+    /// What the pieces of the body are finished with; `shells` are the numbers of its shells.
+    fn known(&self, d: &Document<'t, 'a>, shells: impl Iterator<Item = u32>) -> R<Known> {
+        let numbers = |of: &BTreeMap<u32, u64>| of.iter().map(|(n, step)| (*step, *n)).collect();
+        let first = |s: u32| {
+            let list = d.by_id.get(&s)?.child("FaceIds")?;
+            Some((super::tree::id(list.children().next()?.text())?, s))
+        };
+        let mut uuids = BTreeMap::new();
         for e in &self.marked {
             if let Some(uuid) = persistent(*e)? {
-                out.insert(e.number().ok_or(Unread::Number)?, uuid);
+                uuids.insert(e.number().ok_or(Unread::Number)?, uuid);
             }
         }
-        Ok(out)
+        Ok(Known {
+            faces: numbers(&self.faces),
+            edges: numbers(&self.edges),
+            vertices: numbers(&self.vertices),
+            shells: shells.filter_map(first).collect(),
+            uuids,
+        })
     }
+}
 
-    /// The piece `built`, the part's body `body`, of the `Body` numbered `id`, with its entities
-    /// by number and their identifiers.
-    fn finish(
-        &self,
-        d: &Document<'t, 'a>,
-        (id, body): (u32, usize),
-        name: String,
-        built: Built,
-        shells: &[u32],
-        uuids: &BTreeMap<u32, Uuid>,
-    ) -> ModelBody {
-        let b = &built.body;
-        let mut entities: Vec<EntityId> = Vec::new();
-        let mut add = |entity, id| entities.push(EntityId { body, entity, id });
-        let numbers = |of: &BTreeMap<u32, u64>| -> BTreeMap<u64, u32> {
-            of.iter().map(|(n, step)| (*step, *n)).collect()
-        };
-        let (faces, edges, vertices) = (
-            numbers(&self.faces),
-            numbers(&self.edges),
-            numbers(&self.vertices),
-        );
-        for (step, f) in &built.faces {
-            if let Some(n) = faces.get(step) {
-                add(Entity::Face(*f), *n);
+/// What a body's pieces are finished with, made once for all of them.
+struct Known {
+    /// The document's numbers of faces, edges and vertices, by their STEP ids.
+    faces: BTreeMap<u64, u32>,
+    edges: BTreeMap<u64, u32>,
+    vertices: BTreeMap<u64, u32>,
+    /// Each shell by its first face.
+    shells: BTreeMap<u32, u32>,
+    /// The identifiers of the elements that have one.
+    uuids: BTreeMap<u32, Uuid>,
+}
+
+/// The piece `built`, the part's body `body`, of the `Body` numbered `id`, with its entities by
+/// number and their identifiers. The work is the piece's, not the whole body's.
+fn finish((id, body): (u32, usize), name: String, built: Built, known: &Known) -> ModelBody {
+    let Known {
+        faces,
+        edges,
+        vertices,
+        shells,
+        uuids,
+    } = known;
+    let b = &built.body;
+    let mut entities: Vec<EntityId> = Vec::new();
+    let mut add = |entity, id| entities.push(EntityId { body, entity, id });
+    for (step, f) in &built.faces {
+        if let Some(n) = faces.get(step) {
+            add(Entity::Face(*f), *n);
+        }
+    }
+    for (step, e) in &built.edges {
+        if let Some(n) = edges.get(step) {
+            add(Entity::Edge(*e), *n);
+        }
+    }
+    for (step, v) in &built.vertices {
+        if let Some(n) = vertices.get(step) {
+            add(Entity::Vertex(*v), *n);
+        }
+    }
+    // A shell is the kernel's shell of its first face, on the side of the material.
+    let of_face: BTreeMap<u32, FaceId> = built
+        .faces
+        .iter()
+        .filter_map(|(step, f)| Some((*faces.get(step)?, *f)))
+        .collect();
+    let mut holds: BTreeMap<FaceId, ShellId> = BTreeMap::new();
+    for r in b
+        .regions()
+        .filter(|r| r.is_solid())
+        .chain(b.regions().filter(|r| !r.is_solid()))
+    {
+        for s in r.shells() {
+            for (f, _) in s.faces() {
+                holds.entry(f.id()).or_insert_with(|| s.id());
             }
         }
-        for (step, e) in &built.edges {
-            if let Some(n) = edges.get(step) {
-                add(Entity::Edge(*e), *n);
-            }
+    }
+    for (n, f) in &of_face {
+        if let (Some(s), Some(shell)) = (shells.get(n), holds.get(f)) {
+            add(Entity::Shell(*shell), *s);
         }
-        for (step, v) in &built.vertices {
-            if let Some(n) = vertices.get(step) {
-                add(Entity::Vertex(*v), *n);
-            }
-        }
-        // A shell is the kernel's shell of its first face, on the side of the material.
-        let of_face: BTreeMap<u32, FaceId> = built
-            .faces
-            .iter()
-            .filter_map(|(step, f)| Some((*faces.get(step)?, *f)))
-            .collect();
-        let mut holds: BTreeMap<FaceId, ShellId> = BTreeMap::new();
-        for r in b
-            .regions()
-            .filter(|r| r.is_solid())
-            .chain(b.regions().filter(|r| !r.is_solid()))
-        {
-            for s in r.shells() {
-                for (f, _) in s.faces() {
-                    holds.entry(f.id()).or_insert_with(|| s.id());
-                }
-            }
-        }
-        for &s in shells {
-            let first = d
-                .by_id
-                .get(&s)
-                .and_then(|s| s.child("FaceIds")?.children().next())
-                .and_then(|f| super::tree::id(f.text()));
-            let found = first
-                .and_then(|f| of_face.get(&f))
-                .and_then(|f| holds.get(f));
-            if let Some(shell) = found {
-                add(Entity::Shell(*shell), s);
-            }
-        }
-        if let Some(r) = b.regions().find(|r| r.is_solid()) {
-            add(Entity::Region(r.id()), id);
-        }
-        let identifiers = entities
-            .iter()
-            .filter_map(|e| {
-                Some(Identified {
-                    entity: e.entity,
-                    uuid: uuids.get(&e.id)?.clone(),
-                })
+    }
+    if let Some(r) = b.regions().find(|r| r.is_solid()) {
+        add(Entity::Region(r.id()), id);
+    }
+    let identifiers = entities
+        .iter()
+        .filter_map(|e| {
+            Some(Identified {
+                entity: e.entity,
+                uuid: uuids.get(&e.id)?.clone(),
             })
-            .collect();
-        ModelBody {
-            id,
-            name,
-            built,
-            entities,
-            identifiers,
-        }
+        })
+        .collect();
+    ModelBody {
+        id,
+        name,
+        built,
+        entities,
+        identifiers,
     }
 }
 

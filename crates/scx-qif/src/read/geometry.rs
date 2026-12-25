@@ -69,7 +69,7 @@ pub(super) fn curve<'t, 'a>(d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<Curve>
         }),
         "ArcConic13" => {
             if c.given("form") != Some("ELLIPSE") {
-                return Err(Unread::Kind(c.given("form").unwrap_or_default().to_owned()));
+                return Err(Unread::word(c.given("form").unwrap_or_default()));
             }
             let (a, b) = (d.size(c, "A")?, d.size(c, "B")?);
             let mut position = conic(d)?;
