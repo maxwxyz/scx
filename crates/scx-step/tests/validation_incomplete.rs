@@ -151,6 +151,13 @@ fn a_part_that_lacks_an_item_has_its_values_unchecked() {
             assert_eq!(of_part(&text, [Kind::BoundingBox]), [left_out], "{lacks}");
         }
     }
+    // The same where nothing else is read of the part.
+    let (text, _) = without(
+        &lacking(&text, &mapped(9020, 9011)),
+        "=MANIFOLD_SOLID_BREP(",
+    );
+    assert_eq!(of_part(&text, OF_SOLIDS), [left_out; 3]);
+    assert_eq!(of_part(&text, [Kind::BoundingBox]), [left_out]);
 }
 
 /// An item the file does not have may have been anything. A value that is that of the bodies read

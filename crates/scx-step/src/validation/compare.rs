@@ -407,8 +407,10 @@ impl<'a> Comparison<'a> {
                 .get_or_insert_with(|| presentation(ex).invisible);
             let shown: Vec<&PartItem> =
                 items.iter().filter(|i| !hidden.contains(&i.item)).collect();
-            let all = self.boxed(shown);
-            all.and_then(|all| lacks.map_or(Ok(all), Err))
+            match (self.boxed(shown), lacks) {
+                (Ok(_) | Err(Why::NoBodies), Some(why)) => Err(why),
+                (all, _) => all,
+            }
         } else {
             Err(Why::NoBoxes)
         };
