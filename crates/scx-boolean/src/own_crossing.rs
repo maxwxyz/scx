@@ -232,6 +232,29 @@ fn shared([[a0, a1], [b0, b1]]: &[[End; 2]; 2], o: Point3, p: Point3) -> [f64; 2
     [a0.at(o, p).max(b0.at(o, p)), a1.at(o, p).min(b1.at(o, p))]
 }
 
+/// How far from the plane through the two lines the walls `x` and `y` cross in either wall stands between them, at
+/// most: across a lens each arc is about half its thickness from that plane, but across a crescent, one wall nearly inside the
+/// other, many times it (radii 10 and 9 with 3e-5 between them at the widest: 2.7e-4 and 3e-4). `slack` is what the
+/// axes' distance is read to. `None` where an arc is more than half its circle, and spreads past the lines.
+fn bulge(x: &Cylinder, y: &Cylinder, slack: f64) -> Option<f64> {
+    let (r, q) = (x.radius().mm(), y.radius().mm());
+    let d = off(x, x.frame().origin(), y.frame().origin());
+    // the plane's place from `x`'s axis towards `y`'s, and the walls' where they stand nearest
+    let at = 0.5 * (d + (r - q) * (r + q) / d);
+    let (sx, sy) = if r + q - d <= d - (r - q).abs() {
+        (1.0, -1.0)
+    } else if r >= q {
+        (1.0, 1.0)
+    } else {
+        (-1.0, -1.0)
+    };
+    let far = (sx * r - at).abs().max((d + sy * q - at).abs());
+    // `at` moves by up to half of `1 + |r^2 - q^2| / d^2` times the distance's error, and `d >= |r - q|`
+    let read = slack * (2.0 + (r + q) / d);
+    (at * sx >= 0.0 && (at - d) * sy >= 0.0 && far.is_finite() && read.is_finite())
+        .then_some(far + read)
+}
+
 /// The largest [`End::stretch`] of either wall's ends: 1 where all are square to the axis.
 fn steepest(ends: &[[End; 2]; 2]) -> f64 {
     ends.iter().flatten().map(End::stretch).fold(1.0, f64::max)
@@ -433,9 +456,15 @@ impl OwnCrossings {
         Ok(out)
     }
 
-    /// The thinnest lens of two walls decided to cross in two lines, at least.
-    pub(crate) fn thinnest(&self) -> Option<f64> {
-        self.crossed.values().map(|c| c.thick).reduce(f64::min)
+    /// Whether no walls were decided to cross in two lines.
+    pub(crate) fn none_cross(&self) -> bool {
+        self.crossed.is_empty()
+    }
+
+    /// How thick the lens of the walls of `a`'s face `fa` and `b`'s face `fb` is, at least, where they were decided
+    /// to cross in two lines.
+    pub(crate) fn thick(&self, [fa, fb]: [FaceId; 2]) -> Option<f64> {
+        Some(self.crossed.get(&self.asked.find(fa, fb)?)?.thick)
     }
 
     /// The lines the walls of `f` of `side` and of `g` of the other side cross in, where they
@@ -459,14 +488,16 @@ impl OwnCrossings {
 
     /// Whether the whole of the line between `ends`, along a wall of the pair `i` of
     /// [`Self::parting`], runs at the heights both walls share: no end is past them by more than the
-    /// resolution, within which an end is at the other wall's rim.
+    /// resolution square to the end it is past, within which it is at the other wall's rim.
     pub(crate) fn beside(&self, i: usize, ends: [Point3; 2]) -> bool {
         self.crossed.get(&i).is_some_and(|c| {
             let (o, z) = c.axis;
-            let at_rim = c.at_rim * steepest(&c.ends);
             ends.iter().all(|&p| {
-                let (h, [low, high]) = ((p - o).dot(z), shared(&c.ends, o, p));
-                low - at_rim <= h && h <= high + at_rim
+                let h = (p - o).dot(z);
+                c.ends.iter().all(|[low, high]| {
+                    low.at(o, p) - c.at_rim * low.stretch() <= h
+                        && h <= high.at(o, p) + c.at_rim * high.stretch()
+                })
             })
         })
     }
@@ -1276,8 +1307,8 @@ impl<'a> Walls<'a> {
     /// the whole height they share there; `None` for any other, and where they share none.
     ///
     /// The height shared over a place is the least of two planes' heights less the greatest of two others', so between
-    /// the lines it is no less than at the lower of the two. The lens stands off the plane through its lines by less than it is
-    /// thick, and the height changes over that by no more than two ends' slants make of it. The height at each line is a proved
+    /// the lines it is no less than at the lower of the two. The walls stand off the plane through the lines by up to
+    /// [`bulge`], and the height changes over that by no more than two ends' slants make of it. The height at each line is a proved
     /// lower bound ([`Self::common`]): a pair not proved to share one is not decided.
     ///
     /// # Errors
@@ -1295,7 +1326,13 @@ impl<'a> Walls<'a> {
         );
         let steep = steepest(&self.ends);
         let [ca, cb] = self.cylinders;
-        let bulge = 2.0 * (steep * steep - 1.0).max(0.0).sqrt() * thickness(ca, cb);
+        let slanted = self.ends.iter().flatten().any(|x| x.slanted);
+        let far = match bulge(ca, cb, self.slack) {
+            Some(far) => far,
+            None if slanted => return Ok(None),
+            None => 0.0,
+        };
+        let bulge = 2.0 * (steep * steep - 1.0).max(0.0).sqrt() * far;
         let slack = self.slack * steep;
         // Where a slanted end and the other wall's are neither one plane nor clear of each other
         // all over the lens, the lens ends on both, and which is its end changes inside it.
@@ -1304,7 +1341,8 @@ impl<'a> Walls<'a> {
         let clear = |lines: &[Line]| {
             let [[a0, a1], [b0, b1]] = &self.ends;
             [(a0, b0), (a1, b1)].into_iter().all(|(x, y)| {
-                let bar = self.reach * steep + bulge;
+                let bar =
+                    self.reach * x.stretch().max(y.stretch()) + (x.lean - y.lean).length() * far;
                 let past = |l: &Line| x.at(o, l.origin()) - y.at(o, l.origin());
                 !(x.slanted || y.slanted)
                     || x.is(y, r, self.slack)
