@@ -211,19 +211,6 @@ On `d02bf39895`:
 
 On `a2bd3be8`, before `main` was merged in: the checks of complex and simple instances described under "Tests", run once, with no difference in the NIST files.
 
-On `ba979a93` of `claude/step-material-products`, which contains this head and `main` at `f61b022f`: `scx-step` without the two long tests, 1,004 passed in 46 test programs, 7 ignored, 0 failed.
-
-On `fd61b886`, where the larger run was:
-
-- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 883 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
-- Whole tests of `scx-p21`: 125 passed, 0 failed.
-- Format, `cargo xtask lint` and Clippy over the workspace: clean.
-
-On `d65d1165`, two commits before that, where the whole tests ran last:
-
-- Whole tests of `scx-step`: 885 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
-- Whole tests of `scx-p21`: 124 passed, 0 failed.
-
-Of this branch, the commits since `d65d1165` are `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71`, `6132dd61` and `a2bd3be8`, which change the attribute reader alone. The two long tests use neither.
+On `ba979a93` of `claude/step-material-products`, which contains this head and `main` at `f61b022f`: whole tests of `scx-step`, 1,010 passed in 48 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them, 9 ignored, 0 failed.
 
 On `41c4ec70`: `material::read` before and after this branch gave the same result on 40,000 small files made at random (8,190 materials), run once and not part of the branch. The NIST files state no material.

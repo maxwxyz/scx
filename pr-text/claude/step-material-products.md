@@ -56,14 +56,12 @@ Products, categories, usages and shapes that are complex instances read as the s
 
 On `ba979a93b`:
 
-- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 1,004 passed in 46 test programs (the library with 186 and the other 45 of `tests/`, `attributes` with 60 and `write` with 91 among them), 7 ignored, 0 failed.
+- Whole tests of `scx-step`: 1,010 passed in 48 test programs (the library with 186, `attributes` with 60, `write` with 91 and the two long ones, `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, among them), 9 ignored, 0 failed.
 - Whole tests of `scx-p21`: 139 passed, 0 failed.
 - `t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - The check of complex instances described in `claude/step-attributes-read`, here also for `products` and `occurrences`, run once and not part of the branch: no difference in the 33 NIST files and in 69 small files of the tests.
-
-Before `main` was merged in, on `f43e50a0`: whole tests of `scx-step`, 927 passed in 43 test programs, the two long ones among them, 11 ignored, 0 failed. The two long tests have not run since `main` was merged in. They use neither attributes nor materials.
 
 Not run: the other tests of `scx-difftest`, and `scx-bench`.

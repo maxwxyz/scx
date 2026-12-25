@@ -85,8 +85,6 @@ On `95da8dc18`:
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-On `ba979a93b` of `claude/step-material-products`, which contains this head: `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, 1,004 passed in 46 test programs, 7 ignored, 0 failed. `t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed.
-
-Before `main` was merged in, on `79d6d7fc`: whole tests of `scx-step`, 919 passed in 43 test programs, the two long ones among them, 11 ignored, 0 failed. The two long tests have not run since `main` was merged in. They do not use attributes.
+On `ba979a93b` of `claude/step-material-products`, which contains this head: whole tests of `scx-step`, 1,010 passed in 48 test programs, the two long ones among them, 9 ignored, 0 failed. `t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed.
 
 Not run: the other tests of `scx-difftest`, and `scx-bench`.
