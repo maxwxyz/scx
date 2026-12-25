@@ -17,8 +17,8 @@
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. What
 //! a constructive geometry representation lists is read as construction geometry
 //! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
-//! with it; only what is past that list's bound is reported. A
-//! document that stands for a product is read as that product.
+//! with it; only what is past that list's bound is reported. A document is used where the PMI
+//! read takes a part's dimensioning standard from it.
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
@@ -37,6 +37,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
+use crate::pmi::standard_documents;
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -232,8 +233,8 @@ struct Kinds<'a> {
     table: HashMap<&'static str, Option<usize>, FixedState>,
     /// The records whose place says what they are.
     placed: BTreeMap<u64, Group<'a>>,
-    /// The documents that stand for a product.
-    products: BTreeSet<u64>,
+    /// The documents the PMI read takes a standard from.
+    standards: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -247,25 +248,16 @@ impl<'a> Kinds<'a> {
             ex,
             table,
             placed: BTreeMap::new(),
-            products: BTreeSet::new(),
+            standards: standard_documents(ex),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`] and [`Self::products`], in one pass over the file.
+    /// Fills [`Self::placed`], in one pass over the file.
     fn place(&mut self) {
-        let group = |name| GROUPS.iter().position(|(group, _)| *group == name);
-        let (curves, documents) = (group("curves"), group("documents"));
+        let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
         for (_, e) in self.ex.instances() {
-            if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE" {
-                let document = e.params().get(2).and_then(Param::as_ref_id);
-                // Any kind of document: the PMI read asks for none.
-                let of = |r: &Record| self.table.get(r.name.as_str()) == Some(&documents);
-                let is = |d: &u64| self.ex.get(*d).is_some_and(|e| e.records().iter().any(of));
-                self.products.extend(document.filter(is));
-                continue;
-            }
             let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
             let shape =
                 |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION") || r.name == WIREFRAME_2D;
@@ -308,7 +300,7 @@ impl<'a> Kinds<'a> {
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.products.contains(&id) => return None,
+                Some(Some(_)) if self.standards.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}

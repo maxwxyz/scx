@@ -605,36 +605,68 @@ fn construction_geometry_is_read() {
     assert_eq!(listed.collect::<Vec<_>>(), [18, 30, 31, 32, 35]);
 }
 
-/// A document that stands for a product (a dimensioning standard) is read as that product;
-/// another one is not used.
+/// The document of the dimensioning standard a part follows is read (`Pmi::standard`), of
+/// whatever kind the document is.
 #[test]
-fn a_document_that_is_a_product_is_used() {
-    let records = "#30=DOCUMENT_TYPE('configuration controlled document');
-#31=DOCUMENT('ISO 16792','','',#30);
-#32=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#31,#33);
-#33=PRODUCT('ISO 16792','ISO 16792','',(#3));
-#34=DOCUMENT_TYPE('');
-#35=DOCUMENT_FILE('drawing.pdf','','',#34,'',$);
-#36=APPLIED_DOCUMENT_REFERENCE(#35,'',(#7));";
-    assert_eq!(
-        groups(&report(&part("#18", records))),
-        [("documents", 1, 35)]
-    );
-    // Also where it is written as one of the more special documents.
-    let standard = "#31=DOCUMENT('ISO 16792','','',#30);";
-    for special in [
-        "#31=DOCUMENT_FILE('ISO 16792','','',#30,'',$);",
-        "#31=DOCUMENT_WITH_CLASS('ISO 16792','','',#30,'');",
-        "#31=(CHARACTERIZED_OBJECT('','')DOCUMENT('ISO 16792','','',#30)DOCUMENT_FILE());",
+fn the_document_of_a_standard_is_used() {
+    for document in [
+        "DOCUMENT('ISO 1101','','',#30)",
+        "DOCUMENT_FILE('ISO 1101','','',#30,'',$)",
+        "DOCUMENT_WITH_CLASS('ISO 1101','','',#30,'')",
+        "(CHARACTERIZED_OBJECT('','')DOCUMENT('ISO 1101','','',#30)DOCUMENT_FILE())",
     ] {
-        let records = records.replace(standard, special);
-        assert!(records.contains(special));
+        let records = STANDARD.replace("DOCUMENT('ISO 1101','','',#30)", document);
+        assert!(records.contains(document));
+        assert_eq!(groups(&report(&part("#18", &records))), [], "{document}");
+    }
+}
+
+/// A part's dimensioning standard as RP 4.1 §4 has it: the document #31 of the product #33,
+/// applied to the context #35 of the product definition #7.
+const STANDARD: &str = "#30=DOCUMENT_TYPE('configuration controlled document');
+#31=DOCUMENT('ISO 1101','','',#30);
+#32=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#31,#33);
+#33=PRODUCT('ISO 1101','','',(#3));
+#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));
+#35=PRODUCT_DEFINITION_CONTEXT('',#1,'');
+#36=PRODUCT_DEFINITION_CONTEXT_ROLE('additional context',$);
+#37=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#7,#35,#36);";
+
+/// A document no standard is read from is not used: one of no product, of a product that is no
+/// standard the read knows, applied to something else or to nothing, or of a context no product
+/// definition has. Nor is a second standard of one part, as the read takes the first.
+#[test]
+fn a_document_no_standard_is_read_from_is_reported() {
+    for (from, to) in [
+        (
+            "#32=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#31,#33);",
+            "",
+        ),
+        ("PRODUCT('ISO 1101'", "PRODUCT('ISO 16792'"),
+        ("(#31,'',(#35))", "(#31,'',(#7))"),
+        ("#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));", ""),
+        (
+            "#37=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#7,#35,#36);",
+            "",
+        ),
+    ] {
+        let records = STANDARD.replace(from, to);
+        assert_ne!(records, STANDARD);
         assert_eq!(
             groups(&report(&part("#18", &records))),
-            [("documents", 1, 35)],
-            "{special}"
+            [("documents", 1, 31)],
+            "{from}"
         );
     }
+    let two = format!(
+        "{STANDARD}
+#38=DOCUMENT('ASME Y14.5-2009','','',#30);
+#39=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#38,#40);
+#40=PRODUCT_DEFINITION_FORMATION('ASME Y14.5-2009','',#41);
+#41=PRODUCT('ASME Y14.5','','',(#3));
+#42=APPLIED_DOCUMENT_REFERENCE(#38,'',(#35));"
+    );
+    assert_eq!(groups(&report(&part("#18", &two))), [("documents", 1, 38)]);
 }
 
 /// A body no product's representation lists is not read, and the import says so.
