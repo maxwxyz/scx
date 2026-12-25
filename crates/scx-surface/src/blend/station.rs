@@ -16,13 +16,14 @@ use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::breaks;
 use super::corrected::Wall;
 use super::rail::{KnotCrossing, KnotLine};
 use super::{Blend, ChordError, FeetNear, Measure, Size, Station, StationError, Support};
 use crate::patch::Jet;
+use crate::procedural::Definition;
 use crate::procedural::dual::D1;
 use crate::{Surface, SurfaceError};
 
@@ -311,6 +312,51 @@ const GAUSS3: [(f64, f64); 3] = [
     (0.887_298_334_620_741_7, 5.0 / 18.0),
 ];
 
+/// How far apart the rounding of `f`, the point of `s` at `uv`, and of `from`, one solved to it in
+/// the plane through `c`, may put the two where they are one point: 64 ulps of the largest
+/// number either is summed from: the points, a quadric's origin and the steps from it, and a net's
+/// control points ([`net_reach`]). It scales with the model, grows with its distance from the
+/// origin, and is the same however the surface is parametrized.
+fn section_rounding(s: &Surface, [from, f]: [Vec3; 2], uv: Point2) -> f64 {
+    let points = from.length().max(f.length());
+    let quadric = |origin: Point3| {
+        let o = origin - Point3::ORIGIN;
+        o.length().max((f - o).length())
+    };
+    let made = match s {
+        Surface::Plane(s) => quadric(s.frame().origin()),
+        Surface::Cylinder(s) => quadric(s.frame().origin()),
+        Surface::Cone(s) => quadric(s.frame().origin()),
+        Surface::Sphere(s) => quadric(s.frame().origin()),
+        Surface::Torus(s) => quadric(s.frame().origin()),
+        Surface::Nurbs(n) => net_reach(n, uv),
+        // a revolution's points are turned about its axis, which its net does not hold
+        Surface::Procedural(q) => match q.definition() {
+            Definition::Revolution(r) => net_reach(q.net(), uv).max(quadric(r.origin())),
+            _ => net_reach(q.net(), uv),
+        },
+    };
+    64.0 * f64::EPSILON * points.max(made)
+}
+
+/// The largest distance from the origin of the control points `n`'s point at `uv` is summed from,
+/// those of its span. The basis functions are positive and sum to one and the weights are
+/// positive, so the terms of the numerator, `N w P`, sum to at most this times the denominator:
+/// the quotient's rounding is a few ulps of it, whatever the weights and the knots.
+fn net_reach(n: &NurbsSurface<3>, uv: Point2) -> f64 {
+    let first = |axis: ParamAxis, t: f64| {
+        let k = n.knot_vector(axis);
+        k.span(t, Approach::Above)
+            .map_or(0, |i| i.saturating_sub(k.degree()))
+    };
+    let [i, j] = [first(ParamAxis::U, uv.x), first(ParamAxis::V, uv.y)];
+    let [p, q] = [ParamAxis::U, ParamAxis::V].map(|axis| n.degree(axis));
+    let rows = n.points().rows().skip(i).take(p + 1);
+    rows.flat_map(|row| row.iter().skip(j).take(q + 1))
+        .map(|&[x, y, z]| Vec3::new(x, y, z).length())
+        .fold(0.0, f64::max)
+}
+
 /// The length along the section of `s` by the station's plane (through `c`, square to `d`)
 /// from `from`, a point of that section, to the foot at `uv` (row `PF5145`, Brett's ruling
 /// D59). The section is read as a graph over the chord `e = F - from`, on each span of `s` it runs
@@ -335,10 +381,10 @@ pub(super) fn section_arc(
     let ee = (f - from).dot(f - from);
     // the chord of two readings of one point is their rounding, in any direction (along `d` on
     // the slanted strip's round, at a foot on its seam: the system below is singular): its
-    // length is the arc's to that rounding. By the points' own size alone, never the face's speed or
+    // length is the arc's to that rounding. By the numbers the points are summed from, never the face's speed or
     // domain (t2 1246W): what is left off is no longer than the arc of so short a chord, of which
     // `k^2 chord^3 / 24` is only the leading term
-    let rounding = 64.0 * f64::EPSILON * f.length().max(from.length());
+    let rounding = section_rounding(s, [from, f], uv);
     if matches!(s, Surface::Plane(_)) || ee <= rounding * rounding {
         return Some(ee.sqrt());
     }
