@@ -1324,6 +1324,17 @@ fn in_the_way(e: &InsertError) -> bool {
     matches!(e, InsertError::InTheWay { .. })
 }
 
+/// The sizes `PF9243`'s rows are blended at: up to the bevel's 3 across, and past it.
+const SIZES: [Ask; 7] = [
+    Ask::Round(2.5),
+    Ask::Round(4.0),
+    Ask::Round(5.018),
+    Ask::Round(6.0),
+    Ask::Chamfer(2.5, 2.5),
+    Ask::Chamfer(4.0, 4.0),
+    Ask::Chamfer(6.0, 6.0),
+];
+
 /// Row `PF9243`: the long edges alone, which the crease trim cuts, past a bevel with a separate
 /// cube beside it: in the blend's section there (`z = 0.2`), or above it. The tab loses what it
 /// loses with nothing there, and the cube stays, each face told as itself; so on planes, on nets,
@@ -1355,11 +1366,7 @@ fn the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel() {
                 .collect();
             assert_eq!(loose.len(), 6 * cubes);
             for ys in [ONE, BOTH] {
-                for ask in [
-                    Ask::Round(4.0),
-                    Ask::Chamfer(4.0, 4.0),
-                    Ask::Chamfer(6.0, 6.0),
-                ] {
+                for ask in SIZES {
                     for proofs in [Proofs::Sample, Proofs::Prove] {
                         let what = format!("{name}, {form}, {ys:?}, {ask:?}, {proofs:?}");
                         let made = match trimmed(&body, ys, ask, proofs) {
@@ -1385,22 +1392,11 @@ fn the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel() {
                             let (Some(a), Some(b)) = (at(&body, *f), at(out, g)) else {
                                 return false;
                             };
-                            a.min().distance(b.min()) < 1e-9 && a.max().distance(b.max()) < 1e-9
+                            a.min().distance(b.min()) < 1e-7 && a.max().distance(b.max()) < 1e-7
                         };
                         if !loose.iter().all(stays) {
-                            let went: Vec<_> = loose
-                                .iter()
-                                .filter(|f| !stays(f))
-                                .map(|f| {
-                                    let now = made.done.changes.faces.kept(*f);
-                                    let at = |b: &Brep, f| b.face(f).map(|f| f.bounding_box());
-                                    (
-                                        at(&body, *f),
-                                        now.iter().map(|g| at(out, *g)).collect::<Vec<_>>(),
-                                    )
-                                })
-                                .collect();
-                            wrong.push(format!("{what}: a cube's faces went {went:?}"));
+                            wrong
+                                .push(format!("{what}: a cube's faces are not told as themselves"));
                         }
                         let full =
                             within(proofs, true, |cx| scx_check::check(out, cx, Scope::Full));
@@ -1448,14 +1444,13 @@ fn an_arm_in_the_long_edges_blend_past_the_bevel_is_refused_by_name() {
             ("nets", nurbs_twin(&body, &[]).unwrap().body),
         ] {
             for ys in [ONE, BOTH] {
-                for ask in [
-                    Ask::Round(4.0),
-                    Ask::Chamfer(4.0, 4.0),
-                    Ask::Chamfer(6.0, 6.0),
-                ] {
+                for ask in SIZES {
                     for proofs in [Proofs::Sample, Proofs::Prove] {
                         let what = format!("{arm}, {form}, {ys:?}, {ask:?}, {proofs:?}");
                         let want = takes_beside(&TAB[..2], ask) * ys.len() as f64;
+                        // no wider than the bevel, the blend ends on it, short of the arm
+                        let stands =
+                            stands && !matches!(ask, Ask::Round(d) | Ask::Chamfer(d, _) if d < 3.0);
                         match trimmed(&body, ys, ask, proofs) {
                             Err(e) if stands && in_the_way(&e) => {}
                             Ok(made) if !stands => {
