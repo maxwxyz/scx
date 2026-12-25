@@ -53,7 +53,9 @@
 //! coincidence (row PF2662: by its box, so it meets the kept sheet only at its section), and
 //! the lamina is closed by the flat face from that
 //! section to the vertex (`section_end_face`; [`Inside::sewn_into`]). Any other end with no
-//! one end face, or a curved one, refuses the sheet, as the crease trim refuses it.
+//! one end face refuses the sheet, as the crease trim refuses it. A curved end face that
+//! continues as itself (a cylinder, cone, sphere or torus) cuts it by its surface run on, as
+//! the pin's does ([`CurvedEnd`], row `PF9048`); any other curved one refuses it.
 //!
 //! **Where the kept boundary lies** ([`Inside::on`], step 4's input): an edge a wall's cut
 //! made lies on that wall (the split's lineage, `Origin::Operand(1, Face(g))`); an edge an
@@ -169,6 +171,8 @@ pub struct CreaseSheet {
     /// pin bounds a chain's open ends by their end faces' surfaces continued, or a section
     /// end by its section through the vertex).
     ends: Vec<(EndBy, Cut)>,
+    /// The curved end faces that bound the chain's ends, each once ([`CurvedEnd`]).
+    curved: Vec<CurvedEnd>,
     /// Each face's blend, as [`Self::faces`].
     blends: Vec<Blend>,
     /// The ask the chain is of.
@@ -195,6 +199,76 @@ enum EndBy {
     /// `fillet_cliff_overflow::section_end`): the sheet is cut there and closed by the flat
     /// face from its section to the vertex (`section_end_face`).
     Section(VertexId),
+}
+
+/// A curved end face that bounds a chain's sheet by its surface run on (row `PF9048`; the pin's
+/// `bound_open_fillet_ends`: an end face that is not planar but continues as itself, a cylinder,
+/// cone, sphere or torus, cuts the round by its surface continued). One face may bound both ends
+/// (a bore's rim that breaks out twice through one rounded corner).
+#[derive(Debug, Clone)]
+struct CurvedEnd {
+    face: FaceId,
+    surface: Surface,
+    /// The sign of [`CurvedEnd::height`] on the chain's side.
+    keep: f64,
+}
+
+impl CurvedEnd {
+    /// The curved end face at the chain's end `v`, the chain's side of it told by `keep`, a point
+    /// of the sheet's middle. `None` where there is no one end face, its surface does not
+    /// continue as itself, or `keep` is on it.
+    fn at(
+        body: &Brep,
+        v: VertexId,
+        chain_faces: &[FaceId],
+        keep: Point3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Self>, InsertError> {
+        let Some(face) = crate::crease_trim::end_face(body, v, chain_faces) else {
+            return Ok(None);
+        };
+        let Some(surface) = body.face(face).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
+        if !matches!(
+            surface,
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+        ) {
+            return Ok(None);
+        }
+        let mut end = Self {
+            face,
+            surface: surface.clone(),
+            keep: 1.0,
+        };
+        let Some(h) = end.height(keep, budget, cx)?.filter(|h| *h != 0.0) else {
+            return Ok(None);
+        };
+        end.keep = h.signum();
+        Ok(Some(end))
+    }
+
+    /// How far `p` stands off the surface along its natural normal at the nearest point; `None`
+    /// where that point or its normal is not found.
+    fn height(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<f64>, InsertError> {
+        let at = match self.surface.invert(p, None, None, budget, cx.stop) {
+            Ok(inv) => inv.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let jet = self.surface.jet::<1>(at, [Approach::Above; 2]);
+        let (Some(q), Some(su), Some(sv)) = (jet.get(0, 0), jet.get(1, 0), jet.get(0, 1)) else {
+            return Ok(None);
+        };
+        Ok(crate::crease::unit(su.cross(sv)).map(|n| (p - Point3::ORIGIN - q).dot(n)))
+    }
 }
 
 impl CreaseSheet {
@@ -417,6 +491,7 @@ impl CreaseSheet {
                 }
             }
         }
+        ends.extend(self.curved.iter().map(|c| c.surface.clone()));
         let mut tools: Vec<Tool<'_>> = Vec::with_capacity(ends.len() + 1);
         if let Some(facing) = walls.faces().next() {
             tools.push(Tool::Sheet {
@@ -454,6 +529,17 @@ impl CreaseSheet {
                 .iter()
                 .any(|(_, c)| (p - c.at).dot(c.normal) < 0.0)
             {
+                gone.push(f.id());
+                continue;
+            }
+            let mut past = false;
+            for c in &self.curved {
+                let Some(h) = c.height(p, &mut budget, cx)? else {
+                    return Ok(None);
+                };
+                past |= h * c.keep < 0.0;
+            }
+            if past {
                 gone.push(f.id());
                 continue;
             }
@@ -551,11 +637,12 @@ impl CreaseSheet {
                 };
                 if op == walls && first_end > 1 {
                     cut.push(g);
-                } else if let Some(&(by, _)) = (op.raw() as usize)
-                    .checked_sub(first_end)
-                    .and_then(|k| self.ends.get(k))
-                {
-                    end = Some(by);
+                } else if let Some(k) = (op.raw() as usize).checked_sub(first_end) {
+                    let curved = || self.curved.get(k.checked_sub(self.ends.len())?);
+                    end = match self.ends.get(k) {
+                        Some(&(by, _)) => Some(by),
+                        None => curved().map(|c| EndBy::Face(c.face)).or(end),
+                    };
                 }
             }
             // a wall's cut lies on that face, an end plane's alone past its face (where the
@@ -644,6 +731,15 @@ impl CreaseSheet {
                             EndBy::Section(_) => None,
                         }),
                 );
+                for c in &self.curved {
+                    let mut on_it = true;
+                    for q in at {
+                        on_it &= c.height(q, budget, cx)?.is_some_and(|h| h.abs() <= reach);
+                    }
+                    if on_it {
+                        held.push(c.face);
+                    }
+                }
             }
             let [one] = held.as_slice() else {
                 return Ok(None);
@@ -1904,10 +2000,16 @@ pub(crate) fn sheet_of(
             sheet.ends.push((EndBy::Section(v), cut));
             continue;
         }
-        let Some((g, cut)) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) else {
+        if let Some((g, cut)) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) {
+            sheet.ends.push((EndBy::Face(g), cut));
+            continue;
+        }
+        let Some(end) = CurvedEnd::at(body, v, &chain_faces, keep, budget, cx)? else {
             return Ok(None);
         };
-        sheet.ends.push((EndBy::Face(g), cut));
+        if sheet.curved.iter().all(|c| c.face != end.face) {
+            sheet.curved.push(end);
+        }
     }
     Ok(Some(sheet))
 }
@@ -2315,6 +2417,7 @@ fn written(
         faces,
         bend,
         ends: Vec::new(),
+        curved: Vec::new(),
         blends,
         ask: 0,
         spent: None,
@@ -2459,6 +2562,7 @@ mod tests {
             faces: vec![face(0, e0), face(1, e1), face(2, e1)],
             bend: Bend::Convex,
             ends: Vec::new(),
+            curved: Vec::new(),
             blends: Vec::new(),
             ask: 0,
             spent: None,

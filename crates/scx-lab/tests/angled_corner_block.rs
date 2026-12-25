@@ -167,3 +167,37 @@ fn a_breakout_chamfer_ends_on_two_flat_faces() {
         }
     }
 }
+
+/// PF9048: the bore's rim rounded 1 on the cut's chamfer, whose edges the round's foot runs past
+/// near the rim's two ends (cuts 5.9 to 6.2 were refused): the leaning planes beside the chamfer cut
+/// the round there, and the block's rounded corner ends it. What the round removes is the height
+/// under the body's top over the ball rolled along the bore and the chamfer, run on past the
+/// rim's ends, integrated in plan without a kernel; the body before it is both kernels' to 1e-8.
+#[test]
+fn the_bore_rims_round_is_cut_by_the_planes_beside_a_narrow_chamfer() {
+    for (cut, before, removed) in [
+        (5.9, 71_298.282_824_87, 0.131_026),
+        (6.0, 71_291.529_974_80, 0.132_556),
+        (6.1, 71_284.598_103_50, 0.133_022),
+        (7.0, 71_214.007_543_67, 0.133_079),
+    ] {
+        let p: Point = [
+            ("cut", Value::Text("chamfer".to_string())),
+            ("cut_size", Value::Num(cut)),
+            ("hole", Value::Text("round".to_string())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        for mode in [Mode::Sample, Mode::Prove] {
+            let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+            let got = m.volume.map(|(v, _)| before - v);
+            assert!(
+                got.is_some_and(|r| (r - removed).abs() < 5e-6),
+                "cut {cut}, {mode:?}: {got:?}, not {removed}"
+            );
+            let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+            assert_eq!(counts, Some((13, 33, 22)), "cut {cut}, {mode:?}");
+        }
+    }
+}

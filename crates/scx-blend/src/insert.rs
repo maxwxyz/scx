@@ -10599,6 +10599,34 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
         })
 }
 
+/// Whether `e` is the crease's refusal of an open convex chain whose rails leave a face of every
+/// link partway across a sharp edge of it (row `PF9048`: a bore's rim on a chamfer's narrow face,
+/// the round's foot past the chamfer's edge near the rim's ends), as [`leaves_closed_not_line`]
+/// is of a closed one: the pin's crease trim of the sheet takes both (`trim_at_creases`).
+fn leaves_open_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
+    let [one] = plan.chains() else {
+        return false;
+    };
+    let chain = one.chain();
+    !chain.is_closed()
+        && one.bend() == Bend::Convex
+        && matches!(
+            e,
+            InsertError::Unrolled {
+                why: RollWhy::NotLine { .. },
+                ..
+            }
+        )
+        && !plan.overflows().is_empty()
+        && plan.overflows().iter().all(|o| match o {
+            Overflow::Leaves { leave, .. } => body.edge(leave.edge).is_some_and(|x| {
+                x.fins()
+                    .any(|f| f.face != leave.onto && along_every_link(body, chain, f.face))
+            }),
+            _ => false,
+        })
+}
+
 /// Whether `face` is a face of one of `chain`'s links.
 fn face_of_a_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
     chain.links().iter().any(|l| {
@@ -14711,6 +14739,16 @@ fn passes(
         let tried = match &ran_out {
             Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
             None => once(body, plan, asks, routes, opts, budget, cx),
+        };
+        // row PF9048: an open convex chain whose rails leave a face of every link partway is that
+        // trim's too, its ends cut by their end faces' surfaces run on; one it does not take
+        // keeps its refusal, and what is tried after it
+        let tried = match tried {
+            Err(e) if leaves_open_not_line(body, plan, &e) => {
+                crate::crease_sheet::sheet_trim(body, asks, opts.surface_extension, budget, cx)?
+                    .ok_or(e)
+            }
+            tried => tried,
         };
         let (out, changes, made, corners) = match tried {
             // row BL63c: a round off its face from the start whose links are not lines

@@ -502,7 +502,8 @@ impl Hole {
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
-/// volume they take off, and so does one round (row `PF8635`); the other rounds are refused.
+/// volume they take off, and so do the rounds of the bore (row `PF8635`) and of the cone (row
+/// `PF9048`) 5.5 from the side whose walls are kept; the other rounds are refused.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -571,8 +572,9 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                         cx,
                     );
                     let done = done.map(|b| b.done.body);
-                    let one_round = (hole, gap, *nets) == (Hole::Bore, 5.5, "planes");
-                    if !promoted && round && !one_round {
+                    let built = matches!(hole, Hole::Bore | Hole::Cone);
+                    let built = built && gap == 5.5 && *nets == "planes";
+                    if !promoted && round && !built {
                         let e = refused(done);
                         assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
                         continue;
