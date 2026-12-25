@@ -734,10 +734,9 @@ impl<'a> Comparison<'a> {
         for definition in self.placed.iter().flat_map(Placed::assemblies) {
             wanted.push((definition, &[Kind::Children, Kind::NotionalCentre]));
         }
-        if let (Some(meshes), Some(placed)) = (&mut self.meshes, &self.placed) {
+        if let (Some(meshes), Some(placed)) = (&self.meshes, &self.placed) {
             for (definition, _) in placed.parts() {
-                let sizes = meshes.part(placed, definition, Kind::Facets);
-                if sizes.is_ok_and(|s| s.facets > 0) {
+                if meshes.has_facets(placed, definition) {
                     wanted.push((
                         definition,
                         &[Kind::Facets, Kind::MeshArea, Kind::MeshCentre],

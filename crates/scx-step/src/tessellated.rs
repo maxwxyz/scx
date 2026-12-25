@@ -41,13 +41,16 @@ mod item;
 mod lines;
 mod pieces;
 mod placed;
+mod reads;
 mod soup;
 
 pub use facets::Reader;
 pub(crate) use held::Holders;
 pub(crate) use item::listed;
-pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
+pub use item::{ImportedMesh, ListedMesh, MeshKind};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
+pub(crate) use reads::Reads;
+pub use reads::read;
 pub(crate) use soup::found_closed;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
@@ -147,7 +150,8 @@ pub enum Malformed {
     List,
     /// The coordinates are not as many as `npoints`.
     PointCount,
-    /// A coordinate is not three finite numbers below the cap.
+    /// A coordinate is not three finite numbers below the cap, or a repositioned item is put where
+    /// a corner of the box around its coordinates list is past that.
     Coordinate,
     /// The normals are neither none, one nor `pnmax`.
     NormalCount,

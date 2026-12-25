@@ -39,7 +39,9 @@
 //! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
 //!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
 //!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
-//!   needed it. It changes the schema's identifier and the protocol's year alone.
+//!   needed it. It changes the schema's identifier and the protocol's year alone. One thing is
+//!   written in edition 1 that its schema does not allow, and asks for no other: the validation
+//!   property of a size or a tolerance ([`EditionChoice::LowestThatFits`]).
 //!
 //! - **What cannot be written.** A PMI record or a user attribute that does not write is left out
 //!   and listed in [`Written::omitted`] with its cause, with everything that goes because of it,
@@ -137,7 +139,8 @@ pub struct WriteOptions {
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
     /// The edition of AP242 the file is written in: by default the lowest that holds everything
-    /// that is written, the first for most files, which every reader knows.
+    /// that is written, the first for most files, which every reader knows. The validation
+    /// property of a size or a tolerance does not count ([`EditionChoice::LowestThatFits`]).
     pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
@@ -400,7 +403,9 @@ pub struct Written {
     /// The edition of AP242 the file is in.
     pub edition: Ap242Edition,
     /// What the file holds that edition 1 does not, each with the first edition that does: what
-    /// [`edition`](Self::edition) was taken for where the options named none.
+    /// [`edition`](Self::edition) was taken for where the options named none. The validation
+    /// property of a size or a tolerance is not among them, though edition 1 does not allow it: an
+    /// empty list says that all else is in edition 1.
     pub needing: Vec<Need>,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
@@ -457,7 +462,8 @@ impl Written {
 pub struct Plan {
     /// The edition of AP242 the file will be in ([`Written::edition`]).
     pub edition: Ap242Edition,
-    /// What it will hold that edition 1 does not ([`Written::needing`]).
+    /// What it will hold that edition 1 does not, but the validation properties of sizes and
+    /// tolerances ([`Written::needing`]).
     pub needing: Vec<Need>,
     /// What will not be in it, and why ([`Written::omitted`]).
     pub omitted: Vec<(usize, Omitted)>,
@@ -809,8 +815,9 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, or, only
-/// with [`OnUnwritable::Refuse`], a PMI record that does not write.
+/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, `cx.stop`
+/// set before the last part and its validation properties were done, or, only with
+/// [`OnUnwritable::Refuse`], a PMI record that does not write.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -1362,6 +1369,10 @@ fn instances(
                 ctx,
             };
             out.mesh_validation.extend(meshes.write(&mut w)?);
+        }
+        // It stays set: whatever above was not measured for it is not merely left out.
+        if cx.stop.is_set() {
+            return Err(WriteError::Cancelled);
         }
     }
     if !products.is_empty() {

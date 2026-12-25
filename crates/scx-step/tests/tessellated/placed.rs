@@ -2,6 +2,7 @@
 //! Where the product tree puts the meshes, and how they look.
 
 use scx_brep::Document;
+use scx_num::budget::Stop;
 use scx_num::vector3d::Point3;
 use scx_step::tessellated::tessellated;
 use scx_step::{ImportWarning, ReadOptions};
@@ -218,6 +219,18 @@ fn a_mesh_has_its_colours_layers_and_visibility() {
 }
 
 #[test]
+fn a_mesh_asked_for_twice_has_its_layers_each_time() {
+    let data = loose(MM, "#10", &box_of_faces(|_| [0.; 3]))
+        + "#810=PRESENTATION_LAYER_ASSIGNMENT('Meshes','',(#10));";
+    let ex = exchange(&data);
+    let listed = scx_step::read(&ex, &ReadOptions::default()).unwrap().meshes;
+    let twice = [listed[0].clone(), listed[0].clone()];
+    let got = scx_step::tessellated::read(&ex, &twice, &Document::default(), &Stop::new());
+    assert_eq!((got.len(), got[0].layers.len()), (2, 1));
+    assert_eq!(got[0], got[1]);
+}
+
+#[test]
 fn the_layers_and_the_look_are_by_id_whatever_section_they_are_in() {
     // The solid has two layers and two looks, those of the lower ids in a second section.
     let data = loose(MM, "#10", &box_of_faces(|_| [0.; 3]))
@@ -421,6 +434,8 @@ fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
         let said = &got.report.warnings;
         let says = said.contains(&ImportWarning::FacesNotCompared { limit });
         assert_eq!(says, short, "{reps}: {said:?}");
+        // Any of the parts may have a face beside its solid then.
+        assert_eq!(got.products.meshes_cut, short.then_some(0));
     }
 }
 
@@ -468,6 +483,48 @@ fn a_face_beside_its_solid_is_placed_with_it_where_that_does_not_read() {
     assert_eq!(placements(&good), [(10, 90), (21, 95)]);
     let bad = good.replacen("(1,3,4)", "(1,3,9)", 1);
     assert_eq!(placements(&bad), [(10, 90), (21, 90), (21, 95)]);
+}
+
+#[test]
+fn a_face_beside_its_solid_is_placed_with_it_where_the_points_do_not_suffice_for_that() {
+    // The solid #10 has six lists of four points and the set #11 one of ten besides. The mesh
+    // before them takes all but `left` of the points of the file.
+    let read_with = |left: usize| {
+        let points = |n| vec!["(0. ,0. ,1. )"; n].join(" , ");
+        let n = 1_000_000 - left;
+        let data = two_parts("#20,#21,#7,#10,#11,#92", "#21,#92")
+            + &format!(
+                "#7=TESSELLATED_POINT_SET('',#6,(1));#6=COORDINATES_LIST('',{n},({}));\
+                 #11=TESSELLATED_GEOMETRIC_SET('',(#10,#12));\
+                 #12=TESSELLATED_POINT_SET('',#13,(1));#13=COORDINATES_LIST('',10,({}));",
+                points(n),
+                points(10)
+            );
+        let got = read(&data);
+        let meshes = got.meshes.iter().map(|m| (m.entity, m.mesh.is_ok()));
+        let placed = got.read.products.meshes.iter();
+        let placed = placed.map(|p| (p.mesh, p.representation));
+        let listed: Vec<u64> = got.read.meshes.iter().map(|m| m.entity).collect();
+        let meshes: Vec<_> = meshes.collect();
+        assert_eq!(listed, meshes.iter().map(|m| m.0).collect::<Vec<_>>());
+        (meshes, placed.collect::<Vec<_>>())
+    };
+    // The set and the face of the other part, whose list is read by then.
+    let (meshes, placed) = read_with(34);
+    assert_eq!(meshes, [(7, true), (11, true), (21, true)]);
+    assert_eq!(placed, [(7, 90), (11, 90), (21, 95)]);
+    // The set is refused; the solid in it has the faces, and is read once.
+    let (meshes, placed) = read_with(28);
+    assert_eq!(meshes, [(7, true), (10, true), (11, false), (21, true)]);
+    assert_eq!(placed, [(7, 90), (10, 90), (11, 90), (21, 95)]);
+    // So is the solid, and the faces are left.
+    let (meshes, placed) = read_with(8);
+    let faces = [(20, true), (21, true)];
+    assert_eq!(meshes[..3], [(7, true), (10, false), (11, false)]);
+    assert_eq!(meshes[3..], faces);
+    let block = [(20, 90), (21, 90), (7, 90), (10, 90), (11, 90)];
+    assert_eq!(placed[..5], block);
+    assert_eq!(placed[5..], [(21, 95)]);
 }
 
 #[test]
@@ -579,6 +636,9 @@ fn a_part_of_many_bodies_used_many_times_is_walked_to_a_limit_and_says_so() {
     assert_eq!(got.products.instances.len(), 100_000);
     assert_eq!(got.products.placed.len(), 10_000);
     assert_eq!(got.products.meshes.len(), 10_000_000_usize.div_ceil(2_001));
+    // The limit is met among the bodies of the instance whose mesh is the last.
+    let last = got.products.meshes.last().map(|m| m.instance);
+    assert_eq!(got.products.meshes_cut, last);
     let said: Vec<_> = got
         .report
         .warnings

@@ -363,6 +363,9 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// The caller's stop was set: there is no file, rather than one without the values that were
+    /// not measured any more.
+    Cancelled,
     /// A mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)) that does not
     /// write; nothing of the file is written.
     Mesh {
@@ -440,6 +443,7 @@ impl WriteError {
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
+            Self::Cancelled => ErrorKind::Cancelled,
         }
     }
 
@@ -454,6 +458,7 @@ impl WriteError {
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
             Self::Attribute { cause, .. } => cause.name(),
+            Self::Cancelled => "step_write_cancelled",
             Self::Pmi { cause, .. } => cause.name(),
         }
     }
@@ -526,6 +531,7 @@ impl fmt::Display for WriteError {
             Self::Attribute { part, name, .. } => {
                 write!(f, "attribute `{name}` of part {part} does not write")
             }
+            Self::Cancelled => f.write_str("STEP export cancelled"),
             Self::Pmi { part, record, .. } => {
                 let (what, k) = match record {
                     Record::Datum(k) => ("datum", k),
@@ -629,9 +635,11 @@ impl scx_brep::Located for WriteError {
             Self::Attribute { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
             Self::Mesh { cause, .. } => cause.loci(),
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
-                Vec::new()
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::Recursive
+            | Self::Exchange(..)
+            | Self::Cancelled => Vec::new(),
         }
     }
 }

@@ -12,7 +12,9 @@
 use std::fmt::Write as _;
 
 use scx_num::vector3d::Point3;
-use scx_step::validation::{Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare};
+use scx_step::validation::{
+    Answer, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
+};
 use scx_step::write::{
     Body, Child, ItemValidation, Mesh, MeshFace, MeshValidation, Part, WriteOptions, write,
 };
@@ -483,6 +485,174 @@ fn a_mesh_that_does_not_read_leaves_the_values_unchecked() {
     }
 }
 
+/// The mapped item #`id` of what representation `#of` lists, at `target`, with its map #`id` + 1.
+/// #64 is a placement at the origin.
+fn mapped(id: u64, of: u64, target: u64) -> String {
+    format!(
+        "#{id}=MAPPED_ITEM('',#{},#{target});\n#{}=REPRESENTATION_MAP(#64,#{of});\n",
+        id + 1,
+        id + 1
+    )
+}
+
+/// The placements #62, at (10, 0, 0), and #64, at the origin.
+const FRAMES: &str = "#62=AXIS2_PLACEMENT_3D('',#65,$,$);\n#65=CARTESIAN_POINT('',(10.,0.,0.));\n\
+                      #64=AXIS2_PLACEMENT_3D('',#68,$,$);\n#68=CARTESIAN_POINT('',(0.,0.,0.));\n";
+
+/// A mapped item that does not read is left out of the part, so what it copies is missing: the
+/// box beside a copy of it that has no place (#69 is a point) is not the twelve facets of the
+/// part, whether the file states 12 or 24. A shape that lacks nothing is compared: the main one
+/// where only an alternative lacks a copy.
+#[test]
+fn a_mapped_item_left_out_leaves_the_values_of_its_shape_unchecked() {
+    let copy = mapped(60, 20, 69);
+    let data = format!(
+        "{}{FRAMES}{copy}#20=TESSELLATED_SHAPE_REPRESENTATION('',(#50),#5);\n\
+         #69=CARTESIAN_POINT('',(10.,0.,0.));\n",
+        solid(50)
+    );
+    let twice = "INTEGER_REPRESENTATION_ITEM|number of facets|24.";
+    for item in BOX[..3].iter().chain([&twice]) {
+        assert_eq!(one("#50,#60", &data, item), not(Why::Mesh { item: 60 }));
+    }
+    let alternative = "#80=TESSELLATED_SHAPE_REPRESENTATION('LOD',(#50,#60),#5);\n\
+                       #81=SHAPE_DEFINITION_REPRESENTATION(#13,#80);\n\
+                       #82=NAME_ATTRIBUTE('alternative shape representation',#81);\n";
+    let data = data + alternative;
+    assert_eq!(one("#50", &data, BOX[0]), Outcome::Matches);
+    // The main shape has no triangle: the value is of the alternative.
+    let curve = "#70=TESSELLATED_CURVE_SET('',#71,((1,2)));\n\
+                 #71=COORDINATES_LIST('',2,((5.,0.,0.),(7.,0.,0.)));\n";
+    let data = data + curve;
+    assert_eq!(one("#70", &data, BOX[0]), not(Why::Mesh { item: 60 }));
+}
+
+/// The part `two` (#912, its shape #913) of a file whose representation #930 lists `items`.
+fn second(items: &str) -> String {
+    format!(
+        "#910=PRODUCT('two','two','',());\n#911=PRODUCT_DEFINITION_FORMATION('','',#910);\n\
+         #912=PRODUCT_DEFINITION('design','',#911,$);\n#913=PRODUCT_DEFINITION_SHAPE('','',#912);\n\
+         #930=TESSELLATED_SHAPE_REPRESENTATION('',({items}),#5);\n\
+         #931=SHAPE_DEFINITION_REPRESENTATION(#913,#930);\n"
+    )
+}
+
+/// The outcomes of `number of facets` in the file of the part with the box, which states 12, and
+/// of a second part with `items`, which states `facets`; `entities` are what they need.
+fn both(items: &str, facets: &str, entities: &str) -> [Outcome; 2] {
+    let data = [
+        &solid(50),
+        FRAMES,
+        "#20=TESSELLATED_SHAPE_REPRESENTATION('',(#50),#5);\n",
+        entities,
+        &second(items),
+        &property(100, 13, 5, &BOX[..1]),
+        &property(200, 913, 5, &[facets]),
+    ]
+    .map(String::from);
+    let report = report(&part("#50", &data.concat()));
+    [12, 912].map(|part| {
+        let of = |a: &&Answer| a.on == On::Part(part) && a.kind == Kind::Facets;
+        report.answers.iter().find(of).unwrap().outcome
+    })
+}
+
+/// The walk of a file's representations ends at a limit. The second part has the box, then
+/// copies of copies, 2^17 of them, and then the box once more, which is not reached: whether its
+/// twelve facets are all is not known. The first part was walked before that.
+#[test]
+fn a_part_the_walk_ends_in_has_its_values_unchecked() {
+    let mut data = mapped(940, 1000, 64) + &mapped(60, 20, 62);
+    for id in (1000..1170).step_by(10) {
+        data += &mapped(id + 1, id + 10, 64);
+        data += &mapped(id + 3, id + 10, 64);
+        let items = format!("#{},#{}", id + 1, id + 3);
+        writeln!(
+            data,
+            "#{id}=TESSELLATED_SHAPE_REPRESENTATION('',({items}),#5);"
+        )
+        .unwrap();
+    }
+    data += "#1170=TESSELLATED_SHAPE_REPRESENTATION('',(#64),#5);\n";
+    assert_eq!(
+        both("#50,#940,#60", BOX[0], &data),
+        [Outcome::Matches, not(Why::TooMany)]
+    );
+}
+
+/// A file has 10,000 places for meshes. With the first part's box the second part's 9,999 boxes
+/// of 12 facets each fill them, and nothing is missing; one more has no place.
+#[test]
+fn a_part_with_more_meshes_than_are_placed_has_its_values_unchecked() {
+    for (copies, facets, second) in [
+        (9_999, 119_988, Outcome::Matches),
+        (10_000, 119_988, not(Why::TooMany)),
+        (10_000, 120_000, not(Why::TooMany)),
+    ] {
+        let ids = (0..copies).map(|k| 2000 + 2 * k);
+        let data: String = ids.clone().map(|id| mapped(id, 20, 64)).collect();
+        let items: Vec<String> = ids.map(|id| format!("#{id}")).collect();
+        let facets = format!("INTEGER_REPRESENTATION_ITEM|number of facets|{facets}.");
+        assert_eq!(
+            both(&items.join(","), &facets, &data),
+            [Outcome::Matches, second],
+            "{copies} {facets}"
+        );
+    }
+}
+
+/// Copies of copies are followed 32 deep. The box 33 deep is left out, by the item #1321 that has
+/// it, so that the box beside them is not all.
+#[test]
+fn a_copy_too_deep_leaves_the_values_of_its_shape_unchecked() {
+    let chain = |deep: u64| {
+        let mut data = mapped(1000 + 10 * deep - 9, 20, 64);
+        for id in (1001..1000 + 10 * deep - 9).step_by(10) {
+            let next = id + 10;
+            data += &mapped(id, id + 2, 64);
+            writeln!(
+                data,
+                "#{}=TESSELLATED_SHAPE_REPRESENTATION('',(#{next}),#5);",
+                id + 2
+            )
+            .unwrap();
+        }
+        data
+    };
+    let twice = "INTEGER_REPRESENTATION_ITEM|number of facets|24.";
+    let right = Outcome::Matches;
+    assert_eq!(both("#50,#1001", twice, &chain(32)), [right; 2]);
+    assert_eq!(
+        both("#50,#1001", BOX[0], &chain(33)),
+        [right, not(Why::Mesh { item: 1321 })]
+    );
+}
+
+/// The assembly #912 of the part, whose occurrence #920 gives it no place.
+const NOWHERE: &str = "#910=PRODUCT('two','two','',());\n\
+                       #911=PRODUCT_DEFINITION_FORMATION('','',#910);\n\
+                       #912=PRODUCT_DEFINITION('design','',#911,$);\n\
+                       #920=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#912,#12,$);\n";
+
+/// A part with no place in its assembly has its own box where the file has it. Where it has it
+/// through a mapped item, 10 mm along x, or from a representation in inches, neither the centre
+/// (10.5, 1, 1.5) nor the box's own (0.5, 1, 1.5) is compared: the tree has no place to tell by.
+#[test]
+fn a_mesh_mapped_into_a_part_with_no_place_is_not_compared() {
+    let data = solid(50) + FRAMES + NOWHERE + &mapped(60, 20, 62);
+    let listed = |context: u64| {
+        format!("{data}#20=TESSELLATED_SHAPE_REPRESENTATION('',(#50),#{context});\n")
+    };
+    let moved = "CARTESIAN_POINT|tessellated surface centre point|(10.5,1.,1.5)";
+    let unplaced = not(Why::Mesh { item: 50 });
+    for centre in [BOX[2], moved] {
+        assert_eq!(one("#60", &listed(5), centre), unplaced);
+    }
+    assert_eq!(one("#50", &data, BOX[2]), Outcome::Matches);
+    // Read in #20, which is before the part's #30, and so 25.4 times as large.
+    assert_eq!(one("#50", &listed(6), BOX[1]), unplaced);
+}
+
 /// The part's values are of its main shape. One whose main shape has no triangle has those of
 /// its only alternative; with two that have some, the file does not say which it means.
 #[test]
@@ -525,14 +695,44 @@ fn a_part_s_values_are_of_its_main_shape_or_its_one_alternative() {
     );
 }
 
+/// An alternative of two representations that are one shape is one: the box in #80 and the
+/// triangle in #85, related to it, have 13 facets.
+#[test]
+fn an_alternative_of_two_representations_is_one_shape() {
+    let data = "#70=TESSELLATED_CURVE_SET('',#71,((1,2)));\n\
+                #71=COORDINATES_LIST('',3,((5.,0.,0.),(7.,0.,0.),(5.,2.,0.)));\n\
+                #75=TRIANGULATED_SURFACE_SET('',#71,3,(),(),((1,2,3)));\n\
+                #80=TESSELLATED_SHAPE_REPRESENTATION('LOD',(#50),#5);\n\
+                #81=SHAPE_DEFINITION_REPRESENTATION(#13,#80);\n\
+                #82=NAME_ATTRIBUTE('alternative shape representation',#81);\n\
+                #85=TESSELLATED_SHAPE_REPRESENTATION('',(#75),#5);\n\
+                #86=SHAPE_REPRESENTATION_RELATIONSHIP('','',#80,#85);\n";
+    let thirteen = "INTEGER_REPRESENTATION_ITEM|number of facets|13.";
+    let data = solid(50) + data;
+    assert_eq!(one("#70", &data, thirteen), Outcome::Matches);
+}
+
 /// A part with triangles whose file states none of their values is said to miss them, when the
-/// caller gives the meshes; the file's outcome is still that it states nothing.
+/// caller gives the meshes; the file's outcome is still that it states nothing. Another mesh that
+/// does not read takes nothing away from that; one with no other beside it says nothing.
 #[test]
 fn what_a_file_does_not_state_of_its_meshes_is_said() {
     let report = report(&part("#50", &solid(50)));
     assert_eq!(report.outcome(), Outcome::NotStated);
     let kinds: Vec<_> = report.answers.iter().map(|a| a.kind).collect();
-    assert_eq!(kinds, [Kind::Facets, Kind::MeshArea, Kind::MeshCentre]);
+    let missing = [Kind::Facets, Kind::MeshArea, Kind::MeshCentre];
+    assert_eq!(kinds, missing);
+    let broken = "#70=TRIANGULATED_SURFACE_SET('',#71,3,(),(),((1,2,9)));\n\
+                  #71=COORDINATES_LIST('',3,((5.,0.,0.),(7.,0.,0.),(5.,2.,0.)));\n";
+    for (items, missing) in [("#50,#70", &missing[..]), ("#70", &[])] {
+        let missing: Vec<_> = (missing.iter())
+            .map(|&kind| (On::Part(12), kind, Outcome::NotStated))
+            .collect();
+        assert_eq!(
+            said(&self::report(&part(items, &(solid(50) + broken)))),
+            missing
+        );
+    }
 }
 
 /// The writer states of a part's meshes what they measure: two boxes, the second of them the
