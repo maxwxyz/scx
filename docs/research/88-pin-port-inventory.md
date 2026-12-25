@@ -166037,8 +166037,9 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   over each other. A round foot right under the wall is one face with it, and its box goes all the way round. So where
   the boxes come to more than half a turn, a patch counts instead for what it holds in a thin slab about the section
   (`held`): the arcs of its edges there, the seam and both sides of a level cut included, and what lies between two
-  of them where a point says the patch has it. The box stands where an edge near is neither a line nor a level circle,
-  where a point cannot be placed, and where no edge is near.
+  of them where a point says the patch has it. That point is placed by the patch's pcurves, so an edge is near also where
+  its use's bound, or its own accuracy, reaches the slab. The box stands where an edge near is neither a line nor a level
+  circle or either figure is past the resolution, where a point cannot be placed, and where no edge is near.
 - **Order in `construct`.** The flats that part are read first, then the join of a tip (`tip`), then the deletion. The
   tip is what the neighbours' planes leave over the face, which is wrong where the wall comes back between two of them;
   a search that finds no such corner builds nothing. All three pay from the one allowance.

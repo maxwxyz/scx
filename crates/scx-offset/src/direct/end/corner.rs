@@ -298,13 +298,13 @@ fn union(arcs: impl IntoIterator<Item = (f64, f64)>) -> f64 {
 /// Arcs about the axis that hold all of the wall patch `f` at the section
 /// through `s`; None where that is not certain.
 ///
-/// They are read in a slab about the section wider than any edge may be off
-/// by. Each edge in the slab, the seam too, takes the whole arc it goes over.
+/// They are read in a slab about the section wider than any edge, and its image
+/// on the patch, may be off by. Each edge in the slab, the seam too, takes the whole arc it goes over.
 /// No edge passes the slab between two such arcs, so there the patch has all
 /// of it or nothing, and one point says which. An edge level with the section
 /// is in the slab of the patches on both sides of it. Not certain: an edge
-/// that comes near and is neither a line nor a circle of the wall or whose
-/// recorded accuracy is past the resolution, a point that cannot be placed, and
+/// that comes near and is neither a line nor a circle of the wall, or whose
+/// accuracy or bound on the patch is past the resolution, a point that cannot be placed, and
 /// a patch with no edge near.
 fn held(
     f: Face<'_>,
@@ -325,8 +325,10 @@ fn held(
             return None;
         };
         let far = [e.start().point(), s].map(|p| p.to_vec().length());
-        let acc = e.accuracy().map_or(0., |a| a.acc.length().mm());
-        let slab = 4. * zone + acc + 64. * f64::EPSILON * (r + far.iter().sum::<f64>());
+        // The patch is what its pcurves bound (`within`). Each may be off its
+        // edge by the bound of the use, also where the edge has no record.
+        let [acc, bound] = [e.accuracy(), u.bound()].map(|a| a.map_or(0., |a| a.acc.length().mm()));
+        let slab = 4. * zone + acc + bound + 64. * f64::EPSILON * (r + far.iter().sum::<f64>());
         let range = scx_curve::circle_gap::distance_range(curve, *interval, s, z);
         let (lo, hi) = if let Some(range) = range {
             range
@@ -337,7 +339,7 @@ fn held(
         if lo > slab || hi < -slab {
             continue;
         }
-        if acc > zone {
+        if acc.max(bound) > zone {
             return None;
         }
         // Whatever the edge's record owes, it is read here to lie on the wall.
@@ -358,7 +360,7 @@ fn held(
             }
             _ => return None,
         };
-        let pad = about(2. * (off + zone), r);
+        let pad = about(2. * (off + zone) + acc + bound, r);
         arcs.push(((angle(from) - pad).rem_euclid(TAU), long + 2. * pad));
     }
     arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1245,6 +1247,107 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The image of an edge on the wall may dip where the edge does not, by as much as its use
+    /// says. Under the rim's own height, but within that, the wall is not read from the edges: the
+    /// one point between the uprights stands in the dip, outside, with 240 degrees of wall round it.
+    #[test]
+    fn a_rim_whose_image_dips_to_the_section_keeps_the_box() {
+        use scx_curve::Curve2;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::vector2d::Point2;
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-12.5, 21., cx);
+        for a in [0., 40.] {
+            b = flat(&b, a, 10., -8.5, cx);
+        }
+        let round = Round {
+            at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            r: 11.,
+            patches: b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .map(Face::id)
+                .collect(),
+        };
+        let &[wall] = round.patches.as_slice() else {
+            panic!("{:?}", round.patches);
+        };
+        let top = |u: &scx_brep::Use<'_>| {
+            let e = u.edge();
+            [e.start(), e.end()].iter().all(|v| v.point().z > 8.4)
+        };
+        let rim: Vec<EdgeId> = b
+            .face(wall)
+            .unwrap()
+            .uses()
+            .filter(top)
+            .map(|u| u.edge().id())
+            .collect();
+        let &[rim] = rim.as_slice() else {
+            panic!("{rim:?}");
+        };
+        let mut draft = b.edit();
+        let uses = draft.face_mut(wall).unwrap().loops.iter_mut();
+        let rim = uses
+            .flat_map(|l| &mut l.uses)
+            .find(|u| u.edge == rim)
+            .unwrap();
+        let scx_brep::UseGeom::Pcurve { curve, interval } = &rim.geom else {
+            panic!("a rim has an image");
+        };
+        let (curve, interval) = (curve.clone(), *interval);
+        let (from, long) = (interval.min(), interval.length());
+        let at = |k: u32| {
+            if k == 512 {
+                interval.max()
+            } else {
+                from + long * f64::from(k) / 512.
+            }
+        };
+        let ends = [0, 512].map(|k| curve.point(at(k)).x);
+        let middle = 0.5 * (ends[0] + ends[1]);
+        let points: Vec<[f64; 2]> = (0..=512)
+            .map(|k| {
+                let p: Point2 = curve.point(at(k));
+                [
+                    p.x,
+                    if (p.x - middle).abs() < 1. {
+                        p.y - 0.001
+                    } else {
+                        p.y
+                    },
+                ]
+            })
+            .collect();
+        let mut knots = vec![at(0)];
+        knots.extend((0..=512).map(at));
+        knots.push(at(512));
+        let line = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let dip = scx_nurbs::NurbsCurve::new(line, points, None).unwrap();
+        rim.geom = scx_brep::UseGeom::Pcurve {
+            curve: Curve2::Nurbs(std::sync::Arc::new(dip)),
+            interval,
+        };
+        rim.bound = Some(std::sync::Arc::new(Recorded {
+            acc: scx_num::units::Accuracy::new(Length::from_mm(0.01)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let dipped = draft.finish(&doc).unwrap().0;
+        let checked = scx_check::check(&dipped, cx, scx_check::Scope::Full).unwrap();
+        assert!(checked.is_clean());
+        let read =
+            |b: &Brep, z: f64| most(b, &round, Point3::new(0., 0., z), &mut || Some(())).unwrap();
+        let turn = TAU - f64::to_radians(40.) - 2. * scx_num::fmath::acos(10. / 11.);
+        for (b, z) in [(&b, 0.), (&b, 8.4997), (&dipped, 0.)] {
+            let got = read(b, z);
+            assert!(got >= turn && got < turn + 1e-3, "{z}: {got} {turn}");
+        }
+        let got = read(&dipped, 8.4997);
+        assert!(got > TAU - 1e-9, "{got}");
     }
 
     /// An edge that is no line and no level circle, near the section: the box stands.
