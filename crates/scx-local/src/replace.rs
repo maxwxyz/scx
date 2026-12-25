@@ -3387,18 +3387,17 @@ impl Work<'_, '_> {
             }
         }
         touched.retain(|e| !self.lifts(*e));
-        // The kept NURBS surfaces round the change, continued past their domains. A new
-        // surface is taken over the domain it is given: its caller states where it holds (an
-        // offset's net is certified only there, research 80 `OF3n`), and a continuation
-        // guessed past it only lengthens the traces over geometry no face keeps.
+        // The NURBS surfaces round the change, continued past their domains; a new one only
+        // where it is proved a plane (`widen`), and after the kept ones, whose
+        // continuations it is measured to: a wall that curves away is met past its own end.
         let mut near: BTreeSet<FaceId> = BTreeSet::new();
         for &e in &touched {
             near.extend(self.around(e)?);
         }
-        for f in near {
-            if !self.new.contains_key(&f) {
-                self.widen(f)?;
-            }
+        let (moving, kept): (Vec<_>, Vec<_>) =
+            near.into_iter().partition(|f| self.new.contains_key(f));
+        for f in kept.into_iter().chain(moving) {
+            self.widen(f)?;
         }
         // How each moved vertex is placed: by the map, at a pole or seam crossing of its one
         // face, or by a curve meeting a surface.
@@ -3717,8 +3716,11 @@ impl Work<'_, '_> {
     }
 
     /// Continues the kept NURBS surface of `f` past its face's box by its local extension
-    /// margin (row `PT80c`, [`reach`]), into [`Work::wide`]; a new surface is never widened
-    /// (research 80 `OF3n`). An extension refused, a face with no neighbour, or one that
+    /// margin (row `PT80c`, [`reach`]), into [`Work::wide`]. A new surface is taken over the
+    /// domain it is given, where its caller states that it holds (an offset's net is certified
+    /// only there, research 80 `OF3n`), but where it is proved a plane over the whole of it: past
+    /// it that is the same plane, as it is for a kept net (row `PF8857`: a plate's side, a net, moved out where a bore opens it, runs on past its own
+    /// net's end to the bore). An extension refused, a face with no neighbour, or one that
     /// nothing moved beside (no margin, [`reach::LocalReach::margin`]) leaves the surface as
     /// it is: the sections are then cut over its own domain.
     ///
@@ -3740,11 +3742,32 @@ impl Work<'_, '_> {
             return Ok(());
         }
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let Surface::Nurbs(net) = face.surface() else {
+        let given = self.new.get(&f).cloned();
+        let s = given.as_ref().unwrap_or_else(|| face.surface());
+        let Surface::Nurbs(net) = s else {
             return Ok(());
         };
-        let Some(fb) = face.uv_box() else {
+        // the face's pcurves are on its old surface: a new one is read over all it has
+        let over = if given.is_some() {
+            Some(net.domain())
+        } else {
+            face.uv_box()
+        };
+        let Some(fb) = over else {
             return Ok(());
+        };
+        let accuracy = self.res.zone_accuracy();
+        // a new net is asked for a plane alone, first: any other is taken as given
+        // perf: PF8857: one plane's proof per new net beside the change, and for one that is a
+        // plane its reach
+        let flat = if given.is_some() {
+            let plane = scx_surface::RecognizeKinds::Plane;
+            match scx_surface::recognize_kinds(s, &fb, accuracy, plane, self.budget, self.stop)? {
+                None => return Ok(()),
+                known => known,
+            }
+        } else {
+            None
         };
         let Some(found) = self.local_reach(f)? else {
             return Ok(());
@@ -3756,16 +3779,12 @@ impl Work<'_, '_> {
         // its own cut it closes no more, and the face's loop stands open (row PF8697)
         // perf: the closure test of each kept net beside the change
         let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
-        let known =
-            scx_surface::recognize(s, &fb, self.res.zone_accuracy(), self.budget, self.stop)?;
+        let known = match flat {
+            None => scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)?,
+            known => known,
+        };
         let (x, to) = if let Some(known) = known {
-            scx_surface::extend_short_of_itself(
-                s,
-                fb,
-                margin,
-                &known.surface,
-                self.res.zone_accuracy(),
-            )
+            scx_surface::extend_short_of_itself(s, fb, margin, &known.surface, accuracy)
         } else {
             let (x, to, owed) =
                 scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
