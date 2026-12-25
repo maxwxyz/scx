@@ -22,6 +22,20 @@ fn build(d: &SurfaceData<3>) -> NurbsSurface<3> {
     NurbsSurface::new(u, v, net, w).unwrap()
 }
 
+/// The exact surface `s` holds: a rational one's stored `w P`, each rounded once from the point
+/// and weight it was built of, which is what every evaluation reads. An enclosure about a point
+/// by a far piece is narrower than that rounding (row `PF8543`).
+fn stored(s: &NurbsSurface<3>) -> tk::Surface<3> {
+    let degrees = (s.degree(ParamAxis::U), s.degree(ParamAxis::V));
+    let (u, v) = (s.knots(ParamAxis::U), s.knots(ParamAxis::V));
+    match (s.weighted_points(), s.weights()) {
+        (Some(h), Some(w)) => {
+            tk::Surface::from_homogeneous(degrees, u, v, h.points(), w.points()).unwrap()
+        }
+        _ => tk::Surface::new(degrees, u, v, s.points().points(), None).unwrap(),
+    }
+}
+
 /// A biquadratic-by-cubic patch with an interior knot each way (`eval`'s), moved far from
 /// the origin when `far`.
 fn data(rational: bool, far: bool) -> SurfaceData<3> {
@@ -161,7 +175,8 @@ fn over_holds_the_exact_partials() {
     for rational in [false, true] {
         for far in [false, true] {
             let d = data(rational, far);
-            let (s, t) = (build(&d), d.exact().unwrap());
+            let s = build(&d);
+            let t = stored(&s);
             let o = s.point([0.3, 0.4], [Approach::Above; 2]).unwrap();
             for uv in boxes() {
                 for about in [About::Origin, About::Point(o), About::Middle] {
@@ -219,6 +234,93 @@ fn about_a_near_point_is_narrower_far_away() {
     let o = s.point([0.15, 0.35], [Approach::Above; 2]).unwrap();
     assert!(width(About::Point(o)) < 0.1 * width(About::Origin));
     assert!(width(About::Middle) < 0.1 * width(About::Origin));
+}
+
+/// A rational net far from the origin, enclosed about a point of it, is as narrow as the size of
+/// the net allows, not as its coordinates round (row `PF8543`).
+#[test]
+fn about_a_near_point_a_far_net_is_as_narrow_as_at_home() {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = [([1.0, 0.0], 1.0), ([1.0, 1.0], w), ([0.0, 1.0], 1.0)];
+    let knots = |k: &[f64], p| KnotVector::new(p, k.to_vec()).unwrap();
+    let c = [630_000.3, -220_500.7, 693_000.1];
+    let points = arc
+        .iter()
+        .flat_map(|&([x, y], _)| [0.0, 3.0].map(|z| [c[0] + x, c[1] + y, c[2] + z]))
+        .collect();
+    let weights = arc.iter().flat_map(|&(_, w)| [w; 2]).collect();
+    let s = NurbsSurface::<3>::new(
+        knots(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2),
+        knots(&[0.0, 0.0, 1.0, 1.0], 1),
+        Net::new(3, 2, points).unwrap(),
+        Some(Net::new(3, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let o = s.point([0.3, 0.4], [Approach::Above; 2]).unwrap();
+    let at = [0.3, 0.4].map(Ivl::from);
+    let wide = |about| {
+        let j = s.partials_over::<1>(at, 0, about).unwrap();
+        j.iter()
+            .flat_map(|(_, x)| x.iter().map(|x| x.hi - x.lo).collect::<Vec<_>>())
+            .fold(0.0, f64::max)
+    };
+    assert!(wide(About::Point(o)) < 1e-13, "{:e}", wide(About::Point(o)));
+    assert!(wide(About::Origin) > 1e-10);
+}
+
+/// The count of roundings the far limit rests on ([`NurbsSurface::roundings`], row `PF8543`) is
+/// the half width an enclosure about a point of the surface has, in units of `2^-52` of the
+/// coordinates: no less by a fifth, and no more by the half an ulp each operation may add.
+#[test]
+fn the_roundings_counted_are_the_width_of_the_sums() {
+    // just past a power of two, where an ulp is the largest part of a number
+    let size = 1100.0;
+    for (p, q) in [
+        (1, 1),
+        (2, 1),
+        (2, 2),
+        (3, 3),
+        (5, 5),
+        (7, 7),
+        (9, 2),
+        (12, 12),
+    ] {
+        let knots =
+            |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+        let index = (0..=p).flat_map(|i| (0..=q).map(move |j| (i, j)));
+        let points = index
+            .clone()
+            .map(|(i, j)| {
+                let (x, y) = (i as f64 / p as f64, j as f64 / q as f64);
+                [size + x, 0.9 * y - size, size + 0.3 * x * y]
+            })
+            .collect();
+        let weights = index
+            .map(|(i, j)| if (i + j) % 2 == 1 { 0.7 } else { 1.0 })
+            .collect();
+        let net = Net::new(p + 1, q + 1, points).unwrap();
+        let weights = Net::new(p + 1, q + 1, weights).unwrap();
+        for w in [None, Some(weights)] {
+            let s = NurbsSurface::<3>::new(knots(p), knots(q), net.clone(), w).unwrap();
+            assert!(!s.far_out());
+            let wide = (0..500)
+                .map(|k| {
+                    let uv = [0.618_033, 0.414_213].map(|g| (f64::from(k) * g).fract());
+                    let o = s.point(uv, [Approach::Above; 2]).unwrap();
+                    let about = About::Point(o);
+                    let j = s.partials_over::<2>(uv.map(Ivl::from), 0, about).unwrap();
+                    let x = j.point().map(|x| 0.5 * (x.hi - x.lo));
+                    x.into_iter().fold(0.0, f64::max)
+                })
+                .fold(0.0, f64::max);
+            let share = wide / (size * f64::EPSILON * s.roundings());
+            assert!(
+                (0.8..1.5).contains(&share),
+                "({p}, {q}) {}: {share}",
+                s.is_rational()
+            );
+        }
+    }
 }
 
 /// The piece form over a box inside its span is the box form's bits, and continued past
@@ -722,7 +824,8 @@ fn regrouped_against_truth<const N: usize>(seed: u64, surfaces: usize, real_wide
     let mut boxes = 0usize;
     for _ in 0..surfaces {
         let d = random_surface(&mut rng);
-        let (s, t) = (build(&d), d.exact().unwrap());
+        let s = build(&d);
+        let t = stored(&s);
         let (p, q) = d.degrees;
         let scale = d
             .points
@@ -1527,6 +1630,7 @@ fn the_memo_keys_hash_every_field() {
         }
     }
     let middle = |span: [usize; 2], orders: [usize; 2], flat: [bool; 2], weight: bool| MiddleKey {
+        near: false,
         span,
         at: [1, 2],
         orders,
@@ -1579,6 +1683,7 @@ fn the_memo_of_middles_stays_within_its_cap() {
 fn a_table_asked_again_survives_the_cap() {
     let m = Middles::<3>::default();
     let key = |k: usize| MiddleKey {
+        near: false,
         span: [k, 0],
         at: [0, 0],
         orders: [1, 1],

@@ -53,8 +53,9 @@
 
 use core::hash::{Hash, Hasher};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
+use scx_num::eft::less_product;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -76,6 +77,11 @@ pub enum About<const D: usize> {
     /// point is not finite, [`About::Origin`].
     Middle,
 }
+
+/// The half width, in the parameters, of the narrowest box a foot on a surface is proved in
+/// (scx-surface `Search::foot_at`): what the sums' rounding is weighed against
+/// ([`NurbsSurface::far_out`]).
+const FOOT_BOX: f64 = 1e-9;
 
 /// The point interval 0.
 const IZ: Ivl = Ivl::new(0.0, 0.0);
@@ -473,7 +479,9 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), before any point is subtracted
     /// ([`NurbsSurface::homogeneous`]); `bases` (`lay.bases()` long, zero) is scratch. A
-    /// polynomial surface sums its weight at `(0, 0)` only for `middle`.
+    /// polynomial surface sums its weight at `(0, 0)` only for `middle`. With `near`, a point by
+    /// the piece, it is `H` less `near w`, each net entry taken from there before it is summed
+    /// ([`NurbsSurface::near`]).
     #[allow(
         clippy::too_many_arguments,
         reason = "the two halves of one enclosure share its scratch"
@@ -484,6 +492,7 @@ impl<const D: usize> NurbsSurface<D> {
         [um, vm]: [f64; 2],
         [flat_u, flat_v]: [bool; 2],
         middle: bool,
+        near: Option<[f64; D]>,
         lay: Layout,
         bases: &mut [Ivl],
         hm: &mut [Ivl],
@@ -511,10 +520,18 @@ impl<const D: usize> NurbsSurface<D> {
                 Some((wp, wn)) => (wp.get(row, col), wn.get(row, col).copied()),
                 None => (self.points().get(row, col), Some(1.0)),
             };
-            (
+            let (point, w) = (
                 point.copied().unwrap_or([f64::NAN; D]),
                 w.unwrap_or(f64::NAN),
-            )
+            );
+            let mut from = point.map(Ivl::from);
+            if let Some(c) = near {
+                for ((x, h), c) in from.iter_mut().zip(point).zip(c) {
+                    let (to, off) = less_product(h, c, w);
+                    *x = Ivl::from(to) + Ivl::new(-off, off);
+                }
+            }
+            (from, w)
         };
         // The point-wide direction first, where one is: its sum then runs over `N + 1` orders,
         // not `p + 1`. Chosen by the box alone, never by `N`, so a lower order gives the same
@@ -579,15 +596,15 @@ impl<const D: usize> NurbsSurface<D> {
                         let n = get(first.n, fa * (first.deg + 1) + f);
                         let (tx, tw) = ta.split_at_mut(D);
                         for ((te, &x), &x0) in tx.iter_mut().zip(&x).zip(&x0) {
-                            *te = *te + n * (Ivl::from(x) - Ivl::from(x0));
+                            *te = *te + n * (x - x0);
                         }
                         if let Some(te) = tw.first_mut() {
                             *te = *te + n * (Ivl::from(w) - Ivl::from(w0));
                         }
                     }
                 }
-                for (te, x) in t.iter_mut().zip(x0.into_iter().chain([w0])) {
-                    *te = *te + Ivl::from(x);
+                for (te, x) in t.iter_mut().zip(x0.into_iter().chain([Ivl::from(w0)])) {
+                    *te = *te + x;
                 }
             }
             for f in (0..=first.deg).filter(|_| base_f.is_none()) {
@@ -599,7 +616,12 @@ impl<const D: usize> NurbsSurface<D> {
                     let n = get(first.n, fa * (first.deg + 1) + f);
                     let (tx, tw) = ta.split_at_mut(D);
                     for (te, &x) in tx.iter_mut().zip(&point) {
-                        *te = *te + n.times_point(x);
+                        *te = *te
+                            + if x.lo == x.hi {
+                                n.times_point(x.lo)
+                            } else {
+                                n * x
+                            };
                     }
                     if w_too && let Some(te) = tw.first_mut() {
                         *te = *te + n.times_point(w);
@@ -643,6 +665,80 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// Whether the surface lies so far from the origin for its own size that `S - o` is enclosed
+    /// from its net less a point of its own ([`NurbsSurface::partials_over`] and its kin about
+    /// [`About::Point`]), and not from its net as stored (row `PF8543`).
+    ///
+    /// The plain sums round at the size of the coordinates, whatever `o`: `2^-52` of the largest
+    /// for each of their operations ([`NurbsSurface::roundings`]). A foot is proved in a box
+    /// [`FOOT_BOX`] each way, that parameter times the surface's speed in space, and that rounding
+    /// is in it twice: in Newton's foot, its middle, and in the image that must fall inside. Where
+    /// the two reach the box, no proof there closes but by luck. The speed is the net's extent
+    /// along the direction over the domain's width, the slower direction's. Nearer than that every
+    /// enclosure is the plain one, bit for bit.
+    #[must_use]
+    pub fn far_out(&self) -> bool {
+        *self.middles().far.get_or_init(|| {
+            let net = self.points();
+            let most = |m: f64, x: f64| m.max(x.abs());
+            let size = net.points().iter().flatten().copied().fold(0.0, most);
+            // along a direction, the farthest a point stands from the first of its row or column
+            let speed = |axis| {
+                let (knots, along_u) = (self.knot_vector(axis), axis == ParamAxis::U);
+                let mut extent = 0.0;
+                for (i, row) in net.rows().enumerate() {
+                    for (j, x) in row.iter().enumerate() {
+                        let first = if along_u {
+                            net.get(0, j)
+                        } else {
+                            net.get(i, 0)
+                        };
+                        for (x, f) in x.iter().zip(first.unwrap_or(x)) {
+                            extent = most(extent, x - f);
+                        }
+                    }
+                }
+                extent / knots.domain().length()
+            };
+            let slower = speed(ParamAxis::U).min(speed(ParamAxis::V));
+            let rounding = size * f64::EPSILON * self.roundings();
+            slower > 0.0 && rounding.is_finite() && 2.0 * rounding >= FOOT_BOX * slower
+        })
+    }
+
+    /// How many operations round at the size of the coordinates between the net as stored and
+    /// `S - o` about a point `o` by the surface, each of which widens an interval by an ulp each
+    /// way (and by up to half of one more, as its ends round to nearest first).
+    ///
+    /// One sum over the net takes `7 (p + q) + 4`. For each degree the basis functions take six:
+    /// a knot's difference and the denominator's, a reciprocal and a product for the quotient, a
+    /// product by the difference, and an addition. The two sums take a product each and
+    /// `p + 1` and `q + 1` additions. A polynomial net has that one sum. A rational net has two,
+    /// `w P` and `w`, the second taken `o` times, which is one operation more. The curve's own
+    /// point is the last.
+    fn roundings(&self) -> f64 {
+        let sum = 7 * (self.degree(ParamAxis::U) + self.degree(ParamAxis::V)) + 4;
+        let all = if self.is_rational() {
+            2 * sum + 2
+        } else {
+            sum + 1
+        };
+        all as f64
+    }
+
+    /// The piece's first control point, which its sums are taken about where the surface is
+    /// [`NurbsSurface::far_out`]; `None` elsewhere. [`less_product`] holds each stored entry less
+    /// `c w` to an ulp of the difference, and the sums of those round at the size of the piece.
+    /// The surface is the stored one either way.
+    fn near(&self, [ku, kv]: [usize; 2], lay: Layout) -> Option<[f64; D]> {
+        if !self.far_out() {
+            return None;
+        }
+        self.points()
+            .get(ku.checked_sub(lay.p)?, kv.checked_sub(lay.q)?)
+            .copied()
+    }
+
     /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), less `o w` where `about` names
     /// a point `o`; `bases` (`lay.bases()` long, zero) is scratch. The orders summed are every
     /// one in a direction across a box, `N` in one `flat` (one point wide at `at`). The point
@@ -676,7 +772,12 @@ impl<const D: usize> NurbsSurface<D> {
         let rational = self.weighted_points().zip(self.weights());
         // A polynomial surface's weight sum is needed only for the middle's point.
         let middle = matches!(about, About::Middle);
+        let near = match about {
+            About::Point(_) => self.near(span, lay),
+            About::Origin | About::Middle => None,
+        };
         let key = MiddleKey {
+            near: near.is_some(),
             span,
             at: at.map(f64::to_bits),
             orders: [ou, ov],
@@ -685,7 +786,7 @@ impl<const D: usize> NurbsSurface<D> {
         };
         let middles = self.middles();
         if !middles.read(&key, hm) {
-            self.sums::<N>(span, at, flat, middle, lay, bases, hm);
+            self.sums::<N>(span, at, flat, middle, near, lay, bases, hm);
             middles.keep(key, hm);
         }
 
@@ -701,6 +802,14 @@ impl<const D: usize> NurbsSurface<D> {
             }
         };
         if let Some(o) = o {
+            // what is still to subtract: `o`, or `o` from the point the sums were taken about
+            let o: [Ivl; D] = match near {
+                Some(c) => core::array::from_fn(|e| match (o.get(e), c.get(e)) {
+                    (Some(&o), Some(&c)) => Ivl::from(o) - Ivl::from(c),
+                    _ => IZ,
+                }),
+                None => o.map(Ivl::from),
+            };
             if rational.is_some() {
                 // (A - o w): the homogeneous form of S - o, every partial summed.
                 for a in 0..=ou {
@@ -712,14 +821,14 @@ impl<const D: usize> NurbsSurface<D> {
                         let (hx, hw) = h.split_at_mut(D);
                         let w = hw.first().copied().unwrap_or_default();
                         for (he, &oe) in hx.iter_mut().zip(&o) {
-                            *he = *he - Ivl::from(oe) * w;
+                            *he = *he - oe * w;
                         }
                     }
                 }
             } else {
                 // A polynomial's weight is 1: S - o moves only the point.
                 for (he, &oe) in hm.iter_mut().zip(&o) {
-                    *he = *he - Ivl::from(oe);
+                    *he = *he - oe;
                 }
             }
         }
@@ -970,6 +1079,8 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
 #[derive(Debug, Default)]
 pub(crate) struct Middles<const D: usize> {
     held: Mutex<Held<D>>,
+    /// [`NurbsSurface::far_out`]'s answer, taken at its first ask.
+    far: OnceLock<bool>,
 }
 
 /// The tables a [`Middles`] holds: each key's start in one buffer, every table of a surface
@@ -1062,6 +1173,9 @@ const fn partials(n: usize) -> usize {
 /// What [`NurbsSurface::sums`] reads besides the net ([`Middles`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MiddleKey {
+    /// Whether the sums are taken about the piece's own first control point
+    /// ([`NurbsSurface::near`]).
+    near: bool,
     /// The piece's spans, u then v.
     span: [usize; 2],
     /// The middle's bits, u then v.
@@ -1088,6 +1202,7 @@ impl Hash for MiddleKey {
         let packed = u64::from(fu)
             | u64::from(fv) << 1
             | u64::from(self.weight) << 2
+            | u64::from(self.near) << 3
             | (ou as u64) << 8
             | (ov as u64) << 16;
         h.write_u64(packed);

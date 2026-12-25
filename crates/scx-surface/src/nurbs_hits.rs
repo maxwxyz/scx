@@ -1990,6 +1990,22 @@ impl<'a> Search<'a> {
     fn curve_new(&self, t: Ivl, o: [f64; 3]) -> (V3, V3) {
         let j = self.c.enclose_derivs_over::<1>(t);
         let [o0, o1, o2] = o;
+        // A line's origin less `o` first where the surface is enclosed so: the point itself rounds
+        // at the size of its coordinates, the difference at that of the way between them (row
+        // `PF8543`).
+        if let Curve::Line(l) = self.c
+            && self.n.far_out()
+        {
+            let (at, d) = (l.origin(), l.direction());
+            let from = |x: f64, o: f64, d: f64| Ivl::from(x) - Ivl::from(o) + Ivl::from(d) * t;
+            let c = [
+                from(at.x, o0, d.x),
+                from(at.y, o1, d.y),
+                from(at.z, o2, d.z),
+            ];
+            let [d] = j.d;
+            return (c, v3(d));
+        }
         let p = j.point;
         let c = [
             p.x - Ivl::from(o0),
@@ -2523,6 +2539,7 @@ impl<'a> Search<'a> {
         let ts = Ivl::from(t);
         let about = self.newton_foot(job, t, hint).map(|r| {
             r.map(|x| {
+                // (`NurbsSurface::far_out` weighs the sums' rounding against this box)
                 let pad = 1e-9 * (1.0 + x.abs());
                 Ivl::new(x - pad, x + pad)
             })

@@ -17905,7 +17905,7 @@ mod place_tests {
     use scx_surface::Surface;
     use scx_testkit::bodies::made::block;
 
-    use super::{EdgeArcs, Index, Of, Place, Want, on_face, place};
+    use super::{EdgeArcs, Index, Of, Place, Want, left_at_rim, on_face, place};
     use crate::geom::{Operands, Side};
     use crate::own_crossing::OwnCrossings;
 
@@ -17969,6 +17969,66 @@ mod place_tests {
             lain: BTreeMap::new(),
             apart: BTreeMap::new(),
             crossings: OwnCrossings::default(),
+        }
+    }
+
+    /// Row `PF8543`: the open end of a piece along an edge, asked of a block's own top (`z = 0`,
+    /// `y >= 0`) and its edge on `y = 0`, in both directions. A piece that leaves the edge onto the
+    /// face is no end there, however little past the distance read, at 210 mm and at 2^30 mm, where
+    /// the reach holds the rounding already, and however large a coordinate the feet share. An end just
+    /// past it for both is one.
+    #[test]
+    fn a_piece_that_leaves_the_edge_onto_the_face_has_no_open_end_there() {
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+
+        for (from, wide) in [(0.0, 1.45e-5), (0.0, 0.0), (1_073_741_614.0, 0.0)] {
+            let doc = Document::default();
+            let at = Frame::new(Point3::new(from, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+            let made = block(&at, [300.0, 50.0, 10.0].map(Length::from_mm), &doc).unwrap();
+            let body = &made.body;
+            let ops = Operands { a: body, b: body };
+            let face = body.face(made.faces.top).unwrap();
+            let side = Side::A;
+            let of = Of { side, face };
+            let near = |p: Point3| p.y.abs() < 1e-9;
+            let rim = face
+                .uses()
+                .map(scx_brep::Use::edge)
+                .find(|e| near(e.start().point()) && near(e.end().point()))
+                .unwrap();
+            let read = ops.coincidence(None, None).max(wide);
+            let (ix, mut budget, stop) = (bare_index(), Budget::unlimited(), Stop::new());
+            let mut judged = |y: f64, z: f64| {
+                let (a, b) = (
+                    Point3::new(from + 200.0, 0.0, 0.0),
+                    Point3::new(from + 210.0, y, z),
+                );
+                let ways = [(a, b, 1.0), (b, a, 0.0)].map(|(a, b, end)| {
+                    let curve = Curve::Line(Line::new(a, b - a).unwrap());
+                    let t = Extent1d::new(0.0, 1.0).unwrap();
+                    let (e, b) = (rim.id(), &mut budget);
+                    // the other end not held, so the distances alone decide
+                    let end = (end, false);
+                    left_at_rim(ops, &ix, of, e, &curve, t, end, wide, None, b, &stop).unwrap()
+                });
+                assert_eq!(ways[0], ways[1], "y {y:e} z {z:e} at {from}");
+                ways[0]
+            };
+            for z in [0.0, 0.5 * read] {
+                assert!(!judged(read + 4e-13, z), "z {z:e} at {from}");
+                assert!(!judged(1.1 * read, z), "z {z:e} at {from}");
+            }
+            assert!(!judged(1.5e-5, 0.0), "at {from}");
+            assert!(judged(0.0, read + 4e-13), "at {from}");
+            // off the rim over 0.35 mm at 2^30 mm, apart from the face's foot in y alone
+            for (short, past) in [(1e-6, 0.5e-6), (3e-15, 1e-15)] {
+                let (z, dist) = (read - short, read + past);
+                assert!(
+                    !judged((dist * dist - z * z).sqrt(), z),
+                    "{short:e} at {from}"
+                );
+            }
         }
     }
 
