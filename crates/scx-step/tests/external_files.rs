@@ -623,7 +623,7 @@ fn a_long_text_shared_by_many_records_is_read_once() {
 /// A file is not given with a flag the limit kept from being decided: it is left out and said.
 #[test]
 fn a_file_whose_shape_is_not_decided_within_the_limit_is_left_out() {
-    // `looks` references to nothing take a step each. The document defines two shapes, #72 of
+    // `looks` references to a document that is no file take a step each. The document defines two shapes, #72 of
     // the other part and #82 of this one, which has a third.
     let after = |looks: usize| {
         let nothing = vec!["#12"; looks].join(",");
@@ -649,7 +649,8 @@ fn a_file_whose_shape_is_not_decided_within_the_limit_is_left_out() {
             })
             .collect();
         read_data(&format!(
-            "{}{}{}{tied}#58=APPLIED_DOCUMENT_REFERENCE(#999,'',({nothing}));\n\
+            "{}{}{}{tied}#57=DOCUMENT('a title','','',$);\n\
+             #58=APPLIED_DOCUMENT_REFERENCE(#57,'',({nothing}));\n\
              #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
              #61=PROPERTY_DEFINITION('external definition',$,#40);\n",
             part(10),
@@ -971,5 +972,62 @@ fn subtypes_of_the_records_about_documents_are_read() {
             assert_eq!(f.location().text(), "parts/a.stp", "{document} {source}");
             assert_eq!((f.id.as_str(), f.kind.as_str()), ("d", "geometry"));
         }
+    }
+}
+
+/// Each link is read only between the kinds of entity it is for (the table of the module): the
+/// same records with another end say nothing about documents.
+#[test]
+fn a_link_with_an_end_of_another_kind_says_nothing_of_documents() {
+    // A part's own shape is linked through a property that has the name documents use.
+    for property in [
+        "PROPERTY_DEFINITION('external definition','',#94)",
+        "PRODUCT_DEFINITION_SHAPE('external definition','',#94)",
+        "PROPERTY_DEFINITION('document property','',#94)",
+        "PROPERTY_DEFINITION('external definition','',#12)",
+        "PROPERTY_DEFINITION('document property','',#12)",
+    ] {
+        let more = format!(
+            "#90={property};\n#91=SHAPE_DEFINITION_REPRESENTATION(#90,#92);\n\
+             #92=SHAPE_REPRESENTATION('',(),#9);\n#94=PRODUCT_DEFINITION_SHAPE('','',#12);\n"
+        );
+        assert_eq!(tied(92, &more), [true, false], "{property}");
+    }
+    // An equivalence of something that is no document makes no document of the part.
+    for other in ["#70", "#10", "#9", "#999"] {
+        let more = format!("#90=DOCUMENT_PRODUCT_EQUIVALENCE('','',{other},#11);\n");
+        assert_eq!(tied(72, &more), [true, false], "{other}");
+    }
+    // The shape of a managed document's own product is no part's.
+    let more = "#90=DOCUMENT('','','',$);\n#91=DOCUMENT_PRODUCT_EQUIVALENCE('','',#90,#93);\n\
+                #92=PRODUCT('d','d','',());\n#93=PRODUCT_DEFINITION_FORMATION('','',#92);\n\
+                #94=PRODUCT_DEFINITION('design','',#93,#8);\n\
+                #95=PRODUCT_DEFINITION_SHAPE('','',#94);\n\
+                #96=SHAPE_DEFINITION_REPRESENTATION(#95,#97);\n\
+                #97=SHAPE_REPRESENTATION('',(),#9);\n";
+    assert_eq!(tied(97, more), [true, true]);
+    // Of a reference's two ends, one is the document; with none or both it gives nothing.
+    for (ends, count) in [
+        ("#40,'',(#12)", 1),
+        ("#12,'',(#40)", 1),
+        ("#11,'',(#40)", 1),
+        ("#40,'',(#40)", 0),
+        ("#12,'',(#22)", 0),
+        ("#70,'',(#12)", 0),
+    ] {
+        let i = read_data(&format!(
+            "{}{}{}#70=PRODUCT_DEFINITION_SHAPE('','',#22);\n\
+             #60=APPLIED_DOCUMENT_REFERENCE({ends});\n",
+            part(10),
+            part(20),
+            file(40, "a.stp", ""),
+        ));
+        let given: usize = i
+            .products
+            .parts
+            .iter()
+            .map(|p| p.external_files.len())
+            .sum();
+        assert_eq!(given, count, "{ends}");
     }
 }
