@@ -166008,3 +166008,10 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+## PF9291 as built (12-25): a cubic on a cylinder is bounded against its trim on one parameter
+
+- `scx-surface` `gap/cubic.rs` (outside PR #546, voki6). An unweighted cubic edge and an unweighted cubic pcurve on the same knots, on a cylinder: each span's five coordinates are one Bernstein piece, in intervals, turned into one Taylor model, put through the cylinder's formula and subtracted before the range is taken. A span that misses the aim is halved, five times at most. Where it crosses one quarter-turn break both arcs' formulas bound it.
+- It answers only where the bound meets the caller's aim; else the search runs as before.
+- Checked against a double-double measure (about 104 bits): 60,000 random spans, 203,031 bounds, none under the gap; 8,086 spans across a break. Radii 1e-3 to 1e6, frames to 1e9 from the origin, 500 turns out, knots of one to three copies.
+- Tests: `gap::cubic::tests` (1,500 of those spans, sizes from 1e-320 to 1e308) and the author's two in `gap/tests.rs`, one of them now with a set stop.
+- slow-downs: a pass that gives no answer is not charged (`// perf:` at the site). Refused at its first piece it took 19 microseconds on average, 34 at most, on 2,000 cubics of four spans or fewer; it can read 63 pieces of a span before it gives up, about 5 microseconds each. sampled: none. retries: none. splits: none.

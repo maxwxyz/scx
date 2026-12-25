@@ -5964,4 +5964,26 @@ fn a_long_cubic_starting_at_a_cylinder_break_keeps_its_span_budget() {
     )
     .unwrap();
     assert_eq!(b.exceeds(tol), Some(false));
+    // A set stop ends the call: the pass gives nothing, and the search says it was stopped.
+    let stop = Stop::new();
+    stop.set();
+    let stopped = pcurve_edge_gap(
+        &s,
+        &pc,
+        &curve,
+        &over(0., 1.),
+        Aim::near(tol),
+        &mut Budget::unlimited(),
+        &stop,
+    );
+    assert!(
+        matches!(
+            stopped,
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
 }
