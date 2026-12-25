@@ -40,6 +40,13 @@
 //! asked for when the budget runs out, or when a search has [`MAX_PARTS`] parts to divide, which it
 //! reaches with any budget. It holds the result all the same.
 //!
+//! **Long chains.** The box that encloses a turned box is wider than it, by up to √2 in the plane
+//! and √3 in space. So the widths grow by a factor with every turn that is not a quarter turn about
+//! an axis of the frame, also where the inputs do not vary. With 40 turns about slanting axes, each
+//! followed by a shift of 10 mm, a result is read to `1e-8` mm and an effect to `1e-4` mm per
+//! radian; with 60 to `1e-6` and 1, and with 120 an effect's interval says nothing. Every interval
+//! holds what it encloses all the same.
+//!
 //! **Work.** Reading the chain once charges one unit a link and one for the measure, and the
 //! [`Stop`] is asked after each charge. The first reading, over the whole box, bounds both ends; a
 //! part then takes at most three. The searches for the lowest and the highest result divide a part
