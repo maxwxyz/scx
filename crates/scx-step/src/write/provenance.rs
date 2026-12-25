@@ -27,7 +27,7 @@ pub const STEP_LINE: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Provenance {
     /// Debt (A) kinds: the written bodies' edges and vertices with a [`Basis::Sampled`] record,
-    /// and the nets whose estimate is Sampled, per owed proof; and the parts and PMI records whose
+    /// and the nets whose estimate is Sampled, per owed proof; and the parts, items and PMI records whose
     /// written figures rest on sampled gaps ([`Owed::FigureGaps`], row PF8739).
     pub sampled: BTreeMap<Owed, usize>,
     /// Bound (B) kinds: the written bodies' edges and vertices with a [`Basis::Deferred`]
