@@ -47,7 +47,7 @@ use crate::tessellated::{self, Holders, PlacedMesh};
 mod related;
 
 pub(crate) use related::Related;
-use related::{Copies, Searches};
+use related::{Copies, Duplicates, Searches};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -59,8 +59,10 @@ pub const MAX_PLACED: usize = 10_000;
 const MAX_LOOKED_AT: usize = 100 * MAX_VISITS;
 
 /// The most relationships looked at for the order of the shapes mapped items copy, where the way
-/// from one representation of a shape to another can lead through other shapes. Past it such a
-/// shape is walked in the order of the file, and nothing is left out.
+/// from one representation of a shape to another can lead through other shapes. Past it as many
+/// more are looked at for the first listing of what a shape lists in several units; the rest of it
+/// is walked in the order of the file. Nothing is left out
+/// ([`ImportWarning::ListingsNotCompared`]).
 const MAX_SEARCHED: usize = 100 * MAX_VISITS;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
@@ -924,6 +926,38 @@ impl Walk<'_> {
         Some(mapped)
     }
 
+    /// The bodies and mapped items that `reps`, representations of one shape, place differently.
+    /// A mesh is no such: it is placed for each unit it is listed in ([`Reach::place_mesh`]).
+    fn duplicates(&self, reps: &[usize]) -> Duplicates {
+        /// How a listing places what it lists; `None` for a body it does not place.
+        #[derive(PartialEq)]
+        enum Place<'a> {
+            Body(Option<Affine>),
+            Mapped(&'a Frame),
+        }
+        let listed = |&rep: &usize| {
+            let entity = self.ps.representations.get(rep).map_or(0, |r| r.entity);
+            let items = self.items.get(rep).into_iter().flatten();
+            items.filter_map(move |item| {
+                let place = match &item.kind {
+                    ItemKind::Body(_) => {
+                        let read_in = self.read_in.get(&item.entity);
+                        let own = World::Placed(Affine::IDENTITY);
+                        let world = sized(&self.lengths.bodies, read_in, entity, &own);
+                        Place::Body(match world {
+                            World::Placed(at) => Some(at),
+                            World::Unplaced(_) => None,
+                        })
+                    }
+                    ItemKind::Mapped { target, .. } => Place::Mapped(target),
+                    _ => return None,
+                };
+                Some((item.entity, rep, place))
+            })
+        };
+        Duplicates::new(reps.iter().flat_map(listed))
+    }
+
     /// The map that places definition `child`, that of `occurrence`, in its parent.
     fn occurrence(
         &self,
@@ -1110,7 +1144,13 @@ impl Walk<'_> {
                         continue;
                     }
                     let searches = &mut reach.searches;
-                    let shape = searches.from(self.related, &self.copies, m.representation);
+                    let of = |reps: &[usize]| self.duplicates(reps);
+                    let (shape, certain) =
+                        searches.from(self.related, &self.copies, m.representation, of);
+                    if !certain {
+                        let limit = MAX_SEARCHED;
+                        reach.say(ImportWarning::ListingsNotCompared { limit });
+                    }
                     via.push(item.entity);
                     reach.path.push((item.entity, unit));
                     let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);

@@ -166017,6 +166017,7 @@ By maxwxyz (#536); the counting beside alternatives and the limit said once are 
 - The links are those the walk followed before: none with a transformation, and none that places an occurrence.
 - The order in which a mapped item's shape is walked is that of the search from the representation it maps (`Copies::search`), as before. The search is made once for each start. The representations of a part and the place of an occurrence are made once too.
 - Beside alternatives (PF8670) a way from one representation of a shape to another can lead through other shapes, and a search over all of them is long where a file has many. `Copies` finds in one pass the shapes that no such way leads back into, and those are searched by their own relationships, in the same order. This holds wherever the relationships between shapes have no loop through the shape.
-- The rest are searched as before, up to 10,000,000 relationships for a file (`MAX_SEARCHED`). Past that a shape is walked in the order of the file. All of it is placed; of two representations that list one body, the other can be the one it is placed from.
+- The rest are searched as before, up to 10,000,000 relationships for a file (`MAX_SEARCHED`). Past that the order found so far is kept, from the representation mapped on, and what is left follows in the order of the file. All of it is placed.
+- The order can change a placement where two representations of a shape list one body or mapped item in different units: the first counts (`Duplicates`). Past the limit a search goes on, for as many relationships again, until each of these has its first listing. Where that does not suffice either, `ImportWarning::ListingsNotCompared` says so, once for a file.
 - `MAX_LOOKED_AT` was said again by each level of mapped items that was open when it was met. It is said once.
-- Tests: scx-step `products::related::tests`, seven.
+- Tests: scx-step `products::related::tests`, nine.

@@ -151,24 +151,57 @@ impl Copies {
     }
 
     /// The representations of the shape of `start`, in the order a search from it finds them:
-    /// those related to it, then those related to the first of these, and so on. Where the way
-    /// can lead through other shapes, each relationship looked at is taken from `left`; `None`
-    /// where that does not suffice.
-    fn search(&self, related: &Related, start: usize, left: &mut usize) -> Option<Vec<usize>> {
+    /// those related to it, then those related to the first of these, and so on; and whether what
+    /// is placed is as that order has it. Where the way can lead through other shapes, each
+    /// relationship looked at is taken from `left`. Where that does not suffice for all, the search
+    /// goes on until it has the first listing of each of `duplicates`; the rest follow in the order
+    /// of the file, which then changes no placement.
+    fn search(
+        &self,
+        related: &Related,
+        start: usize,
+        left: &mut Left,
+        duplicates: impl FnOnce() -> Rc<Duplicates>,
+    ) -> (Vec<usize>, bool) {
         let shape = self.shape(start);
         let closed = self.closed.get(shape) == Some(&true);
-        let same = self.copied(start).len();
+        let all = self.copied(start);
         let mut met = vec![start];
         let mut seen = BTreeSet::from([start]);
         let mut found = vec![start];
+        let mut duplicates = Some(duplicates);
+        // Once the work for all does not suffice: the duplicates, and those with no listing yet.
+        let mut open: Option<(Rc<Duplicates>, BTreeSet<usize>)> = None;
+        let mut certain = true;
         let mut at = 0;
-        while let Some(&r) = met.get(at).filter(|_| found.len() < same) {
+        while let Some(&r) = met.get(at).filter(|_| found.len() < all.len()) {
             at += 1;
             let next = if closed {
                 self.own.get(r).map_or(&[][..], Vec::as_slice)
             } else {
                 let next = related.links(r);
-                *left = left.checked_sub(next.len())?;
+                if let Some(more) = left.all.checked_sub(next.len()) {
+                    left.all = more;
+                } else {
+                    left.all = 0;
+                    if let Some(duplicates) = duplicates.take() {
+                        let of = duplicates();
+                        let mut without: BTreeSet<usize> = (0..of.count).collect();
+                        for d in found.iter().flat_map(|&r| of.listed_by(r)) {
+                            without.remove(d);
+                        }
+                        open = Some((of, without));
+                    }
+                    if open.as_ref().is_none_or(|(_, without)| without.is_empty()) {
+                        break;
+                    }
+                    let Some(more) = left.duplicates.checked_sub(next.len()) else {
+                        left.duplicates = 0;
+                        certain = false;
+                        break;
+                    };
+                    left.duplicates = more;
+                }
                 next
             };
             related.looked_at(next.len());
@@ -177,12 +210,68 @@ impl Copies {
                     met.push(next);
                     if self.shape(next) == shape {
                         found.push(next);
+                        if let Some((of, without)) = &mut open {
+                            for d in of.listed_by(next) {
+                                without.remove(d);
+                            }
+                        }
                     }
                 }
             }
         }
-        Some(found)
+        if found.len() < all.len() {
+            found.extend(all.iter().filter(|r| !seen.contains(r)));
+        }
+        (found, certain)
     }
+}
+
+/// The bodies and mapped items that several representations of one shape list and do not all place
+/// alike, as their length units differ: the first of the listings is the one that counts.
+#[derive(Default)]
+pub(super) struct Duplicates {
+    count: usize,
+    /// Those each representation lists, by number.
+    listed: BTreeMap<usize, Vec<usize>>,
+}
+
+impl Duplicates {
+    /// Those of `listings`: what is listed (entity id), by which representation, and how that
+    /// places it.
+    pub(super) fn new<P: PartialEq>(listings: impl Iterator<Item = (u64, usize, P)>) -> Self {
+        let mut by_item: BTreeMap<u64, (Vec<usize>, P, bool)> = BTreeMap::new();
+        for (item, rep, place) in listings {
+            match by_item.get_mut(&item) {
+                Some((reps, first, differ)) => {
+                    reps.push(rep);
+                    *differ |= *first != place;
+                }
+                None => {
+                    by_item.insert(item, (vec![rep], place, false));
+                }
+            }
+        }
+        let mut out = Self::default();
+        for (reps, ..) in by_item.into_values().filter(|(_, _, differ)| *differ) {
+            for rep in reps {
+                out.listed.entry(rep).or_default().push(out.count);
+            }
+            out.count += 1;
+        }
+        out
+    }
+
+    fn listed_by(&self, rep: usize) -> &[usize] {
+        self.listed.get(&rep).map_or(&[][..], Vec::as_slice)
+    }
+}
+
+/// The relationships that searches whose way can lead through other shapes may look at yet.
+struct Left {
+    /// For the order of all representations of a shape.
+    all: usize,
+    /// After that, for the first listing of each of its [`Duplicates`].
+    duplicates: usize,
 }
 
 /// [`Copies::closed`], in one pass. Pieces of shapes that are joined inside are nodes, and the
@@ -256,31 +345,45 @@ fn closed(
 /// and one search more for each level of mapped items it is in.
 pub(super) struct Searches {
     made: BTreeMap<usize, Rc<[usize]>>,
-    /// The relationships that searches whose way can lead through other shapes may look at yet.
-    left: usize,
+    left: Left,
+    /// The duplicates of each shape they were asked of.
+    duplicates: BTreeMap<usize, Rc<Duplicates>>,
 }
 
 impl Searches {
-    pub(super) const fn new(left: usize) -> Self {
+    /// None yet, with `limit` relationships to look at for all of each shape and as many for its
+    /// duplicates.
+    pub(super) const fn new(limit: usize) -> Self {
         Self {
             made: BTreeMap::new(),
-            left,
+            left: Left {
+                all: limit,
+                duplicates: limit,
+            },
+            duplicates: BTreeMap::new(),
         }
     }
 
-    /// What a mapped item of `rep` copies, in the order of a search from it. Where the work for
-    /// that does not suffice, in the order of the file: all of them are there either way.
-    pub(super) fn from(&mut self, related: &Related, copies: &Copies, rep: usize) -> Rc<[usize]> {
+    /// What a mapped item of `rep` copies, in the order of a search from it as far as the limits
+    /// let it be made ([`Copies::search`]): all of them are there either way. `false` where a
+    /// duplicate can be placed as another listing than the first has it; said when the search is
+    /// made. `duplicates` has those of the representations given.
+    pub(super) fn from(
+        &mut self,
+        related: &Related,
+        copies: &Copies,
+        rep: usize,
+        duplicates: impl FnOnce(&[usize]) -> Duplicates,
+    ) -> (Rc<[usize]>, bool) {
         if let Some(found) = self.made.get(&rep) {
-            return Rc::clone(found);
+            return (Rc::clone(found), true);
         }
-        let found = copies.search(related, rep, &mut self.left);
-        if found.is_none() {
-            self.left = 0;
-        }
-        let found: Rc<[usize]> = found.map_or_else(|| copies.copied(rep).into(), Into::into);
+        let known = self.duplicates.entry(copies.shape(rep));
+        let of = || Rc::clone(known.or_insert_with(|| Rc::new(duplicates(copies.copied(rep)))));
+        let (found, certain) = copies.search(related, rep, &mut self.left, of);
+        let found: Rc<[usize]> = found.into();
         self.made.insert(rep, Rc::clone(&found));
-        found
+        (found, certain)
     }
 }
 

@@ -244,6 +244,14 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// The file relates so many representations as the same shapes, in loops through one another,
+    /// that not every search through them was finished. Nothing is left out for it. But a body or
+    /// mapped item that a copied shape lists in several length units can be placed by another
+    /// listing than the first, so at another size.
+    ListingsNotCompared {
+        /// The limit met: relationships looked at.
+        limit: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -406,6 +414,11 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "more than {limit} look-ups for the solids tessellated faces belong to: some may \
                  be listed twice"
+            ),
+            Self::ListingsNotCompared { limit } => write!(
+                f,
+                "more than {limit} relationships between representations of the same shapes: a body \
+                 that copies of a shape list in several units may be placed at the size of another"
             ),
         }
     }

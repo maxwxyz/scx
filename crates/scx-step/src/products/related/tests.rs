@@ -12,7 +12,7 @@ use scx_p21::P21Error;
 use scx_p21::product::{Definition, Link, MAX_VISITS, ProductStructure, Representation, read};
 use scx_p21::units::Context;
 
-use super::{Copies, Related, Searches};
+use super::{Copies, Duplicates, Related, Searches};
 use crate::products::{Lengths, MAX_LOOKED_AT, MAX_SEARCHED, ProductTree, World, tree};
 use crate::report::ImportWarning;
 use crate::shapes::{Alternatives, given};
@@ -62,7 +62,8 @@ fn plainly(ps: &ProductStructure, start: usize) -> Vec<usize> {
 #[test]
 fn the_groups_and_searches_are_those_of_a_plain_search() {
     let mut rng = Rng::new(0x5EA2);
-    let mut closed = [0, 0];
+    let (mut closed, mut said) = ([0, 0], [0, 0]);
+    let none = |_: &[usize]| Duplicates::default();
     for round in 0..600 {
         let mut pick = |n: usize| usize::try_from(rng.next_u64() % n as u64).unwrap();
         let n = 1 + pick(24);
@@ -113,14 +114,50 @@ fn the_groups_and_searches_are_those_of_a_plain_search() {
                 same.retain(|&other| at == 0 || apart[other] == apart[r]);
                 let mut searches = Searches::new(usize::MAX);
                 for again in [false, true] {
-                    let found = searches.from(&related, copies, r);
+                    let (found, certain) = searches.from(&related, copies, r, none);
+                    assert!(certain);
                     assert_eq!(*found, *same, "{r} of {links:?}, {apart:?}, {again}");
                 }
-                // With no work left it is the same, or the same in the order of the file.
-                let found = Searches::new(0).from(&related, copies, r);
+                // With no work left it is the same, or what is after the start is in the order of
+                // the file.
+                let (found, certain) = Searches::new(0).from(&related, copies, r, none);
+                assert!(certain);
                 let in_order = copies.closed[copies.shape(r)];
                 closed[usize::from(in_order)] += 1;
-                assert_eq!(*found, *if in_order { same } else { sorted(same) });
+                let mut rest = sorted(same.clone());
+                rest.retain(|&other| other != r);
+                let by_file = [vec![r], rest].concat();
+                assert_eq!(*found, *if in_order { &same } else { &by_file });
+                // With work for the duplicates alone the first to list each is the same; and with
+                // little, that is so or it is said.
+                let listings: Vec<(u64, usize, usize)> = (0..pick(6))
+                    .map(|_| (pick(3) as u64, same[pick(same.len())], pick(2)))
+                    .collect();
+                for work in [usize::MAX, pick(12)] {
+                    let mut searches = Searches::new(0);
+                    searches.left.duplicates = work;
+                    let of = |_: &[usize]| Duplicates::new(listings.iter().copied());
+                    let (found, certain) = searches.from(&related, copies, r, of);
+                    assert_eq!(sorted(found.to_vec()), sorted(same.clone()));
+                    assert_eq!(found[0], r);
+                    let differ = |item: u64| {
+                        let mut of = listings.iter().filter(|l| l.0 == item).map(|l| l.2);
+                        let first = of.next();
+                        of.any(|place| Some(place) != first)
+                    };
+                    let first = |order: &[usize], item: u64| {
+                        let lists = |r: &&usize| listings.iter().any(|l| (l.0, l.1) == (item, **r));
+                        order.iter().find(lists).copied()
+                    };
+                    let mut differing = (0..3).filter(|&item| differ(item));
+                    let kept = differing.all(|i| first(&found, i) == first(&same, i));
+                    assert!(
+                        kept || !certain,
+                        "{r} of {links:?}, {apart:?}, {listings:?}"
+                    );
+                    assert!(certain || work != usize::MAX);
+                    said[usize::from(certain)] += 1;
+                }
             }
         }
         let own = sorted(shapes.iter().flat_map(|&s| plainly(&ps, s)).collect());
@@ -132,6 +169,7 @@ fn the_groups_and_searches_are_those_of_a_plain_search() {
         }
     }
     assert!(closed.iter().all(|&n| n > 1_000), "{closed:?}");
+    assert!(said.iter().all(|&n| n > 100), "{said:?}");
 }
 
 /// Chains, rings and stars of 20,000 representations: a search looks at each relationship once
@@ -148,7 +186,8 @@ fn a_long_chain_a_ring_and_a_star_are_searched_in_one_pass() {
             assert_eq!(related.group(start), 0);
             let before = related.looked_at.load(Ordering::Relaxed);
             let copies = Copies::new(&related, &[]);
-            let found = Searches::new(0).from(&related, &copies, start);
+            let none = |_: &[usize]| Duplicates::default();
+            let (found, _) = Searches::new(0).from(&related, &copies, start, none);
             assert_eq!(found.len(), n);
             assert!(related.looked_at.load(Ordering::Relaxed) - before <= 2 * links.len());
         }
@@ -248,13 +287,17 @@ fn walked(ps: &ProductStructure) -> (ProductTree, Vec<ImportWarning>, usize) {
     walked_with(ps, Alternatives::new())
 }
 
-/// The same with the shapes in `alternatives` marked so.
+/// The same with the shapes in `alternatives` marked so, and #30000 to #39999 in inches.
 fn walked_with(
     ps: &ProductStructure,
     alternatives: Alternatives,
 ) -> (ProductTree, Vec<ImportWarning>, usize) {
     let related = Related::new(ps);
-    let one = || ps.representations.iter().map(|r| (r.entity, Ok(1.0)));
+    let mm = |entity| {
+        let inches = (30_000..40_000).contains(&entity);
+        Ok(if inches { 25.4 } else { 1.0 })
+    };
+    let one = || ps.representations.iter().map(|r| (r.entity, mm(r.entity)));
     let lengths = Lengths {
         bodies: one().collect(),
         meshes: one().collect(),
@@ -430,6 +473,158 @@ fn many_alternatives_joined_to_one_shape_are_all_placed() {
             assert!(looked_at < MAX_SEARCHED + 100_000, "{looked_at}");
         }
     }
+}
+
+/// `n` alternatives of a part, each copied by its main shape #1000, which has the solid too: the
+/// chain #20000, #40000, #30000 of representations and so on, the first related to the main shape.
+/// #30000 is in inches and has the solid, `with` has it too in the unit it is read in. `links` has
+/// the numbers of the relationships of the main shape and the first, and of the first and the
+/// second; `round`, that the second is related to the first of the next too, so that a way leads
+/// round through the others.
+fn in_two_units(
+    n: u64,
+    with: u64,
+    links: [u64; 2],
+    round: bool,
+) -> (ProductTree, Vec<ImportWarning>) {
+    let maps: Vec<_> = (10_000..10_000 + n).map(|id| format!("#{id}")).collect();
+    let mut shape = format!(
+        "#1000=SHAPE_REPRESENTATION('',(#10,{},#6),#5);",
+        maps.join(",")
+    );
+    for i in 0..n {
+        let [a, b, c] = [20_000 + i, 40_000 + i, 30_000 + i];
+        let solid = |rep: u64| if rep == with + i { "#10," } else { "" };
+        write!(
+            shape,
+            "#{}=MAPPED_ITEM('',#{},#8);#{}=REPRESENTATION_MAP(#6,#{a});\
+             #{a}=SHAPE_REPRESENTATION('',({}#6),#5);#{b}=SHAPE_REPRESENTATION('',({}#6),#5);\
+             #{c}=SHAPE_REPRESENTATION('',(#10,#6),#5);\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#100003,#{a});\
+             #{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1000,#{a});\
+             #{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{a},#{b});\
+             #{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{b},#{c});",
+            10_000 + i,
+            50_000 + i,
+            50_000 + i,
+            solid(a),
+            solid(b),
+            60_000 + i,
+            links[0] + i,
+            links[1] + i,
+            90_000 + i,
+        )
+        .unwrap();
+        if round && i + 1 < n {
+            let next = a + 1;
+            write!(
+                shape,
+                "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{b},#{next});",
+                75_000 + i
+            )
+            .unwrap();
+        }
+    }
+    let marked = (20_000..20_000 + n).map(|a| (100_000, a)).collect();
+    let (tree, warnings, looked_at) = walked_with(&doubled(1, &shape), marked);
+    assert_eq!(looked_at > MAX_SEARCHED - 100_000, round, "{looked_at}");
+    let n = usize::try_from(n).unwrap();
+    assert_eq!((tree.placed.len(), tree.alternatives.len()), (n + 1, n));
+    assert_eq!(looked_at_limits(&warnings), 0);
+    (tree, warnings)
+}
+
+/// How often `warnings` say that listings in several units were not all compared.
+fn not_compared(warnings: &[ImportWarning]) -> usize {
+    let said = ImportWarning::ListingsNotCompared {
+        limit: MAX_SEARCHED,
+    };
+    warnings.iter().filter(|&w| *w == said).count()
+}
+
+/// A solid that a copied shape lists in millimetres and in inches is placed by the first of the
+/// two, on the representation copied or on the one after it, at the size it is read in: 1, not
+/// 25.4. This holds where the work does not suffice to search all of each shape, too, down to the
+/// last.
+#[test]
+fn a_solid_listed_in_two_units_is_placed_by_the_first_past_the_limit_too() {
+    for with in [20_000, 40_000] {
+        for round in [false, true] {
+            let (tree, warnings) = in_two_units(3_300, with, [70_000, 80_000], round);
+            assert_eq!(not_compared(&warnings), 0);
+            for (at, p) in tree.placed.iter().skip(1).enumerate() {
+                let i = at as u64;
+                assert_eq!(
+                    (p.mapped_by.as_slice(), p.representation),
+                    (&[10_000 + i][..], with + i)
+                );
+                let World::Placed(world) = p.world else {
+                    panic!("{p:?}")
+                };
+                let (x, y, z) = (world.x_axis(), world.y_axis(), world.z_axis());
+                assert_eq!([x.x, y.y, z.z], [1.0; 3], "{p:?}");
+                assert_eq!(world.translation_part().x, 5.0);
+            }
+        }
+    }
+}
+
+/// Where the work does not suffice for the first listings either, that is said, once. All are
+/// placed, and what the representation that is copied lists is placed by it all the same.
+#[test]
+fn a_listing_that_may_not_be_the_first_is_said_once() {
+    // Each search goes through the main shape before it comes to the second of the alternative,
+    // so one takes `n` relationships.
+    let n = 4_700;
+    let (_, warnings) = long_way(n, 41_000_000);
+    assert_eq!(not_compared(&warnings), 1, "{warnings:?}");
+    let (tree, warnings) = long_way(n, 20_000);
+    assert_eq!(not_compared(&warnings), 0, "{warnings:?}");
+    let firsts = tree.placed.iter().skip(1).zip(20_000..);
+    assert!(firsts.into_iter().all(|(p, a)| p.representation == a));
+}
+
+/// As [`in_two_units`], but with one more between the first of each alternative and the two that
+/// list the solid, so that the way to them is as long as that to the main shape's others.
+fn long_way(n: u64, with: u64) -> (ProductTree, Vec<ImportWarning>) {
+    let maps: Vec<_> = (10_000..10_000 + n).map(|id| format!("#{id}")).collect();
+    let mut shape = format!(
+        "#1000=SHAPE_REPRESENTATION('',(#10,{},#6),#5);",
+        maps.join(",")
+    );
+    for i in 0..n {
+        let (a, m, b, c) = (20_000 + i, 40_000 + i, 41_000_000 + i, 30_000 + i);
+        let solid = |rep: u64| if rep == with + i { "#10," } else { "" };
+        let rep = |id: u64, solid: &str| format!("#{id}=SHAPE_REPRESENTATION('',({solid}#6),#5);");
+        shape += &[
+            format!("#{}=MAPPED_ITEM('',#{},#8);", 10_000 + i, 50_000 + i),
+            format!("#{}=REPRESENTATION_MAP(#6,#{a});", 50_000 + i),
+            rep(a, solid(a)),
+            rep(m, ""),
+            rep(b, solid(b)),
+            rep(c, "#10,"),
+            format!(
+                "#{}=SHAPE_DEFINITION_REPRESENTATION(#100003,#{a});",
+                60_000 + i
+            ),
+        ]
+        .concat();
+        let next = if i + 1 < n { a + 1 } else { b };
+        let links = [(1000, a), (a, m), (m, next), (m, b), (m, c)];
+        for ((one, other), at) in links.into_iter().zip(1..) {
+            write!(
+                shape,
+                "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{one},#{other});",
+                1_000_000 * at + i
+            )
+            .unwrap();
+        }
+    }
+    let marked = (20_000..20_000 + n).map(|a| (100_000, a)).collect();
+    let (tree, warnings, _) = walked_with(&doubled(1, &shape), marked);
+    let n = usize::try_from(n).unwrap();
+    assert_eq!((tree.placed.len(), tree.alternatives.len()), (n + 1, n));
+    (tree, warnings)
 }
 
 /// The limit on what a walk looks at is met two mapped items deep, and said once. The alternative
