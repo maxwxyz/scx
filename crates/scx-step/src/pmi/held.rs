@@ -58,6 +58,12 @@ pub(super) fn projection_params(e: &Instance) -> Option<&[Param]> {
     .flatten()
 }
 
+/// The shape aspect the tolerance `e` is on, or the part's shape.
+pub(super) fn toleranced(e: &Instance) -> Option<u64> {
+    let own = e.record("GEOMETRIC_TOLERANCE");
+    own.unwrap_or_else(|| e.params()).get(3)?.as_ref_id()
+}
+
 impl Reader<'_> {
     /// A positive length in mm.
     fn size(&self, p: Option<&Param>) -> Option<f64> {
@@ -120,6 +126,37 @@ impl Reader<'_> {
         let value = self.length(e.record("GEOMETRIC_TOLERANCE")?.get(2))?;
         let mut held = held_modifiers(e).into_iter();
         (limit > value && held.any(|m| m.material().is_some())).then_some(limit)
+    }
+
+    /// How many of `items`, those of the tolerance `e`, each element of its feature has, where a
+    /// modifier takes them one by one: the elements are the components of a group, and any other
+    /// feature is one. Empty where each has one; none where two elements share an item, or one
+    /// cannot be told.
+    pub(super) fn element_sizes(&self, e: &Instance, items: &[FileItem]) -> Option<Vec<usize>> {
+        let each = held_modifiers(e).iter().any(ToleranceModifier::one_by_one);
+        if !each || items.len() < 2 {
+            return Some(Vec::new());
+        }
+        let feature = toleranced(e)?;
+        let group = self.find(feature)?.has("COMPOSITE_GROUP_SHAPE_ASPECT");
+        if !group || self.usages.contains_key(&feature) {
+            return Some(vec![items.len()]);
+        }
+        let (mut sizes, mut rest) = (Vec::new(), items);
+        let mut left = self.most_items;
+        for element in self.components(feature) {
+            let element = self.items_or_nothing(element, &mut left).ok()?;
+            // Each item is in the feature once, by the first element that has it.
+            rest = rest.strip_prefix(element.as_slice())?;
+            sizes.push(element.len());
+        }
+        if !rest.is_empty() || sizes.contains(&0) {
+            return None;
+        }
+        if sizes.iter().all(|n| *n == 1) {
+            sizes.clear();
+        }
+        Some(sizes)
     }
 
     /// The `TOLERANCE_ZONE` the record of the tolerance `id` holds: its last.

@@ -241,8 +241,9 @@ impl<'p> Seen<'_, 'p> {
             return Err(PmiCause::Contradiction(c));
         }
         super::tolerance::modifiers_fit(t)?;
-        // A plane lies beside the representation of a body.
-        if !t.affected_planes.is_empty() && self.bodies.is_empty() {
+        // A plane lies beside the representation of a body, and one without a face has none.
+        let shown = |b: &(&Brep, Named)| b.0.faces().next().is_some();
+        if !t.affected_planes.is_empty() && !self.bodies.iter().any(shown) {
             return Err(PmiCause::NoItems);
         }
         if t.datums.len() > 3 {

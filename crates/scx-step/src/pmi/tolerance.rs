@@ -123,6 +123,11 @@ pub struct Tolerance<I> {
     pub datums: Vec<Compartment>,
     /// The toleranced items, at least one unless the tolerance is of the whole part.
     pub items: Vec<I>,
+    /// How many of [`Self::items`] each element of the feature has, in their order, where a
+    /// modifier takes the elements one by one (`EACH_RADIAL_ELEMENT`, `EACH_ELEMENT`,
+    /// `INDIVIDUALLY`): two slots of two faces are `[2, 2]`. Empty where each item is an element
+    /// of its own, and with any other modifier.
+    pub element_sizes: Vec<usize>,
     /// It is of the whole part (all over, RP 4.1 §6.3), and names no items.
     pub all_over: bool,
     /// The frames below this one in a composite tolerance (RP 4.1 §6.9.9, ASME Y14.5 composite
@@ -151,9 +156,37 @@ impl<I> Tolerance<I> {
             upper_limit_mm: None,
             datums: Vec::new(),
             items,
+            element_sizes: Vec::new(),
             all_over: false,
             lower: Vec::new(),
         }
+    }
+
+    /// The elements that a modifier takes one by one ([`Self::element_sizes`]); with no such
+    /// modifier, all items as one. Sizes that are not those of the items count as none.
+    #[must_use]
+    pub fn elements(&self) -> Vec<&[I]> {
+        if !self.modifiers.iter().any(ToleranceModifier::one_by_one) {
+            return vec![&self.items];
+        }
+        if !self.has_whole_elements() {
+            return self.items.chunks(1).collect();
+        }
+        let mut left = self.items.as_slice();
+        let element = |&n: &usize| {
+            let (element, rest) = left.split_at_checked(n)?;
+            left = rest;
+            Some(element)
+        };
+        self.element_sizes.iter().map_while(element).collect()
+    }
+
+    /// Whether [`Self::element_sizes`] say of every item which element it is of, and of no
+    /// element without one.
+    pub(super) fn has_whole_elements(&self) -> bool {
+        let mut sizes = self.element_sizes.iter();
+        let sum = sizes.try_fold(0_usize, |sum, n| sum.checked_add(*n).filter(|_| *n > 0));
+        sum == Some(self.items.len()) && self.modifiers.iter().any(ToleranceModifier::one_by_one)
     }
 
     /// Its material modifier, the first if it has both.
@@ -183,6 +216,20 @@ impl<I> Tolerance<I> {
         &self,
         all: &mut impl FnMut(&[I]) -> Result<Vec<J>, X>,
     ) -> Result<Tolerance<J>, X> {
+        // An item may become several: they stay one element.
+        let mut items = Vec::new();
+        let mut element_sizes = Vec::new();
+        for element in self.elements() {
+            let element = all(element)?;
+            element_sizes.push(element.len());
+            items.extend(element);
+        }
+        let one_by_one = self.modifiers.iter().any(ToleranceModifier::one_by_one);
+        if !self.element_sizes.is_empty() && !self.has_whole_elements() {
+            element_sizes.clone_from(&self.element_sizes);
+        } else if !one_by_one || element_sizes.iter().all(|n| *n == 1) {
+            element_sizes.clear();
+        }
         Ok(Tolerance {
             kind: self.kind,
             name: self.name.clone(),
@@ -205,7 +252,8 @@ impl<I> Tolerance<I> {
             unequal_mm: self.unequal_mm,
             upper_limit_mm: self.upper_limit_mm,
             datums: self.datums.clone(),
-            items: all(&self.items)?,
+            items,
+            element_sizes,
             all_over: self.all_over,
             lower: self
                 .lower

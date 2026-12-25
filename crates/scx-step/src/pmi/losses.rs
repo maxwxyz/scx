@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 
-use super::held::{held_modifiers, projection_params};
+use super::held::{held_modifiers, projection_params, toleranced};
 use super::held_zone::HeldZones;
 use super::{
     COMPOSITES, FileLimits, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind,
@@ -85,6 +85,9 @@ pub enum Loss {
         /// The part of the zone that lies outside the material.
         displacement_mm: Option<f64>,
     },
+    /// Which items are one element of the feature, where a modifier takes the elements one by one
+    /// (`EACH_ELEMENT`) and two of them share an item: the record has each item as an element.
+    Elements,
     /// The most a tolerance with a material condition may grow to (RP 4.1 §6.9.5).
     MaximumTolerance {
         /// That value.
@@ -543,11 +546,14 @@ impl Reader<'_> {
         }
         self.datum_losses(e, read, lost);
         self.zone_losses(id, read, lost);
-        let toleranced = e
-            .record("GEOMETRIC_TOLERANCE")
-            .unwrap_or_else(|| e.params())
-            .get(3)
-            .and_then(Param::as_ref_id);
+        let toleranced = toleranced(e);
+        let each = held.iter().any(ToleranceModifier::one_by_one);
+        if let Some(aspect) = toleranced.filter(|_| read && each)
+            && let Ok(items) = self.items(aspect)
+            && self.element_sizes(e, &items).is_none()
+        {
+            lost.push(Loss::Elements);
+        }
         if let Some(aspect) = toleranced {
             self.plane_losses(aspect, &[], lost);
         }
