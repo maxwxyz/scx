@@ -129,6 +129,12 @@
 //!
 //! - [`Finding::CurveShape`]: a test of `scx_curve::ShapeCheck` is proved to fail.
 //!   [`Undecided::CurveShape`] where none is proved to fail and one is not decided.
+//!
+//! One finding is no test of the body, which cannot show it, and `check` never gives it. The
+//! reader of a file that knows it adds it to the list:
+//!
+//! - [`Finding::FaceAndShellTurned`]: a face on a sphere or a torus was turned over, and then
+//!   the shell it is in.
 
 use std::collections::BTreeSet;
 
@@ -469,6 +475,15 @@ pub enum Finding {
         inner: usize,
         /// The other inner loop it lies inside, by index; `None` for the outer loop.
         within: Option<usize>,
+    },
+    /// Added by a reader, never by [`check`]: the face, on a sphere or a torus, did not fit its
+    /// loops as the file wrote it and was turned over, and the shell it is in then had its
+    /// faces pointing inwards and was turned over whole. The body is closed and sound, but this
+    /// is how one looks whose face was taken on the wrong side of its loops: a ball cut flat comes
+    /// out as the cap that was cut off.
+    FaceAndShellTurned {
+        /// The face.
+        face: FaceId,
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the NURBS face folds over itself
     /// (`PF3003`, `PF6936`, [`crate::fold`]): one disc wider than the zone is covered by two
@@ -2453,6 +2468,7 @@ impl scx_brep::Located for Finding {
             Self::EdgeAlongChain { edge, chain, .. } => [edge.loci(), chain.loci()].concat(),
             Self::OddEuler { face, .. }
             | Self::LoopNotNested { face, .. }
+            | Self::FaceAndShellTurned { face }
             | Self::FaceFolds { face, .. }
             | Self::FacePinched { face, .. }
             | Self::SurfaceFlaw { face, .. } => face.loci(),

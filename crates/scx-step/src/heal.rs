@@ -15,18 +15,35 @@
 
 use scx_brep::op::{Cx, OwedMark};
 use scx_brep::{EntityChanges, Tracked};
-use scx_check::Scope;
+use scx_check::{Finding, Scope};
 use scx_repair::{CuspsHealed, CuspsKept, OnItemFailure, heal, heal_cusps_kept};
 
 use crate::import::{Built, Note};
 
 /// `b`, healed where its import check found faults and the heal leaves fewer.
-pub(crate) fn healed(b: Built, cx: &mut Cx<'_>) -> Built {
-    if b.findings.list.is_empty() {
-        return b;
+///
+/// A face turned over with its shell ([`Finding::FaceAndShellTurned`]) is no fault a heal can
+/// mend or the check would find again: it is set aside, and put back on what the heal leaves of
+/// the face.
+pub(crate) fn healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
+    let mut turned = Vec::new();
+    let faces = &b.faces;
+    b.findings.list.retain(|f| {
+        let Finding::FaceAndShellTurned { face } = *f else {
+            return true;
+        };
+        turned.extend(faces.iter().find(|(_, id)| *id == face).map(|&(e, _)| e));
+        false
+    });
+    if !b.findings.list.is_empty() {
+        b = cusps_healed(tolerance_healed(b, cx), cx);
     }
-    let b = tolerance_healed(b, cx);
-    cusps_healed(b, cx)
+    for entity in turned {
+        if let Some(&(_, face)) = b.faces.iter().find(|(e, _)| *e == entity) {
+            b.findings.list.push(Finding::FaceAndShellTurned { face });
+        }
+    }
+    b
 }
 
 /// `b` (with import findings), healed by `scx_repair::heal` where it leaves fewer.

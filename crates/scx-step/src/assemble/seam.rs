@@ -24,6 +24,8 @@
 //!   else, on any surface, is where something touches the inside of the face: it stays a loop
 //!   of its own ([`Assembler::point_loops`]). One that fits neither waits
 //!   ([`Waits::VertexLoop`]).
+//!   On a sphere, and on a ring torus beside other bounds, one at no pole is left out first
+//!   ([`Note::PointsLeftOut`](crate::import::Note::PointsLeftOut)).
 //! - **Loops through a pole.** Beside a loop that winds round the axis, a hole with a corner at
 //!   the pole (a notch that ends at a cone's tip) is taken into the seam's loop there
 //!   ([`Assembler::through_pole`]).
@@ -67,6 +69,7 @@ mod joined;
 mod lunes;
 mod near;
 mod outside;
+mod points;
 mod round_slit;
 mod slit;
 mod sphere_run;
@@ -1416,6 +1419,12 @@ impl Assembler<'_> {
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
+        // Before the faces are read: a point that bounds nothing says nothing of its face's side.
+        for fi in 0..self.faces.len() {
+            if self.faces.get(fi).is_some_and(|f| !f.loops.is_empty()) {
+                self.leave_out_points(fi, &mut work)?;
+            }
+        }
         let bands = self.turn_band_rims(&mut work)?;
         self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
@@ -1429,6 +1438,9 @@ impl Assembler<'_> {
     }
 
     fn seam_face(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
+        if self.leave_out_points(fi, work)? {
+            return Ok(());
+        }
         if self.complete_slit(fi, work)? {
             return Ok(());
         }

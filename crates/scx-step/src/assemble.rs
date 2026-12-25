@@ -316,6 +316,9 @@ pub struct Assembled {
     pub notes: Vec<Note>,
     /// Each face key and its face, in the order given.
     pub faces: Vec<(u64, FaceId)>,
+    /// Each face key and whether the face's normal is its surface's natural one, as its loops
+    /// run (a turned face's as turned), before its shell was turned if it was.
+    pub natural: Vec<(u64, bool)>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
@@ -1226,6 +1229,7 @@ impl<'a> Assembler<'a> {
                 .iter()
                 .filter_map(|f| f.id.map(|id| (f.entity, id)))
                 .collect(),
+            natural: self.faces.iter().map(|f| (f.entity, f.natural)).collect(),
             edges: self
                 .edges
                 .iter()
