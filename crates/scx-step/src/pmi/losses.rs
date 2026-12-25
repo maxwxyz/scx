@@ -430,16 +430,17 @@ impl Reader<'_> {
     }
 
     /// What the file says of the entity `id`, a tolerance or a dimension, that its record does
-    /// not hold; nothing for any other entity. At most `visits` members of shared lists are
-    /// looked at for it.
-    fn losses(&self, id: u64, visits: &mut usize) -> Vec<Loss> {
+    /// not hold; nothing for any other entity. One that is not `read` has no record: all the file
+    /// says of it is said, but its material modifiers. At most `visits` members of shared lists
+    /// are looked at for it.
+    fn losses(&self, id: u64, read: bool, visits: &mut usize) -> Vec<Loss> {
         let mut lost = Lost {
             list: Vec::new(),
             visits,
         };
         if let Some(e) = self.find(id) {
             if is_tolerance(e) {
-                self.tolerance_losses(id, e, &mut lost);
+                self.tolerance_losses(id, e, read, &mut lost);
             } else if is_dimension(e) {
                 self.dimension_losses(id, e, &mut lost);
             }
@@ -448,8 +449,8 @@ impl Reader<'_> {
     }
 
     /// [`Reader::losses`], as long as `room` for them is left in the read.
-    pub(super) fn losses_within(&self, id: u64, room: &mut Room) -> Vec<Loss> {
-        let lost = self.losses(id, &mut room.visits);
+    pub(super) fn losses_within(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
+        let lost = self.losses(id, read, &mut room.visits);
         room.list(lost)
     }
 
@@ -474,8 +475,9 @@ impl Reader<'_> {
         out
     }
 
-    fn tolerance_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
-        let held = held_modifiers(e);
+    fn tolerance_losses(&self, id: u64, e: &Instance, read: bool, lost: &mut Lost) {
+        let mut held = held_modifiers(e);
+        held.retain(|m| read || m.material().is_some());
         for m in modifiers(e) {
             let word = word(m).unwrap_or("");
             if !held.contains(&ToleranceModifier::of(word)) {
@@ -493,10 +495,10 @@ impl Reader<'_> {
                 r.params.get(first..).unwrap_or(&[])
             };
             match r.name.as_str() {
-                // What a record holds of a complex instance: a simple one has no kind and no record.
-                "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" if self.per_unit(e).is_some() => {}
-                "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" if self.unequal(e).is_some() => {}
-                "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE" if self.upper_limit(e).is_some() => {}
+                "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" if read && self.per_unit(e).is_some() => {}
+                "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" if read && self.unequal(e).is_some() => {}
+                "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE"
+                    if read && self.upper_limit(e).is_some() => {}
                 "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" => {
                     let area = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT");
                     lost.push(self.unit_basis(own(4).first(), area));
@@ -522,8 +524,8 @@ impl Reader<'_> {
                 n => lost.push(Loss::Entity(clip(n))),
             }
         }
-        self.datum_losses(e, lost);
-        self.zone_losses(id, lost);
+        self.datum_losses(e, read, lost);
+        self.zone_losses(id, read, lost);
         let toleranced = e
             .record("GEOMETRIC_TOLERANCE")
             .unwrap_or_else(|| e.params())
@@ -543,7 +545,7 @@ impl Reader<'_> {
     }
 
     /// The modifiers of the datum references of the tolerance `e`.
-    fn datum_losses(&self, e: &Instance, lost: &mut Lost) {
+    fn datum_losses(&self, e: &Instance, read: bool, lost: &mut Lost) {
         let entity = |r: &Param| self.find(r.as_ref_id()?);
         for system in members(Self::systems(e)).iter().filter_map(entity) {
             let Some(compartments) = compartments(system) else {
@@ -553,7 +555,7 @@ impl Reader<'_> {
                 return;
             }
             for c in compartments.iter().filter_map(entity) {
-                self.reference_losses(c, lost);
+                self.reference_losses(c, read, lost);
                 if let Some(Param::Typed { name, value }) = reference(c).first()
                     && name == "COMMON_DATUM_LIST"
                 {
@@ -562,7 +564,7 @@ impl Reader<'_> {
                         return;
                     }
                     for element in elements.iter().filter_map(entity) {
-                        self.reference_losses(element, lost);
+                        self.reference_losses(element, read, lost);
                     }
                 }
                 if lost.full() {
@@ -573,19 +575,16 @@ impl Reader<'_> {
     }
 
     /// The modifiers of one datum reference compartment or element.
-    fn reference_losses(&self, e: &Instance, lost: &mut Lost) {
+    fn reference_losses(&self, e: &Instance, read: bool, lost: &mut Lost) {
         let reference = reference(e);
         let modifiers = members(reference.get(1));
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
         // A reference that is not read holds none of them.
-        let read = self.referred(e).is_some();
-        let held = if read {
-            self.held_datum_modifiers(e)
-        } else {
-            Vec::new()
-        };
+        let mut held = self.held_datum_modifiers(e);
+        let datum = self.referred(e).is_some();
+        held.retain(|m| datum && (read || m.material().is_some()));
         let letters = reference
             .first()
             .and_then(Param::as_ref_id)
@@ -615,11 +614,13 @@ impl Reader<'_> {
     }
 
     /// What the zones of the tolerance `id` say beyond what its record holds of the one it holds.
-    fn zone_losses(&self, id: u64, lost: &mut Lost) {
+    fn zone_losses(&self, id: u64, read: bool, lost: &mut Lost) {
         let (held, shape) = (self.held_zone(id), self.zone(id));
         for &zone in self.zones.get(&id).map_or(&[][..], Vec::as_slice) {
-            let is_held = held == Some(zone);
-            if self.form(zone).as_ref() != Some(&shape) {
+            let is_held = read && held == Some(zone);
+            let form = self.form(zone);
+            let named = !read && matches!(form, Some(Zone::Named(_)));
+            if form.as_ref() != Some(&shape) || named {
                 lost.push(Loss::ZoneForm(clip(self.form_name(zone).unwrap_or(""))));
             }
             let records = self.find(zone).map_or(&[][..], Instance::records);
@@ -637,6 +638,7 @@ impl Reader<'_> {
             } else {
                 Vec::new()
             };
+            let non_uniform = is_held && self.non_uniform(zone);
             for &definition in definitions {
                 let Some(d) = self.find(definition) else {
                     continue;
@@ -660,7 +662,7 @@ impl Reader<'_> {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }
-                        "NON_UNIFORM_ZONE_DEFINITION" if is_held && self.non_uniform(zone) => {}
+                        "NON_UNIFORM_ZONE_DEFINITION" if non_uniform => {}
                         "NON_UNIFORM_ZONE_DEFINITION" => lost.push(Loss::NonUniformZone),
                         // The kind of definition is in another record.
                         "TOLERANCE_ZONE_DEFINITION" if d.is_complex() => {}

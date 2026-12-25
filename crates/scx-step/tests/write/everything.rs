@@ -232,7 +232,10 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
             assert_eq!(q.left, []);
             let (own, _) = q.pmi.map(|o: &On| -> Result<Vec<On>, ()> {
                 let body = built.iter().position(|i| *i == o.body).unwrap();
-                Ok(vec![On { body, item: o.item }])
+                Ok(vec![On {
+                    body,
+                    item: o.item.clone(),
+                }])
             });
             own
         });

@@ -175,9 +175,6 @@ pub enum Skip {
     /// A datum reference this reader does not read: one not on a `DATUM`, a nested common
     /// datum, or a common datum with a modifier of its own.
     DatumReference,
-    /// A tolerance that says two things that exclude each other (Ⓜ and Ⓛ), or a value of one of
-    /// its parts that is none.
-    Contradiction(Contradiction),
     /// An entity missing or of the wrong kind where a reference points.
     Broken,
     /// A dimension or a tolerance of a kind this reader has no record for, by its entity's name:
@@ -1463,9 +1460,7 @@ impl<'a> Reader<'a> {
             all_over,
             lower: Vec::new(),
         };
-        if let Some(c) = tolerance.contradiction() {
-            return Err(Skip::Contradiction(c));
-        }
+        debug_assert_eq!(tolerance.contradiction(), None);
         Ok((shape, (tolerance, ids)))
     }
 
@@ -1482,7 +1477,7 @@ impl<'a> Reader<'a> {
 
     /// Lists what the record read of `id` does not hold.
     fn keep(&self, id: u64, done: &mut Done) {
-        let lost = self.losses_within(id, &mut done.room);
+        let lost = self.losses_within(id, true, &mut done.room);
         let partial = lost.into_iter().map(|lost| Partial { entity: id, lost });
         done.partial.extend(partial);
     }
@@ -1492,7 +1487,7 @@ impl<'a> Reader<'a> {
         skipped.push(Skipped {
             entity: id,
             why,
-            lost: self.losses_within(id, &mut done.room),
+            lost: self.losses_within(id, false, &mut done.room),
         });
     }
 

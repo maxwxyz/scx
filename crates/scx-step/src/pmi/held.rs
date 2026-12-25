@@ -4,11 +4,14 @@
 //! its projections and planes (§6.9.2), and its unit, shift and upper limit (§6.9.4-6).
 //!
 //! Each function gives what a record holds of it. [`losses`](super::losses) asks the same
-//! functions and names the rest, so what is neither held nor named cannot be.
+//! functions and names the rest, so what is neither held nor named cannot be. What contradicts
+//! itself is not held whole: of Ⓜ and Ⓛ the first, no upper limit without either. So a tolerance
+//! that was read has no [`Contradiction`](super::Contradiction) and can be written.
 
 use scx_p21::exchange::{Instance, Param};
 
 use super::losses::{MAX_TEXT, defined_zone, members, modifiers, reference, representation, word};
+use super::modifier::is_word;
 use super::{
     AffectedPlane, DatumModifier, DatumValue, FileItem, PerUnit, Projection, Reader, Skip,
     ToleranceModifier, Zone,
@@ -19,18 +22,20 @@ use super::{
 /// of two of its counts.
 const MAX_HELD: usize = 64;
 
-/// The word of a modifier a record can hold: not empty and not past what is kept of a text.
+/// The word of a modifier a record can hold: one of an enumeration, not past what is kept of a
+/// text.
 fn short(modifier: &Param) -> Option<&str> {
-    word(modifier).filter(|w| !w.is_empty() && w.len() <= MAX_TEXT)
+    word(modifier).filter(|w| w.len() <= MAX_TEXT && is_word(w))
 }
 
 /// The modifiers the record of the tolerance `e` holds: those of its first [`MAX_HELD`] that have
-/// a word, each once, a word of no table as it is.
+/// a word, each once, a word of no table as it is; of Ⓜ and Ⓛ the first.
 pub(super) fn held_modifiers(e: &Instance) -> Vec<ToleranceModifier> {
-    let mut out = Vec::new();
+    let mut out: Vec<ToleranceModifier> = Vec::new();
     for m in modifiers(e).iter().take(MAX_HELD).filter_map(short) {
         let m = ToleranceModifier::of(m);
-        if !out.contains(&m) {
+        let second = m.material().is_some() && out.iter().any(|o| o.material().is_some());
+        if !second && !out.contains(&m) {
             out.push(m);
         }
     }
@@ -74,9 +79,10 @@ impl Reader<'_> {
 
     /// The modifiers a record holds of the datum reference compartment or element `e`.
     pub(super) fn held_datum_modifiers(&self, e: &Instance) -> Vec<DatumModifier> {
-        let mut out = Vec::new();
+        let mut out: Vec<DatumModifier> = Vec::new();
         for m in members(reference(e).get(1)).iter().take(MAX_HELD) {
             if let Some(m) = self.datum_modifier(m)
+                && !(m.material().is_some() && out.iter().any(|o| o.material().is_some()))
                 && !out.contains(&m)
             {
                 out.push(m);
@@ -104,12 +110,14 @@ impl Reader<'_> {
         self.length(e.record("UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE")?.first())
     }
 
-    /// The upper limit of the value of the tolerance `e`.
+    /// The upper limit of the value of the tolerance `e`, where that has a material condition and
+    /// is below it (`geometric_tolerance_with_maximum_tolerance` WR1, WR2).
     pub(super) fn upper_limit(&self, e: &Instance) -> Option<f64> {
-        self.length(
-            e.record("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE")?
-                .first(),
-        )
+        let limit = e.record("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE")?;
+        let limit = self.length(limit.first())?;
+        let value = self.length(e.record("GEOMETRIC_TOLERANCE")?.get(2))?;
+        let mut held = held_modifiers(e).into_iter();
+        (limit > value && held.any(|m| m.material().is_some())).then_some(limit)
     }
 
     /// The `TOLERANCE_ZONE` the record of the tolerance `id` holds: its last.
@@ -137,6 +145,7 @@ impl Reader<'_> {
             && self
                 .zone_definitions(zone)
                 .iter()
+                .take(MAX_HELD)
                 .filter_map(|d| self.find(*d))
                 .any(|e| e.has("NON_UNIFORM_ZONE_DEFINITION"))
     }

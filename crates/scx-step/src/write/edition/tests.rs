@@ -18,7 +18,7 @@ use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Writ
 use super::{Element, Need};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Location, Measured, On, Pmi, Record, Size,
-    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
 };
 
 use Ap242Edition::{Fourth, Second, Third};
@@ -32,11 +32,7 @@ fn block() -> Brep {
 }
 
 fn to(letters: &[&str]) -> Compartment {
-    let one = |l: &&str| DatumRef {
-        letters: (*l).into(),
-        material: None,
-    };
-    Compartment(letters.iter().map(one).collect())
+    Compartment(letters.iter().map(|l| DatumRef::new(*l)).collect())
 }
 
 /// PMI on the block's faces in which every kind of record has another that rests on it: a
@@ -74,14 +70,10 @@ fn pmi(b: &Brep) -> Pmi<On> {
         },
     };
     let frame = |kind, name: &str, datums, lower| Tolerance {
-        kind,
         name: name.into(),
-        value_mm: 0.1,
-        zone: Zone::Width,
-        material: None,
         datums,
-        items: faces[3].clone(),
         lower,
+        ..Tolerance::new(kind, 0.1, faces[3].clone())
     };
     let lower = frame(ToleranceKind::Position, "F1.1", vec![to(&["A"])], vec![]);
     let upper = vec![to(&["A"]), to(&["B"])];
