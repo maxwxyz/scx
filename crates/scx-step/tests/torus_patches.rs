@@ -37,6 +37,8 @@ struct File {
     data: String,
     last: usize,
     unit: f64,
+    /// The uncertainty it states, mm.
+    uncertainty: f64,
 }
 
 /// An edge's entity, and whether a loop runs it the way it is written.
@@ -48,6 +50,7 @@ impl File {
             data: String::new(),
             last: 100,
             unit,
+            uncertainty: 1e-6,
         }
     }
 
@@ -118,6 +121,44 @@ impl File {
         ))
     }
 
+    /// The circle of `radius` round the axis at height 0, from the x axis round to it again.
+    fn rim(&mut self, radius: f64) -> usize {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let at = self.axes(Vec3::new(0.0, 0.0, 0.0), z, x);
+        let p = self.point(x * radius);
+        let v = self.add(&format!("VERTEX_POINT('',#{p})"));
+        let radius = self.length(radius);
+        let circle = self.add(&format!("CIRCLE('',#{at},{radius})"));
+        self.add(&format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)"))
+    }
+
+    /// The layer over height 0 between a round surface `h` above it and the same one `h` below,
+    /// `kind` their entity after its name and axes. Each of `rims` is a circle both go through, and
+    /// the way the upper face runs it.
+    fn layer(mut self, h: f64, kind: [&str; 2], rims: &[(f64, bool)]) -> String {
+        let rims: Vec<Use> = rims.iter().map(|&(r, way)| (self.rim(r), way)).collect();
+        let faces = [(h, true), (-h, false)].map(|(z, up)| {
+            let z = Vec3::new(0.0, 0.0, z);
+            let at = self.axes(z, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let [name, radii] = kind;
+            let surface = self.add(&format!("{name}('',#{at},{radii})"));
+            let bounds: Vec<usize> = rims
+                .iter()
+                .map(|&(e, way)| {
+                    let l = self.add(&format!("ORIENTED_EDGE('',*,*,#{e},{})", flag(way == up)));
+                    let l = self.add(&format!("EDGE_LOOP('',(#{l}))"));
+                    self.add(&format!("FACE_BOUND('',#{l},.T.)"))
+                })
+                .collect();
+            self.add(&format!(
+                "ADVANCED_FACE('',{},#{surface},{})",
+                list(&bounds),
+                flag(up)
+            ))
+        });
+        self.solid(&faces)
+    }
+
     /// The edges of `patch` on the surface `on` (its point and its unit normal at two angles),
     /// anticlockwise, each `off` it in the middle.
     fn patch(&mut self, on: &dyn Fn(f64, f64) -> (Vec3, Vec3), patch: Patch, off: f64) -> Vec<Use> {
@@ -186,7 +227,7 @@ DATA;
 {}ENDSEC;
 END-ISO-10303-21;
 ",
-            self.length(1e-6),
+            self.length(self.uncertainty),
             self.data
         )
     }
@@ -485,23 +526,58 @@ fn a_ring_whose_rest_is_the_patch_again_is_refused_by_name() {
 }
 
 /// On a spindle torus, its tube wider than its ring, the rest round a patch is not found: refused
-/// by name in either mode, exact edges or not. Under Sample it came in as a solid of no volume.
+/// by name in either mode, exact edges or not, whatever its radii. Under Sample it came in as a solid
+/// of no volume.
 #[test]
 fn a_spindle_torus_as_a_patch_and_the_rest_is_refused_by_name() {
-    for off in [0.0, 1e-3] {
-        let patches = &[[20.0, 80.0, -20.0, 50.0]];
+    let patches = &[[20.0, 80.0, -20.0, 50.0]];
+    for (major, minor, off) in [
+        (3.0, 5.0, 0.0),
+        (3.0, 5.0, 1e-3),
+        (2.7, 4.3, 0.0),
+        (1.1, 7.9, 0.0),
+    ] {
         let spindle = Ring {
-            major: 3.0,
-            minor: 5.0,
+            major,
+            minor,
             patches,
             off,
             ..RING
         };
         for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{major} {minor} {off} {proofs:?}");
             let imp = read(&spindle.text(), proofs);
-            assert!(imp.built.is_empty(), "{off} {proofs:?}");
+            assert!(imp.built.is_empty(), "{what}");
             let why = &imp.unbuilt[0].why;
-            assert_eq!(why.name(), "step_folded_faces", "{off} {proofs:?}: {why}");
+            assert_eq!(why.name(), "step_folded_faces", "{what}: {why}");
         }
+    }
+}
+
+/// Half the gap between two equal surfaces, and the uncertainty the file states: wider than the gap,
+/// or as fine as any.
+const LAYERS: [(f64, f64); 4] = [(0.01, 0.021), (0.01, 1e-6), (0.0005, 0.0011), (0.05, 0.101)];
+
+/// The upper half of a ring less the same ring a little lower: two faces on one side of both their
+/// edges, on two tori the file's uncertainty does not tell apart. They bound a thin sound layer. Its
+/// section is the strip of the tube within `h` of its middle, `8 asin(h / 2) + 2 h sqrt(4 - h^2)`, turned
+/// about an axis 12 from its own.
+#[test]
+fn a_thin_layer_between_two_rings_is_built_whatever_the_file_states() {
+    for (h, uncertainty) in LAYERS {
+        let file = File {
+            uncertainty,
+            ..File::new(1.0)
+        };
+        let tube = (4.0 - h * h).sqrt();
+        let rims = [(12.0 + tube, true), (12.0 - tube, false)];
+        let text = file.layer(h, ["TOROIDAL_SURFACE", "12.,2."], &rims);
+        let section = 8.0 * fmath::asin(0.5 * h) + 2.0 * h * tube;
+        whole(
+            &format!("{h} at {uncertainty}"),
+            &text,
+            2,
+            24.0 * PI * section,
+        );
     }
 }
