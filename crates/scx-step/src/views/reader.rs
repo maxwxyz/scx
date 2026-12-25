@@ -80,7 +80,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
             continue;
         }
         in_view.extend(shown.iter().map(|c| c.entity));
-        let p42 = match readers.get(context) {
+        let p42 = match readers.lengths(context) {
             Ok(p42) => p42,
             Err(fault) => {
                 out.skipped.push(Skipped {
