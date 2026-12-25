@@ -166008,3 +166008,23 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF7700 and PF8021 as built (2026-12-25)
+
+- **One cause.** The local edit keeps the faces it is given. Two flats of a round bar that meet in an edge run on
+  to their common line when it leaves the wall, and the wall that should stand between them again is not there.
+  A flat alone, both flats, and a flat with an end all do it. solidcore gives the same wrong figures
+  (docs/12 `offset-flats-that-part-keep-their-edge-outside-the-bar`), so there is no pin route to port.
+- **Route** (`direct/end/corner.rs`), chosen from the input before anything is built: where the edit takes such an edge
+  out of the wall, one of the two flats is taken off, the rest of the edit is made, and the flat is cut again at its
+  plane. A flat past the wall is gone. Where neither flat can be taken off, the edit is refused and names both.
+  It is read ahead of the used-up faces (`vanish`), which healed a middle flat over to a corner outside the bar.
+- **What is a bar.** A wall that goes more than half way round, by its rims. A shorter one is also the bulged end
+  of a plate, whose corners stay square wherever they go. A bar cut down to half a turn or less keeps today's reading.
+- **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
+  same counts in both: of 576 wrong bodies 328 are right and 16 refused; 376 refusals build; none of the 1,038 right
+  bodies is lost. The other 232 are one stock, flats at 8 and 7 square to each other, whose wall goes 176 degrees.
+- **Still refused**: three flats in a row beside a tilted end (`Ambiguous`, from the deletion); flats over a
+  chamfered rim.
+- **Cost** (instructions, optimised test build): a plain block's end 0.01%, a bar's flat short of parting 2.2%
+  (3.20 M to 3.27 M), an edit that parts them 11.9 M.

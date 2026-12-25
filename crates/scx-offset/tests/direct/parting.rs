@@ -1,0 +1,219 @@
+// Written for solidcorex. Apache-2.0.
+//! Flats of a round bar that meet in an edge, moved until they part (PF7700, PF8021).
+use super::bar::{flat, in_both};
+use super::*;
+
+/// A bar of radius 11 about Z from -8.5 to `top`, with flats at (degrees from X, distance).
+fn stock(flats: &[(f64, f64)], top: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut b = scx_make::cylinder(&frame(0., 0., -8.5), mm(11.), mm(top + 8.5), cx)
+        .unwrap()
+        .body;
+    for &(degrees, h) in flats {
+        b = flat(&b, degrees, Vec3::Y, h, cx);
+    }
+    b
+}
+
+/// What a flat `h` from the middle of the disk of radius 11 takes of its area.
+fn segment(h: f64) -> f64 {
+    let half = ((11. - h) * (11. + h)).sqrt();
+    121. * scx_num::fmath::atan2(half, h) - h * half
+}
+
+/// The face with outward normal `n`.
+fn facing(b: &Brep, n: Vec3) -> FaceId {
+    b.faces()
+        .find(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let z = p.frame().z().as_vec();
+            let out = f.shell(scx_brep::FaceSide::Back).region().is_solid();
+            ((if out { z } else { -z }) - n).length() < 1e-9
+        })
+        .unwrap()
+        .id()
+}
+
+fn at(degrees: f64) -> Vec3 {
+    let a = degrees.to_radians();
+    Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.)
+}
+
+/// The volume of the disk less segments that do not overlap, `long` high.
+fn apart(long: f64, flats: &[f64]) -> f64 {
+    let cut: f64 = flats.iter().map(|&h| segment(h)).sum();
+    long * (121. * std::f64::consts::PI - cut)
+}
+
+/// Two flats 40 degrees apart at 10 meet 10.64 from the axis. With one of them, or both, further
+/// out they do not meet inside the bar, and the wall stands between them again.
+#[test]
+fn two_flats_that_part_leave_the_wall_between_them() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let [x, y] = [0., 40.].map(|a| facing(&b, at(a)));
+        let top = facing(&b, Vec3::Z);
+        for d in [0.7, 0.8, 0.95] {
+            let made = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            let want = apart(17., &[10. + d, 10.]);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.faces().count(), 6);
+            for id in [x, y] {
+                assert_eq!(made.changes.faces.kept(id).len(), 1);
+            }
+            // The same with the other flat, and with the top moved in the same edit.
+            let both = direct::move_faces(&b, &[y, top], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&both.changes);
+            let want = apart(17. + d, &[10. + d, 10.]);
+            assert!((valid(&both.body, cx) - want).abs() < 1e-6, "{d}");
+            let both = direct::move_faces(&b, &[x, y], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&both.changes);
+            let want = apart(17., &[10. + d, 10. + d]);
+            assert!((valid(&both.body, cx) - want).abs() < 1e-6, "{d}");
+        }
+        // At the wall and past it that flat is gone.
+        for d in [1., 1.4, 5.] {
+            let made = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx).unwrap();
+            assert!(
+                (valid(&made.body, cx) - apart(17., &[10.])).abs() < 1e-6,
+                "{d}"
+            );
+            assert!(made.changes.faces.kept(x).is_empty());
+            assert!(made.report.warnings.is_empty());
+        }
+    });
+}
+
+/// Short of the wall the corner stays, and it can come back from outside: from the parted flats
+/// the way in gives the corner again.
+#[test]
+fn flats_that_part_can_meet_again() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let first = valid(&b, cx);
+        let x = facing(&b, at(0.));
+        let near = direct::move_faces(&b, &[x], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert_eq!(near.body.faces().count(), 5);
+        let far = direct::move_faces(&b, &[x], Motion::Offset(mm(0.8)), cx).unwrap();
+        let x = far.changes.faces.kept(x)[0];
+        let back = direct::move_faces(&far.body, &[x], Motion::Offset(mm(-0.8)), cx).unwrap();
+        assert!((valid(&back.body, cx) - first).abs() < 1e-6);
+        assert_eq!(back.body.faces().count(), 5);
+    });
+}
+
+/// The flat between two others is used up only outside the bar: the wall stands on both sides of
+/// it first, and all the way between the other two once it is gone.
+#[test]
+fn the_middle_of_three_flats_leaves_the_wall_on_both_sides() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.), (80., 10.)], 8.5, cx);
+        let mid = facing(&b, at(40.));
+        for (d, faces) in [(0.7, 8), (0.95, 8), (1.2, 6), (5., 6)] {
+            let made = direct::move_faces(&b, &[mid], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            let want = apart(17., &[10., (10. + d).min(11.), 10.]);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.faces().count(), faces, "{d}");
+        }
+    });
+}
+
+/// A plate with a bulged end is no bar: its square corners stay square wherever they go, inside
+/// the circle of the bulge or outside it.
+#[test]
+fn the_corners_of_a_plate_with_a_bulged_end_stay_square() {
+    in_both(|cx| {
+        // The disk's part with x over -6, less the segments past y = 8 and y = -8.
+        let block = scx_make::block(&frame(-6., -8., -8.5), [mm(30.), mm(16.), mm(17.)], cx)
+            .unwrap()
+            .body;
+        let disk = stock(&[], 8.5, cx);
+        let b = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let first = valid(&b, cx);
+        let back = facing(&b, -Vec3::X);
+        for d in [1., 3., 6., 20.] {
+            let made = direct::move_faces(&b, &[back], Motion::Offset(mm(d)), cx).unwrap();
+            assert!(
+                (valid(&made.body, cx) - first - 16. * 17. * d).abs() < 1e-6,
+                "{d}"
+            );
+            assert_eq!(made.body.faces().count(), 6);
+        }
+    });
+}
+
+/// The same corner on a bar with a chamfer round its top, where the edge ends on the cone.
+#[test]
+fn flats_part_below_a_chamfered_rim() {
+    in_both(|cx| {
+        // The cylinder with a chamfer of 1 by 1 round its top.
+        let cut = |flats: &[(f64, f64)], cx: &mut Cx<'_>| {
+            let post = stock(&[], 8.5, cx);
+            let rim = post
+                .edges()
+                .find(|e| (e.start().point().z - 8.5).abs() < 1e-9 && e.fins().count() == 2)
+                .unwrap()
+                .id();
+            let mut b = scx_blend::blend(
+                &post,
+                &[BlendAsk {
+                    edges: vec![rim],
+                    size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+                    section: Section::Chord,
+                }],
+                cx,
+            )
+            .unwrap()
+            .done
+            .body;
+            for &(a, h) in flats {
+                b = flat(&b, a, Vec3::Y, h, cx);
+            }
+            b
+        };
+        let b = cut(&[(0., 10.), (40., 10.)], cx);
+        let x = facing(&b, at(0.));
+        for d in [0.7, 0.95] {
+            let want = cut(&[(0., 10. + d), (40., 10.)], cx);
+            // Built right, or refused by name: never with the corner outside the bar.
+            // Refused, by name: the flat does not come off the cone. Not built with the corner
+            // outside the bar.
+            if let Ok(made) = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx) {
+                assert!(
+                    (valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-6,
+                    "{d}"
+                );
+            }
+        }
+    });
+}
+
+/// On a bar leaning by 0.04 the common edge leaves the wall part of the way along. That end
+/// slides along the wall: the edge is there as far as it is inside, and no further.
+#[test]
+fn an_edge_that_leaves_a_leaning_bar_part_way_ends_on_the_wall() {
+    in_both(|cx| {
+        let s = 0.04_f64;
+        let axis = Vec3::new(-s, 0., (1. - s * s).sqrt());
+        let at_end = Frame::new(Point3::ORIGIN - axis * 8.5, axis, Vec3::Y).unwrap();
+        let mut b = scx_make::cylinder(&at_end, mm(11.), mm(17.), cx)
+            .unwrap()
+            .body;
+        for a in [0., 34.] {
+            b = flat(&b, a, Vec3::Y, 10.5, cx);
+        }
+        let x = facing(&b, at(0.));
+        // Integrals over the disk's sections, no kernel in them.
+        for (d, want) in [(-0.3, 6_351.265_696_0), (0.1, 6_396.329_351_3)] {
+            let made = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx).unwrap();
+            let got = valid(&made.body, cx);
+            assert!((got - want).abs() < 1e-6, "{d}: {got}");
+            no_tool(&made.changes);
+        }
+    });
+}
