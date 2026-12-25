@@ -10,8 +10,9 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_p21::part42::geom::{Curve, Placement, Trim, TrimPreference};
 use scx_p21::protocol::Ap242Edition;
 
+use super::check::NO_TURN;
 use super::{About, Callout, Held, Leader, LeaderTo, NAMED_VIEWS, Placeholder, Plane, View};
-use crate::callouts::{Arc, Drawing, Extent, Look, Role, Shows, Stroke, Symbol};
+use crate::callouts::{Arc, Drawing, Extent, Look, Role, Shows, Stroke, Symbol, turn};
 use crate::pmi::Record;
 use crate::views::counts::{self, Count};
 use crate::views::{Projection, Section};
@@ -778,7 +779,7 @@ fn end(s: &Stroke) -> Point3 {
     }
 }
 
-/// A stroke as its curve; an arc that is no whole circle is trimmed at its two angles.
+/// A stroke as its curve; an arc that is no whole turn is trimmed at its two angles.
 fn curve(stroke: &Stroke) -> Curve {
     match stroke {
         Stroke::Line(points) => Curve::Polyline(points.iter().map(|p| p.to_array()).collect()),
@@ -789,18 +790,21 @@ fn curve(stroke: &Stroke) -> Curve {
                 start,
                 sweep,
             } = *a;
-            let circle = Curve::Circle {
-                position: placement(&at),
+            let start = turn(start);
+            let circle = |at: &Frame| Curve::Circle {
+                position: placement(at),
                 radius,
             };
-            if start == 0.0 && sweep >= core::f64::consts::TAU {
-                return circle;
+            // The two ends of a whole turn are one: a circle, which starts on its own x axis.
+            if core::f64::consts::TAU - sweep < NO_TURN {
+                let turned = at.turned(start).filter(|_| start > 0.0);
+                return circle(&turned.unwrap_or(at));
             }
             let trim = |angle: f64, t: f64| {
                 vec![Trim::Point(a.point(t).to_array()), Trim::Parameter(angle)]
             };
             Curve::Trimmed {
-                basis: circle.into(),
+                basis: circle(&at).into(),
                 trim_1: trim(start, 0.0),
                 trim_2: trim(start + sweep, 1.0),
                 sense: true,

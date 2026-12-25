@@ -1014,6 +1014,115 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
     }
 }
 
+/// An arc of any start and sweep has its length and its two ends when read back, a whole turn too,
+/// on its own and between two lines; one of no turn is no stroke.
+#[test]
+fn arcs_keep_their_turn_wherever_they_start() {
+    let b = block([0.0; 3], [8.0; 3]);
+    let of = |arc: Arc| {
+        let mut c = plain("c", "note", vec![About::Part]);
+        let [from, to] = [arc.point(0.0), arc.point(1.0)];
+        let out = p(50.0, 50.0, 20.0);
+        c.drawings = vec![drawing(
+            "note",
+            vec![
+                vec![Stroke::Arc(arc)],
+                vec![line(&[out, from]), Stroke::Arc(arc), line(&[to, out])],
+            ],
+        )];
+        Drawn {
+            planes: vec![Plane {
+                name: String::new(),
+                at: at([0.0, 0.0, 20.0]),
+                size: None,
+            }],
+            callouts: vec![c],
+            ..Drawn::default()
+        }
+    };
+    let turns = [TAU, TAU - 1e-15, TAU - 1e-11, PI, 1.0, 2e-12];
+    for start in [0.0, 1.72, PI, 5.9, TAU - 1e-12, TAU, -1.72, 100.0] {
+        for sweep in turns {
+            let arc = Arc {
+                at: frame([5.0, 5.0, 20.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]),
+                radius: 10.0,
+                start,
+                sweep,
+            };
+            let w = put(
+                &b,
+                Pmi::default(),
+                &WriteOptions::default().drawing(of(arc)),
+            )
+            .unwrap();
+            assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+            let (read, _) = back(&w.into_parts().0.exchange);
+            let paths = &read.callouts[0].drawings[0].paths;
+            assert_eq!((paths[0].len(), paths[1].len()), (1, 3));
+            for s in [&paths[0][0], &paths[1][1]] {
+                let Stroke::Arc(got) = s else { panic!("{s:?}") };
+                let off = (got.sweep - sweep).abs();
+                assert!(off < 1e-13, "{start} {sweep}: {}", got.sweep);
+                for t in [0.0, 0.25, 0.5, 1.0] {
+                    let far = got.point(t).distance(arc.point(t));
+                    assert!(far < 1e-11, "{start} {sweep} at {t}: {far}");
+                }
+            }
+        }
+    }
+    let none = Arc {
+        at: at([0.0; 3]),
+        radius: 1.0,
+        start: 1.0,
+        sweep: 1e-13,
+    };
+    let w = put(
+        &b,
+        Pmi::default(),
+        &WriteOptions::default().drawing(of(none)),
+    )
+    .unwrap();
+    assert_eq!(left(&w.omitted), [(Piece::Callout(0), DrawnCause::Stroke)]);
+}
+
+/// Callouts that are about nothing are still their part's, in a file of two parts that share its
+/// context: the figures the file states of each part are what is read of it.
+#[test]
+fn callouts_about_nothing_are_their_part_s() {
+    let b = block([0.0; 3], [8.0; 3]);
+    let part = |name, child: Option<usize>| Part {
+        name,
+        bodies: vec![Body::new("b", &b)],
+        children: child
+            .into_iter()
+            .map(|part| Child {
+                part,
+                placement: at([20.0, 0.0, 0.0]),
+                name: "",
+            })
+            .collect(),
+        ..Part::default()
+    };
+    let drawn = |part| Drawn {
+        part,
+        planes: vec![Plane {
+            name: String::new(),
+            at: at([0.0; 3]),
+            size: None,
+        }],
+        callouts: vec![plain("c", "note", vec![])],
+        views: vec![],
+    };
+    let opts = WriteOptions::default().drawing(drawn(0)).drawing(drawn(1));
+    let w = run(|cx| write(&[part("A", Some(1)), part("B", None)], 0, &opts, cx)).unwrap();
+    let ex = w.into_parts().0.exchange;
+    assert_eq!(counts::stated(&ex, &ReadOptions::default()).len(), 4);
+    let (read, _) = back(&ex);
+    let shapes: Vec<_> = read.callouts.iter().map(|c| c.shape.unwrap()).collect();
+    assert_eq!(shapes.len(), 2);
+    assert_ne!(shapes[0], shapes[1]);
+}
+
 /// Two parts with drawn PMI in one file: a global model each, no two models of one name, and
 /// each callout and view of its own part.
 #[test]

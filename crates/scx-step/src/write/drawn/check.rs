@@ -157,6 +157,10 @@ impl scx_brep::Located for DrawnCause {
     }
 }
 
+/// The angle, radians, below which two directions are one: the file gives an arc by its two ends,
+/// and what is left of so small a turn, or missing from a whole one, is rounding.
+pub(super) const NO_TURN: f64 = 1e-12;
+
 pub(super) type Check = Result<(), DrawnCause>;
 
 fn hold(ok: bool, cause: DrawnCause) -> Check {
@@ -321,7 +325,7 @@ fn ends(s: &Stroke) -> Result<[Point3; 2], DrawnCause> {
             let ends = [a.point(0.0), a.point(1.0)];
             finite(ends.into_iter())?;
             hold(
-                a.radius > 0.0 && a.sweep > 0.0 && a.sweep <= core::f64::consts::TAU,
+                a.radius > 0.0 && a.sweep > NO_TURN && a.sweep <= core::f64::consts::TAU,
                 DrawnCause::Stroke,
             )?;
             Ok(ends)
