@@ -252,6 +252,103 @@ fn every_occurrence_the_product_reader_takes_is_one() {
     }
 }
 
+/// An instance written with its own type alone or with every supertype beside it (ISO 10303-21
+/// §12.2.5) is the same thing to stand on.
+#[test]
+fn an_instance_written_complex_is_what_it_is_written_simple() {
+    let geometry = |item, aspect| FileTarget::Geometry { item, aspect };
+    for (simple, complex, is) in [
+        (
+            "ORIENTED_EDGE('',*,*,#22,.F.)",
+            "(EDGE(*,*)ORIENTED_EDGE(#22,.F.)REPRESENTATION_ITEM('')\
+             TOPOLOGICAL_REPRESENTATION_ITEM())",
+            FileTarget::Edge(22),
+        ),
+        (
+            "ORIENTED_FACE('',*,#20,.F.)",
+            "(FACE(*)ORIENTED_FACE(#20,.F.)REPRESENTATION_ITEM('')\
+             TOPOLOGICAL_REPRESENTATION_ITEM())",
+            FileTarget::Face(20),
+        ),
+        (
+            "PRODUCT_DEFINITION_SHAPE('','',#9)",
+            "(PRODUCT_DEFINITION_SHAPE()PROPERTY_DEFINITION('','',#9))",
+            FileTarget::Occurrence(200),
+        ),
+        (
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','1','',#8,#4,$)",
+            "(ASSEMBLY_COMPONENT_USAGE($)NEXT_ASSEMBLY_USAGE_OCCURRENCE()\
+             PRODUCT_DEFINITION_RELATIONSHIP('1','1','',#8,#4)PRODUCT_DEFINITION_USAGE())",
+            FileTarget::Occurrence(200),
+        ),
+        (
+            "COMPOSITE_SHAPE_ASPECT('','',#7,.T.)",
+            "(COMPOSITE_SHAPE_ASPECT()SHAPE_ASPECT('','',#7,.T.))",
+            FileTarget::Aspect(200),
+        ),
+        // Shape aspects that are no features of the part, and one that is no plain one.
+        (
+            "TOLERANCE_ZONE('',$,#7,.F.,(#34),#99)",
+            "(SHAPE_ASPECT('',$,#7,.F.)TOLERANCE_ZONE((#34),#99))",
+            FileTarget::Other(200),
+        ),
+        (
+            "DATUM_SYSTEM('A',$,#7,.F.,(#99))",
+            "(DATUM_SYSTEM((#99))SHAPE_ASPECT('A',$,#7,.F.))",
+            FileTarget::Other(200),
+        ),
+        (
+            "CENTRE_OF_SYMMETRY('',$,#7,.F.)",
+            "(CENTRE_OF_SYMMETRY()DERIVED_SHAPE_ASPECT()SHAPE_ASPECT('',$,#7,.F.))",
+            FileTarget::Other(200),
+        ),
+        (
+            "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT('','',#40,#40,(#99))",
+            "(DIMENSIONAL_LOCATION()DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT((#99))\
+             SHAPE_ASPECT_RELATIONSHIP('','',#40,#40))",
+            FileTarget::Pmi(200),
+        ),
+        (
+            "SPHERICAL_POINT('',1.,2.,3.)",
+            "(CARTESIAN_POINT(*)GEOMETRIC_REPRESENTATION_ITEM()POINT()REPRESENTATION_ITEM('')\
+             SPHERICAL_POINT(1.,2.,3.))",
+            geometry(200, None),
+        ),
+        (
+            "BOUNDARY_CURVE('',(#99),.F.)",
+            "(BOUNDARY_CURVE()BOUNDED_CURVE()COMPOSITE_CURVE((#99),.F.)\
+             COMPOSITE_CURVE_ON_SURFACE()CURVE()GEOMETRIC_REPRESENTATION_ITEM()\
+             REPRESENTATION_ITEM(''))",
+            geometry(200, None),
+        ),
+    ] {
+        for written in [simple, complex] {
+            let got = read(&exchange(&format!(
+                "{PART}#99=X();#200={written};#201=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#200)));"
+            )));
+            assert_eq!(got.identifiers[0].on, [is], "{written}");
+        }
+    }
+    // The usage that names an aspect's geometry, and the representation it is in.
+    let usage = "#42=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#43,#44);";
+    let rep = "#43=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('supplemental geometry',(#44),#94);";
+    assert!(PART.contains(usage) && PART.contains(rep));
+    let part = PART
+        .replace(
+            usage,
+            "#42=(GEOMETRIC_ITEM_SPECIFIC_USAGE()\
+             ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#41,#43,#44));",
+        )
+        .replace(
+            rep,
+            "#43=(CONSTRUCTIVE_GEOMETRY_REPRESENTATION()\
+             REPRESENTATION('supplemental geometry',(#44),#94));",
+        );
+    let attribute = format!("#201=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#41)));");
+    let got = read(&exchange(&(part + &attribute)));
+    assert_eq!(got.identifiers[0].on, [geometry(44, Some(41))]);
+}
+
 #[test]
 fn a_whole_body_of_any_kind_read_is_geometry() {
     for name in [

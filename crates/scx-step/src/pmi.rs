@@ -1070,7 +1070,8 @@ pub fn read(ex: &Exchange) -> Read {
 /// Whether `e` is an entity of a PMI record, read by [`read`] or not: a datum or its feature, a
 /// dimension, a tolerance or a datum target.
 pub(crate) fn is_record(e: &Instance) -> bool {
-    const OTHERS: [&str; 11] = [
+    const OTHERS: [&str; 15] = [
+        "COMMON_DATUM",
         "DATUM",
         "DATUM_FEATURE",
         "DATUM_TARGET",
@@ -1078,10 +1079,13 @@ pub(crate) fn is_record(e: &Instance) -> bool {
         "ANGULAR_LOCATION",
         "DIMENSIONAL_LOCATION",
         "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
+        "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
         "DIMENSIONAL_SIZE",
         "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
         "DIRECTED_DIMENSIONAL_LOCATION",
+        "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
         "GEOMETRIC_TOLERANCE",
+        "GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE",
     ];
     e.records()
         .iter()

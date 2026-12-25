@@ -428,7 +428,8 @@ fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
     (all, steps)
 }
 
-/// What the entity `e`, `#id`, is to an identifier.
+/// What the entity `e`, `#id`, is to an identifier: the same whether it is written as a simple
+/// instance, which names its own type alone, or as a complex one, which names every supertype too.
 fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
     let has = |names: &[&str]| names.iter().any(|n| e.has(n));
     if let Some(face) = skeleton::face_entity(ex, id, e) {
@@ -462,7 +463,7 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Pmi(id)
     } else if has(&["PROPERTY_DEFINITION", "GENERAL_PROPERTY"]) {
         FileTarget::Attribute(id)
-    } else if e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT")) {
+    } else if is_aspect(e) {
         FileTarget::Aspect(id)
     } else if has(&SUPPLEMENTAL)
         || has(&SUBTYPES)
@@ -479,9 +480,30 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
     }
 }
 
-/// The other curves and surfaces a simple instance may be: an instance names its own type and not
-/// its supertypes, so a plain spline is a `B_SPLINE_CURVE_WITH_KNOTS` and no `B_SPLINE_CURVE`.
-const SUBTYPES: [&str; 25] = [
+/// Whether `e` is a shape aspect that stands for a feature of the part and nothing more. A
+/// tolerance zone, a datum system or a view is a shape aspect too, and only a complex instance
+/// says so; none of them is a feature.
+fn is_aspect(e: &Instance) -> bool {
+    let mut names = e.records().iter().map(|r| r.name.as_str());
+    e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT"))
+        && names.all(|n| n.ends_with("SHAPE_ASPECT") || n == "CHARACTERIZED_OBJECT")
+}
+
+/// The other points, curves and surfaces a simple instance may be, by the edition 4 long form: an
+/// instance names its own type and not its supertypes, so a plain spline is a
+/// `B_SPLINE_CURVE_WITH_KNOTS` and no `B_SPLINE_CURVE`.
+const SUBTYPES: [&str; 35] = [
+    "APLL_POINT",
+    "APLL_POINT_WITH_SURFACE",
+    "CYLINDRICAL_POINT",
+    "POLAR_POINT",
+    "SPHERICAL_POINT",
+    "BOUNDARY_CURVE",
+    "BOUNDED_PCURVE",
+    "COMPOSITE_CURVE_ON_SURFACE",
+    "LINE_AND_POINT_ON_PLANE",
+    "LINE_ON_PLANE_PCURVE",
+    "OUTER_BOUNDARY_CURVE",
     "B_SPLINE_CURVE_WITH_KNOTS",
     "BEZIER_CURVE",
     "QUASI_UNIFORM_CURVE",
@@ -506,7 +528,6 @@ const SUBTYPES: [&str; 25] = [
     "RECTANGULAR_TRIMMED_SURFACE",
     "OFFSET_SURFACE",
     "SURFACE_REPLICA",
-    "GEOMETRIC_SURFACE_SET",
 ];
 
 /// Whether the product reader takes `e` as a use of a part.
@@ -527,19 +548,23 @@ fn defines(e: &Instance) -> bool {
 /// small file ask for a large result.
 fn supplemental(ex: &Exchange) -> BTreeMap<u64, Option<u64>> {
     let mut out: BTreeMap<u64, Option<u64>> = BTreeMap::new();
-    let is = |id: u64, name: &str| ex.get(id).is_some_and(|e| e.name() == name);
+    let plain = |id: u64| ex.get(id).is_some_and(|e| e.name() == "SHAPE_ASPECT");
+    let constructive = |id: u64| {
+        ex.get(id)
+            .is_some_and(|e| e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION"))
+    };
     for (_, e) in ex.in_id_order().iter() {
-        if !matches!(
-            e.name(),
-            "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE"
-        ) {
-            continue;
-        }
-        let at = |k: usize| e.params().get(k).and_then(Param::as_ref_id);
-        let (Some(aspect), Some(rep), Some(named)) = (at(2), at(3), e.params().get(4)) else {
+        // A usage of one item written as a complex instance has its attributes in the record of
+        // the usage of a set.
+        let usage = e
+            .record("ITEM_IDENTIFIED_REPRESENTATION_USAGE")
+            .or_else(|| e.record("GEOMETRIC_ITEM_SPECIFIC_USAGE"));
+        let Some(p) = usage else { continue };
+        let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+        let (Some(aspect), Some(rep), Some(named)) = (at(2), at(3), p.get(4)) else {
             continue;
         };
-        if is(aspect, "SHAPE_ASPECT") && is(rep, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION") {
+        if plain(aspect) && constructive(rep) {
             for (_, item) in items(named).0 {
                 out.entry(aspect)
                     .and_modify(|one| *one = one.filter(|x| *x == item))

@@ -182,8 +182,10 @@ fn face_params(e: &Instance) -> Option<&[Param]> {
 /// The face the build makes of `e`, `#id`, by the id it lists it under ([`FacePlan::entity`]): its
 /// own, or the face an `ORIENTED_FACE` wraps. As [`face`] reads them, one level only.
 pub(crate) fn face_entity(ex: &Exchange, id: u64, e: &Instance) -> Option<u64> {
+    // A complex instance has the two attributes of its own in its record, after no others.
+    let wraps = if e.is_complex() { 0 } else { 2 };
     let id = match e.record("ORIENTED_FACE") {
-        Some(p) => p.get(2)?.as_ref_id()?,
+        Some(p) => p.get(wraps)?.as_ref_id()?,
         None => id,
     };
     face_params(ex.get(id)?).map(|_| id)
@@ -193,8 +195,9 @@ pub(crate) fn face_entity(ex: &Exchange, id: u64, e: &Instance) -> Option<u64> {
 /// that of the one an `ORIENTED_EDGE` or `SEAM_EDGE` wraps.
 pub(crate) fn edge_entity(ex: &Exchange, id: u64, e: &Instance) -> Option<u64> {
     let wrapped = e.record("ORIENTED_EDGE").or_else(|| e.record("SEAM_EDGE"));
+    let wraps = if e.is_complex() { 0 } else { 3 };
     let id = match wrapped {
-        Some(p) => p.get(3)?.as_ref_id()?,
+        Some(p) => p.get(wraps)?.as_ref_id()?,
         None => id,
     };
     ex.get(id)?.has("EDGE_CURVE").then_some(id)
