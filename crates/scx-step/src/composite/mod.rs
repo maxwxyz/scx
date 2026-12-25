@@ -33,6 +33,7 @@ mod parts;
 mod read;
 pub(crate) mod shape;
 pub(crate) mod tally;
+mod unit;
 pub mod validation;
 
 use std::fmt;
@@ -46,9 +47,11 @@ pub(crate) use parts::without_layers;
 pub use read::read;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
-/// The most links one read follows through its chains, over all tables: a file whose tables
-/// share long chains can state far more layers than it has entities. A table past it is
-/// [`Fault::TooMany`].
+/// The most links one read follows through the chains of its tables, over all of them, and
+/// apart from those the most steps it takes to what plies share (their pieces, bases and
+/// values), to the items of their shapes, and to what is listed beside curve bases. A file whose tables or plies share long chains can
+/// state far more than it has entities. A table past the first is [`Fault::TooMany`]; what the
+/// others leave out is said by [`UnreadKind::TooMany`].
 pub const MAX_LINKS: usize = 1_000_000;
 
 /// The composite data of a file.
@@ -164,16 +167,18 @@ pub struct Ply {
     /// What it is made from (an index into [`Composites::materials`]).
     pub material: Option<usize>,
     /// Its thickness as the file states it (mm); a core's height where only its bevelled sheet
-    /// states one. A laminate's is its table's ([`LaminateTable::thickness`]).
+    /// states one. A laminate that states none has its table's
+    /// ([`LaminateTable::thickness`]).
     pub thickness: Option<f64>,
-    /// The share of a percentage ply, as the file writes the number.
+    /// The share of a percentage ply: the number the file writes in a ratio unit, as it is.
     pub percentage: Option<f64>,
     /// Its fibre angles, each with the basis it is measured from: one, unless tables with bases
     /// of their own share the ply. [`Composites::orientation`] gives the one of a table.
     pub orientations: Vec<Orientation>,
     /// Its shapes, by the kind each is stated as.
     pub shapes: Vec<Shape>,
-    /// The table a [`PlyKind::Laminate`] is made from (entity id).
+    /// The table a [`PlyKind::Laminate`] is made from, or the makeup of a percentage ply
+    /// (entity id).
     pub table: Option<u64>,
     /// The pieces the ply is put together from, in order, or a core's cores and added material
     /// (indices into [`Composites::plies`]). Empty on a piece.
@@ -304,12 +309,56 @@ pub enum UnreadKind {
     OtherMaterial,
     /// A ply that states several lengths and does not say which is its thickness.
     Thickness,
+    /// A measure whose unit does not say its size, or that has no number: it gives no value.
+    Unit,
+    /// A curve basis whose offset or sense is stated twice differently, or does not read: the
+    /// basis is not read without it.
+    CurveOffset,
+    /// A limit ended here: more than [`MAX_LINKS`] steps to what plies or bases share, or one of
+    /// the geometry reader's. What is left of this ply's values, pieces or shapes, or this basis
+    /// or item, is not read.
+    TooMany,
+    /// The representation of a shape or basis stands in another by a transformation, which is
+    /// not applied: its geometry is in its own coordinates, not the part's.
+    Transformed,
     /// The pieces of a ply lead back to one already listed; the list ends there.
     PiecesLoop,
     /// An item of a shape of a kind that is not read (its entity name).
     Item(String),
     /// An entity that cannot be read.
     Malformed(Box<P21Error>),
+}
+
+impl UnreadKind {
+    /// Why an entity was not read: a limit is not the entity's fault.
+    fn of(e: P21Error) -> Self {
+        if e.kind() == ErrorKind::Exhausted {
+            Self::TooMany
+        } else {
+            Self::Malformed(Box::new(e))
+        }
+    }
+
+    /// The stable name of the kind.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::OldTable(_) => "composite_old_table",
+            Self::Smeared => "composite_smeared",
+            Self::PointArray => "composite_point_array",
+            Self::UserDefined => "composite_user_defined",
+            Self::OtherBasis => "composite_other_basis",
+            Self::OtherMaterial => "composite_other_material",
+            Self::Thickness => "composite_thickness",
+            Self::Unit => "composite_unit",
+            Self::CurveOffset => "composite_curve_offset",
+            Self::TooMany => "composite_too_many",
+            Self::Transformed => "composite_transformed",
+            Self::PiecesLoop => "composite_pieces_loop",
+            Self::Item(_) => "composite_item",
+            Self::Malformed(_) => "composite_malformed",
+        }
+    }
 }
 
 impl Composites {

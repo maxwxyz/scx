@@ -8,41 +8,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::Exchange;
 use scx_p21::product::{ItemKind, ProductStructure};
 
-use super::graph::{Graph, Role, any_table, plain, role};
+use super::graph::{Graph, Role, any_table, role};
 use super::read::part_of;
 use crate::report::ImportWarning;
-
-/// The categories of a stock material (the practice's section 3.1.3.1), as [`plain`] writes
-/// them.
-const STOCK: [&str; 7] = [
-    "isotropic material",
-    "anisotropic material",
-    "filament assembly",
-    "discontinuous fiber assembly",
-    "braided assembly",
-    "woven assembly",
-    "stock core",
-];
-
-/// What [`without_layers`] left out.
-#[derive(Debug, Default)]
-pub(crate) struct Layers {
-    /// The representations of layers alone (entity ids): the bodies they list are no part's.
-    pub representations: BTreeSet<u64>,
-    /// What the import says of it.
-    pub warning: Option<ImportWarning>,
-}
 
 /// `ps` without the plies, cores, laminates and stock materials of the file's laminate tables,
 /// their occurrences and the faults of those. A product stays that is also a component of a part
 /// or, where laminates are made of one another in a loop, that nothing outside the loop uses.
 ///
-/// A file with no table keeps `ps` as it is.
-pub(crate) fn without_layers(ex: &Exchange, ps: ProductStructure) -> (ProductStructure, Layers) {
+/// The representations of layers alone keep their place and list nothing: the bodies in them are
+/// no part's, and a body a part lists too is read in the part's own representation.
+///
+/// A file with no table keeps `ps` as it is. The warning says what is left out.
+pub(crate) fn without_layers(
+    ex: &Exchange,
+    ps: ProductStructure,
+) -> (ProductStructure, Option<ImportWarning>) {
     if !any_table(ex) {
-        return (ps, Layers::default());
+        return (ps, None);
     }
     let graph = Graph::new(ex);
+    if graph.tables.is_empty() {
+        // The table is in a section whose id an earlier one takes.
+        return (ps, None);
+    }
     let w = Walk { ex, graph: &graph };
     let (mut layers, loose) = w.layers(&ps);
     w.add_materials(&mut layers, &ps);
@@ -57,11 +46,7 @@ pub(crate) fn without_layers(ex: &Exchange, ps: ProductStructure) -> (ProductStr
             .collect(),
     };
     let ps = w.filtered(ps, &layers, &loose, &representations);
-    let out = Layers {
-        representations,
-        warning: Some(warning),
-    };
-    (ps, out)
+    (ps, Some(warning))
 }
 
 struct Walk<'a> {
@@ -163,10 +148,7 @@ impl Walk<'_> {
             .filter(|d| {
                 let of = d.product.and_then(|p| ps.products.get(p));
                 let categories = of.and_then(|p| self.graph.categories.get(&p.entity));
-                let stock = categories
-                    .into_iter()
-                    .flatten()
-                    .any(|c| STOCK.contains(&plain(c).as_str()));
+                let stock = categories.is_some_and(|c| c.stock);
                 let made = made_into(d.entity);
                 (stock || !made.is_empty())
                     && !assembled.contains(&d.entity)
@@ -200,6 +182,17 @@ impl Walk<'_> {
                 .binary_search_by_key(&id, |r| r.entity)
                 .ok()
         };
+        let mapped = |at: usize| {
+            let items = ps
+                .representations
+                .get(at)
+                .into_iter()
+                .flat_map(|r| &r.items);
+            items.filter_map(|i| match i.kind {
+                ItemKind::Mapped { map, .. } => ps.maps.get(map).map(|m| m.representation),
+                _ => None,
+            })
+        };
         let mut parts: BTreeSet<usize> = BTreeSet::new();
         for d in &ps.definitions {
             if !layers.contains(&d.entity) {
@@ -216,7 +209,7 @@ impl Walk<'_> {
             .filter(|r| !parts.contains(r))
             .collect();
         // A part's shape goes on through its relations up to a layer's own representation, and
-        // through every mapped item; a layer's goes on up to a part's.
+        // through every mapped item; a layer's goes on the same way up to a part's.
         let mut next: Vec<usize> = parts.iter().copied().collect();
         while let Some(at) = next.pop() {
             for &r in related.get(at).into_iter().flatten() {
@@ -224,19 +217,22 @@ impl Walk<'_> {
                     next.push(r);
                 }
             }
-            for item in ps.representations.get(at).iter().flat_map(|r| &r.items) {
-                if let ItemKind::Mapped { map, .. } = item.kind
-                    && let Some(m) = ps.maps.get(map)
-                    && parts.insert(m.representation)
-                {
-                    hidden.remove(&m.representation);
-                    next.push(m.representation);
+            for r in mapped(at) {
+                if parts.insert(r) {
+                    hidden.remove(&r);
+                    next.push(r);
                 }
             }
         }
         let mut next: Vec<usize> = hidden.iter().copied().collect();
         while let Some(at) = next.pop() {
-            for &r in related.get(at).into_iter().flatten() {
+            for r in related
+                .get(at)
+                .into_iter()
+                .flatten()
+                .copied()
+                .chain(mapped(at))
+            {
                 if !parts.contains(&r) && hidden.insert(r) {
                     next.push(r);
                 }
@@ -279,6 +275,11 @@ impl Walk<'_> {
         let link = |l: &usize| links.get(*l).copied().flatten();
         retain(&mut out.links, &keep);
         out.placing = out.placing.iter().filter_map(link).collect();
+        for r in &mut out.representations {
+            if representations.contains(&r.entity) {
+                r.items.clear();
+            }
+        }
         for o in &mut out.occurrences {
             o.placements = o.placements.iter().filter_map(link).collect();
         }
@@ -306,16 +307,15 @@ impl Walk<'_> {
                 Some(o)
             })
             .collect();
-        // An occurrence of a table or a sequence is a layer's, not one the assembly lacks.
+        // What a table, a sequence or a layer uses is no occurrence the assembly lacks; what a
+        // part uses is, whatever it names.
         let of_layers: BTreeSet<u64> = self
             .graph
             .below
             .iter()
             .flat_map(|(parent, used)| used.iter().map(move |u| (*parent, u)))
-            .filter(|(parent, u)| {
-                [*parent, u.child].iter().any(|d| {
-                    layers.contains(d) || !matches!(self.role(*d), Some(Role::Plain) | None)
-                })
+            .filter(|(parent, _)| {
+                layers.contains(parent) || !matches!(self.role(*parent), Some(Role::Plain) | None)
             })
             .map(|(_, u)| u.entity)
             .collect();

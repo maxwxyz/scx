@@ -23,10 +23,11 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 
 use super::graph::{items, plain, text};
 use super::orientation::item_name;
-use super::shape::{Shape, measure};
+use super::shape::{Links, Shape};
 use super::tally::{Entry, Tally, tally};
+use super::unit;
 use super::{Composites, LaminateTable, Ply, PlyKind, ShapeKind};
-use crate::validation::{RELATIVE, scale};
+use crate::validation::RELATIVE;
 use crate::{ReadOptions, SolidOrSheet, build_body};
 
 /// The name of every such property.
@@ -117,6 +118,9 @@ pub enum Why {
     Unreadable,
     /// What it is of was not read ([`On::Other`]).
     NotRead,
+    /// The file's properties list more items than [`MAX_LINKS`](super::MAX_LINKS): this one and
+    /// the rest are not read.
+    TooMany,
     /// The caller gave no area of this ply (its `PRODUCT_DEFINITION`).
     Unmeasured {
         /// The first such ply.
@@ -178,6 +182,7 @@ impl fmt::Display for Answer {
                     Why::Unsupported => f.write_str("scx does not compare it"),
                     Why::Unreadable => f.write_str("it states no number that reads"),
                     Why::NotRead => f.write_str("what it is of was not read"),
+                    Why::TooMany => f.write_str("the file lists too many"),
                     Why::Unmeasured { ply } => write!(f, "ply #{ply} has no measured area"),
                 }
             }
@@ -255,6 +260,7 @@ pub fn compare(ex: &Exchange, c: &Composites, areas: &Areas) -> Vec<Answer> {
     let places = Places::new(c);
     let mut found: BTreeMap<On, Vec<(Quantity, Found)>> = BTreeMap::new();
     let mut out = Vec::new();
+    let mut left = Links(super::MAX_LINKS);
     for (_, e) in ex.in_id_order().iter() {
         let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
@@ -273,6 +279,17 @@ pub fn compare(ex: &Exchange, c: &Composites, areas: &Areas) -> Vec<Answer> {
         let on = places.of(ex, own.get(2).and_then(Param::as_ref_id));
         let found = found.entry(on).or_insert_with(|| places.found(on, areas));
         for item in ex.get(rep).into_iter().flat_map(items) {
+            if !left.one() {
+                let why = Why::TooMany;
+                out.push(Answer {
+                    property,
+                    item,
+                    on,
+                    quantity: Quantity::Other,
+                    outcome: Outcome::NotChecked { why },
+                });
+                return out;
+            }
             let Some(e) = ex.get(item) else { continue };
             let name = plain(item_name(e));
             let quantity = Quantity::NAMED
@@ -324,7 +341,7 @@ fn outcome(
             let n = n as f64;
             (count(e), n, 0.0)
         }
-        Found::Area(a) => (area_of(ex, e), a, RELATIVE),
+        Found::Area(a) => (unit::area(ex, e).and_then(Result::ok), a, RELATIVE),
     };
     let Some(stated) = stated else {
         return not(Why::Unreadable);
@@ -348,15 +365,6 @@ fn count(e: &Instance) -> Option<f64> {
     } else {
         own.get(1)?.as_f64()
     }
-}
-
-/// The square millimetres of an area measure.
-fn area_of(ex: &Exchange, e: &Instance) -> Option<f64> {
-    let (_, kind, value, unit) = measure(e)?;
-    if kind != "AREA_MEASURE" {
-        return None;
-    }
-    Some(value * scale(ex, unit?, 2)?).filter(|a| a.is_finite())
 }
 
 /// Where the entities a property can be of are in what was read.

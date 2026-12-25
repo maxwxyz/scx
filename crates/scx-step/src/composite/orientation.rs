@@ -1,12 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! The basis directions ply angles are measured from (the practice's section 3.1.2.2).
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use scx_num::vector3d::Vec3;
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::Placement;
 
-use super::graph::{Graph, items, plain, representation, text};
-use super::shape::{Geometry, Outline, angle};
+use super::graph::{Graph, items, representation, text};
+use super::shape::{Geometry, Links, Outline};
+use super::unit::{NoValue, angle, boolean, named, one_of};
 use super::{Unread, UnreadKind};
 
 /// A fibre angle of a ply and the basis it is measured from.
@@ -46,7 +50,7 @@ pub enum Basis {
     /// `CURVE_11`: along the curve's tangent.
     Curve {
         /// The curve.
-        curve: Outline,
+        curve: Arc<Outline>,
         /// An angle added to every ply's (`fiber_11_offset`, radians); 0 where none is stated.
         offset: f64,
         /// The tangent is taken against the curve's sense.
@@ -54,7 +58,7 @@ pub enum Basis {
     },
     /// `CYLINDRICAL_11`: along the cylinder's surface in a plane through its centre line. The
     /// curve is that intersection.
-    Cylinder(Outline),
+    Cylinder(Arc<Outline>),
     /// `POLAR_11`: outwards from the placement's origin.
     Radial(Placement),
     /// A basis that is not read: [`Composites::unread`](super::Composites::unread) says what it
@@ -75,11 +79,36 @@ impl Rosette {
     }
 }
 
+/// The offset and sense of each `CURVE_11` read, or why there are none: bases can share one.
+pub(super) struct Guides {
+    read: BTreeMap<u64, Result<(f64, bool), UnreadKind>>,
+    /// How many items of the representations that list curves may still be looked at.
+    left: Links,
+}
+
+impl Guides {
+    pub fn new() -> Self {
+        Self {
+            read: BTreeMap::new(),
+            left: Links(super::MAX_LINKS),
+        }
+    }
+}
+
+fn unread_basis(id: u64, item: &Instance) -> Rosette {
+    Rosette {
+        entity: id,
+        name: item_name(item).to_owned(),
+        basis: Basis::Unread,
+    }
+}
+
 /// The basis `#id`; what of it is not read goes to `unread`.
 pub(super) fn rosette(
     ex: &Exchange,
     graph: &Graph<'_>,
     geometry: &mut Geometry<'_>,
+    guides: &mut Guides,
     id: u64,
     unread: &mut Vec<Unread>,
 ) -> Option<Rosette> {
@@ -87,6 +116,12 @@ pub(super) fn rosette(
         .get(id)
         .filter(|e| e.has("REINFORCEMENT_ORIENTATION_BASIS"))?;
     let p = representation(e)?;
+    if graph.moved.contains(&id) {
+        unread.push(Unread {
+            entity: id,
+            what: UnreadKind::Transformed,
+        });
+    }
     let context = p.get(2).and_then(Param::as_ref_id);
     // The schema has one item; the practice's figure 18 lists a curve's offset and sense beside
     // it.
@@ -107,19 +142,27 @@ pub(super) fn rosette(
             let read = match kind {
                 Kind::Cartesian => geometry.placement(context, i).map(Basis::Placement),
                 Kind::Polar => geometry.placement(context, i).map(Basis::Radial),
-                Kind::Curve => geometry.outline(context, i).map(|curve| {
-                    let (offset, reverse) = of_curve(ex, graph, i, e);
-                    Basis::Curve {
-                        curve: (*curve).clone(),
+                Kind::Curve => {
+                    let guide = guides
+                        .read
+                        .entry(i)
+                        .or_insert_with(|| of_curve(ex, graph, i, e, &mut guides.left));
+                    let (offset, reverse) = match guide {
+                        Ok(g) => *g,
+                        Err(what) => {
+                            say(id, what.clone());
+                            return Some(unread_basis(id, e));
+                        }
+                    };
+                    geometry.outline(context, i).map(|curve| Basis::Curve {
+                        curve,
                         offset,
                         reverse,
-                    }
-                }),
-                _ => geometry
-                    .outline(context, i)
-                    .map(|curve| Basis::Cylinder((*curve).clone())),
+                    })
+                }
+                _ => geometry.outline(context, i).map(Basis::Cylinder),
             };
-            read.unwrap_or_else(|e| say(id, UnreadKind::Malformed(Box::new(e))))
+            read.unwrap_or_else(|e| say(id, UnreadKind::of(e)))
         }
     };
     let name = item
@@ -163,47 +206,38 @@ pub(super) fn item_name(e: &Instance) -> &str {
 }
 
 /// The offset (radians) and sense of the `CURVE_11` `#id`: its own measure (the practice's
-/// example), else the plane angle and the boolean of a representation that lists it (its
-/// figure 18). One of several is the one named so.
-fn of_curve(ex: &Exchange, graph: &Graph<'_>, id: u64, e: &Instance) -> (f64, bool) {
-    let own = angle(ex, e);
+/// example) and the plane angle and boolean of a representation that lists it (its figure 18).
+/// One of several listed is the one named so, and it and the curve's own have to agree.
+fn of_curve(
+    ex: &Exchange,
+    graph: &Graph<'_>,
+    id: u64,
+    e: &Instance,
+    left: &mut Links,
+) -> Result<(f64, bool), UnreadKind> {
     let (mut offsets, mut senses) = (Vec::new(), Vec::new());
     for rep in graph.curve_11.get(&id).map_or(&[][..], Vec::as_slice) {
         for item in ex.get(*rep).into_iter().flat_map(items) {
+            if !left.one() {
+                return Err(UnreadKind::TooMany);
+            }
             let Some(e) = ex.get(item).filter(|_| item != id) else {
                 continue;
             };
             if let Some(a) = angle(ex, e) {
-                offsets.push((plain(item_name(e)), a));
+                offsets.push((named(e), a));
             } else if let Some(b) = boolean(e) {
-                senses.push((plain(item_name(e)), b));
+                senses.push((named(e), b));
             }
         }
     }
-    (
-        own.or_else(|| one_of(&offsets, "offset")).unwrap_or(0.0),
-        one_of(&senses, "reverse").unwrap_or(false),
-    )
-}
-
-/// The one value of `found`: of those whose name has `word`, else of all. `None` where they
-/// differ.
-pub(super) fn one_of<T: Copy + PartialEq>(found: &[(String, T)], word: &str) -> Option<T> {
-    let any = found.iter().any(|(n, _)| n.contains(word));
-    let mut values = found
-        .iter()
-        .filter(|(n, _)| !any || n.contains(word))
-        .map(|f| f.1);
-    let first = values.next()?;
-    values.all(|v| v == first).then_some(first)
-}
-
-/// The value of a `BOOLEAN_REPRESENTATION_ITEM`.
-fn boolean(e: &Instance) -> Option<bool> {
-    let own = e.record("BOOLEAN_REPRESENTATION_ITEM")?;
-    if e.is_complex() {
-        e.record("BOOLEAN_LITERAL")?.first()?.as_bool()
-    } else {
-        own.get(1)?.as_bool()
+    let offset = match (angle(ex, e), one_of(&offsets, "offset")) {
+        (Some(own), Some(listed)) if own != listed => Err(NoValue),
+        (own, listed) => own.or(listed).unwrap_or(Ok(0.0)),
+    };
+    let sense = one_of(&senses, "reverse").unwrap_or(Ok(false));
+    match (offset, sense) {
+        (Ok(offset), Ok(reverse)) => Ok((offset, reverse)),
+        _ => Err(UnreadKind::CurveOffset),
     }
 }

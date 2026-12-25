@@ -15,7 +15,9 @@
 
 mod composite {
     mod file;
+    mod findings;
     mod read;
+    mod review;
     mod validation;
     mod write;
 }
