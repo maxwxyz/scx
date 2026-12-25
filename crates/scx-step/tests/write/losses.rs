@@ -1126,3 +1126,583 @@ fn an_id_defined_twice_is_its_first_definition() {
         assert_eq!(again(second), whole, "{second}");
     }
 }
+
+/// Datum systems, compartments and elements written as complex instances, or with one member
+/// and no list around it, are those of the simple instances: the datums are read and the
+/// modifiers the record does not hold are said.
+#[test]
+fn a_datum_system_is_the_same_in_each_way_it_is_written() {
+    let system = "DATUM_SYSTEM('A(M)',$,#1,.F.,(#41))";
+    let whole = changed("", "", "");
+    for (old, new) in [
+        (system, "(DATUM_SYSTEM((#41))SHAPE_ASPECT('A(M)',$,#1,.F.))"),
+        (
+            system,
+            "(CHARACTERIZED_OBJECT($,$)DATUM_SYSTEM((#41))SHAPE_ASPECT('A(M)',$,#1,.F.))",
+        ),
+        (system, "DATUM_SYSTEM('A(M)',$,#1,.F.,#41)"),
+        ("REFERENCE((#42))", "REFERENCE(#42)"),
+    ] {
+        assert_eq!(changed(old, new, ""), whole, "{new}");
+    }
+    let moved = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.TRANSLATION.))";
+    let held = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let compartment = format!("DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,{held})");
+    let complex = |kind: &str, base: &str, modifiers: &str| {
+        format!("({kind}()GENERAL_DATUM_REFERENCE({base},{modifiers})SHAPE_ASPECT('',$,#1,.F.))")
+    };
+    let kind = "DATUM_REFERENCE_COMPARTMENT";
+    assert_eq!(
+        changed(&compartment, &complex(kind, "#32", held), ""),
+        whole
+    );
+    let translation = lost(
+        43,
+        Loss::DatumModifier {
+            letters: "A".into(),
+            word: "TRANSLATION".into(),
+            value_mm: None,
+        },
+    );
+    let got = changed(&compartment, &complex(kind, "#32", moved), "");
+    assert_eq!(
+        (&got.skipped, &got.partial),
+        (&vec![], &vec![translation.clone()])
+    );
+    let got = changed(
+        &compartment,
+        &complex(kind, "COMMON_DATUM_LIST((#60,#61))", "$"),
+        &format!(
+            "#60={};\n#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);",
+            complex("DATUM_REFERENCE_ELEMENT", "#32", moved)
+        ),
+    );
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![translation]));
+    let a = ("A".to_owned(), Some(32));
+    assert_eq!(referred(&got), [[a.clone(), a]]);
+    // The one datum system of a simple tolerance, without its list.
+    let got = changed("", "", "#60=PERPENDICULARITY_TOLERANCE('','',#40,#20,#42);");
+    assert_eq!(got.parts[0].pmi.tolerances[2].datums.len(), 1);
+}
+
+/// A dimension's value and notes are the same in simple and in complex instances, and a
+/// qualifier that is no number of digits is said.
+#[test]
+fn a_dimensions_notes_are_the_same_in_each_way_they_are_written() {
+    let value = "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)";
+    let noted = "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60),$)";
+    let complex = "(CHARACTERIZED_OBJECT($,$)CHARACTERIZED_REPRESENTATION()\
+REPRESENTATION('',(#51,#60),$)SHAPE_DIMENSION_REPRESENTATION()SHAPE_REPRESENTATION())";
+    let simple_note = |text: &str| format!("DESCRIPTIVE_REPRESENTATION_ITEM('n','{text}')");
+    let complex_note =
+        |text: &str| format!("(DESCRIPTIVE_REPRESENTATION_ITEM('{text}')REPRESENTATION_ITEM('n'))");
+    for rep in [noted, complex] {
+        for note in [&simple_note as &dyn Fn(&str) -> String, &complex_note] {
+            let got = changed(value, rep, &format!("#60={};", note("theoretical")));
+            assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{rep}");
+            let qualifier = got.parts[0].pmi.dimensions[0].qualifier;
+            assert_eq!(qualifier, Some(Qualifier::Theoretical), "{rep}");
+            let statistical = vec![lost(50, Loss::DimensionNote("statistical".into()))];
+            let got = changed(value, rep, &format!("#60={};", note("statistical")));
+            assert_eq!(got.partial, statistical, "{rep}");
+            for compound in [
+                "COMPOUND_REPRESENTATION_ITEM('',SET_REPRESENTATION_ITEM((#61)))",
+                "(COMPOUND_REPRESENTATION_ITEM(SET_REPRESENTATION_ITEM((#61)))REPRESENTATION_ITEM(''))",
+            ] {
+                let more = format!("#60={compound};\n#61={};", note("statistical"));
+                assert_eq!(
+                    changed(value, rep, &more).partial,
+                    statistical,
+                    "{compound}"
+                );
+            }
+        }
+    }
+    let nominal = "REPRESENTATION_ITEM('nominal value')";
+    let qualified = format!("QUALIFIED_REPRESENTATION_ITEM((#60,#61)){nominal}");
+    let got = changed(
+        nominal,
+        &qualified,
+        "#60=VALUE_FORMAT_TYPE_QUALIFIER('NR2 2.2');\n#61=STANDARD_UNCERTAINTY('','',0.1);",
+    );
+    let uncertain = Loss::Entity("STANDARD_UNCERTAINTY".into());
+    assert_eq!(got.partial, vec![lost(50, uncertain)]);
+}
+
+/// A distance and a datum target written as complex instances are read as the simple ones.
+#[test]
+fn a_location_and_a_target_are_the_same_in_each_way_they_are_written() {
+    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
+    let read = |entity: &str| changed("", "", &format!("#60={entity};\n{value}"));
+    let simple = read("DIMENSIONAL_LOCATION('linear distance','',#20,#22)");
+    assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+    assert_eq!(simple.parts[0].pmi.dimensions.len(), 2);
+    let complex = "(DIMENSIONAL_LOCATION()SHAPE_ASPECT_RELATIONSHIP('linear distance','',#20,#22))";
+    assert_eq!(read(complex), simple);
+
+    let more = "#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#10,#13);";
+    let read = |entity: &str| changed("", "", &format!("#60={entity};\n{more}"));
+    let simple = read("DATUM_TARGET('','area',#1,.T.,'1')");
+    assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+    assert_eq!(simple.parts[0].pmi.targets.len(), 1);
+    let complex = "(DATUM_TARGET('1')SHAPE_ASPECT('','area',#1,.T.))";
+    assert_eq!(read(complex), simple);
+
+    let more = "#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=PROPERTY_DEFINITION('','',#60);
+#63=SHAPE_DEFINITION_REPRESENTATION(#62,#64);
+#64=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(#65),#69);
+#65=AXIS2_PLACEMENT_3D('orientation',#66,#67,#68);
+#66=CARTESIAN_POINT('',(1.,2.,3.));
+#67=DIRECTION('',(0.,0.,1.));
+#68=DIRECTION('',(1.,0.,0.));
+#69=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#70,#71))REPRESENTATION_CONTEXT('',''));
+#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#71=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());";
+    let feature = |entity: &str| format!("{more}\n#72={entity};");
+    let on = "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP('',$,#22,#60)";
+    let complex_on = "(FEATURE_FOR_DATUM_TARGET_RELATIONSHIP()\
+SHAPE_ASPECT_RELATIONSHIP('',$,#22,#60))";
+    let read = |entity: &str, on: &str| changed("", "", &format!("#60={entity};\n{}", feature(on)));
+    let placed = "PLACED_DATUM_TARGET_FEATURE('','point',#1,.T.,'1')";
+    let simple = read(placed, on);
+    assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+    let TargetKind::Placed { on: lies_on, .. } = &simple.parts[0].pmi.targets[0].kind else {
+        panic!("{simple:?}");
+    };
+    assert_eq!(lies_on, &[FileItem::Face(12)]);
+    let complex = "(DATUM_TARGET('1')PLACED_DATUM_TARGET_FEATURE()SHAPE_ASPECT('','point',#1,.T.))";
+    assert_eq!(read(complex, on), simple);
+    assert_eq!(read(placed, complex_on), simple);
+}
+
+/// A size as an angle is skipped by its kind in each way it is written.
+#[test]
+fn a_size_as_an_angle_has_one_cause_in_each_way_it_is_written() {
+    for entity in [
+        "ANGULAR_SIZE(#20,'',.SMALL.)",
+        "(ANGULAR_SIZE(.SMALL.)DIMENSIONAL_SIZE(#20,''))",
+        "(ANGULAR_SIZE(.SMALL.)DIMENSIONAL_SIZE(#20,'diameter'))",
+    ] {
+        let more =
+            format!("#60={entity};\n#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);");
+        let got = changed("", "", &more);
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(
+            skipped,
+            [(60, &Skip::Kind("ANGULAR_SIZE".into()))],
+            "{entity}"
+        );
+        assert_eq!(got.skipped[0].lost, vec![], "{entity}");
+        assert_eq!(got.partial, vec![], "{entity}");
+    }
+}
+
+/// The figure a file states is accounted for by what is read and what is skipped, whatever
+/// kind of tolerance or location is skipped and however it is written.
+#[test]
+fn a_skipped_record_counts_for_the_figure_the_file_states() {
+    let location = "number of dimensional locations";
+    let tolerance = "number of geometric tolerances";
+    for (figure, stated, entity) in [
+        (location, 1, "DIMENSIONAL_LOCATION('odd','',#20,#22)"),
+        (
+            location,
+            1,
+            "(DIMENSIONAL_LOCATION()SHAPE_ASPECT_RELATIONSHIP('odd','',#20,#22))",
+        ),
+        (tolerance, 3, "GEOMETRIC_TOLERANCE('','',#40,#20)"),
+        (
+            tolerance,
+            3,
+            "GEOMETRIC_TOLERANCE_WITH_MODIFIERS('','',#40,#20,(.FREE_STATE.))",
+        ),
+        (
+            tolerance,
+            3,
+            "MODIFIED_GEOMETRIC_TOLERANCE('','',#40,#20,.MAXIMUM_MATERIAL_CONDITION.)",
+        ),
+    ] {
+        let more = format!(
+            "#60={entity};
+#61=PROPERTY_DEFINITION('pmi validation property','',#1);
+#62=PROPERTY_DEFINITION_REPRESENTATION(#61,#63);
+#63=REPRESENTATION('',(#64),$);
+#64=INTEGER_REPRESENTATION_ITEM('{figure}',{stated});"
+        );
+        let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        assert_eq!(got.skipped.len(), 1, "{entity}");
+        let [mismatch] = counts::check(&ex, &got)[..] else {
+            panic!("{entity}: {:?}", counts::check(&ex, &got));
+        };
+        assert!(mismatch.accounted(), "{entity}: {mismatch:?}");
+    }
+}
+
+/// What a complex dimension has beside the records the reader reads is said with it, whether a
+/// value is linked to it or not.
+#[test]
+fn a_dimension_skipped_for_having_no_value_says_its_other_records() {
+    let path = Loss::Entity("DIMENSIONAL_SIZE_WITH_PATH".into());
+    let more = "#60=(DIMENSIONAL_SIZE(#20,'curve length')DIMENSIONAL_SIZE_WITH_PATH(#22));";
+    let got = changed("", "", more);
+    let [skipped] = &got.skipped[..] else {
+        panic!("{:?}", got.skipped);
+    };
+    assert_eq!((skipped.entity, &skipped.why), (60, &Skip::NoValue));
+    assert_eq!(skipped.lost, std::slice::from_ref(&path));
+    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
+    let got = changed("", "", &format!("{more}\n{value}"));
+    assert_eq!((got.skipped, got.partial), (vec![], vec![lost(60, path)]));
+}
+
+/// Limits stated as values beside a dimension's deviations are said where they are other limits
+/// than those the record holds: the nominal value and each deviation added to it.
+#[test]
+fn limits_as_values_are_said_where_the_deviations_do_not_give_them() {
+    let measure = |v: f64, name: &str| {
+        format!(
+            "(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
+MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
+        )
+    };
+    // The nominal value is 10; the deviations are from it, the lower one negative.
+    let deviations = "TOLERANCE_VALUE(#64,#65)";
+    let range = |lower, upper| Some(Loss::ValueRange { lower, upper });
+    let (low, high) = ("lower limit", "upper limit");
+    for (held, [a, b], want) in [
+        (deviations, [(9.5, low), (10.25, high)], None),
+        (deviations, [(9.5 + 1e-10, low), (10.25, high)], None),
+        (
+            deviations,
+            [(9.4, low), (10.25, high)],
+            range(Some(9.4), Some(10.25)),
+        ),
+        (
+            deviations,
+            [(9.5, low), (10.3, high)],
+            range(Some(9.5), Some(10.3)),
+        ),
+        (
+            deviations,
+            [(-0.5, low), (0.25, high)],
+            range(Some(-0.5), Some(0.25)),
+        ),
+        (
+            deviations,
+            [(9.5, low), (12.0, "nominal value")],
+            range(Some(9.5), None),
+        ),
+        // A class of fit has no numbers to compare with.
+        (
+            "LIMITS_AND_FITS('H','hole','7','')",
+            [(10.0, low), (10.015, high)],
+            range(Some(10.0), Some(10.015)),
+        ),
+    ] {
+        let more = format!(
+            "#60={};\n#61={};\n#62=PLUS_MINUS_TOLERANCE(#63,#50);\n#63={held};\n#64={};\n#65={};",
+            measure(a.0, a.1),
+            measure(b.0, b.1),
+            measure(-0.5, low),
+            measure(0.25, high),
+        );
+        let value = "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)";
+        let got = changed(
+            value,
+            "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60,#61),$)",
+            &more,
+        );
+        assert_eq!(got.skipped, vec![], "{held} {a:?} {b:?}");
+        assert!(got.parts[0].pmi.dimensions[0].limits.is_some());
+        let want: Vec<_> = want.into_iter().map(|l| lost(50, l)).collect();
+        assert_eq!(got.partial, want, "{held} {a:?} {b:?}");
+    }
+}
+
+/// A standard and a stated count are of an id's first definition too.
+#[test]
+fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
+    let standard = "#70=PRODUCT_DEFINITION('',$,$,#71);
+#71=PRODUCT_DEFINITION_CONTEXT('',$,'');
+#72=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#70,#71,$);
+#73=APPLIED_DOCUMENT_REFERENCE(#74,'',(#71));
+#74=DOCUMENT('','','',$);
+#75=DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76);
+#76=PRODUCT('ISO 1101','','',());";
+    let of = "PRODUCT_DEFINITION_SHAPE('','',$)";
+    let on = "PRODUCT_DEFINITION_SHAPE('','',#70)";
+    let got = changed(of, on, standard);
+    assert_eq!(got.parts[0].pmi.standard, Some(Standard::Iso1101));
+    let entity = "#73=APPLIED_DOCUMENT_REFERENCE(#74,'',(#71));";
+    let unrelated = standard.replace(entity, "#73=CARTESIAN_POINT('',(0.,0.,0.));");
+    let got = changed(of, on, &format!("{unrelated}\nENDSEC;\nDATA;\n{entity}"));
+    assert_eq!(got.parts[0].pmi.standard, None);
+
+    // A figure of the part and one of the position #43, each by its own link.
+    let stated = |links: &str| {
+        let more = format!(
+            "#80=PROPERTY_DEFINITION('pmi validation property','',#1);
+#81=PROPERTY_DEFINITION('pmi validation property','',#43);
+#82=REPRESENTATION('',(#83,#84),$);
+#83=INTEGER_REPRESENTATION_ITEM('number of dimensional sizes',7);
+#84=DESCRIPTIVE_REPRESENTATION_ITEM('datum references','A');
+{links}"
+        );
+        let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
+        let ex = parse(&text).unwrap().exchange;
+        (counts::stated(&ex).len(), elements::stated(&ex).len())
+    };
+    let links = "#85=PROPERTY_DEFINITION_REPRESENTATION(#80,#82);
+#86=PROPERTY_DEFINITION_REPRESENTATION(#81,#82);";
+    assert_eq!(stated(links), (1, 1));
+    let points = "#85=CARTESIAN_POINT('',(0.,0.,0.));\n#86=CARTESIAN_POINT('',(0.,0.,0.));";
+    assert_eq!(
+        stated(&format!("{points}\nENDSEC;\nDATA;\n{links}")),
+        (0, 0)
+    );
+}
+
+/// What an aspect lies on, where a target is placed and which standard applies are the same in
+/// simple and in complex instances.
+#[test]
+fn the_links_of_the_pmi_are_the_same_in_each_way_they_are_written() {
+    let same = |old: &str, new: &str, more: &str, entity: &str, complex: &str| {
+        assert_eq!(more.matches(entity).count(), 1, "{entity}");
+        let simple = changed(old, new, more);
+        assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+        let got = changed(old, new, &more.replace(entity, complex));
+        assert_eq!(got, simple, "{complex}");
+        simple
+    };
+    let flat = "#60=FLATNESS_TOLERANCE('','',#40,#61);
+#61=SHAPE_ASPECT('',$,#1,.T.);
+#62=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#61,#10,#12);";
+    let usage = "GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#61,#10,#12)";
+    let complex = "(GEOMETRIC_ITEM_SPECIFIC_USAGE()\
+ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#61,#10,#12))";
+    let got = same("", "", flat, usage, complex);
+    assert_eq!(got.parts[0].pmi.tolerances.len(), 3);
+
+    let target = "#60=PLACED_DATUM_TARGET_FEATURE('','point',#1,.T.,'1');
+#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=PROPERTY_DEFINITION('','',#60);
+#63=SHAPE_DEFINITION_REPRESENTATION(#62,#64);
+#64=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(#65),#69);
+#65=AXIS2_PLACEMENT_3D('orientation',#66,#67,#68);
+#66=CARTESIAN_POINT('',(1.,2.,3.));
+#67=DIRECTION('',(0.,0.,1.));
+#68=DIRECTION('',(1.,0.,0.));
+#69=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#70,#71))REPRESENTATION_CONTEXT('',''));
+#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#71=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());";
+    let shape = "SHAPE_DEFINITION_REPRESENTATION(#62,#64)";
+    let complex = "(PROPERTY_DEFINITION_REPRESENTATION(#62,#64)SHAPE_DEFINITION_REPRESENTATION())";
+    let got = same("", "", target, shape, complex);
+    assert_eq!(got.parts[0].pmi.targets.len(), 1);
+
+    let standard = "#70=PRODUCT_DEFINITION('',$,$,#71);
+#71=PRODUCT_DEFINITION_CONTEXT('',$,'');
+#72=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#70,#71,$);
+#73=APPLIED_DOCUMENT_REFERENCE(#74,'',(#71));
+#74=DOCUMENT('','','',$);
+#75=DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76);
+#76=PRODUCT('ISO 1101','','',());";
+    for (entity, complex) in [
+        (
+            "APPLIED_DOCUMENT_REFERENCE(#74,'',(#71))",
+            "(APPLIED_DOCUMENT_REFERENCE((#71))DOCUMENT_REFERENCE(#74,''))",
+        ),
+        (
+            "DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76)",
+            "(DOCUMENT_PRODUCT_ASSOCIATION('','',#74,#76)DOCUMENT_PRODUCT_EQUIVALENCE())",
+        ),
+    ] {
+        let (of, on) = (
+            "PRODUCT_DEFINITION_SHAPE('','',$)",
+            "PRODUCT_DEFINITION_SHAPE('','',#70)",
+        );
+        let got = same(of, on, standard, entity, complex);
+        assert_eq!(got.parts[0].pmi.standard, Some(Standard::Iso1101));
+    }
+}
+
+/// The direction a target may move in is read in each way it is written, and one that cannot be
+/// read skips the target as a direction with a word for a number does.
+#[test]
+fn a_targets_movable_direction_is_never_left_out() {
+    let target = |direction: &str| {
+        let more = format!(
+            "#60=PLACED_DATUM_TARGET_FEATURE('','point',#1,.T.,'1');
+#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=PROPERTY_DEFINITION('','',#60);
+#63=SHAPE_DEFINITION_REPRESENTATION(#62,#64);
+#64=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(#65,#72),#69);
+#65=AXIS2_PLACEMENT_3D('orientation',#66,#67,#68);
+#66=CARTESIAN_POINT('',(1.,2.,3.));
+#67=DIRECTION('',(0.,0.,1.));
+#68=DIRECTION('',(1.,0.,0.));
+#69=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#70,#71))REPRESENTATION_CONTEXT('',''));
+#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#71=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#72={direction};"
+        );
+        changed("", "", &more)
+    };
+    let simple = target("DIRECTION('movable direction',(0.,1.,0.))");
+    let [read] = &simple.parts[0].pmi.targets[..] else {
+        panic!("{:?}", simple.skipped);
+    };
+    let TargetKind::Placed { movable, .. } = &read.kind else {
+        panic!("{read:?}");
+    };
+    assert_eq!(*movable, Some([0.0, 1.0, 0.0]));
+    let complex = "(DIRECTION((0.,1.,0.))GEOMETRIC_REPRESENTATION_ITEM()\
+REPRESENTATION_ITEM('movable direction'))";
+    assert_eq!(target(complex), simple);
+    let flat = target("DIRECTION('movable direction',(0.,1.))");
+    let skipped: Vec<_> = flat.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(skipped, [(60, &Skip::Broken)]);
+}
+
+/// A dimension the reader does not read is no frame: a composite relationship from one to a
+/// tolerance is skipped as what it is, as one from a dimension that is read, and the tolerance
+/// not as a dimension.
+#[test]
+fn a_dimension_that_is_not_read_leads_no_frames() {
+    let below = |upper: u64| {
+        let relationship = "GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',";
+        let got = changed(
+            "",
+            "",
+            &format!("#60=ANGULAR_SIZE(#20,'',.SMALL.);\n#61={relationship}#{upper},#46);"),
+        );
+        let skipped = got.skipped.into_iter().map(|s| (s.entity, s.why));
+        let mut skipped: Vec<_> = skipped.collect();
+        skipped.sort_by_key(|s| s.0);
+        skipped
+    };
+    let want = [
+        (46, Skip::ToleranceRelationship),
+        (60, Skip::Kind("ANGULAR_SIZE".into())),
+        (61, Skip::ToleranceRelationship),
+    ];
+    assert_eq!(below(50), want);
+    assert_eq!(below(60), want);
+}
+
+/// A material modifier is said wherever no record holds it: one of a reference that is on no
+/// datum of its own, as the second of two is, and as any other modifier. One that a record holds
+/// is not said.
+#[test]
+fn a_material_modifier_is_held_or_said() {
+    const M: &str = "MAXIMUM_MATERIAL_REQUIREMENT";
+    const L: &str = "LEAST_MATERIAL_REQUIREMENT";
+    const T: &str = "TRANSLATION";
+    let compartment = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let listed = |words: &[&str]| {
+        let modifier = |w: &&str| format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.{w}.)");
+        words.iter().map(modifier).collect::<Vec<_>>().join(",")
+    };
+    // The tolerance #43 with `words` on a reference to `base`: its compartment, or an element of
+    // the common datum it is on. What a skip or a record of it says, and the materials it holds.
+    let read = |element: bool, base: &str, words: &[&str]| {
+        let own = format!("{base},({})", listed(words));
+        let (on, of) = if element {
+            ("COMMON_DATUM_LIST((#60,#61)),$", own.as_str())
+        } else {
+            (own.as_str(), "#32,$")
+        };
+        let more = format!(
+            "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,{of});
+#62=(COMMON_DATUM()COMPOSITE_SHAPE_ASPECT()DATUM('A-A')SHAPE_ASPECT('',$,#1,.F.));"
+        );
+        let got = changed(compartment, on, &more);
+        let tolerance = &got.parts[0].pmi.tolerances[0];
+        let held: Vec<_> = match &got.skipped[..] {
+            [] => tolerance.datums[0]
+                .0
+                .iter()
+                .filter_map(|d| d.material)
+                .collect(),
+            [s] => {
+                assert_eq!((s.entity, &s.why), (43, &Skip::DatumReference));
+                vec![]
+            }
+            more => panic!("{more:?}"),
+        };
+        let partial = got.partial.into_iter().map(|p| p.lost);
+        let lost = got
+            .skipped
+            .iter()
+            .flat_map(|s| s.lost.clone())
+            .chain(partial);
+        let said: Vec<_> = lost
+            .map(|l| match l {
+                Loss::DatumModifier {
+                    letters,
+                    word,
+                    value_mm: None,
+                } => (letters, word),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        (got.skipped.is_empty(), held, said)
+    };
+    let (common, max, least) = (
+        "COMMON_DATUM_LIST((#60,#61))",
+        Material::Maximum,
+        Material::Least,
+    );
+    for element in [false, true] {
+        for (words, material, rest) in [
+            (&[M][..], max, &[][..]),
+            (&[L], least, &[]),
+            (&[T, L], least, &[T]),
+            (&[M, L, M], max, &[L]),
+        ] {
+            let rest = rest.iter().map(|w| ("A".to_owned(), (*w).to_owned()));
+            let want = (true, vec![material], rest.collect());
+            assert_eq!(read(element, "#32", words), want, "{element} {words:?}");
+        }
+        // A common datum, by its list or its entity, and a feature are no datum of a reference.
+        for (base, letters) in [(common, ""), ("#62", "A-A"), ("#30", "")] {
+            if element && base == common {
+                continue;
+            }
+            for words in [&[M][..], &[L], &[T], &[M, L, T]] {
+                let said = words.iter().map(|w| (letters.to_owned(), (*w).to_owned()));
+                let want = (false, vec![], said.collect());
+                assert_eq!(
+                    read(element, base, words),
+                    want,
+                    "{element} {base} {words:?}"
+                );
+            }
+        }
+    }
+    // A common datum with an empty list has no modifier of its own.
+    assert_eq!(read(false, common, &[]), (true, vec![], vec![]));
+    let frame = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    for (own, material, other) in [
+        (
+            ".LEAST_MATERIAL_REQUIREMENT.,.MAXIMUM_MATERIAL_REQUIREMENT.",
+            least,
+            M,
+        ),
+        (
+            ".MAXIMUM_MATERIAL_REQUIREMENT.,.LEAST_MATERIAL_REQUIREMENT.",
+            max,
+            L,
+        ),
+    ] {
+        let two = format!("GEOMETRIC_TOLERANCE_WITH_MODIFIERS(({own}))");
+        let got = changed(frame, &two, "");
+        assert_eq!(got.parts[0].pmi.tolerances[0].material, Some(material));
+        assert_eq!(got.partial, [lost(43, Loss::Modifier(other.into()))]);
+    }
+}

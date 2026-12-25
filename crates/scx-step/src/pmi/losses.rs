@@ -10,10 +10,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::{InIdOrder, Instance, Param};
 
-use super::{COMPOSITES, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone};
+use super::{
+    COMPOSITES, FileLimits, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone,
+};
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
 /// angles radians; a number is `None` where the file's cannot be read.
@@ -78,8 +79,9 @@ pub enum Loss {
     /// A qualifier of a dimension's nominal value (RP 4.1 Table 6: `maximum`, `minimum`,
     /// `average`).
     ValueQualifier(String),
-    /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4)
-    /// and not as deviations: the record has no [`Limits`](super::Limits).
+    /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4),
+    /// where the record's [`Limits`](super::Limits) do not give the same: it has none, or a
+    /// class of fit, or deviations to other values.
     ValueRange {
         /// The lower limit, a value and no deviation.
         lower: Option<f64>,
@@ -146,6 +148,10 @@ const VISITS: usize = 16;
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
 /// Records share those too.
 const MAX_TEXT: usize = 200;
+
+/// How far a limit may be from the nominal value and its deviation, in mm or radians, to be the
+/// same one written with other digits.
+const ROUNDING: f64 = 1e-6;
 
 /// What a read may still list, and still look at to find it.
 #[derive(Default)]
@@ -257,16 +263,27 @@ const TOLERANCE_RECORDS: [&str; 7] = [
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
 ];
 
-/// The records of a dimension the reader reads, with [`COMPOSITES`].
-const DIMENSION_RECORDS: [&str; 7] = [
+/// The dimensions the reader reads or, a size as an angle, skips by its name.
+const DIMENSIONS: [&str; 6] = [
+    "ANGULAR_SIZE",
     "DIMENSIONAL_SIZE",
     "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
     "DIMENSIONAL_LOCATION",
     "DIRECTED_DIMENSIONAL_LOCATION",
     "ANGULAR_LOCATION",
-    "SHAPE_ASPECT",
-    "SHAPE_ASPECT_RELATIONSHIP",
 ];
+
+/// The dimensions along a path, which the reader has no reading for.
+const PATHS: [&str; 2] = [
+    "DIMENSIONAL_SIZE_WITH_PATH",
+    "DIMENSIONAL_LOCATION_WITH_PATH",
+];
+
+/// Whether `e` is a dimension, of a kind the reader reads or not.
+fn is_dimension(e: &Instance) -> bool {
+    let named = |n: &&str| e.has(n);
+    DIMENSIONS.iter().any(named) || PATHS.iter().any(named)
+}
 
 /// A zone projected out of the part (RP 4.1 §6.9.2.2), and its kind that starts off the part.
 const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
@@ -281,6 +298,31 @@ pub(super) fn attributes<'e>(e: &'e Instance, name: &str, inherited: usize) -> &
         e.params().get(inherited..)
     };
     own.unwrap_or(&[])
+}
+
+/// The compartments of the datum system `e`; none for any other entity.
+pub(super) fn compartments(e: &Instance) -> Option<&[Param]> {
+    let system = "DATUM_SYSTEM";
+    e.has(system)
+        .then(|| members(attributes(e, system, 4).first()))
+}
+
+/// What the datum reference compartment or element `e` refers to, then its modifiers.
+pub(super) fn reference(e: &Instance) -> &[Param] {
+    attributes(e, "GENERAL_DATUM_REFERENCE", 4)
+}
+
+/// The name of a dimension's value `e`, a representation, then its items.
+pub(super) fn representation(e: &Instance) -> &[Param] {
+    attributes(e, "REPRESENTATION", 0)
+}
+
+/// Whether `e` is a geometric tolerance, of a kind the reader reads or not.
+pub(super) fn is_tolerance(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        let n = r.name.as_str();
+        TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
+    })
 }
 
 /// The members of a set attribute: a list's, or the one value some files write without the list
@@ -322,19 +364,28 @@ pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
 
 /// The name of each zone form of `ex` and of each of the dimensions' `values`, without the blanks
 /// around it. Many records share one, so each is gone through once, here, and not for each.
-pub(super) fn names<'a>(ex: &'a Exchange, values: &BTreeMap<u64, u64>) -> BTreeMap<u64, &'a str> {
-    let all = ex.in_id_order();
-    let forms = all
-        .iter()
-        .filter_map(|(id, e)| Some((id, e.record("TOLERANCE_ZONE_FORM")?)));
+pub(super) fn names<'a>(
+    all: &InIdOrder<'a>,
+    values: &BTreeMap<u64, u64>,
+) -> BTreeMap<u64, &'a str> {
     let values: BTreeSet<u64> = values.values().copied().collect();
-    let values = values
-        .into_iter()
-        .filter_map(|id| Some((id, ex.get(id)?.params())));
-    forms
-        .chain(values)
-        .filter_map(|(id, p)| Some((id, p.first()?.as_str()?.trim())))
-        .collect()
+    let named = |(id, e): (u64, &'a Instance)| {
+        let p = match e.record("TOLERANCE_ZONE_FORM") {
+            Some(form) => form,
+            None if values.contains(&id) => representation(e),
+            None => return None,
+        };
+        Some((id, p.first()?.as_str()?.trim()))
+    };
+    all.iter().filter_map(named).collect()
+}
+
+/// The identification of the `DATUM` `e`, its letters or an empty text; none for any other
+/// entity.
+pub(super) fn identification(e: &Instance) -> Option<&str> {
+    let datum = "DATUM";
+    e.has(datum)
+        .then(|| attributes(e, datum, 4).first()?.as_str())?
 }
 
 /// A zone form's name (RP 4.1 Table 13), without blanks around it, as the record's zone, and
@@ -399,9 +450,9 @@ impl Reader<'_> {
     }
 
     fn form_name(&self, zone: u64) -> Option<&str> {
-        let zone = zone_params(self.ex.get(zone)?)?;
+        let zone = zone_params(self.find(zone)?)?;
         let form = zone.get(1)?.as_ref_id()?;
-        self.ex.get(form)?.record("TOLERANCE_ZONE_FORM")?;
+        self.find(form)?.record("TOLERANCE_ZONE_FORM")?;
         self.names.get(&form).copied()
     }
 
@@ -419,14 +470,10 @@ impl Reader<'_> {
             list: Vec::new(),
             visits,
         };
-        if let Some(e) = self.ex.get(id) {
-            let tolerance = e.records().iter().any(|r| {
-                let n = r.name.as_str();
-                TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
-            });
-            if tolerance {
+        if let Some(e) = self.find(id) {
+            if is_tolerance(e) {
                 self.tolerance_losses(id, e, &mut lost);
-            } else if self.values.contains_key(&id) {
+            } else if is_dimension(e) {
                 self.dimension_losses(id, e, &mut lost);
             }
         }
@@ -444,8 +491,8 @@ impl Reader<'_> {
     pub(super) fn duplicate_letters(&self, room: &mut Room) -> Vec<Partial> {
         let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
         let mut out = Vec::new();
-        for (id, _) in self.ex.in_id_order().iter() {
-            let Some(letters) = self.datum_letters(id) else {
+        for (id, e) in self.all.iter() {
+            let Some(letters) = identification(e).filter(|s| !s.is_empty()) else {
                 continue;
             };
             let first = *first.entry((self.shape(id), letters)).or_insert(id);
@@ -526,18 +573,17 @@ impl Reader<'_> {
 
     /// The modifiers of the datum references of the tolerance `e`.
     fn datum_losses(&self, e: &Instance, lost: &mut Lost) {
-        let entity = |r: &Param| self.ex.get(r.as_ref_id()?);
+        let entity = |r: &Param| self.find(r.as_ref_id()?);
         for system in members(Self::systems(e)).iter().filter_map(entity) {
-            if system.name() != "DATUM_SYSTEM" {
+            let Some(compartments) = compartments(system) else {
                 continue;
-            }
-            let compartments = members(system.params().get(4));
+            };
             if !lost.visit(compartments.len()) {
                 return;
             }
             for c in compartments.iter().filter_map(entity) {
                 self.reference_losses(c, lost);
-                if let Some(Param::Typed { name, value }) = c.params().get(4)
+                if let Some(Param::Typed { name, value }) = reference(c).first()
                     && name == "COMMON_DATUM_LIST"
                 {
                     let elements = members(Some(&**value));
@@ -556,22 +602,21 @@ impl Reader<'_> {
     }
 
     /// The modifiers of one datum reference compartment or element.
-    fn reference_losses(&self, reference: &Instance, lost: &mut Lost) {
-        let modifiers = members(reference.params().get(5));
+    fn reference_losses(&self, e: &Instance, lost: &mut Lost) {
+        let reference = reference(e);
+        let modifiers = members(reference.get(1));
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
-        // A common datum's compartment has no record of a modifier of its own.
-        let common = matches!(reference.params().get(4), Some(Param::Typed { .. }));
-        let held = material(modifiers).filter(|_| !common);
+        // A reference that is not read holds none of them.
+        let held = self.referred(e).and_then(|_| material(modifiers));
         let letters = reference
-            .params()
-            .get(4)
+            .first()
             .and_then(Param::as_ref_id)
             .and_then(|d| self.datum_letters(d))
             .map_or_else(String::new, clip);
         for m in modifiers {
-            let valued = m.as_ref_id().and_then(|m| self.ex.get(m));
+            let valued = m.as_ref_id().and_then(|m| self.find(m));
             let (word, value_mm) = match valued {
                 Some(v) => (
                     v.params().first().and_then(Param::as_enum),
@@ -605,7 +650,7 @@ impl Reader<'_> {
                 }
                 None => {}
             }
-            let records = self.ex.get(zone).map_or(&[][..], Instance::records);
+            let records = self.find(zone).map_or(&[][..], Instance::records);
             let definitions = self.definitions.get(&zone).map_or(&[][..], Vec::as_slice);
             if !lost.visit(records.len() + definitions.len()) {
                 return;
@@ -616,7 +661,7 @@ impl Reader<'_> {
                 }
             }
             for &definition in definitions {
-                let Some(d) = self.ex.get(definition) else {
+                let Some(d) = self.find(definition) else {
                     continue;
                 };
                 if !lost.visit(d.records().len()) {
@@ -672,15 +717,15 @@ impl Reader<'_> {
     fn dimension_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
         for r in e.records() {
             let n = r.name.as_str();
+            let read = DIMENSIONS.contains(&n)
+                || COMPOSITES.contains(&n)
+                || ["SHAPE_ASPECT", "SHAPE_ASPECT_RELATIONSHIP"].contains(&n);
             // A simple instance's one record is its kind, which is read or skipped by name.
-            if e.is_complex() && !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
+            if e.is_complex() && !read {
                 lost.push(Loss::Entity(clip(n)));
             }
         }
-        let Some((value, rep)) = self
-            .values
-            .get(&id)
-            .and_then(|v| Some((v, self.ex.get(*v)?)))
+        let Some((value, rep)) = self.values.get(&id).and_then(|v| Some((v, self.find(*v)?)))
         else {
             return;
         };
@@ -689,34 +734,30 @@ impl Reader<'_> {
         {
             lost.push(Loss::TolerancePrinciple(clip(name)));
         }
-        let items = members(rep.params().get(1));
+        let items = members(representation(rep).get(1));
         if !lost.visit(items.len()) {
             return;
         }
         let held = self.qualifier(items);
-        let (mut lower, mut upper, mut range) = (None, None, false);
+        let (mut nominal, mut lower, mut upper) = (None, None, None);
         for item in items.iter().filter_map(Param::as_ref_id) {
-            let Some(x) = self.ex.get(item) else {
+            let Some(x) = self.find(item) else {
                 continue;
             };
-            if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                let note = note(x);
+            if let Some(note) = note(x) {
                 if held.is_none() || Qualifier::of(note) != held {
                     lost.push(Loss::DimensionNote(clip(note)));
                 }
-            } else if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
+            } else if x.has("COMPOUND_REPRESENTATION_ITEM") {
                 self.compound_losses(x, lost);
             } else {
                 match self.measure(item) {
-                    Ok((_, "nominal value", _)) => {
+                    Ok((v, "nominal value", _)) => {
+                        nominal = Some(v);
                         self.qualifier_losses(x, lost);
                     }
-                    Ok((v, "lower limit", _)) => {
-                        (lower, range) = (Some(v).filter(|v| v.is_finite()), true);
-                    }
-                    Ok((v, "upper limit", _)) => {
-                        (upper, range) = (Some(v).filter(|v| v.is_finite()), true);
-                    }
+                    Ok((v, "lower limit", _)) => lower = Some(v),
+                    Ok((v, "upper limit", _)) => upper = Some(v),
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
             }
@@ -724,14 +765,30 @@ impl Reader<'_> {
                 return;
             }
         }
-        if range && !self.ranges.contains_key(&id) {
-            lost.push(Loss::ValueRange { lower, upper });
+        if lower.is_none() && upper.is_none() {
+            return;
+        }
+        let (low, high) = match (nominal, self.limits(id)) {
+            (Some(n), Ok(Some(FileLimits::Deviations { upper, lower }))) => {
+                (Some(n + lower), Some(n + upper))
+            }
+            _ => (None, None),
+        };
+        let given = |stated: Option<f64>, held: Option<f64>| {
+            stated.is_none_or(|s| held.is_some_and(|h| (s - h).abs() <= ROUNDING))
+        };
+        if !given(lower, low) || !given(upper, high) {
+            let finite = |v: Option<f64>| v.filter(|v| v.is_finite());
+            lost.push(Loss::ValueRange {
+                lower: finite(lower),
+                upper: finite(upper),
+            });
         }
     }
 
     /// The notes a `COMPOUND_REPRESENTATION_ITEM` groups (RP 4.1 §5.3, type 2 modifiers).
     fn compound_losses(&self, compound: &Instance, lost: &mut Lost) {
-        let element = match compound.params().get(1) {
+        let element = match attributes(compound, "COMPOUND_REPRESENTATION_ITEM", 1).first() {
             Some(Param::Typed { value, .. }) => Some(&**value),
             p => p,
         };
@@ -739,11 +796,10 @@ impl Reader<'_> {
         if !lost.visit(grouped.len()) {
             return;
         }
-        for x in grouped.iter().filter_map(|m| self.ex.get(m.as_ref_id()?)) {
-            lost.push(if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                Loss::DimensionNote(clip(note(x)))
-            } else {
-                Loss::Entity(clip(x.name()))
+        for x in grouped.iter().filter_map(|m| self.find(m.as_ref_id()?)) {
+            lost.push(match note(x) {
+                Some(note) => Loss::DimensionNote(clip(note)),
+                None => Loss::Entity(clip(x.name())),
             });
             if lost.full() {
                 return;
@@ -751,8 +807,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The type qualifiers of a nominal value (RP 4.1 §5.2.2). How many digits it is shown with
-    /// is no loss of the value.
+    /// The qualifiers of a nominal value (RP 4.1 §5.2.2). How many digits it is shown with is no
+    /// loss of the value.
     fn qualifier_losses(&self, value: &Instance, lost: &mut Lost) {
         let qualifiers = members(
             value
@@ -762,13 +818,15 @@ impl Reader<'_> {
         if !lost.visit(qualifiers.len()) {
             return;
         }
-        for q in qualifiers
-            .iter()
-            .filter_map(|q| self.ex.get(q.as_ref_id()?))
-            .filter(|q| q.name() == "TYPE_QUALIFIER")
-        {
-            let name = q.params().first().and_then(Param::as_str).unwrap_or("");
-            lost.push(Loss::ValueQualifier(clip(name)));
+        for q in qualifiers.iter().filter_map(|q| self.find(q.as_ref_id()?)) {
+            lost.push(match q.name() {
+                "TYPE_QUALIFIER" => {
+                    let name = q.params().first().and_then(Param::as_str);
+                    Loss::ValueQualifier(clip(name.unwrap_or("")))
+                }
+                "PRECISION_QUALIFIER" | "VALUE_FORMAT_TYPE_QUALIFIER" => continue,
+                other => Loss::Entity(clip(other)),
+            });
             if lost.full() {
                 return;
             }
@@ -780,15 +838,16 @@ impl Reader<'_> {
         items
             .iter()
             .rev()
-            .filter_map(|i| self.ex.get(i.as_ref_id()?))
-            .filter(|x| x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM")
-            .find_map(|x| Qualifier::of(note(x)))
+            .filter_map(|i| self.find(i.as_ref_id()?))
+            .find_map(|x| Qualifier::of(note(x)?))
     }
 }
 
-/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`.
-fn note(item: &Instance) -> &str {
-    item.params().get(1).and_then(Param::as_str).unwrap_or("")
+/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`; none for any other item.
+fn note(item: &Instance) -> Option<&str> {
+    let kind = "DESCRIPTIVE_REPRESENTATION_ITEM";
+    let text = || attributes(item, kind, 1).first()?.as_str();
+    item.has(kind).then(|| text().unwrap_or(""))
 }
 
 /// A `TOLERANCE_ZONE`'s own attributes, its tolerances and its form, whether the zone is that or
@@ -837,8 +896,8 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
     })
 }
 
-/// The notes and the drawn callouts of `ex`, one entry for each of the two that it has.
-pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
+/// The notes and the drawn callouts of the file, one entry for each of the two that it has.
+pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
     let (mut notes, mut callouts) = ((0, 0), (0, 0));
     let count = |(first, n): &mut (u64, usize), id| {
         if *n == 0 {
@@ -846,7 +905,7 @@ pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
         }
         *n += 1;
     };
-    for (id, e) in ex.in_id_order().iter() {
+    for (id, e) in all.iter() {
         let note = e
             .record("PROPERTY_DEFINITION")
             .and_then(|p| p.first())
@@ -900,5 +959,67 @@ END-ISO-10303-21;
         let (value, label, is_angle) = Reader::new(&ex).measure(2).unwrap();
         assert_eq!((value, label.len(), is_angle), (25.0, text.len(), false));
         assert_eq!(label.as_ptr(), text.as_ptr());
+    }
+
+    /// Many dimensions share a fit whose class may be long: comparing their limits takes the
+    /// class from the file and no copy of it.
+    #[test]
+    fn the_class_of_a_fit_is_the_files_own_text() {
+        let file = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=LIMITS_AND_FITS('H','hole','7','');
+#2=PLUS_MINUS_TOLERANCE(#1,#3);
+#3=DIMENSIONAL_SIZE(#4,'diameter');
+#4=SHAPE_ASPECT('',$,$,.T.);
+ENDSEC;
+END-ISO-10303-21;
+";
+        let ex = scx_p21::parse(file).unwrap().exchange;
+        let text = |k: usize| ex.get(1).unwrap().params()[k].as_str().unwrap();
+        let Ok(Some(FileLimits::Fit { deviation, grade })) = Reader::new(&ex).limits(3) else {
+            panic!("the fit is not read");
+        };
+        assert_eq!((deviation, grade), ("H", "7"));
+        assert_eq!(deviation.as_ptr(), text(0).as_ptr());
+        assert_eq!(grade.as_ptr(), text(2).as_ptr());
+    }
+
+    /// The reader finds what [`Exchange::get`](scx_p21::Exchange::get) finds, in one DATA section
+    /// and in several: the first definition of an id, and none of one that is not there.
+    #[test]
+    fn an_entity_is_found_as_the_exchange_finds_it() {
+        let point = |id: u64, x: usize| format!("#{id}=CARTESIAN_POINT('',({x}.,0.,0.));");
+        let sections: [&[&[u64]]; 3] = [&[], &[&[2, 5, 9]], &[&[5, 9], &[], &[2, 5], &[12, 9]]];
+        for ids in sections {
+            let section = |(k, ids): (usize, &&[u64])| {
+                let points: Vec<_> = ids.iter().map(|&id| point(id, k)).collect();
+                format!("DATA;\n{}\nENDSEC;\n", points.join("\n"))
+            };
+            let data: Vec<_> = ids.iter().enumerate().map(section).collect();
+            let file = format!(
+                "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+{}END-ISO-10303-21;
+",
+                data.concat()
+            );
+            let ex = scx_p21::parse(&file).unwrap().exchange;
+            assert_eq!(ex.sections.len(), ids.len());
+            let reader = Reader::new(&ex);
+            for id in 0..14 {
+                let (found, want) = (reader.find(id), ex.get(id));
+                assert_eq!(found, want, "#{id} of {ids:?}");
+                assert_eq!(want.is_some(), ids.iter().any(|s| s.contains(&id)));
+            }
+        }
     }
 }
