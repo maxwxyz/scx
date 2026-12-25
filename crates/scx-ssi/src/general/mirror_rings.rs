@@ -44,6 +44,25 @@
 //! past the resolution the pair is not this module's. A face's extent runs past its rim by what
 //! its own sharp lines were fitted to, a hundred-thousandth of a millimetre: that is held.
 //!
+//! # Tori as they are stored
+//!
+//! The second torus stands within `t` of the first's mirror image `B'` (`apart`), so their
+//! crossing is not the plane's curve. That there is one near a point `p` of that curve, and how
+//! near, is read from the sign of the distance to the second torus along a path on `A`. With `m` the
+//! height over `M` and `g = (rho - R)^2 + w^2 - r^2`, nothing on a torus and `s (2 r + s)` at the
+//! distance `s` from it, the two identities above give for every point of `A`
+//!
+//! `g_B' = -4 m H`, `H = d - 2 R (d - alpha (w_A + w_B') / 2) / (rho_A + rho_B')`,
+//!
+//! exactly, and on `M` itself `H = T`. `H` is the same at `m` and `-m`, so its slope on `M` is
+//! square to `n`. The path is `A`'s section by the plane of `n` and `A`'s normal at `p`: it leaves
+//! `p` at the angle `asin |T / r|` to `n`, and `H` changes along its length `x` by at most `|H'|
+//! |T / r| x + (|H''| + |H'| / k) x^2 / 2`, `1 / k` its curvature. Where that is at most `|T| / 10`,
+//! `|g_B'| >= 3.6 x |T|` at both ends, with opposite signs: at `x = 1.25 t r / (2 |T|)` the path's
+//! ends stand more than `t` off `B'` on its two sides, so the second torus is crossed between them.
+//! [`Mirror::across`] asks for that, with `|H'| <= R / q (1 + |N| / q)` and `|H''| <= 2 R / q^2 (1 +
+//! 1.5 |N| / q)`, `q` the hole's radius and `|N| <= d + r`; elsewhere no crossing is claimed.
+//!
 //! # Bounds
 //!
 //! A chord over `du` leaves its curve by at most `|p''| du^2 / 8`. With `G(u, v) = P cos v + Q sin
@@ -261,47 +280,111 @@ impl<'s> Mirror<'s> {
         up(1.1 * by_angle.max(2.0 * t * (big + small) / l))
     }
 
-    /// How far a point of the plane's curve at `u` can stand from the crossing of the tori as they
-    /// are stored. `apart` between them moves the crossing by that over the sine they cross at,
-    /// `2 |T| / r`; beside a place where they touch, by no more than the way along the curve to
-    /// where they cross plainly and what it is moved there. Nothing for an exact pair.
-    fn moved(&self, u: f64) -> f64 {
-        if self.apart == 0.0 {
-            return 0.0;
+    /// How far a point of the plane's curve at the signed `T = t` stands at most from a crossing of
+    /// the tori as they are stored, along the first of them; infinite where none is proved (module
+    /// docs, "Tori as they are stored").
+    fn across(&self, t: f64) -> f64 {
+        let (big, small) = (self.big, self.small);
+        // no crossing is sure where `T` is nothing to its own rounding
+        let t = (t.abs() - 4.0 * f64::EPSILON * (self.d + self.beta * big)).min(0.3 * small);
+        let hole = 0.98 * (big - small);
+        if !(t > 0.0 && hole > 0.0) {
+            return f64::INFINITY;
         }
-        let (d, big) = (self.d, self.beta * self.big);
-        let noise = 4.0 * f64::EPSILON * (d + big);
-        let across = |u: f64| {
-            // no crossing is sure where `T` is nothing to its own rounding
-            let t = ((d - big * fmath::cos(u)).abs() - noise).max(0.0);
-            self.apart * self.small / (2.0 * t)
-        };
-        let mut least = across(u);
-        let mut step = 1e-10;
-        while step < 0.1 {
-            let there = across(u - step).min(across(u + step));
-            least = least.min((self.big + 2.0 * self.small) * step + there);
-            step *= 1.5;
-        }
-        1.25 * least
+        let to = 1.25 * self.apart * small / (2.0 * t);
+        let n = 1.01 * (self.d + small) / hole;
+        let slope = big / hole * (1.0 + n);
+        let bend = 2.0 * big / (hole * hole) * (1.0 + 1.5 * n) + 1.1 * slope / small.min(hole);
+        let proved = to <= 0.01 * small.min(hole)
+            && slope * to <= 0.05 * small
+            && 0.5 * bend * to * to <= 0.05 * t;
+        if proved { to } else { f64::INFINITY }
     }
 
-    /// The most [`Self::moved`] is from `u0` to `u1`: at the place there nearest to where the tori
-    /// touch, `T = 0`, or come nearest to it. A span's ends do not tell it, for they can stand
-    /// well to either side of that place.
+    /// A bound on how far any point of the plane's curve from `u0` to `u1` stands from a crossing
+    /// of the tori as they are stored; 0 for an exact pair. Beside a place where the tori touch
+    /// that is no more than the way along the curve to where they cross plainly, and
+    /// [`Self::across`] there.
+    ///
+    /// `T` grows with `|u|`, so one step serves a whole range. From every `|u| >= at` a step `s`
+    /// outwards comes to `T(at + s)` or more, where that is past zero. From every `|u| <= at` one
+    /// of at most `at / 2` inwards comes to `|T(at - s)|` or more, where `T` there is short of
+    /// zero, and one of at most `at + s` outwards to `T(at + s)`. The range is parted where `T` is
+    /// zero as computed; the bounds hold wherever it is parted.
     fn moved_over(&self, u0: f64, u1: f64) -> f64 {
         if self.apart == 0.0 {
             return 0.0;
         }
+        let far = u0.abs().max(u1.abs());
+        let near = if u0.min(u1) <= 0.0 && u0.max(u1) >= 0.0 {
+            0.0
+        } else {
+            u0.abs().min(u1.abs())
+        };
+        let t = |u: f64| self.d - self.beta * self.big * fmath::cos(u);
+        let past = |u: f64| {
+            if t(u) > 0.0 {
+                self.across(t(u))
+            } else {
+                f64::INFINITY
+            }
+        };
+        let short = |u: f64| {
+            if t(u) < 0.0 {
+                self.across(t(u))
+            } else {
+                f64::INFINITY
+            }
+        };
+        let steps =
+            || core::iter::successors(Some(1e-10), |s| Some(1.5 * s)).take_while(|s| *s < 0.1);
+        let least = |a: f64, b: f64| a.min(b);
+        let outside = |at: f64| {
+            let by = |s: f64| self.speed(at + s) * s + past(at + s);
+            steps().map(by).fold(past(at), least)
+        };
+        let inside = |at: f64| {
+            let inwards = steps().take_while(|s| *s <= 0.5 * at);
+            let inwards = inwards.map(|s| self.speed(at) * s + short(at - s));
+            let outwards = steps().map(|s| self.speed(at + s) * (at + s) + past(at + s));
+            inwards.chain(outwards).fold(short(at), least)
+        };
         let c = self.d / (self.beta * self.big);
-        let at = if c < 1.0 {
+        let zero = if c < 1.0 {
             fmath::atan2((1.0 - c * c).sqrt(), c)
         } else {
             0.0
         };
-        let (lo, hi) = (u0.min(u1), u0.max(u1));
-        let most = |at: f64| self.moved(at.max(lo).min(hi));
-        most(at).max(most(-at))
+        let at = zero.max(near).min(far);
+        up(match (near < at, at < far) {
+            (true, true) => inside(at).max(outside(at)),
+            (false, true) => outside(at),
+            (true, false) => inside(at),
+            (false, false) => inside(at).min(outside(at)),
+        })
+    }
+
+    /// A bound on `|p'(u)|` where `|u|` is at most `most`, `rho + r |v'|`, and no less than `R + 2
+    /// r`; infinite where the curve may turn back.
+    fn speed(&self, most: f64) -> f64 {
+        if most >= FRAC_PI_2 {
+            return f64::INFINITY;
+        }
+        let (r, big, beta) = (self.small, self.big, self.beta);
+        let w = 8.0 * f64::EPSILON;
+        let (c, sine) = (fmath::cos(most) - w, fmath::sin(most) + w);
+        let t = (self.d - beta * big)
+            .abs()
+            .max((self.d - beta * big * c).abs());
+        let t = t + w * (self.d + big);
+        let p = beta * r * c.max(0.0);
+        let q = self.alpha * r;
+        let under = (p * p + q * q) * (1.0 - w) - t * t;
+        if under.is_nan() || under <= 0.0 {
+            return f64::INFINITY;
+        }
+        let rho = big + r;
+        up(rho + (r * beta * rho * sine / under.sqrt()).max(r))
     }
 
     /// A bound on `|p''(u)|` over the span from `u0` to `u1` (module docs); infinite where it may
@@ -341,7 +424,7 @@ impl<'s> Mirror<'s> {
 /// How far the points of the second torus stand at most from the mirror image of the first's, of
 /// the numbers as stored: 0 only where they mirror each other exactly. Where the tori touch, any
 /// difference at all can open the contact, and the way to the nearest crossing grows as its cube
-/// root ([`Mirror::moved`]): `8e-16` between two origins, less than their difference rounds to,
+/// root ([`Mirror::moved_over`]): `8e-16` between two origins, less than their difference rounds to,
 /// leaves no crossing within `1e-5`. So nothing is read from a rounded difference.
 ///
 /// `turn` times the second's `z` is to be the first's mirrored, and misses it by the length of the
@@ -580,4 +663,75 @@ pub(super) fn closed(
         cuts.push((vec![seg], Some([at, at + 1])));
     }
     traced(&pair, cuts, &ends, &[], [ae, be], [a, b])
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::float_cmp)]
+
+    use super::{Mirror, fmath};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Surface, Torus};
+
+    /// Between two places where the tori touch the way to a crossing is longest in the middle,
+    /// not at either of them: `T` is nothing to its own rounding all the way between. The bound over a
+    /// span holds at each of its points, read one by one: the least over steps to either side.
+    #[test]
+    fn the_way_to_a_crossing_is_bounded_between_two_touches() {
+        let torus = |o: Point3, z: Vec3, x: Vec3| {
+            let f = Frame::new(o, z, x).unwrap();
+            let (big, small) = (Length::from_mm(10.0), Length::from_mm(1.0));
+            Surface::Torus(Torus::new(f, big, small, Sense::Forward).unwrap())
+        };
+        let a = torus(Point3::new(10.0, 0.0, 0.0), Vec3::X, -Vec3::Z);
+        let b = torus(Point3::new(0.0, 0.0, 10.0), Vec3::Z, -Vec3::X);
+        let mut pair = Mirror::of(&a, &b, 5e-6).unwrap();
+        assert_eq!(pair.moved_over(-0.001, 0.001), 0.0);
+        pair.d = 50.0_f64.sqrt();
+        pair.beta = 10.0 / 200.0_f64.sqrt();
+        let one = |p: &Mirror<'_>, u: f64| {
+            let noise = 4.0 * f64::EPSILON * (p.d + p.beta * p.big);
+            let across = |u: f64| {
+                let t = (p.d - p.beta * p.big * fmath::cos(u)).abs() - noise;
+                p.apart * p.small / (2.0 * t.max(0.0))
+            };
+            let mut least = across(u);
+            let mut step = 1e-10;
+            while step < 0.1 {
+                let there = across(u - step).min(across(u + step));
+                least = least.min((p.big + 2.0 * p.small) * step + there);
+                step *= 1.5;
+            }
+            least
+        };
+        let (mut held, mut asked) = (0, 0);
+        for more in [0.0, 1.6e-14, 1e-13, 1e-10, 1e-7, 1e-4, -1e-13, -1e-7] {
+            for apart in [1.1e-22, 1e-18, 2e-15, 2e-14] {
+                pair.big = 10.0 + more;
+                pair.apart = apart;
+                for wide in [1e-8, 1e-6, 1e-4, 0.001, 0.01] {
+                    let over = pair.moved_over(-wide, wide);
+                    asked += 1;
+                    held += i32::from(over < 5e-6);
+                    for k in -50..=50 {
+                        let u = wide * f64::from(k) / 50.0;
+                        let at = one(&pair, u);
+                        assert!(
+                            over >= at,
+                            "{more:e} {apart:e} {wide:e}: {over:e}, {at:e} at {u:e}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(held > asked / 4, "{held} of {asked}");
+        (pair.big, pair.apart) = (10.000_000_000_000_016, 1.1e-22);
+        let over = pair.moved_over(-0.001, 0.001);
+        assert!(
+            (1.483_911_979_200_415_7e-6 / 1.25..4e-6).contains(&over),
+            "{over:e}"
+        );
+    }
 }

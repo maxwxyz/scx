@@ -163608,7 +163608,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   both faces' tube angles, and a round's face ends where `h` is zero, at its rim on the ball. The module's text has the derivation and the bounds.
 - **How equal.** Sizes and mirror to the rounding of copies (`rounding_of_copies`, 7e-14 mm at this size), read exactly from the numbers as
   stored (`stand_apart`): 0 only for a pair that is an exact mirror image. Where the tori touch, a difference of 8e-16 between the origins leaves
-  no crossing within 1e-5, so none is lost in a rounded subtraction. A pair further off, or one whose
+  no crossing within 1e-5, so none is lost in a rounded subtraction. The way to a crossing is bounded over each whole span
+  (`moved_over`), by fixed steps along the curve and a proof that the tori as stored cross there (`across`); where there is none the pair declines. A pair further off, or one whose
   rounding could move the line by more than the bar, is not the form's: it is marched, or refused by name before anything is cut.
 - **Only where they nearly touch** (`NEARLY`): the middle of the line crosses at a sine of 0.1 or less. The form's spans are bounded by their chords, hundreds of
   them on a line a few millimetres long; a steeper pair is the march's, as before the row, whose line has a few tens (PF8808). Read from the surfaces, before either is asked.
