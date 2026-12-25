@@ -65,10 +65,10 @@ Cause: `Limits::for_text` (`crates/scx-p21/src/parse.rs:146`) allows one paramet
 
 ## Checks
 
-At `5673306121e8acb9b807a681bcf70877b17ac9f2`:
+At `98e74447cb03eb62ec9397fc902a121d8eee5fa2`:
 
-- `scx-fuzz run --seconds 120 --seed 5`, the four targets side by side on 4 cores: `parse` 297,592 inputs, `import` 3,904, `pmi` 241,176, `rewrite` 2,462. One finding, the first above.
-- `cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml`: 10 passed. They cover that a panic, a stack overflow, an endless loop, too much memory and a broken rule are each noticed, that every seed is read, that the last input of a run is watched to its end, and that a run counts only its own findings.
+- `scx-fuzz run --seconds 120 --seed 6`, the four targets side by side on 4 cores: `parse` 179,224 inputs, `import` 7,496, `pmi` 129,745, `rewrite` 4,231. One finding, the first above.
+- `cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml`: 11 passed. They cover that a panic, a stack overflow, an endless loop, too much memory and a broken rule are each noticed, that every seed is read, that the last input of a run is watched to its end and none starts after the time, and that a run counts only its own findings. The three tests of the watch also passed 40 times in a row with 16 busy processes beside them on 4 cores.
 - `cargo clippy --manifest-path crates/scx-fuzz/Cargo.toml --all-targets -- -D warnings`: clean.
 - `cargo xtask lint`: passed. There was no pin checkout, so the derivation records were not compared.
 
@@ -86,4 +86,4 @@ At `73bfbdc0df938adee670a959988c572c5a98c339`, before the review:
 - `cargo test -p xtask -p scx-epoch`: 82 and 8 passed. Neither crate has changed since.
 - `python3 -m unittest discover -s .github/scripts -p 'test_*.py'`: passed.
 
-final: `5673306121e8acb9b807a681bcf70877b17ac9f2`
+final: `98e74447cb03eb62ec9397fc902a121d8eee5fa2`
