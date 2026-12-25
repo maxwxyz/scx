@@ -11,7 +11,7 @@ The importer gives a part one of its three descriptions and none of the user att
 **Attributes.** `scx_step::attributes::read(&Exchange, &Limits)` returns the attributes and a list of what is not among them, following the CAx-IF recommended practices for user defined attributes 1.8. It is a reader of the parsed file, as `material`, `validation` and `pmi` are. It needs no body and cannot fail, so it cannot stop an import.
 
 - The value is a text, an integer, a real, yes or no, or a measure with its quantity and unit.
-- Lengths and angles are in millimetres and radians, as the geometry is (0.02 in reads as 0.508 mm). Areas, volumes, masses and times are in mm², mm³, g and s. A unit whose size the file does not state, or whose SI prefix STEP does not define, is never taken for 1: the value stays as written, with the unit's name (`second^0.5` for a derived one). A value whose unit is there but cannot be read is listed, not returned without its unit. A value without a unit of its own is in the unit its context gives for that quantity.
+- Lengths and angles are in millimetres and radians, as the geometry is (0.02 in reads as 0.508 mm). Areas, volumes, masses and times are in mm², mm³, g and s. A unit whose size the file does not state, or whose SI prefix STEP does not define, is never taken for 1: the value stays as written, with the unit's name (`second^0.5` for a derived one). A value whose unit is there but cannot be read is listed, not returned without its unit. A value without a unit of its own is in the unit its context gives for that quantity. Where the type of a unit does not say what it measures, its dimension does. Where the context has none for the value, and one of its units cannot be read or might be the value's without saying so, the value is listed.
 - An attribute is on a part, an occurrence, faces, edges, vertices or bodies, or a PMI record. It carries the name of its group. A shape aspect or a PMI record of any subtype in AP242 is recognised, as a simple instance too. Where an aspect names an item that is not in the file, the attribute is listed, not returned on what is left.
 - Both written forms are read: the `GENERAL_PROPERTY` with its association, and the older `PROPERTY_DEFINITION` alone.
 - The default limits are 256 attributes for each part and 4,096 bytes for each text. What is over them is listed with its reason, as is an attribute without a value.
@@ -37,6 +37,8 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - **A shared value is read at most as often as the file has entities**, so that a small file cannot ask for a very large result.
 - **A material on one occurrence is returned as an attribute,** because no reader of materials takes it yet. Point 9 of the issue adds one.
 
+- **A context with several units that all say they are of the value's quantity and differ gives `Unit::Missing`,** with no entry in the list. The file names units there and does not say which one applies. The documentation of `Unit::Missing` says so. Where one of them only has the dimension of the quantity, the value is listed.
+
 ## Limits
 
 - Density, force, temperature and other quantities are returned in the file's unit, with its name.
@@ -46,7 +48,7 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 
 ## Tests
 
-`crates/scx-step/tests/attributes.rs`, 54 tests. The small files are written in the test, so no data file is added.
+`crates/scx-step/tests/attributes.rs`, 58 tests. The small files are written in the test, so no data file is added.
 
 - All 611 associations of the 17 NIST AP242 files end as an attribute or as an entry with a reason: 367 attributes, 56 PMI notes, 184 past the limit of one part and 4 on a geometric set the writing program keeps for itself. The expected numbers for each file come from a separate script that does not use this code. The test also compares with the counts the files state about themselves. It reads the files from `SCX_CORPUS_CACHE` and passes without them.
 - The three attributes of `nist_ctc_01` by name, value and target.
@@ -54,13 +56,14 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - Twelve units as a simple and as a complex instance side by side, each as the value's own unit, as its context's and for a number without a type. The same for conversion factors in three forms and for derived units without a stated size.
 - Derived units with fractional, large and many exponents by their name, and thirteen units that cannot be read, each value listed with the entity that is the reason.
 - Shape aspects of eight subtypes as simple and as complex instances, three more whose aspect attributes come after another supertype's, and six PMI records. Eight ways to name an entity that is not in the file, and a context that is missing or lacks the unit.
+- Units known only by their dimension, named and derived ones, each as the value's own and as its context's. 27 contexts with a value each: which unit it gets, when it has none, and when it is listed and with which entity.
 - 257 attributes give 256 and one listed. The same for a text of more than 4,096 bytes.
 - An attribute without a value is listed and the body imports.
 - Two occurrences with their designators and attributes, text outside ASCII in both encodings, each of the three descriptions alone, groups, both written forms, reference cycles.
 
 `scx-p21`: the formation's description, plane angle units, time units, simple units and measure items as conversion factors.
 
-**One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 208 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below. The other way round, with each of the 660 named units of the 33 files written as a simple instance, the attributes were the same too.
+**One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 252 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below. The other way round, with each of the 660 named units of the 33 files written as a simple instance, the attributes were the same too.
 
 ## Review findings
 
@@ -162,6 +165,22 @@ Found while fixing them, in the same commit:
 - Ten subtypes of PMI records, such as `COMMON_DATUM` and `GEOMETRIC_TOLERANCE_WITH_MODIFIERS`, were not recognised as simple instances either.
 - A missing representation of an aspect's shape, a missing aspect of a composite one, a missing shape of an aspect and a missing target of a tolerance were passed over in silence, as was a missing unit in a context that has no other for the value. All are `Reason::Dangling` now.
 
+### Eighth round
+
+**5052241576:** Correct, fixed in `a2bd3be8`. What a unit measures now follows from its dimensional exponents where neither its types nor its SI name nor its conversion factor says it. `CONTEXT_DEPENDENT_UNIT(#dims,'smoot')` with the dimensions of a length gives `LENGTH_MEASURE(2.)` the unit `smoot`, like the complex form. The same goes for a force or a temperature, and for a `CONVERSION_BASED_UNIT` whose factor has no type.
+
+**5052241579:** Correct, fixed in `a2bd3be8`. The dimension of a derived unit is the sum over all of its elements, with any exponent, and no longer has the bounds of the conversion. `metre^12 centimetre^-10` is of an area, and `newton metre^-2` of a pressure. The bounds of eight elements and exponents up to 9 are left only where a size is worked out.
+
+Both are one kind of gap, a unit that is there and dropped in silence, so the same commit closes the rest of it. Without a unit for the value, a unit of the context is listed as the reason when:
+
+- it, one of its elements or its dimensions is not in the file (`Reason::Dangling`) or cannot be read (`Reason::Unread`), or the context's list has an entry that is no reference;
+- it has no dimension, and the value is an angle, a solid angle, a ratio or of a type without a dimension;
+- it has a dimension that no measure of the schema has, and the value is a ratio or of a type without a dimension;
+- it is a temperature unit other than an SI one, and the value is in degrees Celsius;
+- two units differ and at least one is of the quantity only by its dimension.
+
+`Unit::Missing` without an entry is left for a context that names no unit for the quantity, and for the one case under "Decisions to look at". A unit whose type names the quantity goes before one that only has its dimension, so a `newton metre` does not disturb a `joule`. The code is in a module of its own, `attributes/measured.rs`. Each unit is looked through once, however many contexts and values share it.
+
 ## Merging
 
 This branch conflicts in `crates/scx-p21/src/units.rs` with https://github.com/tangency-labs/scx/pull/437 and https://github.com/tangency-labs/scx/pull/485, which give a unit with an undefined SI prefix no size as well. The version of https://github.com/tangency-labs/scx/pull/485 applies: there such a unit has no size for geometry either, and only a length unit that the context itself names is still read as 1000 mm, with a warning. Nothing of either branch is merged here. To resolve it:
@@ -183,18 +202,18 @@ Tried in a local merge of `fd61b886`, whose `units.rs` is that of the head, with
 
 ## Checks run
 
-**final: `6132dd61`**, based on `main` at `3e3dc89396`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `a2bd3be8`**, based on `main` at `3e3dc89396`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `6132dd61`:
+On `a2bd3be8`:
 
-- `scx-step`: the library's 154 tests, the 54 of `attributes` and the 60 of `write` passed, 0 failed.
+- `scx-step`: the library's 154 tests, the 58 of `attributes` and the 60 of `write` passed, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - The checks of complex and simple instances described under "Tests", run once: no difference in the NIST files.
 
-On `fd61b886`, two commits earlier, where the larger run was:
+On `fd61b886`, three commits earlier, where the larger run was:
 
 - `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 883 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
@@ -205,6 +224,6 @@ On `d65d1165`, two commits before that, where the whole tests ran last:
 - Whole tests of `scx-step`: 885 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 124 passed, 0 failed.
 
-The commits since `d65d1165` are `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71` and `6132dd61`, which change the attribute reader alone. The two long tests use neither.
+The commits since `d65d1165` are `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71`, `6132dd61` and `a2bd3be8`, which change the attribute reader alone. The two long tests use neither.
 
 On `41c4ec70`: `material::read` before and after this branch gave the same result on 40,000 small files made at random (8,190 materials), run once and not part of the branch. The NIST files state no material.
