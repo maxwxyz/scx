@@ -374,7 +374,7 @@ impl Reach {
 
 /// How far round its axis a face of a round surface goes, and for a sphere or torus how far
 /// from pole to pole or round the tube, in radians as the surface's element counts them;
-/// `None` for all the way, or where the kernel does not know the face's region.
+/// `None` for all the way.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Sweep {
     pub longitude: Option<[f64; 2]>,

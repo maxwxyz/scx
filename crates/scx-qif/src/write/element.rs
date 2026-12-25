@@ -83,6 +83,16 @@ impl El {
         self
     }
 
+    /// Whether every length and place in it is finite.
+    pub fn is_finite(&self) -> bool {
+        let own = match &self.text {
+            Text::Plain(_) => true,
+            Text::Length(x) => x.is_finite(),
+            Text::Point(p) => p.iter().all(|x| x.is_finite()),
+        };
+        own && self.children.iter().all(Self::is_finite)
+    }
+
     /// The list `name` of `children` with their count, `None` where there are none.
     pub fn list(name: &str, children: Vec<Self>) -> Option<Self> {
         (!children.is_empty()).then(|| {

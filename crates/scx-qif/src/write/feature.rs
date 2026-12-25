@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use scx_brep::Entity;
 use scx_step::pmi::{Item, On};
 
+use super::Omission;
 use super::document::{decimal, list, vector};
 use super::element::El;
 use super::geometry::{Curve, Shape, Sweep, V3, along, cross, distance, dot, minus};
@@ -26,13 +27,22 @@ use crate::error::{QifError, RequirementCause};
 /// What went wrong with one record.
 #[derive(Debug)]
 pub(super) enum Fault {
-    Record(RequirementCause),
+    /// It is left out, and the document goes on.
+    Omitted(Omission),
     Document(QifError),
+}
+
+pub(super) type Made<T> = Result<T, Fault>;
+
+impl From<Omission> for Fault {
+    fn from(o: Omission) -> Self {
+        Self::Omitted(o)
+    }
 }
 
 impl From<RequirementCause> for Fault {
     fn from(c: RequirementCause) -> Self {
-        Self::Record(c)
+        Self::Omitted(Omission::Wrong(c))
     }
 }
 
@@ -82,9 +92,9 @@ pub(super) enum Form {
     },
     Point(V3),
     OtherSurface,
-    /// With the normal of its plane, where it is an arc of a circle or ellipse.
+    /// With a point and the normal of its plane, where it is an arc of a circle or ellipse.
     OtherCurve {
-        normal: Option<V3>,
+        plane: Option<[V3; 2]>,
     },
 }
 
@@ -113,8 +123,17 @@ impl Round {
         };
         self.side == o.side
             && (self.diameter - o.diameter).abs() < SAME
-            && dot(self.axis, o.axis).abs() > 1.0 - SAME * SAME
+            && along_same(self.axis, o.axis)
             && off < SAME
+    }
+}
+
+impl Round {
+    /// A number that surfaces which are the same nearly share, and others seldom do: how far
+    /// its axis passes from the origin along a direction no part is likely to have, and its size.
+    fn mark(&self) -> f64 {
+        let foot = along(self.at, self.axis, -dot(self.at, self.axis));
+        dot(foot, [0.532_071, 0.311_437, 0.787_343]) + 0.618_034 * self.diameter
     }
 }
 
@@ -190,6 +209,18 @@ impl Form {
         matches!(
             self,
             Self::Sphere { latitude: None, .. } | Self::Torus { latitude: None, .. }
+        )
+    }
+
+    /// Whether it is of circular cross section, with a centre or axis for its place.
+    pub const fn is_round(&self) -> bool {
+        matches!(
+            self,
+            Self::Cylinder { .. }
+                | Self::Cone { .. }
+                | Self::Sphere { .. }
+                | Self::Torus { .. }
+                | Self::Circle { .. }
         )
     }
 
@@ -297,7 +328,7 @@ impl<'m> Features<'m> {
     }
 
     /// The numbers `on` was written under, at least one.
-    pub fn written(&self, on: On) -> Result<&[u32], Fault> {
+    pub fn written(&self, on: On) -> Made<&[u32]> {
         let entity = match on.item {
             Item::Face(f) | Item::Centre(f) => Entity::Face(f),
             Item::Edge(e) => Entity::Edge(e),
@@ -310,9 +341,10 @@ impl<'m> Features<'m> {
     }
 
     /// The shape and place of `on`.
-    pub fn form(&self, on: On) -> Result<Form, Fault> {
+    pub fn form(&self, on: On) -> Made<Form> {
         let missing = || Fault::from(RequirementCause::NotWritten { on });
-        let id = *self.written(on)?.first().ok_or_else(missing)?;
+        let written = self.written(on)?;
+        let id = *written.first().ok_or_else(missing)?;
         let m = self.model;
         match on.item {
             Item::Face(_) | Item::Centre(_) => {
@@ -326,7 +358,13 @@ impl<'m> Features<'m> {
                     .get(&f.what.surface)
                     .and_then(|k| m.surfaces.get(*k))
                     .ok_or_else(missing)?;
-                Ok(face_form(&s.1, f.what.turned, f.what.solid, &f.what.sweep))
+                // Material on both sides, in two solids, is on neither.
+                let one_sided = f.what.solid && written.len() == 1;
+                let form = face_form(&s.1, f.what.turned, one_sided, f.what.sweep);
+                if matches!(on.item, Item::Centre(_)) && !matches!(form, Form::Cylinder { .. }) {
+                    return Err(RequirementCause::NotACylinder { on }.into());
+                }
+                Ok(form)
             }
             Item::Edge(_) => {
                 let c = self
@@ -348,9 +386,9 @@ impl<'m> Features<'m> {
                         diameter: 2.0 * radius,
                     },
                     Curve::Arc { frame, .. } | Curve::Ellipse { frame, .. } => Form::OtherCurve {
-                        normal: Some(frame.z),
+                        plane: Some([frame.origin, frame.z]),
                     },
-                    Curve::Nurbs { .. } => Form::OtherCurve { normal: None },
+                    Curve::Nurbs { .. } => Form::OtherCurve { plane: None },
                 })
             }
             Item::Vertex(_) => {
@@ -367,7 +405,7 @@ impl<'m> Features<'m> {
     }
 
     /// The feature of `items` taken together.
-    pub fn one(&mut self, ids: &mut Ids, items: &[On]) -> Result<u32, Fault> {
+    pub fn one(&mut self, ids: &mut Ids, items: &[On]) -> Made<u32> {
         let each = self.each(ids, items)?;
         if let [one] = each.as_slice() {
             return Ok(*one);
@@ -385,22 +423,18 @@ impl<'m> Features<'m> {
 
     /// The features of `items`, in the order of their first items: one for each item, or for
     /// items that join.
-    pub fn each(&mut self, ids: &mut Ids, items: &[On]) -> Result<Vec<u32>, Fault> {
-        let mut parts: Vec<(Vec<On>, Vec<Form>)> = Vec::new();
-        for on in key(items) {
-            let form = self.form(on)?;
-            match parts
-                .iter_mut()
-                .find(|(_, f)| f.first().is_some_and(|f| f.joins(&form)))
-            {
-                Some((on_all, forms)) => {
-                    on_all.push(on);
-                    forms.push(form);
-                }
-                None => parts.push((vec![on], vec![form])),
-            }
+    pub fn each(&mut self, ids: &mut Ids, items: &[On]) -> Made<Vec<u32>> {
+        // As given: the key of a cylinder's axis is the cylinder.
+        for on in items {
+            self.form(*on)?;
         }
-        if parts.is_empty() {
+        let all = key(items);
+        let forms: Vec<Form> = all.iter().map(|on| self.form(*on)).collect::<Made<_>>()?;
+        let parts = pieces(&forms).into_iter().map(|p| -> (Vec<On>, Vec<Form>) {
+            let one = |k: usize| Some((*all.get(k)?, *forms.get(k)?));
+            p.into_iter().filter_map(one).unzip()
+        });
+        if all.is_empty() {
             return Err(RequirementCause::NoItems.into());
         }
         let mut out = Vec::new();
@@ -417,7 +451,7 @@ impl<'m> Features<'m> {
         Ok(out)
     }
 
-    fn feature(&mut self, ids: &mut Ids, on: Vec<On>, form: &Form) -> Result<u32, Fault> {
+    fn feature(&mut self, ids: &mut Ids, on: Vec<On>, form: &Form) -> Made<u32> {
         if let Some(id) = self.known.get(&on) {
             return Ok(*id);
         }
@@ -443,7 +477,7 @@ impl<'m> Features<'m> {
         definition: El,
         nominal: &str,
         rest: impl FnOnce(El) -> El,
-    ) -> Result<u32, Fault> {
+    ) -> Made<u32> {
         let (d, n) = (ids.next()?, ids.next()?);
         self.definitions.push(definition.id(d));
         let e = El::new(nominal)
@@ -454,6 +488,40 @@ impl<'m> Features<'m> {
         self.known.insert(key, n);
         Ok(n)
     }
+}
+
+/// The places in `forms` of those that are pieces of one feature, by the first of each.
+fn pieces(forms: &[Form]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    // The first piece of each, by one number that is nearly the same for all that join: only
+    // those near in it are compared, so many holes do not cost their square.
+    let mut near: BTreeMap<(i64, usize), &Form> = BTreeMap::new();
+    let cell = forms.iter().filter_map(Form::round).fold(SAME, |most, r| {
+        // Two axes that count as one may lean by 1.5 `SAME`, and so be apart as much for each mm
+        // they are away.
+        most.max(8.0 * SAME * (1.0 + distance(r.at, [0.0; 3]) + r.diameter))
+    });
+    for (k, form) in forms.iter().enumerate() {
+        let Some(round) = form.round() else {
+            out.push(vec![k]);
+            continue;
+        };
+        // Past the range of `i64` all are in one cell, and compared.
+        #[allow(clippy::cast_possible_truncation)]
+        let at = (round.mark() / cell).floor() as i64;
+        let first = near
+            .range((at.saturating_sub(1), 0)..=(at.saturating_add(1), usize::MAX))
+            .filter(|(_, f)| f.joins(form))
+            .map(|((_, part), _)| *part)
+            .min();
+        if let Some(part) = first.and_then(|p| out.get_mut(p)) {
+            part.push(k);
+        } else {
+            near.insert((at, out.len()), form);
+            out.push(vec![k]);
+        }
+    }
+    out
 }
 
 /// `items` in order, each once, a cylinder's axis as the cylinder: a feature's place is its axis.
@@ -475,7 +543,13 @@ fn key(items: &[On]) -> Vec<On> {
 
 /// `turned` as the model has it: the material is on the side the surface's own normal points
 /// to. A sheet has no material.
-fn face_form(s: &Shape, turned: bool, solid: bool, sweep: &Sweep) -> Form {
+fn face_form(s: &Shape, turned: bool, solid: bool, sweep: Option<Sweep>) -> Form {
+    // How far round it goes is not known, and to say nothing says all the way.
+    let sweep = match (sweep, s) {
+        (Some(sweep), _) => sweep,
+        (None, Shape::Plane { .. } | Shape::Nurbs { .. }) => Sweep::default(),
+        (None, _) => return Form::OtherSurface,
+    };
     let side = match (solid, turned) {
         (false, _) => "NOT_APPLICABLE",
         (true, true) => "INTERNAL",
@@ -680,41 +754,72 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
     }
 }
 
-/// The normal of the one plane the curves `forms` say they lie in or along: that of a circle or
-/// arc among them, which every other one is square to or shares. `None` where they say none.
+/// The normal of the one plane the curves `forms` lie in: that of a circle or arc among them, with
+/// every other one in it. `None` where none says it, or they lie in several.
 pub(super) fn plane_of(forms: &[Form]) -> Option<V3> {
-    let normal = |f: &Form| match f {
-        Form::Circle { normal, .. } => Some(*normal),
-        Form::OtherCurve { normal } => *normal,
+    let plane = |f: &Form| match f {
+        Form::Circle { centre, normal, .. } => Some([*centre, *normal]),
+        Form::OtherCurve { plane } => *plane,
         _ => None,
     };
-    let n = forms.iter().find_map(normal)?;
+    let [at, n] = forms.iter().find_map(plane)?;
+    let on = |p: V3| dot(minus(p, at), n).abs() < SAME;
     let fits = |f: &Form| match f {
-        Form::Line { ends: [a, b] } => dot(minus(*b, *a), n).abs() < SAME,
-        f => normal(f).is_some_and(|m| dot(m, n).abs() > 1.0 - SAME * SAME),
+        Form::Line { ends: [a, b] } => on(*a) && on(*b),
+        f => plane(f).is_some_and(|[p, m]| on(p) && along_same(m, n)),
     };
     forms.iter().all(fits).then_some(n)
 }
 
-/// Whether a distance between `a` and `b` runs along one direction, and which: a plane's
-/// normal, or square to two parallel axes.
-pub(super) fn direction(a: &Form, b: &Form) -> Option<V3> {
-    match (a, b) {
-        (Form::Plane { normal: n, .. }, Form::Plane { normal: m, .. }) => {
-            (dot(*n, *m).abs() > 1.0 - SAME * SAME).then_some(*n)
-        }
-        (Form::Plane { normal: n, .. }, _) | (_, Form::Plane { normal: n, .. }) => Some(*n),
-        (Form::Cylinder { round: a, .. }, Form::Cylinder { round: b, .. }) => {
-            if distance(cross(a.axis, b.axis), [0.0; 3]) > SAME {
-                return None;
-            }
-            let d = minus(b.at, a.at);
-            let square = along(d, a.axis, -dot(d, a.axis));
-            let l = distance(square, [0.0; 3]);
-            (l > SAME).then(|| square.map(|x| x / l))
-        }
+/// Whether two unit vectors run along one line.
+fn along_same(a: V3, b: V3) -> bool {
+    dot(a, b).abs() > 1.0 - SAME * SAME
+}
+
+/// The one direction a distance between the features `from` and `to` runs along, whichever of
+/// their items come first: the normal of planes at one or both ends that are all parallel, with
+/// every axis and line square to it; or square to parallel axes, one at each end. `None` where
+/// they do not say one.
+pub(super) fn direction(from: &[Form], to: &[Form]) -> Option<V3> {
+    let both = || from.iter().chain(to);
+    let normal = both().find_map(|f| match f {
+        Form::Plane { normal, .. } => Some(*normal),
         _ => None,
+    });
+    if let Some(n) = normal {
+        let square = |v: V3| dot(v, n).abs() < SAME;
+        let fits = both().all(|f| match f {
+            Form::Plane { normal, .. } => along_same(*normal, n),
+            Form::Cylinder { round, .. } | Form::Cone { round, .. } => square(round.axis),
+            Form::Line { ends: [a, b] } => square(minus(*b, *a).map(|x| x / distance(*a, *b))),
+            _ => true,
+        });
+        return fits.then_some(n);
     }
+    // The axis all of one end lie on.
+    let axis = |of: &[Form]| -> Option<Round> {
+        let round = |f: &Form| match f {
+            Form::Cylinder { round, .. } => Some(*round),
+            _ => None,
+        };
+        let first = round(of.first()?)?;
+        let same = |r: Round| {
+            let d = minus(r.at, first.at);
+            let off = along(d, first.axis, -dot(d, first.axis));
+            along_same(r.axis, first.axis) && distance(off, [0.0; 3]) < SAME
+        };
+        of.iter()
+            .all(|f| round(f).is_some_and(same))
+            .then_some(first)
+    };
+    let (a, b) = (axis(from)?, axis(to)?);
+    if !along_same(a.axis, b.axis) {
+        return None;
+    }
+    let d = minus(b.at, a.at);
+    let square = along(d, a.axis, -dot(d, a.axis));
+    let l = distance(square, [0.0; 3]);
+    (l > SAME).then(|| square.map(|x| x / l))
 }
 
 #[cfg(test)]
@@ -832,5 +937,72 @@ mod tests {
         round.side = "INTERNAL";
         round.diameter = 6.1;
         assert!(!a.joins(&Form::Cylinder { round, length }));
+    }
+    /// Curves in one plane have its normal; two rims of one hole, one above the other, have none,
+    /// nor has a line beside the plane.
+    #[test]
+    fn curves_in_two_parallel_planes_have_no_plane() {
+        let rim = |z: f64| Form::Circle {
+            centre: [1.0, 2.0, z],
+            normal: [0.0, 0.0, 1.0],
+            diameter: 4.0,
+        };
+        let arc = |z: f64| Form::OtherCurve {
+            plane: Some([[5.0, 2.0, z], [0.0, 0.0, -1.0]]),
+        };
+        let line = |a: f64, b: f64| Form::Line {
+            ends: [[0.0, 0.0, a], [9.0, 0.0, b]],
+        };
+        let up = Some([0.0, 0.0, 1.0]);
+        assert_eq!(plane_of(&[rim(3.0), arc(3.0), line(3.0, 3.0)]), up);
+        assert_eq!(plane_of(&[rim(3.0), rim(4.0)]), None);
+        assert_eq!(plane_of(&[rim(3.0), arc(4.0)]), None);
+        assert_eq!(plane_of(&[rim(3.0), line(4.0, 4.0)]), None);
+        assert_eq!(plane_of(&[rim(3.0), line(3.0, 4.0)]), None);
+        assert_eq!(plane_of(&[line(3.0, 3.0)]), None);
+    }
+
+    /// A distance's direction is that of its ends as a whole, not of whichever items come first.
+    #[test]
+    fn the_direction_of_a_distance_does_not_hang_on_the_order_of_its_items() {
+        let plane = |normal: V3| Form::Plane {
+            at: [0.0; 3],
+            normal,
+        };
+        let (down, up) = (plane([0.0, 0.0, -1.0]), plane([0.0, 0.0, 1.0]));
+        let left = plane([-1.0, 0.0, 0.0]);
+        assert_eq!(direction(&[down], &[up]), Some([0.0, 0.0, -1.0]));
+        for from in [[down, left], [left, down]] {
+            assert_eq!(direction(&from, &[up]), None);
+            assert_eq!(direction(&[up], &from), None);
+        }
+        let pin = |x: f64, z: f64| wall([x, 0.0, z], 1.0, 4.0, None);
+        assert_eq!(direction(&[left], &[pin(3.0, 0.0)]), Some([-1.0, 0.0, 0.0]));
+        // Along a hole's axis there is no distance to it.
+        assert_eq!(direction(&[down], &[pin(3.0, 0.0)]), None);
+        let two = [pin(3.0, 0.0), pin(3.0, 9.0)];
+        assert_eq!(direction(&two, &[pin(8.0, 1.0)]), Some([1.0, 0.0, 0.0]));
+        let apart = [pin(3.0, 0.0), pin(4.0, 0.0)];
+        assert_eq!(direction(&apart, &[pin(8.0, 1.0)]), None);
+    }
+
+    /// 100,000 holes in rows, each in two halves far apart in the list: every half finds its
+    /// other one, without comparing each with each.
+    #[test]
+    fn many_holes_find_their_halves() {
+        let n = 50_000_u32;
+        let half = |k: u32, turn: [f64; 2]| {
+            let at = [f64::from(k % 250) * 10.0, f64::from(k / 250) * 10.0, 0.0];
+            wall(at, 1.0, 4.0, Some(turn))
+        };
+        let forms: Vec<Form> = (0..n)
+            .map(|k| half(k, [0.0, PI]))
+            .chain((0..n).map(|k| half(k, [PI, TAU])))
+            .collect();
+        let parts = pieces(&forms);
+        assert_eq!(parts.len(), n as usize);
+        for (k, p) in parts.iter().enumerate() {
+            assert_eq!(p.as_slice(), [k, k + n as usize]);
+        }
     }
 }

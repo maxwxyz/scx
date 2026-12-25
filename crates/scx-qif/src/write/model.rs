@@ -43,7 +43,7 @@ use crate::error::QifError;
 use crate::uuid::Uuid;
 
 /// The numbers of a document's elements (`QIFIdType`), from 1.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Ids(u32);
 
 impl Ids {
@@ -90,7 +90,8 @@ pub(super) struct FaceOut {
     pub turned: bool,
     /// Whether it bounds a solid.
     pub solid: bool,
-    pub sweep: Sweep,
+    /// `None` where the kernel does not know the face's region.
+    pub sweep: Option<Sweep>,
 }
 
 pub(super) struct ShellOut {
@@ -409,7 +410,7 @@ impl<'m, 's> Item<'m, 's> {
         let sweep = face
             .uv_extent()
             .or_else(|| face.uv_box())
-            .map_or_default(|uv| geometry::sweep(face.surface(), &shape, uv));
+            .map(|uv| geometry::sweep(face.surface(), &shape, uv));
         let surface = self.ids.next()?;
         self.m.surfaces.push((surface, shape));
         let mut written = Vec::with_capacity(loops.len());

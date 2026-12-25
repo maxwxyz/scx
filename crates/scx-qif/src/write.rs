@@ -5,16 +5,17 @@ mod document;
 mod element;
 mod feature;
 mod geometry;
+mod limits;
 mod model;
 mod requirements;
 mod xml;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
-use scx_step::pmi::{Location, On, Pmi, Record, Size};
+use scx_step::pmi::{On, Pmi, Record};
 use scx_step::write::Provenance;
 
-use crate::error::{LeftOut, LostIdentifier, NoElement, QifError};
+use crate::error::{LeftOut, LostIdentifier, LostRequirement, NoElement, Omission, QifError};
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
 use model::{Ids, Model};
@@ -213,34 +214,6 @@ pub struct Mark {
     pub uuid: Option<Uuid>,
 }
 
-/// Why a requirement is not in the document: QIF has no element for it, or for a part of it
-/// without which it would say something else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Omission {
-    /// A size QIF has no characteristic for: those of a torus.
-    Size(Size),
-    /// A distance that is not measured straight, or to a side of a circular feature.
-    Location(Location),
-    /// An ISO 286 class on anything but a diameter.
-    Fit,
-    /// A material modifier on a kind of tolerance that has none in QIF.
-    Material,
-    /// A zone shape the kind of tolerance does not have in QIF, or one that is not known.
-    Zone,
-    /// Datums on a form tolerance.
-    Datums,
-    /// A line profile that is not on circles or arcs in one plane: QIF asks for the plane the
-    /// profile is taken in, and the record does not say it.
-    SectionPlane,
-    /// Frames under a frame that are not QIF's composite segments: of another kind, on other
-    /// items, more than one below a frame, or too many.
-    Composite,
-    /// A datum target that is not a placed shape, an area of faces, or one straight or
-    /// circular edge.
-    Target,
-}
-
 /// A body of a part.
 #[derive(Clone, Copy, Debug)]
 pub struct Body<'a> {
@@ -308,8 +281,6 @@ pub struct Written {
     /// Every requirement written and its number: a datum's definition, a datum target, and for
     /// a dimension or tolerance its characteristic's nominal.
     pub requirements: Vec<(Record, u32)>,
-    /// The requirements that are not in the document, and why.
-    pub omitted: Vec<(Record, Omission)>,
 }
 
 impl Written {
@@ -355,8 +326,11 @@ impl Written {
 /// - A body that is not certified is written and says so: in the header's `Description`, after
 ///   the caller's, in the lines [`Provenance::read`] reads back.
 /// - An identifier whose entity QIF has no element for is left out and listed
-///   ([`Written::left_out`]); [`Written::refusing_left_out`] refuses instead. The shape is
-///   written whole or not at all.
+///   ([`Written::left_out`]), and so is a requirement that QIF cannot say, that is wrong in
+///   itself, or that would say something else without another left out ([`Omission`]).
+///   [`Written::refusing_left_out`] refuses instead. The shape is written whole or not at all.
+/// - A tolerance in inches allows no less than the one given: where its rounded numbers would, a
+///   limit is moved outward by a few units of their last digit.
 /// - The text depends on the arguments alone.
 ///
 /// `cx` serves the volume sign that tells a solid's outer shell from its voids', and its stop
@@ -368,8 +342,8 @@ impl Written {
 /// write: a shell of wires or lone vertices, a surface or curve with no form here (a procedural
 /// surface, a torus that meets itself, a parabola or hyperbola), or a value that is not finite;
 /// [`QifError::NoSuchEntity`] and [`QifError::TwoIdentifiers`] for a wrong list of identifiers;
-/// [`QifError::Requirement`] for a requirement that is wrong in itself or on an item that is not
-/// written; [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold;
+/// [`QifError::NoSuchRecord`] and [`QifError::MarkedTwice`] for a wrong list of marks;
+/// [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold;
 /// [`QifError::Cancelled`] once the stop is set.
 pub fn write(
     document: &Uuid,
@@ -398,7 +372,8 @@ pub fn write(
     if model.faces.is_empty() {
         return Err(QifError::Nothing);
     }
-    let sections = requirements::sections(&model, &mut ids, &part.requirements)?;
+    let sections =
+        requirements::sections(&model, &mut ids, &part.requirements, header.unit, cx.stop)?;
     let text = document::document(&document::Document {
         stop: cx.stop,
         uuid: document,
@@ -410,19 +385,18 @@ pub fn write(
         model: &model,
         requirements: &sections,
     })?;
-    let left_out = left_out(part, &model.entities);
+    let left_out = left_out(part, &model.entities, sections.left_out);
     Ok(Written {
         text,
         provenance,
         left_out,
         entities: model.entities,
         requirements: sections.numbers,
-        omitted: sections.omitted,
     })
 }
 
-/// The identifiers of entities that `written` does not have.
-fn left_out(part: &Part<'_>, written: &[EntityId]) -> LeftOut {
+/// The identifiers of entities that `written` does not have, and `requirements`.
+fn left_out(part: &Part<'_>, written: &[EntityId], requirements: Vec<LostRequirement>) -> LeftOut {
     let written: std::collections::BTreeSet<(usize, Entity)> =
         written.iter().map(|e| (e.body, e.entity)).collect();
     let lost = part.bodies.iter().enumerate().flat_map(|(body, b)| {
@@ -430,6 +404,7 @@ fn left_out(part: &Part<'_>, written: &[EntityId]) -> LeftOut {
         given.map(move |entity| (body, entity))
     });
     LeftOut {
+        requirements,
         identifiers: lost
             .filter(|at| !written.contains(at))
             .map(|(body, entity)| LostIdentifier {

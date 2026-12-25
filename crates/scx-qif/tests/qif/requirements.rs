@@ -92,7 +92,7 @@ impl Plate {
     /// The document of `pmi`, all of it written. The one in inches says the same.
     fn all(&self, name: &str, pmi: Pmi<On>) -> Node {
         let w = self.write(of(pmi.clone())).unwrap();
-        assert_eq!(w.omitted, []);
+        assert!(w.left_out().is_empty(), "{:?}", w.left_out());
         let mm = Node::read(&kept(name, certified(w)));
         let w = self.write_in(LengthUnit::Inch, of(pmi)).unwrap();
         let inch = Node::read(&kept(&format!("inch_{name}"), certified(w)));
@@ -102,9 +102,30 @@ impl Plate {
         mm
     }
 
-    /// Why `pmi` is refused.
-    fn refused(&self, pmi: Pmi<On>) -> QifError {
-        self.write(of(pmi)).unwrap_err()
+    /// The document of `pmi` and why each record left out of it is not there.
+    fn left(&self, pmi: Pmi<On>) -> (String, Vec<(Record, Omission)>) {
+        let w = self.write(of(pmi)).unwrap();
+        let left = &w.left_out().requirements;
+        let left = left.iter().map(|l| (l.record, l.why)).collect();
+        (certified(w), left)
+    }
+
+    /// The one name of what is wrong in `pmi`; the strict choice refuses it.
+    fn wrong(&self, pmi: Pmi<On>) -> &'static str {
+        let e = self.write(of(pmi.clone())).unwrap().refusing_left_out();
+        let e = e.unwrap_err();
+        assert_eq!((e.name(), e.kind()), ("qif_left_out", ErrorKind::Refused));
+        let causes: Vec<_> = self
+            .left(pmi)
+            .1
+            .into_iter()
+            .filter_map(|(_, why)| match why {
+                Omission::Wrong(cause) => Some(cause.name()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(causes.len(), 1, "{causes:?}");
+        causes[0]
     }
 }
 
@@ -361,7 +382,7 @@ fn a_zero_tolerance_at_a_material_condition_is_written() {
         (f64::NAN, 0.0),
         (f64::INFINITY, 0.0),
     ] {
-        assert_eq!(p.refused(zero(value, lower)).name(), "qif_value");
+        assert_eq!(p.wrong(zero(value, lower)), "qif_value");
     }
 }
 
@@ -905,7 +926,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
     let top_edge = bodies::edge_at(&p.body, [40.0, 15.0, 10.0]);
     let foot = bodies::edge_at(&p.body, [40.0, 15.0, 0.0]);
     let pmi = Pmi {
-        datums: vec![datum("A", vec![p.bottom])],
+        datums: vec![datum("A", vec![p.bottom]), datum("B", vec![p.top])],
         dimensions: vec![
             size(Size::ToroidalMajorRadius, vec![p.hole], 4.0),
             fit,
@@ -913,17 +934,20 @@ fn what_qif_cannot_say_is_named_and_not_written() {
         ],
         tolerances: vec![round, flat, form, mixed, section, vague],
         targets: vec![Target {
-            datum: "A".to_owned(),
+            datum: "B".to_owned(),
             id: "1".to_owned(),
             kind: TargetKind::Curve(vec![edge(top_edge), edge(foot)]),
         }],
         ..Pmi::default()
     };
     let w = p.write(of(pmi)).unwrap();
+    let left: Vec<_> = w.left_out().requirements.clone();
+    assert_eq!(left[3].items, [p.hole, p.left]);
+    let left: Vec<_> = left.iter().map(|l| (l.record, l.why)).collect();
     assert_eq!(
-        w.omitted,
+        left,
         [
-            (Record::Target(0), Omission::Target),
+            (Record::Datum(1), Omission::NoTarget),
             (
                 Record::Dimension(0),
                 Omission::Size(Size::ToroidalMajorRadius)
@@ -936,6 +960,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
             (Record::Tolerance(3), Omission::Composite),
             (Record::Tolerance(4), Omission::SectionPlane),
             (Record::Tolerance(5), Omission::Zone),
+            (Record::Target(0), Omission::Target),
         ]
     );
     assert_eq!(w.requirements.len(), 1);
@@ -946,7 +971,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
 }
 
 #[test]
-fn a_requirement_that_is_wrong_is_refused_by_name() {
+fn a_requirement_that_is_wrong_is_left_out_by_name() {
     let p = Plate::new();
     let datums = || vec![datum("A", vec![p.bottom])];
     let with = |d: Dimension<On>| Pmi {
@@ -990,6 +1015,47 @@ fn a_requirement_that_is_wrong_is_refused_by_name() {
         }],
         ..Pmi::default()
     };
+    let twice = [plain("A"), plain("A")]
+        .into_iter()
+        .flat_map(|c| c.0)
+        .collect();
+    let mut basic = size(Size::Diameter, vec![p.hole], 8.0);
+    basic.qualifier = Some(Qualifier::Theoretical);
+    basic.limits = Some(Limits::Deviations {
+        upper: 0.1,
+        lower: -0.1,
+    });
+    let mut patterned = dimension(
+        Measured::Pattern {
+            size: Size::Diameter,
+            features: vec![vec![p.hole], vec![p.round]],
+        },
+        8.0,
+    );
+    patterned.datum = Some("B".to_owned());
+    let turned = |value: f64| {
+        let (from, to) = (vec![p.left], vec![p.front]);
+        dimension(Measured::Angle { from, to }, value)
+    };
+    let Item::Face(top) = p.top.item else {
+        unreachable!()
+    };
+    let middle = On {
+        body: 0,
+        item: Item::Centre(top),
+    };
+    let bare = Pmi {
+        tolerances: vec![tolerance(ToleranceKind::Parallelism, vec![p.top], 0.1)],
+        ..Pmi::default()
+    };
+    let called = |name: &str| {
+        let mut t = tolerance(ToleranceKind::Flatness, vec![p.top], 0.1);
+        t.name = name.to_owned();
+        Pmi {
+            tolerances: vec![t],
+            ..Pmi::default()
+        }
+    };
     let cases: Vec<(Pmi<On>, &str)> = vec![
         (with(size(Size::Diameter, vec![], 8.0)), "qif_no_items"),
         (
@@ -1005,7 +1071,18 @@ fn a_requirement_that_is_wrong_is_refused_by_name() {
         (with(fit), "qif_fit"),
         (framed(vec![plain("Z")]), "qif_unknown_datum"),
         (framed(vec![plain("A"); 4]), "qif_too_many_datums"),
-        (framed(vec![Compartment(vec![])]), "qif_unknown_datum"),
+        (framed(vec![Compartment(vec![])]), "qif_compartment"),
+        (framed(vec![Compartment(twice)]), "qif_compartment"),
+        (with(basic), "qif_basic_toleranced"),
+        (with(patterned), "qif_datum_not_on_a_size"),
+        (with(turned(90.0)), "qif_value"),
+        (with(turned(0.0)), "qif_value"),
+        (
+            with(size(Size::Diameter, vec![middle], 8.0)),
+            "qif_not_a_cylinder",
+        ),
+        (bare, "qif_needs_datum"),
+        (called("a\u{1}b"), "qif_text"),
         (
             Pmi {
                 datums: vec![datum("A B", vec![p.bottom])],
@@ -1025,25 +1102,27 @@ fn a_requirement_that_is_wrong_is_refused_by_name() {
         (moving([f64::INFINITY, 0.0, 1.0]), "qif_direction"),
     ];
     for (pmi, name) in cases {
-        let e = p.refused(pmi);
-        assert_eq!((e.name(), e.kind()), (name, ErrorKind::Refused));
+        assert_eq!(p.wrong(pmi), name);
     }
     let mark = |k| Mark {
         record: Record::Datum(k),
         designator: String::new(),
         uuid: None,
     };
-    for (marks, cause) in [
-        (vec![mark(1)], RequirementCause::NoSuchRecord),
-        (vec![mark(0), mark(0)], RequirementCause::MarkedTwice),
+    let record = Record::Datum;
+    for (marks, why) in [
+        (vec![mark(1)], QifError::NoSuchRecord { record: record(1) }),
+        (
+            vec![mark(0), mark(0)],
+            QifError::MarkedTwice { record: record(0) },
+        ),
     ] {
-        let record = marks[0].record;
         let pmi = Pmi {
             datums: datums(),
             ..Pmi::default()
         };
         let e = p.write(Requirements { pmi, marks }).unwrap_err();
-        assert_eq!(e, QifError::Requirement { record, cause });
+        assert_eq!(e, why);
     }
 }
 
@@ -1104,4 +1183,237 @@ fn round_faces_have_their_measures() {
         }
         assert!(n.find("LatitudeLongitudeSweep").is_none());
     }
+}
+
+/// A point target of the datum `A` on the plate's bottom.
+fn point_target(p: &Plate, id: &str, shape: TargetShape) -> Target<On> {
+    Target {
+        datum: "A".to_owned(),
+        id: id.to_owned(),
+        kind: TargetKind::Placed {
+            shape,
+            at: frame([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            on: vec![p.bottom],
+            movable: None,
+        },
+    }
+}
+
+/// What would say something else without a record left out goes with it, by name, and the
+/// document is the one of the records that are left, to the letter.
+#[test]
+fn what_rests_on_a_record_left_out_goes_with_it() {
+    let p = Plate::new();
+    let to = |letters: &str| {
+        let mut t = tolerance(ToleranceKind::Parallelism, vec![p.top], 0.1);
+        t.datums = vec![plain(letters)];
+        t
+    };
+    let flat = || tolerance(ToleranceKind::Flatness, vec![p.top], 0.05);
+    let (point, none) = (TargetShape::Point, TargetShape::Line { length: 0.0 });
+    let bad = Omission::Wrong(RequirementCause::Value { value: 0.0 });
+    let sized = |letters: &str, s: Size| {
+        let mut d = size(s, vec![p.hole], 8.0);
+        d.datum = Some(letters.to_owned());
+        d
+    };
+    let a = || datum("A", vec![p.bottom]);
+    // One target of two is left: the datum stays with it, the tolerance to the datum goes.
+    let some = Pmi {
+        datums: vec![a()],
+        targets: vec![point_target(&p, "1", point), point_target(&p, "2", none)],
+        tolerances: vec![to("A"), flat()],
+        ..Pmi::default()
+    };
+    let some_left = Pmi {
+        targets: vec![point_target(&p, "1", point)],
+        tolerances: vec![flat()],
+        ..some.clone()
+    };
+    // No target is left: the whole bottom is not the datum.
+    let none_left = Pmi {
+        targets: vec![point_target(&p, "2", none)],
+        ..some.clone()
+    };
+    // A size with no characteristic takes the datum it states along, but not one that a record
+    // states too.
+    let ring = Pmi {
+        dimensions: vec![sized("B", Size::ToroidalMajorRadius)],
+        tolerances: vec![to("B"), flat()],
+        ..Pmi::default()
+    };
+    let stated = Pmi {
+        datums: vec![datum("B", vec![p.hole])],
+        ..ring.clone()
+    };
+    let only_flat = || Pmi {
+        tolerances: vec![flat()],
+        ..Pmi::default()
+    };
+    // Letters given to two features: which of them the frame means is not known.
+    let twice = Pmi {
+        datums: vec![a(), datum("A", vec![p.left])],
+        tolerances: vec![to("A"), flat()],
+        ..Pmi::default()
+    };
+    // Two targets A1.
+    let same = Pmi {
+        targets: vec![point_target(&p, "1", point), point_target(&p, "1", point)],
+        ..some.clone()
+    };
+    let (d, t, g) = (Record::Datum, Record::Tolerance, Record::Target);
+    let radius = Omission::Size(Size::ToroidalMajorRadius);
+    let cases = [
+        (
+            some,
+            some_left.clone(),
+            vec![(t(0), Omission::DatumTarget), (g(1), bad)],
+        ),
+        (
+            none_left,
+            only_flat(),
+            vec![
+                (d(0), Omission::NoTarget),
+                (t(0), Omission::Datum),
+                (g(0), bad),
+            ],
+        ),
+        (
+            ring,
+            only_flat(),
+            vec![(Record::Dimension(0), radius), (t(0), Omission::Datum)],
+        ),
+        (
+            stated.clone(),
+            Pmi {
+                dimensions: Vec::new(),
+                ..stated
+            },
+            vec![(Record::Dimension(0), radius)],
+        ),
+        (
+            twice.clone(),
+            Pmi {
+                datums: vec![a()],
+                tolerances: vec![flat()],
+                ..twice
+            },
+            vec![
+                (d(1), Omission::Wrong(RequirementCause::DatumTwice)),
+                (t(0), Omission::Datum),
+            ],
+        ),
+        (
+            same,
+            some_left,
+            vec![
+                (t(0), Omission::DatumTarget),
+                (g(1), Omission::Wrong(RequirementCause::TargetTwice)),
+            ],
+        ),
+    ];
+    for (k, (given, rest, why)) in cases.into_iter().enumerate() {
+        let (text, left) = p.left(given);
+        assert_eq!(left, why, "{k}");
+        let (rest, left) = p.left(rest);
+        assert_eq!(left, [], "{k}");
+        assert!(text == rest, "{k}: something is left behind");
+        kept(&format!("rests_{k}"), text);
+    }
+}
+
+/// A distance to a circular feature's centre is a straight one; it is not where both ends are
+/// round or none is.
+#[test]
+fn a_distance_to_a_centre_is_written() {
+    let p = Plate::new();
+    let to = |from: On, to: On| {
+        dimension(
+            Measured::Distance {
+                location: Location::Centre,
+                from: vec![from],
+                to: vec![to],
+            },
+            20.0,
+        )
+    };
+    let root = p.all(
+        "centre",
+        Pmi {
+            dimensions: vec![to(p.left, p.hole)],
+            ..Pmi::default()
+        },
+    );
+    let (_, n) = characteristic(&root, 0);
+    assert_eq!(n.name, "DistanceBetweenCharacteristicNominal");
+    assert_eq!(n.at("AnalysisVector").point(), [-1.0, 0.0, 0.0]);
+    let (_, left) = p.left(Pmi {
+        dimensions: vec![to(p.left, p.top), to(p.hole, p.round)],
+        ..Pmi::default()
+    });
+    let why = Omission::Location(Location::Centre);
+    assert_eq!(
+        left,
+        [(Record::Dimension(0), why), (Record::Dimension(1), why)]
+    );
+}
+
+/// The numbers of a tolerance in inches allow no less than those in mm.
+#[test]
+fn a_tolerance_in_inches_allows_what_it_does_in_mm() {
+    let p = Plate::new();
+    let mut d = size(Size::Diameter, vec![p.hole], 8.1);
+    d.limits = Some(Limits::Deviations {
+        upper: 1e-9,
+        lower: -1e-9,
+    });
+    let flat = tolerance(ToleranceKind::Flatness, vec![p.top], 0.07);
+    let pmi = Pmi {
+        dimensions: vec![d],
+        tolerances: vec![flat],
+        ..Pmi::default()
+    };
+    let w = p.write_in(LengthUnit::Inch, of(pmi)).unwrap();
+    let root = Node::read(&kept("never_tighter", certified(w)));
+    // In units of 1e-28, from the digits.
+    let units = |n: &Node| {
+        let (sign, text) = n.text.strip_prefix('-').map_or((1, &*n.text), |t| (-1, t));
+        let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+        sign * format!("{whole}{part:0<28}").parse::<i128>().unwrap()
+    };
+    let tenths = 10_i128.pow(27);
+    let (d, n) = characteristic(&root, 0);
+    let target = units(n.at("TargetValue"));
+    let high = 127 * (target + units(d.at("Tolerance/MaxValue")));
+    let low = 127 * (target + units(d.at("Tolerance/MinValue")));
+    let billionth = 10_i128.pow(19);
+    assert!(high >= 5 * (81 * tenths + billionth));
+    assert!(low <= 5 * (81 * tenths - billionth));
+    let (d, _) = characteristic(&root, 1);
+    let zone = units(d.at("ToleranceValue"));
+    assert!(127 * zone >= 5 * 7 * tenths / 10);
+}
+
+/// Many requirements cost no more each than few.
+#[test]
+fn a_hundred_thousand_requirements_are_written() {
+    let p = Plate::new();
+    let n = 50_000;
+    let tolerances = (0..n)
+        .map(|k| {
+            let mut t = tolerance(ToleranceKind::Position, vec![p.hole], 0.1);
+            // Each frame says something else.
+            t.datums = vec![plain(&format!("D{k}"))];
+            t
+        })
+        .collect();
+    let datums = (0..n).map(|k| datum(&format!("D{k}"), vec![p.bottom]));
+    let pmi = Pmi {
+        datums: datums.collect(),
+        tolerances,
+        ..Pmi::default()
+    };
+    let w = p.write(of(pmi)).unwrap();
+    assert!(w.left_out().is_empty());
+    assert_eq!(w.requirements.len(), 2 * n);
 }

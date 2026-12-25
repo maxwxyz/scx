@@ -20,11 +20,18 @@
 //! - **The standard** is required (`FormalStandardId`); where the part names none, the document
 //!   says `not stated`.
 //!
-//! What QIF has no element for is not written and named ([`Omission`]); what is wrong in itself
-//! is an error ([`RequirementCause`]).
+//! - **A tolerance in inches** is not tighter than the one given ([`limits`]).
+//!
+//! A record that QIF has no element for, or that is wrong in itself, is left out and named
+//! ([`Omission`]), and so is what would say something else without it: a tolerance to a datum
+//! that is not written, or that has fewer targets than it was given. A datum stays with the
+//! targets it has left; with none left it goes, since the document would say that the whole
+//! feature is the datum. The STEP writer has the same rule. Nothing of a record left out is in
+//! the document: the records are made again without it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_step::pmi::{
     Compartment, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
@@ -34,14 +41,13 @@ use scx_step::pmi::{
 
 use super::document::{PERSISTENT_ID, decimal, vector};
 use super::element::El;
-use super::feature::{Fault, Features, Form, direction, plane_of};
+use super::feature::{Fault, Features, Form, Made, direction, plane_of};
 use super::geometry::{V3, along, point};
 use super::model::{Ids, Model};
-use super::{Mark, Omission, Requirements};
-use crate::error::{QifError, RequirementCause};
+use super::xml::is_character;
+use super::{LengthUnit, Mark, Omission, Requirements, limits};
+use crate::error::{LostRequirement, QifError, RequirementCause};
 use crate::uuid::Uuid;
-
-type Made<T> = Result<T, Fault>;
 
 /// The parts of the document the requirements are, `None` where there is nothing to say.
 #[derive(Default)]
@@ -56,7 +62,7 @@ pub(super) struct Sections {
     /// The lists of the part that name them, in the schema's order.
     pub of_part: Vec<El>,
     pub numbers: Vec<(Record, u32)>,
-    pub omitted: Vec<(Record, Omission)>,
+    pub left_out: Vec<LostRequirement>,
 }
 
 /// A characteristic: its schema name, what its definition says, and what its nominal says
@@ -70,14 +76,21 @@ struct Characteristic {
 }
 
 struct Work<'a, 'm> {
-    ids: &'a mut Ids,
+    ids: Ids,
+    unit: LengthUnit,
+    /// The letters of every datum given, one that is not written too.
+    given: &'a BTreeSet<&'a str>,
     features: Features<'m>,
     /// Each datum's letters, its definition's number and its features.
     datums: BTreeMap<String, DatumOut>,
     letters: Vec<String>,
-    frames: Vec<(Vec<Compartment>, u32)>,
+    frames: Vec<(&'a [Compartment], u32)>,
+    /// Each frame's number by what it says.
+    stated: BTreeMap<Vec<Vec<(&'a str, &'static str)>>, u32>,
     zones: Vec<(u32, El)>,
     targets: Vec<(u32, El)>,
+    /// The letters and number of each target.
+    labels: BTreeSet<(&'a str, &'a str)>,
     definitions: Vec<El>,
     nominals: Vec<(u32, El)>,
 }
@@ -90,77 +103,175 @@ struct DatumOut {
 }
 
 /// `all` as the document's sections; its items are entities of `model`.
+///
+/// # Errors
+///
+/// [`QifError::NoSuchRecord`] and [`QifError::MarkedTwice`] for a wrong list of marks,
+/// [`QifError::Cancelled`] once `stop` is set.
 pub(super) fn sections(
     model: &Model,
     ids: &mut Ids,
     all: &Requirements,
+    unit: LengthUnit,
+    stop: &Stop,
 ) -> Result<Sections, QifError> {
-    let mut out = Sections::default();
     let pmi = &all.pmi;
     let marks = marks(pmi, &all.marks)?;
     if pmi.is_empty() {
-        return Ok(out);
+        return Ok(Sections::default());
     }
-    let mut w = Work {
-        ids,
-        features: Features::new(model),
-        datums: BTreeMap::new(),
-        letters: Vec::new(),
-        frames: Vec::new(),
-        zones: Vec::new(),
-        targets: Vec::new(),
-        definitions: Vec::new(),
-        nominals: Vec::new(),
-    };
-    let at = |record: Record| {
-        move |f: Fault| match f {
-            Fault::Record(cause) => QifError::Requirement { record, cause },
-            Fault::Document(e) => e,
+    let given: BTreeSet<&str> = pmi
+        .datums
+        .iter()
+        .map(|d| d.letters.as_str())
+        .chain(pmi.dimensions.iter().filter_map(|d| d.datum.as_deref()))
+        .collect();
+    let mut lost = Lost::default();
+    // Once where everything is written, and once more for each time something is left out: what
+    // a record left behind is thrown away with the whole.
+    loop {
+        let mut w = Work {
+            ids: ids.clone(),
+            unit,
+            given: &given,
+            features: Features::new(model),
+            datums: BTreeMap::new(),
+            letters: Vec::new(),
+            frames: Vec::new(),
+            stated: BTreeMap::new(),
+            zones: Vec::new(),
+            targets: Vec::new(),
+            labels: BTreeSet::new(),
+            definitions: Vec::new(),
+            nominals: Vec::new(),
+        };
+        let before = lost.why.len();
+        let numbers = w.records(pmi, &marks, &mut lost, stop)?;
+        if lost.why.len() == before {
+            *ids = w.ids.clone();
+            let mut out = w.finish(pmi.standard, ids)?;
+            out.numbers = numbers;
+            out.left_out = lost
+                .why
+                .into_iter()
+                .map(|(record, why)| LostRequirement {
+                    record,
+                    items: items(pmi, record),
+                    why,
+                })
+                .collect();
+            return Ok(out);
         }
-    };
-    let mark = |record: Record| marks.get(&place(record)).copied();
-    // Datums first: the frames name them.
-    for (k, d) in pmi.datums.iter().enumerate() {
-        let r = Record::Datum(k);
-        let uuid = mark(r).and_then(|m| m.uuid.clone());
-        let id = w.datum(&d.letters, &d.items, uuid).map_err(at(r))?;
-        out.numbers.push((r, id));
+        lost.take_along(pmi);
     }
-    for (k, d) in pmi.dimensions.iter().enumerate() {
-        if let (Some(letters), Measured::Size { items, .. }) = (&d.datum, &d.measured) {
-            let r = Record::Dimension(k);
-            w.datum(letters, items, None).map_err(at(r))?;
-        }
+}
+
+/// The records left out.
+#[derive(Default)]
+struct Lost<'a> {
+    why: BTreeMap<Record, Omission>,
+    /// The letters of a datum that is not what it was given as, whatever other record states
+    /// them too.
+    datums: BTreeSet<&'a str>,
+}
+
+impl<'a> Lost<'a> {
+    /// The records of `list` that are not left out.
+    fn kept<'b, T>(
+        &self,
+        list: &'b [T],
+        record: fn(usize) -> Record,
+    ) -> impl Iterator<Item = (Record, &'b T)> {
+        let all = list.iter().enumerate().map(move |(k, t)| (record(k), t));
+        all.filter(|(r, _)| !self.why.contains_key(r))
     }
-    for (k, t) in pmi.targets.iter().enumerate() {
-        let r = Record::Target(k);
-        match w.target(t, mark(r)).map_err(at(r))? {
-            Ok(id) => out.numbers.push((r, id)),
-            Err(why) => out.omitted.push((r, why)),
-        }
-    }
-    for (k, d) in pmi.dimensions.iter().enumerate() {
-        let r = Record::Dimension(k);
-        match w.dimension(d).map_err(at(r))? {
-            Ok(c) => {
-                let id = w.characteristic(c, mark(r))?;
-                out.numbers.push((r, id));
+
+    /// Leaves out what would say something else without a record left out.
+    fn take_along(&mut self, pmi: &'a Pmi<On>) {
+        let stated: BTreeSet<&str> = self
+            .kept(&pmi.datums, Record::Datum)
+            .map(|(_, d)| d.letters.as_str())
+            .chain(
+                self.kept(&pmi.dimensions, Record::Dimension)
+                    .filter_map(|(_, d)| d.datum.as_deref()),
+            )
+            .collect();
+        let mut datums = self.datums.clone();
+        // A size left out takes its datum along, unless another record states it on the same
+        // feature.
+        for (k, d) in pmi.dimensions.iter().enumerate() {
+            if let Some(l) = d.datum.as_deref()
+                && self.why.contains_key(&Record::Dimension(k))
+                && !stated.contains(l)
+            {
+                datums.insert(l);
             }
-            Err(why) => out.omitted.push((r, why)),
         }
-    }
-    for (k, t) in pmi.tolerances.iter().enumerate() {
-        let r = Record::Tolerance(k);
-        match w.tolerance(t).map_err(at(r))? {
-            Ok(c) => {
-                let id = w.characteristic(c, mark(r))?;
-                out.numbers.push((r, id));
+        let mut more = Vec::new();
+        let (mut based, mut reduced) = (BTreeSet::new(), BTreeSet::new());
+        for (k, t) in pmi.targets.iter().enumerate() {
+            let r = Record::Target(k);
+            let l = t.datum.as_str();
+            let gone = self.why.contains_key(&r);
+            if !gone && datums.contains(l) {
+                more.push((r, Omission::Datum));
             }
-            Err(why) => out.omitted.push((r, why)),
+            if gone || datums.contains(l) {
+                reduced.insert(l);
+            } else {
+                based.insert(l);
+            }
         }
+        let bare: BTreeSet<&str> = reduced.difference(&based).copied().collect();
+        for (r, d) in self.kept(&pmi.datums, Record::Datum) {
+            if bare.contains(d.letters.as_str()) {
+                more.push((r, Omission::NoTarget));
+            }
+        }
+        for (r, d) in self.kept(&pmi.dimensions, Record::Dimension) {
+            if d.datum.as_deref().is_some_and(|l| bare.contains(l)) {
+                more.push((r, Omission::NoTarget));
+            }
+        }
+        datums.extend(bare);
+        for (r, t) in self.kept(&pmi.tolerances, Record::Tolerance) {
+            let frames = t.frames();
+            let named = |of: &BTreeSet<&str>| {
+                let mut all = frames
+                    .iter()
+                    .flat_map(|t| t.datums.iter())
+                    .flat_map(|c| &c.0);
+                all.any(|d| of.contains(d.letters.as_str()))
+            };
+            if named(&datums) {
+                more.push((r, Omission::Datum));
+            } else if named(&reduced) {
+                more.push((r, Omission::DatumTarget));
+            }
+        }
+        self.datums = datums;
+        self.why.extend(more);
     }
-    w.finish(pmi.standard, &mut out)?;
-    Ok(out)
+}
+
+/// The items `record` is on.
+fn items(pmi: &Pmi<On>, record: Record) -> Vec<On> {
+    let of = match record {
+        Record::Datum(k) => pmi.datums.get(k).map(|d| d.items.clone()),
+        Record::Dimension(k) => pmi.dimensions.get(k).map(|d| match &d.measured {
+            Measured::Size { items, .. } => items.clone(),
+            Measured::Pattern { features, .. } => features.concat(),
+            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
+                [from.as_slice(), to].concat()
+            }
+        }),
+        Record::Tolerance(k) => pmi.tolerances.get(k).map(|t| t.items.clone()),
+        Record::Target(k) => pmi.targets.get(k).map(|t| match &t.kind {
+            TargetKind::Placed { on, .. } => on.clone(),
+            TargetKind::Area(items) | TargetKind::Curve(items) => items.clone(),
+        }),
+    };
+    of.unwrap_or_default()
 }
 
 /// A record's list and place in it.
@@ -186,15 +297,11 @@ fn marks<'a>(
             2 => pmi.tolerances.len(),
             _ => pmi.targets.len(),
         };
-        let fail = |cause| QifError::Requirement {
-            record: m.record,
-            cause,
-        };
         if k >= count {
-            return Err(fail(RequirementCause::NoSuchRecord));
+            return Err(QifError::NoSuchRecord { record: m.record });
         }
         if out.insert((list, k), m).is_some() {
-            return Err(fail(RequirementCause::MarkedTwice));
+            return Err(QifError::MarkedTwice { record: m.record });
         }
     }
     Ok(out)
@@ -243,10 +350,29 @@ fn finite(x: f64) -> Made<f64> {
 
 /// Whether `letters` can be a `DatumLabel` (`xs:NMTOKEN`) that a reader gives back unchanged.
 fn is_label(letters: &str) -> bool {
-    !letters.is_empty()
-        && letters
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+    !letters.is_empty() && letters.chars().all(is_name_character)
+}
+
+/// XML's `NameChar` (XML 1.0, fifth edition, §2.3).
+const fn is_name_character(c: char) -> bool {
+    matches!(c,
+        '-' | '.' | '0'..='9' | ':' | 'A'..='Z' | '_' | 'a'..='z' | '\u{B7}'
+        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{37D}'
+        | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{203F}'..='\u{2040}'
+        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+}
+
+/// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case, grade
+/// `01`, `0` or `1` to `18`.
+fn is_fit(deviation: &str, grade: &str) -> bool {
+    let graded = grade == "01"
+        || grade
+            .parse::<u8>()
+            .is_ok_and(|g| g <= 18 && grade == g.to_string());
+    let upper = deviation.chars().all(|c| c.is_ascii_uppercase());
+    let lower = deviation.chars().all(|c| c.is_ascii_lowercase());
+    (1..=2).contains(&deviation.len()) && (upper || lower) && graded
 }
 
 const fn material(m: Option<Material>) -> &'static str {
@@ -265,19 +391,103 @@ fn persistent(uuid: &Uuid) -> El {
     )
 }
 
-/// `text` without white space a token does not keep.
-fn token(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+/// `text` as an `xs:token`, whose white space is single spaces between words.
+fn token(text: &str) -> Made<String> {
+    if let Some(character) = text.chars().find(|c| !is_character(*c)) {
+        return Err(RequirementCause::Text { character }.into());
+    }
+    let words = text.split([' ', '\t', '\r', '\n']);
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    Ok(words.join(" "))
 }
 
-impl Work<'_, '_> {
+impl<'a> Work<'a, '_> {
+    /// Makes every record of `pmi` that is not `lost`, and gives the numbers of those made. The
+    /// others become lost.
+    fn records(
+        &mut self,
+        pmi: &'a Pmi<On>,
+        marks: &BTreeMap<(u8, usize), &Mark>,
+        lost: &mut Lost<'a>,
+        stop: &Stop,
+    ) -> Result<Vec<(Record, u32)>, QifError> {
+        let Pmi {
+            standard: _,
+            datums,
+            dimensions,
+            tolerances,
+            targets,
+        } = pmi;
+        let mark = |record: Record| marks.get(&place(record)).copied();
+        let poll = || stop.check().map_err(|_| QifError::Cancelled);
+        let mut out = Vec::new();
+        let mut left: Vec<(Record, Omission)> = Vec::new();
+        let mut keep = |r: Record, made: Made<u32>| match made {
+            Ok(id) => {
+                out.push((r, id));
+                Ok(true)
+            }
+            Err(Fault::Omitted(why)) => {
+                left.push((r, why));
+                Ok(false)
+            }
+            Err(Fault::Document(e)) => Err(e),
+        };
+        let mut unsure = Vec::new();
+        // Datums first: the frames name them.
+        for (r, d) in lost.kept(datums, Record::Datum) {
+            poll()?;
+            let uuid = mark(r).and_then(|m| m.uuid.clone());
+            if !keep(r, self.datum(&d.letters, &d.items, uuid))? {
+                unsure.push(d.letters.as_str());
+            }
+        }
+        // Why the datum of a size is not made, where it is not.
+        let mut on_size = BTreeMap::new();
+        for (r, d) in lost.kept(dimensions, Record::Dimension) {
+            poll()?;
+            if let (Some(letters), Measured::Size { items, .. }) = (&d.datum, &d.measured) {
+                match self.datum(letters, items, None) {
+                    Ok(_) => {}
+                    Err(Fault::Omitted(why)) => {
+                        unsure.push(letters.as_str());
+                        on_size.insert(r, why);
+                    }
+                    Err(Fault::Document(e)) => return Err(e),
+                }
+            }
+        }
+        for (r, t) in lost.kept(targets, Record::Target) {
+            poll()?;
+            keep(r, self.target(t, mark(r)))?;
+        }
+        for (r, d) in lost.kept(dimensions, Record::Dimension) {
+            poll()?;
+            let made = match on_size.remove(&r) {
+                Some(why) => Err(why.into()),
+                None => self.dimension(d),
+            };
+            let made = made.and_then(|c| self.characteristic(c, mark(r)));
+            keep(r, made)?;
+        }
+        for (r, t) in lost.kept(tolerances, Record::Tolerance) {
+            poll()?;
+            let made = self.tolerance(t);
+            let made = made.and_then(|c| self.characteristic(c, mark(r)));
+            keep(r, made)?;
+        }
+        lost.datums.extend(unsure);
+        lost.why.extend(left);
+        Ok(out)
+    }
+
     /// The number of the datum `letters` on `items`. A dimension may state one that a record
     /// states too: then on the same feature.
     fn datum(&mut self, letters: &str, items: &[On], uuid: Option<Uuid>) -> Made<u32> {
         if !is_label(letters) {
             return Err(RequirementCause::Letters.into());
         }
-        let features = self.features.each(self.ids, items)?;
+        let features = self.features.each(&mut self.ids, items)?;
         if let Some(d) = self.datums.get(letters) {
             return if d.features == features {
                 Ok(d.id)
@@ -300,34 +510,51 @@ impl Work<'_, '_> {
     }
 
     /// The number of the datum reference frame of `datums`, `None` for none.
-    fn frame(&mut self, datums: &[Compartment]) -> Made<Option<El>> {
+    fn frame(&mut self, datums: &'a [Compartment]) -> Made<Option<El>> {
         if datums.is_empty() {
             return Ok(None);
         }
         if datums.len() > 3 {
             return Err(RequirementCause::TooManyDatums.into());
         }
-        for d in datums.iter().flat_map(|c| &c.0) {
-            if !self.datums.contains_key(&d.letters) {
-                return Err(RequirementCause::UnknownDatum.into());
+        let mut said = Vec::with_capacity(datums.len());
+        for c in datums {
+            let mut each = BTreeSet::new();
+            if c.0.is_empty() || !c.0.iter().all(|d| each.insert(&d.letters)) {
+                return Err(RequirementCause::Compartment.into());
             }
+            for d in &c.0 {
+                if !self.given.contains(d.letters.as_str()) {
+                    return Err(RequirementCause::UnknownDatum.into());
+                }
+                if !self.datums.contains_key(&d.letters) {
+                    return Err(Omission::Datum.into());
+                }
+            }
+            let each =
+                c.0.iter()
+                    .map(|d| (d.letters.as_str(), material(d.material)));
+            said.push(each.collect::<Vec<_>>());
         }
-        if datums.iter().any(|c| c.0.is_empty()) {
-            return Err(RequirementCause::UnknownDatum.into());
-        }
-        let known = self.frames.iter().find(|(f, _)| f == datums).map(|f| f.1);
-        let id = if let Some(id) = known {
-            id
+        let id = if let Some(id) = self.stated.get(&said) {
+            *id
         } else {
             let id = self.ids.next()?;
-            self.frames.push((datums.to_vec(), id));
+            self.frames.push((datums, id));
+            self.stated.insert(said, id);
             id
         };
         Ok(Some(El::number("DatumReferenceFrameId", id)))
     }
 
-    fn dimension(&mut self, d: &Dimension<On>) -> Made<Result<Characteristic, Omission>> {
-        // Nothing is stated for a record before it is known to be written.
+    fn dimension(&mut self, d: &Dimension<On>) -> Made<Characteristic> {
+        let Dimension {
+            measured: _,
+            value: _,
+            limits: _,
+            qualifier: _,
+            datum: _,
+        } = d;
         let on_diameter = matches!(
             d.measured,
             Measured::Size {
@@ -339,20 +566,22 @@ impl Work<'_, '_> {
             }
         );
         if matches!(d.limits, Some(Limits::Fit { .. })) && !on_diameter {
-            return Ok(Err(Omission::Fit));
+            return Err(Omission::Fit.into());
+        }
+        if d.limits.is_some() && d.qualifier == Some(Qualifier::Theoretical) {
+            return Err(RequirementCause::BasicToleranced.into());
+        }
+        if d.datum.is_some() && !matches!(d.measured, Measured::Size { .. }) {
+            return Err(RequirementCause::DatumNotOnASize.into());
         }
         let features = |ids: Vec<u32>| El::ids("FeatureNominalIds", &ids);
-        let value = |name: &str, x: f64| match &d.measured {
-            Measured::Angle { .. } => El::leaf(name, decimal(x)),
-            _ => El::length(name, x),
-        };
         let (kind, on, mut nominal) = match &d.measured {
             Measured::Size { size: s, items } => {
                 size(d.value)?;
                 let Some(kind) = size_kind(*s) else {
-                    return Ok(Err(Omission::Size(*s)));
+                    return Err(Omission::Size(*s).into());
                 };
-                let one = self.features.one(self.ids, items)?;
+                let one = self.features.one(&mut self.ids, items)?;
                 (kind, features(vec![one]), Vec::new())
             }
             Measured::Pattern {
@@ -361,11 +590,11 @@ impl Work<'_, '_> {
             } => {
                 size(d.value)?;
                 let Some(kind) = size_kind(*s) else {
-                    return Ok(Err(Omission::Size(*s)));
+                    return Err(Omission::Size(*s).into());
                 };
                 let mut ids = Vec::new();
                 for items in all {
-                    ids.push(self.features.one(self.ids, items)?);
+                    ids.push(self.features.one(&mut self.ids, items)?);
                 }
                 if ids.is_empty() {
                     return Err(RequirementCause::NoItems.into());
@@ -373,9 +602,15 @@ impl Work<'_, '_> {
                 (kind, features(ids), Vec::new())
             }
             Measured::Distance { location, from, to } => {
-                finite(d.value)?;
-                if *location != Location::Linear {
-                    return Ok(Err(Omission::Location(*location)));
+                size(d.value)?;
+                let straight = match location {
+                    Location::Linear => true,
+                    // A feature's place is its centre or axis.
+                    Location::Centre => self.is_round(from)? != self.is_round(to)?,
+                    _ => false,
+                };
+                if !straight {
+                    return Err(Omission::Location(*location).into());
                 }
                 let pair = self.pair(from, to)?;
                 let along = self.along(from, to)?;
@@ -396,7 +631,10 @@ impl Work<'_, '_> {
                 )
             }
             Measured::Angle { from, to } => {
-                finite(d.value)?;
+                if d.value >= core::f64::consts::TAU {
+                    return Err(RequirementCause::Value { value: d.value }.into());
+                }
+                size(d.value)?;
                 let pair = self.pair(from, to)?;
                 let mode = El::leaf("AnalysisMode", "THREEDIMENSIONAL");
                 ("AngleBetween", None, vec![pair, mode])
@@ -411,6 +649,12 @@ impl Work<'_, '_> {
                 },
             )
         });
+        // An angle is in radians in any document.
+        let unit = match &d.measured {
+            Measured::Angle { .. } => LengthUnit::Millimetre,
+            _ => self.unit,
+        };
+        let mut target = unit.of_mm(d.value);
         let allowed = match &d.limits {
             None => El::leaf("NonTolerance", "MEASURED"),
             Some(Limits::Deviations { upper, lower }) => {
@@ -418,37 +662,38 @@ impl Work<'_, '_> {
                 if lower > upper {
                     return Err(RequirementCause::Limits { upper, lower }.into());
                 }
+                let (nominal, upper, lower) = limits::deviations(unit, d.value, upper, lower)
+                    .ok_or(RequirementCause::Limits { upper, lower })?;
+                target = nominal;
                 El::new("Tolerance")
-                    .child(value("MaxValue", upper))
-                    .child(value("MinValue", lower))
+                    .child(El::leaf("MaxValue", decimal(upper)))
+                    .child(El::leaf("MinValue", decimal(lower)))
                     .child(El::leaf("DefinedAsLimit", "false"))
             }
             Some(Limits::Fit { deviation, grade }) => {
-                let hole = deviation.chars().all(char::is_uppercase);
-                let shaft = deviation.chars().all(char::is_lowercase);
-                let graded = !grade.is_empty() && grade.chars().all(|c| c.is_ascii_digit());
-                if deviation.is_empty() || !(hole || shaft) || !graded {
+                if !is_fit(deviation, grade) {
                     return Err(RequirementCause::Fit.into());
                 }
+                let hole = deviation.chars().all(char::is_uppercase);
                 El::new("LimitsAndFitsSpecification")
                     .with("zoneVariance", if hole { "HOLE" } else { "SHAFT" })
                     .child(El::leaf("FormVariance", deviation.as_str()))
                     .child(El::leaf("Grade", grade.as_str()))
             }
         };
-        nominal.insert(0, value("TargetValue", d.value));
-        Ok(Ok(Characteristic {
+        nominal.insert(0, El::leaf("TargetValue", decimal(target)));
+        Ok(Characteristic {
             kind,
             definition: kinds.into_iter().chain([allowed]).collect(),
             features: on,
             name: String::new(),
             nominal,
-        }))
+        })
     }
 
     fn pair(&mut self, from: &[On], to: &[On]) -> Made<El> {
-        let a = self.features.one(self.ids, from)?;
-        let b = self.features.one(self.ids, to)?;
+        let a = self.features.one(&mut self.ids, from)?;
+        let b = self.features.one(&mut self.ids, to)?;
         Ok(El::new("FeatureNominalPairs").with("n", "1").child(
             El::new("FeaturePair")
                 .child(El::number("FirstFeature", a))
@@ -456,49 +701,54 @@ impl Work<'_, '_> {
         ))
     }
 
+    fn forms(&self, items: &[On]) -> Made<Vec<Form>> {
+        items.iter().map(|on| self.features.form(*on)).collect()
+    }
+
     fn along(&self, from: &[On], to: &[On]) -> Made<Option<V3>> {
-        let ([a, ..], [b, ..]) = (from, to) else {
-            return Ok(None);
-        };
-        let (a, b) = (self.features.form(*a)?, self.features.form(*b)?);
-        Ok(direction(&a, &b))
+        Ok(direction(&self.forms(from)?, &self.forms(to)?))
+    }
+
+    /// Whether `items` are of circular cross section, with a centre or axis for their place.
+    fn is_round(&self, items: &[On]) -> Made<bool> {
+        Ok(self.forms(items)?.iter().all(Form::is_round))
     }
 
     #[allow(clippy::too_many_lines)]
-    fn tolerance(&mut self, t: &Tolerance<On>) -> Made<Result<Characteristic, Omission>> {
+    fn tolerance(&mut self, t: &'a Tolerance<On>) -> Made<Characteristic> {
         use ToleranceKind as K;
+        let unit = self.unit;
         let value = |t: &Tolerance<On>| -> Made<El> {
-            Ok(El::length("ToleranceValue", limit(t.value_mm)?))
+            let value = t.value_mm;
+            let zone = limits::zone(unit, limit(value)?);
+            let zone = zone.ok_or(RequirementCause::Value { value })?;
+            Ok(El::leaf("ToleranceValue", decimal(zone)))
         };
-        let segments = match chain(t) {
-            Ok(s) => s,
-            Err(why) => return Ok(Err(why)),
-        };
+        // A frame below may have none: it holds the items to each other.
+        if t.kind.needs_datums() && t.datums.is_empty() {
+            return Err(RequirementCause::NeedsDatum.into());
+        }
+        let segments = chain(t)?;
         for s in std::iter::once(t).chain(segments.iter().copied()) {
             if let Some(why) = no_form(s) {
-                return Ok(Err(why));
+                return Err(why.into());
             }
         }
         let mut nominal = Vec::new();
         if t.kind == K::LineProfile {
-            let forms = t
-                .items
-                .iter()
-                .map(|on| self.features.form(*on))
-                .collect::<Made<Vec<Form>>>()?;
+            let forms = self.forms(&t.items)?;
             // The schema asks for the normal of the plane the profile is taken in.
             let Some(n) = plane_of(&forms) else {
-                return Ok(Err(Omission::SectionPlane));
+                return Err(Omission::SectionPlane.into());
             };
             nominal.push(El::leaf("Vector", vector(n)));
         }
-        // Nothing is stated for a record before it is known to be written.
-        let features = self.features.each(self.ids, &t.items)?;
+        let features = self.features.each(&mut self.ids, &t.items)?;
         let condition = El::leaf("MaterialCondition", material(t.material));
         let v = value(t)?;
         let frame = self.frame(&t.datums)?;
         let mut composite = Vec::new();
-        for (s, nth) in segments.iter().zip(["Second", "Third", "Fourth"]) {
+        for (s, nth) in segments.iter().copied().zip(["Second", "Third", "Fourth"]) {
             let part = match t.kind {
                 K::Position => "Position",
                 K::Symmetry => "Symmetry",
@@ -547,26 +797,26 @@ impl Work<'_, '_> {
             K::CircularRunout => ("CircularRunout", head(Vec::new())),
             K::TotalRunout => ("TotalRunout", head(Vec::new())),
         };
-        Ok(Ok(Characteristic {
+        Ok(Characteristic {
             kind,
             definition,
             features: El::ids("FeatureNominalIds", &features),
-            name: token(&t.name),
+            name: token(&t.name)?,
             nominal,
-        }))
+        })
     }
 
     /// Writes `c` and gives its nominal's number. A mark without a designator, which the schema
     /// asks for beside an identifier, gets the characteristic's place in the document.
-    fn characteristic(&mut self, c: Characteristic, mark: Option<&Mark>) -> Result<u32, QifError> {
+    fn characteristic(&mut self, c: Characteristic, mark: Option<&Mark>) -> Made<u32> {
         let (d, n) = (self.ids.next()?, self.ids.next()?);
         self.definitions.push(
             El::new(format!("{}CharacteristicDefinition", c.kind))
                 .id(d)
                 .all(c.definition),
         );
-        let designator = mark.map(|m| {
-            let own = token(&m.designator);
+        let own = mark.map(|m| token(&m.designator)).transpose()?;
+        let designator = mark.zip(own).map(|(m, own)| {
             let text = if own.is_empty() {
                 self.definitions.len().to_string()
             } else {
@@ -591,9 +841,15 @@ impl Work<'_, '_> {
     }
 
     /// Writes the datum target `t` and gives its number.
-    fn target(&mut self, t: &Target<On>, mark: Option<&Mark>) -> Made<Result<u32, Omission>> {
+    fn target(&mut self, t: &'a Target<On>, mark: Option<&Mark>) -> Made<u32> {
         if !is_label(&t.datum) || !is_label(&t.id) {
             return Err(RequirementCause::Letters.into());
+        }
+        if !self.given.contains(t.datum.as_str()) {
+            return Err(RequirementCause::UnknownDatum.into());
+        }
+        if !self.labels.insert((&t.datum, &t.id)) {
+            return Err(RequirementCause::TargetTwice.into());
         }
         let (kind, on, shape, movable) = match &t.kind {
             TargetKind::Placed {
@@ -603,13 +859,19 @@ impl Work<'_, '_> {
                 movable,
             } => {
                 let (kind, e) = placed(*shape, at)?;
+                if !e.is_finite() {
+                    return Err(RequirementCause::Value {
+                        value: f64::INFINITY,
+                    }
+                    .into());
+                }
                 (kind, on.clone(), vec![e], *movable)
             }
             TargetKind::Area(items) => {
                 let mut ids = Vec::new();
                 for on in items {
                     if !matches!(on.item, Item::Face(_)) {
-                        return Ok(Err(Omission::Target));
+                        return Err(Omission::Target.into());
                     }
                     ids.extend_from_slice(self.features.written(*on)?);
                 }
@@ -618,10 +880,10 @@ impl Work<'_, '_> {
             }
             TargetKind::Curve(items) => {
                 let [on] = items.as_slice() else {
-                    return Ok(Err(Omission::Target));
+                    return Err(Omission::Target.into());
                 };
                 if !matches!(on.item, Item::Edge(_)) {
-                    return Ok(Err(Omission::Target));
+                    return Err(Omission::Target.into());
                 }
                 let (kind, e) = match self.features.form(*on)? {
                     Form::Line { ends } => ("CurveLine", line(ends)),
@@ -630,7 +892,7 @@ impl Work<'_, '_> {
                         normal,
                         diameter,
                     } => ("CurveCircular", circle(centre, diameter, normal)),
-                    _ => return Ok(Err(Omission::Target)),
+                    _ => return Err(Omission::Target.into()),
                 };
                 let edges = El::ids("EdgeIds", self.features.written(*on)?);
                 (
@@ -645,7 +907,7 @@ impl Work<'_, '_> {
         let lies = if on.is_empty() {
             None
         } else {
-            Some(self.features.one(self.ids, &on)?)
+            Some(self.features.one(&mut self.ids, &on)?)
         };
         let (z, id) = (self.ids.next()?, self.ids.next()?);
         let zone = El::new(format!("FeatureZone{kind}"))
@@ -666,13 +928,14 @@ impl Work<'_, '_> {
         self.targets.push((id, e));
         self.datums
             .get_mut(&t.datum)
-            .ok_or(RequirementCause::UnknownDatum)?
+            .ok_or(Omission::Datum)?
             .targets
             .push(id);
-        Ok(Ok(id))
+        Ok(id)
     }
 
-    fn finish(self, standard: Option<Standard>, out: &mut Sections) -> Result<(), QifError> {
+    fn finish(self, standard: Option<Standard>, ids: &mut Ids) -> Result<Sections, QifError> {
+        let mut out = Sections::default();
         let datum_ids: Vec<u32> = self
             .letters
             .iter()
@@ -692,7 +955,7 @@ impl Work<'_, '_> {
         .flatten()
         .collect();
         if !self.nominals.is_empty() {
-            let id = self.ids.next()?;
+            let id = ids.next()?;
             out.standards = El::list("StandardsDefinitions", vec![standard_el(standard, id)]);
             out.characteristics = Some(
                 El::new("Characteristics")
@@ -744,7 +1007,7 @@ impl Work<'_, '_> {
                     .maybe(El::list("FeatureNominals", self.features.nominals)),
             );
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -796,6 +1059,18 @@ fn chain(t: &Tolerance<On>) -> Result<Vec<&Tolerance<On>>, Omission> {
 /// What of one frame QIF's characteristic of its kind cannot say.
 fn no_form(t: &Tolerance<On>) -> Option<Omission> {
     use ToleranceKind as K;
+    // Every field by name, here and where the other records are read: one that is added to them
+    // has to be written or left out by name before this compiles.
+    let Tolerance {
+        kind: _,
+        name: _,
+        value_mm: _,
+        zone: _,
+        material: _,
+        datums: _,
+        items: _,
+        lower: _,
+    } = t;
     let material = matches!(
         t.kind,
         K::Straightness
@@ -826,6 +1101,12 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
         Some(Omission::Material)
     } else if zoneless {
         Some(Omission::Zone)
+    } else if t.kind == K::Straightness
+        && t.zone == Zone::Width
+        && t.items.iter().any(|on| matches!(on.item, Item::Centre(_)))
+    {
+        // Between two lines it is that of the surface's own lines, not of the axis.
+        Some(Omission::Zone)
     } else if t.kind.takes_no_datums() && !t.datums.is_empty() {
         Some(Omission::Datums)
     } else {
@@ -847,13 +1128,16 @@ fn zone(t: &Tolerance<On>) -> El {
 }
 
 fn frame_el(of: &BTreeMap<String, DatumOut>, datums: &[Compartment]) -> El {
-    let simple = |d: &DatumRef| {
+    let simple = |DatumRef {
+                      letters,
+                      material: modifier,
+                  }: &DatumRef| {
         El::new("SimpleDatum")
             .maybe(
-                of.get(&d.letters)
+                of.get(letters)
                     .map(|o| El::number("DatumDefinitionId", o.id)),
             )
-            .child(El::leaf("MaterialModifier", material(d.material)))
+            .child(El::leaf("MaterialModifier", material(*modifier)))
             .child(El::leaf("ReferencedComponent", "NOMINAL"))
     };
     let each = datums

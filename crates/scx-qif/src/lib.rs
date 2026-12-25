@@ -33,11 +33,12 @@ mod time;
 mod uuid;
 mod write;
 
-pub use error::{LeftOut, LostIdentifier, NoElement, QifError, RequirementCause};
+pub use error::{
+    LeftOut, LostIdentifier, LostRequirement, NoElement, Omission, QifError, RequirementCause,
+};
 pub use uuid::Uuid;
 pub use write::{
-    Body, EntityId, Header, Identified, LengthUnit, Mark, Omission, Part, Requirements, Written,
-    write,
+    Body, EntityId, Header, Identified, LengthUnit, Mark, Part, Requirements, Written, write,
 };
 
 /// The namespace of every QIF 3 element.
