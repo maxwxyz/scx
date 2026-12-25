@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use scx_p21::product::representation_params;
 use scx_p21::{Exchange, Param};
 
 /// Most entities one style search visits.
@@ -113,8 +114,10 @@ pub fn presentation(ex: &Exchange) -> Presentation {
                     links.entry(b).or_default().push(a);
                 }
             }
-            _ if name.ends_with("REPRESENTATION") && !e.is_complex() => {
-                if let Some(items) = p.get(1).and_then(Param::as_list) {
+            // A draughting model is a view: what it shows is not hidden everywhere with it.
+            _ if !e.has("DRAUGHTING_MODEL") => {
+                let items = representation_params(e).and_then(|p| p.get(1));
+                if let Some(items) = items.and_then(Param::as_list) {
                     reps.insert(id, items.iter().filter_map(Param::as_ref_id).collect());
                 }
             }
@@ -184,8 +187,8 @@ fn not_surface(name: &str) -> bool {
     )
 }
 
-/// Pushes every reference in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]).
-/// Puts the references in `p` on `out`, each parameter looked at taken from `left`.
+/// Puts the references in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]) on `out`, each
+/// parameter looked at taken from `left`.
 fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize, left: &mut usize) {
     let Some(less) = left.checked_sub(1) else {
         return;
@@ -211,11 +214,11 @@ fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize, left: &mut usize) {
 /// The bounded breadth-first search from a style list, in the file's order: the first
 /// entity `hit` takes, skipping what `skip`
 /// names (and not descending into it).
-fn search<T>(
-    ex: &Exchange,
+fn search<'a, T>(
+    ex: &'a Exchange,
     styles: Option<&Param>,
     skip: impl Fn(&str) -> bool,
-    hit: impl Fn(&scx_p21::Instance) -> Option<T>,
+    hit: impl Fn(&'a scx_p21::Instance) -> Option<T>,
 ) -> Option<T> {
     let mut queue: VecDeque<u64> = VecDeque::new();
     // A style is shared: a long one is not walked to its end for each item it is on.
@@ -252,20 +255,22 @@ fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<Str
 
 /// The colour a colour entity gives, with its name in the file.
 fn colour_of(e: &scx_p21::Instance) -> Option<([f64; 3], Option<String>)> {
+    let name = e.params().first().and_then(Param::as_str);
+    let rgb = rgb_of(e)?;
+    Some((rgb, name.filter(|s| !s.is_empty()).map(str::to_owned)))
+}
+
+/// The colour alone.
+fn rgb_of(e: &scx_p21::Instance) -> Option<[f64; 3]> {
     match e.name() {
         "COLOUR_RGB" => {
             let p = e.params();
             let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0));
-            let name = p
-                .first()
-                .and_then(Param::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            Some(([c(1)?, c(2)?, c(3)?], name))
+            Some([c(1)?, c(2)?, c(3)?])
         }
         "DRAUGHTING_PRE_DEFINED_COLOUR" => {
             let named = e.params().first().and_then(Param::as_str).unwrap_or("");
-            let rgb = match named {
+            Some(match named {
                 "red" => [1.0, 0.0, 0.0],
                 "green" => [0.0, 1.0, 0.0],
                 "blue" => [0.0, 0.0, 1.0],
@@ -274,23 +279,22 @@ fn colour_of(e: &scx_p21::Instance) -> Option<([f64; 3], Option<String>)> {
                 "cyan" => [0.0, 1.0, 1.0],
                 "black" => [0.0, 0.0, 0.0],
                 _ => [1.0, 1.0, 1.0],
-            };
-            Some((rgb, (!named.is_empty()).then(|| named.to_owned())))
+            })
         }
         _ => None,
     }
 }
 
 /// How a style list draws lines: the first colour it reaches, and the first `CURVE_STYLE`'s
-/// width, in the file's unit, and font.
+/// width, in the file's unit, and font, which is the file's own text: many lines may share it.
 #[derive(Default)]
-pub(crate) struct Line {
+pub(crate) struct Line<'a> {
     pub(crate) colour: Option<[f64; 3]>,
     pub(crate) width: Option<f64>,
-    pub(crate) font: Option<String>,
+    pub(crate) font: Option<&'a str>,
 }
 
-pub(crate) fn line(ex: &Exchange, styles: Option<&Param>) -> Line {
+pub(crate) fn line<'a>(ex: &'a Exchange, styles: Option<&Param>) -> Line<'a> {
     let curve = search(
         ex,
         styles,
@@ -303,8 +307,7 @@ pub(crate) fn line(ex: &Exchange, styles: Option<&Param>) -> Line {
                     .and_then(Param::as_ref_id)
                     .and_then(|f| ex.get(f))
                     .and_then(|f| f.params().first())
-                    .and_then(Param::as_str)
-                    .map(str::to_owned);
+                    .and_then(Param::as_str);
                 let width = match p.get(2) {
                     Some(Param::Typed { value, .. }) => value.as_f64(),
                     p => p.and_then(Param::as_f64),
@@ -315,7 +318,7 @@ pub(crate) fn line(ex: &Exchange, styles: Option<&Param>) -> Line {
     );
     let (width, font) = curve.unwrap_or_default();
     Line {
-        colour: search(ex, styles, |_| false, colour_of).map(|c| c.0),
+        colour: search(ex, styles, |_| false, rgb_of),
         width,
         font,
     }

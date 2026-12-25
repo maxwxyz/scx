@@ -597,3 +597,57 @@ fn a_complex_view_has_its_name() {
         (Some(102), "Top", true)
     );
 }
+
+/// A drawn callout and one with a placeholder are one annotation where they have one name, and
+/// two where they have none.
+#[test]
+fn callouts_without_a_name_are_counted_each() {
+    for (name, count) in [("Flat.1", 1), ("", 2)] {
+        let ex = file(&format!(
+            "#100=DRAUGHTING_MODEL('',(#101,#110),#5);\n#101=DRAUGHTING_CALLOUT('{name}',(#102));\n\
+             #102=ANNOTATION_CURVE_OCCURRENCE('',(),#103);\n#103=POLYLINE('',(#21,#25));\n\
+             #110=DRAUGHTING_CALLOUT('{name}',(#111));\n\
+             #111=ANNOTATION_PLACEHOLDER_OCCURRENCE('',(),#112,.GPS_DATA.,2.);\n#112=GEOMETRIC_SET('',(#20));\n\
+             #120=PROPERTY_DEFINITION('pmi validation property','',#13);\n#121=PROPERTY_DEFINITION_REPRESENTATION(#120,#122);\n\
+             #122=REPRESENTATION('',(#123),#5);\n#123=INTEGER_REPRESENTATION_ITEM('number of annotations',{count});\n"
+        ));
+        let (drawn, v) = views(&ex);
+        assert_eq!(drawn.callouts.len(), 2);
+        let stated = counts::stated(&ex, &ReadOptions::default());
+        assert_eq!(stated.len(), 1);
+        assert_eq!(counts::check(&stated, &drawn, &v), [], "{name:?}");
+    }
+}
+
+/// Of a file of two data sections with the models' ids mixed, every model is found by its id.
+#[test]
+fn models_of_several_data_sections_are_found() {
+    const SCHEMA: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
+    let model = |id: u64| {
+        format!(
+            "#{id}=DRAUGHTING_MODEL('m{id}',(#{}),#5);\n#{}=CAMERA_MODEL_D3('v{id}',#20,#22);\n",
+            id + 1,
+            id + 1
+        )
+    };
+    let whole = file("");
+    let text = scx_p21::write(&whole).unwrap();
+    let text = text.replacen("DATA;", &format!("DATA('one',('{SCHEMA}'));"), 1);
+    let end = text.rfind("ENDSEC;").unwrap();
+    let text = format!(
+        "{}{}ENDSEC;\nDATA('two',('{SCHEMA}'));\n{}{}{}",
+        &text[..end],
+        model(300),
+        model(100),
+        model(200),
+        &text[end..]
+    );
+    let (_, v) = views(&scx_p21::parse(&text).unwrap().exchange);
+    let ids: Vec<_> = v.models.iter().map(|m| m.entity).collect();
+    assert_eq!(ids, [100, 200, 300]);
+    for id in ids {
+        assert_eq!(v.model(id).unwrap().entity, id);
+    }
+    let shown: Vec<_> = v.views.iter().map(|v| v.model).collect();
+    assert_eq!(shown, [100, 200, 300]);
+}

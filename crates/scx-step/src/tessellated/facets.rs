@@ -169,7 +169,6 @@ pub(crate) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
 impl<'a> Written<'a> {
     /// Face or surface set `id`, its counts checked against each other.
     pub(crate) fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
-        let bad = |what| TessellatedError::Malformed { entity: id, what };
         // Where the attributes after the normals start: a face has its geometric link there.
         let (linked, in_strips) = match e.name() {
             _ if e.is_complex() => return Err(unsupported(id, e)),
@@ -180,25 +179,57 @@ impl<'a> Written<'a> {
             _ => return Err(unsupported(id, e)),
         };
         let p = e.params();
-        let list = p
-            .get(1)
+        let rest = if linked { 5 } else { 4 };
+        let link = linked.then(|| p.get(4)?.as_ref_id()).flatten();
+        let own = p.get(rest..).unwrap_or(&[]);
+        Self::from(ex, id, p.get(1..).unwrap_or(&[]), own, in_strips, link)
+    }
+
+    /// Surface set `id`, which may be a complex instance with the placement of a
+    /// `REPOSITIONED_TESSELLATED_ITEM`: that is the caller's to apply.
+    pub(crate) fn of_set(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
+        if !e.is_complex() {
+            return Self::of(ex, id, e);
+        }
+        let set = e.record("TESSELLATED_SURFACE_SET").unwrap_or(&[]);
+        if let Some(own) = e.record("COMPLEX_TRIANGULATED_SURFACE_SET") {
+            Self::from(ex, id, set, own, true, None)
+        } else if let Some(own) = e.record("TRIANGULATED_SURFACE_SET") {
+            Self::from(ex, id, set, own, false, None)
+        } else {
+            Err(unsupported(id, e))
+        }
+    }
+
+    /// From the attributes of the set (points, `pnmax`, normals) and those of its own type
+    /// (`pnindex`, then the triangles, or the strips and the fans).
+    fn from(
+        ex: &'a Exchange,
+        id: u64,
+        set: &'a [Param],
+        own: &'a [Param],
+        in_strips: bool,
+        link: Option<u64>,
+    ) -> Result<Self> {
+        let bad = |what| TessellatedError::Malformed { entity: id, what };
+        let list = set
+            .first()
             .and_then(Param::as_ref_id)
             .ok_or_else(|| bad(Malformed::Coordinates))?;
         let listed = coordinates(ex, list)
             .ok_or_else(|| bad(Malformed::Coordinates))??
             .len();
-        let couples = count(p.get(2), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
-        let list_at = |i: usize| {
+        let couples = count(set.get(1), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
+        let list_at = |p: &'a [Param], i: usize| {
             p.get(i)
                 .and_then(Param::as_list)
                 .ok_or_else(|| bad(Malformed::List))
         };
-        let normals = list_at(3)?;
+        let normals = list_at(set, 2)?;
         if !normals.is_empty() && normals.len() != 1 && normals.len() != couples {
             return Err(bad(Malformed::NormalCount));
         }
-        let rest = if linked { 5 } else { 4 };
-        let points = list_at(rest)?;
+        let points = list_at(own, 0)?;
         if (points.is_empty() && couples != listed)
             || (!points.is_empty() && points.len() != couples)
         {
@@ -206,18 +237,18 @@ impl<'a> Written<'a> {
         }
         let facets = if in_strips {
             Facets::Strips {
-                strips: list_at(rest + 1)?,
-                fans: list_at(rest + 2)?,
+                strips: list_at(own, 1)?,
+                fans: list_at(own, 2)?,
             }
         } else {
-            Facets::Triangles(list_at(rest + 1)?)
+            Facets::Triangles(list_at(own, 1)?)
         };
         Ok(Self {
             list,
             listed,
             couples,
             normals,
-            link: linked.then(|| p.get(4)?.as_ref_id()).flatten(),
+            link,
             points,
             facets,
         })
