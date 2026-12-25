@@ -209,6 +209,20 @@ fn size(x: f64) -> Made<f64> {
     }
 }
 
+/// The direction `v` as a unit vector.
+fn unit(v: V3) -> Made<V3> {
+    let most = v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+    // The greatest over itself first, so that no square overflows or vanishes. `max` passes
+    // over a NaN, which the length then has.
+    let v = v.map(|x| x / most);
+    let l = super::geometry::distance(v, [0.0; 3]);
+    if most > 0.0 && l.is_finite() {
+        Ok(v.map(|x| x / l))
+    } else {
+        Err(RequirementCause::Direction.into())
+    }
+}
+
 fn finite(x: f64) -> Made<f64> {
     if x.is_finite() {
         Ok(x)
@@ -616,6 +630,7 @@ impl Work<'_, '_> {
                 )
             }
         };
+        let movable = movable.map(unit).transpose()?;
         let lies = if on.is_empty() {
             None
         } else {

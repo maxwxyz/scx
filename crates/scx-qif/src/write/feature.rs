@@ -118,6 +118,41 @@ impl Round {
     }
 }
 
+/// Whether `pieces` of one round surface go all the way round between them: their turns are laid
+/// over each other as angles about the first one's axis. Two bands over the same half do not.
+fn all_round(pieces: &[&Round]) -> bool {
+    let Some(first) = pieces.first() else {
+        return false;
+    };
+    let (x, y) = (first.from, cross(first.axis, first.from));
+    let mut turns = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let Some([a, b]) = p.turn else { return true };
+        // The same way round as the first, whichever way its own axis runs.
+        let forward = dot(p.axis, first.axis) > 0.0;
+        let (s, c) = scx_num::fmath::sin_cos(if forward { a } else { b });
+        let side = cross(p.axis, p.from);
+        let start: V3 = [0, 1, 2].map(|i| {
+            let of = |v: V3| v.get(i).copied().unwrap_or_default();
+            c * of(p.from) + s * of(side)
+        });
+        let at = scx_num::fmath::atan2(dot(start, y), dot(start, x)).rem_euclid(TAU);
+        turns.push([at, at + (b - a)]);
+    }
+    turns.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // From the first start on, no gap up to that start a turn later.
+    let Some([from, mut to]) = turns.first().copied() else {
+        return false;
+    };
+    for [a, b] in &turns {
+        if *a > to + SAME {
+            return false;
+        }
+        to = to.max(*b);
+    }
+    to >= from + TAU - SAME
+}
+
 impl Form {
     /// Whether two faces are pieces of one round feature.
     fn joins(&self, o: &Self) -> bool {
@@ -158,20 +193,18 @@ impl Form {
         }
     }
 
-    /// The form of `pieces` that join: the first one's, all the way round where they add up to
-    /// that; `None` for pieces that leave a gap no one sweep states.
+    /// The form of `pieces` that join: the first one's, all the way round where together they
+    /// cover that; `None` for pieces that leave a gap no one sweep states.
     fn joined(pieces: &[Self]) -> Option<Self> {
         let first = *pieces.first()?;
         if pieces.len() == 1 {
             return Some(first);
         }
-        let turned: f64 = pieces
-            .iter()
-            .map(|p| p.round().and_then(|r| r.turn).map_or(TAU, |[a, b]| b - a))
-            .sum();
+        let rounds: Vec<&Round> = pieces.iter().filter_map(Self::round).collect();
+        let whole = all_round(&rounds);
         let mut out = first;
         match &mut out {
-            Self::Cylinder { round, length } if turned > TAU - SAME => {
+            Self::Cylinder { round, length } if whole => {
                 // The pieces may lie one above the other: the length is theirs together.
                 let (at, axis) = (round.at, round.axis);
                 let mut span = [0.0, *length];
@@ -187,7 +220,7 @@ impl Form {
                 round.turn = None;
                 Some(out)
             }
-            Self::Cone { round, length, .. } if turned > TAU - SAME => {
+            Self::Cone { round, length, .. } if whole => {
                 for p in pieces {
                     if let Self::Cone { length: l, .. } = p {
                         *length = length.max(*l);
