@@ -252,6 +252,13 @@ impl<'a> Geometry<'a> {
         skeleton::get(self.ex, id)
     }
 
+    /// The representation `#id` and its attributes.
+    fn representation(&self, id: u64) -> Result<(&'a Instance, &'a [Param])> {
+        let e = self.get(id)?;
+        let p = representation(e).ok_or_else(|| wrong(e, id, "a representation"))?;
+        Ok((e, p))
+    }
+
     pub fn placement(&mut self, context: Context, id: u64) -> Result<Placement> {
         self.reader(context)?.placement(id)
     }
@@ -383,11 +390,8 @@ impl<'a> Geometry<'a> {
         links: &mut Links,
         unread: &mut Unsaid,
     ) -> Option<Shape> {
-        let of_rep = self
-            .get(rep)
-            .and_then(|e| representation(e).ok_or_else(|| wrong(e, rep, "a representation")));
-        let p = match of_rep {
-            Ok(p) => p,
+        let p = match self.representation(rep) {
+            Ok((_, p)) => p,
             Err(why) => {
                 unread.say(rep, UnreadKind::of(why));
                 return None;
@@ -444,10 +448,15 @@ impl<'a> Geometry<'a> {
         unread: &mut Unsaid,
     ) -> bool {
         for &rep in core::iter::once(&rep).chain(more) {
-            let Some(e) = self.ex.get(rep) else { continue };
-            let context = representation(e)
-                .and_then(|p| p.get(2))
-                .and_then(Param::as_ref_id);
+            let (e, p) = match self.representation(rep) {
+                Ok(of) => of,
+                Err(why) => {
+                    unread.say(rep, UnreadKind::of(why));
+                    shape.whole = false;
+                    continue;
+                }
+            };
+            let context = p.get(2).and_then(Param::as_ref_id);
             let mut met = BTreeSet::new();
             for item in items(e) {
                 if !links.one() {

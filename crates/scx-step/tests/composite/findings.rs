@@ -1946,3 +1946,54 @@ fn a_shape_without_its_representation_is_said() {
         assert_eq!(shape(None), "wrong_type");
     }
 }
+
+/// The representation of an aspect given to it directly: a `PROPERTY_DEFINITION_REPRESENTATION`
+/// may, a `SHAPE_DEFINITION_REPRESENTATION` needs a property between, and what it means is as
+/// plain without. The shape is the ply's, and its body no part's.
+#[test]
+fn a_representation_given_to_an_aspect_is_its_shape() {
+    for record in [
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        "SHAPE_DEFINITION_REPRESENTATION",
+    ] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let model = f.sheet([10.0, 10.0], 1.0);
+        let rep = f.laid(model);
+        let pds = f.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{})", p.plies[0]));
+        let aspect = f.add(format!("SHAPE_ASPECT('laid ply shape','',#{pds},.T.)"));
+        f.add(format!("{record}(#{aspect},#{rep})"));
+        let c = f.composites();
+        assert_eq!(c.unread, []);
+        let shape = c.plies[0].shapes.iter().find(|s| s.aspect == Some(aspect));
+        assert_eq!(shape.map(|s| s.bodies[0].entity), Some(model), "{record}");
+        let read = f.imported();
+        assert!(read.bodies.iter().all(|b| b.entity != model));
+        assert!(read.layers.iter().any(|b| b.entity == model));
+    }
+}
+
+/// A representation related to a shape's that is not in the file, or is none, is listed, and the
+/// shape is not whole.
+#[test]
+fn a_related_representation_that_is_none_is_said() {
+    for missing in [true, false] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let o = f.point([0.0; 3]);
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{o}),#4)"));
+        let other = if missing { 999_999 } else { o };
+        f.add(format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{rep},#{other})"
+        ));
+        f.aspect(p.plies[0], "outer edge", rep);
+        let c = f.composites();
+        let shape = &c.plies[0].shapes[1];
+        assert_eq!((shape.points.len(), shape.whole), (1, false));
+        let [said] = &c.unread[..] else {
+            panic!("{:?}", c.unread)
+        };
+        assert_eq!(said.entity, other);
+        assert!(matches!(said.what, UnreadKind::Malformed(_)));
+    }
+}
