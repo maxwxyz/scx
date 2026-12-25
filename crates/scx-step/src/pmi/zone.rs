@@ -10,15 +10,15 @@ pub enum Zone {
     /// Between two parallel lines or planes, or what the kind of the tolerance implies: no zone
     /// is written.
     Width,
-    /// Ø: a cylindrical or circular zone (`cylindrical or circular`).
+    /// ⌀: a cylindrical or circular zone (`cylindrical or circular`).
     Diameter,
-    /// SØ: a spherical zone (`spherical`).
+    /// S⌀: a spherical zone (`spherical`).
     SphericalDiameter,
-    /// `within a circle`, a kind of Ø.
+    /// `within a circle`, a kind of ⌀.
     WithinCircle,
-    /// `within a cylinder`, a kind of Ø.
+    /// `within a cylinder`, a kind of ⌀.
     WithinCylinder,
-    /// `within a sphere`, a kind of SØ.
+    /// `within a sphere`, a kind of S⌀.
     WithinSphere,
     /// `between two concentric circles`.
     BetweenConcentricCircles,
@@ -140,7 +140,7 @@ impl Zone {
             .map_or_else(|| Self::Named(bare.to_owned()), |z| z.0.clone())
     }
 
-    /// Whether the value is a diameter (Ø).
+    /// Whether the value is a diameter (⌀).
     #[must_use]
     pub const fn is_diameter(&self) -> bool {
         matches!(
@@ -149,7 +149,7 @@ impl Zone {
         )
     }
 
-    /// Whether the value is a spherical diameter (SØ).
+    /// Whether the value is a spherical diameter (S⌀).
     #[must_use]
     pub const fn is_spherical_diameter(&self) -> bool {
         matches!(self, Self::SphericalDiameter | Self::WithinSphere)

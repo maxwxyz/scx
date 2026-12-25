@@ -77,6 +77,8 @@ mod dimensions;
 pub mod elements;
 mod format;
 mod held;
+mod held_zone;
+mod items;
 mod losses;
 mod modifier;
 mod part;
@@ -162,6 +164,9 @@ pub enum Skip {
     },
     /// A centre of symmetry derived from something that is not a face, or from nothing.
     CentreNotOfOneFace,
+    /// A feature whose centres of symmetry derive from more items, one counted for each centre,
+    /// than the file has entities and 1024 more.
+    TooManyItems,
     /// A datum feature with no datum letters, or a datum target related to no datum.
     NoLetters,
     /// A datum target whose description is none of the placed shapes (RP 4.1 Table 10) or the
@@ -385,7 +390,7 @@ pub fn read(ex: &Exchange) -> Read {
         } else if r.lowers.contains(&id) {
             // A frame below another is read with it.
         } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
-            match r.tolerance(id, e, kind) {
+            match r.tolerance(id, e, kind, &mut done.room) {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
                     r.keep(id, &mut done);
@@ -622,13 +627,6 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
     "BREP_WITH_VOIDS",
 ];
 
-/// Push `item` unless `out` has it.
-fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
-    if !out.contains(&item) {
-        out.push(item);
-    }
-}
-
 /// The documents the dimensioning standards of the file's parts are read from
 /// ([`Pmi::standard`]), also of a part without other PMI.
 pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
@@ -675,7 +673,9 @@ pub(crate) fn plane_lines(ex: &Exchange) -> BTreeSet<u64> {
     let r = Reader::new(ex);
     let zones = r.zones.values().filter_map(|zones| zones.last().copied());
     let zones: BTreeSet<u64> = zones.collect();
-    let planes = zones.into_iter().flat_map(|zone| r.affected_planes(zone));
+    let mut units = held_zone::ContextUnits::new();
+    let planes = zones.into_iter();
+    let planes = planes.flat_map(|zone| r.affected_planes(zone, &mut units));
     let lines = planes.filter(|(_, plane)| matches!(plane, AffectedPlane::Line { .. }));
     let items = lines.filter_map(|(aspect, _)| r.usages.get(&aspect)?.first().copied());
     items.collect()
@@ -776,6 +776,8 @@ fn keep_named<'a>(
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
+    /// The most aspects and items looked at for one feature: more than the file has, each once.
+    most_items: usize,
     /// The file's instances in one id space.
     all: InIdOrder<'a>,
     /// Each shape aspect's items, in file order.
@@ -823,6 +825,7 @@ impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
             ex,
+            most_items: ex.instances().count().saturating_add(losses::ROOM),
             all: InIdOrder::One(&[]),
             usages: BTreeMap::new(),
             representations: BTreeMap::new(),
@@ -1100,115 +1103,6 @@ impl<'a> Reader<'a> {
         self.aspect(id)?.get(2)?.as_ref_id()
     }
 
-    /// The items of the shape aspect `aspect`, in file order, each once: those its usages
-    /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
-    /// geometric elements, a group, all around, between), those of its component aspects.
-    fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut out = Vec::new();
-        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
-        if out.is_empty() {
-            return Err(Skip::NoItems);
-        }
-        Ok(out)
-    }
-
-    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
-        if !seen.insert(aspect) {
-            return Ok(());
-        }
-        let e = self.get(aspect)?;
-        if e.has("CENTRE_OF_SYMMETRY") {
-            push_new(out, self.centre(aspect, seen)?);
-            return Ok(());
-        }
-        if let Some(list) = self.usages.get(&aspect) {
-            for &id in list {
-                push_new(out, self.item(id)?);
-            }
-            return Ok(());
-        }
-        let parts = self.components(aspect);
-        if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            for m in parts {
-                self.gather(m, out, seen)?;
-            }
-            return Ok(());
-        }
-        // A datum feature with neither: some writers name its items on the `DATUM` it
-        // establishes (NIST ctc_02, ftc_06, stc_08).
-        if e.has("DATUM_FEATURE") {
-            for d in self.related.get(&aspect).into_iter().flatten() {
-                if self.get(*d)?.has("DATUM")
-                    && let Some(list) = self.usages.get(d)
-                {
-                    for &id in list {
-                        push_new(out, self.item(id)?);
-                    }
-                }
-            }
-            if !out.is_empty() {
-                return Ok(());
-            }
-        }
-        Err(Skip::NoItems)
-    }
-
-    /// The centre of symmetry `aspect`, of the face or the faces together that it derives from:
-    /// those of one feature, or of several it has a relationship to each of (a slot's sides).
-    fn centre(&self, aspect: u64, seen: &mut BTreeSet<u64>) -> Why<FileItem> {
-        let mut items = Vec::new();
-        for source in self.derived_from.get(&aspect).into_iter().flatten() {
-            match self.usages.get(source) {
-                Some(list) => {
-                    for &id in list {
-                        push_new(&mut items, self.item(id)?);
-                    }
-                }
-                None => self.gather(*source, &mut items, seen)?,
-            }
-        }
-        let faces = items
-            .into_iter()
-            .map(|i| match i {
-                FileItem::Face(f) => Ok(f),
-                _ => Err(Skip::CentreNotOfOneFace),
-            })
-            .collect::<Why<Vec<_>>>()?;
-        match faces.as_slice() {
-            [] => Err(Skip::CentreNotOfOneFace),
-            [face] => Ok(FileItem::Centre(*face)),
-            _ => Ok(FileItem::CentreOf(faces)),
-        }
-    }
-
-    /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
-    /// establishes.
-    fn components(&self, aspect: u64) -> Vec<u64> {
-        self.related
-            .get(&aspect)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
-            .collect()
-    }
-
-    /// The face, edge or vertex `id`.
-    fn item(&self, id: u64) -> Why<FileItem> {
-        let e = self.get(id)?;
-        if e.has("ADVANCED_FACE") {
-            Ok(FileItem::Face(id))
-        } else if e.has("EDGE_CURVE") {
-            Ok(FileItem::Edge(id))
-        } else if e.has("VERTEX_POINT") {
-            Ok(FileItem::Vertex(id))
-        } else if SUPPLEMENTAL.iter().any(|n| e.has(n)) {
-            Ok(FileItem::Geometry(id))
-        } else {
-            Err(Skip::NotAnItem { entity: id })
-        }
-    }
-
     /// The letters of the datum the datum feature `feature` establishes, and its `DATUM`.
     fn letters(&self, feature: u64) -> Option<(String, u64)> {
         self.related
@@ -1377,7 +1271,13 @@ impl<'a> Reader<'a> {
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
     }
 
-    fn tolerance(&self, id: u64, e: &Instance, kind: ToleranceKind) -> Why<(u64, FrameRead)> {
+    fn tolerance(
+        &self,
+        id: u64,
+        e: &Instance,
+        kind: ToleranceKind,
+        room: &mut losses::Room,
+    ) -> Why<(u64, FrameRead)> {
         let gt = e
             .record("GEOMETRIC_TOLERANCE")
             .unwrap_or_else(|| e.params());
@@ -1431,16 +1331,17 @@ impl<'a> Reader<'a> {
             }
         }
         let zone = self.held_zone(id);
-        let planes = zone.map_or_else(Vec::new, |z| self.affected_planes(z));
-        let projected = zone.map_or_else(Vec::new, |z| self.projections(z));
+        let (projected, affected_planes) = zone.map_or_else(Default::default, |z| {
+            self.of_zone(id, z, &mut room.zones, &mut room.visits)
+        });
         let tolerance = Tolerance {
             kind,
             name,
             value_mm,
             zone: self.zone(id),
             non_uniform: zone.is_some_and(|z| self.non_uniform(z)),
-            projected: projected.into_iter().map(|p| p.1).collect(),
-            affected_planes: planes.into_iter().map(|p| p.1).collect(),
+            projected,
+            affected_planes,
             modifiers: held::held_modifiers(e),
             per_unit: self.per_unit(e),
             unequal_mm: self.unequal(e),
@@ -1535,7 +1436,7 @@ impl<'a> Reader<'a> {
             .iter()
             .find_map(|x| ToleranceKind::of(&x.name))
             .ok_or_else(|| losses::unread(e).map_or(Skip::Broken, |k| Skip::Kind(k.to_owned())))?;
-        let (_, mut t) = self.tolerance(id, e, kind)?;
+        let (_, mut t) = self.tolerance(id, e, kind, &mut done.room)?;
         done.frames.insert(id);
         self.keep(id, done);
         self.lower_frames(id, &mut t, depth, done, skipped);

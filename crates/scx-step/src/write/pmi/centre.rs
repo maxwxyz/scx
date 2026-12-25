@@ -3,6 +3,8 @@
 //! A centre of symmetry (CAx-IF recommended practice 4.1 §5.1.4): the axis of a cylinder face, or
 //! the one centre of several faces, with its geometry.
 
+use std::collections::BTreeSet;
+
 use scx_brep::{Brep, FaceId};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -115,6 +117,13 @@ pub(super) fn of(brep: Option<&Brep>, on: &On) -> Result<Centre, PmiCause> {
         item: Item::Face(f),
     };
     let b = brep.ok_or_else(|| PmiCause::NotWritten { item: on.clone() })?;
+    // One face has a centre of its own, and a file has each face once.
+    if matches!(on.item, Item::CentreOf(_))
+        && !faces.is_empty()
+        && (faces.len() < 2 || faces.iter().collect::<BTreeSet<_>>().len() < faces.len())
+    {
+        return Err(PmiCause::NoCentre { item: on.clone() });
+    }
     centre_of(b, faces).ok_or_else(|| match faces {
         [] => PmiCause::NoItems,
         [one] => PmiCause::NotACylinder { item: face(*one) },

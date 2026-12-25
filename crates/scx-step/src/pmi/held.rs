@@ -1,7 +1,8 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! What a record holds of a geometric tolerance beside its kind, value and datums (CAx-IF
-//! recommended practice 4.1, RP 4.1): its modifiers and those of its datum references (§6.9.3, §6.9.7), its zone with
-//! its projections and planes (§6.9.2), and its unit, shift and upper limit (§6.9.4-6).
+//! recommended practice 4.1, RP 4.1): its modifiers and those of its datum references (§6.9.3,
+//! §6.9.7), its zone with its projections and planes (§6.9.2), and its unit, shift and upper limit
+//! (§6.9.4-6).
 //!
 //! Each function gives what a record holds of it. [`losses`](super::losses) asks the same
 //! functions and names the rest, so what is neither held nor named cannot be. What contradicts
@@ -10,10 +11,11 @@
 
 use scx_p21::exchange::{Instance, Param};
 
+use super::held_zone::ContextUnits;
 use super::losses::{MAX_TEXT, defined_zone, members, modifiers, reference, representation, word};
 use super::modifier::is_word;
 use super::{
-    AffectedPlane, DatumModifier, DatumValue, FileItem, PerUnit, Projection, Reader, Skip,
+    AffectedPlane, DatumModifier, DatumValue, FileItem, PerUnit, Projection, Reader,
     ToleranceModifier, Zone,
 };
 
@@ -25,7 +27,7 @@ const MAX_HELD: usize = 64;
 /// The word of a modifier a record can hold: one of an enumeration, not past what is kept of a
 /// text.
 fn short(modifier: &Param) -> Option<&str> {
-    word(modifier).filter(|w| w.len() <= MAX_TEXT && is_word(w))
+    word(modifier).filter(|w| is_word(w))
 }
 
 /// The modifiers the record of the tolerance `e` holds: those of its first [`MAX_HELD`] that have
@@ -151,17 +153,18 @@ impl Reader<'_> {
     }
 
     /// The projections of `zone` a record holds, by their definitions: those with a length and a
-    /// feature, which may name no item.
-    pub(super) fn projections(&self, zone: u64) -> Vec<(u64, Projection<FileItem>)> {
-        let read = |d: u64| {
+    /// feature that is read whole or names nothing at all. At most `left` aspects and items of
+    /// their features are looked at.
+    pub(super) fn projections(
+        &self,
+        zone: u64,
+        left: &mut usize,
+    ) -> Vec<(u64, Projection<FileItem>)> {
+        let mut read = |d: u64| {
             let e = self.find(d).filter(|e| defined_zone(e) == Some(zone))?;
             let p = projection_params(e)?;
-            let from = match self.items(p.first()?.as_ref_id()?) {
-                Ok(items) => items,
-                Err(Skip::NoItems) => Vec::new(),
-                Err(_) => return None,
-            };
             let length_mm = self.size(p.get(1))?;
+            let from = self.items_or_nothing(p.first()?.as_ref_id()?, left).ok()?;
             Some((d, Projection { length_mm, from }))
         };
         let definitions = self.zone_definitions(zone).iter();
@@ -172,22 +175,27 @@ impl Reader<'_> {
     }
 
     /// The planes `zone` lies by that a record holds, by their shape aspects: those given as a
-    /// placement or as a line of two points.
-    pub(super) fn affected_planes(&self, zone: u64) -> Vec<(u64, AffectedPlane)> {
+    /// placement or as a line of two points. `units` has those of the contexts met before.
+    pub(super) fn affected_planes(
+        &self,
+        zone: u64,
+        units: &mut ContextUnits,
+    ) -> Vec<(u64, AffectedPlane)> {
         let planes = self.planes.get(&zone).map_or(&[][..], Vec::as_slice).iter();
         planes
             .take(MAX_HELD)
-            .filter_map(|&aspect| Some((aspect, self.affected_plane(aspect)?)))
+            .filter_map(|&aspect| Some((aspect, self.affected_plane(aspect, units)?)))
             .collect()
     }
 
-    fn affected_plane(&self, aspect: u64) -> Option<AffectedPlane> {
+    fn affected_plane(&self, aspect: u64, units: &mut ContextUnits) -> Option<AffectedPlane> {
         let [item] = self.usages.get(&aspect)?.as_slice() else {
             return None;
         };
         let rep = self.find(*self.representations.get(&aspect)?)?;
         let context = representation(rep).get(2).and_then(Param::as_ref_id);
-        let units = crate::units::resolve(self.ex, context, None).ok()?.units;
+        let resolve = || Some(crate::units::resolve(self.ex, context, None).ok()?.units);
+        let units = (*units.entry(context).or_insert_with(resolve))?;
         let geometry = scx_p21::part42::read::Reader::new(self.ex, units);
         let e = self.find(*item)?;
         match e.name() {

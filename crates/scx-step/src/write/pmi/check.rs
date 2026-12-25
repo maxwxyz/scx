@@ -212,6 +212,11 @@ impl<'p> Seen<'_, 'p> {
         if let Some(c) = t.contradiction() {
             return Err(PmiCause::Contradiction(c));
         }
+        super::tolerance::modifiers_fit(t)?;
+        // A plane lies beside the representation of a body.
+        if !t.affected_planes.is_empty() && self.bodies.is_empty() {
+            return Err(PmiCause::NoItems);
+        }
         if t.datums.len() > 3 {
             return Err(PmiCause::TooManyDatums);
         }

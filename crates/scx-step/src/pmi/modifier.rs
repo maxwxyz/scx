@@ -2,6 +2,7 @@
 //! The modifiers of a geometric tolerance (CAx-IF recommended practice 4.1 §6.9.3, Table 14).
 
 use super::datum::Material;
+use super::losses::MAX_TEXT;
 
 /// A modifier of a geometric tolerance, one of RP 4.1 Table 14's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,9 +265,10 @@ impl From<Material> for ToleranceModifier {
 }
 
 /// Whether `word` is one an enumeration of the exchange structure can hold (ISO 10303-21): upper
-/// case letters, digits and `_`, no digit first.
+/// case letters, digits and `_`, no digit first. Not one longer than the reader keeps of a text.
 pub(crate) fn is_word(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+    word.len() <= MAX_TEXT
+        && word.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
         && word
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
