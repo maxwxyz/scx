@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -63,10 +64,21 @@ struct Bending {
 /// `S_u x S_v`), from its second fundamental form: the roots of
 /// `(L - kE)(N - kG) - (M - kF)^2`, the larger first, and its principal direction from the
 /// larger row of `II - k I` (the pin's `bending_toward_ball`). `None` at a pole or where the
-/// direction is not defined (an umbilic).
-fn bending(s: &Surface, uv: Point2, toward: f64) -> Option<Bending> {
+/// direction is not defined (an umbilic). A point is a pole where a whole period or range of a
+/// parameter at the speed there is within `tol`: a net's pole is a row of points a rounding
+/// apart, and the tangent along it is that rounding, any way it points (row PF8857: read as a
+/// tangent, a ball's net bent there by a radius of nothing).
+fn bending(s: &Surface, uv: Point2, toward: f64, tol: f64) -> Option<Bending> {
     let jet = s.jet::<2>(uv, [Approach::Above; 2]);
     let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    let along = |d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => e.length(),
+        d => d.period().unwrap_or(f64::INFINITY),
+    };
+    let over = s.domain();
+    if su.length() * along(over.u) <= tol || sv.length() * along(over.v) <= tol {
+        return None;
+    }
     let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
     let m = su.cross(sv);
     let dl = m.length();
@@ -110,7 +122,7 @@ fn focal_at(
     r: f64,
     tol: f64,
 ) -> Option<(Point3, Option<Vec3>)> {
-    let b = bending(s, uv, toward)?;
+    let b = bending(s, uv, toward, tol)?;
     if !(b.k_max > 0.0 && (1.0 / b.k_max - r).abs() <= tol) {
         return None;
     }
@@ -179,7 +191,7 @@ pub(super) fn along(
         near = Some(uv);
         // (solidcraft #23594) where the ball touches the face, else the edge's point
         let contact = contact_uv(contacts, i, k);
-        let rho = radius_at(s, contact, uv, toward);
+        let rho = radius_at(s, contact, uv, toward, ask.tol);
         read.push(Station {
             t,
             uv,
@@ -220,7 +232,7 @@ pub(super) fn along(
         // it. The radius named is the face's where it was read.
         let read = |at: Point2| {
             let (centre, along) = focal_at(s, at, toward, r, ask.tol)?;
-            Some((centre, along, 1.0 / bending(s, at, toward)?.k_max))
+            Some((centre, along, 1.0 / bending(s, at, toward, ask.tol)?.k_max))
         };
         match contact.and_then(read).or_else(|| read(uv)) {
             Some((centre, along, radius)) => Match::Full {
@@ -258,17 +270,17 @@ pub(super) fn wide_at_middle(
     let Some((uv, _)) = foot_on(s.surface(), p, seed, budget, stop)? else {
         return Ok(false);
     };
-    let rho = radius_at(s.surface(), None, uv, s.side().sign());
+    let rho = radius_at(s.surface(), None, uv, s.side().sign(), ask.tol);
     Ok((rho - r.mm()).abs() <= ask.tol)
 }
 
 /// The face's larger radius of curvature toward the ball (infinite where it bends away or
 /// is not read), read where the ball touches the face, else at the edge's point `uv` (the
 /// pin's `contact_uv`, solidcraft #23594).
-fn radius_at(s: &Surface, contact: Option<Point2>, uv: Point2, toward: f64) -> f64 {
+fn radius_at(s: &Surface, contact: Option<Point2>, uv: Point2, toward: f64, tol: f64) -> f64 {
     match contact
-        .and_then(|at| bending(s, at, toward))
-        .or_else(|| bending(s, uv, toward))
+        .and_then(|at| bending(s, at, toward, tol))
+        .or_else(|| bending(s, uv, toward, tol))
     {
         Some(b) if b.k_max > 0.0 => 1.0 / b.k_max,
         _ => f64::INFINITY,
@@ -332,7 +344,7 @@ fn least_between(
             }
             _ => None,
         };
-        Ok(radius_at(s, contact, uv, toward))
+        Ok(radius_at(s, contact, uv, toward, tol))
     };
     let golden = 0.5 * (5.0_f64.sqrt() - 1.0);
     let (mut x0, mut x3) = (lo.t, hi.t);
