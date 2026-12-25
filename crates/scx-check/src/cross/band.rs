@@ -3267,16 +3267,27 @@ fn proved(
         // of a rational arc, whose control box meets the axis), so `band_of` cannot tell
         // (row `PF1629`). Taken out to the box's end, the piece's slack would hold that
         // shortfall at any count. Decided from the enclosures before anything is asked.
-        let falls_short = |gap: f64| {
-            band.along.is_none()
-                && (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed
-        };
-        // A short edge's band is already cut, to that enclosure of the whole pcurve: where the
-        // pieces stop inside it the band ends with them, however little that is.
-        let (cut_lo, cut_hi) = if band.along.is_some() {
-            (low > a0, high < a1)
+        let falls_short =
+            |gap: f64| (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed;
+        // A short edge's band is already cut, to the enclosure of the whole pcurve: at an end
+        // where the box runs on past it, a strip is asked anyway, so where the pieces stop inside
+        // it the band ends with them, however little that is. At an end the box itself closes the
+        // bar is the one above, so no strip of a rounding's width is asked where none was.
+        let (_, bx) = &s.ends;
+        let (b0, b1) = if band.across == 0 {
+            (bx.y_min(), bx.y_max())
         } else {
-            (falls_short(low - a0), falls_short(a1 - high))
+            (bx.x_min(), bx.x_max())
+        };
+        let cut_lo = if b0 < a0 {
+            low > a0
+        } else {
+            falls_short(low - a0)
+        };
+        let cut_hi = if a1 < b1 {
+            high < a1
+        } else {
+            falls_short(a1 - high)
         };
         // At a cut end the band stops at the farthest image of a cut point, not at the
         // pieces' enclosures, which overshoot the pcurve's own end by about a piece's length
@@ -5667,6 +5678,64 @@ mod tests {
             at.push(n);
         }
         assert_eq!(at[0], at[1]);
+    }
+
+    /// A band cut to a short edge's enclosure ends with the edge where the box runs on past it,
+    /// and stays at the box's own side where the edge stops a hair inside that (row PF9284): cut
+    /// there too, a strip a hair wide would be asked where the band had covered it.
+    #[test]
+    fn a_short_edges_band_leaves_no_hair_beside_the_boxs_own_side() {
+        use scx_curve::{Circle, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::Z).unwrap_or_else(|| unreachable!());
+        let r = Length::from_mm(14.0);
+        let wall =
+            scx_surface::Cylinder::new(frame, r, Sense::Forward).unwrap_or_else(|_| unreachable!());
+        let surfaces = [Surface::Cylinder(wall), Surface::Cylinder(wall)];
+        let edge =
+            Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap_or_else(|_| unreachable!()));
+        let pcurve = Curve2::Line(
+            Line2::new(Point2::new(0.0, 0.0), Vec2::new(14.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        // The arc from 7 to 28 along the rim; the enclosure a hair wider at both ends, the box a
+        // millimetre longer at the low end and closed by the enclosure at the high one.
+        let hair = 1e-9;
+        let (span, along) = ((0.5, 2.0), (7.0 - hair, 28.0 + hair));
+        let mut sides = rim_sides(&surfaces, &pcurve, 0.0);
+        for s in &mut sides {
+            let bx = Extent2d::from_bounds(6.0, s.ends.1.y_min(), along.1, s.ends.1.y_max())
+                .unwrap_or_else(|| unreachable!());
+            s.ends.1 = bx;
+            if let Kind::Side { band, uv, .. } = &mut s.kind {
+                band.along = Some(along);
+                *uv = band.whole(bx).unwrap_or_else(|| unreachable!());
+            }
+        }
+        let found = proved(
+            &edge,
+            None,
+            span,
+            false,
+            &sides,
+            Cut::even(64),
+            1e-5,
+            true,
+            None,
+            &mut KeptBoxes::default(),
+            &mut Budget::unlimited(),
+        );
+        let Some(Verdict::Proved(_, stretches)) = found else {
+            panic!("not proved");
+        };
+        for st in stretches {
+            let (lo, hi) = st.unwrap_or_else(|| unreachable!());
+            assert!((lo - 7.0).abs() < 1e-3 * hair, "{lo}");
+            assert_eq!(hi.to_bits(), along.1.to_bits(), "{hi}");
+        }
     }
 
     /// Two band pieces whose boxes meet but whose images do not (row PF2564): two parallel
