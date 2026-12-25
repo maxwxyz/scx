@@ -13,10 +13,11 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
 use super::ids::{Share, share};
+use super::mesh::Mesh;
 use super::pmi::first;
 use super::{
-    Element, Ids, Need, Omitted, Part, Plan, WriteError, WriteOptions, Written, plan, plan_with,
-    product_name, r, reached, refs, s, write, write_with,
+    Element, IdPlace, Ids, Need, Omitted, Part, Plan, WriteError, WriteOptions, Written, plan,
+    plan_with, product_name, r, reached, refs, s, write, write_with,
 };
 use crate::external::join::walked;
 use crate::external::{ExternalFile, Location, device};
@@ -224,6 +225,9 @@ pub struct PartPlan {
 /// have: one on items of several files, and those of a UUID given twice, wherever they stand.
 /// An identifier is said by its place among all handed in, in every file.
 ///
+/// So is a mesh ([`WriteOptions::meshes`]). It is in the file of its part, or in the structure file
+/// where the part has none, and each file has the limits of [`write()`] for its own meshes.
+///
 /// # Errors
 ///
 /// As [`write()`], a body's or a PMI record's fault naming the part in `parts`; and
@@ -239,9 +243,9 @@ pub fn write_files(
     let mut files = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
         let (alone, own) = split.alone(part, name);
-        let ids = split.ids.get(&part);
-        let mut written = write(&alone, 0, &own, cx).map_err(|e| of_part(e, part, ids))?;
-        placed(ids, &mut written.needing, &mut written.omitted);
+        let held = split.held(Some(part));
+        let mut written = write(&alone, 0, &own, cx).map_err(|e| held.of_part(e, part))?;
+        held.place_all(&mut written);
         files.push(PartFile {
             part,
             name: name.to_owned(),
@@ -249,10 +253,10 @@ pub fn write_files(
         });
     }
     let (bare, own) = split.structure();
-    let ids = Some(&split.shared);
+    let held = split.held(None);
     let mut structure =
-        write_with(&bare, root, &split.external, &own, &first, cx).map_err(|e| in_place(e, ids))?;
-    placed(ids, &mut structure.needing, &mut structure.omitted);
+        write_with(&bare, root, &split.external, &own, &first, cx).map_err(|e| held.in_place(e))?;
+    held.place_all(&mut structure);
     Ok(Files {
         structure,
         parts: files,
@@ -276,16 +280,16 @@ pub fn plan_files(
     let mut plans = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
         let (alone, own) = split.alone(part, name);
-        let ids = split.ids.get(&part);
-        let mut plan = plan(&alone, 0, &own, cx).map_err(|e| of_part(e, part, ids))?;
-        placed(ids, &mut plan.needing, &mut plan.omitted);
+        let held = split.held(Some(part));
+        let mut plan = plan(&alone, 0, &own, cx).map_err(|e| held.of_part(e, part))?;
+        held.place(&mut plan.needing, &mut plan.omitted);
         plans.push(PartPlan { part, plan });
     }
     let (bare, own) = split.structure();
-    let ids = Some(&split.shared);
+    let held = split.held(None);
     let mut structure =
-        plan_with(&bare, root, &split.external, &own, cx).map_err(|e| in_place(e, ids))?;
-    placed(ids, &mut structure.needing, &mut structure.omitted);
+        plan_with(&bare, root, &split.external, &own, cx).map_err(|e| held.in_place(e))?;
+    held.place(&mut structure.needing, &mut structure.omitted);
     Ok(FilesPlan {
         structure,
         parts: plans,
@@ -296,8 +300,13 @@ pub fn plan_files(
 struct Split<'a, 'b> {
     parts: &'b [Part<'a>],
     names: &'b FileNames,
-    /// The options but for the identifiers, which are in `shared` and `ids`.
+    /// The options but for the identifiers, which are in `shared` and `ids`, and the meshes.
     opts: WriteOptions,
+    /// The meshes of all files.
+    meshes: &'b [Mesh],
+    /// Those of each part's file, by their indices in `meshes`; at `None` those of the structure
+    /// file: of a part with no file, or of no part.
+    drawn: BTreeMap<Option<usize>, Vec<usize>>,
     /// The parts with a file, and its name.
     external: BTreeMap<usize, &'b str>,
     /// The identifiers of the structure file.
@@ -339,20 +348,52 @@ impl<'a, 'b> Split<'a, 'b> {
             return Err(WriteError::Nothing);
         }
         let (shared, ids) = share(&opts.ids, &external.keys().copied().collect());
+        let mut drawn = BTreeMap::<_, Vec<usize>>::new();
+        for (k, m) in opts.meshes.iter().enumerate() {
+            let file = Some(m.part).filter(|pi| external.contains_key(pi));
+            drawn.entry(file).or_default().push(k);
+        }
         Ok(Self {
             parts,
             names,
-            opts: opts.clone().identifying(Ids::default()),
+            // Not a clone of all: the meshes can be most of what there is.
+            opts: WriteOptions {
+                file_name: opts.file_name.clone(),
+                description: opts.description.clone(),
+                edition: opts.edition,
+                uncertainty: opts.uncertainty,
+                validation: opts.validation,
+                unwritable: opts.unwritable,
+                item_validation: opts.item_validation,
+                face_names: opts.face_names.clone(),
+                meshes: Vec::new(),
+                ids: Ids::default(),
+            },
+            meshes: &opts.meshes,
+            drawn,
             external,
             shared,
             ids,
         })
     }
 
-    /// The options of the file `name`, which carries `ids`.
-    fn options(&self, name: &str, ids: Option<&Share>) -> WriteOptions {
-        let ids = ids.map_or_else(Ids::default, |s| s.ids.clone());
-        self.opts.clone().named(name).identifying(ids)
+    /// What the file of the part `file` has, or the structure file at `None`.
+    fn held(&self, file: Option<usize>) -> Held<'_> {
+        Held {
+            ids: match file {
+                Some(pi) => self.ids.get(&pi),
+                None => Some(&self.shared),
+            },
+            meshes: self.drawn.get(&file).map_or(&[], Vec::as_slice),
+        }
+    }
+
+    /// The options of the file `name`, which has `held`.
+    fn options(&self, name: &str, held: &Held<'_>) -> WriteOptions {
+        let ids = held.ids.map_or_else(Ids::default, |s| s.ids.clone());
+        let meshes = held.meshes.iter().filter_map(|&k| self.meshes.get(k));
+        let own = self.opts.clone().named(name).identifying(ids);
+        own.with_meshes(meshes.cloned())
     }
 
     /// The part `pi` alone, as its file `name` has it, and that file's options.
@@ -361,10 +402,13 @@ impl<'a, 'b> Split<'a, 'b> {
             children: Vec::new(),
             ..p.clone()
         });
-        let mut own = self.options(name, self.ids.get(&pi));
+        let mut own = self.options(name, &self.held(Some(pi)));
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
+        }
+        for m in &mut own.meshes {
+            m.part = 0;
         }
         (alone.into_iter().collect(), own)
     }
@@ -383,57 +427,89 @@ impl<'a, 'b> Split<'a, 'b> {
                 p.clone()
             }
         });
-        let mut own = self.options(&self.names.structure, Some(&self.shared));
+        let mut own = self.options(&self.names.structure, &self.held(None));
         own.face_names.clear();
         (bare.collect(), own)
     }
 }
 
-/// The identifiers of a file that has `ids` of them, in what is said of it, by their places among
-/// all that were handed in.
-fn placed(ids: Option<&Share>, needing: &mut [Need], omitted: &mut [(usize, Omitted)]) {
-    let Some(ids) = ids else { return };
-    for n in needing {
-        if let Element::Id { at } = &mut n.element {
-            *at = ids.place(*at);
-        }
-    }
-    for (_, o) in omitted {
-        if let Omitted::Id { at, .. } = o {
-            *at = ids.place(*at);
-        }
-    }
+/// What one file has of the identifiers and the meshes, to say each by its place among all that
+/// were handed in.
+struct Held<'s> {
+    ids: Option<&'s Share>,
+    /// The place of each mesh.
+    meshes: &'s [usize],
 }
 
-/// The fault `e` of a file that has `ids`, an identifier by its place among all handed in.
-fn in_place(e: WriteError, ids: Option<&Share>) -> WriteError {
-    match (e, ids) {
-        (WriteError::Id { at, cause }, Some(ids)) => WriteError::Id {
-            at: ids.place(at),
-            cause,
-        },
-        (e, _) => e,
+impl Held<'_> {
+    fn id(&self, at: IdPlace) -> IdPlace {
+        self.ids.map_or(at, |ids| ids.place(at))
     }
-}
 
-/// The fault `e` of a part written alone with `ids`, as part `pi`'s.
-fn of_part(e: WriteError, pi: usize, ids: Option<&Share>) -> WriteError {
-    match in_place(e, ids) {
-        WriteError::Id { at, cause } => WriteError::Id {
-            at,
-            cause: cause.of_part(pi),
-        },
-        WriteError::Body { body, cause, .. } => WriteError::Body {
-            part: pi,
-            body,
-            cause,
-        },
-        WriteError::Pmi { record, cause, .. } => WriteError::Pmi {
-            part: pi,
-            record,
-            cause,
-        },
-        e => e,
+    fn mesh(&self, k: usize) -> usize {
+        self.meshes.get(k).copied().unwrap_or(k)
+    }
+
+    /// Puts all that is said of the file in place.
+    fn place_all(&self, w: &mut Written) {
+        self.place(&mut w.needing, &mut w.omitted);
+        for (k, _) in &mut w.meshes {
+            *k = self.mesh(*k);
+        }
+    }
+
+    fn place(&self, needing: &mut [Need], omitted: &mut [(usize, Omitted)]) {
+        for n in needing {
+            if let Element::Id { at } = &mut n.element {
+                *at = self.id(*at);
+            }
+        }
+        for (_, o) in omitted {
+            match o {
+                Omitted::Id { at, .. } => *at = self.id(*at),
+                Omitted::Mesh { mesh, .. }
+                | Omitted::MeshValue {
+                    mesh: Some(mesh), ..
+                } => *mesh = self.mesh(*mesh),
+                _ => {}
+            }
+        }
+    }
+
+    /// The fault `e` of the file.
+    fn in_place(&self, e: WriteError) -> WriteError {
+        match e {
+            WriteError::Id { at, cause } => WriteError::Id {
+                at: self.id(at),
+                cause,
+            },
+            WriteError::Mesh { mesh, cause } => WriteError::Mesh {
+                mesh: self.mesh(mesh),
+                cause,
+            },
+            e => e,
+        }
+    }
+
+    /// The fault `e` of the file of part `pi`, written alone.
+    fn of_part(&self, e: WriteError, pi: usize) -> WriteError {
+        match self.in_place(e) {
+            WriteError::Id { at, cause } => WriteError::Id {
+                at,
+                cause: cause.of_part(pi),
+            },
+            WriteError::Body { body, cause, .. } => WriteError::Body {
+                part: pi,
+                body,
+                cause,
+            },
+            WriteError::Pmi { record, cause, .. } => WriteError::Pmi {
+                part: pi,
+                record,
+                cause,
+            },
+            e => e,
+        }
     }
 }
 

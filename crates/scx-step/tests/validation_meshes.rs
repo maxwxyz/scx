@@ -17,7 +17,8 @@ use scx_step::validation::{
     Answer, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
 };
 use scx_step::write::{
-    Body, Child, ItemValidation, Mesh, MeshFace, MeshValidation, Omitted, Part, WriteOptions, write,
+    Body, Child, FileNames, ItemValidation, Mesh, MeshFace, MeshValidation, Omitted, Part,
+    WriteOptions, Written, write, write_files,
 };
 
 mod validation_files;
@@ -900,6 +901,50 @@ fn an_area_that_rounding_decides_is_not_compared_and_not_written() {
     let on = |kind| report.answers.iter().find(|a| a.kind == kind).unwrap();
     assert_eq!(on(Kind::Facets).outcome, Outcome::Matches);
     assert_eq!(on(Kind::MeshArea).outcome, Outcome::NotStated);
+}
+
+/// PF9211: a mesh whose value is left out of its part's file is named by its place among all
+/// handed in, there the second.
+#[test]
+fn a_value_left_out_of_a_part_s_file_names_its_mesh() {
+    let unit = block([1.0; 3]);
+    let parts = [("one", 1.0), ("two", 1e-10)].map(|(name, height)| {
+        let part = Part {
+            name,
+            bodies: vec![Body::new("body", &unit)],
+            ..Part::default()
+        };
+        let corners = [[0.0, 0.0], [1000.0, 0.0], [1000.0, height]];
+        let corners = corners.map(|[x, y]| Point3::new(x, y, 0.0)).to_vec();
+        let mesh = Mesh::new(name, corners, vec![MeshFace::new(vec![[0, 1, 2]])]);
+        (part, mesh)
+    });
+    let [(mut one, wide), (two, mut thin)] = parts;
+    one.children = vec![Child {
+        part: 1,
+        placement: frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        name: "",
+    }];
+    let parts = [one, two];
+    thin.part = 1;
+    let mut opts = WriteOptions::default().with_meshes([wide, thin]);
+    opts.item_validation.meshes = true;
+    let names = FileNames::of_parts("root.stp", &parts);
+    let f = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let left = |w: &Written| {
+        let left = w.omitted.iter().map(|(part, o)| match o {
+            Omitted::MeshValue { mesh, kind, .. } => (*part, *mesh, *kind),
+            other => panic!("{other:?}"),
+        });
+        left.collect::<Vec<_>>()
+    };
+    let [one, two] = &f.parts[..] else {
+        panic!("{} files", f.parts.len())
+    };
+    assert_eq!((left(&f.structure), left(&one.written)), (vec![], vec![]));
+    let (area, centre) = (Kind::MeshArea, Kind::MeshCentre);
+    let of = |mesh| [(0, mesh, area), (0, mesh, centre)];
+    assert_eq!(left(&two.written), [of(Some(1)), of(None)].concat());
 }
 
 /// A part that stands 1e12 mm out has its mapped box 10 mm along x of its origin, to some thousandths

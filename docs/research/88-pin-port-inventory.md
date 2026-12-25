@@ -165504,6 +165504,15 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - Not covered: tessellated items look up their unit themselves and name none.
 - docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
 
+## PF9211 as built (12-25): in an assembly of several files each part's file has its own meshes
+
+- **What was wrong.** `write_files` and `plan_files` gave `WriteOptions::meshes` whole to every file, and the file of a part has that part alone, at index 0. A mesh of part 1 or later refused the export (`MeshCause::NotAPart`). Meshes of part 0 alone went into every part's file: one tied to no body stood in the wrong parts with no word of it, one tied to a body was tied to another part's or refused.
+- **Now.** A mesh is in the file of its part, by the part's index there, and in the structure file where its part has no file. A mesh of no part still refuses all. `Written::meshes`, `Omitted::Mesh`, `Omitted::MeshValue` and `WriteError::Mesh` name a mesh by its place among all handed in.
+- The limits of points, triangles and faces are those of one file, so each file has them for its own meshes.
+- The options no longer carry a copy of all meshes for each file.
+- Left: `external::join` places no mesh; an outside file's are in that file's own `Import`.
+- Tests: `scx-step` `tests/external_join.rs`, `tests/validation_meshes.rs`. sampled: none. retries: none. pin-shape: none.
+
 ## PF8970 as built (12-25): what a STEP file states of a part's meshes is compared and written (PR #492)
 
 - `validation::compare` with `Found::meshes(&Import::meshes)` also answers for `tessellated validation property`s (CAx-IF practice for tessellated geometry 1.1, section 8): the number, area and centre of triangles, the number, length and centre of the segments of curves, the centre of points, and the box, of a part or of the meshes an aspect names. A part with triangles whose file does not state their number, area and centre gets `NotStated` for each, only where the caller gives the meshes.
