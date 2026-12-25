@@ -190,19 +190,25 @@ impl MadeFrom {
         // Of each usage in id order: the part, its ranking, what it is made from.
         let mut usages = Vec::new();
         for (_, e) in all.iter() {
+            // What a complex instance inherits is in the supertype's record, before its own.
             if let Some(p) = e.record("PRODUCT_RELATED_PRODUCT_CATEGORY") {
-                let name = p.first().and_then(Param::as_str).unwrap_or("");
+                let inherited = e.record("PRODUCT_CATEGORY").unwrap_or(p);
+                let name = inherited.first().and_then(Param::as_str).unwrap_or("");
                 if is_material(name) {
-                    let products = p.get(2).and_then(Param::as_list).unwrap_or(&[]);
+                    let products = p.last().and_then(Param::as_list).unwrap_or(&[]);
                     categorised.extend(products.iter().filter_map(Param::as_ref_id));
                 }
-            } else if let Some(p) = e.record("SHAPE_DEFINITION_REPRESENTATION") {
+            } else if let Some(p) = shape_link(e) {
                 shaped.extend(reference(p, 0).and_then(|shape| part(ex, shape)));
-            } else if let Some(p) = e.record("MAKE_FROM_USAGE_OPTION")
-                && let (Some(made), Some(from)) = (reference(p, 3), reference(p, 4))
-            {
-                let ranking = p.get(5).and_then(Param::as_i64).unwrap_or(i64::MAX);
-                usages.push((made, ranking, from));
+            } else if let Some(p) = e.record("MAKE_FROM_USAGE_OPTION") {
+                let (relates, own) = match e.record("PRODUCT_DEFINITION_RELATIONSHIP") {
+                    Some(relates) => (relates, p),
+                    None => (p, p.get(5..).unwrap_or(&[])),
+                };
+                if let (Some(made), Some(from)) = (reference(relates, 3), reference(relates, 4)) {
+                    let ranking = own.first().and_then(Param::as_i64).unwrap_or(i64::MAX);
+                    usages.push((made, ranking, from));
+                }
             }
         }
         let mut materials = BTreeSet::new();
@@ -248,8 +254,14 @@ fn is_material(name: &str) -> bool {
 
 /// The `PRODUCT` of `PRODUCT_DEFINITION` `#definition`.
 fn product(ex: &Exchange, definition: u64) -> Option<u64> {
-    let next = |id: u64| ex.get(id)?.params().get(2)?.as_ref_id();
-    next(next(definition)?)
+    // A complex instance has them in the supertype's record.
+    let next = |id: u64, record: &str| {
+        let e = ex.get(id)?;
+        let p = e.record(record).unwrap_or_else(|| e.params());
+        p.get(2)?.as_ref_id()
+    };
+    let formation = next(definition, "PRODUCT_DEFINITION")?;
+    next(formation, "PRODUCT_DEFINITION_FORMATION")
 }
 
 /// The name of the product of `PRODUCT_DEFINITION` `#definition`, or its id where it has none.
@@ -526,11 +538,7 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
     if is_definition(id) {
         return Some(id);
     }
-    let shape = ex.get(id).filter(|e| e.has("PRODUCT_DEFINITION_SHAPE"))?;
-    // A complex instance has what it is of in the supertype's record.
-    let definition = filled(shape, ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE"])?
-        .get(2)?
-        .as_ref_id()?;
+    let definition = shape_of(ex.get(id)?)?;
     is_definition(definition).then_some(definition)
 }
 
@@ -540,10 +548,29 @@ fn occurrence(ex: &Exchange, id: u64) -> Option<u64> {
         ex.get(*id)
             .is_some_and(|e| e.has("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
     };
-    let of = |e: &Instance| e.record("PRODUCT_DEFINITION_SHAPE")?.get(2)?.as_ref_id();
     Some(id)
         .filter(is_occurrence)
-        .or_else(|| of(ex.get(id)?).filter(is_occurrence))
+        .or_else(|| shape_of(ex.get(id)?).filter(is_occurrence))
+}
+
+/// What `PRODUCT_DEFINITION_SHAPE` `e` is the shape of. A complex instance has it in the
+/// supertype's record.
+fn shape_of(e: &Instance) -> Option<u64> {
+    let shape = Some(e).filter(|e| e.has("PRODUCT_DEFINITION_SHAPE"))?;
+    filled(shape, ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE"])?
+        .get(2)?
+        .as_ref_id()
+}
+
+/// The property and the representation that `SHAPE_DEFINITION_REPRESENTATION` `e` links.
+fn shape_link(e: &Instance) -> Option<&[Param]> {
+    let records = [
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        "SHAPE_DEFINITION_REPRESENTATION",
+    ];
+    e.has("SHAPE_DEFINITION_REPRESENTATION")
+        .then(|| filled(e, records))
+        .flatten()
 }
 
 /// Each `SHAPE_ASPECT` with the representations of its shape: those a
@@ -552,15 +579,7 @@ fn occurrence(ex: &Exchange, id: u64) -> Option<u64> {
 fn aspect_shapes(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
     let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (_, e) in all.iter() {
-        let of_shape = Some(e).filter(|e| e.has("SHAPE_DEFINITION_REPRESENTATION"));
-        let link = of_shape.and_then(|e| {
-            let records = [
-                "PROPERTY_DEFINITION_REPRESENTATION",
-                "SHAPE_DEFINITION_REPRESENTATION",
-            ];
-            filled(e, records)
-        });
-        let Some(link) = link else {
+        let Some(link) = shape_link(e) else {
             continue;
         };
         let (Some(shape), Some(rep)) = (

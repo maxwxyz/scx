@@ -440,3 +440,44 @@ fn usages_in_a_loop_or_of_nothing_are_no_material() {
         assert_eq!(products(&ex), [84], "{usages}");
     }
 }
+
+/// A complex instance has what a type inherits in the record of its supertype: a product, a
+/// category, a usage and the shape of an occurrence read as the simple ones.
+#[test]
+fn complex_products_usages_and_shapes_read_as_the_simple_ones() {
+    let of_product = material(100, "#84", "", "Aluminium", "2700.", "#60");
+    let entities = "#82=( CHARACTERIZED_OBJECT('','') PRODUCT('EN AW-6060','Aluminium','',()) );\n\
+         #83=( PRODUCT_DEFINITION_FORMATION('','',#82) \
+         PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE(.BOUGHT.) );\n\
+         #84=( CHARACTERIZED_OBJECT('','') PRODUCT_DEFINITION('design','',#83,$) );\n\
+         #90=( MAKE_FROM_USAGE_OPTION(1,'',#99) \
+         PRODUCT_DEFINITION_RELATIONSHIP('90','','',#12,#84) PRODUCT_DEFINITION_USAGE() );\n\
+         #75=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#73) );\n"
+        .to_owned()
+        + &of_product
+        + &material(200, "#75", "", "Brass", "8500.", "#60")
+        + &ASSEMBLY[..ASSEMBLY.find("#75=").unwrap()]
+        + KG_PER_M3;
+    let category = "#85=( PRODUCT_CATEGORY('raw material','') \
+                    PRODUCT_RELATED_PRODUCT_CATEGORY((#82)) );\n";
+    let known = |of| stated(Target::Definition(of), Some("Aluminium"), Some(2.7));
+    let brass = OnOccurrence {
+        occurrence: 73,
+        name: Some("Brass".into()),
+        density: Some(8.5),
+    };
+    // Without the category it is a material for its property alone.
+    for ex in [part(&entities), part(&(entities.clone() + category))] {
+        assert_eq!(read(&ex), vec![known(84), known(12)]);
+        assert_eq!(products(&ex), [84]);
+        assert_eq!(occurrences(&ex), [brass.clone()]);
+    }
+    // The category alone, and the name of the product.
+    let by_category = entities.replace(&of_product, "") + category;
+    let named = stated(Target::Definition(12), Some("Aluminium"), None);
+    assert_eq!(read(&part(&by_category)), vec![named]);
+    // With a shape it is a part.
+    let shape = "#87=PRODUCT_DEFINITION_SHAPE('','',#84);\n\
+         #88=( PROPERTY_DEFINITION_REPRESENTATION(#87,#30) SHAPE_DEFINITION_REPRESENTATION() );\n";
+    assert_eq!(products(&part(&(entities + shape))), []);
+}
