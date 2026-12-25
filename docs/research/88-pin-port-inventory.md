@@ -167053,3 +167053,14 @@ with a short end span the point read lay anywhere: no torus between two cones, a
 - Rails that share no run: a support that stands for another surface, or a wall read as a spindle, is read on its own rail's run, as before the PR (rows PF6347, PF7124); the PR alone read it past its claim's box and lost the class.
 - No form is gained past its tolerance: the class is still decided from the supports' own surfaces, within the rounding at the points read, which are now nearer.
 - Tests: scx-surface `a_round_over_part_of_a_turn_is_read_where_its_rails_run`, `a_round_along_a_line_is_read_where_its_rails_run`, `rails_that_share_no_run_leave_a_stand_in_read_on_its_own`; scx-blend `rim_across_seam`, whose disc moved to `x = 100`.
+
+### PF9289 as built (12-25, PR #553)
+
+**A swept wall's net proved within its aim reads back certified, whatever bound was stated.** `Procedural::path_written` proves a record's net again. A proof above the stated bound took the certificate away, though it was within the
+sweep's aim, and a shell of the body was refused.
+
+- The surface read holds the bound the reader proved, and that is what is written again. Reading once more proves the net against that larger bound and keeps it: a fixed point, to the bit, in text and binary.
+- A net surely farther than stated is refused as before. One proved only past the aim is unproven.
+- The aim comes from the record's own resolution, which may be any size. A large one never makes a bound false, for the bound is the proof's; a writer could have a large bound certified before too, by stating it.
+- No format changes: formats up to 35 read through the same function. PF7215 and PF8525 (601018ea16) merge with this without a conflict.
+- Tests: scx-surface `a_net_stated_under_its_proof_is_read_certified_within_its_aim`; scx-record `a_bound_stated_too_small_is_read_true_and_then_stays`.
