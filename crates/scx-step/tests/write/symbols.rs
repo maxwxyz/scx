@@ -438,3 +438,23 @@ fn drawn_symbols_that_share_their_texts_or_links_do_not_multiply_them() {
         assert_eq!(named.len(), got.skipped.len());
     }
 }
+
+/// A symbol linked to a part whose shape is a complex instance is on that part.
+#[test]
+fn a_drawn_symbol_on_a_complex_part_shape_is_on_the_part() {
+    let (ex, ..) = file_with(
+        &(SIMPLE.to_owned()
+            + "#90020=DRAUGHTING_CALLOUT('',());\n\
+               #90021=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+               #90022=PROPERTY_DEFINITION_REPRESENTATION(#90021,#90010);\n\
+               #90023=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#90030,#90000,#90020);\n\
+               #90030=(PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#90031));\n\
+               #90031=PRODUCT_DEFINITION('','',$,$);\n"),
+    );
+    let got = drawn(&ex);
+    assert_eq!(got.skipped, vec![]);
+    let [one] = &got.symbols[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!((one.shape, &one.note.on), (Some(90_030), &NoteOn::Part));
+}
