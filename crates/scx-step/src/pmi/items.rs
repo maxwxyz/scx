@@ -1,0 +1,195 @@
+// Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
+//! The items a shape aspect of a file stands for (CAx-IF recommended practice 4.1 §5.1.4, §6.4,
+//! §6.5): those its usages name, those of its component aspects, or a centre of symmetry of what
+//! it derives from. Aspects may lead to one another in any way, so each is gone through once, with
+//! no recursion, and the centres of one feature, which may share faces, within a room.
+
+use std::collections::BTreeSet;
+
+use super::{COMPOSITES, FileItem, Reader, Skip, Why};
+
+/// What a walk over the aspects of one feature has found.
+struct Found<'l> {
+    items: Vec<FileItem>,
+    /// The entities of the items that are no centres, and the faces of each that is.
+    entities: BTreeSet<u64>,
+    centres: BTreeSet<Vec<u64>>,
+    /// The aspects gone through.
+    seen: BTreeSet<u64>,
+    /// An aspect that names no item.
+    missing: bool,
+    /// Something was found that is in no item: a face of a centre that lacks another.
+    in_part: bool,
+    /// How many aspects and items more are looked at.
+    left: &'l mut usize,
+}
+
+impl<'l> Found<'l> {
+    fn new(left: &'l mut usize) -> Self {
+        Self {
+            items: Vec::new(),
+            entities: BTreeSet::new(),
+            centres: BTreeSet::new(),
+            seen: BTreeSet::new(),
+            missing: false,
+            in_part: false,
+            left,
+        }
+    }
+
+    fn visit(&mut self) -> Why<()> {
+        *self.left = self.left.checked_sub(1).ok_or(Skip::TooManyItems)?;
+        Ok(())
+    }
+
+    /// The items `ids`, each once.
+    fn take(&mut self, r: &Reader<'_>, ids: &[u64]) -> Why<()> {
+        for &id in ids {
+            self.visit()?;
+            let item = r.item(id)?;
+            if self.entities.insert(id) {
+                self.items.push(item);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Reader<'_> {
+    /// The items of the shape aspect `aspect`, in file order, each once: those its usages
+    /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
+    /// geometric elements, a group, all around, between), those of its component aspects.
+    pub(super) fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
+        let mut left = self.most_items;
+        let mut found = Found::new(&mut left);
+        let walked = self.walk(aspect, &mut found, false);
+        if found.missing || (walked.is_ok() && found.items.is_empty()) {
+            return Err(Skip::NoItems);
+        }
+        walked.map(|()| found.items)
+    }
+
+    /// The items of the shape aspect `aspect`, which may stand for nothing at all: none then, and
+    /// a cause where only a part of it does. At most `left` aspects and items are looked at.
+    pub(super) fn items_or_nothing(&self, aspect: u64, left: &mut usize) -> Why<Vec<FileItem>> {
+        let mut found = Found::new(left);
+        self.walk(aspect, &mut found, false)?;
+        if found.missing && (found.in_part || !found.items.is_empty()) {
+            return Err(Skip::NoItems);
+        }
+        Ok(found.items)
+    }
+
+    /// Goes through `aspect` and its components, in file order. In a centre's source another
+    /// centre is no face.
+    fn walk(&self, aspect: u64, found: &mut Found<'_>, in_centre: bool) -> Why<()> {
+        let mut stack = vec![aspect];
+        while let Some(aspect) = stack.pop() {
+            found.visit()?;
+            if !found.seen.insert(aspect) {
+                continue;
+            }
+            let e = self.get(aspect)?;
+            if e.has("CENTRE_OF_SYMMETRY") {
+                if in_centre {
+                    return Err(Skip::CentreNotOfOneFace);
+                }
+                self.centre(aspect, found)?;
+                continue;
+            }
+            if let Some(ids) = self.usages.get(&aspect) {
+                found.take(self, ids)?;
+                found.missing |= ids.is_empty();
+                continue;
+            }
+            if COMPOSITES.iter().any(|n| e.has(n)) {
+                let mut parts = self.components(aspect);
+                if !parts.is_empty() {
+                    parts.reverse();
+                    stack.append(&mut parts);
+                    continue;
+                }
+            }
+            // A datum feature with neither: some writers name its items on the `DATUM` it
+            // establishes (NIST ctc_02, ftc_06, stc_08).
+            let mut named = false;
+            if e.has("DATUM_FEATURE") {
+                for d in self.related.get(&aspect).into_iter().flatten() {
+                    if self.get(*d)?.has("DATUM")
+                        && let Some(ids) = self.usages.get(d)
+                    {
+                        found.take(self, ids)?;
+                        named |= !ids.is_empty();
+                    }
+                }
+            }
+            found.missing |= !named;
+        }
+        Ok(())
+    }
+
+    /// The centre of symmetry `aspect`, of the face or the faces together that it derives from:
+    /// those of one feature, or of several it has a relationship to each of (a slot's sides).
+    /// Another centre may share some, so what this one has is its own.
+    fn centre(&self, aspect: u64, found: &mut Found<'_>) -> Why<()> {
+        let mut own = Found::new(found.left);
+        for source in self.derived_from.get(&aspect).into_iter().flatten() {
+            match self.usages.get(source) {
+                Some(ids) => {
+                    own.missing |= ids.is_empty();
+                    own.take(self, ids)?;
+                }
+                None => self.walk(*source, &mut own, true)?,
+            }
+        }
+        let (items, missing) = (own.items, own.missing);
+        if missing {
+            found.missing = true;
+            found.in_part |= !items.is_empty();
+            return Ok(());
+        }
+        let faces = items
+            .into_iter()
+            .map(|i| match i {
+                FileItem::Face(f) => Ok(f),
+                _ => Err(Skip::CentreNotOfOneFace),
+            })
+            .collect::<Why<Vec<_>>>()?;
+        if found.centres.insert(faces.clone()) {
+            found.items.push(match faces.as_slice() {
+                [] => return Err(Skip::CentreNotOfOneFace),
+                [face] => FileItem::Centre(*face),
+                _ => FileItem::CentreOf(faces),
+            });
+        }
+        Ok(())
+    }
+
+    /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
+    /// establishes.
+    pub(super) fn components(&self, aspect: u64) -> Vec<u64> {
+        self.related
+            .get(&aspect)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
+            .collect()
+    }
+
+    /// The face, edge or vertex `id`.
+    fn item(&self, id: u64) -> Why<FileItem> {
+        let e = self.get(id)?;
+        if e.has("ADVANCED_FACE") {
+            Ok(FileItem::Face(id))
+        } else if e.has("EDGE_CURVE") {
+            Ok(FileItem::Edge(id))
+        } else if e.has("VERTEX_POINT") {
+            Ok(FileItem::Vertex(id))
+        } else if super::SUPPLEMENTAL.iter().any(|n| e.has(n)) {
+            Ok(FileItem::Geometry(id))
+        } else {
+            Err(Skip::NotAnItem { entity: id })
+        }
+    }
+}

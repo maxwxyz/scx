@@ -824,6 +824,175 @@ fn what_contradicts_itself_in_a_file_is_said_and_not_held() {
     }
 }
 
+/// What tolerances hold of a zone they share stays within the read's room, 16 times the file's
+/// entities and 1024: past it a projection is said and not held, for each tolerance on its own.
+#[test]
+fn the_projections_many_tolerances_share_are_within_the_room_of_the_file() {
+    const TOLERANCES: usize = 100;
+    const PROJECTIONS: usize = 64;
+    const FACES: usize = 150;
+    let list = |ids: std::ops::Range<usize>| {
+        let ids: Vec<String> = ids.map(|id| format!("#{id}")).collect();
+        ids.join(",")
+    };
+    let mut more: Vec<String> = (1000..1000 + TOLERANCES)
+        .map(|id| format!("#{id}=FLATNESS_TOLERANCE('','',#40,#22);"))
+        .collect();
+    more.extend((2000..2000 + FACES).map(|id| format!("#{id}=ADVANCED_FACE('',(),$,.T.);")));
+    more.push("#60=SHAPE_ASPECT('',$,#1,.T.);".into());
+    more.push(format!(
+        "#61=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#60,#10,SET_REPRESENTATION_ITEM(({})));",
+        list(2000..2000 + FACES)
+    ));
+    more.extend(
+        (3000..3000 + PROJECTIONS)
+            .map(|id| format!("#{id}=PROJECTED_ZONE_DEFINITION(#45,(),#60,#6);")),
+    );
+    let on = format!("(#43,{}),#44", list(1000..1000 + TOLERANCES));
+    let got = changed("(#43),#44", &on, &more.join("\n"));
+    assert_eq!(got.skipped, vec![]);
+    let tolerances = &got.parts[0].pmi.tolerances;
+    let projected = tolerances.iter().flat_map(|t| &t.projected);
+    let held: usize = projected.map(|p| p.from.len()).sum();
+    let room = 16 * (more.len() + 60 + 1024);
+    assert!(held <= room, "{held} of {room}");
+    // The first tolerance has room, and what a later one does not hold is said of it.
+    let ids = &got.parts[0].ids.tolerances;
+    assert_eq!(tolerances[0].projected.len(), PROJECTIONS);
+    for (t, id) in tolerances.iter().zip(ids).filter(|t| t.1.entity != 46) {
+        let said = |p: &&scx_step::pmi::Partial| {
+            p.entity == id.entity && matches!(p.lost, Loss::ProjectedZone { .. } | Loss::More)
+        };
+        let said = got.partial.iter().filter(said).count();
+        assert!(
+            t.projected.len() == PROJECTIONS || said > 0,
+            "#{}",
+            id.entity
+        );
+    }
+}
+
+/// The boundaries of a zone definition have no place in a record: they are said, and the
+/// definition is held without them.
+#[test]
+fn the_boundaries_of_a_zones_definition_are_said() {
+    let form = "'cylindrical or circular'";
+    let cases = [
+        (
+            form,
+            "'non uniform'",
+            "NON_UNIFORM_ZONE_DEFINITION(#45,(#20,#22))",
+        ),
+        ("", "", "PROJECTED_ZONE_DEFINITION(#45,(#20),#22,#6)"),
+        (
+            "",
+            "",
+            "(PROJECTED_ZONE_DEFINITION(#22,#6)TOLERANCE_ZONE_DEFINITION(#45,(#20)))",
+        ),
+    ];
+    for (old, new, definition) in cases {
+        let got = changed(old, new, &format!("#60={definition};"));
+        assert_eq!(got.skipped, vec![]);
+        let t = &got.parts[0].pmi.tolerances[0];
+        assert!(t.non_uniform || t.projected.len() == 1, "{definition}");
+        let said: Vec<_> = got.partial.iter().map(|p| p.entity).collect();
+        assert_eq!(said, [43], "{definition}: {:?}", got.partial);
+    }
+}
+
+/// A zone projects from a feature that names nothing only where nothing is found: one with a
+/// face in one part and no items in another is said, with neither the face nor the projection
+/// taken for whole.
+#[test]
+fn a_feature_found_in_part_is_no_empty_feature() {
+    let from = |parts: [&str; 2]| {
+        let more = format!(
+            "#60=PROJECTED_ZONE_DEFINITION(#45,(),#61,#6);
+#61=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#62=SHAPE_ASPECT_RELATIONSHIP('',$,#61,{});
+#63=SHAPE_ASPECT_RELATIONSHIP('',$,#61,{});",
+            parts[0], parts[1]
+        );
+        let got = changed("", "", &more);
+        let projected = got.parts[0].pmi.tolerances[0].projected.clone();
+        let said: Vec<Loss> = got.partial.into_iter().map(|p| p.lost).collect();
+        (projected, said)
+    };
+    let lost = Loss::ProjectedZone {
+        definition: 60,
+        length_mm: Some(25.0),
+    };
+    assert_eq!(from(["#20", "#24"]), (vec![], vec![lost.clone()]));
+    assert_eq!(from(["#24", "#20"]), (vec![], vec![lost]));
+    let (whole, said) = from(["#24", "#24"]);
+    assert_eq!((whole.len(), said), (1, vec![]));
+    assert_eq!(whole[0].from, []);
+}
+
+/// Two centres of one group whose faces overlap each have all of theirs.
+#[test]
+fn centres_that_share_a_feature_each_have_all_their_faces() {
+    let derived =
+        |centre, source| format!("SHAPE_ASPECT_DERIVING_RELATIONSHIP('',$,{centre},{source});\n");
+    let mut more = "#60=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#70);
+#62=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#71);
+#70=CENTRE_OF_SYMMETRY('',$,#1,.F.);
+#71=CENTRE_OF_SYMMETRY('',$,#1,.F.);
+#80=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#81=SHAPE_ASPECT_RELATIONSHIP('',$,#80,#22);
+"
+    .to_owned();
+    // #22 (face 12) is in both, by a feature with no usage of its own.
+    for (k, (centre, source)) in [
+        ("#70", "#20"),
+        ("#70", "#80"),
+        ("#71", "#80"),
+        ("#71", "#30"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        more += &format!("#{}={}", 90 + k, derived(centre, source));
+    }
+    let got = changed("'pos','',#40,#20", "'pos','',#40,#60", &more);
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    assert_eq!(
+        got.parts[0].pmi.tolerances[0].items,
+        [
+            FileItem::CentreOf(vec![11, 12]),
+            FileItem::CentreOf(vec![12, 13])
+        ]
+    );
+}
+
+/// Features that lead to one another, however long the chain and in a ring, end in a cause.
+#[test]
+fn a_long_chain_of_features_ends_in_a_cause() {
+    const LONG: usize = 100_000;
+    let link = |k: usize, to: usize| {
+        format!(
+            "#{}=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{},#{});\n",
+            1000 + 2 * k,
+            1001 + 2 * k,
+            1000 + 2 * k,
+            1000 + 2 * to
+        )
+    };
+    let chain: String = (0..LONG).map(|k| link(k, (k + 1) % LONG)).collect();
+    let got = changed("'pos','',#40,#20", "'pos','',#40,#1000", &chain);
+    assert_eq!(got.skipped.len(), 1);
+    assert_eq!(got.skipped[0].entity, 43);
+    // A centre of a feature that is that centre again.
+    let ring = "#60=CENTRE_OF_SYMMETRY('',$,#1,.F.);
+#61=SHAPE_ASPECT_DERIVING_RELATIONSHIP('',$,#60,#62);
+#62=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#63=SHAPE_ASPECT_RELATIONSHIP('',$,#62,#60);";
+    let got = changed("'pos','',#40,#20", "'pos','',#40,#60", ring);
+    assert_eq!(got.skipped[0].why, Skip::CentreNotOfOneFace);
+}
+
 /// A centre of several faces is one item with their faces: from one feature of them, from a
 /// composite one, and from a relationship to each. One of something else is skipped.
 #[test]

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use super::held::{held_modifiers, projection_params};
+use super::held_zone::HeldZones;
 use super::{
     COMPOSITES, FileLimits, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind,
     ToleranceModifier, Zone,
@@ -37,10 +38,13 @@ pub enum Loss {
         value_mm: Option<f64>,
     },
     /// A zone form that is not the one the record holds, by its name: that of another zone of the
-    /// tolerance, or a longer name than is kept, where the zone is [`Zone::Unknown`]. Empty where the zone leads to no form or its form gives no name (`$`);
-    /// a form that says its name is empty or `unknown` is no loss.
+    /// tolerance, or a longer name than is kept, where the zone is [`Zone::Unknown`]. Empty where
+    /// the zone leads to no form or its form gives no name (`$`); a form that says its name is
+    /// empty or `unknown` is no loss.
     ZoneForm(String),
-    /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2).
+    /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2) with no length, from a feature that is not
+    /// read whole, past the 64 of its zone, or past what the read holds of zones that tolerances
+    /// share.
     ProjectedZone {
         /// The `PROJECTED_ZONE_DEFINITION`; a zone may have several, one for each hole.
         definition: u64,
@@ -50,6 +54,12 @@ pub enum Loss {
     /// A zone that is not of one width all along (RP 4.1 §6.9.2.3) by its definition, with a form
     /// of another name than `non uniform`, or beside the zone the record holds.
     NonUniformZone,
+    /// The shape aspects a definition of the zone names as its boundaries. RP 4.1 §6.9.2 does not
+    /// use them, and a record has the definition without them.
+    ZoneBoundaries {
+        /// The definition (`NON_UNIFORM_ZONE_DEFINITION`).
+        definition: u64,
+    },
     /// An intersection or orientation plane the zone lies by (RP 4.1 §6.9.2.1). Found where the
     /// relationship leads from the zone or the toleranced feature to the plane, as the practice has
     /// it, or from the plane to the zone. One from the plane to a toleranced feature is not told from
@@ -147,7 +157,7 @@ impl Read {
 const MAX_LOSSES: usize = 64;
 
 /// How many losses a read lists beside one for each entity of the file.
-const ROOM: usize = 1024;
+pub(super) const ROOM: usize = 1024;
 
 /// How many members of the lists that records share a read looks at, for each loss it may list.
 /// A drawing's tolerance has about ten: its datum system, zone and what they are made of.
@@ -165,7 +175,9 @@ const ROUNDING: f64 = 1e-6;
 #[derive(Default)]
 pub(super) struct Room {
     losses: usize,
-    visits: usize,
+    pub(super) visits: usize,
+    /// What the zones hold, and which tolerances there was no room for it.
+    pub(super) zones: HeldZones,
 }
 
 impl Room {
@@ -175,6 +187,7 @@ impl Room {
         Self {
             losses,
             visits: losses.saturating_mul(VISITS),
+            zones: HeldZones::default(),
         }
     }
 
@@ -195,6 +208,8 @@ struct Lost<'a> {
     list: Vec<Loss>,
     /// How many members of shared lists the read still looks at.
     visits: &'a mut usize,
+    /// What the records hold of their zones.
+    zones: &'a HeldZones,
 }
 
 impl Lost<'_> {
@@ -431,12 +446,13 @@ impl Reader<'_> {
 
     /// What the file says of the entity `id`, a tolerance or a dimension, that its record does
     /// not hold; nothing for any other entity. One that is not `read` has no record: all the file
-    /// says of it is said, but its material modifiers. At most `visits` members of shared lists
-    /// are looked at for it.
-    fn losses(&self, id: u64, read: bool, visits: &mut usize) -> Vec<Loss> {
+    /// says of it is said, but its material modifiers. The members of shared lists are looked at
+    /// for it as long as `room` has visits.
+    fn losses(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
         let mut lost = Lost {
             list: Vec::new(),
-            visits,
+            visits: &mut room.visits,
+            zones: &room.zones,
         };
         if let Some(e) = self.find(id) {
             if is_tolerance(e) {
@@ -450,7 +466,7 @@ impl Reader<'_> {
 
     /// [`Reader::losses`], as long as `room` for them is left in the read.
     pub(super) fn losses_within(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
-        let lost = self.losses(id, read, &mut room.visits);
+        let lost = self.losses(id, read, room);
         room.list(lost)
     }
 
@@ -633,10 +649,10 @@ impl Reader<'_> {
                     lost.push(Loss::Entity(clip(&r.name)));
                 }
             }
-            let projections: Vec<u64> = if is_held {
-                self.projections(zone).into_iter().map(|p| p.0).collect()
+            let (projections, planes) = if is_held {
+                lost.zones.of(id, zone)
             } else {
-                Vec::new()
+                Default::default()
             };
             let non_uniform = is_held && self.non_uniform(zone);
             for &definition in definitions {
@@ -645,6 +661,11 @@ impl Reader<'_> {
                 };
                 if !lost.visit(d.records().len()) {
                     return;
+                }
+                let inherited = d.record("TOLERANCE_ZONE_DEFINITION");
+                let inherited = inherited.unwrap_or_else(|| d.params());
+                if !members(inherited.get(1)).is_empty() {
+                    lost.push(Loss::ZoneBoundaries { definition });
                 }
                 for r in d.records() {
                     match r.name.as_str() {
@@ -673,14 +694,6 @@ impl Reader<'_> {
                     return;
                 }
             }
-            let planes: Vec<u64> = if is_held {
-                self.affected_planes(zone)
-                    .into_iter()
-                    .map(|p| p.0)
-                    .collect()
-            } else {
-                Vec::new()
-            };
             self.plane_losses(zone, &planes, lost);
             if lost.full() {
                 return;
