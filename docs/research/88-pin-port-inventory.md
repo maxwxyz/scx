@@ -167029,3 +167029,14 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+### PF9372 as built (12-25, PR #568)
+
+**`scx_local::blend::identify` answers for a sphere beside a sphere.** Two overlapping balls, united, cut or intersected, ran the stack out when either face was read: the first asked whether the second is a round, which asked for the first.
+
+- A sphere is never a round, so across an edge to another sphere the face is no ball round: `BallOffRound` at that edge, before the neighbour is read. No answer that came back before is lost: such a face never read as a ball.
+- That covers every ring. A face's reading asks for another face's only for a ball (`Reader::ball`); cylinders, cones, tori, nets and stored blends read only the surfaces and tangencies beside them. So a reading is two faces deep at most, and the chain's walk keeps its own list.
+- One answer is firmer: a sphere beside a sphere whose own reading was undecided was undecided too; it is now `BallOffRound`, which holds either way.
+- A ball round split into two faces of one sphere is not put together: refused by name, where the stack ran out before.
+- Tests: `adjacent_spheres_are_not_each_others_rounds`, `spheres_beside_spheres_and_a_round_are_each_answered` (three balls, and a cap of two spheres beside a rim round, which is still found). Both abort without the change.
+- sampled: none. retries: none. slow-downs: none.
