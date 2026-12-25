@@ -651,7 +651,7 @@ fn samples(r: &mut Rng, inputs: &[Ivl], steps: usize) -> Vec<Vec<f64>> {
 /// turn is `atan2`'s of a sine rounded at 1e-16.
 const SEEN: f64 = 1e-11;
 
-/// The units a question of the random chains gets: 100 times what nine in ten of them take.
+/// The units a question of the random chains gets: over 60 times what nine in ten of them take.
 const ENOUGH: u64 = 100_000;
 
 /// Every proved range holds a dense sample of its chain, with work enough and with too little, and
@@ -688,10 +688,8 @@ fn ranges_hold_dense_samples(seed: u64, plane: bool) -> usize {
                 open += 1;
             }
             for extreme in [&found.lowest, &found.highest] {
-                assert!(
-                    units > ENOUGH || extreme.gap() <= 2.0 * GAP,
-                    "{round}: {measure:?} {extreme:?}"
-                );
+                let most = if units > ENOUGH { 1e-4 } else { 2.0 * GAP };
+                assert!(extreme.gap() <= most, "{round}: {measure:?} {extreme:?}");
                 for (value, input) in at(extreme).iter().zip(&inputs) {
                     assert!(input.lo <= *value && *value <= input.hi);
                 }
