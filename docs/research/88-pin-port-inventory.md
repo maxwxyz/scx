@@ -166032,6 +166032,8 @@ Not every false bound is closed by these: the one at ordinary weights stays (PF9
   it, gave the foot of a point 1000 off 0.0076 of the length away from the nearest place.
 - There the fraction along the segment and its inverse are formed with the mantissas and the exponents of their products apart (`share`), so no weight is scaled and no product underflows or overflows before the quotient. A common
   scale of the two weights rounded the lesser one: at weights of three of the least double and 4, the foot of the curve's own point at x = 4/7 came out at 8/11 (t2 1294B).
+  Both are taken from the two knot differences `t - a` and `b - t`, each rounded once, and the parameter is written from the nearer knot: `1 - (t - a)/(b - a)` had lost the whole of a small `b - t`, so beside a knot at 0
+  of a weight of 1e-100 the foot of the curve's own point at x = 0.5 came out at the trim, x = 0.25 (t2 1296T).
 - The answer is held to the segments' own nearest place, to 1e-9 of the segment and the distance. Past that the foot is refused (`NurbsInversion`): with weights so few of the least double, or so far apart, that no parameter
   reaches the place, the nearest parameter's point is another place. Within 1e-90 to 1e90 the bits are as they were.
 - sampled: none new. retries: none. splits: none.

@@ -634,11 +634,16 @@ fn linear_by<const APART: bool>(
             let [a, b] = &ends;
             (pa, pb) = (a, b);
         }
+        if APART && !(b - a).is_finite() {
+            return Err(UNSUPPORTED);
+        }
         let frac = |t: f64| {
-            let u = (t - a) / (b - a);
             if APART {
-                return share([wb, u], [wa, 1.0 - u]);
+                // each knot difference is rounded once: `1 - (t - a)/(b - a)` has lost the whole
+                // of a small `b - t`, which a lesser weight there makes a share of the segment
+                return share([wb, t - a], [wa, b - t]);
             }
+            let u = (t - a) / (b - a);
             wb * u / (wa * (1.0 - u) + wb * u)
         };
         let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
@@ -664,12 +669,18 @@ fn linear_by<const APART: bool>(
         } else if l >= ly {
             y
         } else {
-            let u = if APART {
-                share([l, wa], [wb, 1.0 - l])
+            let at = if APART {
+                // from the nearer knot, where the parameter is as fine as it is stored
+                let (from_a, from_b) = ([l, wa], [wb, 1.0 - l]);
+                if share(from_a, from_b) <= 0.5 {
+                    a + share_of(b - a, from_a, from_b)
+                } else {
+                    b - share_of(b - a, from_b, from_a)
+                }
             } else {
-                l * wa / (wb * (1.0 - l) + l * wa)
+                a + (b - a) * (l * wa / (wb * (1.0 - l) + l * wa))
             };
-            (a + (b - a) * u).clamp(x, y)
+            at.clamp(x, y)
         };
         let c = curve.point(t, side(t)).map_err(|_| UNSUPPORTED)?;
         let point = Point3::new(c[0], c[1], c[2]);
@@ -688,25 +699,36 @@ fn linear_by<const APART: bool>(
     }
 }
 
-/// `p q / (p q + r s)` for finite factors not below zero, not both products zero: the
-/// mantissas and the exponents of the products are taken apart, so none underflows or overflows,
-/// and the quotient is rounded among the subnormals only as the answer is.
-fn share([p, q]: [f64; 2], [r, s]: [f64; 2]) -> f64 {
+/// `p q / (p q + r s)` for finite factors not below zero, not both products zero.
+fn share(near: [f64; 2], far: [f64; 2]) -> f64 {
+    share_of(1.0, near, far)
+}
+
+/// `d p q / (p q + r s)`, `d` finite and above zero, for finite factors not below zero, not both
+/// products zero: the mantissas and the exponents are taken apart, so nothing underflows or
+/// overflows on the way, and the answer is rounded among the subnormals only as it is given.
+fn share_of(d: f64, [p, q]: [f64; 2], [r, s]: [f64; 2]) -> f64 {
     let ((m, e), (n, f)) = (product(p, q), product(r, s));
     if m == 0.0 {
         return 0.0;
     }
     if n == 0.0 {
-        return 1.0;
+        return d;
     }
-    // `2^e m / (2^e m + 2^f n)`, below `2^-1074` of the greater the other adds nothing
-    let d = f - e;
-    if d <= 0 {
-        return m / (m + n * two_to(d.max(-1074)));
+    // `2^e m / (2^e m + 2^f n)`: a term `2^-1074` of the greater one adds nothing to it
+    let gap = f - e;
+    if gap <= 0 {
+        return d * (m / (m + n * two_to(gap.max(-1074))));
     }
-    let part = m / (n + m * two_to((-d).max(-1074)));
-    let k = d.min(1000);
-    part * two_to(-k) * two_to((k - d).max(-1074))
+    let (dm, de) = parts(d);
+    let part = dm * (m / (n + m * two_to((-gap).max(-1074))));
+    let k = de - gap;
+    if k >= -1000 {
+        part * two_to(k)
+    } else {
+        // the first product is exact, so the answer is rounded once
+        part * two_to(-1000) * two_to((k + 1000).max(-1074))
+    }
 }
 
 /// `x y` as `m 2^e`, `m` rounded once and in `[1, 4)`, or 0.
@@ -1135,6 +1157,47 @@ mod tests {
         }
     }
 
+    /// A small weight at a segment's end at `t = 0` (t2 1296T): the curve turns within about that
+    /// weight of the knot, where a parameter is told from the knot though its share of the span,
+    /// taken from the other knot, is 1. The segment `x` in `0..=1`; its own point at `f w` from
+    /// the knot is `x = 1/(1 + f)` of the way from there, trimmed at `3 w` or not, and the same
+    /// the other way round.
+    #[test]
+    fn a_segment_that_turns_beside_a_knot_has_its_own_foot() {
+        let points = || vec![[0.0; 3], [1.0, 0.0, 0.0]];
+        for w in [1e-95, 1e-100, 1e-160, 1e-290] {
+            let upper = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 0.0]).unwrap();
+            let upper = NurbsCurve::new(upper, points(), Some(vec![1.0, w])).unwrap();
+            let lower = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let lower = NurbsCurve::new(lower, points(), Some(vec![w, 1.0])).unwrap();
+            for (c, sign) in [(&upper, -1.0), (&lower, 1.0)] {
+                let end = sign * 3.0 * w;
+                let trimmed = Extent1d::new(end.min(0.0), end.max(0.0)).unwrap();
+                for over in [trimmed, c.domain()] {
+                    for f in [0.125, 0.5, 1.0, 1.5, 3.0] {
+                        let t = sign * f * w;
+                        let own = c.point(t, Approach::Above).unwrap()[0];
+                        let x = if sign < 0.0 {
+                            1.0 / (1.0 + f)
+                        } else {
+                            f / (1.0 + f)
+                        };
+                        assert!((own - x).abs() < 1e-15, "{w} {t}: {own}");
+                        for y in [0.0, 1.0] {
+                            let foot = linear(c, Point3::new(own, y, 0.0), over).unwrap();
+                            assert!((foot.at - t).abs() <= 1e-14 * w, "{w} {t}: {foot:?}");
+                            assert!((foot.distance - y).abs() < 1e-15, "{w} {t}: {foot:?}");
+                        }
+                    }
+                }
+            }
+            // the same turn beside a knot at 1 is finer than a parameter there: no foot
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(k, points(), Some(vec![1.0, w])).unwrap();
+            assert!(linear(&c, Point3::new(0.5, 0.0, 0.0), c.domain()).is_err());
+        }
+    }
+
     /// The fraction against its value by hand at the exponents' ends.
     #[test]
     fn a_share_keeps_both_products() {
@@ -1149,6 +1212,9 @@ mod tests {
         assert_eq!(share([1.5e308, 0.5], [1.5e308, 0.5]), 0.5);
         assert_eq!(share([f64::MAX, f64::MAX], [f64::MAX, f64::MAX]), 0.5);
         assert_eq!(share([1.0, 3.0], [1.0, 1.0]), 0.75);
+        assert_eq!(share_of(8.0, [1.0, 1.0], [3.0, 1.0]), 2.0);
+        assert_eq!(share_of(1e300, [m, 1.0], [1.0, 1.0]), 1e300 * m);
+        assert_eq!(share_of(2.0 * m, [1.0, 1.0], [1.0, 1.0]), m);
     }
 
     #[test]
