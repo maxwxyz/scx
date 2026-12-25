@@ -1047,7 +1047,8 @@ pub struct Findings {
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     /// In every mode, each blend's face whose search for folds was left open owes
-    /// [`Owed::BlendFaceFold`] (row PF7199).
+    /// [`Owed::BlendFaceFold`] (row PF7199), and so does each that [`check_edit`] and
+    /// [`check_since`] did not ask, the edit having left it as it was (row PF9283).
     pub unchecked: Vec<(Entity, Owed)>,
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
@@ -1994,7 +1995,10 @@ pub fn check_proved(
 ///
 /// So are the folds ([`Finding::FaceFolds`]): a face is asked only where it is one of
 /// [`faces_since`], as its surface and trims are all a fold reads. Every other face is taken as
-/// `base` passed it, and what `base`'s check left open of it is not listed again.
+/// `base` passed it: a fold `base` had, and a stored net's face `base`'s check left undecided, are
+/// not listed again, so a `base` nobody checked is not vouched for. A blend's face is listed as
+/// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
+/// open. [`check_feature`] and [`Scope::Full`] ask every face.
 ///
 /// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
 /// the face pairs: [`check`]'s questions, the gaps and the folds scoped.
@@ -2029,13 +2033,13 @@ pub fn check_since(
 /// asking what [`check`] asks under `scope` and no more, with the gaps and the folds scoped as
 /// [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
 /// asked only where [`Brep::edges_since`] lists it, a face's folds only where [`faces_since`]
-/// does, and every other edge and face is taken as `base` passed it. No face pair is asked under [`Scope::Feature`], as [`check`] asks none; that is
-/// what sets it apart from [`check_since`], which also asks the pairs the edit could have
-/// changed. Under every other scope it is [`check`]. Reads only.
+/// does, and every other edge and face is taken as `base` passed it. No face pair is asked under
+/// [`Scope::Feature`], as [`check`] asks none; that is what sets it apart from [`check_since`],
+/// which also asks the pairs the edit could have changed. Under every other scope it is [`check`]. Reads only.
 ///
 /// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
-/// edges and faces the edit left as they were (the caller checked `base` at its own feature). Nothing is carried
-/// between calls: what is reused is found by comparing `body` with `base` record by record
+/// edges and faces the edit left as they were (the caller checked `base` at its own feature).
+/// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
 ///

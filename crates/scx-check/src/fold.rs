@@ -9,7 +9,8 @@
 //! **The faces asked.** Every face on a [`Surface::Nurbs`], or on a surface whose points are a
 //! net's exactly (a blend's, `PF7199`), with clamped knots and positive weights, whatever its
 //! trims: a net may fold outside its face (`PF2850`), and the part cut away does not count. Of an
-//! edit, the faces it changed alone ([`crate::check_edit`]).
+//! edit, the faces it changed alone ([`crate::check_edit`]); a blend's face it left as it was is
+//! listed as owed, unasked, as one whose search is left open is.
 //!
 //! **The test**, for a net within a slab thinner than the body's zone, is
 //! [`NurbsSurface::planar_fold`], and for any other [`NurbsSurface::curved_fold`]: one disc wider
@@ -48,7 +49,9 @@ pub(crate) struct Folds {
 }
 
 /// The faces of `body` that fold over themselves, of those in `only` (in id order) or, for
-/// `None`, of all.
+/// `None`, of all. A blend's face outside `only` is not searched and owes its answer
+/// ([`Owed::BlendFaceFold`]): the base's check may have left it open, and nothing in the body
+/// says so.
 pub(crate) fn run(
     body: &Brep,
     only: Option<&[FaceId]>,
@@ -59,7 +62,7 @@ pub(crate) fn run(
     let exhausted = |e: Exhausted| CheckError::Exhausted { limit: e.limit };
     let mut out = Folds::default();
     let asked = |f: &Face<'_>| only.is_none_or(|o| o.binary_search(&f.id()).is_ok());
-    for face in body.faces().filter(asked) {
+    for face in body.faces() {
         let (net, blend) = match face.surface() {
             Surface::Nurbs(net) => (net.as_ref(), false),
             Surface::Procedural(p) => match p.exact_net() {
@@ -68,6 +71,13 @@ pub(crate) fn run(
             },
             _ => continue,
         };
+        if !asked(&face) {
+            if blend {
+                out.unchecked
+                    .push((Entity::Face(face.id()), Owed::BlendFaceFold));
+            }
+            continue;
+        }
         stop.check().map_err(|_| CheckError::Cancelled)?;
         budget
             .charge(net.points().points().len() as u64)
