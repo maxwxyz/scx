@@ -77,6 +77,7 @@ At 41a29c2733, on x86-64 Linux; the one commit after it wraps a comment:
 - `scx-algo`'s library tests and `xplat_pin` on wasm32-wasip1 under wasmtime 51: 324 passed, 0 failed.
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed. `cargo xtask lint-static` passed at d956ca1328.
 - The crates that use `scx-algo`, at d956ca1328 merged with the pull request for `erfc` and `ln_gamma` (5c10b47c01): 18,206 passed, 0 failed. That is all tests of 20 of the 21 direct users (bodyq, boolean, curve, deform, hlr, interchange, local, make, mesh, nurbs-surface, offset, planar, repair, sheetmetal, ssi, stitch, surface, teeth, tess, weld) and the library tests of `scx-blend`. The 34 other library crates, at the same state: 5,925 passed, 0 failed.
-- Not run to the end on the 4 cores here, and left to CI: the integration tests of `scx-blend` (1,118 of 4,107 passed before a time limit, 0 failed), and the tools (`scx-lab`, `scx-difftest` and the like).
+- The integration tests of `scx-blend`, at the same state: 4,026 of 4,107 passed, 0 failed, 78 are ignored in the repository. Three need more memory than the 15 GB here allow and are left to CI, all in `two_rotated_boxes`: `every_edge_rounded_sets_each_crossing_back_past_both_its_crossings`, `the_outside_rounds_on_the_nurbs_twin_are_the_planes` and `the_outside_rounds_on_the_nurbs_twin_need_no_promotion`.
+- Not run, and left to CI: the tools (`scx-lab`, `scx-difftest` and the like).
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'. `docs/research/107-app-geometry-onto-scx.md` has a line for the module.

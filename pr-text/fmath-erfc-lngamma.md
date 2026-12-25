@@ -64,6 +64,7 @@ At 5c10b47c01, on x86-64 Linux:
 - `cargo xtask tests` did not run to its end on the 4 cores here. The crates it had finished, or that ran alone, are green:
   - At 344c20e0c7, the integration tests of 23 library crates: 5,622 passed, 0 failed.
   - At 5c10b47c01 merged with the pull request for the tolerance chain (d956ca1328), all tests of 20 crates that use `scx-algo` and the library tests of `scx-blend`: 18,206 passed, 0 failed. The 34 other library crates, at the same state: 5,925 passed, 0 failed.
-  - Left to CI: the integration tests of `scx-blend` (1,118 of 4,107 passed before a time limit, 0 failed), and the tools (`scx-lab`, `scx-difftest` and the like).
+  - The integration tests of `scx-blend`, at the same state: 4,026 of 4,107 passed, 0 failed, 78 are ignored in the repository. Three of `two_rotated_boxes` need more memory than the 15 GB here allow.
+  - Left to CI: those three, and the tools (`scx-lab`, `scx-difftest` and the like).
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'.
