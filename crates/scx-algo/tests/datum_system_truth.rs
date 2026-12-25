@@ -19,6 +19,7 @@ use scx_algo::geom::datum::{Line, Tolerances, plane_from_normal, plane_new};
 use scx_algo::geom::datum_system::{
     DatumReference, DatumSystem, DatumSystemError, Motion, Motions, datum_system,
 };
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::hash::Rng;
 use scx_num::math::{Affine, Point3};
@@ -448,7 +449,7 @@ fn a_rigid_motion_moves_the_frame_with_it() {
 fn a_part_far_away_has_the_same_system() {
     // whole numbers, so every given point is exact there; the steps are 2^-12, 2^-13 and 2^-11
     let shift = Vec3::new(1_099_511_627_776.0, -824_633_720_832.0, 2_199_023_255_552.0);
-    let steps = [2.0_f64.powi(-12), 2.0_f64.powi(-13), 2.0_f64.powi(-11)];
+    let steps = [-12, -13, -11].map(|power| fmath::powi(2.0, power));
     for (list, system) in systems() {
         let far: Vec<DatumReference> = list
             .iter()
@@ -485,7 +486,7 @@ fn numbers_of_any_size_give_a_system_or_a_named_refusal() {
         let mut number = || {
             let power = [-300, -160, -12, -5, 0, 2, 7, 15, 150, 300, 308];
             let power = power[(rng.next_u64() % 11) as usize];
-            scx_num::fmath::powi(10.0, power) * rng.next_signed_unit()
+            fmath::powi(10.0, power) * rng.next_signed_unit()
         };
         let mut triple = |zeros: bool| {
             let pick = if zeros { number() } else { 1.0 };
