@@ -2,21 +2,23 @@ scx-qif: write a part's model as QIF 3.0 with persistent identifiers
 
 Part of #434 (tracker #436). First of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**final: `5ab6c562`**, which contains `main` at f61b022f.
+**final: `43ddb892`**, which contains `main` at f61b022f.
 
 **Base:** `main`. Nothing else has to land first. The own XML crate (#449) this branch used before is gone from it.
 
 ## What changes and why
 
-QIF 3.0 (ISO 23952) is the XML format that joins a part's model, its requirements and its measurements. This adds the crate `scx-qif`, which writes the first piece: a header, the units (mm and radians) and one part with its points, curves, surfaces, vertices, edges, loops, faces, shells and bodies.
+QIF 3.0 (ISO 23952) is the XML format that joins a part's model, its requirements and its measurements. This adds the crate `scx-qif`, which writes the first piece: a header, the units (mm or inches, and radians) and one part with its points, curves, surfaces, vertices, edges, loops, faces, shells and bodies.
 
 - `write(document, header, part, cx)` gives the text, the document number of every entity written, and what in it is not certified.
 - The kernel makes no identifiers. The caller hands in the document's `QPId`, the part's `UUID` and, per body, one for any face, edge, vertex, shell or solid region.
+- `Header::in_unit` chooses mm or inches for every length of the document. The default is mm, and a document in mm is the same bytes as before that choice came in.
 - XML is written with `quick-xml`, the first use of an outside crate under §1.6 (D140). The answers §1.6 asks for are below.
 - The geometry and the division into solids and sheets are `scx-step`'s, as for `scx-iges`, so the three formats share one mapping.
 
 ## Decisions to review
 
+- **Inches** are written as the length over 25.4 with the factor 0.0254, the way the DMSC's samples in inches state it. Read back, a length is the same but for the rounding of its last digits.
 - **Identifiers on topology** are an `AttributeQPId` named `PersistentId`: the schema's topology types have no element for one. An identifier whose entity QIF has no element for (a collapsed pole edge) is listed in `Written::unwritten`. A closed surface without material is one shell in QIF and two in the kernel: the one lining the space it encloses is written, the other listed.
 - **Conventions the schema text leaves open** were read off the DMSC's published NIST sample models: `AxisPoint` is where a cylinder's or cone's height is 0, arc domains are radians from `DirBeg`, nets run along u fastest, and loops run counter-clockwise about the surface's own normal even on `turned` faces.
 - **`hasOuter="false"`** is written where no loop bounds a face from outside, as on a torus with a hole in it.
@@ -53,13 +55,13 @@ No schema or sample file is in this PR, and no text of one is copied. The tests 
 
 ## Checks
 
-Run on 5ab6c562:
+Run on 43ddb892:
 
-- `cargo test -p scx-qif`: 27 tests passed (7 unit, 20 integration)
+- `cargo test -p scx-qif`: 29 tests passed (8 unit, 21 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
-- By hand: the 19 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 15 of them are the same bytes the earlier version with our own XML crate wrote, the other four are new. The DMSC's XSLT checks report nothing on format or semantics for all 19.
+- By hand: the 30 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 15 of them are the same bytes the earlier version with our own XML crate wrote, the others are new. The DMSC's XSLT checks report nothing on format or semantics for all of them.
 
 The tests evaluate the written curves and surfaces themselves: edges end at their vertices, loops close and lie on their surfaces, normals point out of the material.
 
