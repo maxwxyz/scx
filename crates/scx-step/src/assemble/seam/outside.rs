@@ -349,23 +349,19 @@ impl Assembler<'_> {
                 return Ok(None);
             }
         }
-        let arcs = nat
+        let Some(pieces) = nat
             .iter()
             .map(|l| self.fine_pieces(&about, l))
-            .collect::<Option<Vec<_>>>();
-        let blocked = Blocked {
-            arcs: arcs
-                .iter()
-                .flatten()
-                .flatten()
-                .map(Piece::blocked)
-                .collect(),
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
         };
-        Ok(arcs.and(
-            [0.0, 0.25, 0.5, 0.75]
-                .into_iter()
-                .find(|&u| blocked.clear(about.angle_at(u))),
-        ))
+        let blocked = Blocked {
+            arcs: pieces.iter().flatten().map(Piece::blocked).collect(),
+        };
+        Ok([0.0, 0.25, 0.5, 0.75]
+            .into_iter()
+            .find(|&u| blocked.clear(about.angle_at(u))))
     }
 
     /// A revolution closed at both poles whose generator's height goes one way between them:
