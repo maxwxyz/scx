@@ -14,6 +14,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::product::representation_params;
 
+use super::counts::PROPERTY;
 use super::notes::{Notes, described};
 use super::{FileItem, Line, Note, NoteOn, Reader, Skip, Skipped, Symbol, Why, is_note};
 
@@ -92,7 +93,8 @@ pub struct Drawings {
     /// The symbols, in the order of their properties.
     pub symbols: Vec<Drawn>,
     /// Those left out, by their properties: one whose text or features pass what is read of a
-    /// file (as for notes), or a feature of which the file gives only a part.
+    /// file (as for notes), or a feature the file does not give whole. Each once; the texts
+    /// before the cause are in `symbols`.
     pub skipped: Vec<Skipped>,
 }
 
@@ -119,61 +121,78 @@ pub fn drawn(ex: &Exchange) -> Drawings {
     let mut out = Drawings::default();
     let mut texts_of: BTreeMap<u64, Vec<&str>> = BTreeMap::new();
     for (id, e) in all.iter() {
+        // Another property may state its text by the same name: a note does, as `read` has it.
         let Some(on) = e
             .record("PROPERTY_DEFINITION")
+            .filter(|p| named(p, PROPERTY))
             .and_then(|p| reference(p, 2))
         else {
             continue;
         };
+        let element = element_of(ex, on);
+        if !links.contains_key(&element) && !ex.get(element).is_some_and(is_drawn) {
+            continue;
+        }
         let reps = notes.representations.get(&id).cloned().unwrap_or_default();
         // Each representation is gone through once, however many properties share it.
         for rep in &reps {
             texts_of.entry(*rep).or_insert_with(|| texts(ex, *rep));
         }
-        let texts: Vec<&str> = reps
+        let mut texts = reps
             .iter()
             .filter_map(|rep| texts_of.get(rep))
             .flatten()
-            .copied()
-            .collect();
-        if texts.is_empty() {
+            .peekable();
+        if texts.peek().is_none() {
             continue;
         }
-        let element = element_of(ex, on);
         let drawn_as = drawn_kind(ex, element);
-        for text in texts {
+        let read = texts.try_for_each(|text| {
+            notes.budget.take(1, 0)?;
             let Some(kind) = drawn_as.or_else(|| Kind::of_text(text)) else {
-                continue;
+                return Ok(());
             };
-            let read = notes.budget.take(1, text.len());
-            let read = read.and_then(|()| reader.features(element, &links, &mut notes));
-            let (shape, on) = match read {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(why) => {
-                    out.skipped.push(Skipped {
-                        entity: id,
-                        why,
-                        lost: Vec::new(),
-                    });
-                    continue;
-                }
-            };
-            out.symbols.push(Drawn {
+            notes.budget.take(0, text.len())?;
+            if let Some((shape, on)) = reader.features(element, &links, &mut notes)? {
+                let line = Line {
+                    name: String::new(),
+                    text: (*text).to_owned(),
+                };
+                out.symbols.push(Drawn {
+                    entity: id,
+                    kind,
+                    shape,
+                    note: Note {
+                        lines: vec![line],
+                        on,
+                    },
+                });
+            }
+            Ok(())
+        });
+        // What stops one text stops those after it, so a property is named once.
+        if let Err(why) = read {
+            out.skipped.push(Skipped {
                 entity: id,
-                kind,
-                shape,
-                note: Note {
-                    lines: vec![Line {
-                        name: String::new(),
-                        text: text.to_owned(),
-                    }],
-                    on,
-                },
+                why,
+                lost: Vec::new(),
             });
         }
     }
     out
+}
+
+/// Whether the first of `p` is `name`.
+fn named(p: &[Param], name: &str) -> bool {
+    p.first()
+        .and_then(Param::as_str)
+        .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
+}
+
+/// Whether `e` is a drawn element: a callout or an annotation, of any kind.
+fn is_drawn(e: &Instance) -> bool {
+    let drawn = |r: &Record| r.name.contains("CALLOUT") || r.name.contains("ANNOTATION");
+    e.records().iter().any(drawn)
 }
 
 /// The texts that representation `rep` states.
@@ -262,7 +281,9 @@ impl Reader<'_> {
     ) -> Why<Option<(Option<u64>, NoteOn<FileItem>)>> {
         let (mut shape, mut items) = (None, Vec::new());
         let mut has = BTreeSet::new();
-        for &to in links.get(&element).into_iter().flatten() {
+        let links = links.get(&element).map_or(&[][..], Vec::as_slice);
+        notes.budget.take(links.len(), 0)?;
+        for &to in links {
             if self.find(to).is_some_and(is_note) {
                 return Ok(None);
             }
@@ -274,7 +295,8 @@ impl Reader<'_> {
                     }
                 }
                 // A link to a dimension beside it, or to nothing, says nothing of the symbol's.
-                Err(Skip::NotePlace { .. } | Skip::Broken) => {}
+                // One to a feature does, also where the file does not give what the feature is.
+                Err(Skip::NotePlace { .. } | Skip::Broken) if !self.is_feature(to) => {}
                 Err(why) => return Err(why),
             }
         }
@@ -284,5 +306,13 @@ impl Reader<'_> {
             NoteOn::Items(items)
         };
         Ok(Some((shape, on)))
+    }
+
+    /// Whether the entity `id` is a shape aspect: one of a part's shape, or of none the file has.
+    fn is_feature(&self, id: u64) -> bool {
+        self.shape(id).is_some_and(|s| {
+            self.find(s)
+                .is_none_or(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
+        })
     }
 }
