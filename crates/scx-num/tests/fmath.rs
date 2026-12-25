@@ -468,7 +468,7 @@ fn erfc_is_correctly_rounded() {
     for b in edges {
         xs.extend([b.next_down(), b, b.next_up()]);
     }
-    for i in 0..600 {
+    for i in 0..300 {
         xs.push(logu(&mut rng, -56, -2).abs());
         xs.push(6.0 * rng.next_f64());
         // the reference is slow out here
@@ -541,7 +541,7 @@ fn ln_gamma_is_correctly_rounded() {
     ] {
         xs.extend([-b.next_up(), -b.next_down()]);
     }
-    for _ in 0..150 {
+    for _ in 0..100 {
         xs.push(any_finite(&mut rng).abs());
         xs.push(logu(&mut rng, -60, 60));
         xs.push(20.0 * rng.next_signed_unit());

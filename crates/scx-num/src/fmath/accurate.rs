@@ -739,7 +739,7 @@ fn gauss(a: Big, p: usize) -> Big {
 
 /// `erf a = 2a e^(-a^2) / sqrt(pi) (1 + 2a^2/3 + (2a^2)^2/(3 5) + ...)`, for `0 < a <= 28`.
 /// Every term is positive, so nothing cancels: three units a term, below 600 terms up to 6.
-fn erf_series(a: f64, p: usize) -> Big {
+pub(super) fn erf_series(a: f64, p: usize) -> Big {
     let a = Big::from_f64(a, p);
     let t2 = a.mul(a).mul_pow2(1);
     let mut sum = one(p);
@@ -1050,6 +1050,20 @@ fn nearest_root(r: f64, past: impl Fn(f64, bool) -> Big) -> f64 {
         return r;
     }
     r
+}
+
+/// `e^z`, for the tests of the tables.
+#[cfg(test)]
+pub(super) fn exp_big(z: Big, p: usize) -> Big {
+    let (k, t) = exp_parts(z, p);
+    t.add(one(p)).mul_pow2(k)
+}
+
+/// `2 / sqrt(pi)`, for the tests of the tables.
+#[cfg(test)]
+pub(super) fn two_over_sqrt_pi(p: usize) -> Big {
+    let pi = Big::constant(&PIO2_BIG, p).mul_pow2(1);
+    pi.sqrt().recip().mul_pow2(1)
 }
 
 #[cfg(test)]
