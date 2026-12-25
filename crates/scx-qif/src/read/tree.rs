@@ -4,10 +4,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_xml::{Attribute, Event, Limits, Position, Reader};
-
-use super::error::{Malformed, ReadError};
-use crate::NAMESPACE;
+use super::error::{Malformed, Position, ReadError};
+use super::xml::{Event, Reader};
 use crate::uuid::Uuid;
 
 /// The most elements a reader keeps of one document. The largest of the DMSC's sample models,
@@ -37,9 +35,10 @@ impl Work {
 
 struct Node<'a> {
     name: &'a str,
-    given: Vec<Attribute<'a>>,
+    given: Vec<(String, String)>,
     text: Cow<'a, str>,
-    at: Position,
+    /// Where it starts, in bytes.
+    at: usize,
     /// The first child and the next sibling, by index; 0, the root's, for none.
     first: usize,
     next: usize,
@@ -47,6 +46,7 @@ struct Node<'a> {
 
 /// A document's elements in document order, the root first.
 pub(crate) struct Tree<'a> {
+    text: &'a str,
     nodes: Vec<Node<'a>>,
 }
 
@@ -75,73 +75,87 @@ impl<'a> Tree<'a> {
         most: usize,
         mut keep: impl FnMut(&str, &str) -> bool,
     ) -> Result<Self, ReadError> {
-        let mut reader = Reader::with_limits(text, Limits::default());
+        let mut reader = Reader::new(text);
         let mut nodes: Vec<Node<'a>> = Vec::new();
         // The open elements, each with its last child.
         let mut open: Vec<(usize, usize)> = Vec::new();
+        // The text since the last tag, in whose pieces blank ones count.
+        let mut run: Cow<'a, str> = Cow::Borrowed("");
         while let Some(event) = reader.next_event()? {
-            match event {
-                Event::Start(e) => {
-                    let ours = e.name.namespace() == Some(NAMESPACE);
-                    let name = e.name.local();
-                    let parent = open.last().and_then(|o| nodes.get(o.0));
-                    match parent {
-                        None => {
-                            if !ours || name != "QIFDocument" {
-                                return Err(ReadError::NotQif);
-                            }
-                            version(e.attribute(None, "versionQIF"))?;
-                        }
-                        Some(p) if !ours || !keep(p.name, name) => {
-                            reader.skip_element()?;
-                            continue;
-                        }
-                        Some(_) => {}
+            let e = match event {
+                Event::Text(t) => {
+                    if run.is_empty() {
+                        run = t;
+                    } else {
+                        run.to_mut().push_str(&t);
                     }
-                    if nodes.len() >= most {
-                        return Err(ReadError::TooManyElements);
-                    }
-                    let index = nodes.len();
-                    if let Some((parent, last)) = open.last_mut() {
-                        let (from, after) = if *last == 0 {
-                            (*parent, false)
-                        } else {
-                            (*last, true)
-                        };
-                        if let Some(n) = nodes.get_mut(from) {
-                            *(if after { &mut n.next } else { &mut n.first }) = index;
-                        }
-                        *last = index;
-                    }
-                    nodes.push(Node {
-                        name,
-                        given: e.attributes,
-                        text: Cow::Borrowed(""),
-                        at: e.position,
-                        first: 0,
-                        next: 0,
-                    });
-                    open.push((index, 0));
+                    continue;
                 }
-                Event::Text(t) if !t.is_blank() => {
-                    if let Some(n) = open.last().and_then(|o| nodes.get_mut(o.0)) {
-                        if n.text.is_empty() {
-                            n.text = t.text;
-                        } else {
-                            n.text.to_mut().push_str(&t.text);
-                        }
-                    }
+                Event::Start(e) => Some(e),
+                Event::End => None,
+            };
+            let run = std::mem::take(&mut run);
+            if !run.trim().is_empty()
+                && let Some(n) = open.last().and_then(|o| nodes.get_mut(o.0))
+            {
+                if n.text.is_empty() {
+                    n.text = run;
+                } else {
+                    n.text.to_mut().push_str(&run);
                 }
-                Event::End(_) => {
-                    open.pop();
-                }
-                _ => {}
             }
+            let Some(e) = e else {
+                open.pop();
+                continue;
+            };
+            let name = e.name;
+            let parent = open.last().and_then(|o| nodes.get(o.0));
+            match parent {
+                None => {
+                    if !e.ours || name != "QIFDocument" {
+                        return Err(ReadError::NotQif);
+                    }
+                    let version_of = e.given.iter().find(|(n, _)| n == "versionQIF");
+                    version(version_of.map(|(_, v)| v.as_str()))?;
+                }
+                Some(p) if !e.ours || !keep(p.name, name) => {
+                    reader.skip_element()?;
+                    continue;
+                }
+                Some(_) => {}
+            }
+            if nodes.len() >= most {
+                return Err(ReadError::TooManyElements);
+            }
+            let index = nodes.len();
+            if let Some((parent, last)) = open.last_mut() {
+                let (from, after) = if *last == 0 {
+                    (*parent, false)
+                } else {
+                    (*last, true)
+                };
+                if let Some(n) = nodes.get_mut(from) {
+                    *(if after { &mut n.next } else { &mut n.first }) = index;
+                }
+                *last = index;
+            }
+            nodes.push(Node {
+                name,
+                given: e.given,
+                text: Cow::Borrowed(""),
+                at: e.at,
+                first: 0,
+                next: 0,
+            });
+            open.push((index, 0));
         }
         if nodes.is_empty() {
             return Err(ReadError::NotQif);
         }
-        Ok(Self { nodes })
+        Ok(Self {
+            text: reader.text(),
+            nodes,
+        })
     }
 
     pub const fn root(&self) -> At<'_, 'a> {
@@ -190,8 +204,8 @@ impl<'t, 'a> At<'t, 'a> {
         self.node()?
             .given
             .iter()
-            .find(|a| a.name.is(None, name))
-            .map(|a| a.value.trim())
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.trim())
     }
 
     pub fn children(self) -> impl Iterator<Item = At<'t, 'a>> {
@@ -218,7 +232,9 @@ impl<'t, 'a> At<'t, 'a> {
 
     pub fn wrong(self, what: Malformed) -> ReadError {
         ReadError::Malformed {
-            at: self.node().map_or(Position::START, |n| n.at),
+            at: self
+                .node()
+                .map_or(Position::START, |n| Position::of(self.tree.text, n.at)),
             what,
         }
     }

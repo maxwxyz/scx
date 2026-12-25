@@ -102,7 +102,7 @@ pub struct NotRead {
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose numbers,
 /// identifiers or units are wrong, so that no reference in it could be trusted.
 pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model, ReadError> {
-    let text = scx_xml::decode(bytes)?;
+    let text = super::xml::decode(bytes)?;
     let mut passed_over: Vec<String> = Vec::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
     let tree = Tree::read(&text, |parent, name| {
