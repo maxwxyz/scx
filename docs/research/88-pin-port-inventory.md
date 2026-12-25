@@ -166008,3 +166008,17 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9296 as built (2026-12-25): the first contact of two bodies along a motion (PR #543, maxwxyz)
+
+- `scx_bodyq::first_contact` says where a body that is shifted, turned or screwed (`Travel`) first comes within a clearance of another, proved for the whole way: `Clear`, `At` between two places, `Already`, or `Short` with how far
+  the way is proved. It stands beside `contact` (`crates/scx-bodyq/src/contact/first/`) and uses its parts, boxes and ranges. The pin has no such query. Nothing calls it yet (D164).
+- Landing it, three things were changed:
+  - A cylinder's or cone's `v` runs against its frame's `z` on a face of reversed sense, as the wall of a bore or a countersink. Two bounds read it along `z` and so put the wall on the wrong side of the frame's origin. Four of 1600
+    random ways then had a wrong answer: a way called clear at 0.0466 whose gap was 0.0216 at the start, and a first contact given at 0.839 of a way that touches by 0.786.
+  - The bound across a moving axis looked at the stretch of the axis near the feet of the other part, widened by what the axis itself moves there. A foot runs on by what its own point moves: a rod that turns 36 degrees about its
+    middle was put 1.9 from a ball it comes within 0.04 of.
+  - A pair of faces that is left out is also left out where a meeting is looked for a little beside two edges.
+- The proof of a root is `scx_algo::krawczyk`, in place of a second copy. A box wider than the face is refused before the face's boundary is read, as near a graze it may be a million turns wide.
+- Tests: `first_contact::a_ball_meets_the_wall_of_a_countersink`, `first_contact::a_rod_that_turns_about_its_middle_meets_a_ball_beside_it` (closed forms), and `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns`.
+- Cost: a pin that goes down through the middle of its own hole takes about 200,000 units for the proof and four times that to narrow the least gap (12 s in a release build), as its end passes the plate's two faces 0.08 from the rim all round. The other ordinary ways tried take 400 to 8,000.
