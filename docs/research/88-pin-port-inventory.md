@@ -163612,6 +163612,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
 - **Not taken.** Curved nets that run on in each other stay apart, as in the pin. A net with a side that is a point stays apart from another net.
 - Points: nine of `spline_plate`'s twins, seven now a match and the two on the curvature round ahead of the pin, which refuses them.
+  Eleven more twins now have the plain body's faces and lose their `twin scx` line: nine of `two_ovals` (PF4787), `sphere_box` `seam_in_turn_round_nurbs` and `six_edge_vertex` `unblended_nurbs` (PF6548).
 - Tests: scx-boolean `flat_nets_that_run_on_in_each_other_are_one_face` (joined and cut, the same 8 faces and volume from planes and from nets); scx-surface `cover::along::tests`.
 
 sampled: none. retries: none. slow-downs: a pair of flat nets in line at an edge costs one proof, two for a bilinear net that grew, and one more writing of their loops; no other merge pays for it.
