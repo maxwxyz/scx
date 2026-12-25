@@ -160205,6 +160205,10 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
   crossing. A corner or a wall's own end is still read.
 - **Left to the general method:** a parabola with a span 2e-9 long at its lowest point spends the halvings; and a span near the other wall where four steps
   of its parameter move a point further than the pair's slack, asked of each before anything is read (a step to a point beside a cut rounds back to it).
+- **What "proved under the zone" means** (PF6232's rule, for cylinders and nets alike; ruled 12-25, coordinator, for review): the depth and the rule's own rounding
+  allowance together are under the zone (`Depth::under`: `depth + gamma(8) scale + moved < zone`). Not that the stored numbers, taken as exact, give a depth under it: a depth under the
+  zone by less than the allowance counts as at the zone, a crossing (PF9175: 3.8e-16 under it, the allowance 1.6e-14). Without a tolerance the union is one solid at
+  any depth above zero, so a touch is the exception, allowed only where the depth is clearly under.
 - **The pin** reads an overlap up to its contact tolerance as a touch and gives two solids there; scx follows its own ruling for a lens at the zone, on nets
   as on cylinders.
 - Tests: `swept::pair::tests::two_rods_that_overlap_by_the_zone_cross_twice`, `a_cut_beside_the_deepest_point_hides_no_crossing`, `a_flat_touch_is_at_the_extremum_or_not_answered`,
@@ -167159,3 +167163,30 @@ Not every false bound is closed by these: the one at ordinary weights stays (PF9
 - **One reduction.** A parameter is moved back by `ParamDomain::turned_to`, the value to a rounding of what `ParamDomain::wrapped` and `turned_back` round outward about, in the point, the jet and the wall's line; its derivatives are
   kept. Subtracting the rounded product `turns * period` put a point 2e-5 outside its own certified projection at 2^36 + 1 turns of a period of 1.1, and already missed it at 4097 (t2 1294B).
 - sampled: none new. retries: none. splits: none.
+## PF9176 as built (2026-12-25): a flat wall a hair beside a plane all the way is in it
+
+- **The case:** the form twins of the pin's `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` (six calls), of a round's
+  seam band (`pt-4317de3bbd26f5d1`) and of #4008's symmetric revolve cut were refused `thin_wall`. The tool's flat side, a net, lies 7.8e-10 mm beside the
+  block's plane over its whole length and never crosses it.
+- **Cause** (`scx_ssi` `analytic/extruded/parallel.rs`): the search for the generator's zeros answers a stretch only where the height is zero somewhere, so
+  a wall that stays to one side has none. It was then read as a wall that passes the plane, by its nearest ruling alone. Here that ruling is past
+  the block's face, so nothing was left and the answer was `Empty`, though the two share 15 x 4.02 mm.
+- **Since when:** PF8063 (055eb25a91) for four of the twins: before it the turns of a wall that flat could not be read, and the general method answered.
+  The others were refused before that.
+- **Now:** a stretch near the plane with no zero in it is asked whether whole spans of it lie within the tolerance (`lying`, the question asked of a stretch
+  with one). If so it is a range in the plane, with the same proof at its ends. With another near stretch beside it that is not, the pair is the general
+  method's, for the nearest places are not looked for beside a range.
+- **Tests:** `parallel::tests::a_flat_wall_a_hair_beside_the_plane_all_the_way_is_in_it`, scx-boolean
+  `line_join::a_net_tool_s_side_a_hair_beside_the_block_s_opens_it`.
+- sampled: none. retries: none. Cost: the control points of the near stretches read once more, only where the search answered no zero there.
+
+## PF9175 as looked at (2026-12-25): a rod sunk just under the zone, two forms and two answers
+
+- `pt-3b8bf0258c7598a8`, a rod sunk 9.99999999962e-6 into a box's top, united: 7005.398 of area on the analytic bodies and 7003.788 on their nets.
+  **The net form is right** (docs/12 `rod-sunk-just-under-the-zone-two-lumps` has the figures). Nothing in the kernel changed here.
+- The stored depth is under the zone by 3.786e-16, which exact arithmetic tells and the depth rule does not: its rounding allowance is 1.6e-14. Ruled 12-25 (coordinator, for review):
+  "proved under" is past that allowance, so this is a crossing. Else the answer would hang on the last bit of a coordinate. At 5e-6 two solids are right.
+- The net form has given one solid since PF8248 (c2c1c44336; its first parent gave two), which holds a lens of two nets to the zone. The form-twin pass read it as
+  held while four edges were undecided and its size could not be measured.
+- The analytic form is read by the plane-and-cylinder rule of `section.rs`, which holds the depth to the search reach: open row PF6252, with the mouth, `leaning_touch` and `line_circle`.
+- The count file names the call under PF6252 and `t_booleans.rs` holds the net form to the truth.
