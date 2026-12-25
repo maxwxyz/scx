@@ -219,7 +219,9 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     let reader = Reader::new(ex);
     let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
     for s in &read.skipped {
-        let Some(e) = ex.get(s.entity) else { continue };
+        let Some(e) = reader.find(s.entity) else {
+            continue;
+        };
         let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
             continue;
         };
@@ -271,7 +273,7 @@ impl Reader<'_> {
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
             let upper = self.composites.iter().find(|c| c.0 == id)?.1;
-            let gt = self.ex.get(upper)?;
+            let gt = self.find(upper)?;
             let gt = gt
                 .record("GEOMETRIC_TOLERANCE")
                 .unwrap_or_else(|| gt.params());

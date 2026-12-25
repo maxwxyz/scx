@@ -10,8 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use super::{
     COMPOSITES, FileLimits, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone,
@@ -363,19 +362,28 @@ pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
 
 /// The name of each zone form of `ex` and of each of the dimensions' `values`, without the blanks
 /// around it. Many records share one, so each is gone through once, here, and not for each.
-pub(super) fn names<'a>(ex: &'a Exchange, values: &BTreeMap<u64, u64>) -> BTreeMap<u64, &'a str> {
-    let all = ex.in_id_order();
-    let forms = all
-        .iter()
-        .filter_map(|(id, e)| Some((id, e.record("TOLERANCE_ZONE_FORM")?)));
+pub(super) fn names<'a>(
+    all: &InIdOrder<'a>,
+    values: &BTreeMap<u64, u64>,
+) -> BTreeMap<u64, &'a str> {
     let values: BTreeSet<u64> = values.values().copied().collect();
-    let values = values
-        .into_iter()
-        .filter_map(|id| Some((id, representation(ex.get(id)?))));
-    forms
-        .chain(values)
-        .filter_map(|(id, p)| Some((id, p.first()?.as_str()?.trim())))
-        .collect()
+    let named = |(id, e): (u64, &'a Instance)| {
+        let p = match e.record("TOLERANCE_ZONE_FORM") {
+            Some(form) => form,
+            None if values.contains(&id) => representation(e),
+            None => return None,
+        };
+        Some((id, p.first()?.as_str()?.trim()))
+    };
+    all.iter().filter_map(named).collect()
+}
+
+/// The identification of the `DATUM` `e`, its letters or an empty text; none for any other
+/// entity.
+pub(super) fn identification(e: &Instance) -> Option<&str> {
+    let datum = "DATUM";
+    e.has(datum)
+        .then(|| attributes(e, datum, 4).first()?.as_str())?
 }
 
 /// A zone form's name (RP 4.1 Table 13), without blanks around it, as the record's zone, and
@@ -439,9 +447,9 @@ impl Reader<'_> {
     }
 
     fn form_name(&self, zone: u64) -> Option<&str> {
-        let zone = zone_params(self.ex.get(zone)?)?;
+        let zone = zone_params(self.find(zone)?)?;
         let form = zone.get(1)?.as_ref_id()?;
-        self.ex.get(form)?.record("TOLERANCE_ZONE_FORM")?;
+        self.find(form)?.record("TOLERANCE_ZONE_FORM")?;
         self.names.get(&form).copied()
     }
 
@@ -459,7 +467,7 @@ impl Reader<'_> {
             list: Vec::new(),
             visits,
         };
-        if let Some(e) = self.ex.get(id) {
+        if let Some(e) = self.find(id) {
             if is_tolerance(e) {
                 self.tolerance_losses(id, e, &mut lost);
             } else if is_dimension(e) {
@@ -480,8 +488,8 @@ impl Reader<'_> {
     pub(super) fn duplicate_letters(&self, room: &mut Room) -> Vec<Partial> {
         let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
         let mut out = Vec::new();
-        for (id, _) in self.ex.in_id_order().iter() {
-            let Some(letters) = self.datum_letters(id) else {
+        for (id, e) in self.all.iter() {
+            let Some(letters) = identification(e).filter(|s| !s.is_empty()) else {
                 continue;
             };
             let first = *first.entry((self.shape(id), letters)).or_insert(id);
@@ -562,7 +570,7 @@ impl Reader<'_> {
 
     /// The modifiers of the datum references of the tolerance `e`.
     fn datum_losses(&self, e: &Instance, lost: &mut Lost) {
-        let entity = |r: &Param| self.ex.get(r.as_ref_id()?);
+        let entity = |r: &Param| self.find(r.as_ref_id()?);
         for system in members(Self::systems(e)).iter().filter_map(entity) {
             let Some(compartments) = compartments(system) else {
                 continue;
@@ -604,7 +612,7 @@ impl Reader<'_> {
             .and_then(|d| self.datum_letters(d))
             .map_or_else(String::new, clip);
         for m in modifiers {
-            let valued = m.as_ref_id().and_then(|m| self.ex.get(m));
+            let valued = m.as_ref_id().and_then(|m| self.find(m));
             let (word, value_mm) = match valued {
                 Some(v) => (
                     v.params().first().and_then(Param::as_enum),
@@ -638,7 +646,7 @@ impl Reader<'_> {
                 }
                 None => {}
             }
-            let records = self.ex.get(zone).map_or(&[][..], Instance::records);
+            let records = self.find(zone).map_or(&[][..], Instance::records);
             let definitions = self.definitions.get(&zone).map_or(&[][..], Vec::as_slice);
             if !lost.visit(records.len() + definitions.len()) {
                 return;
@@ -649,7 +657,7 @@ impl Reader<'_> {
                 }
             }
             for &definition in definitions {
-                let Some(d) = self.ex.get(definition) else {
+                let Some(d) = self.find(definition) else {
                     continue;
                 };
                 if !lost.visit(d.records().len()) {
@@ -713,10 +721,7 @@ impl Reader<'_> {
                 lost.push(Loss::Entity(clip(n)));
             }
         }
-        let Some((value, rep)) = self
-            .values
-            .get(&id)
-            .and_then(|v| Some((v, self.ex.get(*v)?)))
+        let Some((value, rep)) = self.values.get(&id).and_then(|v| Some((v, self.find(*v)?)))
         else {
             return;
         };
@@ -732,7 +737,7 @@ impl Reader<'_> {
         let held = self.qualifier(items);
         let (mut nominal, mut lower, mut upper) = (None, None, None);
         for item in items.iter().filter_map(Param::as_ref_id) {
-            let Some(x) = self.ex.get(item) else {
+            let Some(x) = self.find(item) else {
                 continue;
             };
             if let Some(note) = note(x) {
@@ -787,7 +792,7 @@ impl Reader<'_> {
         if !lost.visit(grouped.len()) {
             return;
         }
-        for x in grouped.iter().filter_map(|m| self.ex.get(m.as_ref_id()?)) {
+        for x in grouped.iter().filter_map(|m| self.find(m.as_ref_id()?)) {
             lost.push(match note(x) {
                 Some(note) => Loss::DimensionNote(clip(note)),
                 None => Loss::Entity(clip(x.name())),
@@ -809,10 +814,7 @@ impl Reader<'_> {
         if !lost.visit(qualifiers.len()) {
             return;
         }
-        for q in qualifiers
-            .iter()
-            .filter_map(|q| self.ex.get(q.as_ref_id()?))
-        {
+        for q in qualifiers.iter().filter_map(|q| self.find(q.as_ref_id()?)) {
             lost.push(match q.name() {
                 "TYPE_QUALIFIER" => {
                     let name = q.params().first().and_then(Param::as_str);
@@ -832,7 +834,7 @@ impl Reader<'_> {
         items
             .iter()
             .rev()
-            .filter_map(|i| self.ex.get(i.as_ref_id()?))
+            .filter_map(|i| self.find(i.as_ref_id()?))
             .find_map(|x| Qualifier::of(note(x)?))
     }
 }
@@ -890,8 +892,8 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
     })
 }
 
-/// The notes and the drawn callouts of `ex`, one entry for each of the two that it has.
-pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
+/// The notes and the drawn callouts of the file, one entry for each of the two that it has.
+pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
     let (mut notes, mut callouts) = ((0, 0), (0, 0));
     let count = |(first, n): &mut (u64, usize), id| {
         if *n == 0 {
@@ -899,7 +901,7 @@ pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
         }
         *n += 1;
     };
-    for (id, e) in ex.in_id_order().iter() {
+    for (id, e) in all.iter() {
         let note = e
             .record("PROPERTY_DEFINITION")
             .and_then(|p| p.first())
@@ -981,5 +983,39 @@ END-ISO-10303-21;
         assert_eq!((deviation, grade), ("H", "7"));
         assert_eq!(deviation.as_ptr(), text(0).as_ptr());
         assert_eq!(grade.as_ptr(), text(2).as_ptr());
+    }
+
+    /// The reader finds what [`Exchange::get`](scx_p21::Exchange::get) finds, in one DATA section
+    /// and in several: the first definition of an id, and none of one that is not there.
+    #[test]
+    fn an_entity_is_found_as_the_exchange_finds_it() {
+        let point = |id: u64, x: usize| format!("#{id}=CARTESIAN_POINT('',({x}.,0.,0.));");
+        let sections: [&[&[u64]]; 3] = [&[], &[&[2, 5, 9]], &[&[5, 9], &[], &[2, 5], &[12, 9]]];
+        for ids in sections {
+            let section = |(k, ids): (usize, &&[u64])| {
+                let points: Vec<_> = ids.iter().map(|&id| point(id, k)).collect();
+                format!("DATA;\n{}\nENDSEC;\n", points.join("\n"))
+            };
+            let data: Vec<_> = ids.iter().enumerate().map(section).collect();
+            let file = format!(
+                "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+{}END-ISO-10303-21;
+",
+                data.concat()
+            );
+            let ex = scx_p21::parse(&file).unwrap().exchange;
+            assert_eq!(ex.sections.len(), ids.len());
+            let reader = Reader::new(&ex);
+            for id in 0..14 {
+                let (found, want) = (reader.find(id), ex.get(id));
+                assert_eq!(found, want, "#{id} of {ids:?}");
+                assert_eq!(want.is_some(), ids.iter().any(|s| s.contains(&id)));
+            }
+        }
     }
 }

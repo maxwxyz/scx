@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::frame::Frame;
 use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use crate::import::Built;
 
@@ -931,8 +931,7 @@ pub fn read(ex: &Exchange) -> Read {
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
     // Of an id two DATA sections define the first, as a reference to it finds it.
-    let all = ex.in_id_order();
-    for (id, e) in all.iter() {
+    for (id, e) in r.all.iter() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             match r.datum(id) {
@@ -995,7 +994,7 @@ pub fn read(ex: &Exchange) -> Read {
         why: Skip::ToleranceRelationship,
         lost: Vec::new(),
     }));
-    skipped.extend(losses::notes_and_callouts(ex));
+    skipped.extend(losses::notes_and_callouts(&r.all));
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
         let standards = r.standards();
@@ -1181,6 +1180,8 @@ impl From<FileLimits<'_>> for Limits {
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
+    /// The file's instances in one id space.
+    all: InIdOrder<'a>,
     /// Each shape aspect's items, in file order.
     usages: BTreeMap<u64, Vec<u64>>,
     /// Shape aspect relationships, relating to related, in file order.
@@ -1220,6 +1221,7 @@ impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
             ex,
+            all: InIdOrder::One(&[]),
             usages: BTreeMap::new(),
             related: BTreeMap::new(),
             derived_from: BTreeMap::new(),
@@ -1236,7 +1238,8 @@ impl<'a> Reader<'a> {
             shapes: BTreeMap::new(),
             target_features: BTreeMap::new(),
         };
-        for (id, e) in ex.in_id_order().iter() {
+        let all = ex.in_id_order();
+        for (id, e) in all.iter() {
             // A kind of one of these has its attributes in that record where it is written as
             // a complex instance.
             let p = [
@@ -1334,12 +1337,28 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        r.names = losses::names(ex, &r.values);
+        r.names = losses::names(&all, &r.values);
+        r.all = all;
         r
     }
 
+    /// The entity `id`, as [`Exchange::get`] finds it. That one asks each DATA section in turn,
+    /// and a file may have as many of them as entities.
+    fn find(&self, id: u64) -> Option<&'a Instance> {
+        match &self.all {
+            InIdOrder::One(one) => {
+                let at = one.binary_search_by_key(&id, |x| x.0).ok()?;
+                one.get(at).map(|x| &x.1)
+            }
+            InIdOrder::Merged(merged) => {
+                let at = merged.binary_search_by_key(&id, |x| x.0).ok()?;
+                merged.get(at).map(|x| x.1)
+            }
+        }
+    }
+
     fn get(&self, id: u64) -> Why<&'a Instance> {
-        self.ex.get(id).ok_or(Skip::Broken)
+        self.find(id).ok_or(Skip::Broken)
     }
 
     /// The dimensioning standard of each product definition that has one (RP 4.1 §4): a
@@ -1352,8 +1371,7 @@ impl<'a> Reader<'a> {
             refs.filter_map(Param::as_ref_id).collect()
         };
         let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
-        let all = self.ex.in_id_order();
-        for (_, e) in all.iter() {
+        for (_, e) in self.all.iter() {
             if e.has("PRODUCT_DEFINITION_CONTEXT_ASSOCIATION") {
                 let p = e.params();
                 contexts.push((refs(p.first()), refs(p.get(1))));
@@ -1367,13 +1385,12 @@ impl<'a> Reader<'a> {
             }
         }
         let str_at = |id: u64, k: usize| {
-            self.ex
-                .get(id)
+            self.find(id)
                 .and_then(|e| e.params().get(k))
                 .and_then(Param::as_str)
         };
         let standard_of = |related: u64| {
-            let e = self.ex.get(related)?;
+            let e = self.find(related)?;
             match e.name() {
                 "PRODUCT" => Standard::of(str_at(related, 0)?, None),
                 "PRODUCT_DEFINITION_FORMATION" => {
@@ -1409,7 +1426,7 @@ impl<'a> Reader<'a> {
         let reference = losses::reference(r);
         let datum = reference.first().and_then(Param::as_ref_id);
         // A `COMMON_DATUM` is a datum of two others and none of its own letters.
-        let one = |d: &u64| !self.ex.get(*d).is_some_and(|d| d.has("COMMON_DATUM"));
+        let one = |d: &u64| !self.find(*d).is_some_and(|d| d.has("COMMON_DATUM"));
         let letters = datum
             .filter(one)
             .and_then(|d| self.identification(d))
@@ -1425,7 +1442,7 @@ impl<'a> Reader<'a> {
     /// The shape aspect attributes of `id`: a simple instance's own, a complex one's
     /// `SHAPE_ASPECT` record.
     fn aspect(&self, id: u64) -> Option<&'a [Param]> {
-        let e = self.ex.get(id)?;
+        let e = self.find(id)?;
         if e.is_complex() {
             e.record("SHAPE_ASPECT")
         } else {
@@ -1508,7 +1525,7 @@ impl<'a> Reader<'a> {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|m| self.ex.get(*m).is_some_and(|e| !e.has("DATUM")))
+            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
             .collect()
     }
 
@@ -1544,8 +1561,7 @@ impl<'a> Reader<'a> {
 
     /// The identification of the `DATUM` `datum`: its letters, or an empty text.
     fn identification(&self, datum: u64) -> Option<&'a str> {
-        let e = self.ex.get(datum).filter(|e| e.has("DATUM"))?;
-        losses::attributes(e, "DATUM", 4).first()?.as_str()
+        losses::identification(self.find(datum)?)
     }
 
     /// The datum target `id` (a `PLACED_DATUM_TARGET_FEATURE` or a `DATUM_TARGET`) and its
@@ -1692,7 +1708,7 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        let scale = unit_scale(self.ex, unit, 0).ok_or(Skip::NoValue)?;
+        let scale = self.unit_scale(unit, 0).ok_or(Skip::NoValue)?;
         let label = e
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
@@ -2014,6 +2030,37 @@ impl<'a> Reader<'a> {
             }
         }
     }
+
+    /// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
+    /// prefix, or a conversion-based unit (an inch, a degree) through its measure.
+    fn unit_scale(&self, unit: u64, depth: u8) -> Option<f64> {
+        let e = self.find(unit)?;
+        if let Some(si) = e.record("SI_UNIT") {
+            let prefix = match si.first().and_then(Param::as_enum) {
+                None => 1.0,
+                Some("MILLI") => 1e-3,
+                Some("CENTI") => 1e-2,
+                Some("DECI") => 1e-1,
+                Some("KILO") => 1e3,
+                Some("MICRO") => 1e-6,
+                Some(_) => return None,
+            };
+            return Some(if e.has("LENGTH_UNIT") {
+                prefix * 1e3
+            } else {
+                prefix
+            });
+        }
+        let conversion = e.record("CONVERSION_BASED_UNIT")?;
+        if depth > 4 {
+            return None;
+        }
+        let measure = self.find(conversion.get(1)?.as_ref_id()?)?;
+        let params = measure
+            .record("MEASURE_WITH_UNIT")
+            .unwrap_or_else(|| measure.params());
+        Some(params.first()?.as_f64()? * self.unit_scale(params.get(1)?.as_ref_id()?, depth + 1)?)
+    }
 }
 
 /// What a read has taken so far, and what its records do not hold.
@@ -2031,37 +2078,6 @@ struct Done {
 
 /// The most frames below one another that are read: a chain longer than any drawing's.
 const MAX_COMPOSITE_DEPTH: usize = 16;
-
-/// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
-/// prefix, or a conversion-based unit (an inch, a degree) through its measure.
-fn unit_scale(ex: &Exchange, unit: u64, depth: u8) -> Option<f64> {
-    let e = ex.get(unit)?;
-    if let Some(si) = e.record("SI_UNIT") {
-        let prefix = match si.first().and_then(Param::as_enum) {
-            None => 1.0,
-            Some("MILLI") => 1e-3,
-            Some("CENTI") => 1e-2,
-            Some("DECI") => 1e-1,
-            Some("KILO") => 1e3,
-            Some("MICRO") => 1e-6,
-            Some(_) => return None,
-        };
-        return Some(if e.has("LENGTH_UNIT") {
-            prefix * 1e3
-        } else {
-            prefix
-        });
-    }
-    let conversion = e.record("CONVERSION_BASED_UNIT")?;
-    if depth > 4 {
-        return None;
-    }
-    let measure = ex.get(conversion.get(1)?.as_ref_id()?)?;
-    let params = measure
-        .record("MEASURE_WITH_UNIT")
-        .unwrap_or_else(|| measure.params());
-    Some(params.first()?.as_f64()? * unit_scale(ex, params.get(1)?.as_ref_id()?, depth + 1)?)
-}
 
 impl scx_brep::Located for Item {
     fn loci(&self) -> Vec<scx_brep::Locus> {
