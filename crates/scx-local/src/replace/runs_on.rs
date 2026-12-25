@@ -12,14 +12,18 @@
 //! line of the extended surface.
 //!
 //! Only an identified line is one: each use's pcurve holds one parameter exactly and runs evenly
-//! in the other, so each wall gives its line on the edge's own parameter, and the two lines are
-//! proved within the tolerance of each other at every parameter both walls reach, the old edge and
-//! the continuations alike. Any other edge keeps its curve, or is met by the section.
+//! in the other, so each wall gives its line and the affine map of the edge's parameter onto it. The
+//! two lines are proved within the tolerance of each other at every parameter both walls reach, the
+//! old edge and the continuations alike. They are compared on the first wall's own knots, and the
+//! second's are moved there only where each lands exactly on a double: moved onto the edge's
+//! parameter, which may lie anywhere, two walls' different knots can round to one (review 1299X). Any
+//! other edge keeps its curve, or is met by the section.
 
 use std::sync::Arc;
 
 use scx_brep::{EdgeId, EdgeShape, UseGeom};
 use scx_curve::{Curve, Curve2};
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::{KnotVector, NurbsCurve, deviation};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -28,8 +32,8 @@ use scx_surface::Surface;
 use super::{LocalError, Work, absent};
 
 impl Work<'_, '_> {
-    /// Unchanged edge `e` as a line of its walls' continued nets, on the edge's own parameter as
-    /// far as both walls reach, with the edge's interval. `None` where a face of the edge is not
+    /// Unchanged edge `e` as a line of its walls' continued nets, run the edge's way on the first
+    /// wall's parameter as far as both walls reach, with the edge's stretch of it. `None` where a face of the edge is not
     /// continued, a use is no line of its net ([`line_of`]), or the lines are not proved one
     /// ([`one_line`]): the edge keeps its curve.
     ///
@@ -70,85 +74,128 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let line = Curve::Nurbs(Arc::new(line));
-        let on = [run.min(), run.max()]
+        let on = [(interval.min(), run.min()), (interval.max(), run.max())]
             .iter()
-            .all(|&t| curve.point(t).distance(line.point(t)) <= self.tol);
+            .all(|&(t, at)| curve.point(t).distance(line.point(at)) <= self.tol);
         Ok(on.then_some((line, run)))
     }
 }
 
-/// The line of net `n` that pcurve `p` is, on `p`'s parameter over all of the net: `p` holds one
-/// parameter of the net exactly and the other runs evenly. `None` for any other pcurve.
-fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<NurbsCurve<3>> {
-    // the uv at parameter `t`, and the rate
-    let (t, at, rate) = match p {
-        Curve2::Line(l) => (0.0, l.origin().to_array(), l.direction().to_array()),
+/// A line of a net, run the way of the edge on it, and where the edge's parameter `t` lies on it:
+/// at `(at + rate t) / per`, exactly, with `rate` and `per` positive.
+struct Line {
+    curve: NurbsCurve<3>,
+    at: Expansion,
+    rate: Expansion,
+    per: Expansion,
+}
+
+impl Line {
+    /// `(at + rate t) - per u`: its sign tells where the edge's `t` lies against the line's `u`.
+    fn beyond(&self, t: f64, u: f64) -> i32 {
+        let there = self.at.add(&self.rate.mul(&Expansion::of(t)));
+        there.sub(&self.per.mul(&Expansion::of(u))).sign()
+    }
+
+    /// This line on `other`'s parameter, the same curve exactly. `None` where a knot does not land on
+    /// a double, or a rational curve would have to be built again from its quotients.
+    fn onto(&self, other: &Self) -> Option<NurbsCurve<3>> {
+        // u = (at + rate t) / per here and w = (at' + rate' t) / per' there, so
+        // w = (rate' (per u - at) + rate at') / (rate per').
+        let den = self.rate.mul(&other.per);
+        let moved = |u: f64| {
+            let t = self.per.mul(&Expansion::of(u)).sub(&self.at);
+            let num = other.rate.mul(&t).add(&self.rate.mul(&other.at));
+            let w = num.quotient(&den);
+            let exact = w.is_finite() && num.sub(&den.mul(&Expansion::of(w))).sign() == 0;
+            exact.then_some(w)
+        };
+        let old = self.curve.knots();
+        let knots = old.iter().map(|&u| moved(u)).collect::<Option<Vec<_>>>()?;
+        if knots == old {
+            return Some(self.curve.clone());
+        }
+        if self.curve.is_rational() {
+            return None;
+        }
+        let knots = KnotVector::new(self.curve.degree(), knots).ok()?;
+        NurbsCurve::new(knots, self.curve.points().to_vec(), None).ok()
+    }
+}
+
+/// The line of net `n` that pcurve `p` is, over all of the net: `p` holds one parameter of the net
+/// exactly and the other runs evenly. `None` for any other pcurve.
+fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<Line> {
+    let of = Expansion::of;
+    // per coordinate where it is at 0 and its rate, both times `per`
+    let (uv, [u, v], per) = match p {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin().to_array(), l.direction().to_array());
+            let [u, v] = [(o[0], d[0]), (o[1], d[1])].map(|(o, d)| (of(o), of(d)));
+            (o, [u, v], of(1.0))
+        }
         Curve2::Nurbs(c) => {
             let (&[a @ [au, av], [bu, bv]], None, 1) = (c.points(), c.weights(), c.degree()) else {
                 return None;
             };
-            let d = c.domain();
-            let rate = [bu - au, bv - av].map(|x| x / (d.max() - d.min()));
-            (d.min(), a, rate)
+            let (from, to) = (c.domain().min(), c.domain().max());
+            let run = [(au, bu), (av, bv)].map(|(a, b)| {
+                let at = of(a).mul(&of(to)).sub(&of(b).mul(&of(from)));
+                (at, Expansion::difference(b, a))
+            });
+            (a, run, Expansion::difference(to, from))
         }
         _ => return None,
     };
-    let ([u, v], [du, dv]) = (at, rate);
-    let (axis, held, from, rate) = if du == 0.0 {
-        (ParamAxis::U, u, v, dv)
-    } else if dv == 0.0 {
-        (ParamAxis::V, v, u, du)
-    } else {
-        return None;
+    let [held_u, held_v] = uv;
+    let (axis, held, (at, rate)) = match (u.1.sign(), v.1.sign()) {
+        (0, 1 | -1) => (ParamAxis::U, held_u, v),
+        (1 | -1, 0) => (ParamAxis::V, held_v, u),
+        _ => return None,
     };
-    if !(rate.is_finite() && rate != 0.0) {
-        return None;
-    }
-    let iso = n.iso(axis, held).ok()?;
+    let curve = n.iso(axis, held).ok()?;
     // `reversed` runs over the negated domain.
-    let (iso, from, rate) = if rate < 0.0 {
-        (iso.reversed(), -from, -rate)
+    let (curve, at, rate) = if rate.sign() < 0 {
+        (curve.reversed(), at.neg(), rate.neg())
     } else {
-        (iso, from, rate)
+        (curve, at, rate)
     };
-    let knots = iso.knots().iter().map(|k| t + (k - from) / rate).collect();
-    let knots = KnotVector::new(iso.degree(), knots).ok()?;
-    NurbsCurve::new(
-        knots,
-        iso.points().to_vec(),
-        iso.weights().map(<[f64]>::to_vec),
-    )
-    .ok()
+    Some(Line {
+        curve,
+        at,
+        rate,
+        per,
+    })
 }
 
-/// `a` as far as `b` reaches too, with the part of `old` on it, where the two are within `tol` of
-/// each other at every parameter they share: a bound over the whole of it, not a reading at
-/// stations. `None` where they part anywhere on it, or do not both hold `old`.
-fn one_line(
-    a: &NurbsCurve<3>,
-    b: &NurbsCurve<3>,
-    old: Extent1d,
-    tol: f64,
-) -> Option<(NurbsCurve<3>, Extent1d)> {
-    let (da, db) = (a.domain(), b.domain());
+/// `a` as far as `b` reaches too, with the stretch of it the edge's interval `old` is, where the two
+/// are within `tol` of each other at every parameter they share: a bound over the whole of it, not
+/// a reading at stations. `None` where they part anywhere on it, `b` has no exact place on `a`'s
+/// parameter ([`Line::onto`]), or they do not both hold all of `old`.
+fn one_line(a: &Line, b: &Line, old: Extent1d, tol: f64) -> Option<(NurbsCurve<3>, Extent1d)> {
+    let on = b.onto(a)?;
+    let (da, db) = (a.curve.domain(), on.domain());
     let (from, to) = (da.min().max(db.min()), da.max().min(db.max()));
-    // `old` is held but for the rounding of its map onto the nets' parameters.
-    let slack = 1.0e-12 * (old.max() - old.min() + old.min().abs().max(old.max().abs()));
-    if from > old.min() + slack || to < old.max() - slack {
+    if a.beyond(old.min(), from) < 0 || a.beyond(old.max(), to) > 0 {
         return None;
     }
-    let gap = deviation::distance_within(a, b, [from, to]).ok()?;
+    let gap = deviation::distance_within(&a.curve, &on, [from, to]).ok()?;
     if gap > tol {
         return None;
     }
-    let run = Extent1d::new(old.min().max(from), old.max().min(to))?;
-    let line = a.trimmed(Extent1d::new(from, to)?).ok()?;
-    Some((line, run))
+    // Where `old` lies, to rounding, and no farther than the line.
+    let [start, end] = [old.min(), old.max()].map(|t| {
+        let there = a.at.add(&a.rate.mul(&Expansion::of(t)));
+        there.quotient(&a.per).clamp(from, to)
+    });
+    let line = a.curve.trimmed(Extent1d::new(from, to)?).ok()?;
+    Some((line, Extent1d::new(start, end)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::fmath;
     use scx_nurbs_surface::Net;
 
     const TOL: f64 = 1.0e-6;
@@ -221,7 +268,7 @@ mod tests {
         assert!(line_of(&plane, &Curve2::Nurbs(Arc::new(bowed))).is_none());
         let straight = line([0.0, 0.0], [1.0, 0.0]);
         let [a, b] = [&plane, &wall].map(|n| line_of(n, &straight).unwrap());
-        let at = |c: &NurbsCurve<3>| c.point(0.25, scx_nurbs::Approach::Above).unwrap()[1];
+        let at = |l: &Line| l.curve.point(0.25, scx_nurbs::Approach::Above).unwrap()[1];
         assert!((at(&b) - at(&a) - 1.0).abs() < 1e-12);
         assert!(one_line(&a, &b, old(), TOL).is_none());
         assert!(one_line(&b, &a, old(), TOL).is_none());
@@ -235,14 +282,14 @@ mod tests {
         for at in [1.25, -0.75] {
             let [a, b] =
                 [net(at, 0.0, FLAT), net(at, 1.0, UP)].map(|n| line_of(&n, &straight).unwrap());
-            assert!(deviation::distance_within(&a, &b, [0.0, 1.0]).unwrap() < 1e-12);
+            assert!(deviation::distance_within(&a.curve, &b.curve, [0.0, 1.0]).unwrap() < 1e-12);
             assert!(one_line(&a, &b, old(), TOL).is_none());
             assert!(one_line(&b, &a, old(), TOL).is_none());
         }
     }
 
-    /// Two walls that stay together have their line, on the edge's own parameter, whichever way
-    /// the edge runs on them and wherever it starts, as far as the shorter one reaches.
+    /// Two walls that stay together have their line, run the edge's way, whichever way that is on
+    /// them and wherever it starts, as far as the shorter one reaches.
     #[test]
     fn walls_that_stay_together_run_on_as_far_as_both_reach() {
         let (plane, wall) = (net(0.0, 0.0, FLAT), net(0.25, 0.0, UP));
@@ -253,16 +300,83 @@ mod tests {
             for (other, reach) in [(&wall, [-1.0, 2.0]), (&short, [-0.5, 1.5])] {
                 let [a, b] = [&plane, other].map(|n| line_of(n, &p).unwrap());
                 let (c, run) = one_line(&a, &b, old(), TOL).unwrap();
-                assert_eq!(run, old());
-                let d = c.domain();
-                for (t, u) in [(0.0, from), (1.0, to)] {
-                    let q = c.point(t, scx_nurbs::Approach::Above).unwrap();
-                    assert!((q[0] - u).abs() < 1e-12);
-                }
-                let mut ends = [d.min(), d.max()].map(|t| from + (to - from) * t);
+                let x = |t: f64| c.point(t, scx_nurbs::Approach::Above).unwrap()[0];
+                assert!((x(run.min()) - from).abs() + (x(run.max()) - to).abs() < 1e-12);
+                let mut ends = [c.domain().min(), c.domain().max()].map(x);
                 ends.sort_by(f64::total_cmp);
                 assert!((ends[0] - reach[0]).abs() + (ends[1] - reach[1]).abs() < 1e-12);
             }
+        }
+    }
+
+    /// A second wall on another parameter is moved onto the first's only where that is exact: halved
+    /// it is, by thirds it is not, and then nothing is claimed.
+    #[test]
+    fn a_wall_on_another_parameter_is_moved_exactly_or_not_at_all() {
+        let plane = net(0.3, 0.0, FLAT);
+        for (by, one) in [(2.0, true), (3.0, false)] {
+            let n = net(0.3, 0.0, UP);
+            let knots = n.knots(ParamAxis::U).iter().map(|k| k / by).collect();
+            let wall = NurbsSurface::new(
+                KnotVector::new(4, knots).unwrap(),
+                n.knot_vector(ParamAxis::V).clone(),
+                n.points().clone(),
+                None,
+            )
+            .unwrap();
+            let a = line_of(&plane, &line([0.0, 0.0], [1.0, 0.0])).unwrap();
+            let b = line_of(&wall, &line([0.0, 0.0], [1.0 / by, 0.0])).unwrap();
+            assert_eq!(one_line(&a, &b, old(), TOL).is_some(), one);
+        }
+    }
+
+    /// Two walls one over the old stretch whose continuations have a knot at 0.5 and at 0.5 + 2^-19,
+    /// 7.6e-5 mm apart for it. On the edge's parameter from 2^35 both knots round to one, and the walls
+    /// read as one line (review 1299X). In either order and from either origin they are not.
+    #[test]
+    fn a_far_parameter_does_not_make_two_walls_one() {
+        let wall = |k: f64, rule: [f64; 3]| {
+            let row = [
+                [0.0, 0.0],
+                [0.5, 0.0],
+                [1.0, 0.0],
+                [11.0, 0.0],
+                [11.0, 10.0],
+                [21.0, 10.0],
+            ];
+            let points = row
+                .into_iter()
+                .map(|[x, y]| [x, y, 0.0])
+                .flat_map(|p| [p, core::array::from_fn(|i| p[i] + rule[i])])
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.25, 0.25, k, 1.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(6, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        for h in [0.0, fmath::powi(2.0, 35)] {
+            let old = Extent1d::new(h, h + 0.25).unwrap();
+            let p = Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![h, h, h + 0.25, h + 0.25]).unwrap(),
+                    vec![[0.0, 0.0], [0.25, 0.0]],
+                    None,
+                )
+                .unwrap(),
+            ));
+            let of = |k, rule| line_of(&wall(k, rule), &p).unwrap();
+            let (a, b) = (of(0.5, FLAT), of(0.5 + fmath::powi(2.0, -19), UP));
+            assert!(one_line(&a, &b, old, TOL).is_none(), "{h}");
+            assert!(one_line(&b, &a, old, TOL).is_none(), "{h}");
+            // the same knot in both: one line, its old stretch where the net has it
+            let (_, run) = one_line(&a, &of(0.5, UP), old, TOL).unwrap();
+            assert_eq!(run, Extent1d::new(0.0, 0.25).unwrap());
+            // an edge that starts before the walls do is not held, however little and far off
+            let early = Extent1d::new(h - fmath::powi(2.0, -17), h + 0.25).unwrap();
+            assert!(one_line(&a, &of(0.5, UP), early, TOL).is_none(), "{h}");
         }
     }
 }
