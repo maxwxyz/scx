@@ -52,6 +52,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -59,11 +60,11 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Aim, Closed, GapError, Short, Surface, SurfaceError, curve_surface_gap};
+use scx_surface::{Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap};
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
@@ -2913,11 +2914,11 @@ fn net_over(
     // merge onto a net allows (`made_merge::net_cover`), and never more than a thousandth of the
     // zone: far from the origin that rounding passes the zone, and such a shift is a real one.
     let rounding = (192.0 * f64::EPSILON * ops.size()).min(1e-3 * tol);
-    if !moved
-        .iter()
-        .all(|&(f, by)| by <= rounding || net_corners_stay(m, faces, f, &on, by, [rounding, tol]))
-    {
-        return Ok(None);
+    for &(f, by) in &moved {
+        if by > rounding && !net_corners_stay(m, faces, f, &on, by, [rounding, tol], budget, stop)?
+        {
+            return Ok(None);
+        }
     }
     for &f in faces {
         budget.charge(1)?;
@@ -2935,6 +2936,7 @@ fn net_over(
 /// Whether no corner of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
 /// `by` away: [`edge_stays`] at every face beside `f` but those of the group `faces`, which go onto
 /// `on` too.
+#[allow(clippy::too_many_arguments)]
 fn net_corners_stay(
     m: &Imprint,
     faces: &[FaceId],
@@ -2942,40 +2944,115 @@ fn net_corners_stay(
     on: &Surface,
     by: f64,
     [rounding, tol]: [f64; 2],
-) -> bool {
-    m.draft.face(f).is_some_and(|face| {
-        face.uses().all(|u| {
-            m.draft.edge(u.record().edge).is_some_and(|edge| {
-                edge.fins().filter(|x| !faces.contains(&x.face)).all(|x| {
-                    let beside = m.draft.face(x.face);
-                    beside.is_some_and(|g| edge_stays(on, g.surface(), by, [rounding, tol]))
-                })
-            })
-        })
-    })
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let face = m.draft.face(f).ok_or_else(defect)?;
+    for u in face.uses() {
+        let edge = m.draft.edge(u.record().edge).ok_or_else(defect)?;
+        for (x, fin) in edge.uses().zip(edge.fins()) {
+            if faces.contains(&fin.face) {
+                continue;
+            }
+            let x = x.ok_or_else(defect)?;
+            let beside = m.draft.face(fin.face).ok_or_else(defect)?;
+            let along = (beside.surface(), &x.record().geom);
+            if !edge_stays(on, along, by, [rounding, tol], budget, stop)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
-/// Whether the whole of an edge on `beside` stays within `tol` where the face it bounds goes onto
-/// `on`, at most `by` away: the edge goes where `beside` meets `on`, `by` over the sine of the angle
-/// between the two (as [`corners_stay`] holds two planes to, PF7886).
+/// Pieces of one edge [`edge_stays`] reads before it gives up. An edge a face leaves at one angle
+/// takes one, or one for each stretch over which a curved wall turns; running out is a no.
+const EDGE_PIECES: u64 = 256;
+
+/// Whether the whole of an edge, `image` on the surface `beside`, stays within `tol` where the face
+/// it bounds goes onto the flat `on`, at most `by` away.
 ///
-/// One angle speaks for the whole edge only between two flats, so both are proved flat to
-/// `rounding`, which counts as height too. Beside any other face the angle may change along the
-/// edge (a twisted wall square enough at its middle can lie almost along `on` at an end), and the
-/// answer is no; so it is where the two run on in each other smoothly.
-fn edge_stays(on: &Surface, beside: &Surface, by: f64, [rounding, tol]: [f64; 2]) -> bool {
-    let normal = |s: &Surface| match s {
+/// The edge goes to where `beside` meets `on`. From a point of it, on the way straight up `beside`
+/// towards `on`, the height off `on` falls by the sine of the angle between the two for each unit
+/// of the way: where that sine is nowhere under `by / tol` as far as the way can go, it is no
+/// longer than `tol`. One angle does not speak for an edge (a twisted wall square enough at its
+/// middle can lie almost along `on` at an end), so the sine is bounded over boxes of `beside`'s
+/// parameters that hold the whole edge, its ends too, and every way of twice `tol` from it (the
+/// image itself lies within the zone of the edge). A box past the end of `beside` is read on
+/// `beside` run on ([`Surface::grown_over`]), as it is where the two then meet.
+///
+/// No, where that is not proved: beside a face that runs on in `on` smoothly, one whose partials
+/// have no enclosure, and at a pole.
+fn edge_stays(
+    on: &Surface,
+    (beside, image): (&Surface, &UseGeom),
+    by: f64,
+    [rounding, tol]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let above = [Approach::Above; 2];
+    let flat = match on {
         Surface::Plane(p) => Some(p.frame().z()),
-        Surface::Nurbs(net) => s
-            .normal(net.domain().evaluate(0.5, 0.5), [Approach::Above; 2])
+        Surface::Nurbs(net) => on
+            .normal(net.domain().evaluate(0.5, 0.5), above)
             .filter(|n| flat_within(net, **n, rounding)),
         _ => None,
     };
-    let (Some(n), Some(b)) = (normal(on), normal(beside)) else {
-        return false;
+    let (Some(n), UseGeom::Pcurve { curve, interval }) = (flat, image) else {
+        return Ok(false);
     };
-    // each flat's points stand up to twice `rounding` apart along its normal
-    by + 4.0 * rounding <= tol * n.cross(*b).length()
+    let n = Vec3::new(Ivl::from(n.x), Ivl::from(n.y), Ivl::from(n.z));
+    // `on` is within `rounding` of one plane, on either side of it
+    let high = Ivl::from(by) + Ivl::from(2.0 * rounding);
+    let steep = |normal: Vec3<Ivl>| {
+        (Ivl::from(tol) * n.cross(normal).norm()).lo >= (high * normal.norm()).hi
+    };
+    let mut own = Budget::new(EDGE_PIECES);
+    let mut left = vec![(interval.min(), interval.max())];
+    while let Some((a, b)) = left.pop() {
+        stop.check().map_err(|_| BooleanError::Cancelled)?;
+        budget.charge(1)?;
+        if own.charge(1).is_err() {
+            return Ok(false);
+        }
+        let mid = 0.5 * (a + b);
+        let jet = beside.jet::<1>(curve.point(mid), above);
+        let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+            return Ok(false);
+        };
+        let at = su.cross(sv);
+        let ivl = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+        // no shorter piece says more of this point
+        if !steep(ivl(at)) {
+            return Ok(false);
+        }
+        // `w = su du + sv dv` gives `|du| <= |w| |sv| / |su x sv|`: the room for a way of twice
+        // `tol` by the middle's partials, doubled, and held to the box's own below
+        let way = 2.0 * tol;
+        let room = Vec2::new(sv.length(), su.length()) * (2.0 * way / at.length());
+        let proved = || {
+            let p = curve.enclose_over(a, b);
+            let box_ = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?.expanded_vec(room)?;
+            let Ok(Growth::Over { surface, .. }) = beside.grown_over(box_) else {
+                return None;
+            };
+            let j = surface.jet_over(box_)?;
+            let normal = j.su.cross(j.sv);
+            let holds = |room: f64, other: Vec3<Ivl>| {
+                (Ivl::from(room) * normal.norm()).lo >= (Ivl::from(way) * other.norm()).hi
+            };
+            Some(holds(room.x, j.sv) && holds(room.y, j.su) && steep(normal))
+        };
+        if proved() == Some(true) {
+            continue;
+        }
+        if !(a < mid && mid < b) {
+            return Ok(false);
+        }
+        left.extend([(a, mid), (mid, b)]);
+    }
+    Ok(true)
 }
 
 /// How far past the domain it needs [`one_span`]'s net goes, as a share of its length: past the
@@ -3263,12 +3340,7 @@ fn corners_stay(body: &Brep, f: scx_brep::Face<'_>, other: &scx_surface::Plane, 
 /// Whether the plane face over `ke` on `k` lies within `tol` of `other` (strictly, as the
 /// closed form reads it, Brett's 12-10 ruling clause (e)): its box's corners bound its
 /// height off `other`, which is affine.
-fn box_on(
-    k: &scx_surface::Plane,
-    ke: &scx_num::extent2d::Extent2d,
-    other: &scx_surface::Plane,
-    tol: f64,
-) -> bool {
+fn box_on(k: &scx_surface::Plane, ke: &Extent2d, other: &scx_surface::Plane, tol: f64) -> bool {
     let (n, o) = (*other.frame().z(), other.frame().origin());
     [
         (ke.x_min(), ke.y_min()),
@@ -6016,11 +6088,14 @@ mod corner_tests {
     }
 }
 
-/// [`edge_stays`]: one angle speaks for an edge only between two flats (PF7546, t2 1280G).
+/// [`edge_stays`]: the angle is held along the whole edge, both ends too (PF7546, t2 1280G).
 #[cfg(test)]
 mod edge_tests {
-    use super::edge_stays;
-    use scx_num::vector2d::Point2;
+    use super::{Budget, Stop, edge_stays};
+    use scx_brep::UseGeom;
+    use scx_curve::{Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -6056,24 +6131,77 @@ mod edge_tests {
         bilinear(if turned { [a, c, b, d] } else { [a, b, c, d] })
     }
 
+    /// Whether the edge at `t = 0` of `wall`, `s` its `v` where `turned`, stays on `on(net)`.
+    fn stays(net: bool, wall: &Surface, turned: bool) -> bool {
+        let along = if turned {
+            Vec2::new(0.0, 1.0)
+        } else {
+            Vec2::new(1.0, 0.0)
+        };
+        let image = UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), along).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let mut budget = Budget::new(10_000);
+        let sizes = [ROUNDING, TOL];
+        edge_stays(
+            &on(net),
+            (wall, &image),
+            SHIFT,
+            sizes,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn a_wall_whose_slope_changes_along_the_edge_does_not_take_a_shift() {
         // where the twisted wall meets the net at s = 0: 4e-5 from the old edge
         let met = wall([0.1, 0.9], false).point(Point2::new(0.0, 4e-5));
         assert!(met.distance(Point3::new(0.0, 4e-5, SHIFT)) < 1e-15);
         for net in [false, true] {
-            for beside in [false, true] {
-                let stays =
-                    |c: [f64; 2]| edge_stays(&on(net), &wall(c, beside), SHIFT, [ROUNDING, TOL]);
-                let what = format!("{net} {beside}");
+            for turned in [false, true] {
+                let stays = |c: [f64; 2]| stays(net, &wall(c, turned), turned);
+                let what = format!("{net} {turned}");
                 // its slope at the middle, all along: the edge goes 8.9e-6
                 assert!(stays([0.5, 0.5]), "{what}");
                 assert!(!stays([0.1, 0.9]), "{what}");
                 assert!(!stays([0.9, 0.1]), "{what}");
+                // twisted, and steep enough at its worst end: 8.9e-6 there
+                assert!(stays([0.5, 0.9]), "{what}");
                 // the slope it has at an end, all along: 4e-5
                 assert!(!stays([0.1, 0.1]), "{what}");
                 // one that runs on in the net
                 assert!(!stays([0.0, 0.0]), "{what}");
+            }
+        }
+    }
+
+    /// `(10 s, t, z(s, t))` of degree 2 in both, `z` by its control heights, `s` then `t`.
+    fn bent(z: [[f64; 3]; 3], turned: bool) -> Surface {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let at = |s: usize, t: usize| [5.0 * s as f64, 0.5 * t as f64, z[s][t]];
+        let points = (0..9)
+            .map(|i| (i / 3, i % 3))
+            .map(|(i, j)| if turned { at(j, i) } else { at(i, j) })
+            .collect();
+        let net = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    #[test]
+    fn a_curved_wall_takes_a_shift_where_it_is_steep_along_the_whole_edge() {
+        for net in [false, true] {
+            for turned in [false, true] {
+                let what = format!("{net} {turned}");
+                // slope 0.5 at the edge, more above it
+                let row = [0.0, 0.25, 1.0];
+                assert!(stays(net, &bent([row; 3], turned), turned), "{what}");
+                // slopes 1, 0.02, 1 at s = 0, 0.5, 1: steep at both ends, not between
+                let end = [0.0, 0.5, 1.0];
+                let dips = bent([end, [0.0, -0.48, 1.0], end], turned);
+                assert!(!stays(net, &dips, turned), "{what}");
             }
         }
     }
