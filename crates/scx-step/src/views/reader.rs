@@ -21,6 +21,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
     let g = Graph::new(ex);
     let mut out = Views::default();
     if g.models.is_empty() {
+        out.unshown = drawn.callouts.iter().map(|c| c.entity).collect();
         return out;
     }
     let invisible = crate::presentation::presentation(ex).invisible;
@@ -31,6 +32,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
         }
     }
     let mut readers = Readers::new(ex, opts);
+    let mut in_view = BTreeSet::new();
     let mut left = MAX_SECTION_PARTS;
     let mut entries = MAX_ENTRIES;
     for &model in &g.models {
@@ -52,7 +54,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
             {
                 cameras.push((item, e));
             } else if e.name() == "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM" {
-                match over_ride(ex, item, e, &invisible, &mut entries) {
+                match over_ride(ex, item, e, &g, &invisible, &mut entries) {
                     Ok(o) => overrides.extend(o),
                     Err(why) => out.skipped.push(Skipped { entity: item, why }),
                 }
@@ -77,6 +79,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
         if cameras.is_empty() {
             continue;
         }
+        in_view.extend(shown.iter().map(|c| c.entity));
         let p42 = match readers.get(context) {
             Ok(p42) => p42,
             Err(fault) => {
@@ -115,6 +118,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
             }
         }
     }
+    let all = drawn.callouts.iter().map(|c| c.entity);
+    out.unshown = all.filter(|c| !in_view.contains(c)).collect();
     out
 }
 
@@ -153,6 +158,7 @@ fn over_ride(
     ex: &Exchange,
     id: u64,
     e: &Instance,
+    g: &Graph,
     invisible: &BTreeSet<u64>,
     left: &mut usize,
 ) -> Result<Option<Override>, Skip> {
@@ -169,6 +175,10 @@ fn over_ride(
         entity: id,
         item,
         path: refs(p.get(4)).collect(),
+        occurrences: refs(p.get(4))
+            .filter(|i| ex.get(*i).is_none_or(|e| e.name() != "MAPPED_ITEM"))
+            .map(|i| g.occurrences.get(&i).copied())
+            .collect(),
         hidden: invisible.contains(&id) || no_style(ex, p.get(1), left)?,
     }))
 }
@@ -226,6 +236,8 @@ struct Graph {
     /// The models a view's model is related to, or an association names.
     collects: BTreeSet<u64>,
     shapes: Shapes,
+    /// The occurrence each relationship of two representations places a component for.
+    occurrences: BTreeMap<u64, u64>,
 }
 
 impl Graph {
@@ -252,6 +264,12 @@ impl Graph {
                     default: e.has("DEFAULT_MODEL_GEOMETRIC_VIEW"),
                 });
                 continue;
+            }
+            if e.name() == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
+                && let (Some(by), Some(of)) = (at(0), at(1))
+                && let Some(occurrence) = callouts::definition_of(ex, of)
+            {
+                g.occurrences.insert(by, occurrence);
             }
             if e.name() == "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" {
                 g.collects.extend(at(3));
