@@ -245,3 +245,30 @@ fn a_circle_rail_is_proved_and_owes_nothing() {
     assert_eq!(crossed(20.0, cx), 0);
     assert_eq!(crossed(26.0, cx), 0);
 }
+
+/// A plane whose origin is 2^43 along it from an edge 8e-5 long that it cuts in half square on
+/// (review 1291R): in ordinary doubles both ends' heights, 2.8e-5 either way, are lost.
+#[test]
+fn an_edge_far_from_a_planes_origin_is_not_said_to_miss_it() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let cx = &mut own.cx(&doc);
+    let side = 8e-5;
+    let corner = Point3::new(-0.5 * side, 0.0, 0.0);
+    let at = Frame::new(corner, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let body = scx_make::block(&at, [side, 1.0, 1.0].map(Length::from_mm), cx)
+        .unwrap()
+        .body;
+    let far = 8_796_093_022_208.0;
+    let to = Frame::new(
+        Point3::new(far, -far, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let to = Plane::new(to.unwrap());
+    let short = body.edges().find(|e| {
+        let [a, b] = [e.start().point(), e.end().point()];
+        a.y == 0.0 && b.y == 0.0 && a.z == 0.0 && b.z == 0.0
+    });
+    assert!(crosses(&body, short.unwrap().id(), &to, cx).unwrap());
+}

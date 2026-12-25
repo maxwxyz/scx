@@ -1101,6 +1101,147 @@ fn a_wall_moves_past_one_hole_and_not_another() {
     table.done();
 }
 
+/// The faces of `b` on the cylinder of radius `r` about the z axis.
+fn arcs_of(b: &Brep, r: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| off(f.surface(), Point3::new(0.0, r, 3.0)) < 1e-9)
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// Review 1291R: a bore of radius 8 with four holes on its rim, each cutting 0.4 rad of it, the
+/// first two 0.2 apart so that they overlap by as much as the short arc between the last two is
+/// long. The three arcs move together both ways past the holes. Without the short one, in either
+/// order, or with one arc asked for twice, nothing is built.
+#[test]
+fn a_wall_with_overlapping_holes_moves_only_when_every_arc_is_asked() {
+    let q = 16.0 * sin(0.1);
+    let mut part = cut(
+        &block([-20.0, -20.0, 0.0], [40.0, 40.0, 7.0]),
+        &cylinder([0.0, 0.0, -1.0], 8.0, 9.0),
+    );
+    for t in [-0.1, 0.1, 2.1, 2.7] {
+        part = cut(&part, &cylinder([8.0 * cos(t), 8.0 * sin(t), -1.0], q, 9.0));
+    }
+    let on = |t: f64| face(&part, [8.0 * cos(t), 8.0 * sin(t), 3.5]);
+    let (long, short, other) = (on(1.1), on(2.4), on(4.4));
+    assert_eq!(arcs_of(&part, 8.0).len(), 3);
+    for some in [vec![long, other], vec![other, long], vec![long, short]] {
+        for d in [-2.5, 2.5] {
+            assert!(moved(&part, &some, d).is_err(), "{some:?} by {d}");
+        }
+    }
+    // the first two centres are q apart: their holes share a lens
+    let lens = 2.0 * q * q * acos(0.5) - 0.5 * q * q * 3.0_f64.sqrt();
+    let holes = 4.0 * PI * q * q - lens;
+    let mut table = Table::default();
+    for order in [[long, short, other], [other, long, short]] {
+        table.case(
+            "out",
+            &moved(&part, &order, -2.5),
+            7.0 * (1600.0 - PI * 10.5 * 10.5),
+            None,
+        );
+        let want = 7.0 * (1600.0 - PI * 5.5 * 5.5 - holes);
+        table.case("in", &moved(&part, &order, 2.5), want, None);
+    }
+    table.done();
+
+    let two = cut(
+        &cut(
+            &block([-20.0, -20.0, 0.0], [40.0, 40.0, 7.0]),
+            &cylinder([0.0, 0.0, -1.0], 8.0, 9.0),
+        ),
+        &cylinder([8.0, 0.0, -1.0], q, 9.0),
+    );
+    let two = cut(&two, &cylinder([-8.0, 0.0, -1.0], q, 9.0));
+    for f in arcs_of(&two, 8.0) {
+        assert!(moved(&two, &[f, f], -2.5).unwrap_err().contains("Repeated"));
+    }
+}
+
+/// What opens into a rim's holes and has no edge on the bore. A slot out of one hole stays as it
+/// is when the bore moves in. A third hole over two that overlap reaches into the bore between
+/// them, so material added there is refused; the bore grown past all three takes them whole.
+#[test]
+fn a_slot_or_a_third_hole_behind_the_holes_of_a_rim_is_not_filled() {
+    let q = 16.0 * sin(0.1);
+    let bored = |holes: &[(f64, f64)]| {
+        let plate = cut(
+            &block([-20.0, -20.0, 0.0], [40.0, 40.0, 7.0]),
+            &cylinder([0.0, 0.0, -1.0], 8.0, 9.0),
+        );
+        holes
+            .iter()
+            .fold(plate, |b, &(x, y)| cut(&b, &cylinder([x, y, -1.0], q, 9.0)))
+    };
+    let mut table = Table::default();
+    let slotted = cut(
+        &bored(&[(8.0, 0.0)]),
+        &block([8.0, -0.5, -1.0], [3.0, 1.0, 9.0]),
+    );
+    let in_hole = 0.5 * (q * q - 0.25).sqrt() + q * q * asin(0.5 / q);
+    let gone = PI * 5.5 * 5.5 + PI * q * q + 3.0 - in_hole;
+    let made = moved(&slotted, &arcs_of(&slotted, 8.0), 2.5);
+    table.case("slot, in", &made, 7.0 * (1600.0 - gone), None);
+
+    let pair = [-0.1, 0.1].map(|t| (8.0 * cos(t), 8.0 * sin(t)));
+    let three = cut(
+        &bored(&pair),
+        &cylinder([8.0 * cos(0.1), 0.0, -1.0], 1.5, 9.0),
+    );
+    let wall = arcs_of(&three, 8.0);
+    assert_eq!(wall.len(), 1);
+    assert!(moved(&three, &wall, 2.5).is_err());
+    let grown = 7.0 * (1600.0 - PI * 10.5 * 10.5);
+    table.case("three, out", &moved(&three, &wall, -2.5), grown, None);
+    table.done();
+}
+
+/// A bore's wall moved in past a small hole and still cut by a large one: each old rim goes on as
+/// circles at its own height, the new wall's sides along the large hole as none (review 1291R).
+#[test]
+fn a_rim_goes_on_as_rims_where_a_hole_still_cuts_the_moved_wall() {
+    let mut b = cut(
+        &block([-30.0, -30.0, 0.0], [60.0, 60.0, 7.0]),
+        &cylinder([0.0, 0.0, -1.0], 8.0, 9.0),
+    );
+    for (x, q) in [(8.0, 1.0), (-8.0, 3.0)] {
+        b = cut(&b, &cylinder([x, 0.0, -1.0], q, 9.0));
+    }
+    let wall = arcs_of(&b, 8.0);
+    let asks: Vec<_> = wall.iter().map(|&f| (f, mm(2.5))).collect();
+    let done = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+    let mut rims = 0;
+    for u in wall.iter().flat_map(|&f| b.face(f).unwrap().uses()) {
+        let old = u.edge();
+        let [z, top] = [old.start().point().z, old.end().point().z];
+        if (z - top).abs() > 1e-9 {
+            continue;
+        }
+        rims += 1;
+        let kept = done.changes.edges.kept(old.id());
+        assert!(!kept.is_empty(), "the rim at {z} is gone");
+        for e in kept {
+            let e = done.body.edge(e).unwrap();
+            assert!(matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            ));
+            for p in [e.start().point(), e.end().point()] {
+                assert!((p.z - z).abs() < 1e-9, "{p:?} for the rim at {z}");
+            }
+        }
+    }
+    assert_eq!(rims, 4);
+}
+
 // ---- #37631: the end of a prism of bluntly meeting arcs ----------------------------------
 
 /// Three arcs of radius about 9.3 that meet at about 6 degrees, turned about the origin, the

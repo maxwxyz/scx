@@ -519,12 +519,6 @@ fn crosses(body: &Brep, e: EdgeId, at: &Plane, cx: &mut Cx<'_>) -> Result<bool, 
     let Some(edge) = body.edge(e) else {
         return Ok(false);
     };
-    if let Some(b) = edge.bounding_box() {
-        let [lo, hi] = b.span_along(o, z.as_vec());
-        if lo > -zone || hi < zone {
-            return Ok(false);
-        }
-    }
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(false);
     };
