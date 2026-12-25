@@ -1279,9 +1279,9 @@ fn exact_pow(a: f64, n: f64) -> Option<f64> {
 // ---------------------------------------------------------------- input
 
 /// A double written as C99 hex (`0x1.8p+3`, `-0x.fffffffffffffp-1022`, `0xd.71bfp-4`), in
-/// decimal (`1`, `-0`, `-1000.0`, `1e-300`), or as `inf`, `nan`, `qnan` or `snan`, each with an optional sign,
-/// rounded to the nearest double as C's `strtod` does (CORE-MATH's files hold a few hex
-/// values below the subnormals); `None` for anything else.
+/// decimal (`1`, `-0`, `-1000.0`, `1e-300`), or as `inf`, `nan`, `qnan` or `snan`, each with an
+/// optional sign, rounded to the nearest double as C's `strtod` does (CORE-MATH's files hold a
+/// few hex values below the subnormals); `None` for anything else.
 pub fn parse_f64(s: &str) -> Option<f64> {
     let s = s.trim();
     let (neg, body) = match s.as_bytes().first() {
