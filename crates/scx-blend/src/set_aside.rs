@@ -17,8 +17,9 @@ use std::collections::BTreeSet;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeId, EntityChanges, FaceSide, Origin, Origins, PartError, RegionId,
+    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError, RegionId,
 };
+use scx_curve::CurveError;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
@@ -133,14 +134,16 @@ pub(crate) fn cut(
 /// it stays itself.
 ///
 /// What cannot be set aside ([`Apart::Joined`], [`Apart::Loose`]) goes the route's own way, and is
-/// read once the blend is made ([`others_stay`]).
+/// read once the blend is made ([`others_stay`]); so does a piece of the picked edge itself, where the
+/// blend `adds` material over an opening ([`goes_on`]).
 ///
 /// perf: PF9243: a body of several solids only: the tools' boxes against theirs, and where one is
-/// met, the route planned again on the rest; one Boolean more where the blend `adds` material.
+/// met, a foot an edge of it on each pick, and the route planned again on the rest; one Boolean more where the blend `adds` material.
 ///
 /// # Errors
 ///
 /// `again`'s; [`InsertError::InTheWay`] where what the blend adds runs into one set aside.
+#[allow(clippy::option_option)] // nothing to set aside / the route gives nothing / its blend
 pub(crate) fn around(
     body: &Brep,
     picked: &[EdgeId],
@@ -155,6 +158,9 @@ pub(crate) fn around(
     let Apart::Aside(parts) = apart(body, &|e| picked.contains(&e), boxes, cx) else {
         return Ok(None);
     };
+    if adds && goes_on(body, picked, &parts.rest, cx)? {
+        return Ok(None);
+    }
     let Some(mut made) = again(&parts.part, cx)? else {
         return Ok(Some(None));
     };
@@ -170,6 +176,42 @@ pub(crate) fn around(
     }
     made.done.body = parts.put_back(&made.done.body, &mut made.done.changes, cx)?;
     Ok(Some(Some(made)))
+}
+
+/// Whether an edge of `rest` lies on the curve of a `picked` edge of `body` carried on, by its
+/// middle: a piece of the edge the opening parts, a sliver between two bites (row `PF8589`), which
+/// the route reads for itself and refuses by name where nobody picked it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn goes_on(
+    body: &Brep,
+    picked: &[EdgeId],
+    rest: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut budget = cx.budget();
+    for &e in picked {
+        let Some(EdgeShape::Curve { curve, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
+            continue;
+        };
+        for at in rest.edges().map(scx_brep::Edge::id) {
+            let Some(at) = crate::past_opening::edge_middle(rest, at) else {
+                continue;
+            };
+            match curve.invert_within(at, None, &mut budget, cx.stop) {
+                Ok(inv) if inv.foot().distance > tol => {}
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                // not told: as one that does
+                Ok(_) | Err(_) => return Ok(true),
+            }
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    Ok(false)
 }
 
 /// Whether all that no `picked` edge is on is in `out`, a blend of `body`, as it was: the

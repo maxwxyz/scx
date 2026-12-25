@@ -1385,7 +1385,7 @@ fn the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel() {
                         // a net kept as a face is written as the plane it is: its box to a rounding
                         let stays = |f: &FaceId| {
                             let now = made.done.changes.faces.kept(*f);
-                            let at = |b: &Brep, f| b.face(f).and_then(|f| f.bounding_box());
+                            let at = |b: &Brep, f| b.face(f).and_then(scx_brep::Face::bounding_box);
                             let [g] = *now.as_slice() else {
                                 return false;
                             };

@@ -37286,7 +37286,8 @@ impl scx_brep::Located for InsertError {
             Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
             | Self::CrossingPasses { edge, .. }
-            | Self::TooSmall { edge, .. } => edge.loci(),
+            | Self::TooSmall { edge, .. }
+            | Self::InTheWay { edge } => edge.loci(),
             Self::RimRemoval { face, cause }
             | Self::FlatCorner { face, cause }
             | Self::CornerFace { face, cause } => [face.loci(), cause.loci()].concat(),
@@ -37305,7 +37306,6 @@ impl scx_brep::Located for InsertError {
             } => [face.loci(), vertex.loci(), cause.loci()].concat(),
             Self::Lineage(c0) => c0.loci(),
             Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
-            Self::InTheWay { edge } => edge.loci(),
             Self::OtherDocument
             | Self::Full
             | Self::Exhausted(..)

@@ -187,7 +187,7 @@ fn a_cube_where_a_blend_cuts_is_kept_and_one_where_it_fills_is_refused() {
                     let mut now = of_cube(&made.body, route.cube);
                     let mut told: Vec<FaceId> = cube
                         .iter()
-                        .flat_map(|f| made.changes.faces.kept(*f).to_vec())
+                        .flat_map(|f| made.changes.faces.kept(*f))
                         .collect();
                     now.sort_unstable();
                     told.sort_unstable();

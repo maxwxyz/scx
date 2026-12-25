@@ -163419,7 +163419,8 @@ No body changed.
   The outline, cone wall and swept trims had none wrong; they go through the same function.
 - One function, PF8811's `set_aside.rs`: `in_the_way` (boxes first, then the exact intersection, so a box that only comes near leaves the body and its ids whole), `cut`, and `around` for a route that is run again on
   the part alone. Last, `others_stay` reads each finished blend of a body of several solids or with sheets, wires or lone vertices, and refuses one where any of them is not found where it was.
-- As before: a solid that touches the blended one is not set aside; the pin's rule for a chip in a bore (`pin_c28_run_out`) stands.
+- As before: a piece of the picked edge that two bites part off as a solid of its own is read as that, and refused by name where nobody picked it (PF8589);
+  a solid that touches the blended one is not set aside; the pin's rule for a chip in a bore (`pin_c28_run_out`) stands.
 - The survey again, cured: none lost, none cut, none swallowed, and no blend refused that was built. The arm is looked for at narrow ends only; arms in the other routes' tools were not surveyed.
 - The pin (d917cbe37f) keeps the loose cube at every size tried and cuts the arm: docs/12, `arm-past-a-bevel-blended-away`.
 - A wire anywhere in the body: the trim's Boolean with stated contacts is refused (`Defect(Build)`), before and after this. Not cured here.
