@@ -38,7 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Traced};
-use scx_surface::{Closed, Cylinder, PcurveError, Surface, pcurve_of};
+use scx_surface::{Closed, Cylinder, PcurveError, Plane, Surface, pcurve_of};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -1385,4 +1385,59 @@ fn a_window_on_another_copy_of_a_net_is_traced_as_at_home() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9189`: a plane through the step a closed net makes at its cut meets it nowhere, so no
+/// curve is proved there, though the net joined over the step crosses the plane either way it is
+/// joined. Where the net's ends meet, the same plane meets it along one line. A plane across the
+/// cut meets the net on both sides of it, whether or not the ends meet.
+#[test]
+fn a_plane_through_the_step_at_a_cut_has_no_curve() {
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let wall = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let wall = (
+        Surface::Plane(Plane::new(wall.unwrap())),
+        Extent2d::from_bounds(-0.4, -0.4, 0.4, 0.4).unwrap(),
+    );
+    let tube = |d: f64| {
+        let ring = [
+            [d, 0.0],
+            [1.0 + d, 0.0],
+            [0.0, 1.0],
+            [-1.0 - d, 0.0],
+            [-d, 0.0],
+        ];
+        let pts = (ring.iter()).flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]]);
+        let knots = |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap();
+        let round = knots(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]);
+        let up = knots(vec![-1.0, -1.0, 1.0, 1.0]);
+        let net = NurbsSurface::new(round, up, Net::new(5, 2, pts.collect()).unwrap(), None);
+        Surface::Nurbs(Arc::new(net.unwrap().with_period(ParamAxis::U).unwrap()))
+    };
+    let floor = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let floor = (Surface::Plane(Plane::new(floor.unwrap())), wall.1);
+    for cut in [4.0, 0.0, 8.0] {
+        let w = Extent2d::from_bounds(cut - 0.25, -0.5, cut + 0.25, 0.5).unwrap();
+        let met = run_general(&(tube(0.0), w), &wall, 1e-6).unwrap();
+        assert_eq!(met.branches.len(), 1, "{cut}");
+        if let Ok(t) = run_general(&(tube(1e-10), w), &wall, 1e-6) {
+            assert!(
+                t.branches.is_empty(),
+                "{cut}: {} branches",
+                t.branches.len()
+            );
+        }
+        for d in [0.0, 1e-10, -1e-10] {
+            let met = run_general(&(tube(d), w), &floor, 1e-6).unwrap();
+            assert_eq!(met.branches.len(), 1, "{cut} {d}");
+        }
+    }
 }

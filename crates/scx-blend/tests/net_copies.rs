@@ -221,15 +221,22 @@ fn a_block_beside_a_post_on_another_copy_is_as_far_as_from_the_block() {
 }
 
 /// A box through a corner of the post cuts 0.3 off it whichever copy of the net the sides are on.
-/// A corner whose sides end a rounding past a crease of another copy is still refused, and is not
-/// asked here.
+/// The one at the post's start is still refused with the cut half a side before it, and is not asked.
 #[test]
 fn a_box_through_a_corner_cuts_a_post_on_another_copy() {
     let corners = [(-2.5, -2.7), (-2.5, 1.4), (1.5, -2.7), (1.5, 1.4)];
     for along_v in [false, true] {
-        for (from, asked) in [(0.0, 4), (0.5, 4), (1.0, 4), (4.0, 2), (-8.0, 2), (2.5, 2)] {
+        for (from, first) in [
+            (0.0, 0),
+            (0.5, 0),
+            (1.0, 0),
+            (-0.5, 1),
+            (4.0, 0),
+            (-8.0, 0),
+            (2.5, 0),
+        ] {
             let b = post(from, along_v);
-            for &(x, y) in &corners[..asked] {
+            for &(x, y) in &corners[first..] {
                 let left = cut(&b, &block([x, y, 1.0], [1.0, 1.3, 1.0]));
                 assert!(
                     (vol(&left) - 47.7).abs() < 1e-9,

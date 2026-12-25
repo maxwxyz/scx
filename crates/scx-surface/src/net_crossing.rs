@@ -8,8 +8,8 @@
 //! given start, then Krawczyk's test ([`krawczyk_region`]) over a box about Newton's root,
 //! with `F` and its columns `(S_u, S_v, -C')` enclosed over the box (the net's partials over
 //! its pieces, [`NurbsSurface::partials_over_lifted`], hulled across the knot lines, on both
-//! sides of a closed net's cut where the box passes it, row PF9189; the curve's
-//! [`Curve::enclose_derivs_over`]). A proved box holds exactly one crossing of the
+//! sides of a closed net's cut where the box passes it and the ends meet there, row PF9189; the
+//! curve's [`Curve::enclose_derivs_over`]). A proved box holds exactly one crossing of the
 //! curve with the net; the answer is its middle, the curve's point there, and the box's reach
 //! in space as the bound. [`net_crossing`] also takes a start already on the net within the gap
 //! a foot is known to as the crossing's place, which proves no root; a caller that infers
@@ -27,6 +27,7 @@ use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
@@ -94,17 +95,18 @@ type V3 = [Ivl; 3];
 /// The net as the solve reads it: along a direction with a period, over all its copies, each
 /// parameter taken to the net's own knots ([`NurbsSurface::partials_over_lifted`]).
 ///
-/// The test needs one continuous surface over its box. A closed net's two ends may be a rounding
-/// apart ([`NurbsSurface::cut_gap`]), so a box passes a cut only where that step is counted: `S`
-/// is then the net laid out over its copies as one ([`NurbsSurface::repeated`]), whose points and
-/// partials are the net's to within `gap` and `slopes`, everywhere and not at the cut alone.
+/// The test needs one continuous surface over its box. Where a closed net's two ends are the same
+/// to the bit, that is the net across its cut too. Where they are apart at all
+/// ([`NurbsSurface::cut_gap`]) the net jumps there, and a line may pass through the step: no bound
+/// on the step gives a root. There the root is proved on the copy the start is on, its end pieces
+/// carried on past its ends, and is the net's only where its box lies on that copy
+/// ([`Read::holds`]).
 struct Read<'n> {
     net: &'n NurbsSurface<3>,
-    /// The axes whose cut a box may pass.
+    /// The axes whose cut a box may pass, the ends being the same there.
     over_cut: [bool; 2],
-    gap: f64,
-    /// By `u` and by `v`.
-    slopes: [f64; 2],
+    /// The copy read, in whole periods from the net's own by axis, where an end is apart.
+    copy: Option<[f64; 2]>,
 }
 
 impl<'n> Read<'n> {
@@ -113,75 +115,94 @@ impl<'n> Read<'n> {
         Self {
             net,
             over_cut: [false; 2],
-            gap: 0.0,
-            slopes: [0.0; 2],
+            copy: None,
         }
     }
 
-    /// The net to prove a root about `uv`: with its cuts counted where `uv` is beside one, by the
-    /// root of the rounding of a period. A box that reaches a cut from farther off is not read
-    /// ([`system`]). `None` where a cut's step has no bound.
-    ///
-    /// perf: beside the cut of a net whose end rows differ, the net is laid out three times over.
+    /// The net to prove a root about `uv`: across the cuts `uv` is beside, by the root of the
+    /// rounding of a period, where every end is met to the bit, else on the copy `uv` is on. A box
+    /// that reaches a cut from farther off is not read ([`system`]). `None` where that copy cannot
+    /// be told.
     fn about(net: &'n NurbsSurface<3>, uv: [f64; 2]) -> Option<Self> {
         let mut out = Self::plain(net);
-        let axes = [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
-        for ((axis, x), over) in axes.zip(&mut out.over_cut) {
+        let axes = || [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
+        let torn =
+            |(axis, _)| net.period(axis).is_some() && net.cut_gap(axis).is_none_or(|g| g > 0.0);
+        if axes().any(torn) {
+            let mut copy = [0.0; 2];
+            for ((axis, x), k) in axes().zip(&mut copy) {
+                let (a, b) = net.knot_vector(axis).ends();
+                if net.period(axis).is_none() || (a <= x && x <= b) {
+                    continue;
+                }
+                if !net.period_meets_knots(axis) {
+                    return None;
+                }
+                *k = *net.copies_met(axis, x, x)?.start() as f64;
+            }
+            out.copy = Some(copy);
+            return Some(out);
+        }
+        for ((axis, x), over) in axes().zip(&mut out.over_cut) {
             let Some(p) = net.period(axis) else { continue };
             let turns = (x - net.knot_vector(axis).ends().0) / p;
-            if (turns - turns.round()).abs() > f64::EPSILON.sqrt() {
-                continue;
-            }
-            *over = true;
-            if net.cut_gap(axis)? == 0.0 {
-                continue;
-            }
-            let long = net.repeated(axis, -1..=1)?;
-            out.gap = (out.gap + long.gap).next_up();
-            for (s, d) in out.slopes.iter_mut().zip(long.slopes) {
-                *s = (*s + d).next_up();
-            }
+            *over = (turns - turns.round()).abs() <= f64::EPSILON.sqrt();
         }
         Some(out)
     }
 
-    /// Whether the box `uv` passes a cut that is not counted.
-    fn passes(&self, uv: [Ivl; 2]) -> bool {
+    /// The box `uv` in the parameters of the net's own knots, from the copy `copy`.
+    fn home(&self, copy: [f64; 2], uv: [Ivl; 2]) -> [Ivl; 2] {
+        let [(u, ku), (v, kv)] = [(uv[0], copy[0]), (uv[1], copy[1])];
+        [
+            self.net.param_domain(ParamAxis::U).turned_back(u, ku),
+            self.net.param_domain(ParamAxis::V).turned_back(v, kv),
+        ]
+    }
+
+    /// Whether a root proved in the box `uv` is the net's: where one copy is read, the box lies on
+    /// it. A copy's end is the next one's start, read there by one of the two rows: on it only for
+    /// the net's own.
+    fn holds(&self, uv: [Ivl; 2]) -> bool {
+        let Some(copy) = self.copy else { return true };
+        let axes = [ParamAxis::U, ParamAxis::V].into_iter();
+        axes.zip(self.home(copy, uv))
+            .zip(copy)
+            .all(|((axis, t), k)| {
+                let (a, b) = self.net.knot_vector(axis).ends();
+                self.net.period(axis).is_none()
+                    || (a < t.lo && t.hi < b)
+                    || (k == 0.0 && a <= t.lo && t.hi <= b)
+            })
+    }
+
+    /// The partials over the box `uv`, `None` where they are not enclosed, or it passes a cut that
+    /// is not read across.
+    fn partials(&self, uv: [Ivl; 2], about: About<3>) -> Option<SurfaceJet<[Ivl; 3], 1>> {
+        if let Some(copy) = self.copy {
+            let own = self.home(copy, uv);
+            return self.net.partials_over_continued::<1>(own, 0, about).ok();
+        }
         let axes = [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
-        axes.zip(self.over_cut).any(|((axis, t), over)| {
+        let passes = axes.zip(self.over_cut).any(|((axis, t), over)| {
             !over
                 && self.net.period(axis).is_some()
                 && self.net.own_parts(axis, t).is_none_or(|own| own.len() > 1)
-        })
+        });
+        if passes {
+            return None;
+        }
+        self.net.partials_over_lifted::<1>(uv, about).ok()
     }
 }
 
 /// `F = S - C` over the box `x = (u, v, t)`, and its columns `(S_u, S_v, -C')`, about the
 /// point `o` (the curve's at the start, so the values stay small); `None` where an enclosure
-/// is not finite or the net's partials are not enclosed there, and for a box over a cut whose
-/// step is not counted ([`Read`]).
+/// is not finite or the net's partials are not enclosed there ([`Read`]).
 fn system(net: &Read<'_>, curve: &Curve, x: &V3, o: [f64; 3]) -> Option<(V3, [V3; 3])> {
     let [u, v, t] = *x;
-    if net.passes([u, v]) {
-        return None;
-    }
-    let j = net
-        .net
-        .partials_over_lifted::<1>([u, v], About::Point(o))
-        .ok()?;
-    let by = |p: V3, d: f64| {
-        if d == 0.0 {
-            p
-        } else {
-            p.map(|x| x + Ivl::new(-d, d))
-        }
-    };
-    let [du, dv] = net.slopes;
-    let (s, su, sv) = (
-        by(j.point(), net.gap),
-        by(j.get(1, 0)?, du),
-        by(j.get(0, 1)?, dv),
-    );
+    let j = net.partials([u, v], About::Point(o))?;
+    let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
     let c = curve.enclose_derivs_over::<1>(t);
     let [d] = c.d;
     let p = c.point;
@@ -298,6 +319,9 @@ pub fn net_root(curve: &Curve, net: &NurbsSurface<3>, t: f64, uv: Point2) -> Opt
         |y: V3| -> Result<_, Infallible> { Ok(system(net, curve, &y, o).map(|(_, c)| c)) };
     let proved = krawczyk_region(root, c, value, jacobian).ok().flatten()?;
     let [u, v, ts] = proved.root;
+    if !net.holds([u, v]) {
+        return None;
+    }
     let (_, [_, _, minus]) = system(net, curve, &proved.root, o)?;
     // |C(t) - C(t*)| <= |t - t*| |C'| per component over the proved box; sqrt 3 for the
     // three components, rounded up past the operations' roundings.
@@ -305,8 +329,7 @@ pub fn net_root(curve: &Curve, net: &NurbsSurface<3>, t: f64, uv: Point2) -> Opt
     let motion = 1.75 * (ts.hi - ts.lo).next_up() * mag(&minus);
     let t = ts.mid();
     let point = curve.point(t);
-    // the root is on the net but for the counted step
-    let bound = ((motion + evaluation_gap(curve, t, point)).next_up() + net.gap).next_up();
+    let bound = (motion + evaluation_gap(curve, t, point)).next_up();
     let uv_box = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
     let t_box = Extent1d::new(ts.lo, ts.hi)?;
     (bound.is_finite() && point.is_finite()).then(|| NetRoot {

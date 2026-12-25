@@ -4,6 +4,8 @@
 //! parametric Krawczyk test; a span either test refuses is split at its middle, below the
 //! resolution [`SsiError::Uncertified`] (the march's module docs, "The answer").
 
+use core::convert::Infallible;
+
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
@@ -15,6 +17,7 @@ use super::{
     solve4, span_length, up,
 };
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_algo::krawczyk::{Invert, krawczyk_region};
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
 /// A span's residual on each surface may be at most this many coincidences.
@@ -61,6 +64,92 @@ pub(super) struct Form {
     pub(super) exact: bool,
     /// The same, joined by the other row at each cut, where the two differ.
     pub(super) above: Option<Above>,
+    /// The cuts inside the extent whose two rows are apart ([`Torn`]).
+    pub(super) torn: Vec<Torn>,
+    /// The ends of the extent `n` is carried on over ([`Strip`]).
+    pub(super) strips: Vec<Strip>,
+}
+
+/// The end of an extent past a crease by no more than the enclosure of a loop along that crease
+/// rounds outward by ([`beside`]; a face's box is its loops' enclosures). Read as a span of its own
+/// it would be too short to march; the net ends at the crease instead, its end piece carried on.
+/// The surface turns there and the piece does not, but both are continuous and meet on the crease,
+/// so how far apart they come is a gap as another.
+pub(super) struct Strip {
+    axis: usize,
+    on: Ivl,
+    /// The most the surface is from the carried piece over it.
+    pub(super) off: f64,
+}
+
+impl Strip {
+    /// Whether the box `uv` reaches past the crease.
+    pub(super) fn meets(&self, uv: [Ivl; 2]) -> bool {
+        // Met where a bound is no number.
+        uv.get(self.axis)
+            .is_none_or(|t| !(t.hi <= self.on.lo || self.on.hi <= t.lo))
+    }
+
+    /// The strip `on` across `axis`, where `n` is carried on over it in place of `whole`: from the
+    /// crease each point moves at most its own partial's length times the way.
+    fn new(
+        [whole, n]: [&NurbsSurface<3>; 2],
+        axis: ParamAxis,
+        on: Ivl,
+        e: &scx_num::extent2d::Extent2d,
+    ) -> Option<Self> {
+        let across = |other: ParamAxis, x: scx_num::extent1d::Extent1d| {
+            let (a, b) = n.knot_vector(other).ends();
+            let all = Ivl::new(a, b);
+            // Every copy of a direction with a period has the same partials.
+            match n.period(other) {
+                Some(_) => all,
+                None => all.hull(Ivl::new(x.min(), x.max())),
+            }
+        };
+        let (at, uv) = match axis {
+            ParamAxis::U => (0, [on, across(ParamAxis::V, e.y_interval())]),
+            ParamAxis::V => (1, [across(ParamAxis::U, e.x_interval()), on]),
+        };
+        let speed = |n: &NurbsSurface<3>| {
+            let j = jets::<1>(n, uv, 0)?;
+            let d = part(&j, 1 - at, at)?;
+            let l = d.norm().hi;
+            l.is_finite().then_some(l)
+        };
+        Some(Self {
+            axis: at,
+            on,
+            off: up(up(on.hi - on.lo) * up(speed(whole)? + speed(n)?)),
+        })
+    }
+}
+
+/// A cut inside an extent whose two rows lie apart at all, on the axis `axis` at `at`: the surface
+/// jumps there. A bound on the step says how near the surface is to a net joined over it, but gives
+/// no crossing: a curve may pass through the step, where each join meets it. So a crossing is proved
+/// on one side or the other, where the surface is continuous and a bound serves
+/// ([`March::up_to_torn`]).
+pub(super) struct Torn {
+    axis: usize,
+    at: f64,
+}
+
+impl Torn {
+    /// Whether the box `uv` meets the cut, or comes within the parameters' rounding of it.
+    pub(super) fn meets(&self, uv: [Ivl; 2]) -> bool {
+        // Met where a bound is no number.
+        uv.get(self.axis).is_none_or(|t| {
+            let near = beside(*t);
+            !(t.hi + near < self.at || self.at < t.lo - near)
+        })
+    }
+}
+
+/// How far from a line of a joined net a parameter of `t` may be told on its wrong side: the
+/// rounding of the line, moved by whole periods, and of the parameter ([`radius`]'s).
+fn beside(t: Ivl) -> f64 {
+    4.0 * f64::EPSILON * (1.0 + t.mag())
 }
 
 /// A closed net laid out over copies whose cuts' two rows lie apart, each cut keeping the row above
@@ -86,16 +175,16 @@ pub(super) struct Apart {
 }
 
 impl Apart {
-    /// Whether the box `uv` meets one of the spans, past the parameters' rounding at a cut
-    /// ([`radius`]'s).
+    /// Whether the box `uv` meets one of the spans, their ends among them, or comes within the
+    /// parameters' rounding of one: a row put in moves the points from the cut on.
     pub(super) fn meets(&self, uv: [Ivl; 2]) -> bool {
         let Some(t) = uv.get(self.axis) else {
             return true;
         };
-        let near = 4.0 * f64::EPSILON * (1.0 + t.mag());
+        let near = beside(*t);
         let [a, b] = self.span;
-        let first = ((t.lo - self.cut + near - b) / self.period).ceil();
-        let last = ((t.hi - self.cut - near - a) / self.period).floor();
+        let first = ((t.lo - self.cut - near - b) / self.period).ceil();
+        let last = ((t.hi - self.cut + near - a) / self.period).floor();
         // Met where a bound is no number.
         first.partial_cmp(&last) != Some(core::cmp::Ordering::Greater)
     }
@@ -125,6 +214,8 @@ pub(super) fn nurbs(s: &scx_surface::Surface, e: &scx_num::extent2d::Extent2d) -
             apart: None,
             exact: true,
             above: None,
+            torn: Vec::new(),
+            strips: Vec::new(),
         }),
     }
 }
@@ -135,8 +226,8 @@ pub(super) fn nurbs(s: &scx_surface::Surface, e: &scx_num::extent2d::Extent2d) -
 /// surface. There it is the net laid out over the copies the extent meets, in the same parameters,
 /// the cuts between them knot lines like others, and cut down to the extent at the creases it ends
 /// at or short of, so that its end pieces are carried on past those as at a net's own ends: `n`
-/// itself where the extent is on its own knots. An extent's end is on a cut or a crease it passes
-/// by a rounding only.
+/// itself where the extent is on its own knots. A crease inside the extent stays, but one its end
+/// passes by a rounding alone ([`Strip`]).
 ///
 /// `None`, so that nothing is shown over the extent, where the copies cannot be told or have no
 /// bound ([`NurbsSurface::repeated`]).
@@ -149,6 +240,8 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
         apart: None,
         exact: true,
         above: None,
+        torn: Vec::new(),
+        strips: Vec::new(),
     };
     for (axis, x) in [
         (ParamAxis::U, e.x_interval()),
@@ -158,7 +251,7 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
             continue;
         };
         let (a, b) = n.knot_vector(axis).ends();
-        let (lo, hi) = n.param_domain(axis).up_to_cut(x.min(), x.max());
+        let (lo, hi) = (x.min(), x.max());
         if a <= lo && hi <= b {
             continue;
         }
@@ -174,22 +267,38 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
         let above = (long.gap > 0.0 && long.shift == 0.0 && out.n.cut_gap(axis) == Some(long.gap))
             .then(|| out.n.copies_about(axis, copies.clone(), *copies.end()))
             .flatten();
+        let at = match axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        if n.cut_gap(axis) != Some(0.0) {
+            let cuts = n.knot_lines(axis, lo, hi)?.filter(|l| l.own == b);
+            out.torn.extend(cuts.map(|l| Torn { axis: at, at: l.at }));
+        }
         // A knot of the degree's multiplicity is cut at as it is; the other axis keeps its period.
-        let near = scx_num::consts::EPS_REL * (lo.abs().max(hi.abs()) + period);
-        let ended = |mut net: NurbsSurface<3>| -> Option<Arc<NurbsSurface<3>>> {
-            let creases = |s: &NurbsSurface<3>| -> Vec<f64> {
-                let kv = s.knot_vector(axis);
-                let (a, b) = kv.ends();
-                (kv.breakpoints())
-                    .filter(|&(k, times)| k > a && k < b && times >= kv.degree())
-                    .map(|(k, _)| k)
-                    .collect()
-            };
-            if let Some(&k) = creases(&net).iter().rfind(|&&k| k <= lo + near) {
+        let mut strips = Vec::new();
+        let mut ended = |whole: NurbsSurface<3>| -> Option<Arc<NurbsSurface<3>>> {
+            let kv = whole.knot_vector(axis);
+            let (a, b) = kv.ends();
+            let creases: Vec<f64> = (kv.breakpoints())
+                .filter(|&(k, times)| k > a && k < b && times >= kv.degree())
+                .map(|(k, _)| k)
+                .collect();
+            let from = (creases.iter().copied()).rfind(|&k| k <= lo + beside(iv(lo)));
+            let to = (creases.iter().copied()).find(|&k| k >= hi - beside(iv(hi)));
+            let mut net = whole.clone();
+            if let Some(k) = from {
                 net = net.split(axis, k).ok()?.1;
             }
-            if let Some(&k) = creases(&net).iter().find(|&&k| k >= hi - near) {
+            if let Some(k) = to {
                 net = net.split(axis, k).ok()?.0;
+            }
+            let past = [
+                from.filter(|&k| lo < k).map(|k| Ivl::new(lo, k)),
+                to.filter(|&k| k < hi).map(|k| Ivl::new(k, hi)),
+            ];
+            for on in past.into_iter().flatten() {
+                strips.push(Strip::new([&whole, &net], axis, on, e)?);
             }
             Some(Arc::new(net))
         };
@@ -198,6 +307,7 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
         let lone = out.above.take().is_none();
         if whole {
             out.exact &= lone;
+            out.strips.append(&mut strips);
             continue;
         }
         out.gap = up(out.gap + long.gap);
@@ -205,17 +315,14 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
         let first = knots.iter().find(|&&k| k > a).map_or(period, |k| k - a);
         let last = (knots.iter().rev().find(|&&k| k < b)).map_or(period, |k| b - k);
         let apart = |span| Apart {
-            axis: match axis {
-                ParamAxis::U => 0,
-                ParamAxis::V => 1,
-            },
+            axis: at,
             cut: a,
             period,
             span,
         };
         out.above = above
             .filter(|_| lone && out.exact)
-            .and_then(ended)
+            .and_then(&mut ended)
             .filter(|net| net.knots(axis) == out.n.knots(axis))
             .map(|n| Above {
                 n,
@@ -223,6 +330,8 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
             });
         out.apart = out.above.as_ref().map(|_| apart([0.0, first]));
         out.exact &= out.above.is_some();
+        // Either join's, the march being proved on one of them.
+        out.strips.append(&mut strips);
     }
     Some(out)
 }
@@ -2682,8 +2791,8 @@ impl March<'_, '_> {
                 Some(m.max(self.residual_on(k, &n, Some(piece), a, b, pc, c, delta)?))
             }),
         };
-        // The root the residuals prove is of the surfaces, not of the nets: the test's map moves
-        // by the gap, no more, wherever its box is.
+        // How near the span is to the surface itself, a joined net's gap counted. That it holds a
+        // crossing asks more ([`Self::krawczyk_by`]).
         on.map(|r| if gap > 0.0 { up(r + gap) } else { r })
     }
 
@@ -2789,6 +2898,11 @@ impl March<'_, '_> {
     /// the row's magnitudes the box form takes; the fourth row, the plane's, is at most half
     /// of it. The widened boxes must lie inside the nets' knots' boxes, where the gaps hold
     /// (no proof where one does not).
+    ///
+    /// Brouwer's theorem wants a continuous map, and where a widened box, as last made, meets a cut
+    /// whose rows are apart ([`Torn`]) the surface is none. The test then speaks of the span's own
+    /// side, carried on past the cut, and is a proof for a span that ends there across it
+    /// ([`Self::up_to_torn`]); else, and with `gaps`, there is none.
     fn krawczyk_by(
         &self,
         c: &Hermite,
@@ -2855,9 +2969,26 @@ impl March<'_, '_> {
         let [sa, sb] = [self.side(0), self.side(1)];
         if sa.gap_over(wa) > sa.gap_over(xa) || sb.gap_over(wb) > sb.gap_over(xb) {
             // Boxes wider yet may reach the other side's too.
-            on = [up(on[0] + sa.gap), up(on[1] + sb.gap)];
+            on = [up(on[0] + sa.gap_at_most()), up(on[1] + sb.gap_at_most())];
             (z, r, wa, wb) = boxes(on);
         }
+        let mut torn = [(0, sa, wa), (1, sb, wb)]
+            .into_iter()
+            .flat_map(|(k, sd, w)| {
+                sd.torn
+                    .iter()
+                    .filter(move |t| t.meets(w))
+                    .map(move |t| (k, t))
+            });
+        let cut = torn.next();
+        if cut.is_some() && (torn.next().is_some() || gaps.is_some()) {
+            return None;
+        }
+        // The bound with the offsets it was proved within: up to a cut, by its own test there.
+        let proved = |(d, r): (f64, [f64; 4])| match cut {
+            None => Some(d),
+            Some((k, t)) => Some(d.max(self.up_to_torn(k, t, c, pc, ends, r)?)),
+        };
         // With gaps, the widened boxes must lie inside each net's knots' box, where a read's
         // gap holds (row PF2656): past it, `jets` reads the end pieces continued.
         if gaps.is_some() && !(inside(na, wa) && inside(nb, wb)) {
@@ -2868,8 +2999,8 @@ impl March<'_, '_> {
         let first = |j: &SurfaceJet<[Ivl; 3], 1>| Some([part(j, 1, 0)?, part(j, 0, 1)?]);
         let (pa, pb) = (first(&ja)?, first(&jb)?);
         let test = Contraction { m, z, r, on, nrm };
-        if let Some(d) = test.closes(pa, pb) {
-            return Some(d);
+        if let Some(found) = test.closes(pa, pb) {
+            return proved(found);
         }
         // Not closed: before the span is split, the same test with a rational side's partials
         // enclosed the narrower way, which a split does not have to buy. A straight crossing
@@ -2883,6 +3014,120 @@ impl March<'_, '_> {
             return None;
         }
         test.closes(ca.unwrap_or(pa), cb.unwrap_or(pb))
+            .and_then(proved)
+    }
+
+    /// The distance from the last of a span that ends on the cut `t` of surface `k` to a crossing
+    /// at the cut, where the span's own test proved its crossings within the offsets `r` of it on
+    /// that surface's side of the cut carried on past it ([`Self::krawczyk_by`]).
+    ///
+    /// Where the span is further than its offset from the cut, that crossing is on the side the
+    /// span is on, and is the surface's. Nearer, it may be past the cut, where that side is no more
+    /// the surface. There the span is near its end, and the end near a crossing of the other
+    /// surface with the side's own last row ([`Self::crossing_on`]). `None` where the span does not
+    /// come to the cut at a speed that says how near its end: one along the cut may run beside it,
+    /// or through the step, without a crossing.
+    fn up_to_torn(
+        &self,
+        k: usize,
+        t: &Torn,
+        c: &Hermite,
+        pc: &[[Point2; 4]; 2],
+        ends: [&Vert; 2],
+        r: [f64; 4],
+    ) -> Option<f64> {
+        let x = pc.get(k)?.map(|p| if t.axis == 0 { p.x } else { p.y });
+        let [x0, x1, x2, x3] = x;
+        let [first, last] = ends;
+        let end = if x3 == t.at {
+            last
+        } else if x0 == t.at {
+            first
+        } else {
+            return None;
+        };
+        // The cubic's own speeds lie between its control points' (three times their steps).
+        let steps = [(x0, x1), (x1, x2), (x2, x3)].map(|(a, b)| iv(b) - iv(a));
+        let one_way = steps.iter().all(|d| d.lo > 0.0) || steps.iter().all(|d| d.hi < 0.0);
+        if !one_way {
+            return None;
+        }
+        let slowest = steps.iter().fold(f64::INFINITY, |m, d| m.min(d.mig()));
+        let within = up(r.get(2 * k + t.axis)? + beside(iv(t.at)));
+        // The part of the span that may be so near, and how far it goes.
+        let part = (iv(within) / (iv(3.0) * iv(slowest))).hi.min(1.0);
+        let [b0, b1, b2, b3] = c.b;
+        let from = Point3::new(0.0, 0.0, 0.0);
+        let longest = [(b0, b1), (b1, b2), (b2, b3)]
+            .into_iter()
+            .fold(0.0_f64, |m, (a, b)| {
+                m.max(mag3(iv3(b - from) - iv3(a - from)))
+            });
+        let way = up(part * up(3.0 * longest));
+        let d = up(way + self.crossing_on(k, t, end)?);
+        d.is_finite().then_some(d)
+    }
+
+    /// How far the vertex `v`, on the cut `t` of surface `k`, is at most from a crossing of the
+    /// other surface with either row of the cut: Krawczyk's test for the row's parameter and the
+    /// other surface's two, the values widened by how far the surfaces may be from their nets.
+    /// Along a row, and in a box that meets no other cut, both surfaces are continuous, so a
+    /// crossing of theirs is proved (Brouwer), not that it is the only one.
+    fn crossing_on(&self, k: usize, t: &Torn, v: &Vert) -> Option<f64> {
+        let (own, other) = (self.side(k), self.side(1 - k));
+        let (n, m) = (own.n.as_deref()?, other.n.as_deref()?);
+        let gap = up(own.gap_at_most() + other.gap_at_most());
+        let across = |w: Ivl| {
+            if t.axis == 0 {
+                [iv(t.at), w]
+            } else {
+                [w, iv(t.at)]
+            }
+        };
+        let read = |[w, x, y]: [Ivl; 3]| {
+            let (a, b) = (jets::<1>(n, across(w), 0)?, jets::<1>(m, [x, y], 0)?);
+            Some((
+                part(&a, 0, 0)?,
+                part(&b, 0, 0)?,
+                [
+                    part(&a, t.axis, 1 - t.axis)?,
+                    part(&b, 1, 0)?,
+                    part(&b, 0, 1)?,
+                ],
+            ))
+        };
+        let columns = |y: [Ivl; 3]| {
+            let (_, _, [w, x, y]) = read(y)?;
+            let minus = |v: Vec3<Ivl>| v.map(|x| Ivl::new(-x.hi, -x.lo));
+            Some([w, minus(x), minus(y)].map(|v| [v.x, v.y, v.z]))
+        };
+        let at = [
+            coord(&v.uv, k, 1 - t.axis),
+            coord(&v.uv, 1 - k, 0),
+            coord(&v.uv, 1 - k, 1),
+        ];
+        let c = columns(at.map(iv))?
+            .map(|v| v.map(Ivl::mid))
+            .inverse_of_columns()?;
+        let value = |y: [Ivl; 3]| -> Result<_, Infallible> {
+            Ok(read(y).map(|(a, b, _)| {
+                let f = (a - b).map(|x| x + Ivl::new(-gap, gap));
+                [f.x, f.y, f.z]
+            }))
+        };
+        let found = krawczyk_region(at, c, value, |y| -> Result<_, Infallible> {
+            Ok(columns(y))
+        })
+        .ok()
+        .flatten()?;
+        let [w, x, y] = found.region;
+        let elsewhere = |s: &Torn| s.axis != t.axis && s.meets(across(w));
+        if own.torn.iter().any(elsewhere) || other.jumps_in([x, y]) {
+            return None;
+        }
+        let (a, ..) = read(found.root)?;
+        let off = up(mag3(a - iv3(v.p - Point3::new(0.0, 0.0, 0.0))) + gap);
+        off.is_finite().then_some(off)
     }
 }
 
@@ -2899,8 +3144,13 @@ struct Contraction {
 
 impl Contraction {
     /// The distance to the intersection proved with the first partials `[S_u, S_v]` of each
-    /// side enclosed over the widened boxes; `None` where the test does not close.
-    fn closes(&self, [au, av]: [Vec3<Ivl>; 2], [bu, bv]: [Vec3<Ivl>; 2]) -> Option<f64> {
+    /// side enclosed over the widened boxes, and the offsets in the parameters it was proved
+    /// within; `None` where the test does not close.
+    fn closes(
+        &self,
+        [au, av]: [Vec3<Ivl>; 2],
+        [bu, bv]: [Vec3<Ivl>; 2],
+    ) -> Option<(f64, [f64; 4])> {
         let Self { m, z, r, on, nrm } = self;
         let neg = |v: Vec3<Ivl>| v.map(|x| Ivl::new(-x.hi, -x.lo));
         let jc = [au, av, neg(bu), neg(bv)];
@@ -2933,7 +3183,7 @@ impl Contraction {
         let da = up(on[0] + reach(au, av, k0, k1));
         let db = up(on[1] + reach(bu, bv, k2, k3));
         let d = da.min(db);
-        d.is_finite().then_some(d)
+        d.is_finite().then_some((d, kr))
     }
 }
 
@@ -3229,6 +3479,123 @@ mod tests {
     use super::super::super::traced::Branch;
 
     use super::*;
+
+    /// A tube of period 4 along `u`, straight between the corners of its section, whose first row
+    /// is at `x = d` and whose last, the same corner a turn on, is at `x = -d`.
+    fn stepped(d: f64) -> NurbsSurface<3> {
+        let ring = [
+            [d, 0.0],
+            [1.0 + d, 0.0],
+            [0.0, 1.0],
+            [-1.0 - d, 0.0],
+            [-d, 0.0],
+        ];
+        let pts = (ring.iter()).flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]]);
+        let round = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let up = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(round, up, Net::new(5, 2, pts.collect()).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+    }
+
+    fn apart_at(a: &NurbsSurface<3>, b: &NurbsSurface<3>, u: f64) -> f64 {
+        let [p, q] = [a, b].map(|n| Surface::Nurbs(Arc::new(n.clone())).point(Point2::new(u, 0.0)));
+        (p - q).length()
+    }
+
+    /// Row `PF9189`: beside a cut whose rows are apart, each join is the surface to within the gap
+    /// it counts there, from the cut's first neighbour on; and no crossing is proved, nor an arc
+    /// held, in a box that meets the cut.
+    #[test]
+    fn a_join_counts_its_gap_from_the_cut_on() {
+        for d in [1e-10, -1e-10, 0.0] {
+            let n = Arc::new(stepped(d));
+            for turn in [0.0, 4.0, -8.0] {
+                let cut = 4.0 + turn;
+                let e = Extent2d::from_bounds(cut - 0.25, -0.5, cut + 0.25, 0.5).unwrap();
+                let f = over_copies(&n, &e).unwrap();
+                assert_eq!(f.torn.len(), usize::from(d != 0.0));
+                assert_eq!(f.above.is_some(), d != 0.0);
+                let joins = [
+                    Some((&f.n, f.apart)),
+                    f.above.as_ref().map(|a| (&a.n, Some(a.apart))),
+                ];
+                for (join, apart) in joins.into_iter().flatten() {
+                    for u in [cut - 0.2, cut.next_down(), cut, cut.next_up(), cut + 0.2] {
+                        let at = [iv(u), iv(0.0)];
+                        let counted = match apart {
+                            Some(a) if !a.meets(at) => 0.0,
+                            _ => f.gap,
+                        };
+                        let off = apart_at(join, &n, u);
+                        assert!(off <= counted + 1e-15, "{d} {u}: {off} past {counted}");
+                    }
+                }
+                let s = Surface::Nurbs(Arc::clone(&n));
+                let sd = super::super::Side::new(&s, &e, 1e-6);
+                for (lo, hi) in [(-0.1, 0.0), (0.0, 0.1), (-0.1, 0.1)] {
+                    let on = [Ivl::new(cut + lo, cut + hi), Ivl::new(-0.1, 0.1)];
+                    assert_eq!(sd.jumps_in(on), d != 0.0, "{d} {lo} {hi}");
+                    assert_eq!(sd.net_over(on).is_none(), d != 0.0, "{d} {lo} {hi}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF9189`: a strip past a crease at either end of an extent is read as the surface has
+    /// it, however far out the extent lies: beside `2^30` it is a rounding of the parameter wide.
+    #[test]
+    fn a_strip_past_a_crease_far_out_is_kept() {
+        let n = Arc::new(stepped(0.0));
+        let strip = 1.0 / 2048.0;
+        for h in [0.0, 1024.0, two_to_30()] {
+            // about a crease, then about the cut
+            for (lo, hi) in [
+                (h + 1.0 - strip, h + 1.5),
+                (h + 1.5, h + 2.0 + strip),
+                (h - strip, h + 0.5),
+                (h + 3.5, h + 4.0 + strip),
+            ] {
+                let e = Extent2d::from_bounds(lo, -0.5, hi, 0.5).unwrap();
+                let f = over_copies(&n, &e).unwrap();
+                assert_eq!(f.gap, 0.0);
+                for u in [lo, 0.5 * (lo + hi), hi] {
+                    let off = apart_at(&f.n, &n, u);
+                    assert!(off <= 1e-15, "{lo} {hi} {u}: {off}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF9189`: an extent that passes a crease by the rounding of its loops is cut there, and
+    /// how far the piece carried on is from the surface is counted past the crease alone.
+    #[test]
+    fn a_strip_a_rounding_wide_is_carried_over_and_counted() {
+        let n = Arc::new(stepped(0.0));
+        for h in [0.0, 8.0, two_to_30()] {
+            let (from, to) = (h + 5.0, h + 6.0);
+            let (lo, hi) = (from.next_down(), to.next_up());
+            let e = Extent2d::from_bounds(lo, -0.5, hi, 0.5).unwrap();
+            let s = Surface::Nurbs(Arc::clone(&n));
+            let sd = super::super::Side::new(&s, &e, 1e-6);
+            let join = sd.n.as_deref().unwrap();
+            assert_eq!(join.knot_vector(ParamAxis::U).ends(), (from, to));
+            for u in [lo, from, 0.5 * (from + to), to, hi] {
+                let off = apart_at(join, &n, u);
+                let on = [Ivl::new(u.min(from + 0.1), u.max(from + 0.1)), iv(0.0)];
+                let counted = sd.gap_over(on);
+                assert!(off <= counted + 1e-15, "{u}: {off} past {counted}");
+                assert_eq!(counted > 0.0, u == lo || u == hi, "{u}: {counted}");
+                assert!(counted <= 8.0 * (hi - to), "{u}: {counted}");
+                assert_eq!(sd.net_over(on).is_some(), counted == 0.0, "{u}");
+            }
+        }
+    }
+
+    fn two_to_30() -> f64 {
+        f64::from(1_u32 << 30)
+    }
 
     /// A rational bicubic-by-quadratic patch with an interior knot each way.
     fn surface() -> NurbsSurface<3> {

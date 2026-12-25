@@ -166020,18 +166020,24 @@ turn. Where the net's cut lay so that a side fell on another copy, the end piece
 - **The shared step** is `NurbsSurface::partials_over_lifted` on `own_parts`: a range within the stored knots as it is, one on another copy moved home, one over a cut read on both sides. Where the first knot and the period do not make
   the last knot to the bit (`period_meets_knots`, PF8713; knots from `-2^40` to `2^-14`), a range off the knots is declined, and the use or the crossing is left open.
 - **Uses** (scx-bodyq `Form`, `net_use`): a cell is a span and its copy (`CopySpan`), so the lines between cells are those of the copy asked.
-- **Crossings** (scx-surface `net_crossing`): the proof wants one continuous surface over its box. A box over a cut counts how far the cut's two rows lie apart, in the place and in the bound, or proves nothing.
+- **Crossings** (scx-surface `net_crossing`): the proof wants one continuous surface over its box. Where the cut's two rows are the same to the bit that is the net over its cut. Where they are apart at all the net jumps there, and a
+  line may pass through the step: a bound on the step says how near the net is, not that there is a root. There one copy is read, its end pieces carried on, and a root is answered only where its box lies on that copy (`Read::holds`).
+  Counting the step instead proved a root for a line through a step of 2e-10 that meets the net nowhere.
 - **The march** (scx-ssi `certify::over_copies`): a window off the net's own knots is read on the net laid out over the copies it meets (`repeated`), ending at the creases the window ends at. What a period rounds is counted in every
   residual (`Form::gap`), and there the proofs that need the partials to the bit give none.
-  Where the cut's two rows lie apart, the joined net is the surface but over the one span beside the cut whose row was put in, and the gap counts only where a span's box, or the wider box its crossing is proved in, meets that (`certify::Apart`).
-  A march is proved on one join from end to end, the one that is the surface where a seed is nearest a cut (`certify::Above`). Counted everywhere, a ridge crossing a floor 1e-13 past its cut was left open (scx-check
-  `faces_cross_net_cut`). A net whose two rows have weights of their own, or laid out along both directions, has the lower join and counts the gap everywhere.
-- **Booleans:** a box through each corner of the post, 56 cuts, none wrong before or after. 34 built before, 42 now, none lost. The other 14 are refused as before (`SsiPair`, `Unresolved`): the window is grown by a rounding past a crease
-  of another copy, and that strip has no width once it is moved home (`Net::of`). A rod through the corner builds only with the cut there, as before (`Uncertified`).
+  Where the cut's two rows lie apart, the joined net is the surface but over the one span beside the cut whose row was put in, from the cut on, and the gap counts there alone (`certify::Apart`). A march reads one join from end to end, the
+  one that is the surface where a seed is nearest a cut (`certify::Above`). Counted everywhere, a ridge crossing a floor 1e-13 past its cut was left open (scx-check `faces_cross_net_cut`).
+  The gap says how near a span is. A crossing is proved on one side of such a cut (`certify::Torn`): no arc is held in a box that meets it, and a span that ends on it, across it, is bounded by its own test as far as that proves a crossing on
+  its side, and from there by a crossing of the other surface with the side's end row (`March::up_to_torn`). A curve along the cut has no such proof: a plane through a step of 2e-10 gives no curve.
+- **The window's ends:** a crease inside the window stays a line of the net, however far out. One that the end passes by a few roundings of the parameter, as the enclosure of a loop along the crease does, is where the net ends, and how far
+  the piece carried on is from the surface over that strip is counted (`certify::Strip`). A share of the parameter instead dropped a strip of 1/2048 beside `2^30`.
+- **Booleans:** a box through each corner of the post, 56 cuts, none wrong before or after. 34 built before, 54 now, none lost. The other two, the net's cut half a side before the post's start and the box at that start, one on each axis, are
+  refused as before. A rod through the corner builds only with the cut there, as before (`Uncertified`).
 - **Left as they are**, carrying the end piece on by design or wrapping first: the march's own net past its window's end, scx-blend `carried_end`, scx-local `reach/net`, scx-surface `no_width`, scx-boolean `tangent_along` (it reads a
   direction with a period whole), scx-offset `moved_round` (PF8713). `Surface::partials_over` refuses a box over a cut and moves a box on one copy home.
 - pin (read in its source, not run): `eval_pt_derivs_unbounded` moves a parameter home by whole periods only where the net closes with one tangent. At a cut on a corner it extends the end piece, as scx did. It proves nothing by it.
 - Tests: scx-blend `net_copies`, scx-bodyq `net_use_tests::a_use_on_another_copy_reads_the_surface_there` and `a_use_past_knots_the_period_does_not_reach_reads_nothing`, scx-surface
-  `net_crossing::tests::a_line_past_the_corner_at_the_cut_does_not_cross_there`, scx-nurbs-surface `enclose::tests::a_lifted_box_holds_the_pieces_of_every_copy_it_meets` and `a_box_off_knots_the_period_does_not_reach_is_refused`,
-  scx-ssi `local::a_window_on_another_copy_of_a_net_is_traced_as_at_home`.
+  `net_crossing::tests::a_line_past_the_corner_at_the_cut_does_not_cross_there` and `a_line_through_the_step_at_a_cut_has_no_root`, scx-nurbs-surface `enclose::tests::a_lifted_box_holds_the_pieces_of_every_copy_it_meets` and `a_box_off_knots_the_period_does_not_reach_is_refused`,
+  scx-ssi `local::a_window_on_another_copy_of_a_net_is_traced_as_at_home` and `a_plane_through_the_step_at_a_cut_has_no_curve`, scx-ssi `certify::tests::a_join_counts_its_gap_from_the_cut_on`,
+  `a_strip_past_a_crease_far_out_is_kept` and `a_strip_a_rounding_wide_is_carried_over_and_counted`.
 - sampled: none new. retries: none. slow-downs: none on a net's own knots but the test of the range.
