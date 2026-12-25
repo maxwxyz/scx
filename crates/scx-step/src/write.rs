@@ -764,8 +764,9 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, or, only
-/// with [`OnUnwritable::Refuse`], a PMI record that does not write.
+/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, `cx.stop`
+/// set before the last part and its validation properties were done, or, only with
+/// [`OnUnwritable::Refuse`], a PMI record that does not write.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -1295,6 +1296,10 @@ fn instances(
                 ctx,
             };
             out.mesh_validation.extend(meshes.write(&mut w)?);
+        }
+        // It stays set: whatever above was not measured for it is not merely left out.
+        if cx.stop.is_set() {
+            return Err(WriteError::Cancelled);
         }
     }
     if !products.is_empty() {
