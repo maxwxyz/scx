@@ -293,9 +293,11 @@ impl<const D: usize> NurbsSurface<D> {
     /// one that [`Self::extrusion_within`] reads.
     ///
     /// A ruling's new end at `x` is `a P0 + b P1`, `a = (s1 - x) / (s1 - s0)`,
-    /// `b = (x - s0) / (s1 - s0)` over the old span `[s0, s1]`: on the homogeneous points, or,
-    /// where the pair's weights are one value, on the Cartesian points with that weight kept,
-    /// which is the same point (an extrusion's pairs keep one weight each). The bound is
+    /// `b = (x - s0) / (s1 - s0)` over the old span `[s0, s1]`: on a rational net's stored
+    /// homogeneous points, the ones it is evaluated on, with the pair's weight kept where it is
+    /// one value (an extrusion's pairs keep one weight each). So two rows that only divide to one
+    /// point stay two, and a coordinate lost under the normal range in the stored product is not
+    /// read again from the Cartesian point and carried out with the ruling (row `PF7972`). The bound is
     /// [`Self::extended_bounded`]'s times `|a| + |b|`, plus the interpolation's rounding:
     /// how far each control coordinate is from the exact segment's ends.
     ///
@@ -304,8 +306,41 @@ impl<const D: usize> NurbsSurface<D> {
     /// Those of [`Self::extended_bounded`]; [`NurbsSurfaceError::Edit`] with
     /// [`NurbsError::Weight`] where a continued weight is not positive.
     pub fn extended_ruled_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
+        let (s, bound, _) = self.ruled_run_on(to)?;
+        Ok((s, bound))
+    }
+
+    /// [`Self::extended_ruled_bounded`], and a certified bound on how far it is, at any parameter, from
+    /// the surface's exact continuation (this surface itself, on its domain, which it keeps to rounding
+    /// only): as [`Self::extended_within`]'s, `None` where that has none (row `PF7972`).
+    ///
+    /// Where nothing is continued across the rulings and each keeps one weight along it, as an
+    /// extrusion's do, the weights are the exact continuation's own. Both surfaces are then one
+    /// combination, of factors that sum to 1 and none below 0, of control points within the
+    /// interpolation's rounding of each other, and so within that at every parameter.
+    /// [`Self::moved_by`] would count the weights as moved too, by the size of the points: 6e-6 for a
+    /// part standing 4096 out, where this is under 1e-9.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended_ruled_bounded`].
+    pub fn extended_ruled_within(&self, to: Extent2d) -> Result<(Self, Option<f64>)> {
+        let (s, bound, points) = self.ruled_run_on(to)?;
+        let within = match points {
+            #[allow(clippy::cast_precision_loss, clippy::arithmetic_side_effects)]
+            // D is a small dimension
+            Some(by) => Some((D as f64).sqrt() * by * (1.0 + gamma(D + 8))),
+            None => s.moved_by(bound),
+        };
+        Ok((s, within))
+    }
+
+    /// [`Self::extended_ruled_bounded`], and how far each coordinate of its control points is from the
+    /// exact continuation's where the weights are exactly that one's; `None` where they may not be.
+    fn ruled_run_on(&self, to: Extent2d) -> Result<(Self, f64, Option<f64>)> {
         if self.ruling_pairs().is_none() {
-            return self.extended_bounded(to);
+            let (s, bound) = self.extended_bounded(to)?;
+            return Ok((s, bound, None));
         }
         let ruled = if self.degree(ParamAxis::U) == 1 && self.points().nrows() == 2 {
             ParamAxis::U
@@ -327,7 +362,7 @@ impl<const D: usize> NurbsSurface<D> {
         let (s, bound) = self.extended_bounded(other)?;
         let (lo, hi) = (want.min().min(have.min()), want.max().max(have.max()));
         if lo == have.min() && hi == have.max() {
-            return Ok((s, bound));
+            return Ok((s, bound, None));
         }
         let (s0, s1) = (have.min(), have.max());
         let factors = |x: f64| ((s1 - x) / (s1 - s0), (x - s0) / (s1 - s0));
@@ -340,9 +375,13 @@ impl<const D: usize> NurbsSurface<D> {
             return Err(edit(NurbsError::EmptyDomain { at: lo }));
         }
         let pairs = s.ruling_pairs().ok_or(PIECES)?;
-        let mut points = s.points().clone();
+        // a rational net's homogeneous points, a polynomial one's own
+        let stored = s.weighted_points().unwrap_or_else(|| s.points());
+        let mut points = stored.clone();
         let mut weights = s.weights().cloned();
-        let mut largest = 0.0f64;
+        let (mut largest, mut farthest, mut least) = (0.0f64, 0.0f64, 1.0f64);
+        // nothing moved across the rulings: every weight one, or kept along its ruling
+        let mut kept = bound == 0.0;
         for [p, q] in pairs {
             let (p0, p1) = (
                 *s.points().get(p.0, p.1).ok_or(PIECES)?,
@@ -355,21 +394,24 @@ impl<const D: usize> NurbsSurface<D> {
                 ),
                 None => (1.0, 1.0),
             };
-            let mut ends = [(p0, w0); 2];
+            kept &= w0 == w1;
+            least = least.min(w0).min(w1);
+            let (h0, h1) = (
+                *stored.get(p.0, p.1).ok_or(PIECES)?,
+                *stored.get(q.0, q.1).ok_or(PIECES)?,
+            );
+            farthest = p0.iter().chain(&p1).fold(farthest, |m, x| m.max(x.abs()));
+            let mut ends = [(h0, w0); 2];
             for (end, x) in ends.iter_mut().zip([lo, hi]) {
                 let (a, b) = factors(x);
-                *end = if w0 == w1 {
-                    (mix(&p0, &p1, |x, y| a * x + b * y), w0)
-                } else {
-                    let w = a * w0 + b * w1;
-                    if !(w.is_finite() && w > 0.0) {
-                        return Err(edit(NurbsError::Weight {
-                            index: p.0.max(p.1),
-                            weight: w,
-                        }));
-                    }
-                    (mix(&p0, &p1, |x, y| (a * w0 * x + b * w1 * y) / w), w)
-                };
+                let w = if w0 == w1 { w0 } else { a * w0 + b * w1 };
+                if !(w.is_finite() && w > 0.0) {
+                    return Err(edit(NurbsError::Weight {
+                        index: p.0.max(p.1),
+                        weight: w,
+                    }));
+                }
+                *end = (mix(&h0, &h1, |x, y| a * x + b * y), w);
                 largest = largest.max(
                     w0.abs().max(w1.abs())
                         * p0.iter().chain(&p1).fold(1.0f64, |m, x| m.max(x.abs())),
@@ -397,12 +439,19 @@ impl<const D: usize> NurbsSurface<D> {
         }) {
             *p = None;
         }
-        let grown = Self::new(u, v, points, weights)?.with_periods_of(periods);
+        let grown = match weights {
+            Some(w) => Self::from_homogeneous(u, v, points, w),
+            None => Self::new(u, v, points, None),
+        }?
+        .with_periods_of(periods);
         // each new coordinate is a combination of two old ones with factors summing in size
-        // to `reach`, rounded in the factors, the products, the sum and the division, and by
-        // half the least subnormal in each product under the normal range
+        // to `reach`, rounded in the factors, the products and the sum, and by half the
+        // least subnormal in each product under the normal range: the old ones are the net's own,
+        // so no loss in them is carried out by `reach`
         let rounding = 16.0 * f64::EPSILON * reach * largest + f64::from_bits(8);
-        Ok((grown, reach * bound + rounding))
+        // the same on a point, a product's loss under the normal range divided by its weight
+        let points = 16.0 * f64::EPSILON * reach * farthest + f64::from_bits(8) / least;
+        Ok((grown, reach * bound + rounding, kept.then_some(points)))
     }
 
     /// The same surface traversed the other way along `axis`, with that parameter negated:
@@ -1716,6 +1765,97 @@ mod tests {
         let inside = Extent2d::from_bounds(-0.3, 0.2, 1.25, 0.6).unwrap();
         let (kept, _) = n.extended_ruled_bounded(inside).unwrap();
         assert_eq!(kept.knot_vector(ParamAxis::V), n.knot_vector(ParamAxis::V));
+    }
+
+    /// Row `PF7972`: 7 and the next double above it, over the weight 3, divide to one point. A net
+    /// given by such homogeneous points is run on along its rulings on them, so its two end rows
+    /// stay two, and the end of a ruling that does not move is the one it had, to the bit.
+    #[test]
+    fn a_net_given_by_its_homogeneous_points_is_run_on_on_them() {
+        let above = 7.0_f64.next_up();
+        let rows: Vec<[f64; 3]> = [[0.0, 7.0], [6.0, 9.0], [0.0, above]]
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 3.0]])
+            .collect();
+        let n = NurbsSurface::from_homogeneous(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, rows.clone()).unwrap(),
+            Net::new(3, 2, vec![3.0; 6]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(n.points().row(0), n.points().row(2));
+        let to = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.5).unwrap();
+        let (run, by) = n.extended_ruled_within(to).unwrap();
+        assert!(by.unwrap() < 1e-13);
+        let h = run.weighted_points().unwrap();
+        for (i, row) in rows.iter().step_by(2).enumerate() {
+            assert_eq!(h.get(i, 0), Some(row));
+        }
+        assert_ne!(h.row(0), h.row(2));
+    }
+
+    /// Row `PF7972`, the reviewer's net: a square whose far side has `z = 2^-24` and whose weights
+    /// are `2^-1052`, so every stored `w z` is 0 and the surface is `z = 0`. Run on 512 spans along
+    /// its rulings, either way round, it stays there: read from the points, `z` would be carried
+    /// out to 3.05e-5, past the bound given. Every coordinate is within both bounds of the exact.
+    #[test]
+    fn a_coordinate_lost_in_a_small_weight_is_not_carried_out_along_the_rulings() {
+        let (w, e) = (f64::from_bits(1 << 22), fmath::powi(0.5, 24));
+        let num = |i: usize| f64::from(u32::try_from(i).unwrap());
+        let line = |n: usize| {
+            let ends = (0..n).map(|i| num(i) / num(n - 1));
+            let knots = core::iter::once(0.0).chain(ends).chain([1.0]);
+            KnotVector::new(1, knots.collect()).unwrap()
+        };
+        // two points along the rulings, two or three across them (a net two both ways runs on in u)
+        for (flip, across) in [(false, 2), (false, 3), (true, 3)] {
+            let sizes = if flip { (across, 2) } else { (2, across) };
+            let mut points = Vec::new();
+            for i in 0..sizes.0 {
+                for j in 0..sizes.1 {
+                    let (r, c) = if flip { (j, i) } else { (i, j) };
+                    let c = num(c) / num(across - 1);
+                    points.push([num(r), c, if r == 1 { e } else { 0.0 }]);
+                }
+            }
+            let n = NurbsSurface::new(
+                line(sizes.0),
+                line(sizes.1),
+                Net::new(sizes.0, sizes.1, points).unwrap(),
+                Some(Net::new(sizes.0, sizes.1, vec![w; 2 * across]).unwrap()),
+            )
+            .unwrap();
+            assert!(
+                n.weighted_points()
+                    .unwrap()
+                    .points()
+                    .iter()
+                    .all(|p| p[2] == 0.0)
+            );
+            for far in [32.0, 128.0, 512.0] {
+                let (x, y) = if flip { (1.0, far) } else { (far, 1.0) };
+                let to = Extent2d::from_bounds(0.0, 0.0, x, y).unwrap();
+                let (run, by) = n.extended_ruled_within(to).unwrap();
+                let (by, held) = (by.unwrap(), n.extended_ruled_bounded(to).unwrap().1);
+                assert_eq!(run.domain(), to);
+                let h = run.weighted_points().unwrap();
+                for i in 0..sizes.0 {
+                    for j in 0..sizes.1 {
+                        let (r, c) = if flip { (j, i) } else { (i, j) };
+                        let exact = [far * num(r), num(c) / num(across - 1), 0.0];
+                        for ((h, p), x) in (h.get(i, j).unwrap().iter())
+                            .zip(run.points().get(i, j).unwrap())
+                            .zip(exact)
+                        {
+                            assert!((h - w * x).abs() <= held, "{flip} {far}: {h:e} for {x}");
+                            assert!((p - x).abs() <= by, "{flip} {far}: {p:e} for {x}");
+                        }
+                        assert_eq!(h.get(i, j).unwrap()[2], 0.0, "{flip} {far}");
+                    }
+                }
+            }
+        }
     }
 
     /// The unit square `(u, v, 0)` with four equal weights `w` is the same surface at any `w`.

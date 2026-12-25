@@ -34,8 +34,8 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
-    extend_sides_over, extend_sides_over_by, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_ruling, extend_short_of_itself,
+    extend_sides, extend_sides_over, extend_sides_over_by, extended_within, grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -3281,4 +3281,64 @@ fn a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease() {
         to.y_min() < 0.1 && to.y_max() >= 4.0 && to.x_min() <= 1.0,
         "{to:?}"
     );
+}
+
+/// Row `PF7972`: a quarter cylinder's net run on past both its ends keeps one segment a ruling,
+/// so no knot stands where it ended, and is the cylinder within the bound it gives; [`extend`]'s
+/// keeps the old net and a knot at each old end. A net with no ruled direction is run on as
+/// `extend` runs it on, and one asked for nothing past it comes back as it is.
+#[test]
+fn a_ruled_net_is_run_on_without_a_knot_where_it_ended() {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for ([y, z], w) in [([0.0, 11.0], 1.0), ([0.0, 20.0], half), ([9.0, 20.0], 1.0)] {
+        for x in [10.0, 20.0] {
+            points.push([x, y, z]);
+            weights.push(w);
+        }
+    }
+    let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let along = KnotVector::new(1, vec![10.0, 10.0, 20.0, 20.0]).unwrap();
+    let net = Net::new(3, 2, points).unwrap();
+    let weights = Net::new(3, 2, weights).unwrap();
+    let s = NurbsSurface::new(arc, along, net, Some(weights)).unwrap();
+    let s = Surface::Nurbs(Arc::new(s));
+    // along the rulings only: across them the arc itself is continued, at `extend`'s own bound
+    let to = boxed(0.0, -5.4, 1.0, 29.8);
+    let (run, by) = extend_ruling(&s, to).unwrap();
+    let by = by.unwrap();
+    // each ruling keeps its weight, so the bound is a few last places of the points' own size
+    assert!(by < 1e-12, "{by:e}");
+    let knots = |s: &Surface| match s {
+        Surface::Nurbs(n) => n.knot_vector(ParamAxis::V).knots().to_vec(),
+        _ => panic!("not a net"),
+    };
+    assert_eq!(knots(&run), [-5.4, -5.4, 29.8, 29.8]);
+    let old = extend(&s, to).unwrap().surface;
+    assert_eq!(knots(&old), [-5.4, -5.4, 10.0, 20.0, 29.8, 29.8]);
+    let apart = by + extended_within(&s, to).unwrap() + 1e-13;
+    for p in grid(&to) {
+        let q = run.point(p);
+        assert!((q - old.point(p)).length() <= apart, "{p:?}");
+        assert!((q.x - p.y).abs() <= by + 1e-13, "{p:?}");
+        assert!(
+            (hypot(q.y - 9.0, q.z - 11.0) - 9.0).abs() <= by + 1e-13,
+            "{p:?}"
+        );
+    }
+    let inside = boxed(0.2, 11.0, 0.8, 19.0);
+    assert_eq!(extend_ruling(&s, inside).unwrap(), (s, Some(0.0)));
+    let (sheet, to) = (parabola_square(), boxed(-0.5, 0.0, 1.0, 1.5));
+    let (run, by) = extend_ruling(&sheet, to).unwrap();
+    assert_eq!(run, extend(&sheet, to).unwrap().surface);
+    assert_eq!(by, extended_within(&sheet, to));
+}
+
+/// `z = x^2 + y^2` over the unit square, of degree 2 both ways.
+fn parabola_square() -> Surface {
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let (at, sq) = ([0.0, 0.5, 1.0], [0.0, 0.0, 1.0]);
+    let points = (0..9).map(|k| [at[k / 3], at[k % 3], sq[k / 3] + sq[k % 3]]);
+    let net = Net::new(3, 3, points.collect()).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()))
 }

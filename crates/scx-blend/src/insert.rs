@@ -28547,9 +28547,7 @@ impl Insert<'_> {
             return Ok(());
         };
         let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
-        let wide = scx_surface::extend(&own, to)
-            .map_err(|_| bad.clone())?
-            .surface;
+        let (wide, _) = scx_surface::extend_ruling(&own, to).map_err(|_| bad.clone())?;
         match self.grown.iter_mut().find(|g| g.0 == face) {
             Some(g) => g.2 = to,
             None => self.grown.push((face, own, to)),
@@ -28592,11 +28590,61 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Adds to the bounds of the body's own edges on a face grown with its rulings kept whole
+    /// ([`scx_surface::extend_ruling`], row `PF7972`) how far the net moved where the face was: by
+    /// rounding only, and nothing for any other net. An edge that stated it lies on its faces exactly
+    /// is left with no record, which says it is within the body's resolution.
+    fn charge_kept(&mut self) -> Result<(), InsertError> {
+        for (face, own, to) in &self.grown {
+            let face = *face;
+            let ruled = matches!(own, Surface::Nurbs(n) if n.ruling_pairs().is_some());
+            let more = crate::geom::Grown::from_own(own, *to);
+            if !ruled || more == 0.0 {
+                continue;
+            }
+            let Some(old) = self.body.face(face) else {
+                continue;
+            };
+            let mut edges: Vec<EdgeId> = old.uses().map(|u| u.edge().id()).collect();
+            edges.sort_unstable();
+            edges.dedup();
+            let charged = |rec: &Recorded, edge: EdgeId| {
+                further(rec, more).ok_or(InsertError::Unbounded { edge, face })
+            };
+            let bad = InsertError::Loop { face };
+            self.draft
+                .edit_face(face, |r| {
+                    for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if edges.binary_search(&u.edge).is_ok()
+                            && let Some(rec) = u.bound.as_ref()
+                        {
+                            u.bound = Some(charged(rec, u.edge)?);
+                        }
+                    }
+                    Ok::<(), InsertError>(())
+                })
+                .ok_or(bad)??;
+            for id in edges {
+                if let Some(edge) = self.draft.edge_mut(id)
+                    && let Some(rec) = edge.accuracy.as_ref()
+                {
+                    edge.accuracy = if crate::flat::exact_on_its_faces(rec) {
+                        None
+                    } else {
+                        Some(charged(rec, id)?)
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Adds to the bounds of each rib whose end face was grown what they do not hold yet of
     /// its distance from the surface the face ended up on ([`crate::geom::Grown::owed`], row
     /// PF6348): the edge's recorded accuracy and its uses' bounds. A traced cut is accepted
     /// within the approximation tolerance of both surfaces; one past it so is refused.
     fn charge_grown(&mut self) -> Result<(), InsertError> {
+        self.charge_kept()?;
         for (id, face, made) in core::mem::take(&mut self.grown_ribs) {
             let Some((_, own, to)) = self.grown.iter().find(|g| g.0 == face) else {
                 continue;
@@ -28941,9 +28989,7 @@ impl Insert<'_> {
             .iter()
             .find(|x| x.0 == g.face)
             .map_or(&rec.surface, |x| &x.1);
-        let grown = scx_surface::extend(own, g.grown)
-            .map_err(|_| bad.clone())?
-            .surface;
+        let (grown, _) = scx_surface::extend_ruling(own, g.grown).map_err(|_| bad.clone())?;
         let kept = if run == piece { rail } else { piece };
         self.pieces_stand(s, [(kept, &rec.surface), (run, &grown)], budget)?;
         let mut uses = Vec::with_capacity(3);
@@ -29665,12 +29711,21 @@ impl Insert<'_> {
                 if u.edge != x || !leaves {
                     continue;
                 }
-                let (geom, bound) = on_net(
+                // the surface grown at both ends can go round more than once, and then has two
+                // points at one place: the image so far says which one the edge is at
+                // perf: up to one nearest point from a start for each sample of the walk, from there
+                // back to the interval's start; only an edge fitted here
+                let known = known_inside(on, *interval, domain);
+                let mut aim = PcurveAim::within(approx);
+                if let Some((t, at)) = known {
+                    aim = aim.from_known(t, at);
+                }
+                let (geom, bound) = on_net_as(
                     &rec.surface,
                     &curve,
                     *interval,
+                    aim,
                     self.res,
-                    approx,
                     budget,
                     self.stop,
                 )
@@ -36021,6 +36076,41 @@ fn slips(image: impl Fn(f64) -> Point3, curve: &Curve, over: Extent1d, reach: f6
     })
 }
 
+/// A parameter of `over` and the uv the image `on` has there, on the surface as it was before it
+/// was grown, over `domain`: for a fitted image the middle of what `over` has of its own knots;
+/// for an angle, of [`KNOWN`] parameters inside `over` the one deepest in the domain along the
+/// angle's direction. `None` where there is none, or `on` is of another kind.
+fn known_inside(on: &Curve2, over: Extent1d, domain: UvDomain) -> Option<(f64, Point2)> {
+    let axis = match on {
+        Curve2::Nurbs(c) => {
+            let t = over.intersect(c.domain())?.mid();
+            return Some((t, on.point(t)));
+        }
+        Curve2::AngleLine(a) => a.axis(),
+        _ => return None,
+    };
+    let depth = |p: Point2| {
+        let (d, x) = match axis {
+            AngleAxis::U => (domain.u, p.x),
+            AngleAxis::V => (domain.v, p.y),
+        };
+        match d {
+            ParamDomain::Bounded(b) => (x - b.min()).min(b.max() - x),
+            _ => 0.0,
+        }
+    };
+    (1..KNOWN)
+        .map(|i| {
+            let t = over.min() + (over.max() - over.min()) * (f64::from(i) / f64::from(KNOWN));
+            (t, on.point(t))
+        })
+        .filter(|&(_, at)| depth(at) >= 0.0)
+        .max_by(|a, b| depth(a.1).total_cmp(&depth(b.1)))
+}
+
+/// The parameters [`known_inside`] cuts an edge's interval by.
+const KNOWN: u32 = 16;
+
 /// The pcurve of `curve` over `over` on `net` fitted within `tol`, with its recorded bound;
 /// `None` where the fit is refused.
 fn on_net(
@@ -36032,7 +36122,20 @@ fn on_net(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
-    let fit = match spline_pcurve(curve, net, over, PcurveAim::within(tol), res, budget, stop) {
+    on_net_as(net, curve, over, PcurveAim::within(tol), res, budget, stop)
+}
+
+/// [`on_net`], fitted as `aim` asks.
+fn on_net_as(
+    net: &Surface,
+    curve: &Curve,
+    over: Extent1d,
+    aim: PcurveAim,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
+    let fit = match spline_pcurve(curve, net, over, aim, res, budget, stop) {
         Ok(fit) => fit,
         Err(PcurveFitError::Exhausted(x)) => return Some(Err(InsertError::Exhausted(x))),
         Err(PcurveFitError::Stopped) => return Some(Err(InsertError::Stopped)),

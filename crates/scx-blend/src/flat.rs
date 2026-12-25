@@ -1427,7 +1427,7 @@ fn stated_again(
 /// Whether `r` states that its edge lies on its faces' surfaces exactly: a zero measured, given,
 /// or certified against them. Not an unproven one, whose missing proof would be lost with it, or
 /// a certificate of another claim.
-fn exact_on_its_faces(r: &Recorded) -> bool {
+pub(crate) fn exact_on_its_faces(r: &Recorded) -> bool {
     r.stated() == Some(Accuracy::ZERO)
         && match r.basis {
             Basis::Measured | Basis::Stated => true,
