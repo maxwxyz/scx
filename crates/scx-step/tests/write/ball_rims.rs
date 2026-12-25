@@ -230,35 +230,42 @@ fn longest(ex: &Exchange) -> usize {
         .unwrap()
 }
 
-/// One, two and three bores and flats, straight and at a slant to the sphere's axes, wherever its
-/// axis and its seam lie. A cap on the seam and none on a pole is the new form: the face has a
-/// point at the pole along its axis and one bound for each cap, none of them called the outer one,
-/// and no edge twice. Everywhere else the file has the seam. Both are read back as the ball they
-/// were.
+/// Three ways off the coordinate axes, more than 60 degrees apart.
+fn slants() -> [V; 3] {
+    [[1.0, 0.3, 0.2], [-1.0, 0.4, 0.2], [0.2, 1.0, -0.3]].map(unit)
+}
+
 #[test]
-fn a_ball_with_holes_across_its_seam_is_written_with_a_pole_and_its_rims() {
-    let r = 10.5;
-    let (s, t, u) = (
-        unit([1.0, 0.3, 0.2]),
-        unit([-1.0, 0.4, 0.2]),
-        unit([0.2, 1.0, -0.3]),
-    );
-    let cases: [(&str, Vec<Cut>); 8] = [
+fn a_ball_bored_across_its_seam_is_written_with_a_pole_and_its_rims() {
+    in_every_placement(&[
         ("one through", vec![Cut::Through { way: X, r: 3.0 }]),
         ("one", vec![Cut::bore(X, 3.0)]),
-        ("one at a slant", vec![Cut::bore(s, 3.0)]),
         (
             "two",
             vec![Cut::bore(X, 3.0), Cut::bore([-1.0, 0.0, 0.0], 2.0)],
         ),
+    ]);
+}
+
+#[test]
+fn a_ball_bored_at_a_slant_across_its_seam_is_written_with_a_pole_and_its_rims() {
+    let [s, t, u] = slants();
+    in_every_placement(&[
+        ("one", vec![Cut::bore(s, 3.0)]),
         (
-            "three at a slant",
+            "three",
             vec![Cut::bore(s, 3.0), Cut::bore(t, 2.0), Cut::bore(u, 2.5)],
         ),
+    ]);
+}
+
+#[test]
+fn a_ball_with_flats_across_its_seam_is_written_with_a_pole_and_its_rims() {
+    in_every_placement(&[
         ("one flat", vec![Cut::Flat { way: X, at: 6.0 }]),
         (
             "three flats at a slant",
-            [s, t, u].map(|way| Cut::Flat { way, at: 9.0 }).to_vec(),
+            slants().map(|way| Cut::Flat { way, at: 9.0 }).to_vec(),
         ),
         (
             "through and a flat",
@@ -270,13 +277,22 @@ fn a_ball_with_holes_across_its_seam_is_written_with_a_pole_and_its_rims() {
                 Cut::Flat { way: X, at: 8.0 },
             ],
         ),
-    ];
+    ]);
+}
+
+/// Writes a ball with each of `cases` taken off it and reads it back, its sphere's axis and seam
+/// in every one of the [`placements`]. A cap on the seam and none on a pole is the new form: the
+/// face has a point at the pole along its axis and one bound for each cap, none of them called the
+/// outer one, and no edge twice. Everywhere else the file has the seam. Both are read back as the
+/// ball they were.
+fn in_every_placement(cases: &[(&str, Vec<Cut>)]) {
+    let r = 10.5;
     for (name, cuts) in cases {
         let caps: Vec<(V, f64)> = cuts.iter().flat_map(|c| c.caps(r)).collect();
         let mut without = 0;
         for (z, x) in placements() {
             let what = format!("{name}, axis {z:?}, seam {x:?}");
-            let (body, volume, area) = cut_ball(z, x, r, &cuts);
+            let (body, volume, area) = cut_ball(z, x, r, cuts);
             let w = written(&body, "Ball");
             let sphere = body
                 .faces()
