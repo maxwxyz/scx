@@ -1226,7 +1226,7 @@ REPRESENTATION_CONTEXT('',''));
             read_in: BTreeMap::new(),
             steps: core::sync::atomic::AtomicUsize::default(),
         };
-        let (items, warnings) = construction::items(&walk, &ex);
+        let (items, _, warnings) = construction::items(&walk, &ex);
         assert_eq!(items.len(), 1);
         // The representations past the depth, each said once.
         assert_eq!(warnings.len(), MANY);
