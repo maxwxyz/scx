@@ -2,9 +2,12 @@ scx-step: the numbers of user attributes and of PMI records a STEP file states a
 
 Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, all eight points of the issue are done.
 
-Base: `claude/step-validation-meshes` (`f2b7ec3c`, merged in), the fourth of the stack. It also needs #420: `claude/step-attributes-write`, merged in from its next head `claude/step-attributes-write-next` (`ab998e1a`), which has #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
+Base: `claude/step-validation-meshes` (`7f94ccb8`, merged in; its newer head is not, see below), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`79d6d7fc`, merged in), which has #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
 
-not final yet: the whole tests are running on `e8c442442efabd759672dfaa6366b89eeeecd5f1`
+not final yet, head `32f7798d4fb6ae975ddeb78007bb74c3ec22a6f3`. What is missing:
+
+- The newest head of `claude/step-validation-meshes` (`e9125c38`) with `main` (`f61b022f`) in it, and so the rule that no figure without a proved bound is written (PF7143). The merge has one conflict, in `crates/scx-p21/src/units.rs`: `main` (`reading`, the units without a stated size) and #420 (`declared`, `is_bare`, the simple units) both rewrote `factor`. How the two go together is for #420 to settle when it takes over `main`; then this branch merges both.
+- The whole tests after that.
 
 ## What changes and why
 
@@ -20,7 +23,7 @@ A file can state how many user attributes a part has, by what they are on and by
 
 - What counts is what the reader gives. An attribute left out because of a limit is missing, and the number `Differs`. A part with more than 256 attributes needs a higher `attributes::Limits::attributes`.
 - A number is `NotChecked` (`Why::Attribute`, with the attribute) and not a difference where attributes the file may count another way make up for it: those on items of several kinds, on a part the file does not say, on a geometric set CATIA keeps for itself, a material or a note's text written as an attribute, and a whole number written as `NUMERIC_MEASURE`, the older form for real numbers.
-- Attributes on points, curves and surfaces of no body count with the vertices, edges and faces, as section 8 has it.
+- Attributes on points, curves and surfaces of no body count with the vertices, edges and faces, as section 8 has it. A `GEOMETRIC_SET` or `GEOMETRIC_CURVE_SET` goes by what is in it, not by its name.
 - An occurrence's attribute is counted at the assembly in which it is one, also for a use further down (`SPECIFIED_HIGHER_USAGE_OCCURRENCE`).
 - A property that stands alone, without `GENERAL_PROPERTY`, is read as an attribute but not counted: section 5.1 defines attributes by the association.
 - `geometric set user attributes` is not compared. Section 6.3 tells every other system to ignore these sets.
@@ -30,19 +33,20 @@ A file can state how many user attributes a part has, by what they are on and by
 ## Limits
 
 - The numbers are compared, not the names and values of the attributes. The file states no more than numbers.
+- `claude/step-validation-outcomes` and #420 both change `factor` in `crates/scx-p21/src/units.rs` as well. The side of #420 is the right one there: it refuses an unknown prefix too, and reads a simple unit, which has its dimensions first. That is solved in this branch.
 - When #425 is merged, `src/pmi/counts.rs` conflicts: its side is the right one, `Count::of` is public there.
 
 ## Checks
 
-On `e8c44244`:
+On the head `32f7798d`: Clippy of `scx-step` and `scx-p21` as CI has it, the whole tests of `scx-p21` (125 passed) and, of `scx-step`, all `validation` tests with the 33 NIST PMI files, `attributes`, `tessellated` and `write` (334 passed, 0 failed). The rest ran on `e851a9a7`, before the last fixes of the pull requests below and newer heads of #419 and #420 were merged:
 
-- `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings`: passed.
-- `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` and `scx-p21`: RUNNING
+- `cargo xtask lint` and `cargo metadata --locked`: passed.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 1099 passed, 0 failed, 11 ignored (those the crate marks so), in 49 test programs. The crate has no doc tests.
+- Whole tests of `scx-p21`: 124 passed, 0 failed. The whole tests of `scx-mass` passed on `cbf086bc` (214); it was the same.
+- Whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`: 195 passed, 0 failed. `scx-difftest` compiles.
 
 Nine of the 33 NIST files state 42 numbers of attributes: 40 match, the one of geometric sets and the integers of CTC 05 (two whole numbers written as `NUMERIC_MEASURE`) are `NotChecked`. The PMI numbers differ in the files, and by the numbers, that `pmi::counts::check` gives.
 
-On `df275a98`, before the last correction of the box in `claude/step-validation-items`: the whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`, passed, and `scx-difftest` compiles.
-
-Together with #425 (`6a5827bb`), in a trial merge that was not pushed and left out that branch's writer: the four numbers of notes that STC 08 states match, and `validation_attributes` 14 passed.
+An earlier state together with #425 (`6a5827bb`), in a trial merge that was not pushed and left out that branch's writer: the four numbers of notes that STC 08 states match, and `validation_attributes` 14 passed.
 
 One test of #420 changes: `the_file_states_the_numbers_of_its_attributes` lists every property of the file with whole numbers, and an assembly now states its number of children in one of its own. The test passes over that property.
