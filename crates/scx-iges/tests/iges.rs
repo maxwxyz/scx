@@ -1529,15 +1529,23 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
     use scx_nurbs_surface::{Net, NurbsSurface};
     use std::sync::Arc;
 
-    // 2^-1060 keeps a coordinate to 2^-14 mm.
-    for (bits, height) in [(1 << 14, 2e-5), (1 << 14, -3e-5), (1 << 14, 0.0)] {
-        let light = f64::from_bits(bits);
+    // 2^-1060 keeps a coordinate to 2^-14 mm. At 2^35 mm along x, 3e-5 mm is four roundings; the
+    // reader takes no body that far out, so there the file alone is looked at.
+    let light = f64::from_bits(1 << 14);
+    let far = (1_u64 << 35) as f64;
+    for (x, height) in [
+        (0.0, 2e-5),
+        (0.0, -3e-5),
+        (0.0, 0.0),
+        (far, 2e-5),
+        (far, -3e-5),
+    ] {
         let knots = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
         let net = [
-            [0.0, 0.0, 0.0],
-            [0.0, 10.0, 0.0],
-            [10.0, 0.0, 0.0],
-            [10.0, 10.0, height],
+            [x, 0.0, 0.0],
+            [x, 10.0, 0.0],
+            [x + 10.0, 0.0, 0.0],
+            [x + 10.0, 10.0, height],
         ];
         let points = Net::new(2, 2, net.to_vec()).unwrap();
         let weights = Net::new(2, 2, vec![light; 4]).unwrap();
@@ -1545,7 +1553,7 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
         let s = NurbsSurface::new(one(), one(), points, Some(weights)).unwrap();
         let sheet = run(|cx| scx_make::nurbs_sheet(s, None, cx)).unwrap().body;
 
-        let block = block([0.0; 3], [5.0; 3]);
+        let block = block([x, 0.0, 0.0], [5.0; 3]);
         let on = |p: Point3| p.y == 0.0 && p.z == 0.0;
         let mut edges = block.edges();
         let edge = edges.find(|e| on(e.start().point()) && on(e.end().point()));
@@ -1569,11 +1577,13 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
             for p in curves.iter().chain(&surfaces) {
                 let off = |v: &V| (0..3).map(|i| (p[i] - v[i]).abs()).fold(0.0, f64::max);
                 let off = vertices.iter().map(off).fold(f64::INFINITY, f64::min);
-                assert!(off <= says, "{height}: {off} mm, {says} stated");
+                assert!(off <= says, "{x} {height}: {off} mm, {says} stated");
             }
-            let back = import_text(&text);
-            assert_eq!(back.len(), 1);
-            close(surface_area(&back[0].1), surface_area(body), 1e-9);
+            if x == 0.0 {
+                let back = import_text(&text);
+                assert_eq!(back.len(), 1);
+                close(surface_area(&back[0].1), surface_area(body), 1e-9);
+            }
         }
     }
 }

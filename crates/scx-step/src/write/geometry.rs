@@ -61,7 +61,9 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
 }
 
 /// The control points `P` of a rational spline as its points are evaluated, or `None` where they
-/// are that already: to four roundings of the largest coordinate among them.
+/// are that already: each coordinate to four roundings of itself, twice what a product and a
+/// quotient that keep their digits are off. It is asked of every coordinate alone: beside one of
+/// 2^35 mm, 2e-5 mm is a rounding, and it may still be what a product of little weight lost.
 ///
 /// The kernel keeps `P` and the rounded products `H = w P`, and evaluates from `H`. With little
 /// weight a product runs out of digits, and `H / w` is any distance from `P`: 2e-5 mm at a
@@ -69,7 +71,7 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
 /// off its own vertices and with another area than it states, so there `H / w` is written (as
 /// the pin writes every point).
 fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Option<Vec<[f64; 3]>> {
-    let rounding = 4.0 * f64::EPSILON * largest(points.iter());
+    const ROUNDINGS: f64 = 4.0 * f64::EPSILON;
     let mut moved = false;
     let of = points.iter().zip(weighted).zip(weights);
     let points = of
@@ -77,7 +79,7 @@ fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Opt
             let mut p = *p;
             for (p, h) in p.iter_mut().zip(h) {
                 let q = h / w;
-                if (q - *p).abs() > rounding {
+                if (q - *p).abs() > ROUNDINGS * p.abs() {
                     *p = q;
                     moved = true;
                 }
@@ -519,6 +521,47 @@ mod tests {
         assert_eq!(of(&lost, light), Some(kept.to_vec()));
         let near = of(&[[5.0, 0.4, 0.6]], least);
         assert_eq!(near, Some(vec![[5.0, 0.0, 1.0]]));
+    }
+
+    /// What a coordinate lost is found beside one of any size, on each axis, in a curve and in a
+    /// surface: next to 2^35 mm, 3e-5 mm is less than four roundings (t2, 1304E). The products with 2^35 and 2^35 + 5 are exact.
+    #[test]
+    fn a_far_coordinate_hides_no_loss_in_another() {
+        let light = f64::from_bits(1 << 14);
+        let far = f64::from_bits((1023 + 35) << 52);
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        for height in [2e-5, -3e-5] {
+            for (along, up) in [(0, 2), (1, 0), (2, 1), (0, 1), (1, 2), (2, 0)] {
+                let across = 3 - along - up;
+                let point = |x: f64, y: f64, z: f64| {
+                    let mut p = [0.0; 3];
+                    (p[along], p[across], p[up]) = (x, y, z);
+                    p
+                };
+                let ends = |z: f64| vec![point(far, 0.0, z), point(far + 5.0, 0.0, z)];
+                let n = NurbsCurve::new(knots(), ends(height), Some(vec![light; 2])).unwrap();
+                assert_eq!(n.point(1.0, Approach::Below).unwrap(), ends(0.0)[1]);
+                let c = curve(&Curve::Nurbs(Arc::new(n))).unwrap();
+                let g::Curve::BSpline(b) = &c else {
+                    panic!("{c:?}")
+                };
+                assert_eq!(b.points, ends(0.0), "{height} {along} {up}");
+                assert_eq!(b.weights, Some(vec![1.0; 2]));
+
+                let net = |z: f64| {
+                    let row = |x: f64| [point(x, 0.0, 0.0), point(x, 10.0, z)];
+                    [row(far), row(far + 5.0)].concat()
+                };
+                let points = Net::new(2, 2, net(height)).unwrap();
+                let weights = Net::new(2, 2, vec![light; 4]).unwrap();
+                let n = NurbsSurface::new(knots(), knots(), points, Some(weights)).unwrap();
+                let written = surface(&Surface::Nurbs(Arc::new(n))).unwrap();
+                let g::Surface::BSpline(b) = &written else {
+                    panic!("{written:?}")
+                };
+                assert_eq!(b.points.concat(), net(0.0), "{height} {along} {up}");
+            }
+        }
     }
 
     /// Weights a product loses digits with are written times a power of two, each its own part of
