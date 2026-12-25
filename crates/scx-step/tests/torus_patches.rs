@@ -483,3 +483,25 @@ fn a_ring_whose_rest_is_the_patch_again_is_refused_by_name() {
         assert_eq!(imp.unbuilt[0].why.name(), "step_folded_faces", "{proofs:?}");
     }
 }
+
+/// On a spindle torus, its tube wider than its ring, the rest round a patch is not found: refused
+/// by name in either mode, exact edges or not. Under Sample it came in as a solid of no volume.
+#[test]
+fn a_spindle_torus_as_a_patch_and_the_rest_is_refused_by_name() {
+    for off in [0.0, 1e-3] {
+        let patches = &[[20.0, 80.0, -20.0, 50.0]];
+        let spindle = Ring {
+            major: 3.0,
+            minor: 5.0,
+            patches,
+            off,
+            ..RING
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let imp = read(&spindle.text(), proofs);
+            assert!(imp.built.is_empty(), "{off} {proofs:?}");
+            let why = &imp.unbuilt[0].why;
+            assert_eq!(why.name(), "step_folded_faces", "{off} {proofs:?}: {why}");
+        }
+    }
+}
