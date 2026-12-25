@@ -2,8 +2,11 @@
 // adapter (`kernel-solidcore` `step_out/pmi.rs` and `step_in/pmi.rs`). Apache-2.0.
 //! One part's PMI: its records together, and the step from one kind of item to another.
 
+use std::collections::BTreeSet;
+
 use super::datum::Datum;
 use super::dimension::{Dimension, Measured};
+use super::general::General;
 use super::note::{Note, NoteOn};
 use super::standard::Standard;
 use super::target::{Target, TargetKind};
@@ -24,6 +27,16 @@ pub struct Pmi<I> {
     pub targets: Vec<Target<I>>,
     /// Its text notes.
     pub notes: Vec<Note<I>>,
+    /// The general tolerances of its dimensions.
+    pub general: Vec<General>,
+    /// The geometric tolerances of the whole part (all over): as [`Self::tolerances`], but with
+    /// no items.
+    pub overall: Vec<Tolerance<I>>,
+    /// The geometric tolerances of every face that none of [`Self::tolerances`], nor a frame below
+    /// one of [`Self::overall`], names ("unless otherwise specified"): as those, their items the
+    /// faces. A writer collects them where a
+    /// record has none.
+    pub unspecified: Vec<Tolerance<I>>,
 }
 
 impl<I> Default for Pmi<I> {
@@ -35,6 +48,9 @@ impl<I> Default for Pmi<I> {
             tolerances: Vec::new(),
             targets: Vec::new(),
             notes: Vec::new(),
+            general: Vec::new(),
+            overall: Vec::new(),
+            unspecified: Vec::new(),
         }
     }
 }
@@ -52,6 +68,12 @@ pub enum Record {
     Target(usize),
     /// A text note.
     Note(usize),
+    /// A general tolerance.
+    General(usize),
+    /// A geometric tolerance of the whole part.
+    Overall(usize),
+    /// A geometric tolerance of the faces without one of their own.
+    Unspecified(usize),
 }
 
 impl<I> Pmi<I> {
@@ -63,6 +85,9 @@ impl<I> Pmi<I> {
             && self.tolerances.is_empty()
             && self.targets.is_empty()
             && self.notes.is_empty()
+            && self.general.is_empty()
+            && self.overall.is_empty()
+            && self.unspecified.is_empty()
     }
 
     /// Each record with each item replaced by what `f` makes of it (none, one or several);
@@ -76,6 +101,7 @@ impl<I> Pmi<I> {
     ) -> (Pmi<J>, Vec<(Record, X)>) {
         let mut out = Pmi {
             standard: self.standard,
+            general: self.general.clone(),
             ..Pmi::default()
         };
         let mut left = Vec::new();
@@ -161,6 +187,18 @@ impl<I> Pmi<I> {
                 Err(x) => left.push((Record::Target(k), x)),
             }
         }
+        for (k, t) in self.overall.iter().enumerate() {
+            match t.map(&mut all) {
+                Ok(t) => out.overall.push(t),
+                Err(x) => left.push((Record::Overall(k), x)),
+            }
+        }
+        for (k, t) in self.unspecified.iter().enumerate() {
+            match t.map(&mut all) {
+                Ok(t) => out.unspecified.push(t),
+                Err(x) => left.push((Record::Unspecified(k), x)),
+            }
+        }
         let moved = Moved::new(&left);
         for (k, n) in self.notes.iter().enumerate() {
             let on = match &n.on {
@@ -177,6 +215,75 @@ impl<I> Pmi<I> {
             }
         }
         (out, left)
+    }
+}
+
+/// How the items of a tolerance of [`Pmi::unspecified`] differ from what they should be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unspecified<I> {
+    /// The faces it should have and does not: they are left without a tolerance. A frame below
+    /// it may be for some of them alone.
+    pub missing: Vec<I>,
+    /// Those that it or a frame below it has and another tolerance names, or that one of its
+    /// frames names more than once.
+    pub twice: Vec<I>,
+}
+
+impl<I> Unspecified<I> {
+    /// Whether the items are what they should be.
+    #[must_use]
+    pub fn is_right(&self) -> bool {
+        self.missing.is_empty() && self.twice.is_empty()
+    }
+}
+
+impl<I: Ord + Clone> Pmi<I> {
+    /// Those of the part's `faces` that no tolerance of [`Self::tolerances`], nor a frame below one
+    /// of [`Self::overall`], names, whatever its kind, in order and each once.
+    #[must_use]
+    pub fn untoleranced(&self, faces: &[I]) -> Vec<I> {
+        let named = self.toleranced();
+        let faces: BTreeSet<&I> = faces.iter().collect();
+        faces
+            .into_iter()
+            .filter(|f| !named.contains(f))
+            .cloned()
+            .collect()
+    }
+
+    /// Each of [`Self::unspecified`] held against the part's `faces`.
+    #[must_use]
+    pub fn check_unspecified(&self, faces: &[I]) -> Vec<Unspecified<I>> {
+        let named = self.toleranced();
+        let want = self.untoleranced(faces);
+        let check = |t: &Tolerance<I>| {
+            let mut twice = BTreeSet::new();
+            for frame in t.frames() {
+                let mut has = BTreeSet::new();
+                for item in &frame.items {
+                    if !has.insert(item) || named.contains(item) {
+                        twice.insert(item);
+                    }
+                }
+            }
+            let has: BTreeSet<&I> = t.items.iter().collect();
+            Unspecified {
+                missing: want.iter().filter(|f| !has.contains(f)).cloned().collect(),
+                twice: twice.into_iter().cloned().collect(),
+            }
+        };
+        self.unspecified.iter().map(check).collect()
+    }
+
+    /// The items of the tolerances of features and of the frames below them, and of those below a
+    /// tolerance of the whole part, which itself has none.
+    fn toleranced(&self) -> BTreeSet<&I> {
+        self.tolerances
+            .iter()
+            .chain(&self.overall)
+            .flat_map(Tolerance::frames)
+            .flat_map(|t| &t.items)
+            .collect()
     }
 }
 
@@ -208,13 +315,16 @@ impl<X: Clone> Moved<X> {
             Record::Dimension(k) => Record::Dimension(k - gone(Record::Dimension(0))),
             Record::Tolerance(k) => Record::Tolerance(k - gone(Record::Tolerance(0))),
             Record::Target(k) => Record::Target(k - gone(Record::Target(0))),
-            Record::Note(_) => record,
+            Record::Overall(k) => Record::Overall(k - gone(Record::Overall(0))),
+            Record::Unspecified(k) => Record::Unspecified(k - gone(Record::Unspecified(0))),
+            Record::Note(_) | Record::General(_) => record,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tolerance::{ToleranceKind, Zone};
     use super::*;
 
     /// A note keeps to its record where records before it are left out, goes with the record's
@@ -278,5 +388,62 @@ mod tests {
         assert_eq!(pmi.counts()[0].1, 1);
         assert_eq!(pmi.notes[0].lines.len(), 2);
         assert_eq!(pmi.notes[0].text(), "a\nb");
+    }
+
+    /// The check of a general tolerance: every face without a tolerance, of any frame, once.
+    #[test]
+    fn a_face_missing_or_named_twice_is_reported() {
+        let tolerance = |items: Vec<u8>, lower: Vec<Tolerance<u8>>| Tolerance {
+            kind: ToleranceKind::Flatness,
+            name: String::new(),
+            value_mm: 0.1,
+            zone: Zone::Width,
+            material: None,
+            datums: Vec::new(),
+            items,
+            lower,
+        };
+        let pmi = Pmi {
+            tolerances: vec![tolerance(vec![1], vec![tolerance(vec![2], vec![])])],
+            unspecified: vec![
+                tolerance(vec![3, 4, 5], vec![]),
+                tolerance(vec![2, 3, 3], vec![]),
+            ],
+            ..Pmi::default()
+        };
+        let faces = [5, 4, 3, 2, 1, 1];
+        assert_eq!(pmi.untoleranced(&faces), [3, 4, 5]);
+        let [right, wrong] = &pmi.check_unspecified(&faces)[..] else {
+            panic!()
+        };
+        assert!(right.is_right());
+        assert_eq!(
+            (&wrong.missing[..], &wrong.twice[..]),
+            (&[4, 5][..], &[2, 3][..])
+        );
+        assert_eq!(pmi.counts()[3].1, 4);
+        // A frame below: some of the faces, but none that has a tolerance, and none twice.
+        let below = |items: Vec<u8>| Pmi {
+            unspecified: vec![tolerance(vec![3, 4, 5], vec![tolerance(items, vec![])])],
+            ..pmi.clone()
+        };
+        let [right] = &below(vec![4, 5]).check_unspecified(&faces)[..] else {
+            panic!()
+        };
+        assert!(right.is_right());
+        let [wrong] = &below(vec![1, 3, 4, 4]).check_unspecified(&faces)[..] else {
+            panic!()
+        };
+        assert_eq!(
+            (&wrong.missing[..], &wrong.twice[..]),
+            (&[][..], &[1, 4][..])
+        );
+        // One below a tolerance of the whole part names its face.
+        let pmi = Pmi {
+            overall: vec![tolerance(vec![], vec![tolerance(vec![4], vec![])])],
+            ..pmi
+        };
+        assert_eq!(pmi.untoleranced(&faces), [3, 5]);
+        assert_eq!(pmi.check_unspecified(&faces)[0].twice, [4]);
     }
 }

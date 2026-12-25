@@ -115,7 +115,8 @@ pub struct Tolerance<I> {
     pub material: Option<Material>,
     /// Primary, secondary and tertiary, as many as it has.
     pub datums: Vec<Compartment>,
-    /// The toleranced items, at least one.
+    /// The toleranced items, at least one; none for a tolerance of the whole part
+    /// ([`Pmi::overall`](super::Pmi::overall)).
     pub items: Vec<I>,
     /// The frames below this one in a composite tolerance (RP 4.1 §6.9.9, ASME Y14.5 composite
     /// position and profile): each is related to this frame as its lower frame, with its own

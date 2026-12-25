@@ -688,7 +688,7 @@ The records read stay (102 datums, 262 dimensions, 348 tolerances, 21 targets), 
 entities skipped before: 12 centres of several faces, 5 without a value, 4 without an item.
 
 Not named: the description text of a tolerance (stc_07 has 7 such as `4 COPLANAR SURFACES`), the
-angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4.1 §4.1, §6.3),
+angle selection of an `ANGULAR_LOCATION`,
 the qualification of a limit (`MEASURE_QUALIFICATION`), annotations outside a callout (the
 tessellated ones of the ftc_08 `-tg` file), an affected plane whose relationship leads from the
 plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s or
@@ -772,6 +772,48 @@ files made in the tests check this.
 
 Tests: the unit tests of `symbol.rs` (the examples that keep to the rules, every designator, lay
 and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
+
+## Slice 15: general tolerances (12-24, issue 425)
+
+- **Of the dimensions** (RP 4.1 §4.1, Figure 3; ISO/TS 10303-1052). `Pmi::general: Vec<General>`:
+  the document with the values (`ISO 2768-1`), the class that applies (`m`) and the values as
+  `Cell`s, each for a range of sizes, a number of decimal places or of significant digits, with
+  the deviations of a length or an angle. Written as an unnamed property of the part's shape, a
+  `default tolerances` representation with the `tolerance class`, a `DEFAULT_TOLERANCE_TABLE`
+  that a `general tolerance definition` relates to it (the table first, its rule WR2), and the
+  standard as a document applied to the property. The figure's own case, every value to three
+  decimal places, is a cell without deviations (`General::decimals`); the module's rules WR3 and
+  WR4, as of 2014, ask a cell for more than the figure gives, and the practice is followed. The
+  reader takes the table on the property itself and either order of the relationship. One that
+  cannot be read whole is skipped whole: half a table would give a dimension the wrong tolerance.
+- **Of the whole part** (RP 4.1 §6.3, "applies to all surfaces"). `Pmi::overall:
+  Vec<Tolerance<I>>`, geometric tolerances without items, on the `PRODUCT_DEFINITION_SHAPE`.
+  They were skipped as `NoItems`. They are in a list of their own because every record of
+  `Pmi::tolerances` has an item. Counted with the geometric tolerances; no affected area is
+  stated.
+- **"Unless otherwise specified"** (RP 4.1 §6.3). `Pmi::unspecified: Vec<Tolerance<I>>`: the
+  writer collects the faces that no tolerance of `Pmi::tolerances` names into a
+  `COMPOSITE_GROUP_SHAPE_ASPECT`, an aspect for each; items given are written as they are.
+  `check_unspecified` holds them against the part's imported bodies and reports a face that is missing
+  or named twice. The practice leaves out a face with a tolerance *of the same type*; the issue,
+  one with any, which is what is built: a box with a flatness on one face has a profile for the
+  other 5. The practice gives the group no mark, so the writer names it `unless otherwise
+  specified`; another system's group reads as a tolerance of its faces.
+- **Left out of a file** with their datum, as other tolerances (`Pmi::unspecified` and `overall`
+  rest on one too). A face whose own tolerance was left out stays out of the group: a general
+  tolerance would replace what was asked of it. Their validation properties need edition 2 of
+  AP242, as a tolerance's do (D153); the table and its class do not.
+- **Refused:** `step_pmi_general_empty`, `step_pmi_general_cell` (a range or deviations not finite
+  and in order, or none where needed), `step_pmi_overall_items`. New skip: `TooManyTolerances`.
+
+The two NIST tolerances of a whole part read: ftc_07 (a profile of 0.06 in) and ftc_10 (1.5 mm).
+In all 714 of 731 records read. No NIST file has a table of general tolerances, so files made in
+the tests check that part.
+
+Tests: `crates/scx-step/tests/write/general.rs`; for slices 13 to 15 together,
+`crates/scx-step/tests/write/assembly.rs` (two parts of one shape, one placed twice and turned,
+each with its own notes, symbol and general tolerances); the NIST census counts the tolerances of a whole
+part beside the others.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

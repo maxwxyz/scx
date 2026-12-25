@@ -956,6 +956,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         }
         // The notes are read since: none is skipped.
         found.counted[0] = got.parts.iter().map(|p| p.pmi.notes.len()).sum();
+        // The tolerances of a whole part name no items: they are read since, not skipped.
+        found.skipped[3] = got.parts.iter().map(|p| p.pmi.overall.len()).sum();
         for s in &got.skipped {
             match &s.why {
                 Skip::Callouts(n) => found.counted[1] += n,

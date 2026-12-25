@@ -151,7 +151,10 @@ impl Reader<'_> {
         }
         let mut on = Records::new();
         for (&shape, (_, ids)) in &*parts {
-            on.extend(ids.records().into_iter().map(|(id, r)| (id, (shape, r))));
+            // A general tolerance is a property, and no property is on another.
+            let records = ids.records().into_iter();
+            let records = records.filter(|(_, r)| !matches!(r, Record::General(_)));
+            on.extend(records.map(|(id, r)| (id, (shape, r))));
         }
         let mut notes = self.gather_notes(on);
         for (id, definition) in found {

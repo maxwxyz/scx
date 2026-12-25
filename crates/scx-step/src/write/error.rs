@@ -182,10 +182,18 @@ pub enum PmiCause {
     },
     /// A text note with no text.
     NoteText,
-    /// A text note on a record the part does not have, or on another note.
+    /// A text note on a record the part does not have, on another note or on a general tolerance,
+    /// which is a property as a note is.
     NoteRecord,
     /// A text note on a record that was left out.
     RecordLeftOut,
+    /// A general tolerance with no standard, class or value.
+    GeneralEmpty,
+    /// A value of a general tolerance whose sizes or deviations are not finite and in order, or
+    /// that has no deviations where they are needed.
+    GeneralCell,
+    /// A tolerance of the whole part given items.
+    OverallItems,
 }
 
 impl PmiCause {
@@ -223,6 +231,9 @@ impl PmiCause {
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
             Self::RecordLeftOut => "step_pmi_record_left_out",
+            Self::GeneralEmpty => "step_pmi_general_empty",
+            Self::GeneralCell => "step_pmi_general_cell",
+            Self::OverallItems => "step_pmi_overall_items",
         }
     }
 }
@@ -303,6 +314,11 @@ impl fmt::Display for PmiCause {
             Self::NoteText => f.write_str("a note has no text"),
             Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
             Self::RecordLeftOut => f.write_str("the record the note is on was left out"),
+            Self::GeneralEmpty => f.write_str("a general tolerance says nothing"),
+            Self::GeneralCell => {
+                f.write_str("a general tolerance's sizes or deviations are not a range")
+            }
+            Self::OverallItems => f.write_str("a tolerance of the whole part names items"),
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
                 write!(f, "a datum target of its datum `{letters}` was left out")
@@ -656,6 +672,9 @@ const fn record_words(record: Record) -> (&'static str, usize) {
         Record::Tolerance(k) => ("tolerance", k),
         Record::Target(k) => ("datum target", k),
         Record::Note(k) => ("note", k),
+        Record::General(k) => ("general tolerance", k),
+        Record::Overall(k) => ("tolerance of the whole part", k),
+        Record::Unspecified(k) => ("tolerance unless otherwise specified", k),
     }
 }
 
@@ -762,6 +781,9 @@ impl scx_brep::Located for PmiCause {
             | Self::NoteText
             | Self::NoteRecord
             | Self::RecordLeftOut
+            | Self::GeneralEmpty
+            | Self::GeneralCell
+            | Self::OverallItems
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. }
             | Self::NoTargetLeft { .. } => Vec::new(),

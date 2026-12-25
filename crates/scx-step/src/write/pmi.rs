@@ -6,6 +6,7 @@
 //! [`check`] and the file's edition say of each, so what is below writes records that passed.
 
 mod check;
+mod general;
 mod notes;
 mod records;
 
@@ -28,7 +29,7 @@ use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::counts::{Count, of_notes};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, NoteOn, On, Record,
-    Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
+    Standard, Target, TargetKind, TargetShape, Tolerance, UNSPECIFIED, Zone,
 };
 
 pub(crate) use check::check;
@@ -199,7 +200,19 @@ pub(crate) fn write(
         out.target(k, t).map_err(|e| e.into_write(fail))?;
     }
     for &(k, t) in &records.tolerances {
-        out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
+        out.tolerance(Record::Tolerance(k), t)
+            .map_err(|e| e.into_write(fail))?;
+    }
+    for &(k, t) in &records.overall {
+        out.tolerance(Record::Overall(k), t)
+            .map_err(|e| e.into_write(fail))?;
+    }
+    for &(k, t) in &records.unspecified {
+        out.tolerance(Record::Unspecified(k), &filled(t, &records.rest))
+            .map_err(|e| e.into_write(fail))?;
+    }
+    for &(k, g) in &records.general {
+        out.general(k, g).map_err(|e| e.into_write(fail))?;
     }
     let of: BTreeMap<Record, u64> = out.done.entities.iter().copied().collect();
     for &(k, n) in &records.notes {
@@ -232,7 +245,7 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
     let targets = records.targets.iter().flat_map(|t| match &t.1.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
     });
-    let mut frames: Vec<&Tolerance<On>> = records.tolerances.iter().map(|t| t.1).collect();
+    let mut frames: Vec<&Tolerance<On>> = records.every_tolerance().map(|t| t.1).collect();
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
@@ -256,6 +269,16 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
             _ => {}
         }
     }
+    out
+}
+
+/// `t` with the items `rest` for each frame that has none.
+fn filled(t: &Tolerance<On>, rest: &[On]) -> Tolerance<On> {
+    let mut out = t.clone();
+    if out.items.is_empty() {
+        out.items = rest.to_vec();
+    }
+    out.lower = t.lower.iter().map(|l| filled(l, rest)).collect();
     out
 }
 
@@ -375,6 +398,23 @@ impl Out<'_, '_, '_> {
         let aspect = self.add("SHAPE_ASPECT", p)?;
         self.usages(rec, aspect, items)?;
         Ok(aspect)
+    }
+
+    /// The group of the faces without a tolerance of their own, an aspect for each (RP 4.1 §6.3,
+    /// §6.4).
+    fn group(&mut self, rec: Record, items: &[On]) -> R<u64> {
+        let p = vec![
+            s(UNSPECIFIED),
+            s("multiple elements"),
+            r(self.at.pds),
+            logical(true),
+        ];
+        let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
+        for on in items {
+            let member = self.aspect(rec, &[*on])?;
+            self.relate(group, member)?;
+        }
+        Ok(group)
     }
 
     /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, and
@@ -571,14 +611,14 @@ impl Out<'_, '_, '_> {
         let Some(standard) = standard else {
             return Ok(());
         };
+        self.document(standard.product(), standard.edition(), gdt)
+    }
+
+    /// Applies the standard `product`, or its `edition`, to `on` as a mandatory document.
+    fn document(&mut self, product_id: &str, edition: Option<&str>, on: u64) -> R<()> {
         let product = self.shared(
             "PRODUCT",
-            vec![
-                s(standard.product()),
-                s(""),
-                Param::Unset,
-                refs(&[self.at.pctx]),
-            ],
+            vec![s(product_id), s(""), Param::Unset, refs(&[self.at.pctx])],
         )?;
         self.shared(
             "PRODUCT_RELATED_PRODUCT_CATEGORY",
@@ -586,7 +626,7 @@ impl Out<'_, '_, '_> {
         )?;
         // ISO's document is its product; ASME's an edition, a formation of it. The document's
         // type follows (document_product_equivalence WR2, WR3).
-        let (related, kind) = match standard.edition() {
+        let (related, kind) = match edition {
             Some(edition) => (
                 self.shared(
                     "PRODUCT_DEFINITION_FORMATION",
@@ -598,7 +638,7 @@ impl Out<'_, '_, '_> {
         };
         let kind = self.shared("DOCUMENT_TYPE", vec![s(kind)])?;
         // Named by its edition or product, so that two standards are two documents.
-        let id = standard.edition().unwrap_or_else(|| standard.product());
+        let id = edition.unwrap_or(product_id);
         let document = self.shared("DOCUMENT", vec![s(id), s(""), Param::Unset, r(kind)])?;
         self.shared(
             "DOCUMENT_PRODUCT_EQUIVALENCE",
@@ -606,7 +646,7 @@ impl Out<'_, '_, '_> {
         )?;
         let applied = self.add(
             "APPLIED_DOCUMENT_REFERENCE",
-            vec![r(document), s(""), refs(&[gdt])],
+            vec![r(document), s(""), refs(&[on])],
         )?;
         let mandatory = self.shared("OBJECT_ROLE", vec![s("mandatory"), Param::Unset])?;
         self.add("ROLE_ASSOCIATION", vec![r(mandatory), r(applied)])?;
@@ -789,8 +829,7 @@ impl Out<'_, '_, '_> {
 
     /// A geometric tolerance and the frames below it (RP 4.1 §6.9.9): each frame is a
     /// tolerance of its own, related to the frame above by a `composite` relationship.
-    fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
-        let rec = Record::Tolerance(k);
+    fn tolerance(&mut self, rec: Record, t: &Tolerance<On>) -> R<()> {
         let upper = self.frame(rec, t)?;
         self.done.entities.push((rec, upper));
         // Each frame is written before its frames below, so a relationship names both.
@@ -810,7 +849,12 @@ impl Out<'_, '_, '_> {
 
     /// One frame: a geometric tolerance with its zone and validation property.
     fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
-        let aspect = self.aspect(rec, &t.items)?;
+        // One of the whole part is on its shape itself (RP 4.1 §6.3).
+        let aspect = match rec {
+            Record::Overall(_) if t.items.is_empty() => self.at.pds,
+            Record::Unspecified(_) => self.group(rec, &t.items)?,
+            _ => self.aspect(rec, &t.items)?,
+        };
         let mm = self.at.mm;
         let magnitude = self.add(
             "LENGTH_MEASURE_WITH_UNIT",
@@ -1121,7 +1165,7 @@ pub(crate) fn checks(
         }
     }
     // A tolerance's always states its datum references, `none` where it has none.
-    on.extend(records.tolerances.iter().map(|t| Record::Tolerance(t.0)));
+    on.extend(records.every_tolerance().map(|t| t.0));
     Checks {
         sizes,
         on,

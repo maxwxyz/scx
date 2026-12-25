@@ -104,7 +104,8 @@ impl<I> Pmi<I> {
     #[must_use]
     pub fn counts(&self) -> [(Count, u64); 7] {
         let dimensions: Vec<_> = self.dimensions.iter().collect();
-        let tolerances: Vec<_> = self.tolerances.iter().collect();
+        let general = self.overall.iter().chain(&self.unspecified);
+        let tolerances: Vec<_> = self.tolerances.iter().chain(general).collect();
         of_records(
             self.datums.len(),
             &dimensions,
@@ -401,7 +402,10 @@ impl Reader<'_> {
         // A size on a datum feature is both.
         const SIZE_DATUM: &[Count] = &[Count::Sizes, Count::Datums, Count::DatumFeatures];
         const LOCATION_DATUM: &[Count] = &[Count::Locations, Count::Datums, Count::DatumFeatures];
-        let aspect_shape = |a: Option<u64>| a.and_then(|a| self.shape(a)).unwrap_or(0);
+        let aspect_shape = |a: Option<u64>| {
+            let part = a.filter(|a| self.is_part_shape(*a));
+            part.or_else(|| self.shape(a?)).unwrap_or(0)
+        };
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))

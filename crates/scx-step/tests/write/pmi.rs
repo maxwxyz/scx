@@ -90,7 +90,7 @@ fn pin(x: f64) -> Brep {
     .body
 }
 
-fn tol(
+pub(super) fn tol(
     kind: ToleranceKind,
     name: &str,
     value_mm: f64,
@@ -116,7 +116,7 @@ fn to(letters: &str, material: Option<Material>) -> Compartment {
     one(letters, material).into()
 }
 
-fn one(letters: &str, material: Option<Material>) -> DatumRef {
+pub(super) fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
         letters: letters.into(),
         material,
@@ -1784,7 +1784,12 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
                 .iter()
                 .filter(|s| class(ex.get(s.entity).unwrap()) == Some(c))
                 .count();
-            assert_eq!(read + skipped, census, "{name} {c:?}");
+            // A tolerance of the whole part is in a list of its own.
+            let overall: usize = match c {
+                Class::Tolerance => got.parts.iter().map(|p| p.pmi.overall.len()).sum(),
+                _ => 0,
+            };
+            assert_eq!(read + overall + skipped, census, "{name} {c:?}");
             got_read[c as usize] = read;
             line.push_str(&format!(" {c:?} {read}/{census}"));
         }
