@@ -2705,3 +2705,85 @@ fn a_foot_off_its_plane_across_a_line_has_a_length() {
         );
     }
 }
+
+/// Row PF7444: a section's length to a foot that is its start but for rounding, in any
+/// direction: no more than that rounding, and never no length. Off along the cylinder's normal
+/// the chord is square to the section and the walk along it has no step (the chamfer of 4 round
+/// a hole's rim 12 up over a round of 10, whose foot stands on the round's seam, was refused).
+/// At any size, far from the origin, and by the origin of a cylinder whose axis is far from it.
+/// Past the rounding, in the section, the length is the arc's.
+#[test]
+fn a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds() {
+    use scx_num::frame::Sense;
+
+    let [x, y, z] = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    for (r, at) in [
+        (10.0, Vec3::ZERO),
+        (1e-3, Vec3::ZERO),
+        (1e5, Vec3::ZERO),
+        (10.0, Vec3::new(-3e6, 2e6, 5e6)),
+        // the foot is within a millimetre of the origin, the axis 1e6 off
+        (1e6, Vec3::new(-1e6, 0.5, 0.5)),
+    ] {
+        let f = Frame::new(Point3::ORIGIN + at, z, x).unwrap();
+        let cyl = crate::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+        let exact = Surface::Cylinder(cyl);
+        let over = scx_num::extent2d::Extent2d::from_bounds(-r, -r, r, r).unwrap();
+        let net = exact.to_nurbs(&over).unwrap();
+        let uv = cyl.invert(Point3::ORIGIN + at + x * r, None).foot().at;
+        let ulps = 4.0 * f64::EPSILON * (r + at.length());
+        for s in [exact, Surface::Nurbs(Arc::new(net))] {
+            let what = format!("r {r}, at {at:?}, net {}", matches!(s, Surface::Nurbs(_)));
+            let foot = s.jet::<0>(uv, [Approach::Above; 2]).get(0, 0).unwrap();
+            for off in [Vec3::ZERO, x, -x, y, -y, z, -z, x + y, z - x] {
+                let from = foot + off * ulps;
+                let got = super::alone(|work| super::section_arc(&s, from, z, from, uv, work));
+                let got = got.unwrap_or_else(|| panic!("{what}, {off:?}: no length"));
+                assert!(
+                    (0.0..=2.0 * ulps).contains(&got),
+                    "{what}, {off:?}: {got:e}"
+                );
+            }
+            // a leg of a thousandth of the radius, all of it past any rounding here
+            let (sin, cos) = (sin(1e-3), scx_num::fmath::cos(1e-3));
+            let from = at + (x * cos - y * sin) * r;
+            let got = super::alone(|work| super::section_arc(&s, from, z, from, uv, work)).unwrap();
+            assert!((got - 1e-3 * r).abs() <= 8.0 * ulps, "{what}: {got:e}");
+        }
+    }
+}
+
+/// Row PF7444: a section's length does not depend on how its surface is parametrized. The
+/// parabola `(u, u^2)` raised from 0 to 2 on the knots `0, h, 1`, cut at the height 1/2 and read
+/// from its vertex to `u = 1/2`: `(sqrt 2 + asinh 1) / 4` long, on a chord of `sqrt 5 / 4`. At
+/// `h = 2^-48` the wall runs `2^48` a unit of `v` there, across the section.
+#[test]
+fn a_sections_length_does_not_read_the_knots_across_it() {
+    let want = (2.0_f64.sqrt() + scx_num::fmath::asinh(1.0)) / 4.0;
+    for h in [scx_num::fmath::powi(0.5, 48), 0.5] {
+        let xy = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]];
+        let pts = xy
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0, 2.0].map(|z| [x, y, z]));
+        let n = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, h, 1.0, 1.0]).unwrap(),
+            Net::new(3, 3, pts.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let from = Vec3::new(0.0, 0.0, 0.5);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let s = Surface::Nurbs(Arc::new(n));
+        let got = super::alone(|work| {
+            super::section_arc(&s, from, up, from, Point2::new(0.5, 0.5 * h), work)
+        });
+        let got = got.unwrap_or_else(|| panic!("h {h:e}: no length"));
+        // the eight nodes' own error on this arc is 1.4e-12
+        assert!((got - want).abs() <= 1e-11, "h {h:e}: {got}, not {want}");
+    }
+}
