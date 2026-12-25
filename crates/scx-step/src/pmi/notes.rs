@@ -312,12 +312,9 @@ impl Reader<'_> {
                 missing |= ids.is_empty();
                 continue;
             }
-            let composite = COMPOSITES.iter().any(|n| e.has(n));
-            if composite || e.has("DATUM_FEATURE") {
+            if COMPOSITES.iter().any(|n| e.has(n)) {
                 // All it relates to is looked at, whether or not it is of use.
                 visit(self.related.get(&aspect).map_or(0, Vec::len))?;
-            }
-            if composite {
                 let parts = self.components(aspect);
                 if !parts.is_empty() {
                     open.extend(parts);

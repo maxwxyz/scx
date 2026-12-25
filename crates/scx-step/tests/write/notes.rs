@@ -893,11 +893,11 @@ fn notes_on_features_that_share_their_relationships_do_not_multiply_them() {
 fn a_note_on_a_deeply_nested_feature_is_read() {
     const DEEP: usize = 50_000;
     let (text, pds, rep, [face, _]) = plain();
-    let mut more = format!(
+    let mut more = String::from(
         "#90001=PROPERTY_DEFINITION('semantic text',$,#100000);\n\
          #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
          #90003=REPRESENTATION('',(#90004),$);\n\
-         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n"
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n",
     );
     for k in 0..DEEP {
         let id = 100_000 + 2 * k;
