@@ -105,6 +105,7 @@ fn the_import_has_one_part_and_no_ply() {
         ImportWarning::PliesNotParts {
             tables,
             definitions,
+            bodies,
         },
     ] = &read.report.warnings[..]
     else {
@@ -112,6 +113,8 @@ fn the_import_has_one_part_and_no_ply() {
     };
     assert_eq!(tables, &[p.table]);
     assert!(p.plies.iter().all(|d| definitions.contains(d)));
+    let layers: Vec<_> = read.layers.iter().map(|b| b.entity).collect();
+    assert_eq!((layers.len(), &layers), (4, bodies));
     let doc = Document::default();
     let built = import(
         &p.file.exchange(),
@@ -533,8 +536,10 @@ fn what_is_not_read_is_listed() {
         ]
     );
     assert_eq!(c.tables.len(), 1);
-    // The plies of an old table are no parts either.
-    assert_eq!(f.imported().products.parts.len(), 1);
+    // The ply of an old table, which is only listed, is a part as every other product.
+    let parts = f.imported().products.parts;
+    let parts: Vec<_> = parts.iter().map(|p| p.definition).collect();
+    assert_eq!(parts, [p.part, ply]);
 }
 
 #[test]

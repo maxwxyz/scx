@@ -25,7 +25,9 @@
 //!   unusably, is [`World::Unplaced`] with its cause; nothing is placed by guess.
 //!
 //! - **Composite parts** ([`composite`]): the laminate tables of a part made of layers, with
-//!   their plies, cores, materials and fibre directions. The layers are no parts of the tree.
+//!   their plies, cores, materials and fibre directions. The layers are no parts of the tree,
+//!   and their bodies a list of their own ([`Imported::layers`]); every body keeps the number it
+//!   had among all ([`Imported::numbered`]).
 //!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty

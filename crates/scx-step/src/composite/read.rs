@@ -78,17 +78,22 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
     r.finish()
 }
 
-/// The part table `#id` describes: the definition made from it, else the only other plain one
-/// of its formation.
-pub(super) fn part_of(ex: &Exchange, graph: &Graph<'_>, id: u64) -> Option<u64> {
-    let plain = |d: &u64| ex.get(*d).and_then(role) == Some(Role::Plain);
-    let made = graph.made_into.get(&id).map_or(&[][..], Vec::as_slice);
-    made.iter().copied().find(plain).or_else(|| {
-        let formation = definition(ex.get(id)?).get(2)?.as_ref_id()?;
-        let mut of = graph.of_formation.get(&formation)?.iter().copied();
-        let only = of.find(plain)?;
-        of.find(plain).is_none().then_some(only)
-    })
+/// The parts table `#id` may describe, once each: the definitions made from it, else the other
+/// plain one of its formation where there is only one.
+pub(super) fn parts_of(ex: &Exchange, graph: &Graph<'_>, id: u64) -> Vec<u64> {
+    let mut seen = BTreeSet::new();
+    let made = graph.made_into.get(&id).into_iter().flatten().copied();
+    let made: Vec<u64> = made
+        .filter(|d| ex.get(*d).and_then(role) == Some(Role::Plain) && seen.insert(*d))
+        .collect();
+    if !made.is_empty() {
+        return made;
+    }
+    let formation = ex.get(id).and_then(|e| definition(e).get(2)?.as_ref_id());
+    match formation.and_then(|f| graph.of_formation.get(&f)) {
+        Some(of) if of.len() == 1 => of.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// The material each definition states as a property of its own: its name and density.
@@ -310,11 +315,19 @@ impl Reading<'_> {
             _ => None,
         };
         let mut shapes = self.shapes(id);
-        let base_surface = self.base_surface(&mut shapes);
+        let base_surface = self.base_surface(id, &mut shapes);
         let own = self.ex.get(id).map_or_default(definition);
+        let part = match parts_of(self.ex, graph, id)[..] {
+            [only] => Some(only),
+            [] => None,
+            _ => {
+                self.unread.say(id, UnreadKind::Part);
+                None
+            }
+        };
         self.out.tables.push(LaminateTable {
             entity: id,
-            part: part_of(self.ex, self.graph, id),
+            part,
             kind,
             name: text(own, 0).to_owned(),
             description: text(own, 1).to_owned(),
@@ -326,9 +339,9 @@ impl Reading<'_> {
         });
     }
 
-    /// Takes the base surface out of a table's shapes: the one whose aspect is named so, else
-    /// the one whose surface is.
-    fn base_surface(&self, shapes: &mut Vec<Shape>) -> Option<BaseSurface> {
+    /// Takes the base surface out of the shapes of table `#table`: the one whose aspect is named
+    /// so, else the one whose surface is. Where they name several, all stay among the shapes.
+    fn base_surface(&mut self, table: u64, shapes: &mut Vec<Shape>) -> Option<BaseSurface> {
         let named = |s: &Shape| {
             s.surfaces.iter().any(|(id, _)| {
                 self.ex
@@ -336,16 +349,26 @@ impl Reading<'_> {
                     .is_some_and(|e| plain(item_name(e)) == "base surface")
             })
         };
-        let at = shapes
-            .iter()
-            .position(|s| s.kind == ShapeKind::BaseSurface && !s.surfaces.is_empty())
-            .or_else(|| shapes.iter().position(named))?;
+        let by_kind = |s: &Shape| s.kind == ShapeKind::BaseSurface && !s.surfaces.is_empty();
+        let any = shapes.iter().any(by_kind);
+        let is = |s: &Shape| if any { by_kind(s) } else { named(s) };
+        let at = shapes.iter().position(is)?;
+        let of = || shapes.iter().filter(|s| is(s));
+        let entity = of().find_map(|s| s.surfaces.first())?.0;
+        if of().flat_map(|s| &s.surfaces).any(|s| s.0 != entity) {
+            self.unread.say(table, UnreadKind::BaseSurface);
+            return None;
+        }
+        let side = of().find_map(|s| s.directions.first()).copied();
+        let sides = of().flat_map(|s| &s.directions).any(|d| Some(*d) != side);
         let s = shapes.remove(at);
-        let (entity, surface) = s.surfaces.into_iter().next()?;
+        if sides {
+            self.unread.say(s.representation, UnreadKind::Side);
+        }
         Some(BaseSurface {
             entity,
-            surface,
-            side: s.directions.first().copied(),
+            surface: s.surfaces.into_iter().next()?.1,
+            side: side.filter(|_| !sides),
         })
     }
 
@@ -469,11 +492,14 @@ impl Reading<'_> {
         let categories = product.and_then(|p| graph.categories.get(&p));
         let role = self.role(d);
         let is = |n: &str| categories.is_some_and(|c| c.is(n));
-        let mut table = matches!(role, Some(Role::Table(_))).then_some(d);
+        let is_table = |r: Option<Role>| matches!(r, Some(Role::Table(_)));
+        let mut tables = BTreeSet::new();
         let mut material = None;
         for source in graph.sources(d) {
             match self.role(source) {
-                Some(Role::Table(_)) => table = table.or(Some(source)),
+                Some(Role::Table(_)) => {
+                    tables.insert(source);
+                }
                 Some(Role::Plain) if material.is_none() => {
                     material = Some(self.material(source));
                 }
@@ -494,40 +520,61 @@ impl Reading<'_> {
         if percentage {
             // Its makeup is a zone's table that it uses (the practice's figure 11).
             let used = graph.used_by(d).iter().map(|u| u.child);
-            let mut makeup = used.filter(|&u| matches!(self.role(u), Some(Role::Table(_))));
-            table = table.or_else(|| makeup.next());
+            if tables.is_empty() {
+                tables.extend(used.filter(|&u| is_table(self.role(u))));
+            }
         }
+        let laminate = is_table(role) || !tables.is_empty();
+        let table = if is_table(role) {
+            Some(d)
+        } else {
+            if tables.len() > 1 {
+                self.unread.say(d, UnreadKind::Table);
+            }
+            tables.first().copied().filter(|_| tables.len() == 1)
+        };
         let kind = if percentage || role == Some(Role::PercentagePly) {
             PlyKind::Percentage
         } else if is("processed core") {
             PlyKind::Core
         } else if is("filament laminate") {
             PlyKind::FilamentLaminate
-        } else if table.is_some() || is("ply laminate") || is("composite assembly") {
+        } else if laminate || is("ply laminate") || is("composite assembly") {
             PlyKind::Laminate
         } else {
             PlyKind::Ply
         };
         let shapes = self.shapes(d);
-        let bevelled = || {
-            shapes
-                .iter()
-                .find(|s| {
-                    self.ex
-                        .get(s.representation)
-                        .is_some_and(|e| e.has("BEVELED_SHEET_REPRESENTATION"))
-                })
-                .and_then(|s| s.length)
-        };
-        let height = bevelled().filter(|_| kind == PlyKind::Core);
         // One stated and rejected is not settled by another.
         let stated = self.thickness(d);
+        let height = if kind == PlyKind::Core && stated.is_none() {
+            let bevelled = |s: &&Shape| {
+                let e = self.ex.get(s.representation);
+                e.is_some_and(|e| e.has("BEVELED_SHEET_REPRESENTATION"))
+            };
+            let mut heights = shapes.iter().filter(bevelled).filter_map(|s| s.length);
+            let height = heights.next();
+            if heights.any(|h| Some(h) != height) {
+                self.unread.say(d, UnreadKind::Thickness);
+                None
+            } else {
+                height
+            }
+        } else {
+            None
+        };
         if matches!(stated, Some(Err(_))) {
             self.rejected.insert(self.out.plies.len());
         }
         let thickness = stated.map_or(height, Result::ok);
         let percentage = if kind == PlyKind::Percentage {
-            one_of(&self.measures(d, ratio), "percentage").and_then(Result::ok)
+            let found = self.measures(d, ratio);
+            let share = one_of(&found, "percentage");
+            // Of one with no value that is said already.
+            if matches!(share, Some(Err(_))) && found.iter().all(|f| f.1.is_ok()) {
+                self.unread.say(d, UnreadKind::Percentage);
+            }
+            share.and_then(Result::ok)
         } else {
             None
         };
@@ -564,21 +611,31 @@ impl Reading<'_> {
             else {
                 continue;
             };
-            let mut read = None;
+            let mut read: Option<(&str, f64)> = None;
+            let mut one = true;
             for i in items(rep) {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
+                    one = false;
                     break;
                 }
                 let Some(e) = self.ex.get(i) else { continue };
                 match angle(self.ex, e) {
-                    Some(Ok(a)) => read = Some((item_name(e), a)),
-                    Some(Err(_)) => self.unread.say(i, UnreadKind::Unit),
-                    None => continue,
+                    Some(Ok(a)) if read.is_none_or(|(_, first)| first == a) => {
+                        read = read.or_else(|| Some((item_name(e), a)));
+                    }
+                    Some(Ok(_)) => {
+                        self.unread.say(id, UnreadKind::Angle);
+                        one = false;
+                    }
+                    Some(Err(_)) => {
+                        self.unread.say(i, UnreadKind::Unit);
+                        one = false;
+                    }
+                    None => {}
                 }
-                break;
             }
-            let Some((name, angle)) = read else {
+            let Some((name, angle)) = read.filter(|_| one) else {
                 continue;
             };
             let name = if name.is_empty() {

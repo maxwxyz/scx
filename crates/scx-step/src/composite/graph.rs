@@ -433,6 +433,13 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// The tables that are read, in entity order: not those under an old name or a smeared
+    /// material, which are only listed.
+    pub fn followed(&self) -> impl Iterator<Item = u64> + '_ {
+        let read = self.tables.iter();
+        read.filter(|t| matches!(t.1, Role::Table(_))).map(|t| t.0)
+    }
+
     pub fn used_by(&self, definition: u64) -> &[Usage<'a>] {
         self.below.get(&definition).map_or(&[], Vec::as_slice)
     }

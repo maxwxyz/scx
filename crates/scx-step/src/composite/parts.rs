@@ -10,7 +10,7 @@ use scx_p21::product::{self, ItemKind, ProductStructure};
 use scx_p21::units::Units;
 
 use super::graph::{Graph, Role, any_table, role};
-use super::read::part_of;
+use super::read::parts_of;
 use crate::report::ImportWarning;
 
 /// `ps` without the plies, cores, laminates and stock materials of the file's laminate tables,
@@ -20,34 +20,41 @@ use crate::report::ImportWarning;
 /// The representations of layers alone keep their place and list nothing: the bodies in them are
 /// no part's, and a body a part lists too is read in the part's own representation.
 ///
-/// A file with no table keeps `ps` as it is. The warning says what is left out.
+/// `None` for a file with no table that [`read`](super::read()) follows: the layers of one it
+/// only lists stay parts, or nothing would have them. The warning says what is left out.
 pub(crate) fn without_layers(
     ex: &Exchange,
-    ps: ProductStructure,
-) -> (ProductStructure, Option<ImportWarning>) {
+    ps: &ProductStructure,
+) -> Option<(ProductStructure, ImportWarning)> {
     if !any_table(ex) {
-        return (ps, None);
+        return None;
     }
     let graph = Graph::new(ex);
-    if graph.tables.is_empty() {
-        // The table is in a section whose id an earlier one takes.
-        return (ps, None);
-    }
+    graph.followed().next()?;
     let w = Walk { ex, graph: &graph };
-    let (mut layers, loose) = w.layers(&ps);
-    w.add_materials(&mut layers, &ps);
-    let (_, representations) = w.representations(&ps, &layers);
+    let mut found = w.layers(ps);
+    w.add_materials(&mut found.layers, ps);
+    let (_, representations) = w.representations(ps, &found);
+    let shown = &representations;
+    let listed = |hidden: bool| {
+        let of = ps.representations.iter();
+        of.filter(move |r| shown.contains(&r.entity) == hidden)
+            .flat_map(|r| &r.items)
+            .filter(|i| matches!(i.kind, ItemKind::Body(_)))
+            .map(|i| i.entity)
+    };
+    let mut seen: BTreeSet<u64> = listed(false).collect();
     let warning = ImportWarning::PliesNotParts {
-        tables: graph.tables.iter().map(|t| t.0).collect(),
+        tables: graph.followed().collect(),
         definitions: ps
             .definitions
             .iter()
             .map(|d| d.entity)
-            .filter(|d| layers.contains(d))
+            .filter(|d| found.layers.contains(d))
             .collect(),
+        bodies: listed(true).filter(|b| seen.insert(*b)).collect(),
     };
-    let ps = w.filtered(ps, &layers, &loose, &representations);
-    (ps, Some(warning))
+    Some((w.filtered(ps.clone(), &found, &representations), warning))
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
@@ -65,14 +72,24 @@ pub(super) fn border(ex: &Exchange, graph: &Graph<'_>, assume: Option<Units>) ->
         return Border::default();
     };
     let w = Walk { ex, graph };
-    let (layers, _) = w.layers(&ps);
-    let (parts, mut bodies) = w.representations(&ps, &layers);
+    let found = w.layers(&ps);
+    let (parts, mut bodies) = w.representations(&ps, &found);
     bodies.retain(|id| {
         let at = ps.representations.binary_search_by_key(id, |r| r.entity);
         let rep = at.ok().and_then(|r| ps.representations.get(r));
         rep.is_some_and(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
     });
     Border { parts, bodies }
+}
+
+/// What the tables read are made of.
+struct Found {
+    /// The definitions that are layers and no parts.
+    layers: BTreeSet<u64>,
+    /// The definitions of a loop that stay parts.
+    loose: BTreeSet<u64>,
+    /// The tables, their sequences and what else of theirs is no plain definition.
+    structure: BTreeSet<u64>,
 }
 
 struct Walk<'a> {
@@ -103,42 +120,47 @@ impl Walk<'_> {
         }
     }
 
-    /// The definitions that are layers and no parts, and those of a loop that stay parts.
-    fn layers(&self, ps: &ProductStructure) -> (BTreeSet<u64>, BTreeSet<u64>) {
-        let tables = || self.graph.tables.iter().map(|t| t.0);
-        // Everything a table uses, at any depth: the parts laminates are made for among it.
+    fn layers(&self, ps: &ProductStructure) -> Found {
+        let tables = || self.graph.followed();
+        // Everything a table uses, at any depth, up to a table only listed: the parts laminates
+        // are made for among it.
         let mut all = BTreeSet::new();
         let mut next: Vec<u64> = tables().collect();
         while let Some(at) = next.pop() {
             for u in self.graph.used_by(at) {
-                if all.insert(u.child) {
+                let listed = matches!(self.role(u.child), Some(Role::OldTable(_) | Role::Smeared));
+                if !listed && all.insert(u.child) {
                     next.push(u.child);
                 }
             }
         }
         // From the parts no table uses, down.
         let (mut reached, mut loose) = (BTreeSet::new(), BTreeSet::new());
-        let owners: Vec<(u64, Option<u64>)> = tables()
-            .map(|t| (t, part_of(self.ex, self.graph, t)))
+        let owners: Vec<(u64, Vec<u64>)> = tables()
+            .map(|t| (t, parts_of(self.ex, self.graph, t)))
             .collect();
-        for &(t, owner) in &owners {
-            if owner.is_none_or(|o| !all.contains(&o)) && reached.insert(t) {
-                self.below(t, &mut reached);
+        for (t, of) in &owners {
+            if (of.is_empty() || of.iter().any(|o| !all.contains(o))) && reached.insert(*t) {
+                self.below(*t, &mut reached);
             }
         }
         // What is left is in a loop, or below one: its first part stays.
-        for &(t, owner) in &owners {
-            if let Some(o) = owner
-                && !reached.contains(&t)
-                && !reached.contains(&o)
+        for (t, of) in &owners {
+            if let Some(&first) = of.first()
+                && !reached.contains(t)
+                && !of.iter().any(|o| reached.contains(o))
             {
-                loose.insert(o);
-                reached.insert(t);
-                self.below(t, &mut reached);
+                loose.insert(first);
+                reached.insert(*t);
+                self.below(*t, &mut reached);
             }
         }
-        let mut layers = all;
-        layers.retain(|d| self.role(*d) == Some(Role::Plain) && !loose.contains(d));
+        let (mut layers, mut structure): (BTreeSet<u64>, BTreeSet<u64>) = all
+            .into_iter()
+            .partition(|d| self.role(*d) == Some(Role::Plain));
+        layers.retain(|d| !loose.contains(d));
+        structure.retain(|d| self.role(*d).is_some());
+        structure.extend(tables());
         // A layer that is also a component of a part is one, and so is what it is built of.
         let entity = |i: usize| ps.definitions.get(i).map(|d| d.entity);
         let ends = |o: &product::Occurrence| Some((entity(o.parent)?, entity(o.child)?));
@@ -155,7 +177,11 @@ impl Walk<'_> {
                 next.extend(components.get(&d).into_iter().flatten());
             }
         }
-        (layers, loose)
+        Found {
+            layers,
+            loose,
+            structure,
+        }
     }
 
     /// Adds the stock materials: products made into layers, or of a stock material's category,
@@ -189,13 +215,9 @@ impl Walk<'_> {
         layers.extend(materials);
     }
 
-    /// The representations (entity ids) of the parts, and those that show `layers`, tables or
-    /// sequences and no part.
-    fn representations(
-        &self,
-        ps: &ProductStructure,
-        layers: &BTreeSet<u64>,
-    ) -> (BTreeSet<u64>, BTreeSet<u64>) {
+    /// The representations (entity ids) of the parts, and those that show layers, tables or
+    /// sequences `of` the tables and no part.
+    fn representations(&self, ps: &ProductStructure, of: &Found) -> (BTreeSet<u64>, BTreeSet<u64>) {
         // Each representation's plain relations and the representations it maps.
         let n = ps.representations.len();
         let mut related: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -226,14 +248,11 @@ impl Walk<'_> {
         };
         let mut parts: BTreeSet<usize> = BTreeSet::new();
         for d in &ps.definitions {
-            if !layers.contains(&d.entity) {
+            if !of.layers.contains(&d.entity) {
                 parts.extend(&d.shapes);
             }
         }
-        let structural =
-            self.graph.shapes.keys().filter(|d| {
-                layers.contains(d) || !matches!(self.role(**d), Some(Role::Plain) | None)
-            });
+        let structural = of.layers.iter().chain(&of.structure);
         let mut hidden: BTreeSet<usize> = structural
             .flat_map(|&d| self.graph.shapes_of(d))
             .filter_map(|(_, rep)| index(rep))
@@ -276,14 +295,14 @@ impl Walk<'_> {
         (entities(parts), entities(hidden))
     }
 
-    /// `ps` without `layers`; those of `loose` become roots.
+    /// `ps` without the layers `found`; those of a loop that stay become roots.
     fn filtered(
         &self,
         ps: ProductStructure,
-        layers: &BTreeSet<u64>,
-        loose: &BTreeSet<u64>,
+        found: &Found,
         representations: &BTreeSet<u64>,
     ) -> ProductStructure {
+        let Found { layers, loose, .. } = found;
         let mut out = ps;
         // Links between a part's shape and a layer's say where the layer lies, not that the two
         // are one shape.
@@ -338,15 +357,17 @@ impl Walk<'_> {
                 Some(o)
             })
             .collect();
-        // What a table, a sequence or a layer uses is no occurrence the assembly lacks; what a
-        // part uses is, whatever it names.
+        // What a table, a sequence or a layer uses is no occurrence the assembly lacks, but for
+        // one that leads to no product definition: nothing has what it names. What a part uses
+        // is, whatever it names.
         let of_layers: BTreeSet<u64> = self
             .graph
             .below
             .iter()
             .flat_map(|(parent, used)| used.iter().map(move |u| (*parent, u)))
-            .filter(|(parent, _)| {
-                layers.contains(parent) || !matches!(self.role(*parent), Some(Role::Plain) | None)
+            .filter(|(parent, u)| {
+                (layers.contains(parent) || found.structure.contains(parent))
+                    && self.role(u.child).is_some()
             })
             .map(|(_, u)| u.entity)
             .collect();

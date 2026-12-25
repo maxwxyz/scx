@@ -1,11 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! What reviews of the reader found, each as the file that showed it.
 
+use scx_brep::Document;
+use scx_brep::op::PlainCx;
 use scx_num::math::Affine;
 use scx_p21::part42::geom::Curve;
 use scx_p21::units::Units;
-use scx_step::composite::{Basis, Composites, PlyKind, UnreadKind, read};
-use scx_step::{ReadOptions, World};
+use scx_step::composite::{Basis, Composites, PlyKind, Shape, UnreadKind, read};
+use scx_step::{ImportWarning, ImportedBody, PlacedBody, ReadOptions, World, import};
 
 use super::file::{FOUR, File, plate, ply};
 
@@ -591,4 +593,368 @@ fn a_curve_too_deep_is_too_many() {
     let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{curve}),#4)"));
     f.aspect(p.plies[0], "outer edge", rep);
     assert!(said(&f.composites(), curve, &UnreadKind::TooMany));
+}
+
+/// The layers of a table that is only listed, one under its name before the second edition of
+/// AP209 and a smeared material, are in no field of the composite data: they stay in the import.
+#[test]
+fn the_layers_of_a_table_only_listed_stay_in_the_import() {
+    for read_too in [false, true] {
+        for name in ["PLY_LAMINATE_DEFINITION", "SMEARED_MATERIAL_DEFINITION"] {
+            let mut f = if read_too {
+                plate("PLY_LAMINATE", &FOUR[..1], 0.0).file
+            } else {
+                File::new()
+            };
+            let before = f.imported();
+            let (formation, _) = f.product("panel", "part");
+            let t = f.definition(name, "", "", formation);
+            let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", formation);
+            f.uses(t, s);
+            let (_, ply) = f.product("old ply", "ply");
+            f.uses(s, ply);
+            let model = f.sheet([10.0, 10.0], 1.0);
+            let rep = f.laid(model);
+            f.aspect(ply, "laid ply shape", rep);
+            if read_too {
+                // Also where a table that is read leads to it.
+                let zone = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", formation);
+                let share = f.definition("PERCENTAGE_PLY_DEFINITION", "", "", formation);
+                f.uses(zone, share);
+                f.uses(share, t);
+            }
+            let read = f.imported();
+            assert!(read.products.parts.iter().any(|p| p.definition == ply));
+            assert_eq!(read.bodies.len(), before.bodies.len() + 1);
+            assert_eq!(read.bodies.last().unwrap().entity, model);
+            assert_eq!(read.layers.len(), before.layers.len());
+            let not_parts = read.report.warnings.iter().find_map(|w| match w {
+                ImportWarning::PliesNotParts { tables, .. } => Some(tables),
+                _ => None,
+            });
+            assert_eq!(not_parts.is_some(), read_too);
+            assert!(not_parts.is_none_or(|tables| !tables.contains(&t)));
+        }
+    }
+}
+
+/// The warning names the bodies that only layers list: not one a part lists too.
+#[test]
+fn the_bodies_left_out_are_named() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let model = f.sheet([10.0, 10.0], 1.0);
+    let rep = f.laid(model);
+    f.aspect(p.plies[0], "outer edge", rep);
+    let shared = f.sheet([10.0, 10.0], 2.0);
+    let rep = f.laid(shared);
+    f.aspect(p.plies[0], "cutouts", rep);
+    let (_, part) = f.product("part", "part");
+    let own = f.add(format!("SHAPE_REPRESENTATION('',(#{shared}),#4)"));
+    f.shape(part, own);
+    let read = f.imported();
+    let named = read.report.warnings.iter().find_map(|w| match w {
+        ImportWarning::PliesNotParts { bodies, .. } => Some(bodies.clone()),
+        _ => None,
+    });
+    let named = named.unwrap();
+    assert_eq!(named.len(), 2);
+    assert!(named.contains(&model) && !named.contains(&shared));
+    let layers: Vec<_> = read.layers.iter().map(|b| b.entity).collect();
+    assert_eq!(layers, named);
+}
+
+/// An occurrence below a table that leads to no entity is a fault of the file, which the import
+/// says as it does of any other.
+#[test]
+fn an_occurrence_of_a_layer_to_nothing_is_said_by_the_import() {
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let left_out = |f: &File| -> Vec<_> {
+        let warnings = f.imported().report.warnings;
+        let of = warnings.iter().filter_map(|w| match w {
+            ImportWarning::RecordLeftOut(e) => e.id(),
+            _ => None,
+        });
+        of.collect()
+    };
+    assert_eq!(left_out(&p.file), [0_u64; 0]);
+    let below_sequence = p.file.uses(p.sequences[1], 99_999);
+    let below_ply = p.file.uses(p.plies[0], 99_998);
+    assert_eq!(left_out(&p.file), [below_sequence, below_ply]);
+}
+
+/// Of two different things the file states where one is meant neither is taken, and that is
+/// said. Two that are the same are one.
+#[test]
+fn of_two_different_statements_none_is_taken() {
+    // The angles of one representation.
+    for (second, read) in [(45.0, 1), (30.0, 0)] {
+        let mut p = plate("PLY_LAMINATE", &[], 0.0);
+        let f = &mut p.file;
+        let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", p.formation);
+        f.uses(p.table, s);
+        let (_, d) = f.product("ply", "ply");
+        f.uses(s, d);
+        let m = [45.0, second].map(|a| {
+            f.add(format!(
+                "MEASURE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE({a:?}),#10)"
+            ))
+        });
+        let rep = f.add(format!(
+            "PLY_ANGLE_REPRESENTATION('',(#{},#{}),#4)",
+            m[0], m[1]
+        ));
+        f.property("orientation", d, rep);
+        let c = f.composites();
+        assert_eq!(c.plies[0].orientations.len(), read);
+        assert_eq!(said(&c, rep, &UnreadKind::Angle), read == 0);
+    }
+    // The lengths and the angles of one shape.
+    for (length, angle) in [(2.0, 30.0), (3.0, 40.0)] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let items: Vec<String> = [(2.0, 30.0), (length, angle)]
+            .iter()
+            .flat_map(|(l, a)| {
+                [
+                    format!("MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE({l:?}),#1)"),
+                    format!("MEASURE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE({a:?}),#10)"),
+                ]
+            })
+            .map(|m| format!("#{}", f.add(m)))
+            .collect();
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',({}),#4)", items.join(",")));
+        f.aspect(p.plies[0], "projected surface ply shape", rep);
+        let c = f.composites();
+        let shape = &c.plies[0].shapes[1];
+        let one = length == 2.0;
+        assert_eq!((shape.length.is_some(), shape.angle.is_some()), (one, one));
+        for what in [UnreadKind::Length, UnreadKind::Angle] {
+            assert_eq!(said(&c, rep, &what), !one);
+        }
+    }
+    // The sides of a base surface, and the base surfaces of a table.
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+    let plane = f.plane("base_surface", 0.0);
+    let (up, down) = (f.direction([0.0, 0.0, 1.0]), f.direction([0.0, 0.0, -1.0]));
+    let rep = f.add(format!(
+        "SHAPE_REPRESENTATION('',(#{plane},#{up},#{down}),#4)"
+    ));
+    f.aspect(t, "base surface", rep);
+    let c = f.composites();
+    let base = c.table(t).unwrap().base_surface.as_ref().unwrap();
+    assert_eq!((base.entity, base.side), (plane, None));
+    assert!(said(&c, rep, &UnreadKind::Side));
+    f.base(p.table);
+    let c = f.composites();
+    let table = c.table(p.table).unwrap();
+    assert_eq!((&table.base_surface, table.shapes.len()), (&None, 2));
+    assert!(said(&c, p.table, &UnreadKind::BaseSurface));
+    // The items of a basis.
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let o = f.point([0.0; 3]);
+    let items = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|x| {
+        let (z, x) = (f.direction([0.0, 0.0, 1.0]), f.direction(x));
+        f.add(format!(
+            "(AXIS2_PLACEMENT_3D(#{z},#{x})CARTESIAN_11()GEOMETRIC_REPRESENTATION_ITEM()\
+             PLACEMENT(#{o})REPRESENTATION_ITEM(''))"
+        ))
+    });
+    let two = f.add(format!(
+        "REINFORCEMENT_ORIENTATION_BASIS('',(#{},#{}),#4)",
+        items[0], items[1]
+    ));
+    f.property("basis", p.table, two);
+    let c = f.composites();
+    let basis = c.rosettes.iter().find(|r| r.entity == two).unwrap();
+    assert_eq!(basis.basis, Basis::Unread);
+    assert!(said(&c, two, &UnreadKind::SeveralBases));
+    // The parts made from a table, and the tables a laminate is made from.
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    assert_eq!(f.composites().tables[0].part, Some(p.part));
+    let (_, other) = f.product("other", "part");
+    f.made_from(other, p.table);
+    let c = f.composites();
+    assert_eq!(c.tables[0].part, None);
+    assert!(said(&c, p.table, &UnreadKind::Part));
+    // Both are parts still.
+    assert_eq!(f.imported().products.parts.len(), 2);
+    let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+    f.made_from(p.plies[0], p.table);
+    f.made_from(p.plies[0], t);
+    let c = f.composites();
+    assert_eq!(
+        (c.plies[0].kind, c.plies[0].table),
+        (PlyKind::Laminate, None)
+    );
+    assert!(said(&c, p.plies[0], &UnreadKind::Table));
+}
+
+/// The shares of a percentage ply that differ give none, and that is said.
+#[test]
+fn shares_that_differ_are_said() {
+    let mut p = plate("PLY_LAMINATE", &[], 0.0);
+    let f = &mut p.file;
+    let t = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+    let d = f.definition("PRODUCT_DEFINITION", "0", "", p.formation);
+    f.uses(t, d);
+    let unit = f.add("(NAMED_UNIT(#11)RATIO_UNIT())");
+    for (share, read) in [(0.25, Some(0.25)), (0.5, None)] {
+        let m = f.add(format!(
+            "MEASURE_REPRESENTATION_ITEM('percentage',RATIO_MEASURE({share:?}),#{unit})"
+        ));
+        let rep = f.add(format!("REPRESENTATION('percentage',(#{m}),#4)"));
+        f.property("percentage", d, rep);
+        let c = f.composites();
+        let ply = c.plies.iter().find(|p| p.definition == d).unwrap();
+        assert_eq!(ply.percentage, read);
+        assert_eq!(said(&c, d, &UnreadKind::Percentage), read.is_none());
+    }
+}
+
+/// One curve and one sheet listed in every one of many contexts: what is read again has a limit,
+/// and past it that is said. The first two are read whole.
+#[test]
+fn what_many_contexts_list_is_bounded() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let points: Vec<String> = (0..10_000)
+        .map(|i| format!("#{}", f.point([f64::from(i), 0.0, 0.0])))
+        .collect();
+    let line = f.add(format!("POLYLINE('',({}))", points.join(",")));
+    let sheet = f.sheet([10.0, 10.0], 0.0);
+    for i in 0..100 {
+        let context = f.add(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#10,#3))\
+             REPRESENTATION_CONTEXT('',''))",
+        );
+        // Each curve is another one, over the same points.
+        let segment = f.add(format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{line})"));
+        let curve = f.add(format!("COMPOSITE_CURVE('{i}',(#{segment}),.F.)"));
+        let rep = f.add(format!(
+            "SHAPE_REPRESENTATION('',(#{curve},#{sheet}),#{context})"
+        ));
+        f.aspect(p.plies[0], "outer edge", rep);
+    }
+    let c = f.composites();
+    let read = |s: &&Shape| !s.curves.is_empty();
+    let shapes = &c.plies[0].shapes[1..];
+    assert_eq!(shapes.len(), 100);
+    assert!(shapes[..2].iter().all(|s| read(&s) && s.bodies.len() == 1));
+    let whole = shapes.iter().filter(read).count();
+    assert!((2..50).contains(&whole), "{whole}");
+    let ends = c.unread.iter().filter(|u| u.what == UnreadKind::TooMany);
+    assert!(ends.count() >= 100 - whole);
+}
+
+/// A basis that stands in another representation by a transformation is not in the part's
+/// coordinates: it gives no direction.
+#[test]
+fn a_transformed_basis_gives_no_direction() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let c = f.composites();
+    assert!(c.fibre(&c.tables[0], &c.plies[0]).is_some());
+    let basis = c.rosettes[0].entity;
+    let o = f.point([1.0, 2.0, 3.0]);
+    let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+    let own = f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"));
+    let by = f.add(format!("ITEM_DEFINED_TRANSFORMATION('','',#{at},#{at})"));
+    f.add(format!(
+        "(REPRESENTATION_RELATIONSHIP('','',#{own},#{basis})\
+         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{by})\
+         SHAPE_REPRESENTATION_RELATIONSHIP())"
+    ));
+    let c = f.composites();
+    assert!(said(&c, basis, &UnreadKind::Transformed));
+    assert!(c.rosettes[0].transformed);
+    assert_eq!(c.rosettes[0].fibre(0.0), None);
+    assert_eq!(c.fibre(&c.tables[0], &c.plies[0]), None);
+}
+
+/// A place in the list of bodies kept from before the layers left it still finds its body, and a
+/// place in the list of placed bodies its placement.
+#[test]
+fn an_old_place_still_finds_its_body() {
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let f = &mut p.file;
+    // A part after the plies, whose shape is related to a ply's.
+    let last = f.sheet([10.0, 10.0], 5.0);
+    let own = f.add(format!(
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#{last}),#4)"
+    ));
+    let (_, part) = f.product("part", "part");
+    f.shape(part, own);
+    let founded = f.sheet([10.0, 10.0], 6.0);
+    let laid = f.laid(founded);
+    f.aspect(p.plies[0], "cutouts", laid);
+    f.add(format!(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{own},#{laid})"
+    ));
+    let ex = f.exchange();
+    let read = f.imported();
+    let entities = |l: &[ImportedBody]| -> Vec<(usize, u64)> {
+        l.iter().map(|b| (b.number, b.entity)).collect()
+    };
+    let (bodies, layers) = (entities(&read.bodies), entities(&read.layers));
+    // The plate's sheet, the four plies', the part's and the ply's founded on it.
+    assert_eq!(bodies.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 5]);
+    assert_eq!(
+        layers.iter().map(|b| b.0).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 6]
+    );
+    assert_eq!((bodies[1].1, layers[4].1), (last, founded));
+    // As the file reads with no table in it.
+    let text = f
+        .whole()
+        .replace("PLY_LAMINATE_TABLE", "PLY_LAMINATE_DEFINITION");
+    let before = scx_step::read(
+        &scx_p21::parse(&text).unwrap().exchange,
+        &ReadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(before.bodies.len(), 7);
+    for (n, b) in before.bodies.iter().enumerate() {
+        assert_eq!((b.number, read.numbered(n)), (n, Some(b)));
+    }
+    assert_eq!(read.numbered(7), None);
+    assert_eq!(read.numbered(ImportedBody::UNNUMBERED), None);
+    let placed =
+        |t: &[PlacedBody]| -> Vec<(usize, u64)> { t.iter().map(|p| (p.number, p.body)).collect() };
+    let mut now = placed(&read.products.placed);
+    now.extend(placed(&read.products.placed_layers));
+    now.sort_unstable();
+    assert_eq!(now, placed(&before.products.placed));
+    assert_eq!(placed(&read.products.placed_layers).len(), 1);
+    // And every body is built, in its old place.
+    let doc = Document::default();
+    let built = import(&ex, &ReadOptions::default(), &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!((built.built.len(), built.layers.len()), (2, 5));
+    let all: Vec<_> = built.all_built().iter().map(|b| b.entity).collect();
+    let old: Vec<_> = before.bodies.iter().map(|b| b.entity).collect();
+    assert_eq!(all, old);
+}
+
+/// A layer's shape in a context whose units do not read is skipped with that cause; the part is
+/// read.
+#[test]
+fn a_layers_context_without_units_does_not_refuse_the_part() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let context = f.add("(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''))");
+    let model = f.sheet([10.0, 10.0], 1.0);
+    let rep = f.add(format!(
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#{model}),#{context})"
+    ));
+    f.aspect(p.plies[0], "outer edge", rep);
+    let read = f.imported();
+    assert_eq!((read.bodies.len(), read.layers.len()), (1, 1));
+    let [skipped] = &read.skipped[..] else {
+        panic!("{:?}", read.skipped)
+    };
+    assert_eq!(skipped.entity, model);
 }

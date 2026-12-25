@@ -14,7 +14,7 @@ use scx_p21::{DataSection, P21Error};
 
 use super::graph::{aspect as aspect_of, items, plain, representation, text};
 use super::orientation::item_name;
-use super::unit::{angle, length, sizes};
+use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
 use crate::skeleton::{self, wrong};
 use crate::units::{self, Resolved};
@@ -64,7 +64,8 @@ pub struct Shape {
     /// Its representation (entity id).
     pub representation: u64,
     /// Its solids and sheets, planned as [`read`](crate::read) plans a part's: build them with
-    /// [`build_body`](crate::build_body).
+    /// [`build_body`](crate::build_body). They are [`ImportedBody::UNNUMBERED`]; the import has
+    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers).
     pub bodies: Vec<Arc<ImportedBody>>,
     /// Its surfaces outside those bodies, each with its entity id.
     pub surfaces: Vec<(u64, Arc<Surface>)>,
@@ -77,9 +78,11 @@ pub struct Shape {
     /// Its directions, as written.
     pub directions: Vec<P3>,
     /// The length it states (mm): the offset of a surface ply shape, the height of a core's
-    /// bevelled sheet.
+    /// bevelled sheet. `None` also where it states several that differ
+    /// ([`UnreadKind::Length`]).
     pub length: Option<f64>,
-    /// The angle it states (radians): the bevel of a core's sheet.
+    /// The angle it states (radians): the bevel of a core's sheet. Of several that differ,
+    /// none ([`UnreadKind::Angle`]).
     pub angle: Option<f64>,
 }
 
@@ -123,6 +126,12 @@ pub(super) struct Geometry<'a> {
     opts: &'a ReadOptions,
     /// How many segments of composite curves within others may still be followed.
     joined: Links,
+    /// What a shape or curve stands on is read in the units of each context that lists it. The
+    /// first time is the file's own size; `again` is what may still be read in a further one.
+    met: BTreeSet<u64>,
+    met_in: BTreeSet<(Context, u64)>,
+    again: Links,
+    contexts: BTreeMap<Context, Option<Resolved>>,
     readers: BTreeMap<Context, Option<Reader<'a>>>,
     outlines: BTreeMap<(Context, u64), Result<Arc<Outline>>>,
     bodies: BTreeMap<(Context, u64), Result<Vec<Arc<ImportedBody>>>>,
@@ -135,6 +144,10 @@ impl<'a> Geometry<'a> {
             normal,
             opts,
             joined: Links(super::MAX_LINKS),
+            met: BTreeSet::new(),
+            met_in: BTreeSet::new(),
+            again: Links(super::MAX_LINKS),
+            contexts: BTreeMap::new(),
             readers: BTreeMap::new(),
             outlines: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -143,10 +156,11 @@ impl<'a> Geometry<'a> {
 
     /// The reader in `context`'s units, or the fault of a context that does not say them.
     fn reader(&mut self, context: Context) -> Result<&mut Reader<'a>> {
-        let (ex, normal, assume) = (self.ex, self.normal, self.opts.assume_units);
+        let (ex, normal) = (self.ex, self.normal);
+        let units = self.resolved(context).map(|r| r.units);
         self.readers
             .entry(context)
-            .or_insert_with(|| Some(Reader::new(normal, resolved(ex, context, assume)?.units)))
+            .or_insert_with(|| Some(Reader::new(normal, units?)))
             .as_mut()
             .ok_or_else(|| {
                 let id = context.unwrap_or_default();
@@ -155,6 +169,35 @@ impl<'a> Geometry<'a> {
                     None => skeleton::fail(id, scx_p21::error::EntityCause::Missing),
                 }
             })
+    }
+
+    fn resolved(&mut self, context: Context) -> Option<Resolved> {
+        let (ex, assume) = (self.ex, self.opts.assume_units);
+        let of = self.contexts.entry(context);
+        *of.or_insert_with(|| resolved(ex, context, assume))
+    }
+
+    /// Takes from the limit what `#id` stands on that is read in another context already, or is
+    /// the fault that it does not reach.
+    fn charge(&mut self, context: Context, id: u64) -> Result<()> {
+        let mut here = Vec::new();
+        let mut next = vec![id];
+        while let Some(at) = next.pop() {
+            if !self.met_in.insert((context, at)) {
+                continue;
+            }
+            here.push(at);
+            let Some(e) = self.ex.get(at) else { continue };
+            let size = refer(e, &mut next);
+            if !self.met.insert(at) && !self.again.take(size) {
+                // It is not read here, so it is asked for again.
+                for at in here {
+                    self.met_in.remove(&(context, at));
+                }
+                return Err(too_many(id, super::MAX_LINKS));
+            }
+        }
+        Ok(())
     }
 
     fn get(&self, id: u64) -> Result<&'a Instance> {
@@ -166,6 +209,7 @@ impl<'a> Geometry<'a> {
     }
 
     fn surface(&mut self, context: Context, id: u64) -> Result<Arc<Surface>> {
+        self.charge(context, id)?;
         self.reader(context)?.surface(id)
     }
 
@@ -173,7 +217,10 @@ impl<'a> Geometry<'a> {
         if let Some(o) = self.outlines.get(&(context, id)) {
             return o.clone();
         }
-        let o = self.read_outline(context, id).map(Arc::new);
+        let o = self
+            .charge(context, id)
+            .and_then(|()| self.read_outline(context, id))
+            .map(Arc::new);
         self.outlines.insert((context, id), o.clone());
         o
     }
@@ -232,7 +279,9 @@ impl<'a> Geometry<'a> {
         if let Some(b) = self.bodies.get(&(context, id)) {
             return b.clone();
         }
-        let b = self.read_body(rep, context, id);
+        let b = self
+            .charge(context, id)
+            .and_then(|()| self.read_body(rep, context, id));
         self.bodies.insert((context, id), b.clone());
         b
     }
@@ -241,7 +290,8 @@ impl<'a> Geometry<'a> {
         let e = self.get(id)?;
         let kind = body_kind(e.name()).ok_or_else(|| wrong(e, id, "a body"))?;
         self.reader(context)?;
-        let resolved = resolved(self.ex, context, self.opts.assume_units)
+        let resolved = self
+            .resolved(context)
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
         let name = text(e.params(), 0);
@@ -250,6 +300,7 @@ impl<'a> Geometry<'a> {
             .map(|(kind, shells)| {
                 Arc::new(ImportedBody {
                     entity: id,
+                    number: ImportedBody::UNNUMBERED,
                     name: name.to_owned(),
                     kind,
                     representation: Some(rep),
@@ -297,6 +348,25 @@ impl<'a> Geometry<'a> {
             length: None,
             angle: None,
         };
+        let mut stated = Measures::default();
+        if self.items(rep, more, &mut shape, &mut stated, links, unread) {
+            shape.length = Measures::one(&stated.lengths, rep, UnreadKind::Length, unread);
+            shape.angle = Measures::one(&stated.angles, rep, UnreadKind::Angle, unread);
+        }
+        Some(shape)
+    }
+
+    /// Adds the items of `rep` and `more` to `shape`, their measures to `stated`; false where
+    /// the limit ends them.
+    fn items(
+        &mut self,
+        rep: u64,
+        more: &[u64],
+        shape: &mut Shape,
+        stated: &mut Measures,
+        links: &mut Links,
+        unread: &mut Unsaid,
+    ) -> bool {
         for &rep in core::iter::once(&rep).chain(more) {
             let Some(e) = self.ex.get(rep) else { continue };
             let context = representation(e)
@@ -305,7 +375,7 @@ impl<'a> Geometry<'a> {
             for item in items(e) {
                 if !links.one() {
                     unread.say(rep, UnreadKind::TooMany);
-                    return Some(shape);
+                    return false;
                 }
                 let set = self.ex.get(item).and_then(|e| {
                     e.record("GEOMETRIC_SET")
@@ -314,22 +384,29 @@ impl<'a> Geometry<'a> {
                         .and_then(|p| p.last()?.as_list())
                 });
                 let Some(set) = set else {
-                    self.item(rep, context, item, &mut shape, unread);
+                    self.item(rep, context, item, (shape, stated), unread);
                     continue;
                 };
                 for element in set.iter().filter_map(Param::as_ref_id) {
                     if !links.one() {
                         unread.say(rep, UnreadKind::TooMany);
-                        return Some(shape);
+                        return false;
                     }
-                    self.item(rep, context, element, &mut shape, unread);
+                    self.item(rep, context, element, (shape, stated), unread);
                 }
             }
         }
-        Some(shape)
+        true
     }
 
-    fn item(&mut self, rep: u64, context: Context, id: u64, to: &mut Shape, unread: &mut Unsaid) {
+    fn item(
+        &mut self,
+        rep: u64,
+        context: Context,
+        id: u64,
+        to: (&mut Shape, &mut Measures),
+        unread: &mut Unsaid,
+    ) {
         if let Err(what) = self.add(rep, context, id, to) {
             unread.say(id, what);
         }
@@ -341,7 +418,7 @@ impl<'a> Geometry<'a> {
         rep: u64,
         context: Context,
         id: u64,
-        to: &mut Shape,
+        (to, stated): (&mut Shape, &mut Measures),
     ) -> core::result::Result<(), UnreadKind> {
         let bad = UnreadKind::of;
         let e = self.get(id).map_err(bad)?;
@@ -364,11 +441,12 @@ impl<'a> Geometry<'a> {
             );
         } else if e.has("MEASURE_REPRESENTATION_ITEM") {
             let (length, angle) = (length(self.ex, e), angle(self.ex, e));
-            if matches!(length, Some(Err(_))) || matches!(angle, Some(Err(_))) {
+            let none = matches!(length, Some(Err(_))) || matches!(angle, Some(Err(_)));
+            stated.lengths.extend(length);
+            stated.angles.extend(angle);
+            if none {
                 return Err(UnreadKind::Unit);
             }
-            to.length = to.length.or_else(|| length?.ok());
-            to.angle = to.angle.or_else(|| angle?.ok());
         } else if is_surface(e) {
             to.surfaces
                 .push((id, self.surface(context, id).map_err(bad)?));
@@ -378,6 +456,34 @@ impl<'a> Geometry<'a> {
             return Err(UnreadKind::Item(e.name().to_owned()));
         }
         Ok(())
+    }
+}
+
+/// The measures a shape states.
+#[derive(Default)]
+struct Measures {
+    lengths: Vec<core::result::Result<f64, NoValue>>,
+    angles: Vec<core::result::Result<f64, NoValue>>,
+}
+
+impl Measures {
+    /// The one value of `all`, those of representation `rep`: none where one has none, which is
+    /// said already, or where they differ, which `what` says.
+    fn one(
+        all: &[core::result::Result<f64, NoValue>],
+        rep: u64,
+        what: UnreadKind,
+        unread: &mut Unsaid,
+    ) -> Option<f64> {
+        let first = all.first()?.ok()?;
+        if all.contains(&Err(NoValue)) {
+            return None;
+        }
+        if all.iter().any(|v| *v != Ok(first)) {
+            unread.say(rep, what);
+            return None;
+        }
+        Some(first)
     }
 }
 
@@ -410,8 +516,13 @@ pub(super) struct Links(pub usize);
 impl Links {
     /// Takes one; false where none is left.
     pub fn one(&mut self) -> bool {
-        let left = self.0 > 0;
-        self.0 = self.0.saturating_sub(1);
+        self.take(1)
+    }
+
+    /// Takes `n`; false where fewer are left, and then none are.
+    pub fn take(&mut self, n: usize) -> bool {
+        let left = self.0 >= n;
+        self.0 = self.0.saturating_sub(n);
         left
     }
 }
@@ -571,10 +682,12 @@ fn too_many(id: u64, limit: usize) -> P21Error {
     scx_p21::Limit::TooDeep { id, limit }.into()
 }
 
-/// Adds every entity `e` refers to to `to`.
-fn refer(e: &Instance, to: &mut Vec<u64>) {
+/// Adds every entity `e` refers to to `to`, and gives how much `e` holds: itself and its values.
+fn refer(e: &Instance, to: &mut Vec<u64>) -> usize {
     let mut params: Vec<&Param> = e.records().iter().flat_map(|r| &r.params).collect();
+    let mut size = 1;
     while let Some(p) = params.pop() {
+        size += 1;
         match p {
             Param::Ref(id) => to.push(*id),
             Param::List(l) => params.extend(l),
@@ -582,4 +695,5 @@ fn refer(e: &Instance, to: &mut Vec<u64>) {
             _ => {}
         }
     }
+    size
 }
