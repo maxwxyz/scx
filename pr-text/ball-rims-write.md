@@ -12,13 +12,14 @@ The seam is no edge of the solid, and a reader can lose its way on such a bound 
 
 - **A ball with holes across its seam** has a `VERTEX_LOOP` at the pole along its axis and one `FACE_BOUND` for each rim. The seam's pieces are not in the file. The point is on the face, so it says on which side of the rims the ball is. A whole sphere is written this way already.
 - **`Item::unseamed`** (`write/topology/ball.rs`) takes the place of `sphere_pole`. It takes the loop apart at the edges it runs out and back along. What is left between them are the two poles and the rims, whichever edge the loop starts with.
+- **The point is where a reader looks for the pole.** The pole's vertex may be off it by its own recorded accuracy, which the file does not state; a reader has the file's uncertainty alone. A vertex off by more than that has the pole itself written, which is on the sphere and within the vertex's accuracy. This holds for a whole ball too: main wrote the vertex's point, and its reader left that ball unbuilt.
 - **The new form is used only where**
   - the seam runs from one pole to the other, each piece an arc of a meridian used by this face alone, with nothing on it but the rims it crosses;
   - nothing else meets a pole, and no PMI refers to a piece of the seam or to a pole. Colours, names, layers and check values are on faces and bodies, never on edges, so PMI is all there is to look at;
   - no two rims share a vertex;
   - some meridian is clear of every hole. This is decided by the calculation the reader uses to place its own seam (`seam_has_room` in `assemble/seam.rs`), with the uncertainty the file states;
   - no rim runs more than a quarter turn round a pole between two of the points the reader follows it by.
-- **Everything else is written to the byte as before**: a hole clear of the seam, an ordinary dome, a hole round a pole, tori and cylinders.
+- **Everything else is written to the byte as before**: a whole ball whose pole is where the uncertainty has it, a hole clear of the seam, an ordinary dome, a hole round a pole, tori and cylinders.
 
 ## Measured
 
@@ -47,6 +48,7 @@ In the other placements a hole lies round a pole or clear of the seam, and the f
 
 - **Every start of the bounds.** Each new file was read again with its rims started at each of their edges. Each old file was read from each start of its loop and written again: always in the new form, always the right body.
 - **The readers of #496 and #497** read the 702 new files as well, from every start of their rims, 3,679 readings each: every body right.
+- **A pole's vertex off the pole.** 18 kinds of ball, each pole's vertex moved six ways by 1.2e-5 and 1e-4 mm with its accuracy recorded: 408 bodies, 204 files other than main's. Main's reader has 388 right, 328 of main's files, and none that was right before is wrong now. The other 20 have the moved pole on a sphere whose seam is still written, as on main. The readers of #496 and #497 have all 204 new files right, from every start. Keeping the seam instead was worse: a bored ball whose pole is off sideways came in as the piece cut away, and most whole balls were not built.
 - `ball_two_holes_one_touching_the_seam.step`, which the issue names, is written in the new form too and reads back with 3739.897664 mm³. The hole that only touches the seam gets a bound of its own.
 
 ## Limits
@@ -59,23 +61,24 @@ In the other placements a hole lies round a pole or clear of the seam, and the f
 
 ## Checks
 
-Run at 4ac3b7859c7779b1b2c8d62d523c726018e95408. The two commits after it change only `tests/write/ball_rims.rs`.
+At 565f5d18851a47c0e9804fc164be6459643484c5; the two commits after it are what clippy asked for, one call in the writer and one line of a test:
 
-- `cargo nextest run` over `scx-p21`, `scx-step`, `scx-rig`, `scx-iges`, `scx-cadir` and `scx-cadir-model`: 1,533 passed, 0 failed, 10 skipped.
-- The test files of `scx-difftest` that reach `scx-step` (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`), read against the records in the repository: 29 passed.
-- `step_round_trip` of `scx-lab`: 2 passed.
+- `cargo nextest run` over `scx-p21`, `scx-step`, `scx-rig`, `scx-iges`, `scx-cadir` and `scx-cadir-model`: 1,536 passed, 0 failed, 10 skipped.
 
-At 75b6b7b1ef6ca080db2550302a22d140ba28fadd:
+At ebb36e5f8ac14301b3aac92c602c595c1c3dbd40:
 
-- the `write` tests of `scx-step`, which hold the changed ones: 138 passed;
-- `cargo xtask lint`: passed.
+- the `write` tests of `scx-step`, which hold the changed ones: 139 passed;
+- the tests of `scx-difftest` that reach `scx-step` (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`), read against the records in the repository: 29 passed;
+- `step_round_trip` of `scx-lab`: 2 passed;
+- `cargo xtask lint`: passed;
+- the 1,784 bodies of the four sets above, and 216 whole balls, hollow balls, domes and quarter balls, written again: every file the same to the byte as the one measured.
 
 Not run: `scx-pin-record` and `cargo xtask pin-ledger --check`, which need the pin. `pin_fn_ledger.tsv` names the new function, and `--list-scx` lists it under that name.
 
 Tests:
 
 - `only_whole_spheres_are_bounded_by_a_pole` is now `spheres_with_no_hole_clear_of_their_seam_are_bounded_by_a_pole`. The ball bored across its seam has a pole; its other five bodies are as they were.
-- `tests/write/ball_rims.rs` is new: bores and flats in 24 placements, straight and at a slant, against the formulas; a hollow ball; every start of every bound; rims through and beside a pole; flats nearly touching; a sheet; PMI on each piece of the seam, on a pole and on a rim.
+- `tests/write/ball_rims.rs` is new: bores and flats in 24 placements, straight and at a slant, against the formulas; a hollow ball; every start of every bound; rims through and beside a pole; flats nearly touching; a sheet; a pole's vertex off by up to 1e-4 mm along the axis and beside it, on a bored ball and a whole one; PMI on each piece of the seam, on a pole and on a rim.
 
 ## Next to other open pull requests
 
