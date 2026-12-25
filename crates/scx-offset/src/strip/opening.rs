@@ -27,6 +27,7 @@ use scx_brep::{Brep, EdgeId, FaceId};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
 use scx_num::budget::Stop;
 use scx_num::fmath::sin;
+use scx_num::predicates::orient3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -82,9 +83,9 @@ pub(crate) fn eliminated(
 pub(crate) struct Closes {
     beside: [FaceId; 2],
     largest: f64,
-    /// The line where the planes of the two neighbours meet, a point of it and its direction:
-    /// the body's edge there once the strip is deleted. `None` where they are parallel.
-    meet: Option<(Point3, Vec3)>,
+    /// The line where the planes of the two neighbours meet, a point of it and the outward normals
+    /// of the two: the body's edge there once the strip is deleted. `None` where they are parallel.
+    meet: Option<(Point3, [Vec3; 2])>,
 }
 
 impl Closes {
@@ -139,16 +140,18 @@ pub(crate) fn of_deletion(
 /// Whether all of the patch that closes the gap of `strip` lies inside the plane face `struck`,
 /// clear of it. The patch lies between the strip and the line where its neighbours meet, so it does where the
 /// strip's vertices and the whole of that line do. A line that the plane is tilted along leaves it
-/// somewhere, however far inside one point of it is, so nothing is known there.
+/// somewhere, however far inside one point of it is, so nothing is known unless the three stored
+/// normals are coplanar exactly. The rounded normals of a turned body may not be.
 fn clear_of(body: &Brep, strip: FaceId, closes: &Closes, struck: FaceId) -> bool {
-    let (Some(plane), Some((at, along)), Some(face)) =
+    let (Some(plane), Some((at, [n1, n2])), Some(face)) =
         (plane_of(body, struck), closes.meet, body.face(strip))
     else {
         return false;
     };
     let tol = body.resolution().zone().mm();
     let inside = |q: Point3| plane.outward.dot(q - plane.origin) < -tol;
-    plane.outward.dot(along).abs() <= gamma_64() * along.length()
+    let [a, b, c] = [plane.outward, n1, n2].map(Vec3::to_point);
+    orient3d(a, b, c, Point3::ORIGIN).is_eq()
         && inside(at)
         && face.uses().all(|u| inside(u.start().point()))
 }
@@ -238,7 +241,7 @@ impl Read<'_> {
             let closes = Closes {
                 beside: [f1, f2],
                 largest: width / rate,
-                meet: meet_on_open(rail, n1, n2, 0.0).map(|at| (at, n1.outward.cross(n2.outward))),
+                meet: meet_on_open(rail, n1, n2, 0.0).map(|at| (at, [n1.outward, n2.outward])),
             };
             return Some(if self.meets_open(p, f2, [n1, n2], rail) == Some(true) {
                 Beside::Mated(closes)
@@ -495,7 +498,7 @@ mod tests {
         let closes = |z: f64, largest: f64| Closes {
             beside: [side, end],
             largest,
-            meet: Some((Point3::new(5.0, 5.0, z), Vec3::Y)),
+            meet: Some((Point3::new(5.0, 5.0, z), [Vec3::Z, Vec3::X])),
         };
         let one = BTreeMap::from([(top, closes(4.0, 0.2))]);
         // the neighbours of `side` meet below the body, those of `top` in it
@@ -525,11 +528,16 @@ mod tests {
         assert_eq!(named(&struck, &two, false), Some(side));
         assert_eq!(named(&gap(vec![side]), &two, true), Some(side));
         // the plane struck is tilted along the line of `top`, which leaves it farther on
-        let mut tilted = two.clone();
-        tilted.get_mut(&top).unwrap().meet =
-            Some((Point3::new(5.0, 5.0, 4.0), Vec3::new(0.0, 1.0, 0.06)));
-        assert_eq!(named(&struck, &tilted, false), None);
-        assert_eq!(named(&gap(vec![side]), &tilted, false), Some(side));
+        // however little: 16 epsilon is 2^-48
+        for tilt in [0.06, 16.0 * f64::EPSILON] {
+            let mut tilted = two.clone();
+            tilted.get_mut(&top).unwrap().meet = Some((
+                Point3::new(5.0, 5.0, 4.0),
+                [Vec3::new(0.0, -tilt, 1.0), Vec3::X],
+            ));
+            assert_eq!(named(&struck, &tilted, false), None);
+            assert_eq!(named(&gap(vec![side]), &tilted, false), Some(side));
+        }
         // which of two, or another face's
         assert_eq!(named(&struck, &both, false), None);
         assert_eq!(named(&struck, &one, true), None);
