@@ -34,7 +34,7 @@
 //! chosen by where the holes stand. Every arc of the wall must move: at each end the arcs asked and
 //! the holes' own spans, each where it lies, have to cover the whole turn ([`Span::cover`]; holes may
 //! overlap, so their lengths say nothing). Material added is less every hole that goes on through
-//! it, so where holes overlap their own walls must meet no hole or slot that has no edge on the wall.
+//! it, so where holes overlap their own walls must meet nothing but each other, the arcs and the two end planes.
 
 use core::f64::consts::{PI, TAU};
 
@@ -385,7 +385,7 @@ pub fn choose_cut(
     // of that hole; where two holes overlap, a third can show past them and reach in between them.
     let hidden = d > 0.0
         && Span::any_overlap(&cuts, tol / r_old)
-        && !only_these(body, &hole_walls, faces, &holes, tol);
+        && !only_these(body, &hole_walls, faces, &holes, (axis, [lo, hi]), tol);
     if !passed || !covered || hidden {
         return Ok(None);
     }
@@ -458,42 +458,62 @@ impl Span {
     }
 }
 
-/// Whether the walls `walls` of the holes `holes` meet along their length only each other and the
-/// arcs `arcs`: no other hole and no slot that opens into one.
+/// Whether nothing opens into the holes `holes`, whose walls beside the arcs `arcs` are `walls`.
+/// Every edge of those walls, whatever its curve, is told by the face across it: a plane square to
+/// the axis at one of the wall's `ends`, an arc, or a wall of one of the holes, whose own edges are
+/// then asked too. Any other face, or an edge without exactly two uses, may be an opening.
 fn only_these(
     body: &Brep,
     walls: &[FaceId],
     arcs: &[FaceId],
     holes: &[Cylinder],
+    (axis, ends): (Round, [f64; 2]),
     tol: f64,
 ) -> bool {
-    let known = |g: FaceId| {
-        arcs.contains(&g)
-            || body.face(g).is_some_and(|g| match g.surface() {
-                s @ Surface::Cylinder(c) => Round::of(s).is_some_and(|round| {
-                    holes.iter().any(|h| {
-                        (h.radius().mm() - c.radius().mm()).abs() <= tol
-                            && along(h, round, 0.0, tol)
-                    })
-                }),
-                _ => false,
+    let of_a_hole = |s: &Surface, c: &Cylinder| {
+        Round::of(s).is_some_and(|round| {
+            holes.iter().any(|h| {
+                (h.radius().mm() - c.radius().mm()).abs() <= tol && along(h, round, 0.0, tol)
             })
-    };
-    walls
-        .iter()
-        .filter_map(|&w| body.face(w))
-        .flat_map(scx_brep::Face::uses)
-        .map(scx_brep::Use::edge)
-        .filter(|e| {
-            matches!(
-                e.shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
-            )
         })
-        .all(|e| e.fins().all(|fin| known(fin.face)))
+    };
+    let mut walls = walls.to_vec();
+    let mut next = 0;
+    while let Some(&w) = walls.get(next) {
+        next += 1;
+        let Some(wall) = body.face(w) else {
+            return false;
+        };
+        for u in wall.uses() {
+            let e = u.edge();
+            let fins: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
+            let across = match fins[..] {
+                [a, b] if a == w => b,
+                [a, b] if b == w => a,
+                _ => return false,
+            };
+            if walls.contains(&across) || arcs.contains(&across) {
+                continue;
+            }
+            match body.face(across).map(scx_brep::Face::surface) {
+                Some(Surface::Plane(p)) => {
+                    let tilt = p.frame().z().as_vec().cross(axis.z).length();
+                    let at = |q: Point3| {
+                        let h = (q - axis.o).dot(axis.z);
+                        ends.iter().position(|end| (h - end).abs() <= tol)
+                    };
+                    let [a, b] = [at(e.start().point()), at(e.end().point())];
+                    let reach = holes.iter().fold(0.0_f64, |m, h| m.max(h.radius().mm()));
+                    if !(tilt * 2.0 * reach <= tol && a.is_some() && a == b) {
+                        return false;
+                    }
+                }
+                Some(s @ Surface::Cylinder(c)) if of_a_hole(s, c) => walls.push(across),
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Whether the axis of `c` runs `off` from the line `axis`, along it.
