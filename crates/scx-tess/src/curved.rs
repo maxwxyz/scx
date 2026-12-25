@@ -3002,13 +3002,11 @@ fn corner(
     (nearer && (q - here).length() < (ahead - here).length()).then_some(q)
 }
 
-/// How far the edge of `u` is recorded to stand off its face, in millimetres: the bound of the
-/// use's pcurve. One with no record is exact there; one whose record states no length lies
-/// within `zone`, the body's resolution ([`scx_num::cert::Recorded::stated`]).
-fn stands_off(u: scx_brep::Use<'_>, zone: f64) -> f64 {
-    u.bound()
-        .map_or(0.0, |b| b.stated().map_or(zone, |acc| acc.length().mm()))
-}
+/// A curved use of a loop: its curves, the index of its first point, its edge's parameters in
+/// the loop's sense from there, and how far the edge is recorded to stand off the face, in
+/// millimetres. `None` states no length ([`scx_num::cert::Recorded::stated`], or no record,
+/// which is no proof that the edge is exact there: 01 §2.1).
+type Chain<'a> = (Along<'a>, usize, Vec<f64>, Option<f64>);
 
 /// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
 /// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked; `zone` is the
@@ -3035,9 +3033,7 @@ pub(crate) fn gather(
         let from = s.uv.len();
         // Where each curved use's first point went, for its corner (`corner`).
         let mut starts = Vec::new();
-        // Each curved use's edge parameters, in the loop's sense, from its first point, and how
-        // far its edge stands off the face ([`stands_off`]).
-        let mut chains: Vec<(Along<'_>, usize, Vec<f64>, f64)> = Vec::new();
+        let mut chains: Vec<Chain<'_>> = Vec::new();
         for u in lp.uses() {
             let edge = u.edge();
             let eid = edge.id();
@@ -3092,7 +3088,8 @@ pub(crate) fn gather(
                             if matches!(u.sense(), Sense::Reversed) {
                                 along.reverse();
                             }
-                            let off = stands_off(u, zone);
+                            let off = u.bound().and_then(scx_num::cert::Recorded::stated);
+                            let off = off.map(|acc| acc.length().mm());
                             chains.push(((edge_curve, curve), s.uv.len(), along, off));
                         }
                         let pts = ts.zip(line.points.iter().copied());
@@ -4704,8 +4701,9 @@ pub(crate) struct Strip {
     /// second chain, its place in space and the strip's width there (across the strip on the
     /// surface, to the facing chord).
     walked: Vec<(bool, Point3, f64)>,
-    /// How far the two edges stand off the face between them, by their records on it
-    /// ([`stands_off`]) and rounding: narrower than this it is not resolved.
+    /// How far the two edges stand off the face between them: the sum of what their records on
+    /// it state (one that states none is measured at its points) and rounding, at most the
+    /// body's resolution. Narrower than this the strip is not resolved.
     off: f64,
 }
 
@@ -4721,7 +4719,7 @@ fn strips(
     s: &mut Points,
     from: usize,
     to: usize,
-    chains: &[(Along<'_>, usize, Vec<f64>, f64)],
+    chains: &[Chain<'_>],
     surface: &Surface,
     zone: f64,
 ) {
@@ -4762,22 +4760,39 @@ fn strips(
                 )
             })
             .collect();
-        let off = off_a + off_b;
+        let off = [*off_a, *off_b];
         if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, (zone, off)) {
             s.strips.push(strip);
         }
     }
 }
 
+/// How far the edge of the chain `ch` stands off `surface`: what its record states, else the
+/// most any of its points does. `None` for an index out of range.
+fn stands_off(
+    s: &Points,
+    ch: &[(f64, usize)],
+    stated: Option<f64>,
+    surface: &Surface,
+) -> Option<f64> {
+    if stated.is_some() {
+        return stated;
+    }
+    ch.iter().try_fold(0.0_f64, |most, &(_, i)| {
+        Some(most.max(s.at.get(i)?.distance(surface.point(*s.uv.get(i)?))))
+    })
+}
+
 /// The strip leaving the vertex the chains `a` and `b` (each its curve and its points'
 /// parameters and places in `s`, from the vertex) share, `None` where they leave it at an
-/// angle (more than [`PARALLEL_ANGLE_RAD`] apart) or no point of the strip needs a cut.
+/// angle (more than [`PARALLEL_ANGLE_RAD`] apart) or no point of the strip needs a cut. `off` is
+/// what each chain's edge states ([`Chain`]).
 fn strip(
     s: &Points,
     a: (Along<'_>, &[(f64, usize)]),
     b: (Along<'_>, &[(f64, usize)]),
     surface: &Surface,
-    (zone, off): (f64, f64),
+    (zone, off): (f64, [Option<f64>; 2]),
 ) -> Option<Strip> {
     // Only a tangency pinches: chains leaving the vertex at an angle part at once.
     let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
@@ -4799,11 +4814,17 @@ fn strip(
         let d = q - p;
         (x - p).dot(d) / d.length_squared()
     };
-    let vertex = at(a.1.first()?.1)?;
-    let size = vertex.x.abs().max(vertex.y.abs()).max(vertex.z.abs());
-    let off = off + rounding_of_copies(size).mm();
+    // A record is an upper limit, so one past the resolution does not say that a strip wider
+    // than the resolution is not resolved.
+    let mut size = 0.0_f64;
+    for &(_, i) in a.1.iter().chain(b.1) {
+        let p = at(i)?;
+        size = size.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+    }
+    let apart = stands_off(s, a.1, off[0], surface)? + stands_off(s, b.1, off[1], surface)?;
+    let off = (apart + rounding_of_copies(size).mm()).min(zone);
     let mut strip = Strip {
-        vertex: Some(vertex),
+        vertex: at(a.1.first()?.1),
         off,
         ..Strip::default()
     };
@@ -6991,6 +7012,26 @@ mod tests {
         }
         s.segments = vec![[0, 1], [1, 2], [2, 0]];
         (s, surface)
+    }
+
+    /// An edge with no record is not taken to be exact on its face (01 §2.1): it stands off by
+    /// what its points do. One with a record stands off by what that states.
+    #[test]
+    fn an_edge_with_no_record_is_measured_at_its_points() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let mut s = Points::default();
+        for (k, off) in [0.0, 5e-7, 2e-7].into_iter().enumerate() {
+            let uv = Point2::new(0.0, k as f64);
+            let p = surface.point(uv);
+            let at = Point3::new(p.x * (1.0 - off), p.y * (1.0 - off), p.z);
+            s.push(uv, at, Some(k as u32), false);
+        }
+        let chain = [(0.0, 0), (1.0, 1), (2.0, 2)];
+        let read = stands_off(&s, &chain, None, &surface).unwrap();
+        assert!((read - 5e-7).abs() < 1e-15, "{read}");
+        assert_eq!(stands_off(&s, &chain, Some(3e-6), &surface), Some(3e-6));
     }
 
     /// A cusp strip's part narrower than its edges stand off the face is left whole along both of
