@@ -977,14 +977,22 @@ impl<'a> Pair<'_, 'a> {
         // ends
         let line = |e: Vec3| (o + e * r, e * sin + a * cos, e * cos - a * sin);
         let whole = [f64::NEG_INFINITY, f64::INFINITY];
-        // the stretch of a line where the cone's radius, `r` at 0, is above `w`; it ends at the
-        // apex
+        // the stretches of a line where the cone's radius, `r` at 0, is above `w`, which ends at the
+        // apex for 0, and where it is below
         let wider_than = |w: f64| {
             let end = (w - r) / sin;
             if sin < 0.0 {
                 [f64::NEG_INFINITY, end]
             } else {
                 [end, f64::INFINITY]
+            }
+        };
+        let narrower_than = |w: f64| {
+            let end = (w - r) / sin;
+            if sin < 0.0 {
+                [end, f64::INFINITY]
+            } else {
+                [f64::NEG_INFINITY, end]
             }
         };
         let mut found: Vec<(Vec3, f64, [f64; 2])> = Vec::new();
@@ -1014,16 +1022,30 @@ impl<'a> Pair<'_, 'a> {
                     if run.cross(b).length() * reach.far > slack || on.distance(p) > slack {
                         continue;
                     }
-                    if d.abs() < q - touch {
-                        return Ok(None);
+                    if d >= 0.0 {
+                        if d < q - touch {
+                            // the line is in the cylinder and the cylinder's axis outside the
+                            // cone: from no point of it is the wall nearest
+                            return Ok(None);
+                        }
+                        found.push((e, d - q, whole));
+                        continue;
                     }
-                    // inside the cone the line is the near one while its axis is not passed
-                    let (side, over) = if d < 0.0 {
-                        (-1.0, wider_than(-d * cos))
+                    // The cylinder's axis is on the cone's side of the line. Square to the line
+                    // the cone bends as a circle of its radius by `cos`, whose centre lies on that
+                    // side too: before the axis is passed the cone is about the cylinder, and
+                    // the line is the near one there where the line is outside the cylinder. After
+                    // it the cone lies in the cylinder, and the line is the near one where it is
+                    // inside.
+                    let even = -d * cos;
+                    let over = if -d >= q + touch {
+                        wider_than(even)
+                    } else if -d <= q - touch {
+                        narrower_than(even)
                     } else {
-                        (1.0, whole)
+                        whole
                     };
-                    found.push((e, d - side * q, over));
+                    found.push((e, d + q, over));
                 }
                 if found.is_empty() {
                     return Ok(None);
@@ -1443,8 +1465,9 @@ impl<'a> Pair<'_, 'a> {
     ///
     /// The search over a middle finds the other surface outside of the sphere, the cylinder or the
     /// torus. With `inside` only points inside `shape` are looked for: inside a sphere or a
-    /// cylinder no straight line has a point nearest to the wall, so a plane and a cone have none
-    /// there, but a cone in the groove of a ring does.
+    /// cylinder no straight line has one point nearest to the wall, so a plane and a cone have none
+    /// there but where a line of the cone runs along the cylinder ([`Self::rulings`]). A cone in
+    /// the groove of a ring does.
     fn off(
         &mut self,
         flip: bool,
