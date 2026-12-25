@@ -141,7 +141,9 @@ pub fn offset_faces(
     let done = done.say_used_up(body, &picked);
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
-    Ok(scx_local::say_left_standing(done, body, &goes, cx))
+    let done = scx_local::say_left_standing(done, body, &goes, cx);
+    // A result that touches itself at one point alone says so, as a Boolean's does (PF9027).
+    Ok(done.say_pinched(&[body]))
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
@@ -238,7 +240,7 @@ fn offset_unsaid(
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. },
             )))),
-        ) => {
+        ) if !crate::edges_meet::is(&e) => {
             let found = match &e {
                 OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) => {
                     faces.as_slice()
@@ -818,6 +820,7 @@ fn gated(
             }
         };
         let Err(e) = gate_keeping_contacts(body, &done.body, clear, cx) else {
+            let done = crate::edges_meet::apart(body, done, &mut budget, cx.stop)?;
             return Ok(Gated::passed(done));
         };
         e
@@ -1589,6 +1592,7 @@ fn resolve(
             Err(_) => OffsetError::Exhausted,
         }),
         Ok(Some(Planar::Solid(built))) => solid(body, asks, *built, budget, cx),
+        Err(e) if crate::edges_meet::is(&e) => Err(e),
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
         Err(e) => Err(e),

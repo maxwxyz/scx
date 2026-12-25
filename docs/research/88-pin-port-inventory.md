@@ -166058,3 +166058,30 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **Cost** (operation alone, instructions, Prove; Sample within 0.2 %), before and after. No closing: a block 3.75 M and 3.75 M, a
   plate with 64 holes 1390.0 M and 1389.6 M. One closing in that plate, which needs a split: 1909 M (a wrong body) and 2527 M.
   Six holes that close one after another: 48.2 M (wrong) and 97.3 M.
+
+## PF9027 as built (2026-12-25): an offset whose faces come to meet along a line is refused by name
+
+- **What was wrong.** Of 3240 random plane bodies through Offset Face, 17 came out with the right volume and failed the full check: 15
+  `EdgesWithinCoincidence` or `VerticesWithinCoincidence`, 2 `VertexNotManifold`.
+- **Why.** In the 15 two inside corners come to one line at exactly this distance. The topology does not change, so the join carried both edges
+  to one place, and a body may not hold one line twice. 21 more rows meet along a line and were refused already (`TopologyChanges`,
+  no cause). In the 2 the body touches itself at one point, which is what was asked for.
+- **Now** (`edges_meet.rs`). A line is refused with the cause `EdgesMeet`, by either route: `apart` reads the joined body's straight
+  edges, `planar::assemble` a line that its faces use more than once each way. The cause names the input's two edges; an edge that the
+  offset itself first makes, between faces that shared none there, has no name and is `None`. The point stays and the result says `Pinched` (PF8581).
+- **Only a line the body would hold twice** (`held_twice`), as the check reads it: the two edges have the same ends, two ends of theirs are two vertices in
+  one place, or their shells share nothing and touch. Two edges of one shell that share a stretch and no end stay: a pocket's floor that comes level
+  with a tunnel beside it (`flat_through`) builds as before, sound, and nothing says that the two meet.
+  Moved on until the tunnel's end is level with the pocket's side too, in the same call or the next, two of their corners are in one place and it is refused:
+  only what the input held twice itself is excused. Two edges with the same two ends are one however short they are.
+- **Five of the 36 have no cause yet** (seeds 50 and 77 by 2 both ways, 107 by 2 one way). The winding route refuses them before there is a line to
+  read, or as one stage of a split move (PF8509), whose refusals name nothing of the input. They are refused as before.
+- **Sweep**, against PF8509 alone: 5895 rows with a truth, 21600 moves of one to three faces. No volume changes and no body that passed the check is
+  lost. 17 bodies are refused now, 15 of the 3240 and 2 of the 21600; all 17 failed the full check. No cause where cells show no line. Two cubes that come
+  apart (PF9091) meet at one point at exactly 1: the body stays, the check names the vertex, and the result says `Pinched`.
+- **On top of PF8509.** Without it, cells that it takes away touch along lines, and 13 rows refused either way would get this cause where nothing meets.
+- **Why no body.** The line ends inside a wall at one end at least, so a Boolean's opening (`rail`, PF8542: both ends free) does not take it, and in
+  10 of the 36 the line alone holds two parts (PF9059). The pin refuses the 17 too (`EdgeVanishes`). Four plates cut right through meet along
+  lines with both ends free; they were refused as well and now have the cause.
+- **Tests**, `scx-offset/tests/edges_meet.rs`: the line at the distance and 1e-6 either side, as a body and as a room, Prove and Sample; short of it and
+  past it, against the volume; walls that shared no edge; the point.

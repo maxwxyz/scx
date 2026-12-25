@@ -30,6 +30,7 @@ mod convex_round;
 pub mod direct;
 mod draft;
 mod drop;
+mod edges_meet;
 mod error;
 mod extinct;
 mod faces;

@@ -1781,7 +1781,7 @@ fn arrange(
 
 /// `work` units of `budget` charged and `stop` polled: one turn of a loop that scans `work`
 /// items.
-fn spend(budget: &mut Budget, stop: &Stop, work: usize) -> Result<(), OffsetError> {
+pub(crate) fn spend(budget: &mut Budget, stop: &Stop, work: usize) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     budget.charge(work as u64).map_err(exhausted)
 }
@@ -2166,8 +2166,32 @@ fn assemble(
             }
         }
     }
-    if uses.values().any(|e| e.0 != 1 || e.1 != 1) {
-        return Err(refuse());
+    let named = |two: &[Option<EdgeId>; 2]| two.iter().flatten().count();
+    let mut met: Option<([Option<EdgeId>; 2], Vec<FaceId>)> = None;
+    for (&(a, b), e) in uses.iter().filter(|(_, e)| e.0 != 1 || e.1 != 1) {
+        if e.0 != e.1 {
+            return Err(refuse());
+        }
+        // One line, used as often each way: edges that came to it (PF9027). The first with the most of
+        // them the input's own is named.
+        let round: Vec<FaceId> =
+            e.2.iter()
+                .filter_map(|&f| outs.get(f))
+                .flat_map(|o| &o.srcs)
+                .filter_map(|s| match s {
+                    Src::Face(f) => Some(*f),
+                    Src::Step(_) => None,
+                })
+                .collect();
+        // it reads every edge of the body
+        spend(budget, stop, body.edges().len())?;
+        let edges = crate::edges_meet::of_faces(body, &round, [a, b].map(|v| vp(v).to_point()));
+        if met.as_ref().is_none_or(|m| named(&edges) > named(&m.0)) {
+            met = Some((edges, round));
+        }
+    }
+    if let Some((edges, round)) = met {
+        return Err(crate::edges_meet::meet(body, edges, round));
     }
     // Shells: faces joined by edges.
     let mut root: Vec<usize> = (0..faces.len()).collect();
