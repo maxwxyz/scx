@@ -84,20 +84,24 @@ impl Read {
     }
 }
 
+/// The `PRODUCT_DEFINITION`, or the occurrence, the `PRODUCT_DEFINITION_SHAPE` `shape` is of.
+pub(crate) fn definition_of(ex: &Exchange, shape: u64) -> Option<u64> {
+    let s = ex.get(shape)?;
+    let p = if s.is_complex() {
+        s.record("PROPERTY_DEFINITION")?
+    } else {
+        s.params()
+    };
+    p.get(2)?.as_ref_id()
+}
+
 /// The instances of `tree` (places in [`ProductTree::instances`]) of the part with the
 /// `PRODUCT_DEFINITION_SHAPE` `shape`, a [`Callout::shape`](super::Callout::shape): what is given
 /// in the part's own coordinates is in the world once for each, by its
 /// [`world`](crate::Instance::world).
 #[must_use]
 pub fn instances_of(ex: &Exchange, shape: u64, tree: &ProductTree) -> Vec<usize> {
-    let own = ex.get(shape).and_then(|s| {
-        let p = if s.is_complex() {
-            s.record("PROPERTY_DEFINITION")?
-        } else {
-            s.params()
-        };
-        p.get(2)?.as_ref_id()
-    });
+    let own = definition_of(ex, shape);
     let is = |part: usize| {
         let part = tree.parts.get(part);
         own.is_some() && part.map(|p| p.definition) == own

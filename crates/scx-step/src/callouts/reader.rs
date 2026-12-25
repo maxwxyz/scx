@@ -256,7 +256,7 @@ fn is_callout(e: &Instance) -> bool {
 
 /// The name of a representation item: a simple instance's first attribute, a complex one's
 /// `REPRESENTATION_ITEM`.
-pub(super) fn name_of(e: &Instance) -> &str {
+pub(crate) fn name_of(e: &Instance) -> &str {
     let p = if e.is_complex() {
         e.record("REPRESENTATION_ITEM").unwrap_or(&[])
     } else {
@@ -266,7 +266,7 @@ pub(super) fn name_of(e: &Instance) -> &str {
 }
 
 /// [`name_of`], owned.
-pub(super) fn name(e: &Instance) -> String {
+fn name(e: &Instance) -> String {
     name_of(e).to_owned()
 }
 

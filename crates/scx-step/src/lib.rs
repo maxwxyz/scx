@@ -91,6 +91,7 @@ pub mod tessellated;
 pub mod units;
 mod unused;
 pub mod validation;
+pub mod views;
 pub mod write;
 
 pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};

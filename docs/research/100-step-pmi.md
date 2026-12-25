@@ -748,6 +748,40 @@ and 41 areas (within 2e-5, the rounding of the files' coordinates), 20 polyline 
 wrong and is read all the same: a line spacing of 0 (ctc_02, 17), a leader line of one point
 (stc_08, 14; the schema asks for two).
 
+## Slice 14: saved views (12-24, #426)
+
+`scx_step::views` reads the saved views of RP 4.1 §9.4 on the callouts of slice 13: a `View` is a
+camera and the `DRAUGHTING_MODEL` that lists it; a `Model` is what is shown (callouts,
+representations, components hidden or restyled here), with or without a camera, the global one
+marked.
+
+- **The name** is the `MODEL_GEOMETRIC_VIEW`'s, else the camera's; `Views::unique_names` follows
+  the practice's import rule (the model's name, then letters).
+- **Two setups of a camera.** AP242 files put the eye at the origin and look along +z. The AP203
+  files give no view plane distance and have z point to the viewer (ISO 10303-46). `Camera::looks`,
+  `up` and `right` answer for both; seen from the eye, x of the practice's system is to the left.
+- **A section leaves the side a plane's normal points to** (§9.4.3); unions, intersections and
+  nests of them are kept as they are. `View::keeps` answers for a point.
+- **`Views::shown`** gives the bodies and meshes each model shows as places in the product tree and
+  among the built bodies: those the mapped representations list; all of a part's where its own
+  shape is mapped and lists none (most NIST files), and an assembly's components (§9.4.2.3);
+  without what an override hides on its way through the assembly, or an `INVISIBILITY`. Of the NIST
+  files' 140 views 130 say what they show.
+- **`Views::unshown`** lists the callouts in no view: 61 in the NIST files.
+- **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
+  views and annotations, the scale, and the camera's mapping.
+- **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the
+  overrides, the camera names and the stated figures have a budget too, as many models or
+  properties may name one.
+
+What the NIST files state, 141 counts, 39 scales and 33 mappings, is what is read, except:
+ctc_05 states 10 views and has 2, stc_09 13 and has 5; ftc_07 and stc_06 state the scale with the
+window's whole diagonal, twice the practice's figure (28 views). Two readings of the text were
+settled by the files: all 33 mappings are stated out of the view reference system, not into it as
+§10.2.2.3 says, and in three of the four files from the target instead of the eye; and an
+annotation given as a drawn callout and, of the same name, as a placeholder is one annotation
+(stc_06, stc_07).
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

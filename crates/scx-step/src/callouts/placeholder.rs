@@ -229,13 +229,13 @@ pub(crate) fn measure(p: &Param) -> Option<f64> {
     }
 }
 
-pub(super) fn frame(p42: &Reader<'_>, id: u64) -> Result<Frame, Skip> {
+pub(crate) fn frame(p42: &Reader<'_>, id: u64) -> Result<Frame, Skip> {
     let p = p42.frame(id).map_err(|_| Skip::Placement)?;
     crate::geom::frame(&p).ok_or(Skip::Placement)
 }
 
 /// The `PLANAR_BOX` `id`: its corner's frame and its size.
-pub(super) fn boxed(ex: &Exchange, p42: &Reader<'_>, id: u64) -> Result<Extent, Skip> {
+pub(crate) fn boxed(ex: &Exchange, p42: &Reader<'_>, id: u64) -> Result<Extent, Skip> {
     let p = ex.get(id).ok_or(Skip::Broken)?.params();
     let size = |k: usize| {
         p.get(k)

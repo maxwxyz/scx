@@ -80,6 +80,11 @@ impl Shapes {
         out
     }
 
+    /// The part `rep` is the shape of itself.
+    pub(crate) fn itself(&self, rep: u64) -> Option<u64> {
+        self.parts.get(&rep).copied()
+    }
+
     /// The part `rep` is the shape of, itself or through plain relationships.
     pub(crate) fn of(&self, rep: u64) -> Option<u64> {
         let part = self.parts.get(&rep).or_else(|| self.through.get(&rep));
