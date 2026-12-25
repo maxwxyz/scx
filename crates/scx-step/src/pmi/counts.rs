@@ -15,7 +15,7 @@ use scx_p21::product::representation_params;
 use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Tolerance};
 
 /// The name every PMI validation property carries.
-const PROPERTY: &str = "pmi validation property";
+pub(super) const PROPERTY: &str = "pmi validation property";
 
 /// One of the part-level counts of RP 4.1 Tables 22 and 17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -52,6 +52,8 @@ mod notes;
 mod pmi;
 #[path = "x/same_file.rs"]
 mod same_file;
+#[path = "write/symbols.rs"]
+mod symbols;
 
 type V = [f64; 3];
 

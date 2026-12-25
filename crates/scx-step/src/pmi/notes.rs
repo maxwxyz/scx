@@ -104,7 +104,7 @@ impl Budget {
         }
     }
 
-    fn take(&mut self, entries: usize, bytes: usize) -> Why<()> {
+    pub(super) fn take(&mut self, entries: usize, bytes: usize) -> Why<()> {
         let left = |have: usize, n: usize| have.checked_sub(n).ok_or(Skip::TooManyNotes);
         self.entries = left(self.entries, entries)?;
         self.bytes = left(self.bytes, bytes)?;
@@ -115,14 +115,14 @@ impl Budget {
 /// What a file relates to its notes, gathered once.
 pub(super) struct Notes {
     /// Each property's representations, in file order.
-    representations: BTreeMap<u64, Vec<u64>>,
+    pub(super) representations: BTreeMap<u64, Vec<u64>>,
     /// Each part's (`PRODUCT_DEFINITION`) shape.
     pub(super) shapes: BTreeMap<u64, u64>,
     /// The items of each aspect a note was on; none of one that stands for nothing. Each list was
     /// within the budget before it was gathered.
     items: BTreeMap<u64, Why<Vec<FileItem>>>,
     on: Records,
-    budget: Budget,
+    pub(super) budget: Budget,
 }
 
 /// Whether `e` is a shape aspect of any kind: by its name, or by the fourth attribute that every

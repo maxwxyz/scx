@@ -67,6 +67,8 @@ mod note;
 mod notes;
 mod part;
 mod standard;
+pub mod symbol;
+pub mod symbols;
 mod target;
 mod tolerance;
 
@@ -79,6 +81,7 @@ pub use note::{Line, Note, NoteOn};
 pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record};
 pub use standard::Standard;
+pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
 pub use tolerance::{Tolerance, ToleranceKind, Zone};
 

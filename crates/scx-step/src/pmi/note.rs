@@ -2,6 +2,7 @@
 //! Text notes: what a drawing says in words, on the part, a feature of it or another record.
 
 use super::part::Record;
+use super::symbol::{Symbol, SymbolError};
 
 /// A text note (CAx-IF recommended practice 4.1 §7.4, `semantic text`): text a person reads and
 /// a system keeps editable.
@@ -55,5 +56,27 @@ impl<I> Note<I> {
     pub fn text(&self) -> String {
         let lines: Vec<&str> = self.lines.iter().map(|l| l.text.as_str()).collect();
         lines.join("\n")
+    }
+
+    /// A surface texture or weld symbol as a note of its text.
+    ///
+    /// # Errors
+    /// As [`Symbol::text`].
+    pub fn of_symbol(symbol: &Symbol, on: NoteOn<I>) -> Result<Self, SymbolError> {
+        Ok(Self {
+            lines: vec![Line {
+                name: String::new(),
+                text: symbol.text()?,
+            }],
+            on,
+        })
+    }
+
+    /// The surface texture or weld symbol it is, or why its text cannot be read as one; `None`
+    /// for a note that does not start as one.
+    #[must_use]
+    pub fn symbol(&self) -> Option<Result<Symbol, SymbolError>> {
+        let first = self.lines.first()?;
+        Symbol::is_one(&first.text).then(|| Symbol::parse(&self.text()))
     }
 }

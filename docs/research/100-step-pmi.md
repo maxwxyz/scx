@@ -737,6 +737,42 @@ not the practice's form and are not read as notes.
 
 Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `pmi/part.rs`.
 
+## Slice 14: surface texture and welds as text (12-24, issue 425)
+
+The recommended practices give no entity for a surface texture or a weld symbol; the CAx-IF PMI
+Unicode String Specification 1.0 gives the text of one (`SRFMRR\w\w\wTURN\w0.8 / Ra 3.2`), and
+such a text travels as a note.
+
+- **Text and zones.** `pmi::symbol`: `Symbol::parse` gives the keyword's letters (the
+  process and extent of a surface texture; field, all around and reversed of a weld) and up to
+  four zones, each line by line in pieces: text, groups (`\u`) and fractions (`\v`).
+  `SurfaceTexture::method`, `parameters` and `lay`, and `Weld::arrow_side`, `other_side` and
+  `tail` name them. `Symbol::text` writes the text it was read from; only a line break becomes
+  `\n`, and `SRFMMR` of the table of keywords the `SRFMRR` of section 7.4.2.
+- **Values.** `SurfaceTexture::values` takes each line of the parameters apart: lay, cut-off, name,
+  value and number of sampling lengths (`0.8 / Ra 1.6 / n=3`). A line of another form is `None`
+  and stays in its zone. The specification gives no units, so none is claimed. Its examples of
+  section 7.4 have the parameters last of three zones, where its layout has them fourth; the
+  third of three is taken for them only if it has a value that reads.
+- **Weld signs.** `Zone::welds` finds the signs of the table in section 8.8 (`WELD_SIGNS`). One
+  of plain characters (`Y`, `=`) is a sign only where it is all of its line. `⩗` (U+2A57) is the
+  table's bevel butt; the V-butt is `⌄` (U+2304).
+- **Written and read** as a `Note` (`Note::of_symbol`, `Note::symbol`): nothing new in the file.
+  A text that starts as a symbol and is none stays the note it is, with the cause.
+- **Only drawn.** `pmi::symbols::drawn` gives the texts a file states only as the `equivalent
+  unicode string` of a drawn annotation (RP 4.1 §10.2.3.3.1), to the character, with the `Kind`
+  its geometry is named (Table 18: `surface roughness`, `weld symbol`, `general tolerance`) or
+  else its keyword's, on the features the annotation is linked to. One on a
+  feature that is not read whole is listed as skipped, not put on the part. They are apart from
+  `Pmi::notes`, as they are no `semantic text` and the file's counts leave them out.
+- **Edge conditions** (ISO 13715) have no text form in the specification: they are notes.
+
+No NIST file has a surface texture or a weld, so only the specification's own examples and
+files made in the tests check this.
+
+Tests: the unit tests of `symbol.rs` (the examples that keep to the rules, every designator, lay
+and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
