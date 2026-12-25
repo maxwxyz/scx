@@ -2617,17 +2617,27 @@ fn flat_nets_that_run_on_in_each_other_are_one_face() {
         ("joined", &low, &high, BooleanOp::Union, 48.0),
         ("cut", &step, &next, BooleanOp::Subtract, 33.0),
     ] {
-        for (form, a, b) in [("planes", a.clone(), b.clone()), ("nets", all(a), all(b))] {
-            let body = run(&a, &b, op, doc).unwrap_or_else(|e| panic!("{what} {form}: {e:?}"));
+        // with geometry promotion on, a Boolean writes its flat nets as planes
+        for (form, a, b, keeps, nets) in [
+            ("planes", a.clone(), b.clone(), false, 0),
+            ("nets", all(a), all(b), false, 0),
+            ("nets kept", all(a), all(b), true, 8),
+        ] {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let settings = Settings::new().with_geometry_promotion_disabled(keeps);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&a, &b, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{what} {form}: {e:?}"))
+                .body;
             checked(&body);
             assert_eq!(body.faces().count(), 8, "{what} {form}");
             let v = volume(&body).unwrap();
             assert!((v - want).abs() <= 1e-9 * want, "{what} {form}: {v}");
-            let nets = body
+            let got = body
                 .faces()
                 .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
                 .count();
-            assert_eq!(nets, if form == "nets" { 8 } else { 0 }, "{what} {form}");
+            assert_eq!(got, nets, "{what} {form}");
         }
     }
 }

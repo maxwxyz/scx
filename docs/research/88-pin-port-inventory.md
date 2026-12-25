@@ -163606,9 +163606,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Now.** `build::net_over`: the survivor's net is run on over every face of the group (`Surface::continued_facing`, PF6007's proof, which now also takes a face turned the other way, as a
   subtraction's tool leaves one). Each face's own net, over its whole uv box, is proved within the zone of it, the reach PF687 has for a net beside a plane, and
   the loops are written on it before the faces are joined; else they stay two. No plane is read off a net and the merged face stays a net, so the answer is the same with geometry promotion off (PF6194).
+- **One span.** A bilinear net that grew is written as one bilinear net again, and every face is proved on that one, so with promotion on the merged wall is still written as a plane (PF4669), as its two pieces were.
 - **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
 - **Not taken.** Curved nets that run on in each other stay apart, as in the pin. A net with a side that is a point stays apart from another net.
 - Points: nine of `spline_plate`'s twins, seven now a match and the two on the curvature round ahead of the pin, which refuses them.
 - Tests: scx-boolean `flat_nets_that_run_on_in_each_other_are_one_face` (joined and cut, the same 8 faces and volume from planes and from nets); scx-surface `cover::along::tests`.
 
-sampled: none. retries: none. slow-downs: a pair of flat nets in line at an edge costs one proof and one more writing of their loops; no other merge pays for it.
+sampled: none. retries: none. slow-downs: a pair of flat nets in line at an edge costs one proof, two for a bilinear net that grew, and one more writing of their loops; no other merge pays for it.

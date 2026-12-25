@@ -59,9 +59,9 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Aim, Closed, GapError, Short, Surface, SurfaceError, curve_surface_gap};
 
@@ -2848,8 +2848,8 @@ fn survivor_of(m: &Imprint, kept: &BTreeMap<FaceId, Kept>, faces: &[FaceId]) -> 
 /// The surfaces are compared as they are: no plane is read off a net, so the answer is the same
 /// with geometry promotion off (PF6194). A plane is the survivor only where the group already
 /// had one, which it has beside a net under promotion alone.
-// perf: one proof (a box per pair of spans) and one writing of the loops per face of a group that
-// two flat nets join; no other merge pays for it.
+// perf: one proof (a box per pair of spans), two where a bilinear net grew, and one writing of the
+// loops per face of a group that two flat nets join; no other merge pays for it.
 #[allow(clippy::too_many_arguments)]
 fn net_over(
     m: &Imprint,
@@ -2863,27 +2863,42 @@ fn net_over(
 ) -> Result<Option<Surface>, BooleanError> {
     let own = m.draft.face(survivor).ok_or_else(defect)?.surface();
     let back = |f: FaceId| kept.get(&f).map(|k| k.back);
-    let mut on = own.clone();
-    for &f in faces {
-        let v = m.draft.face(f).ok_or_else(defect)?;
-        if v.surface() == own && back(f) == back(survivor) {
-            continue;
+    let mut run_on = |from: &Surface| -> Result<Option<Surface>, BooleanError> {
+        let mut on = from.clone();
+        for &f in faces {
+            let v = m.draft.face(f).ok_or_else(defect)?;
+            if v.surface() == from && back(f) == back(survivor) {
+                continue;
+            }
+            let Some(region) = v.uv_box() else {
+                return Ok(None);
+            };
+            let facing = if back(f) == back(survivor) {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
+                Ok(Some(c)) => c.surface,
+                Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+                Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+                // not proved
+                Ok(None) | Err(_) => return Ok(None),
+            };
         }
-        let Some(region) = v.uv_box() else {
+        Ok(Some(on))
+    };
+    let Some(mut on) = run_on(own)? else {
+        return Ok(None);
+    };
+    // A net of one bilinear span is written as one again, as it was given: the spans the growth
+    // added say nothing, and the reading of the result's nets as planes ([`crate::analytics`])
+    // takes a net of one span alone. It is a net of its own, so every face is proved on it.
+    if let Some(one) = one_span(own, &on) {
+        let Some(whole) = run_on(&one)? else {
             return Ok(None);
         };
-        let facing = if back(f) == back(survivor) {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
-            Ok(Some(c)) => c.surface,
-            Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
-            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
-            // not proved
-            Ok(None) | Err(_) => return Ok(None),
-        };
+        on = whole;
     }
     for &f in faces {
         budget.charge(1)?;
@@ -2896,6 +2911,41 @@ fn net_over(
         }
     }
     Ok(Some(on))
+}
+
+/// How far past the domain it needs [`one_span`]'s net goes, as a share of its length: past the
+/// rounding of a face's image on it, so that a face that ends at the net's own side is inside and
+/// the net does not grow again. It places a side of a net no face reaches, and decides nothing.
+const PAST_FACES: f64 = 1e-6;
+
+/// The bilinear net of one span over the domain of `grown` and a hair past it ([`PAST_FACES`]),
+/// where `grown` continues the net `own` and that is of this form itself; `None` for any other, and
+/// where nothing grew.
+fn one_span(own: &Surface, grown: &Surface) -> Option<Surface> {
+    let (Surface::Nurbs(own), Surface::Nurbs(net)) = (own, grown) else {
+        return None;
+    };
+    let single = |n: &NurbsSurface<3>| (n.points().nrows(), n.points().ncols()) == (2, 2);
+    if own.is_rational() || !single(own) || single(net) {
+        return None;
+    }
+    let d = net.domain();
+    let (u, v) = (
+        d.x_interval().expanded_relative(PAST_FACES)?,
+        d.y_interval().expanded_relative(PAST_FACES)?,
+    );
+    let knots = |i: Extent1d| KnotVector::new(1, vec![i.min(), i.min(), i.max(), i.max()]).ok();
+    let corners = [
+        (u.min(), v.min()),
+        (u.min(), v.max()),
+        (u.max(), v.min()),
+        (u.max(), v.max()),
+    ]
+    .map(|(u, v)| grown.point(Point2::new(u, v)))
+    .map(|p| [p.x, p.y, p.z]);
+    let points = Net::new(2, 2, corners.to_vec()).ok()?;
+    let one = NurbsSurface::new(knots(u)?, knots(v)?, points, None).ok()?;
+    Some(Surface::Nurbs(Arc::new(one)))
 }
 
 /// The lines that part two crossing walls at one place of the document (PF6253): each parts a
