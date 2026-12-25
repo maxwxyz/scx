@@ -248,6 +248,9 @@ pub struct Run {
     /// `PF5548`), where they have one, and not from its edge's own curve: decided once, in
     /// [`run`], and read by its neighbours at a joint, so that the two read one section there.
     on_meeting: bool,
+    /// Per support, the axis and length of the seam it is unrolled across ([`crate::unroll`]):
+    /// a group joined on from the run goes on along those copies (row `PF9123`).
+    unrolled: [Option<(ParamAxis, f64)>; 2],
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -2393,6 +2396,7 @@ fn trace_links<'a>(
                     to.blend().size().length().mm(),
                     chords && !turned,
                     theirs.as_ref(),
+                    to.blend().held_along().then_some(to.tolerance()),
                 )?
             } else {
                 None
@@ -5344,6 +5348,7 @@ fn spine_past(
     size: f64,
     any_curve: bool,
     rim: Option<&Curve>,
+    held: Option<f64>,
 ) -> Result<Option<Spine>, TraceError> {
     if !any_curve && !matches!(own.own(), Curve::Nurbs(_)) {
         return Ok(None);
@@ -5362,6 +5367,7 @@ fn spine_past(
         next,
         rim,
         size,
+        held,
     )?
     .map(|(joined, _)| joined))
 }
@@ -5460,7 +5466,10 @@ pub(crate) fn centres_from(
 /// edges' accuracies, or they turn there by #16627's first-order angle for a blend of `size`
 /// (mm) or more.
 ///
-/// `on`: what `next` is read as in place of its own curve, on its parameter.
+/// `on`: what `next` is read as in place of its own curve, on its parameter. `held`: for a
+/// chamfer held from the edge, the tolerance it is traced to: where the two links are one curve
+/// parted at a face's own seam ([`one_bend`]), `next` leaves the joint with the spine's curvature
+/// (row `PF9123`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn join_link(
     body: &Brep,
@@ -5472,6 +5481,7 @@ pub(crate) fn join_link(
     next: EdgeId,
     on: Option<NextOn<'_>>,
     size: f64,
+    held: Option<f64>,
 ) -> Result<Option<(Spine, f64)>, TraceError> {
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     let other = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
@@ -5479,8 +5489,11 @@ pub(crate) fn join_link(
         return Ok(None);
     }
     let (theirs, [na, nb]) = curve_of(body, next)?;
-    let Some(over) = Extent1d::new(na, nb) else {
-        return Ok(None);
+    // the next edge read from the joint `v`: its start there runs forward away from it
+    let (at, far, forward) = if other.start().id() == v {
+        (na, nb, true)
+    } else {
+        (nb, na, false)
     };
     let theirs = match on {
         Some(NextOn::Rim(c) | NextOn::Centres(c)) => c,
@@ -5492,16 +5505,25 @@ pub(crate) fn join_link(
     let theirs = if matches!(on, Some(NextOn::Centres(_))) {
         Some(theirs.clone())
     } else {
-        edge_piece(body, &next.into(), theirs, [na, nb]).or_else(|| theirs.restrict(over).ok())
+        // cut at the joint alone: past its far end the link's own run goes on along the curve, the
+        // walls' meeting where the edge was cut out of a longer one, so the joined one does too
+        // (row PF9123; cut there, its last cubic ran on 1.4e-4 off a flat end 0.4 past the edge)
+        let over = match theirs {
+            Curve::Nurbs(n) if n.domain().min() <= na && nb <= n.domain().max() => {
+                let d = n.domain();
+                if forward {
+                    Extent1d::new(na, d.max())
+                } else {
+                    Extent1d::new(d.min(), nb)
+                }
+            }
+            _ => Extent1d::new(na, nb),
+        };
+        edge_piece(body, &next.into(), theirs, [na, nb])
+            .or_else(|| over.and_then(|x| theirs.restrict(x).ok()))
     };
     let Some(theirs) = theirs else {
         return Ok(None);
-    };
-    // the next edge read from the joint `v`: its start there runs forward away from it
-    let (at, far, forward) = if other.start().id() == v {
-        (na, nb, true)
-    } else {
-        (nb, na, false)
     };
     let from = if after {
         Approach::Below
@@ -5538,6 +5560,15 @@ pub(crate) fn join_link(
     // times the ball's reach, over the trace's tolerance at a large ball (20176 r 1.9's edge 5
     // into edge 17: 3.0e-6 rad, rails 6.2e-6 apart against 5e-6)
     let (joined, _) = joined.tangent_at_last_joint(after);
+    // row PF9123: the fits of one curve's two pieces are right in place, and off in their curvature
+    // where they meet; left so, the chamfer's face turns there where its walls do not
+    // perf: both faces' curvatures are read twice at each joint of a held chamfer on a face's seam
+    let joined = match held {
+        Some(tol) if one_bend(body, [e, next], v, size, tol) == Some(true) => {
+            joined.curved_at_last_joint(after, CURVE_SHARE * tol).0
+        }
+        _ => joined,
+    };
     let piece = if after {
         joined.after().last()
     } else {
@@ -5547,6 +5578,75 @@ pub(crate) fn join_link(
         return Ok(None);
     };
     Ok(Some((joined, far_t)))
+}
+
+/// Whether the edges `links`, which join at `v`, are two pieces of one curve parted there by a
+/// face's own seam alone, the curve bending there as one: both lie between the same two faces, every
+/// other edge at `v` is a seam of one of those, and the curvature those two faces give their meeting
+/// (`k . n = II(T, T)` on each) is one vector on both sides of `v`. An analytic face runs on across
+/// its seam as itself; a net need only close there, and a real change of its curvature is kept: the
+/// two are one here where a section `size` long turns by less than `tol` at its end for what they
+/// differ by. `None` where that is not read (an edge with no pcurve, faces tangent at `v`).
+fn one_bend(body: &Brep, links: [EdgeId; 2], v: VertexId, size: f64, tol: f64) -> Option<bool> {
+    let [e, next] = links;
+    let pair = |e: EdgeId| -> Option<[FaceId; 2]> {
+        let mut on = body.edge(e)?.fins().map(|f| f.face);
+        let two = [on.next()?, on.next()?];
+        (on.next().is_none() && two[0] != two[1]).then_some(two)
+    };
+    let faces = pair(e)?;
+    let [a, b] = pair(next)?;
+    if faces != [a, b] && faces != [b, a] {
+        return Some(false);
+    }
+    let mut seams = false;
+    for x in body.vertex(v)?.edges().filter(|x| !links.contains(&x.id())) {
+        seams = true;
+        let on: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        if !matches!(on.as_slice(), [p, q] if p == q && faces.contains(p)) {
+            return Some(false);
+        }
+    }
+    if !seams {
+        return Some(false);
+    }
+    let bend = |e: EdgeId| -> Option<Vec3> {
+        let edge = body.edge(e)?;
+        let (curve, [ta, tb]) = curve_of(body, e).ok()?;
+        let (t, side) = if edge.start().id() == v {
+            (ta, Approach::Above)
+        } else {
+            (tb, Approach::Below)
+        };
+        let along = curve.jet::<1>(t, side).d[0].normalized()?.as_vec();
+        let mut read = [None; 2];
+        for (slot, face) in read.iter_mut().zip(faces) {
+            let f = body.face(face)?;
+            let pcurve = f.loops().flat_map(scx_brep::Loop::uses).find_map(|u| {
+                match (u.edge().id() == e, u.geom()) {
+                    (true, scx_brep::UseGeom::Pcurve { curve, .. }) => Some(curve.clone()),
+                    _ => None,
+                }
+            })?;
+            let jet = pcurve.jet::<1>(t, side);
+            // the side of the face's own knot lines the edge lies on
+            let on = |w: f64| match (side, w < 0.0) {
+                (Approach::Above, false) | (Approach::Below, true) => Approach::Above,
+                _ => Approach::Below,
+            };
+            let sides = [on(jet.d[0].x), on(jet.d[0].y)];
+            let n = f.surface().normal(jet.point, sides)?.as_vec();
+            let k = f.surface().normal_curvature(jet.point, sides, along)?.along;
+            *slot = Some((n, k));
+        }
+        let [(n0, k0), (n1, k1)] = [read[0]?, read[1]?];
+        let c = n0.dot(n1);
+        let square = 1.0 - c * c;
+        let k = (n0 * (k0 - c * k1) + n1 * (k1 - c * k0)) / square;
+        (square > 0.0 && k.length().is_finite()).then_some(k)
+    };
+    // the rail `size` off moves by `size` times the bend for each length along the edge
+    Some((bend(e)? - bend(next)?).length() * size * size <= tol)
 }
 
 /// The piece of NURBS curve `curve` over the edge's interval `[ta, tb]`, where an end of the
@@ -6173,8 +6273,10 @@ fn run<R: Reach>(
             }
             let from = joined.take().unwrap_or_else(|| Spine::from(curve.clone()));
             let size = asked.scale().mm();
+            let held = matches!(section, Section::Chord).then_some(tol);
             joined = Some(
-                spine_past(body, e, &from, [ta, tb], end, n, size, true, None)?.unwrap_or(from),
+                spine_past(body, e, &from, [ta, tb], end, n, size, true, None, held)?
+                    .unwrap_or(from),
             );
         }
     }
@@ -6904,8 +7006,19 @@ fn run<R: Reach>(
                     on_rim |= theirs.is_some();
                     let size = asked.scale().mm();
                     let theirs = theirs.as_ref();
-                    met = spine_past(body, e, &met, [ta, tb], end, n, size, true, theirs)?
-                        .unwrap_or(met);
+                    met = spine_past(
+                        body,
+                        e,
+                        &met,
+                        [ta, tb],
+                        end,
+                        n,
+                        size,
+                        true,
+                        theirs,
+                        Some(tol),
+                    )?
+                    .unwrap_or(met);
                 }
                 if on_rim {
                     // and past an open end as any held chamfer's is
@@ -7564,6 +7677,7 @@ fn run<R: Reach>(
                 fold: tracer.fold,
                 rim: tracer.rim,
                 on_meeting: tracer.on_meeting,
+                unrolled: tracer.unrolled,
                 proofs: tracer.proofs,
                 lims: m.lims,
                 room: None,
@@ -10769,6 +10883,7 @@ fn march_run<R: Reach>(
         fold: tracer.fold,
         rim: tracer.rim,
         on_meeting: tracer.on_meeting,
+        unrolled: tracer.unrolled,
         proofs: tracer.proofs,
         lims,
         room: Some(room::Room {
@@ -17474,6 +17589,68 @@ mod tests {
         }
     }
 
+    /// Row `PF9123`: a wall over an oval of cubic quarters, 5 across and `over` and `under` high, one
+    /// face whose seam stands on the oval's axis, its top rim cut open away from there. The rim's two
+    /// edges at the seam are one curve where the two sides are alike. Where they are not, the wall's
+    /// own curvature jumps at its seam (0.077 to 0.198 per mm) and the two are not one bend.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn a_rim_bends_as_one_over_a_seam_only_where_the_wall_s_curvature_runs_on() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+        use scx_planar::{Region, Segment};
+
+        let mm = Length::from_mm;
+        for (over, under, one) in [(8.0, 8.0, true), (8.0, 5.0, false)] {
+            let doc = scx_brep::Document::default();
+            // from `p` to `q`, a quarter whose handles run along its box: up from the seam's axis first
+            // where `side`
+            let quarter = |[px, py]: [f64; 2], [qx, qy]: [f64; 2], side: bool| {
+                let part = |from: f64, to: f64| from + 0.55 * (to - from);
+                let (c1, c2) = if side {
+                    ([px, part(py, qy)], [part(qx, px), qy])
+                } else {
+                    ([part(px, qx), py], [qx, part(qy, py)])
+                };
+                let [start, c1, c2, end] =
+                    [[px, py], c1, c2, [qx, qy]].map(|[x, y]| Point2::new(x, y));
+                Segment::Cubic { start, c1, c2, end }
+            };
+            let [e, n, w, d] = [[5.0, 0.0], [0.0, over], [-5.0, 0.0], [0.0, -under]];
+            let segs = vec![
+                quarter(e, n, true),
+                quarter(n, w, false),
+                quarter(w, d, true),
+                quarter(d, e, false),
+            ];
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let span = scx_make::Span::new(mm(0.0), mm(10.0));
+            let joined = [vec![true; 4]];
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let wall = scx_make::extrude_joined(&region, &joined, &Frame::WORLD, span, cx);
+            let at = Frame::new(Point3::new(-10.0, -10.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+            let cut = scx_make::block(&at, [mm(8.0), mm(20.0), mm(10.0)], cx);
+            let (wall, cut) = (wall.unwrap().body, cut.unwrap().body);
+            let body = boolean(&wall, &cut, BooleanOp::Subtract, cx).unwrap().body;
+            let v = (body.vertices())
+                .find(|v| (v.point() - Point3::new(5.0, 0.0, 10.0)).length() < 1e-9)
+                .unwrap();
+            let rim: Vec<EdgeId> = v
+                .edges()
+                .filter(|e| {
+                    let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                    on[0] != on[1]
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(rim.len(), 2, "{over} over {under}: the wall is one face");
+            let got = one_bend(&body, [rim[0], rim[1]], v.id(), 1.0, 5e-6);
+            assert_eq!(got, Some(one), "{over} over {under}");
+        }
+    }
+
     /// Row `PF7374` (review 1271J): a link whose middle is a start and whose march is refused
     /// at a later station is refused there, in the plain trace and across seams: one march
     /// begins, from no other station and on no neighbour. The disc's two links of the leaning
@@ -17899,9 +18076,10 @@ mod tests {
                 let line = straight_into(&curve, over[end], end);
                 let (body, e, v, next) = two_links(&line, 1, &(curve.clone(), over));
                 let own = Spine::from(line.0);
-                let (joined, far_t) = join_link(&body, e, &own, 0.0, v, true, next, None, 0.5)
-                    .unwrap()
-                    .unwrap_or_else(|| panic!("{what}: not joined"));
+                let (joined, far_t) =
+                    join_link(&body, e, &own, 0.0, v, true, next, None, 0.5, None)
+                        .unwrap()
+                        .unwrap_or_else(|| panic!("{what}: not joined"));
                 let piece = joined.after().last().unwrap();
                 let off = apart(&curve, &piece.curve, over);
                 assert!(off <= 5e-11, "{what}: {off}");
@@ -17948,16 +18126,26 @@ mod tests {
                 // the spine starts on the bent edge
                 let (body, e, v, next) = two_links(&bent, end, &line);
                 let own = Spine::from(curve.clone());
-                let (joined, _) =
-                    join_link(&body, e, &own, over[end], v, end == 1, next, None, 0.5)
-                        .unwrap()
-                        .unwrap_or_else(|| panic!("{what}: not joined"));
+                let (joined, _) = join_link(
+                    &body,
+                    e,
+                    &own,
+                    over[end],
+                    v,
+                    end == 1,
+                    next,
+                    None,
+                    0.5,
+                    None,
+                )
+                .unwrap()
+                .unwrap_or_else(|| panic!("{what}: not joined"));
                 assert!((joined.point(mid).y - 0.375).abs() < 1e-12, "{what}");
                 assert!(joined.breaks(k - h, k + h).contains(&k), "{what}");
                 // the spine runs on along it
                 let (body, e, v, next) = two_links(&line, 1, &bent);
                 let own = Spine::from(line.0);
-                let (joined, _) = join_link(&body, e, &own, 0.0, v, true, next, None, 0.5)
+                let (joined, _) = join_link(&body, e, &own, 0.0, v, true, next, None, 0.5, None)
                     .unwrap()
                     .unwrap_or_else(|| panic!("{what}: not joined"));
                 let piece = joined.after().last().unwrap();

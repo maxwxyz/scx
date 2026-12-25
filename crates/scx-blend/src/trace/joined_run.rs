@@ -134,6 +134,7 @@ fn march_joined(
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
     let mut on_rim = first.rim;
+    let bend = first.blend.held_along().then_some(tol);
     for link_on in links {
         let next = link_on.edge;
         let shared = body
@@ -155,8 +156,18 @@ fn march_joined(
             .centres
             .map(NextOn::Centres)
             .or_else(|| rim.as_ref().map(NextOn::Rim));
-        let Some((joined, far)) =
-            join_link(body, link, &spine, joint, shared, end == 1, next, on, size)?
+        let Some((joined, far)) = join_link(
+            body,
+            link,
+            &spine,
+            joint,
+            shared,
+            end == 1,
+            next,
+            on,
+            size,
+            bend,
+        )?
         else {
             return Ok(None);
         };
@@ -254,8 +265,16 @@ fn march_joined(
     // one that does not close exactly keeps its group apart
     let mut supports = first.blend.supports().clone();
     let mut unrolled = [None, None];
-    for ((s, slot), crossed) in supports.iter_mut().zip(&mut unrolled).zip(at_seam) {
+    let own = first.unrolled;
+    for (((s, slot), crossed), own) in
+        (supports.iter_mut().zip(&mut unrolled).zip(at_seam)).zip(own)
+    {
         if !crossed {
+            continue;
+        }
+        // the first link's own run is on the copies already (row PF9123)
+        if own.is_some() {
+            *slot = own;
             continue;
         }
         // an analytic surface reads its period itself; a procedural one has no unrolled copy
@@ -432,6 +451,7 @@ fn march_joined(
         sampled: tracer.sampled,
         // the first link may keep its edge's curve where a later one runs on its faces' meeting
         rim: tracer.rim,
+        unrolled,
         // row PF2811: a run's stations are on its own spine, not the joined one
         stations: Vec::new(),
         contacts: Vec::new(),

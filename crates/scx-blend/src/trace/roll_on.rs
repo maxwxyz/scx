@@ -1376,6 +1376,7 @@ fn march_piece(
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,
+            unrolled: tracer.unrolled,
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),

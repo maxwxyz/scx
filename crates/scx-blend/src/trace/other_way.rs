@@ -103,6 +103,7 @@ impl Run {
             fold,
             rim,
             on_meeting,
+            unrolled,
             proofs,
             lims,
             room,
@@ -165,6 +166,7 @@ impl Run {
             fold: *fold,
             rim: *rim,
             on_meeting: *on_meeting,
+            unrolled: swap(*unrolled),
             proofs: *proofs,
             lims: *lims,
             room: room.map(

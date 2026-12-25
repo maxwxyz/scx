@@ -164580,8 +164580,7 @@ A post cut across by a cylinder, both cut edges chamfered (the case lab's `post_
 - **With PF7705 step 2** (found when the two were joined) the slotted wall's chamfer at 2.76, seam 68.87, is still two faces at the
   seam under Sample, 19 faces on the analytic post and on its NURBS twin. Neither body lost a face, both are right (4054.805133 for
   4054.805118), and the seam parted this chamfer before the two were joined as well. What changed is that the analytic post's two pieces
-  share one net, so the lab counts them as one patch (18, the twin 19); Prove joins them, 18 faces. Row PF9123: Sample's net turns by a few
-  1e-5 rad at the seam where the true chamfer is smooth, and on the twin the trace joined over the seam is not made.
+  share one net, so the lab counted them as one patch (18, the twin 19). Row PF9123 makes them one face in both modes and both forms (below).
 ## PF7913 as built (12-24): the end wall straight across a curved side, rounded beside the side's round
 
 - The case: a plate whose cubic side starts at the end wall's own corner, the side's top edge rounded by 2, then the end's top edge
@@ -166044,3 +166043,39 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **Not cured, another cause (PF9192):** 20 analytic rows of a two-distance chamfer longer along the wall keep two faces in either order. Each
   edge works out its own setbacks, a few roundings apart; in the pairs looked at the bound on the two cones' gap (4.0e-13 and
   7.8e-13 mm) is over `one_form`'s cap (3.7e-13 and 3.6e-13).
+
+## PF9123 as built (2026-12-25): a held chamfer is one face across a support's seam
+
+A post's seam ending on the cut's curved edge still parted that edge's chamfer (`post_cross_cut_seam`, chamfer 2.76, seam 68.87: 19 faces for 18), though not a round
+there since PF7705. The solid was right. Three causes, one after the other:
+
+- **The curvature of two fits.** The seam's vertex parts one curve into two edges, each its own fit: right in place, 7e-5 per mm apart in curvature where they meet. A held chamfer's
+  sections turn as its edge bends, so the two rails' rates stepped there (1.9e-4 and 2.6e-4, in opposite senses) and the net's normal turned by 1.65e-5 rad, where `BlendFace::turns_across` lets 1.2e-6
+  pass. `trace::join_link` now gives the next piece the curvature of the one before it, as row PF8640 does past an edge's end (`Spine::curved_at_last_joint`, moved by an eighth of the tolerance at most).
+  Only where the two are one curve (`trace::one_bend`): both edges between the same two faces, every other edge at the vertex a seam of one of them, and the curvature the two faces give their meeting
+  the same on both sides (`k . n = II(T, T)` on each face). A net whose own curvature jumps at its seam keeps its split: the chamfer there does turn.
+- **A support unrolled twice.** On a net the first piece's own run may be on the wall's unrolled copies already. The joined run looked for the closed net it no longer had, and gave up. It goes on
+  along those copies now (`Run::unrolled`). This joins rounds and the other chamfers on nets too.
+- **The end of the joined spine.** The next edge's curve was cut at both its ends and its last cubic run on past the far one; the link's own run goes on along the curve itself, the walls' meeting.
+  0.4 past the edge the two were 1.4e-4 apart, so a chamfer ending on a flat face had a rail end that far off it and was refused (`geom_rib_needs_general`). The curve is cut at the joint alone now.
+- **The two rails of one end.** A group read on a joined spine placed a member by one affine map between its end balls. Where the two rails end apart on one plane (a round 0.5 in a hole, seam
+  at 60 degrees) the shorter was read 0.0115 off that plane; once the spine's end was right the group was joined and the round refused. Each rail's own free end has its own ball now
+  (`Ends::Balls`), and the member is read piecewise between them.
+- **Under Prove** a held chamfer that ends at a corner takes the joined trace too, by Brett's rule that a support's seam does not split a blend. What it costs: that corner accepts the sampled
+  trace over the seam (`TraceAtSeam`). The piece's own trace and net were sampled before as well and stay recorded (`ChamferAlong`). Only that one change of debt is taken
+  (`groups::keeps_its_trace`); a joined trace that owes anything else than the piece's own leaves it apart. A proved round there keeps its split, as since PF7705. The ridge roof's rim
+  chamfer (`seam_at_joint`) is 6 faces under Prove for 7, with that record. The slot wall's own seam ends on the rim of PF5306's and PF5212's bodies and F20's: a face fewer each than before.
+- **Table** (3456 blends: post and hole on a cylinder, cone, sphere and torus, plain and net, six seam places, equal, two-distance, offset and angle chamfers and a round, both modes, against the
+  base). 100 refused before are built, none is lost, no name and no finding changed. 173 lose the seam's face, all but two of them on nets. Volumes agree within 1e-6 mm3 but six, the furthest
+  9.1e-6 (about 1.5e-8 of the body). Full's undecided count goes up by one on 8 bodies and down on 7. Up, all nets: the cylinder hole with the cut's flat edge, equal
+  0.1, seam 100 and 150 in both modes and 250 under Prove (0 to 1; the chamfer no seam parts has 2 there); the cone hole's wall edges alone, 0.4 by 0.8, seam 100 in both modes (0 to 1); the torus
+  hole with the flat edge, round 0.5, seam 250 under Sample (1 to 2).
+- **Left:** the torus post's chamfer 1.0 with the seam at 100 degrees is still two faces in both modes and forms (0.9 there, and 1.0 at the other seams, are one). It is not taken for a group, so its
+  two nets are compared as built, and their normals turn by more than the tolerance between the rails; why it is not taken was not found.
+- **Left:** a body whose rim is one edge and that Prove made (post, net, chamfer 0.5, flat ends) is refused `RunOut`; the same made under Sample builds. No seam is on that edge, and the base refuses it too.
+- **Left:** on a net each rail of a joined blend keeps the vertex where its two pieces met (rounds have done so since they were joined): the net's exact pcurves are not made one curve.
+- sampled: no new site. Retries: none. Slow-downs, not measured: the two faces' curvatures are read at a seam's joint, and a centred member has up to two more stations. The pin splits at the seam
+  (docs/12 `seam-split-blend-face`).
+- Tests: scx-blend `split_seam::a_chamfer_the_seam_meets_beside_its_corner_is_one`, `split_seam::a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one`,
+  `seam_at_joint::a_rim_chamfer_under_a_ridge_goes_on_past_the_sides_cut`; `trace::tests::a_rim_bends_as_one_over_a_seam_only_where_the_wall_s_curvature_runs_on`,
+  `geom::groups::tests::at_a_corner_only_the_seam_s_trace_takes_a_held_chamfer_s_place`; the lab's `chamfer_2_76_ring_seam_69_nurbs` without its waiver.
