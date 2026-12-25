@@ -321,6 +321,10 @@ pub enum UnreadKind {
     /// The representation of a shape or basis stands in another by a transformation, which is
     /// not applied: its geometry is in its own coordinates, not the part's.
     Transformed,
+    /// A representation of a layer that lists bodies and is in no table read: of a sequence, of
+    /// a table that is a [`TableFault`] or not read, or one a layer's shape maps. The import
+    /// leaves its bodies out too.
+    Shape,
     /// The pieces of a ply lead back to one already listed; the list ends there.
     PiecesLoop,
     /// An item of a shape of a kind that is not read (its entity name).
@@ -354,6 +358,7 @@ impl UnreadKind {
             Self::CurveOffset => "composite_curve_offset",
             Self::TooMany => "composite_too_many",
             Self::Transformed => "composite_transformed",
+            Self::Shape => "composite_shape",
             Self::PiecesLoop => "composite_pieces_loop",
             Self::Item(_) => "composite_item",
             Self::Malformed(_) => "composite_malformed",

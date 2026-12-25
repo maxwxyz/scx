@@ -20,8 +20,8 @@ use crate::skeleton::{self, wrong};
 use crate::units::{self, Resolved};
 use crate::{ImportedBody, ReadOptions};
 
-/// The most instances copied, over one read, to read curves written as complex instances.
-const MAX_COPIED: usize = 1_000_000;
+/// How deep composite curves are followed through the composite curves they are joined from.
+const MAX_JOINED: usize = 16;
 
 /// What a shape shows, by the name of its `SHAPE_ASPECT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,31 +118,35 @@ type Result<T> = core::result::Result<T, P21Error>;
 /// Reads geometry in the units of each representation's context, each entity once.
 pub(super) struct Geometry<'a> {
     ex: &'a Exchange,
+    /// The file's geometry with every complex instance as the simple one ([`normalised`]).
+    normal: &'a Exchange,
     opts: &'a ReadOptions,
+    /// How many segments of composite curves within others may still be followed.
+    joined: Links,
     readers: BTreeMap<Context, Option<Reader<'a>>>,
     outlines: BTreeMap<(Context, u64), Result<Arc<Outline>>>,
     bodies: BTreeMap<(Context, u64), Result<Vec<Arc<ImportedBody>>>>,
-    copied: usize,
 }
 
 impl<'a> Geometry<'a> {
-    pub fn new(ex: &'a Exchange, opts: &'a ReadOptions) -> Self {
+    pub fn new(ex: &'a Exchange, normal: &'a Exchange, opts: &'a ReadOptions) -> Self {
         Self {
             ex,
+            normal,
             opts,
+            joined: Links(super::MAX_LINKS),
             readers: BTreeMap::new(),
             outlines: BTreeMap::new(),
             bodies: BTreeMap::new(),
-            copied: 0,
         }
     }
 
     /// The reader in `context`'s units, or the fault of a context that does not say them.
     fn reader(&mut self, context: Context) -> Result<&mut Reader<'a>> {
-        let (ex, assume) = (self.ex, self.opts.assume_units);
+        let (ex, normal, assume) = (self.ex, self.normal, self.opts.assume_units);
         self.readers
             .entry(context)
-            .or_insert_with(|| Some(Reader::new(ex, resolved(ex, context, assume)?.units)))
+            .or_insert_with(|| Some(Reader::new(normal, resolved(ex, context, assume)?.units)))
             .as_mut()
             .ok_or_else(|| {
                 let id = context.unwrap_or_default();
@@ -158,13 +162,7 @@ impl<'a> Geometry<'a> {
     }
 
     pub fn placement(&mut self, context: Context, id: u64) -> Result<Placement> {
-        let e = self.get(id)?;
-        if !e.is_complex() {
-            return self.reader(context)?.placement(id);
-        }
-        let units = self.reader(context)?.units();
-        let copy = self.standalone(id, e)?;
-        Reader::new(&copy, units).placement(id)
+        self.reader(context)?.placement(id)
     }
 
     fn surface(&mut self, context: Context, id: u64) -> Result<Arc<Surface>> {
@@ -181,73 +179,53 @@ impl<'a> Geometry<'a> {
     }
 
     fn read_outline(&mut self, context: Context, id: u64) -> Result<Outline> {
-        let e = self.get(id)?;
-        let composite = COMPOSITES.iter().find_map(|n| e.record(n));
-        let segments = if let Some(p) = composite {
-            let listed = skeleton::refs(id, p, usize::from(!e.is_complex()))?;
-            let mut segments = Vec::with_capacity(listed.len());
-            for s in listed {
-                let e = self.get(s)?;
-                let p = e
-                    .record("COMPOSITE_CURVE_SEGMENT")
-                    .or_else(|| e.record("REPARAMETRISED_COMPOSITE_CURVE_SEGMENT"))
-                    .ok_or_else(|| wrong(e, s, "COMPOSITE_CURVE_SEGMENT"))?;
-                let curve = skeleton::reference(s, p, 2)?;
-                segments.push(Segment {
-                    same_sense: skeleton::boolean(s, p, 1)?,
-                    curve: self.reader(context)?.curve(curve)?,
-                });
-            }
-            segments
-        } else {
-            let spline = e.has("B_SPLINE_CURVE");
-            let curve = if e.is_complex() && !spline {
-                let units = self.reader(context)?.units();
-                let copy = self.standalone(id, e)?;
-                Reader::new(&copy, units).curve(id)?
-            } else {
-                self.reader(context)?.curve(id)?
-            };
-            vec![Segment {
-                curve,
-                same_sense: true,
-            }]
-        };
+        let mut segments = Vec::new();
+        self.join(context, id, true, 0, &mut segments)?;
         Ok(Outline {
             entity: id,
             segments,
         })
     }
 
-    /// What `#id` stands on, as an exchange of its own with `#id` (the complex instance `e`) as
-    /// the simple instance the geometry reader takes: a basis direction is a placement or a
-    /// curve with one record more.
-    fn standalone(&mut self, id: u64, e: &'a Instance) -> Result<Exchange> {
-        let simple = simple(e).ok_or_else(|| wrong(e, id, "a placement or a curve"))?;
-        let mut instances = BTreeMap::new();
-        let mut next = Vec::new();
-        refer(&simple, &mut next);
-        instances.insert(id, simple);
-        while let Some(at) = next.pop() {
-            if instances.contains_key(&at) {
-                continue;
-            }
-            let Some(e) = self.ex.get(at) else { continue };
-            self.copied += 1;
-            if self.copied > MAX_COPIED {
-                return Err(scx_p21::Limit::TooManyInstances {
-                    id,
-                    limit: MAX_COPIED,
-                }
-                .into());
-            }
-            refer(e, &mut next);
-            instances.insert(at, e.clone());
+    /// Adds the curves `#id` is joined from to `to`, or itself where it is no composite curve:
+    /// backwards, each against its sense, where not `forward`.
+    fn join(
+        &mut self,
+        context: Context,
+        id: u64,
+        forward: bool,
+        depth: usize,
+        to: &mut Vec<Segment>,
+    ) -> Result<()> {
+        let e = self.get(id)?;
+        let Some(p) = COMPOSITES.iter().find_map(|n| e.record(n)) else {
+            to.push(Segment {
+                curve: self.reader(context)?.curve(id)?,
+                same_sense: forward,
+            });
+            return Ok(());
+        };
+        if depth >= MAX_JOINED {
+            return Err(too_many(id, MAX_JOINED));
         }
-        let mut copy = Exchange::default();
-        let (section, _) = DataSection::new(None, instances.into_iter().collect());
-        copy.sections.push(section);
-        Ok(copy)
+        let mut listed = skeleton::refs(id, p, usize::from(!e.is_complex()))?;
+        if !forward {
+            listed.reverse();
+        }
+        for s in listed {
+            // The segments of the file once are its own size; those met again are not.
+            if depth > 0 && !self.joined.one() {
+                return Err(too_many(id, super::MAX_LINKS));
+            }
+            let e = self.get(s)?;
+            let p = e
+                .record("COMPOSITE_CURVE_SEGMENT")
+                .or_else(|| e.record("REPARAMETRISED_COMPOSITE_CURVE_SEGMENT"))
+                .ok_or_else(|| wrong(e, s, "COMPOSITE_CURVE_SEGMENT"))?;
+            let sense = skeleton::boolean(s, p, 1)? == forward;
+            self.join(context, skeleton::reference(s, p, 2)?, sense, depth + 1, to)?;
+        }
+        Ok(())
     }
 
     fn body(&mut self, rep: u64, context: Context, id: u64) -> Result<Vec<Arc<ImportedBody>>> {
@@ -504,35 +482,93 @@ fn shape_kind(name: &str) -> (ShapeKind, bool) {
     (kind, manufacturing)
 }
 
-/// The placements and curves read from complex instances, each with the supertype whose attributes
-/// come before its own.
-pub(crate) const CARRIERS: [(&str, Option<&str>); 10] = [
-    ("AXIS2_PLACEMENT_3D", Some("PLACEMENT")),
-    ("CIRCLE", Some("CONIC")),
-    ("ELLIPSE", Some("CONIC")),
-    ("HYPERBOLA", Some("CONIC")),
-    ("PARABOLA", Some("CONIC")),
-    ("LINE", None),
-    ("POLYLINE", None),
-    ("TRIMMED_CURVE", None),
-    ("SURFACE_CURVE", None),
-    ("OFFSET_CURVE_3D", None),
+/// The entities the geometry reader takes as simple instances, each with the supertypes whose
+/// attributes come before its own. A B-spline is read as a complex instance too.
+pub(crate) const CARRIERS: [(&str, &[&str]); 27] = [
+    ("CARTESIAN_POINT", &[]),
+    ("DIRECTION", &[]),
+    ("VECTOR", &[]),
+    ("AXIS1_PLACEMENT", &["PLACEMENT"]),
+    ("AXIS2_PLACEMENT_2D", &["PLACEMENT"]),
+    ("AXIS2_PLACEMENT_3D", &["PLACEMENT"]),
+    ("CIRCLE", &["CONIC"]),
+    ("ELLIPSE", &["CONIC"]),
+    ("HYPERBOLA", &["CONIC"]),
+    ("PARABOLA", &["CONIC"]),
+    ("LINE", &[]),
+    ("POLYLINE", &[]),
+    ("TRIMMED_CURVE", &[]),
+    // The subtypes first: they add no attribute to the supertype's.
+    ("SEAM_CURVE", &["SURFACE_CURVE"]),
+    ("INTERSECTION_CURVE", &["SURFACE_CURVE"]),
+    ("BOUNDED_SURFACE_CURVE", &["SURFACE_CURVE"]),
+    ("SURFACE_CURVE", &[]),
+    ("PCURVE", &[]),
+    ("OFFSET_CURVE_3D", &[]),
+    ("CURVE_REPLICA", &[]),
+    ("PLANE", &["ELEMENTARY_SURFACE"]),
+    ("CYLINDRICAL_SURFACE", &["ELEMENTARY_SURFACE"]),
+    ("CONICAL_SURFACE", &["ELEMENTARY_SURFACE"]),
+    ("SPHERICAL_SURFACE", &["ELEMENTARY_SURFACE"]),
+    ("TOROIDAL_SURFACE", &["ELEMENTARY_SURFACE"]),
+    ("SURFACE_OF_REVOLUTION", &["SWEPT_SURFACE"]),
+    ("SURFACE_OF_LINEAR_EXTRUSION", &["SWEPT_SURFACE"]),
 ];
 
-/// The placement or curve a complex instance is, as a simple instance: its own attributes after
-/// those it inherits.
+/// The geometric entity a complex instance is, as a simple instance: its own attributes after
+/// those it inherits. `None` for one that is read as it is, or is none of these.
 fn simple(e: &Instance) -> Option<Instance> {
-    let name = Param::Str(item_name(e).to_owned());
-    for (kind, inherits) in CARRIERS {
-        let Some(own) = e.record(kind) else { continue };
-        let mut params = vec![name];
-        if let Some(from) = inherits {
-            params.extend_from_slice(e.record(from)?);
-        }
-        params.extend_from_slice(own);
-        return Some(Instance::simple(kind, params));
+    if !e.is_complex() || e.has("DEGENERATE_TOROIDAL_SURFACE") {
+        return None;
     }
-    None
+    let (kind, inherits) = CARRIERS.iter().find(|c| e.has(c.0))?;
+    let mut params = vec![Param::Str(item_name(e).to_owned())];
+    for from in *inherits {
+        params.extend_from_slice(e.record(from)?);
+    }
+    params.extend_from_slice(e.record(kind)?);
+    Some(Instance::simple(*kind, params))
+}
+
+/// The geometry the representations of `ex` list, bodies apart, and all it stands on, each
+/// complex instance as the simple one the geometry reader takes: a file may write any of it as
+/// either, at any depth.
+pub(super) fn normalised(ex: &Exchange) -> Exchange {
+    let mut next = Vec::new();
+    for (_, e) in ex.in_id_order().iter() {
+        next.extend(items(e).filter(|i| ex.get(*i).is_some_and(is_geometry)));
+    }
+    let mut instances = BTreeMap::new();
+    while let Some(id) = next.pop() {
+        if instances.contains_key(&id) {
+            continue;
+        }
+        let Some(e) = ex.get(id) else { continue };
+        refer(e, &mut next);
+        instances.insert(id, simple(e).unwrap_or_else(|| e.clone()));
+    }
+    let mut copy = Exchange::default();
+    let (section, _) = DataSection::new(None, instances.into_iter().collect());
+    copy.sections.push(section);
+    copy
+}
+
+fn is_geometry(e: &Instance) -> bool {
+    body_kind(e.name()).is_none()
+        && (is_surface(e)
+            || is_curve(e)
+            || [
+                "AXIS2_PLACEMENT_3D",
+                "CARTESIAN_POINT",
+                "DIRECTION",
+                "GEOMETRIC_SET",
+            ]
+            .iter()
+            .any(|n| e.has(n)))
+}
+
+fn too_many(id: u64, limit: usize) -> P21Error {
+    scx_p21::Limit::TooDeep { id, limit }.into()
 }
 
 /// Adds every entity `e` refers to to `to`.

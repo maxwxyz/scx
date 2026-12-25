@@ -2,6 +2,7 @@
 //! What reviews of the reader found, each as the file that showed it.
 
 use scx_num::math::Affine;
+use scx_p21::part42::geom::Curve;
 use scx_p21::units::Units;
 use scx_step::composite::{Basis, Composites, PlyKind, UnreadKind, read};
 use scx_step::{ReadOptions, World};
@@ -194,28 +195,25 @@ fn many_curves_in_one_representation_are_bounded() {
     }
 }
 
-/// Copying what complex curves stand on has a limit; past it a basis is not malformed.
+/// Complex curves that share what they stand on are all read: none is copied for each.
 #[test]
-fn a_curve_past_the_copying_limit_is_too_many() {
+fn complex_curves_over_shared_points_are_all_read() {
     let mut p = plate("PLY_LAMINATE", &[], 0.0);
     let f = &mut p.file;
     let points: Vec<String> = (0..10_000)
         .map(|i| format!("#{}", f.point([f64::from(i), 0.0, 0.0])))
         .collect();
     let points = points.join(",");
-    let mut bases = Vec::new();
     for _ in 0..105 {
         let curve = f.add(format!(
             "(BOUNDED_CURVE()CURVE()CURVE_11()GEOMETRIC_REPRESENTATION_ITEM()POLYLINE(({points}))\
              REPRESENTATION_ITEM(''))"
         ));
-        bases.push(f.basis(p.table, curve));
+        f.basis(p.table, curve);
     }
     let c = f.composites();
-    let last = bases[bases.len() - 1];
-    assert!(said(&c, last, &UnreadKind::TooMany));
-    let malformed = |u: &UnreadKind| matches!(u, UnreadKind::Malformed(_));
-    assert!(!c.unread.iter().any(|u| malformed(&u.what)));
+    assert_eq!(c.unread, []);
+    assert_eq!(c.rosettes.len(), 106);
 }
 
 /// A core that states two thicknesses has none, whatever its bevelled sheet says.
@@ -314,4 +312,283 @@ fn a_percentage_ply_has_its_makeup() {
     let c = f.composites();
     assert_eq!(c.plies[0].kind, PlyKind::Percentage);
     assert_eq!(c.plies[0].table, Some(makeup));
+}
+
+/// A frame, then a representation of nothing but another frame, then the sheet: an import
+/// leaves the sheet out by the whole chain, so the ply has to have it by the whole chain.
+#[test]
+fn a_shape_is_followed_through_every_relation() {
+    for whole in [true, false] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let model = f.sheet([10.0, 10.0], 1.0);
+        let o = f.point([0.0; 3]);
+        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        let mut chain: Vec<u64> = (0..3)
+            .map(|_| f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)")))
+            .collect();
+        chain.push(f.laid(model));
+        let first = chain[0];
+        // Round and back to the first: a loop ends.
+        chain.push(first);
+        for r in chain.windows(2) {
+            f.add(format!(
+                "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{})",
+                r[0], r[1]
+            ));
+        }
+        let (_, d) = f.product("chained", "ply");
+        f.uses(p.sequences[0], d);
+        if whole {
+            f.shape(d, first);
+        } else {
+            f.aspect(d, "laid ply shape", first);
+        }
+        let c = f.composites();
+        assert_eq!(c.unread, []);
+        let shape = &c.plies[1].shapes[0];
+        assert_eq!((shape.bodies.len(), shape.placements.len()), (1, 3));
+        assert_eq!(f.imported().bodies.len(), 1);
+    }
+}
+
+/// A ply's shape related to the part's is not the part's: its body stays in the import alone.
+#[test]
+fn a_plys_shape_ends_where_the_parts_begins() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let o = f.point([0.0; 3]);
+    let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+    let frame = f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"));
+    let model = f.sheet([10.0, 10.0], 1.0);
+    let body = f.add(format!(
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#{model}),#4)"
+    ));
+    let (_, part) = f.product("part", "part");
+    f.shape(part, frame);
+    f.add(format!(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{frame},#{body})"
+    ));
+    let own = f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"));
+    f.add(format!(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{own},#{body})"
+    ));
+    let (_, d) = f.product("founded", "ply");
+    f.uses(p.sequences[0], d);
+    f.shape(d, own);
+    let c = f.composites();
+    assert!(c.plies[1].shapes[0].bodies.is_empty());
+    let read = f.imported();
+    assert!(read.bodies.iter().any(|b| b.entity == model));
+    assert_eq!(read.products.placements_of(model).count(), 1);
+}
+
+/// What the import leaves out as a layer's and no table read gives is said.
+#[test]
+fn a_body_left_out_of_the_import_is_read_or_said() {
+    // The shape of a sequence, which no field holds.
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let model = f.sheet([10.0, 10.0], 1.0);
+    let rep = f.laid(model);
+    f.shape(p.sequences[0], rep);
+    assert_eq!(f.imported().bodies.len(), 1);
+    assert!(said(&f.composites(), rep, &UnreadKind::Shape));
+    // The plies of a table that is a fault.
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    p.file.uses(p.sequences[3], p.sequences[1]);
+    let c = p.file.composites();
+    let shapes = c.unread.iter().filter(|u| u.what == UnreadKind::Shape);
+    assert_eq!(shapes.count(), 4);
+}
+
+/// Every entity a curve or surface stands on may be written as a complex instance.
+#[test]
+fn complex_instances_are_read_at_any_depth() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let item = "GEOMETRIC_REPRESENTATION_ITEM()";
+    let named = "REPRESENTATION_ITEM('')";
+    let o = f.add(format!("(CARTESIAN_POINT((1.,2.,3.)){item}POINT(){named})"));
+    let z = f.add(format!("(DIRECTION((0.,0.,1.)){item}{named})"));
+    let at = f.add(format!(
+        "(AXIS2_PLACEMENT_3D(#{z},$){item}PLACEMENT(#{o}){named})"
+    ));
+    let circle = f.add(format!("(CIRCLE(20.)CONIC(#{at})CURVE(){item}{named})"));
+    let arc = |f: &mut File, basis: u64| {
+        f.add(format!(
+            "TRIMMED_CURVE('',#{basis},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(90.)),.T.,.PARAMETER.)"
+        ))
+    };
+    let simple = arc(f, circle);
+    let trimmed = f.add(format!(
+        "(BOUNDED_CURVE()CURVE(){item}{named}TRIMMED_CURVE(#{circle},(PARAMETER_VALUE(0.)),\
+         (PARAMETER_VALUE(90.)),.T.,.PARAMETER.))"
+    ));
+    // The finding's: a segment on the circle itself, whatever its schema says of bounds.
+    let segments: Vec<String> = [simple, trimmed, circle]
+        .iter()
+        .map(|c| {
+            let s = f.add(format!(
+                "(COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{c})FOUNDED_ITEM())"
+            ));
+            format!("#{s}")
+        })
+        .collect();
+    let curve = f.add(format!("COMPOSITE_CURVE('',({}),.F.)", segments.join(",")));
+    let plane = f.add(format!(
+        "(ELEMENTARY_SURFACE(#{at}){item}PLANE(){named}SURFACE())"
+    ));
+    let cylinder = f.add(format!(
+        "(CYLINDRICAL_SURFACE(5.)ELEMENTARY_SURFACE(#{at}){item}{named}SURFACE())"
+    ));
+    let rep = f.add(format!(
+        "SHAPE_REPRESENTATION('',(#{curve},#{plane},#{cylinder},#{o},#{z},#{at}),#4)"
+    ));
+    f.aspect(p.plies[0], "outer edge", rep);
+    let guide = f.add(format!(
+        "(BOUNDED_CURVE()COMPOSITE_CURVE(({}),.F.)CURVE()CURVE_11(){item}{named})",
+        segments.join(",")
+    ));
+    f.basis(p.table, guide);
+    let c = f.composites();
+    assert_eq!(c.unread, []);
+    let s = &c.plies[0].shapes[1];
+    assert_eq!(s.curves[0].segments.len(), 3);
+    assert_eq!((s.surfaces.len(), s.points[0]), (2, [1.0, 2.0, 3.0]));
+    assert_eq!((s.directions[0], s.placements.len()), ([0.0, 0.0, 1.0], 1));
+    assert!(
+        matches!(&c.rosettes[1].basis, Basis::Curve { curve, .. } if curve.segments.len() == 3)
+    );
+}
+
+/// A composite curve of composite curves is its curves in order, one against its sense
+/// backwards.
+#[test]
+fn a_composite_curve_of_composite_curves_is_one_outline() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let points: Vec<u64> = (0..4).map(|i| f.point([f64::from(i), 0.0, 0.0])).collect();
+    let joined = |f: &mut File, of: &[(u64, &str)]| {
+        let of: Vec<String> = of
+            .iter()
+            .map(|(c, sense)| {
+                let s = f.add(format!(
+                    "COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.{sense}.,#{c})"
+                ));
+                format!("#{s}")
+            })
+            .collect();
+        f.add(format!("COMPOSITE_CURVE('',({}),.F.)", of.join(",")))
+    };
+    let lines: Vec<u64> = points
+        .windows(2)
+        .map(|p| f.add(format!("POLYLINE('',(#{},#{}))", p[0], p[1])))
+        .collect();
+    let inner = joined(f, &[(lines[0], "T"), (lines[1], "T")]);
+    let outer = joined(f, &[(inner, "F"), (lines[2], "T")]);
+    let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{outer}),#4)"));
+    f.aspect(p.plies[0], "outer edge", rep);
+    // One that is its own segment is no curve, and doubling ones end.
+    let own = f.add("COMPOSITE_CURVE('',(#1000),.F.)");
+    f.text.push_str(&format!(
+        "#1000=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{own});\n"
+    ));
+    let mut twice = lines[0];
+    for _ in 0..30 {
+        twice = joined(f, &[(twice, "T"), (twice, "T")]);
+    }
+    let bad = f.add(format!("SHAPE_REPRESENTATION('',(#{own},#{twice}),#4)"));
+    f.aspect(p.plies[0], "cutouts", bad);
+    let c = f.composites();
+    let segments = &c.plies[0].shapes[1].curves[0].segments;
+    let ends: Vec<_> = segments
+        .iter()
+        .map(|s| match &*s.curve {
+            Curve::Polyline(p) => (p[0][0], s.same_sense),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ends, [(1.0, false), (0.0, false), (2.0, true)]);
+    assert!(c.plies[0].shapes[2].curves.is_empty());
+    assert!(said(&c, own, &UnreadKind::TooMany) && said(&c, twice, &UnreadKind::TooMany));
+}
+
+/// Composite curves of composite curves with nothing in them cost no square of the file.
+#[test]
+fn empty_nested_curves_are_bounded() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let empty = f.add("COMPOSITE_CURVE('',(),.F.)");
+    let wide = |f: &mut File, of: u64| {
+        let s = f.add(format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{of})"));
+        let list = vec![format!("#{s}"); 2_000].join(",");
+        f.add(format!("COMPOSITE_CURVE('',({list}),.F.)"))
+    };
+    let inner = wide(f, empty);
+    let outer = wide(f, inner);
+    let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{outer}),#4)"));
+    f.aspect(p.plies[0], "outer edge", rep);
+    assert!(said(&f.composites(), outer, &UnreadKind::TooMany));
+}
+
+/// Geometry in a related representation is told of its transformation as that of the shape's own.
+#[test]
+fn a_transformed_related_representation_is_said() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let at = f.point([1.0, 2.0, 3.0]);
+    let reps: Vec<u64> = (0..4)
+        .map(|_| f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)")))
+        .collect();
+    for (a, b) in [(reps[0], reps[1]), (reps[1], reps[2])] {
+        f.add(format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{a},#{b})"
+        ));
+    }
+    let axes = f.add(format!("AXIS2_PLACEMENT_3D('',#{at},$,$)"));
+    let by = f.add(format!(
+        "ITEM_DEFINED_TRANSFORMATION('','',#{axes},#{axes})"
+    ));
+    // As a simple instance, which some write.
+    f.add(format!(
+        "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION('','',#{},#{},#{by})",
+        reps[2], reps[3]
+    ));
+    f.shape(p.plies[0], reps[0]);
+    let c = f.composites();
+    let whole = c.plies[0].shapes.iter().find(|s| s.aspect.is_none());
+    assert_eq!(whole.unwrap().points.len(), 3);
+    assert!(said(&c, reps[2], &UnreadKind::Transformed));
+    assert_eq!(c.unread.len(), 1);
+}
+
+/// A property of a ply's shape is the ply's, and no shape.
+#[test]
+fn a_thickness_of_the_shape_is_the_plys() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let (_, d) = f.product("ply", "ply");
+    f.uses(p.sequences[0], d);
+    let shape = f.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{d})"));
+    f.thickness(shape, 0.5, 1);
+    let ply = f.composites().plies.remove(1);
+    assert_eq!((ply.thickness, ply.shapes.len()), (Some(0.5), 0));
+}
+
+/// A curve nested past the depth the geometry reader follows is a limit's, not malformed.
+#[test]
+fn a_curve_too_deep_is_too_many() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let (a, b) = (f.point([0.0; 3]), f.point([1.0, 0.0, 0.0]));
+    let mut curve = f.add(format!("POLYLINE('',(#{a},#{b}))"));
+    for _ in 0..200 {
+        curve = f.add(format!(
+            "TRIMMED_CURVE('',#{curve},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.)"
+        ));
+    }
+    let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{curve}),#4)"));
+    f.aspect(p.plies[0], "outer edge", rep);
+    assert!(said(&f.composites(), curve, &UnreadKind::TooMany));
 }

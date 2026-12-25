@@ -10,7 +10,8 @@ use super::graph::{
     representation, role, text,
 };
 use super::orientation::{self, Guides, Orientation, item_name};
-use super::shape::{Geometry, Links, Unsaid};
+use super::parts::{Border, border};
+use super::shape::{Geometry, Links, Unsaid, normalised};
 use super::unit::{NoValue, Stated, angle, length, one_of, ratio};
 use super::{
     BaseSurface, Composites, Fault, LaminateTable, MAX_LINKS, Material, Ply, PlyKind, Sequence,
@@ -31,10 +32,12 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
         return Composites::default();
     }
     let graph = Graph::new(ex);
+    let normal = normalised(ex);
     let mut r = Reading {
         ex,
         graph: &graph,
-        geometry: Geometry::new(ex, opts),
+        border: border(ex, &graph, opts.assume_units),
+        geometry: Geometry::new(ex, &normal, opts),
         zoned: zoned(ex, &graph),
         links: Links(MAX_LINKS),
         steps: Links(MAX_LINKS),
@@ -144,6 +147,8 @@ struct Reading<'a> {
     rosettes: BTreeMap<u64, Option<usize>>,
     materials: BTreeMap<u64, usize>,
     stated: BTreeMap<u64, (Option<String>, Option<f64>)>,
+    /// Which representations are the parts', and those of layers whose bodies are not met yet.
+    border: Border,
     /// The representations a property gives.
     attached: BTreeSet<u64>,
 }
@@ -349,26 +354,35 @@ impl Reading<'_> {
         let graph = self.graph;
         let mut out = Vec::new();
         for (aspect, rep) in graph.shapes_of(d) {
-            // A whole shape is often a frame, its bodies in a representation related to it.
-            let mut more = Vec::new();
-            for &r in graph.related.get(&rep).into_iter().flatten() {
-                if aspect.is_some() {
-                    break;
-                }
-                if !self.items.one() {
-                    self.unread.say(rep, UnreadKind::TooMany);
-                    break;
-                }
-                if !self.attached.contains(&r) {
-                    more.push(r);
+            // A shape is often a frame, its bodies in a representation related to it, however
+            // many others stand between: all that are no part's and no shape of their own.
+            let mut of = vec![rep];
+            let mut seen = BTreeSet::from([rep]);
+            let mut at = 0;
+            while let Some(&from) = of.get(at) {
+                at += 1;
+                for &r in graph.related.get(&from).into_iter().flatten() {
+                    if !self.items.one() {
+                        self.unread.say(rep, UnreadKind::TooMany);
+                        at = of.len();
+                        break;
+                    }
+                    let own = !self.attached.contains(&r) && !self.border.parts.contains(&r);
+                    if own && seen.insert(r) {
+                        of.push(r);
+                    }
                 }
             }
-            if graph.moved.contains(&rep) {
-                self.unread.say(rep, UnreadKind::Transformed);
+            for &r in &of {
+                self.border.bodies.remove(&r);
+                if graph.moved.contains(&r) {
+                    self.unread.say(r, UnreadKind::Transformed);
+                }
             }
+            let more = of.get(1..).unwrap_or_default();
             out.extend(
                 self.geometry
-                    .shape(aspect, rep, &more, &mut self.items, &mut self.unread),
+                    .shape(aspect, rep, more, &mut self.items, &mut self.unread),
             );
         }
         out
@@ -692,6 +706,9 @@ impl Reading<'_> {
     /// The thickness of each table from those of its entries, and the result.
     fn finish(mut self) -> Composites {
         thicknesses(&mut self.out, &self.rejected);
+        for rep in core::mem::take(&mut self.border.bodies) {
+            self.unread.say(rep, UnreadKind::Shape);
+        }
         self.out.unread = self.unread.unread;
         self.out.unread.sort_by_key(|u| u.entity);
         self.out

@@ -1549,11 +1549,11 @@ fn as_complex(e: &Instance, basis: &str, name: &str, more: Vec<exchange::Record>
     let mut records = more;
     let own = e.params().get(1..).unwrap_or_default();
     let carrier = CARRIERS.iter().find(|c| c.0 == e.name());
-    let own = match carrier.and_then(|c| c.1) {
+    let own = match carrier.and_then(|c| c.1.first()) {
         // The first attribute after the name is the supertype's.
         Some(from) if !own.is_empty() => {
             let (first, rest) = own.split_at(1);
-            records.push(exchange::Record::new(from, first.to_vec()));
+            records.push(exchange::Record::new(*from, first.to_vec()));
             rest
         }
         _ => own,
