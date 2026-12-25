@@ -1,6 +1,6 @@
 scx-step: a small STEP file whose faces share edge loops can no longer use up the memory
 
-Base: `main` at f61b022f77. No prerequisite. Independent of `claude/p21-instance-index` and `claude/step-sliver-memory`; it merges with both without a conflict.
+Base: `main` at 3d2378facc, merged in (the branch was cut from f61b022f77). No prerequisite. Independent of `claude/p21-instance-index` and `claude/step-sliver-memory`.
 
 ## The problem
 
@@ -13,10 +13,11 @@ A STEP file may bound many faces by one `EDGE_LOOP`, let one face list one bound
 - **Past that the body is refused** with `Limit::TooManyItems`, as a face with more than 10,000 bounds is already. What is counted is the new `Counted::Uses`. No work is charged for such a body.
 - **All ways to build a body ask first:** as written, with its gaps closed, and as surfaces. Where a refused body is built as surfaces, a single face past the limit, or with more than 10,000 bounds, is left out and does not count. Where the rest is past the limit together, no face is tried alone and no corner of the body is read.
 - A face with more than 10,000 bounds is still the one named, as before.
+- **The walk over a body's edges reads a loop once**, however many faces it bounds. The search for edges of no length, which is new in `main` and uses the same walk, still sees a loop for every face, since one of its faces may be left out. This is where the two met in the merge (`each_edge_loop` in `build.rs`).
 
 ## Measured
 
-Development profile, one run each, the whole process: wall time and peak memory.
+Development profile, one run each, the whole process: wall time and peak memory. Measured before `main` was merged in.
 
 | File | Before | After |
 |---|---|---|
@@ -25,6 +26,8 @@ Development profile, one run each, the whole process: wall time and peak memory.
 | one face listed 1,000 times, the same loop | 28.4 s, 709 MB | 0.01 s, 13 MB |
 | 8,000 faces on one loop of 8,000 edges (1.98 MB) | not run | 0.06 s, 26 MB |
 | 600 faces on one polygon of 600 points that is an empty `EDGE_LOOP` too | 2.7 s, 293 MB | 0.01 s, 13 MB |
+
+With `main` merged in: 600 faces on one loop of 600 edges take 11.2 s and 300 MB on `main` at 3d2378facc, and 0.01 s and 13 MB here.
 
 The tests count and use no clock: with 100 edges, 10,400 uses are read as before and 10,500 are refused with no work charged; four million uses are refused with no work by each of the three ways.
 
@@ -40,12 +43,15 @@ The tests count and use no clock: with 100 edges, 10,400 uses are read as before
 
 ## Checks
 
-Run at f48594dd3b01651d93e5cbe8b79584ed47a99241:
+Run at 59cb2fd892f56113cdfd8bb532eb539b8b4347ec, with `main` at 3d2378facc merged in:
 
-- `cargo nextest run` over `scx-p21`, `scx-step`, `scx-rig`, `scx-iges`, `scx-cadir` and the test files of `scx-difftest` that reach the changed crates (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`): 1,260 passed, 0 failed. No expected value changed. The rest of `scx-difftest` was not run on this branch.
-- Six of the tests are new: the last count that is read and the first that is refused, for each of the three ways to share a loop; four million uses refused with no work; a polygon with an empty `EDGE_LOOP` beside it refused; the face of too many bounds named first; that face left out and the faces beside it built; a body of its own loops within the limit at any size.
+- `cargo nextest run` over all of `scx-step` and `scx-p21`: 1,337 passed, 0 failed. No expected value changed.
+- Seven of the tests are new: the last count that is read and the first that is refused, for each of the three ways to share a loop; four million uses refused with no work; a polygon with an empty `EDGE_LOOP` beside it refused; the face of too many bounds named first; that face left out and the faces beside it built; a body of its own loops within the limit at any size; and, for the merge, a loop still asked of its other faces where the first is left out.
 - `cargo xtask lint` (format, clippy with `-D warnings`, layers, headers): passed.
-- On a local merge of this branch with `claude/p21-instance-index` and `claude/step-sliver-memory` (not pushed), `scx-p21` and `scx-step` but for the two `coil_groove` test programs: 1,043 passed, 0 failed.
-- By hand, outside the tests: the import before and after over 3,446 files, comparing the bodies, the notes and the work charged: 127 STEP files of the repository, 926 files the tests of `tp_step` write and 2,393 made from those with faces, bounds, loops, edges or vertices listed again or in another's place. All the same.
+- By hand, outside the tests: the import by `main` at 3d2378facc and by this branch over 3,446 files, comparing the bodies, the notes and the work charged: 127 STEP files of the repository, 926 files the tests of `tp_step` write and 2,393 made from those with faces, bounds, loops, edges or vertices listed again or in another's place. All the same.
 
-final: f48594dd3b01651d93e5cbe8b79584ed47a99241
+Run at f48594dd3b01651d93e5cbe8b79584ed47a99241, before the merge, and not again since:
+
+- `scx-rig`, `scx-iges`, `scx-cadir` and the test files of `scx-difftest` that reach the changed crates (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`), with `scx-p21` and `scx-step`: 1,260 passed, 0 failed. The rest of `scx-difftest` was not run on this branch.
+
+final: 59cb2fd892f56113cdfd8bb532eb539b8b4347ec
