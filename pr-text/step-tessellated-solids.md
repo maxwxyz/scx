@@ -97,8 +97,8 @@ Fifth round, at 6e793c66 and 63c16bff. Each test failed before its fix.
 
 Sixth round, at f250f867. Each test failed before its fix.
 
-- 5051723647 (neighbours chain a unit past its bound): fixed in 302c6d49. This and 5051567441 ask for opposite things, so the comparison has both: a factor belongs to a unit within 1 part in 10^12 of the unit's least factor, and past that only within 4 roundings (9 parts in 10^16) of the one before it. So a factor in between does not join two that are too far apart, and two a last bit apart are never two units. To make a unit twice as wide as the bound takes more than 1,100 representations, each a few last bits from the next. Test: `units_a_last_bit_apart_are_one_wherever_they_are`, with both cases.
-- 5051723655 (a representation that lists mapped items only is not reported): fixed in 302c6d49, for the assumed length unit and the unknown prefix. Tests: `a_length_assumed_for_a_mapped_item_alone_is_said`, `a_prefix_that_is_not_known_is_said_of_a_second_representation_too`.
+- 5051723647 and 5051765750 (neighbours chain a unit past its bound): fixed in 302c6d49. This and 5051567441 ask for opposite things, so the comparison has both: a factor belongs to a unit within 1 part in 10^12 of the unit's least factor, and past that only within 4 roundings (9 parts in 10^16) of the one before it. So a factor in between does not join two that are too far apart, and two a last bit apart are never two units. To make a unit twice as wide as the bound takes more than 1,100 representations, each a few last bits from the next. Test: `units_a_last_bit_apart_are_one_wherever_they_are`, with both cases.
+- 5051723655 and 5051765758 (a representation that lists mapped items only is not reported): fixed in 302c6d49, for the assumed length unit and the unknown prefix. Tests: `a_length_assumed_for_a_mapped_item_alone_is_said`, `a_prefix_that_is_not_known_is_said_of_a_second_representation_too`.
 
 Reported on tangency-labs/scx#468, about code of this pull request:
 
