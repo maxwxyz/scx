@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! The rest of a spline closed at two poles round a patch of it (row PF9292): a spindle torus's
-//! apple or lemon, or any other spline that repeats one way and closes to a point at either end of
-//! the other.
+//! The rest of a spindle torus's apple or lemon round a patch of it (row PF9292). Its spline is known
+//! to close at two poles by the torus's own numbers ([`Spindle`]). No other spline is taken so: how
+//! wide its ends are is lost to rounding far from the origin, where an open one measures as closed.
 //!
 //! As on a ball or a ring, a loop there bounds the regions on both its sides, and the face that is
 //! the rest round a patch reads as the patch where nothing settles its side. The pin settles it for
@@ -37,27 +37,18 @@ impl Spindle {
         let ring = |s: &Self| (s.frame, s.major, s.minor);
         self.part == other.part && one_ring(ring(self), ring(other), reach)
     }
-}
 
-/// `surface` as a spline that repeats one way and closes to two points apart from each other at the
-/// ends of the other.
-pub(super) fn closed_spline(surface: &Surface, reach: f64) -> bool {
-    use scx_nurbs_surface::ParamAxis::{U, V};
-    let Surface::Nurbs(n) = surface else {
-        return false;
-    };
-    match [n.period(U), n.period(V)] {
-        [Some(_), None] => {
-            matches!(poles(surface)[..], [s, t] if (s.point - t.point).length() > reach)
-        }
-        [None, Some(_)] => closed_spline(&Surface::Nurbs(std::sync::Arc::new(n.swapped())), reach),
-        _ => false,
+    /// Whether the part closes at two poles more than `reach` apart: a horn torus's are one point.
+    pub(super) fn closed(&self, reach: f64) -> bool {
+        let (major, minor) = (self.major.mm(), self.minor.mm());
+        let half = ((minor - major) * (minor + major)).max(0.0).sqrt();
+        2.0 * half > reach
     }
 }
 
 impl Assembler<'_> {
-    /// The `u` of the meridian that is the outer bound of face `fi`, on a spline closed at two poles
-    /// ([`closed_spline`], `u` going round), when it is the outside of its loops `nat` (about the
+    /// The `u` of the meridian that is the outer bound of face `fi`, on the spline of a
+    /// spindle torus's part ([`Spindle::closed`], `u` going round), when it is the outside of its loops `nat` (about the
     /// natural normal, none winding round; `lifted` each one's pcurves): every loop is clockwise by
     /// its certified area ([`Self::region`]), and the faces beside it settle its way round
     /// ([`Self::patch_beside`]) and are not the rest of the same surface themselves. `None` leaves the
@@ -79,13 +70,13 @@ impl Assembler<'_> {
         work: &mut Work<'_>,
     ) -> Result<Option<f64>> {
         let reach = self.allowance();
-        let (Some(period), true) = (surface.domain().u.period(), closed_spline(surface, reach))
-        else {
+        let (Some(period), Some(f)) = (surface.domain().u.period(), self.faces.get(fi)) else {
             return Ok(None);
         };
-        let Some(f) = self.faces.get(fi) else {
+        let part = self.spindles.get(&f.entity);
+        if !part.is_some_and(|s| s.closed(reach)) {
             return Ok(None);
-        };
+        }
         if nat.is_empty() || !self.all_clockwise(surface, nat, work)? {
             return Ok(None);
         }

@@ -20,7 +20,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, Torus};
 
-use super::apple::{Spindle, closed_spline};
+use super::apple::Spindle;
 use super::folded::rounding;
 use super::outside::same_sphere;
 use super::told::Told;
@@ -36,8 +36,6 @@ pub(super) struct Seen {
     pub(super) loops: Vec<Vec<(EdgeId, Sense)>>,
     /// The part of a spindle torus its spline is.
     spindle: Option<Spindle>,
-    /// Whether its surface may be closed all round ([`whole`]).
-    whole: bool,
 }
 
 /// The faces before the seam pass, by their index in the assembly's, and the faces each edge
@@ -81,7 +79,6 @@ impl Neighbours {
                 surface: f.surface.clone(),
                 loops: f.loops.clone(),
                 spindle: spindles.get(&f.entity).copied(),
-                whole: whole(&f.surface, reach),
             })
             .collect();
         let mut out = Self {
@@ -182,7 +179,12 @@ impl Neighbours {
     /// round, beside its flat ends. Then none of them confirms another.
     fn runs_of_kin(&self, reach: f64) -> BTreeMap<usize, bool> {
         let mut agree = BTreeMap::new();
-        for (start, _) in self.faces.iter().enumerate().filter(|(_, f)| f.whole) {
+        for (start, _) in self
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| whole(&f.surface, f.spindle.as_ref(), reach))
+        {
             if agree.contains_key(&start) {
                 continue;
             }
@@ -262,18 +264,17 @@ impl<'a> Rounded<'a> {
     }
 }
 
-/// Whether `surface` is closed all round or may be: a sphere, a torus, a revolution, or a spline
-/// closed at two poles `reach` apart or more.
-fn whole(surface: &Surface, reach: f64) -> bool {
+/// Whether `surface` is closed all round or may be: a sphere, a torus, a revolution, or the part
+/// `spindle` of a spindle torus ([`Spindle::closed`]).
+fn whole(surface: &Surface, spindle: Option<&Spindle>, reach: f64) -> bool {
     matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
         || revolution(surface).is_some()
-        || closed_spline(surface, reach)
+        || spindle.is_some_and(|s| s.closed(reach))
 }
 
-/// Whether two faces are of one kind, on one sphere (within `reach`), on one spline closed at two
-/// poles (the same numbers, or the same part of one spindle torus) or on tori, this one or
-/// another (two rings joined are each the torus less the disc inside the other), and look the
-/// same way. The way a face looks is its surface's normal and its flag together: one surface may
+/// Whether two faces are of one kind, on one sphere (within `reach`), on one part of
+/// one spindle torus ([`one_part`]), or on tori, this one or another (two rings joined are each the
+/// torus less the disc inside the other), and look the same way. The way a face looks is its surface's normal and its flag together: one surface may
 /// be written twice with its normal turned, and the flag with it (the pin compares the flags
 /// alone).
 fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
@@ -282,19 +283,18 @@ fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
             s.sense() == o.sense()
         }
         (Surface::Torus(t), Surface::Torus(o)) => t.sense() == o.sense(),
-        (Surface::Nurbs(_), Surface::Nurbs(_)) if a.whole && b.whole && one_spline(a, b) => true,
+        _ if one_part(a, b, reach) => true,
         _ => return false,
     };
     normals == (a.natural == b.natural)
 }
 
-/// Whether two faces are on one spline: the same part of one spindle torus as numbers, or else the
-/// same spline.
-fn one_spline(a: &Seen, b: &Seen) -> bool {
-    match (&a.spindle, &b.spindle) {
-        (Some(p), Some(q)) => p.is(q, rounding(p.minor.mm().min(q.minor.mm()))),
-        _ => a.surface == b.surface,
-    }
+/// Whether two faces are on the same closed part of one spindle torus as numbers.
+fn one_part(a: &Seen, b: &Seen, reach: f64) -> bool {
+    let (Some(p), Some(q)) = (&a.spindle, &b.spindle) else {
+        return false;
+    };
+    p.closed(reach) && p.is(q, rounding(p.minor.mm().min(q.minor.mm())))
 }
 
 /// Whether one of `loops` runs an edge twice, a seam. A slit among other loops (PF3202: a bore
@@ -404,12 +404,18 @@ impl Assembler<'_> {
         Ok(())
     }
 
+    /// [`whole`] for the surface of `f`.
+    fn may_be_whole(&self, f: &FaceIn) -> bool {
+        let spindle = self.spindles.get(&f.entity);
+        whole(&f.surface, spindle, self.allowance())
+    }
+
     /// Whether a face of the body may ask the faces beside it for its side: one on a surface that
     /// may be closed all round.
     fn may_ask(&self) -> bool {
         self.faces
             .iter()
-            .any(|f| !f.loops.is_empty() && whole(&f.surface, self.allowance()))
+            .any(|f| !f.loops.is_empty() && self.may_be_whole(f))
     }
 
     /// [`Self::turn_band_rim`] on every face of two rims or more with no seam, on a surface that
@@ -431,7 +437,7 @@ impl Assembler<'_> {
         let asking: BTreeSet<EdgeId> = self
             .faces
             .iter()
-            .filter(|f| whole(&f.surface, self.allowance()))
+            .filter(|f| self.may_be_whole(f))
             .flat_map(|f| f.loops.iter().flatten().map(|&(e, _)| e))
             .collect();
         for fi in 0..self.faces.len() {
@@ -654,7 +660,6 @@ impl Assembler<'_> {
                 shell: g.shell,
                 surface: g.surface.clone(),
                 spindle: g.spindle,
-                whole: g.whole,
                 loops: if g.natural {
                     g.loops.clone()
                 } else {

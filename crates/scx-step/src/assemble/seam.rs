@@ -1651,7 +1651,7 @@ impl Assembler<'_> {
                 if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
                     return self.seam_face(fi, work);
                 }
-                // A face on a spline closed at two poles that is the outside of its loops.
+                // A face on a spindle torus's part that is the outside of its loops.
                 if let Some(u) = self.spline_outside(fi, &surface, &nat, &lifted, work)? {
                     let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
                         return wait(Waits::Seamless);
