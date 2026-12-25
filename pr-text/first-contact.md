@@ -52,6 +52,7 @@ Lengths in mm. Every row holds in the world frame and in three turned and moved 
 | No position on the way is nearer than the answer says | 972 random pairs of nine kinds of body (blocks, cylinders, cones, balls, tori, bowls and others) on random shifts, turns and screws, 12 positions each read with `contact`: 697 `At`, 258 `Clear`, 16 `Already`, 1 `Short`, none contradicted. The suite runs 21 more with 16 positions each |
 | A budget too small never calls a way clear | 16 budgets each for four pairs: always `Short`, proved no farther than the whole answer, and no less with more budget |
 | The way back | a body moved to just before the contact goes back `Clear` to its start, and forth again meets at the same place |
+| Ways of more than a turn | the arm turned by 400°, 700°, −700° and 1,000° meets the wall at the angle it does in its first turn. A ball on a screw of 2.5 turns passes under a post and meets it a turn later, at 1.468 turns. An arm that passes a wall by 0.5 stays `Clear` over 360° and 1,000° |
 | Pairs left out | a pin that fills its bore and slides in it: `Short` with the wall counted, as it touches all along the way, and `Clear` with the least gap 4 of its upper end over the plate with the wall left out |
 | Bad requests | refused by name: numbers that are not finite, no direction, more than 1,024 turns or 1e9 mm, a body without faces, a face the body does not have, a clearance below 0, an aim that is not above 0 |
 
@@ -60,7 +61,7 @@ Lengths in mm. Every row holds in the world frame and in three turned and moved 
 - A way that only grazes ends in `Short` and names the place. Where a turn grazes a flat wall the search takes the whole budget before it says so, as the spans it can prove shrink with the distance to the place.
 - One of the 972 random ways ends in `Short` after 200,000 units: the apex of a cone meets a torus first, and the way is proved up to 8e-5 of its length before a place where the two are proved to have met.
 - The random ways take 6,500 units on average, tori against each other and the rims of bowls up to 130,000.
-- The start is asked of `contact`, which takes most of the work of the pin that leans by 0.5°. #521 makes `contact` about five times cheaper for this pair, and nothing here has to change for it.
+- The start is asked of `contact`, which takes most of the work of the pin that leans by 0.5°. With #521 merged in, that row takes 14,725 units instead of 45,098, and nothing here has to change for it.
 - The bracket of the least gap of a `Clear` way is narrowed to the aim only as long as that takes no more than about four times the work of the proof. It holds the least gap either way, but can stay wide.
 - Bodies that touch at the start without crossing, with a clearance of 0, end in `Short`.
 - With pairs left out nothing is said about one body lying in the other.
@@ -69,12 +70,12 @@ Not part of this, as in the issue: joints, bending, friction, and where the bodi
 
 ## Checks
 
-At fda3856a5c, on x86-64 Linux:
+At a2ef9824a5, on x86-64 Linux:
 
-- `cargo test -p scx-bodyq`: 158 library tests and 868 in `tests/all.rs` passed, 0 failed, 3 ignored as on main.
+- `cargo test -p scx-bodyq`: 159 library tests and 869 in `tests/all.rs` passed, 0 failed, 3 ignored as on main.
 - The 972 random ways of the table, in a run of their own: passed.
 - `cargo clippy -p scx-bodyq --all-targets -- -D warnings`, `cargo xtask lint`, `cargo xtask test-list` and `cargo xtask located`: passed.
-- Merges with #521 and with the change for #523 without a conflict.
-- The tests of the crates that use scx-bodyq have not run on this change yet.
+- Merged with #521 (161fce83e0) and with the change for #523 (e646c9d309) without a conflict: 159 library tests and 914 in `tests/all.rs` passed, 0 failed.
+- The tests of the crates that use scx-bodyq have not run on this change. They build in the workspace clippy of `cargo xtask lint`, and none of them calls the new query.
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'. The pages under `docs/api` are not regenerated, as they are behind the code for other changes too.
