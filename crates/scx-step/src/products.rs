@@ -451,19 +451,21 @@ enum Shape {
 const SAME_UNIT: f64 = 1.000_000_000_001;
 
 /// The unit of each representation of `lengths` that has one, as a number that those of one
-/// unit share. Each factor is compared with the next: rounded, or compared with one for all of
-/// a unit, two a last bit apart could still be two units.
+/// unit share. The factors are compared, as two a last bit apart can round to two numbers: each
+/// with the least of a unit, so that no unit is wider than [`SAME_UNIT`], and at that edge with
+/// the one before, so that it is not between two that are a rounding apart.
 fn same_units(lengths: &LengthOf) -> BTreeMap<u64, usize> {
     let mut factors: Vec<(f64, u64)> = lengths
         .iter()
         .filter_map(|(&rep, mm)| Some((*mm.as_ref().ok()?, rep)))
         .collect();
     factors.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut unit, mut last) = (0, 0.0);
+    let (mut unit, mut least, mut last) = (0, 0.0, 0.0);
     let mut units = BTreeMap::new();
     for (mm, rep) in factors {
-        if mm > last * SAME_UNIT {
+        if mm > least * SAME_UNIT && mm > last * (1.0 + 4.0 * f64::EPSILON) {
             unit += 1;
+            least = mm;
         }
         last = mm;
         units.insert(rep, unit);

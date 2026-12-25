@@ -15,7 +15,7 @@ use super::facets::Reader;
 use super::held::Holders;
 use super::pieces::Form;
 use super::soup::TessellatedMesh;
-use super::{Contexts, TessellatedError, is_item, kind_name};
+use super::{Contexts, MAX_ITEMS, MAX_LOOK_UPS, TessellatedError, is_item, kind_name};
 use crate::presentation::{Presentation, Style, presentation};
 
 /// What kind of tessellated item a mesh is read from.
@@ -177,21 +177,54 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
     all
 }
 
+/// Whether `e` is a drawn annotation.
+fn is_drawn(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        matches!(
+            r.name.as_str(),
+            "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
+        )
+    })
+}
+
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
 /// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
-/// One that another representation lists alone is a mesh of its own. With them, the solids,
-/// shells, wires and sets that have a listed item.
+/// One that another representation lists alone is a mesh of its own, and so is one beside a
+/// solid, shell, wire or set that does not read. With them, the solids, shells, wires and sets
+/// that have a listed item.
 pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
     let representations = representations(ex);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
+        // One that is no mesh takes the place of none.
+        .filter(|(_, e)| !is_drawn(e))
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
-    for r in representations {
-        let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();
-        let had = holders.had(&items);
+    let ids = |r: &Representation<'_>| r.items.iter().map(|(item, _)| *item).collect();
+    let of: Vec<BTreeSet<u64>> = representations.iter().map(ids).collect();
+    // Where the units do not read no item does, and one that has others says so for them.
+    let mut nowhere = BTreeMap::new();
+    for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
+        if contexts.length(r.context).is_err() {
+            nowhere.insert(at, holders.had(items));
+        }
+    }
+    let mut reader = Reader::new(ex);
+    let mut left = MAX_LOOK_UPS;
+    holders.keep_read(&of, &nowhere, |holder, at| {
+        let context = representations.get(at).and_then(|r| r.context);
+        let Ok(mm) = contexts.length(context) else {
+            return false;
+        };
+        // All are looked through for as many items together; the rest is taken to read.
+        let read = reader.reads(holder, mm, left);
+        left -= left.min(MAX_ITEMS) - reader.items;
+        read != Some(false)
+    });
+    for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
+        let had = nowhere.remove(&at).unwrap_or_else(|| holders.had(items));
         for &item in items.difference(&had) {
             all.entry(item).or_insert((r.id, r.context));
         }
@@ -202,13 +235,7 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
         .into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
-            let drawn = e.records().iter().any(|r| {
-                matches!(
-                    r.name.as_str(),
-                    "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
-                )
-            });
-            (!drawn).then(|| ListedMesh {
+            (!is_drawn(e)).then(|| ListedMesh {
                 entity,
                 name: name_of(e).to_owned(),
                 kind: MeshKind::of(e),

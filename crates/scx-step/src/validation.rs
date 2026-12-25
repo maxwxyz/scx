@@ -56,6 +56,7 @@ mod limits;
 mod meshes;
 mod outcome;
 mod pmi;
+mod sums;
 
 pub use attributes::AttributeCount;
 pub use compare::{Found, compare, needed, unit_name};
@@ -66,6 +67,7 @@ pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
 pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL_NAME};
 pub(crate) use meshes::{NAME as TESSELLATED, Sizes};
+pub(crate) use sums::Moment;
 /// The name every geometric validation property carries.
 const NAME: &str = "geometric validation property";
 

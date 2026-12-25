@@ -19,7 +19,8 @@
 //! reach ([`scx_bodyq::tight_body_boxes`]).
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it; otherwise the part is listed in
+//! only where the integrator's own estimate is within it and is a bound: a reader of the file gets
+//! the figure alone, and no word that its error is a guess. Otherwise the part is listed in
 //! [`Written::omitted`](super::Written::omitted) with the cause. The areas are those of the faces
 //! as the file has them: one between two solids, or between two closed surfaces, is written for
 //! each and counts for each.
@@ -38,6 +39,7 @@ use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
 use super::topology::in_surface_model;
+use crate::validation::Moment;
 
 pub(crate) mod assembly;
 pub(crate) mod items;
@@ -76,9 +78,22 @@ pub struct Validation {
     pub solid_area_error: f64,
     /// That of the sheets' area.
     pub sheet_area_error: f64,
+    /// How far the centroid may be off, mm: the integrator's estimate and the rounding of the sums.
+    /// Zero when there is none.
+    pub centroid_error: f64,
+    /// That of the sheets' centroid.
+    pub sheet_centroid_error: f64,
+    /// The diagonal of the box about the bodies, mm: what a centroid's error is held against, as
+    /// where a point lies says nothing of its accuracy.
+    pub size: f64,
     /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
     pub owed: Option<Owed>,
+    /// As [`scx_mass::Mass::area_owed`]: [`Owed::StripArea`] where the error of an area, the solids'
+    /// or the sheets', is no bound.
+    pub area_owed: Option<Owed>,
+    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone.
+    pub gaps_proved: bool,
 }
 
 /// Whether [`mass`] has `f` in a body's area: not where it has material on both sides, between two
@@ -89,76 +104,40 @@ fn in_mass(f: Face<'_>) -> bool {
         .any(|&side| !f.shell(side).region().is_solid())
 }
 
-/// The area of some faces, its moment about the origin and the integrator's error estimate.
-#[derive(Clone, Copy)]
-struct Skin {
-    area: f64,
-    first: Vec3,
-    error: f64,
-    /// Whether there is any face.
-    any: bool,
-}
-
-impl Skin {
-    const NONE: Self = Self {
-        area: 0.0,
-        first: Vec3::ZERO,
-        error: 0.0,
-        any: false,
-    };
-
-    fn add(&mut self, area: f64, first: Vec3, error: f64) {
-        self.area += area;
-        self.first += first;
-        self.error += error;
-        self.any = true;
-    }
-
-    /// The area; `None` for no face.
-    fn area(&self) -> Option<f64> {
-        self.any.then_some(self.area)
-    }
-
-    /// The area's centroid; `None` for no area.
-    fn centroid(&self) -> Option<[f64; 3]> {
-        let Vec3 { x, y, z } = self.first;
-        (self.area > 0.0).then(|| [x, y, z].map(|x| x / self.area))
-    }
-}
-
 /// The sums of a part's bodies, each with its faces as they were written (one written twice is
 /// there twice).
 pub(crate) fn totals<'b>(
     part: usize,
-    bodies: impl IntoIterator<Item = (&'b Brep, &'b [(FaceId, u64)])>,
+    bodies: impl IntoIterator<Item = (&'b Brep, &'b [(FaceId, u64)])> + Clone,
     accuracy: RelAccuracy,
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Validation, MassError> {
-    let about = Point3::ORIGIN;
+    // The moments are about the bodies' middle: about the origin that of a part far from it would
+    // be known no better than its area times the distance.
+    let boxes = bodies.clone().into_iter();
+    let about_all = (boxes.filter_map(|(b, _)| b.bounding_box())).reduce(Extent3d::union);
+    let about = about_all.map_or(Point3::ORIGIN, |b| b.mid());
+    let size = about_all.map_or(0.0, |b| (b.max() - b.min()).length());
     let spec = MassSpec::new(accuracy).with_about(about);
-    let (mut volume, mut first) = (0.0, [0.0; 3]);
-    let (mut volume_error, mut owed) = (0.0, None);
+    let (mut owed, mut area_owed, mut gaps_proved) = (None, None, true);
+    let mut volume = Moment::default();
     // Added up apart: the smaller of the two is lost in the digits of their sum.
-    let (mut solids, mut sheets) = (Skin::NONE, Skin::NONE);
+    let (mut solids, mut sheets) = (Moment::default(), Moment::default());
     for (b, written) in bodies.into_iter().filter(|(b, _)| b.faces().len() > 0) {
         let m = mass(b, &spec, scratch, budget, stop)?;
-        volume += m.volume;
-        first = [
-            first[0] + m.first.x,
-            first[1] + m.first.y,
-            first[2] + m.first.z,
-        ];
-        volume_error += m.error.volume;
+        volume.add(1.0, [m.volume, m.error.volume], [m.first, m.error.first]);
         owed = owed.or(m.owed);
-        let mut skin = |f: Face<'_>, area: f64, first: Vec3, error: f64| {
+        area_owed = area_owed.or(m.area_owed);
+        gaps_proved &= m.gaps_proved;
+        let mut skin = |f: Face<'_>, times: f64, area: [f64; 2], first: [Vec3; 2]| {
             let skin = if in_surface_model(f) {
                 &mut sheets
             } else {
                 &mut solids
             };
-            skin.add(area, first, error);
+            skin.add(times, area, first);
         };
         // The body's own area is that of some of its faces, once each: taken as it is where they
         // are all of one kind.
@@ -168,7 +147,8 @@ pub(crate) fn totals<'b>(
             own.all(|f| in_surface_model(f) == kind)
         });
         if let Some(one) = own {
-            skin(one, m.area, m.area_first, m.error.area);
+            let first = [m.area_first, m.error.area_first];
+            skin(one, 1.0, [m.area, m.error.area], first);
         }
         let mut times: BTreeMap<FaceId, u32> = BTreeMap::new();
         for (id, _) in written {
@@ -179,27 +159,41 @@ pub(crate) fn totals<'b>(
             let counted = u32::from(own.is_some() && in_mass(face));
             let more = f64::from(times.saturating_sub(counted));
             if more > 0.0 {
-                let (area, first) = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
-                skin(face, more * area.value, first * more, more * area.error);
+                let m = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
+                let area = m.area;
+                skin(
+                    face,
+                    more,
+                    [area.value, area.error],
+                    [m.first, m.first_error],
+                );
                 owed = owed.or(area.owed);
+                // Not known from the body where it leaves the face out.
+                area_owed = area_owed.or(area.area_owed);
+                gaps_proved &= area.gaps_proved;
             }
         }
     }
-    let solid = volume > 0.0;
+    let (centroid, sheet_centroid) = (volume.centroid(about), sheets.centroid(about));
     Ok(Validation {
         part,
-        volume: solid.then_some(volume),
-        area: solids.area + sheets.area,
-        centroid: solid.then(|| first.map(|x| x / volume)),
-        solid_area: solids.area(),
-        sheet_area: sheets.area(),
-        sheet_centroid: sheets.centroid(),
+        volume: centroid.map(|_| volume.amount.value),
+        area: solids.amount.value + sheets.amount.value,
+        centroid: centroid.map(|c| c.0),
+        solid_area: solids.value(),
+        sheet_area: sheets.value(),
+        sheet_centroid: sheet_centroid.map(|c| c.0),
         bounding_box: None,
-        volume_error,
-        area_error: solids.error + sheets.error,
-        solid_area_error: solids.error,
-        sheet_area_error: sheets.error,
+        volume_error: volume.amount.error,
+        area_error: solids.amount.error + sheets.amount.error,
+        solid_area_error: solids.amount.error,
+        sheet_area_error: sheets.amount.error,
+        centroid_error: centroid.map_or(0.0, |c| c.1),
+        sheet_centroid_error: sheet_centroid.map_or(0.0, |c| c.1),
+        size,
         owed,
+        area_owed,
+        gaps_proved,
     })
 }
 
@@ -245,16 +239,25 @@ fn by_axis([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3], f: fn(f64, f64) -> f6
     [f(ax, bx), f(ay, by), f(az, bz)]
 }
 
-/// Whether the estimate of each value is within `accuracy` of it: what "proved" means for a
-/// number the integrator estimates.
+/// Whether the estimate of each value is within `accuracy` of it, and stands for one: what "proved"
+/// means for a number the integrator estimates. Not where the error of an area is no bound, or where
+/// a gap one rests on is not proved (row PF7143), of the solids or of the sheets. A centroid is held
+/// against the size of the bodies, as the practice's own limit for it is (section 4.13.3).
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
-    [
+    let values = [
         (v.volume, v.volume_error),
         (v.solid_area, v.solid_area_error),
         (v.sheet_area, v.sheet_area_error),
-    ]
-    .into_iter()
-    .all(|(value, error)| value.is_none_or(|x| error <= accuracy.get() * x.abs()))
+    ];
+    let centroids = [
+        (v.centroid, v.centroid_error),
+        (v.sheet_centroid, v.sheet_centroid_error),
+    ];
+    let near = |x: f64, error: f64| error <= accuracy.get() * x.abs();
+    v.area_owed.is_none()
+        && v.gaps_proved
+        && (values.into_iter()).all(|(value, error)| value.is_none_or(|x| near(x, error)))
+        && (centroids.into_iter()).all(|(c, error)| c.is_none() || near(v.size, error))
 }
 
 fn s(text: &str) -> Param {

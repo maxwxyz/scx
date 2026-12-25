@@ -273,6 +273,82 @@ fn sets_that_have_each_other_are_refused_and_not_left_out() {
     }
 }
 
+/// The meshes of `data`, by entity id, and whether each reads.
+fn which_read(data: &str) -> Vec<(u64, bool)> {
+    let got = read(data).meshes;
+    got.iter().map(|m| (m.entity, m.mesh.is_ok())).collect()
+}
+
+#[test]
+fn an_item_beside_a_set_that_does_not_read_is_a_mesh_of_its_own() {
+    // #50 reads. What the set has beside it does not, for one reason each.
+    for other in [
+        "#51=CUBIC_BEZIER_TRIANGULATED_FACE('',#30,4,(),$,(),((1,2,3)));",
+        "#51=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,9)));",
+        "#51=TRIANGULATED_SURFACE_SET('',#31,1,(),(),((1,1,1)));\
+         #31=COORDINATES_LIST('',1,((0.,0.,1.E99)));",
+        "#51=TRIANGULATED_SURFACE_SET('',#31,1,(),(),((1,1,1)));\
+         #31=COORDINATES_LIST('',2,((0.,0.,1.)));",
+    ] {
+        let data = format!(
+            "#10=TESSELLATED_GEOMETRIC_SET('',(#12,#51));#12=TESSELLATED_GEOMETRIC_SET('',(#50));\
+             #50=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));{other}{SQUARE}"
+        );
+        let of = |items| which_read(&loose(MM, items, &data));
+        assert_eq!(of("#10"), [(10, false)], "{other}");
+        assert_eq!(of("#10,#50"), [(10, false), (50, true)], "{other}");
+        // The set #12 reads, and has it.
+        assert_eq!(of("#10,#12,#50"), [(10, false), (12, true)], "{other}");
+    }
+    // A solid is no other than a set.
+    let data = box_of_faces(|_| [0.; 3]).replacen("(1,3,4)", "(1,3,9)", 1);
+    let faces = (21..26).map(|face| (face, true));
+    let want: Vec<_> = [(10, false), (20, false)]
+        .into_iter()
+        .chain(faces)
+        .collect();
+    let items = "#20,#21,#22,#23,#24,#25,#10";
+    assert_eq!(which_read(&loose(MM, items, &data)), want);
+}
+
+#[test]
+fn an_item_beside_a_set_in_units_that_do_not_read_is_a_mesh_where_they_do() {
+    // #90 names no length unit, so it gives no mesh; the set says so for what it has.
+    let data = format!(
+        "#90=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#50),#4);\
+         #4=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));\
+         #10=TESSELLATED_GEOMETRIC_SET('',(#50));\
+         #50=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));{SQUARE}"
+    );
+    assert_eq!(which_read(&data), [(10, false)]);
+    let second = "#95=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#50),#2);";
+    let data = data + &context(MM) + second;
+    assert_eq!(which_read(&data), [(10, false), (50, true)]);
+}
+
+#[test]
+fn a_set_that_reads_only_where_it_is_a_mesh_has_the_items_beside_it() {
+    // The set #10 has #12, and that #50. Beside #10 the set #12 is no mesh, so it is read in #95,
+    // whose units are millimetres, and not in those of #90, in which it does not read.
+    let data = format!(
+        "#90=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#12),#4);\
+         #95=TESSELLATED_SHAPE_REPRESENTATION('',(#12,#50),#2);\
+         #10=TESSELLATED_GEOMETRIC_SET('',(#12));#12=TESSELLATED_GEOMETRIC_SET('',(#50));\
+         #50=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));{SQUARE}"
+    ) + &context(MM);
+    let unitless = "#4=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));";
+    assert_eq!(
+        which_read(&(data.clone() + unitless)),
+        [(10, false), (12, true)]
+    );
+    // Units in which every coordinate is past the range; #10 is read before, in millimetres.
+    let vast = "#4=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5))\
+                REPRESENTATION_CONTEXT('',''));\
+                #5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.EXA.,.METRE.));\
+                #80=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);";
+    assert_eq!(which_read(&(data + vast)), [(10, true), (12, true)]);
+}
+
 #[test]
 fn an_item_reads_by_its_entity_id() {
     // As a drawn annotation is read, whose items no shape's representation lists.
@@ -340,6 +416,23 @@ fn what_has_no_triangles_leaves_the_points_to_the_next() {
     let none = [10, 11, 12, 13].map(|id| (id, None));
     assert_eq!(got[..4], none);
     assert_eq!(got[4..], [(14, Some(1)), (15, Some(1))]);
+}
+
+#[test]
+fn what_does_not_read_leaves_the_points_to_the_next() {
+    // The set #10 has a list that reads and one that does not; with the first there are three
+    // points left, one too few for #11.
+    let points = vec!["(0. ,0. ,1. )"; 999_997].join(" , ");
+    let data = format!(
+        "#10=TESSELLATED_GEOMETRIC_SET('',(#12,#13));#11=TESSELLATED_POINT_SET('',#30,(1));\
+         #12=TESSELLATED_POINT_SET('',#31,(1));#13=TESSELLATED_POINT_SET('',#32,(1));{SQUARE}\
+         #31=COORDINATES_LIST('',999997,({points}));\
+         #32=COORDINATES_LIST('',3,((0.,0.,0.),(0.,0.,1.),(0.,0.,1.E99)));"
+    );
+    let got = read(&loose(MM, "#10,#11", &data)).meshes;
+    let why = got[0].mesh.as_ref().unwrap_err();
+    assert_eq!(*why, malformed(32, Malformed::Coordinate));
+    assert_eq!(got[1].mesh.as_ref().map(|m| m.points.len()), Ok(1));
 }
 
 #[test]
@@ -505,6 +598,14 @@ fn a_short_file_cannot_ask_for_items_without_end() {
     };
     assert_eq!((entity, what, count), (2_000, Counted::Items, 1_000));
     assert_eq!(left, MAX_ITEMS - 1_000 - 998 * 1_001 - 1);
+    // One of its points beside it is a mesh, as it has none; so for each such set.
+    data += &format!(
+        "#11=TESSELLATED_GEOMETRIC_SET('',({}));{SQUARE}",
+        thousand(1_000)
+    );
+    let got = which_read(&loose(MM, "#10,#11,#3500", &data));
+    assert_eq!(got[..2], [(10, false), (11, false)]);
+    assert_eq!(got[2..].len(), 1);
 }
 
 #[test]

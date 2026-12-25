@@ -17,10 +17,11 @@
 use std::collections::BTreeMap;
 
 use scx_num::math::Affine;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 
 use super::outcome::{Kind, Value, Why};
+use super::sums::Moment;
 use super::{
     Judged, Limits, Property, Sum, Totals, Unread, apart, count, counted, is_occurrence, item_name,
     point,
@@ -190,46 +191,60 @@ impl<'a> Placed<'a> {
 
     /// Instance `i` as an assembly; `None` when nothing the practice counts is placed in it.
     fn assembly(&self, ex: &Exchange, i: usize) -> Option<Assembly> {
-        let (mut children, mut n) = (0_u64, 0.0);
-        let (mut origins, mut diagonals, mut fault) = (Vec3::ZERO, Vec3::ZERO, None);
+        let (mut children, mut fault) = (0_u64, None);
+        let (mut origins, mut diagonals) = (Moment::default(), Moment::default());
         for &c in self.children.get(i)? {
             let by = self.tree.instances.get(c).and_then(|i| i.by.as_ref());
             if !by.is_some_and(|by| is_occurrence(ex, by.entity)) {
                 continue;
             }
             children += 1;
-            n += 1.0;
             match self.local(c) {
-                Ok(local) => {
-                    origins += local.translation_part();
-                    diagonals += local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
+                Ok((local, error)) => {
+                    let diagonal = local.apply_vec(Vec3::splat(1.0));
+                    origins.point(local.translation_part().to_point(), error);
+                    // Eight last places: more than the turn undone and the product take.
+                    let error = 8.0 * f64::EPSILON * diagonal.length();
+                    diagonals.point(diagonal.to_point(), error);
                 }
                 Err(why) => fault = fault.or(Some(why)),
             }
         }
-        let notional = Notional {
-            origins: origins * (1.0 / n),
-            diagonals: diagonals * (1.0 / n),
+        let mean = |sum: Moment| sum.centroid(Point3::ORIGIN);
+        let notional = match (fault, mean(origins), mean(diagonals)) {
+            (None, Some(origins), Some(diagonals)) => Ok(Notional { origins, diagonals }),
+            (fault, ..) => Err(fault.unwrap_or(Why::NoChildren)),
         };
-        (children > 0).then_some(Assembly {
-            children,
-            notional: fault.map_or(Ok(notional), Err),
-        })
+        (children > 0).then_some(Assembly { children, notional })
     }
 
     /// The map from the frame of what instance `i` places to that of the instance it is placed
-    /// in; `Err`: its occurrence (or that of an assembly above it) gives no place.
-    fn local(&self, i: usize) -> Result<Affine, Why> {
+    /// in, and how far its translation may be off, mm; `Err`: its occurrence (or that of an
+    /// assembly above it) gives no place.
+    ///
+    /// The tree has places in the world alone. They are taken about the origin of the assembly
+    /// before its turn is undone: far from the world's, the turn's rounding would count times that
+    /// distance. What the place in the world was rounded by is lost, and is in the error.
+    fn local(&self, i: usize) -> Result<(Affine, f64), Why> {
         let instance = self.tree.instances.get(i).ok_or(Why::NotRead)?;
         let by = instance.by.as_ref().ok_or(Why::NotRead)?.entity;
-        let world = instance.world.placed();
-        let parent = instance
-            .parent
-            .and_then(|p| self.tree.instances.get(p)?.world.placed()?.inverse());
-        match (parent, world) {
-            (Some(parent), Some(world)) => Ok(parent * *world),
-            _ => Err(Why::Unplaced { occurrence: by }),
-        }
+        let unplaced = Why::Unplaced { occurrence: by };
+        let world = instance.world.placed().ok_or(unplaced)?;
+        let parent = (instance.parent)
+            .and_then(|p| self.tree.instances.get(p)?.world.placed())
+            .ok_or(unplaced)?;
+        let ([parent, moved], _) = Affine::recentred_pair(parent, world).map_err(|_| unplaced)?;
+        let back = parent.inverse().ok_or(unplaced)?;
+        let size = |m: &Affine| {
+            let [x, y, z] = m.axis_lengths();
+            Vec3::new(x, y, z).length()
+        };
+        // One last place of where it is in the world, and some of where it is from the assembly:
+        // of its turn, of the subtraction, and of the turn undone.
+        let from = moved.translation_part().length();
+        let turned = 4.0 * size(&back) * size(&parent) * from;
+        let error = f64::EPSILON * size(&back) * (world.translation_part().length() + turned);
+        Ok((back * moved, error))
     }
 
     /// What the file states of definition `#definition` against what the reader placed in it.
@@ -293,7 +308,7 @@ impl<'a> Placed<'a> {
             return Totals::Known(sum);
         }
         let local = match self.local(i) {
-            Ok(local) => local,
+            Ok((local, _)) => local,
             Err(why) => return Totals::Unknown(why),
         };
         let by = self.tree.instances.get(i).and_then(|i| i.by.as_ref());
@@ -365,20 +380,25 @@ impl Sum {
 }
 
 /// The means over an assembly's children, in its frame (mm), of the origin of what each places
-/// and of the vector (1, 1, 1) of its axes: a notional solid's centre is some way along it.
+/// and of the vector (1, 1, 1) of its axes, each with how far it may be off: a notional solid's
+/// centre is some way along it.
 struct Notional {
-    origins: Vec3,
-    diagonals: Vec3,
+    origins: ([f64; 3], f64),
+    diagonals: ([f64; 3], f64),
 }
 
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
-/// so for either.
+/// so for either. How far the children's may be off by rounding is allowed beside the limit.
 fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional, limits: &Limits) -> Judged {
+    let ((origin, off), (diagonal, turned)) = (found.origins, found.diagonals);
     let at = |centre: f64| {
-        let c = found.origins + found.diagonals * centre;
-        let c = [c.x, c.y, c.z];
-        (apart(stated, c), c)
+        let (o, d) = (Vec3::from(origin), Vec3::from(diagonal) * centre);
+        let rounding = f64::EPSILON * (o.length() + d.length());
+        let c = (o + d).to_array();
+        // No number, or one past all: no allowance, and not one for everything.
+        let error = Some(off + turned * centre + rounding).filter(|e| e.is_finite());
+        (apart(stated, c) - error.unwrap_or(0.0), c)
     };
     let (mm, own) = (at(CENTRE), at(CENTRE * unit));
     let (distance, found) = if own.0 < mm.0 { own } else { mm };

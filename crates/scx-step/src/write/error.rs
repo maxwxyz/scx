@@ -300,7 +300,7 @@ pub enum AttributeCause {
     Reserved,
     /// Its value is not a finite number.
     NotFinite,
-    /// Its unit is not one of its quantity (a length in grams).
+    /// Its unit is not one of its quantity (a length in grams, a force in `metre`).
     Unit,
     /// Its quantity is of a type the schema does not have.
     Quantity,

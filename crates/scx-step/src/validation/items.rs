@@ -315,7 +315,8 @@ fn read(
     }
 }
 
-/// Whether an estimate is within `accuracy` of its value.
+/// Whether an estimate is within `accuracy` of its value. That is enough to compare it; a figure
+/// the writer states has an error that is a bound besides.
 pub(crate) fn within(e: &Estimate, accuracy: RelAccuracy) -> bool {
     e.value.is_finite() && e.error <= accuracy.get() * e.value.abs()
 }

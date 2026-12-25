@@ -153,7 +153,7 @@ pub struct WriteOptions {
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
     /// The meshes the parts are written with as tessellated geometry; none by default. One of a
-    /// part the root does not reach is left out with the part.
+    /// part the root does not reach is left out with the part, whatever is in it.
     ///
     /// The parser of `scx-p21` refuses a text of fewer than four bytes for each parameter, and a
     /// mesh of short coordinates (`10.`) is less than that. A file that holds little else is
@@ -426,6 +426,8 @@ pub struct Written {
     /// all parts come first. Then, for a part, that none of its PMI is ([`Omitted::WholePmi`]),
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, and its validation properties.
+    /// What assemblies state of their structure and of the parts placed in them comes after all
+    /// parts.
     pub omitted: Vec<(usize, Omitted)>,
     /// The numbers of attributes stated, for each part that has some (its index), itself or on
     /// its faces or the occurrences in it.
@@ -464,6 +466,7 @@ pub struct Plan {
 /// What of a part is not in the file, and why.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
     /// A user attribute that does not write ([`OnUnwritable::LeaveOut`]). Nothing rests on one:
     /// the others of its group keep the group.
@@ -501,13 +504,14 @@ pub enum Omitted {
     },
     /// The mass integrals failed.
     Mass(MassError),
-    /// They ran, and their error estimates are past the accuracy asked: the values (with
-    /// their estimates) are here, and none is written.
+    /// They ran, and their error estimates are past the accuracy asked, or are no bounds
+    /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
+    /// estimates) are here, and none is written.
     Inexact(Validation),
     /// The part's bounding box was not found. Its other properties are written.
     Box(BodyqError),
     /// The properties of one item ([`WriteOptions::item_validation`]) are not written: the
-    /// integrator refused it, or its estimate is past the accuracy asked (`None`).
+    /// integrator refused it, or its estimate is past the accuracy asked or no bound (`None`).
     Item {
         /// The body (its index in the part's).
         body: usize,
@@ -516,9 +520,27 @@ pub enum Omitted {
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
     },
+    /// The centroid of what an assembly's child places, its solids' or its sheets', in the
+    /// assembly's frame: how far it may be off is past the accuracy asked, of how far what is
+    /// placed reaches from it. Far from the origin the numbers of the file are too coarse for it.
+    Instance {
+        /// The child (its index in the assembly's [`Part::children`]).
+        child: usize,
+        /// Whether it is that of the sheets.
+        sheets: bool,
+        /// How far it may be off, mm.
+        error: f64,
+    },
+    /// An assembly's notional solids centroid: how far it may be off by the rounding of the places
+    /// and of their sum is past what a reader allows
+    /// ([`Limits::notional`](crate::validation::Limits::notional)).
+    Notional {
+        /// How far it may be off, mm.
+        error: f64,
+    },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
-    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked
-    /// (`None`). The record's other figures are written.
+    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
+    /// no bound (`None`). The record's other figures are written.
     Affected {
         /// The record.
         record: crate::pmi::Record,
@@ -871,7 +893,7 @@ fn instances(
     {
         return Err(WriteError::Nothing);
     }
-    mesh::check(&opts.meshes, parts)?;
+    mesh::check(&opts.meshes, parts, &reach)?;
     // A material's density is refused before anything is written (the pin's
     // `ExportError::Material`).
     for &pi in &order {
@@ -1193,6 +1215,7 @@ fn instances(
                 name: &name,
                 shape: srep,
                 ctx,
+                bodies: &p.bodies,
                 items: &written_items,
                 faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
                 doc: *cx.doc,
@@ -1236,16 +1259,11 @@ fn instances(
             let faces = out.faces.get(pi).and_then(|v| v.get(bi));
             let from = sheets_from.get(bi).copied().flatten();
             // A face is written once for each solid it bounds.
-            let written = |face| {
-                let mut ids: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-                for &(_, id) in faces.into_iter().flatten().filter(|x| x.0 == face) {
-                    let sheet = from.is_some_and(|from| id >= from);
-                    if let Some(rep) = if sheet { sheet_rep } else { solid_rep } {
-                        ids.entry(rep).or_default().insert(id);
-                    }
-                }
-                ids
-            };
+            let written = faces.into_iter().flatten().filter_map(|&(face, id)| {
+                let sheet = from.is_some_and(|from| id >= from);
+                let rep = if sheet { sheet_rep } else { solid_rep };
+                Some((face, rep?, id))
+            });
             attributes.faces(&mut w, pi, pds, b.face_attributes, written)?;
         }
         out.omitted
@@ -1422,6 +1440,7 @@ fn instances(
             ))?;
             placed.push(validation::assembly::Placed {
                 parent: pi,
+                index: k,
                 child: c.part,
                 placement: c.placement,
                 name: nm,
@@ -1429,13 +1448,15 @@ fn instances(
             });
         }
     }
-    if opts.validation.is_some() {
+    if let Some(accuracy) = opts.validation {
         let ids = validation::assembly::Ids {
             definitions: &pd,
             shapes: &pds_of,
             ctx,
         };
-        validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids)?;
+        let left =
+            validation::assembly::write(&mut w, &placed, parts, &out.validation, accuracy, &ids)?;
+        out.omitted.extend(left);
     }
     out.attributes = attributes.counts(&mut w, &pd)?;
     if !styled.is_empty() {

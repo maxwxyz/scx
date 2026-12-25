@@ -11,7 +11,8 @@
 //!
 //! A mesh of a [`Body`](super::Body) names what the body is written as (section 5.4.5): its solid
 //! the body's, its shell the body's, and each face the `ADVANCED_FACE` it was given for. A
-//! reader finds the exact surfaces and colours there.
+//! reader finds the exact surfaces and colours there. A mesh that is not tied to what has the
+//! body's colour is written with it.
 
 use core::fmt;
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +25,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
 use super::style::{Colour, style};
-use super::{Part, WriteError, r, refs, s};
+use super::{Body, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
     Counted, GivenNormals, ImportedMesh, MAX_COORDINATE, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES,
@@ -190,7 +191,8 @@ pub enum MeshCause {
     /// A face has normals, but not three for each triangle.
     NormalCount,
     /// The meshes of the file have more points, triangles or faces together than a file may
-    /// have to be read back ([`MAX_VERTICES`], [`MAX_TRIANGLES`], [`MAX_ITEMS`]).
+    /// have to be read back ([`MAX_VERTICES`], [`MAX_TRIANGLES`], [`MAX_ITEMS`]), or a face more
+    /// points with a normal each than that: a point counts for each normal the face has there.
     TooMany(Counted),
 }
 
@@ -251,12 +253,16 @@ pub(super) fn any(meshes: &[Mesh], reach: &[bool]) -> bool {
     meshes.iter().any(|m| reach.get(m.part) == Some(&true))
 }
 
-/// Checks `meshes` against `parts` and the limits, before anything is written.
-pub(super) fn check(meshes: &[Mesh], parts: &[Part<'_>]) -> Result<(), WriteError> {
+/// Checks those of `meshes` that are for a part of `reach` against `parts` and the limits, before
+/// anything is written. One for no part at all is refused too.
+pub(super) fn check(meshes: &[Mesh], parts: &[Part<'_>], reach: &[bool]) -> Result<(), WriteError> {
     let (mut points, mut triangles, mut faces) = (0_usize, 0_usize, 0_usize);
     for (k, m) in meshes.iter().enumerate() {
         let mut look = || {
             let part = parts.get(m.part).ok_or(MeshCause::NotAPart)?;
+            if reach.get(m.part) != Some(&true) {
+                return Ok(());
+            }
             if m.body.is_some_and(|b| b >= part.bodies.len()) {
                 return Err(MeshCause::NotItsBody);
             }
@@ -302,6 +308,7 @@ pub(super) struct Anchors<'a> {
     /// Its `SHAPE_REPRESENTATION`.
     pub shape: u64,
     pub ctx: u64,
+    pub bodies: &'a [Body<'a>],
     /// The solids and surface models of each of its bodies.
     pub items: &'a [Vec<u64>],
     /// The `ADVANCED_FACE`s of each.
@@ -383,7 +390,7 @@ fn one(
                 },
             })?),
         };
-        let id = face(w, list, f, link)?;
+        let id = face(w, k, list, f, link)?;
         if let Some(c) = &f.colour {
             styled.push(style(w, id, c)?);
         }
@@ -395,9 +402,14 @@ fn one(
     let (solids, shells) = items.map_or_else(Default::default, |items| written_as(w, items));
     // The mesh of a surface is a shell though it closes: the body has no material.
     let solid = closed && (m.body.is_none() || !solids.is_empty());
-    let link = match (solid, solids.as_slice(), shells.as_slice()) {
-        (true, &[one], []) | (false, [], &[one]) => r(one),
-        _ => Param::Unset,
+    // A body's colour is on its solids and surface models. So a mesh tied to its solid has it
+    // from there, and one tied to the shell of a surface model, or to nothing, does not.
+    let body = m.body.and_then(|b| anchors.bodies.get(b));
+    let colour = body.and_then(|b| b.colour);
+    let (link, colour) = match (solid, solids.as_slice(), shells.as_slice()) {
+        (true, &[one], []) => (r(one), None),
+        (false, [], &[one]) => (r(one), colour),
+        _ => (Param::Unset, colour),
     };
     let kind = if solid {
         "TESSELLATED_SOLID"
@@ -405,7 +417,7 @@ fn one(
         "TESSELLATED_SHELL"
     };
     let item = w.add_distinct(Instance::simple(kind, vec![s(&m.name), refs(&faces), link]))?;
-    if let Some(c) = &m.colour {
+    if let Some(c) = m.colour.as_ref().or(colour) {
         styled.push(style(w, item, c)?);
     }
     Ok(item)
@@ -443,11 +455,12 @@ fn coordinates(w: &mut Writer, m: &Mesh) -> Result<u64, P21Error> {
     ))
 }
 
-/// Writes `f`, whose points are in the `COORDINATES_LIST` `list`, tied to `link`.
+/// Writes `f`, a face of mesh `k` whose points are in the `COORDINATES_LIST` `list`, tied to
+/// `link`.
 ///
 /// Its triangles index couples of a point and a normal. A face with no normals or one for all
 /// of it has a couple for each point it uses, any other one for each point and normal.
-fn face(w: &mut Writer, list: u64, f: &MeshFace, link: Param) -> Result<u64, P21Error> {
+fn face(w: &mut Writer, k: usize, list: u64, f: &MeshFace, link: Param) -> Result<u64, WriteError> {
     let normals = unit_normals(&f.normals);
     let bits = |n: &Vec3| n.to_array().map(f64::to_bits);
     let one = normals
@@ -474,10 +487,16 @@ fn face(w: &mut Writer, list: u64, f: &MeshFace, link: Param) -> Result<u64, P21
         let corners = [at(a, na), at(b, nb), at(c, nc)];
         triangles.push(Param::List(corners.map(Param::Int).to_vec()));
     }
+    if points.len() > MAX_VERTICES {
+        return Err(WriteError::Mesh {
+            mesh: k,
+            cause: MeshCause::TooMany(Counted::Points),
+        });
+    }
     if let Some([n, ..]) = normals.first().filter(|_| one) {
         given.push(vector(n));
     }
-    w.add_distinct(Instance::simple(
+    Ok(w.add_distinct(Instance::simple(
         "TRIANGULATED_FACE",
         vec![
             s(&f.name),
@@ -488,7 +507,7 @@ fn face(w: &mut Writer, list: u64, f: &MeshFace, link: Param) -> Result<u64, P21
             Param::List(points),
             Param::List(triangles),
         ],
-    ))
+    ))?)
 }
 
 /// `normals` made unit, one with no direction replaced by the first that has one; none where

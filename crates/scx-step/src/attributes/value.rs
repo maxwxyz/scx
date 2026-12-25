@@ -9,17 +9,19 @@ use scx_num::fmath::powi;
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::units;
 
-use super::{MAX_KNOWN_NAME, Reason};
+use super::Reason;
+use super::measured::Units;
 
-/// The most elements a derived unit is read with. The measures here need three (a moment of
-/// inertia is a mass and a length); a unit of more is kept as written, under these.
+/// The most elements of a derived unit whose size is worked out. The measures here need three (a
+/// moment of inertia is a mass and a length); a value in a unit of more is kept as written, under
+/// its name.
 pub(crate) const MAX_ELEMENTS: usize = 8;
 
-/// The largest exponent of a derived unit's element read, either way.
+/// The largest exponent of an element, either way, for the same.
 pub(crate) const MAX_EXPONENT: i64 = 9;
 
 /// The quantities that are converted ([`sized`]), each under what its unit measures ([`measured`]).
-const SIZED: [(&str, Quantity); 6] = [
+pub(super) const SIZED: [(&str, Quantity); 6] = [
     ("LENGTH", Quantity::Length),
     ("PLANE_ANGLE", Quantity::Angle),
     ("AREA", Quantity::Area),
@@ -27,9 +29,6 @@ const SIZED: [(&str, Quantity); 6] = [
     ("MASS", Quantity::Mass),
     ("TIME", Quantity::Time),
 ];
-
-/// What a `CELSIUS_TEMPERATURE_MEASURE` measures ([`measured`]).
-const CELSIUS: &str = "CELSIUS_TEMPERATURE";
 
 /// The value of an attribute.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +104,10 @@ pub enum Unit {
     /// The unit as the file names it, for a value it does not convert: `kilogram metre^-3`,
     /// `HRC`.
     Named(Arc<str>),
-    /// The file names no unit.
+    /// The file names no unit for it, or one with an empty name. A value without a unit of its own
+    /// has none either where its context names several for the quantity that differ. Where the
+    /// unit is there and cannot be read, or one of the context might be the value's and does not
+    /// say so, the value is left out instead.
     Missing,
 }
 
@@ -135,8 +137,8 @@ pub(super) struct Values<'a> {
     names: BTreeMap<u64, UnitName>,
     /// Each unit's name that it states itself ([`stated_name`]): many derived units may share one.
     stated: BTreeMap<u64, UnitName>,
-    /// The units of each representation context ([`context_units`]).
-    contexts: BTreeMap<u64, BTreeMap<&'a str, Option<u64>>>,
+    /// What the units measure, and those of each representation context.
+    units: Units<'a>,
 }
 
 impl<'a> Values<'a> {
@@ -147,7 +149,7 @@ impl<'a> Values<'a> {
             texts: BTreeMap::new(),
             names: BTreeMap::new(),
             stated: BTreeMap::new(),
-            contexts: BTreeMap::new(),
+            units: Units::new(ex),
         }
     }
 
@@ -200,7 +202,10 @@ impl<'a> Values<'a> {
                 e.params().get(1..).unwrap_or(&[])
             };
             let value = given(p.first())?;
-            let unit = p.get(1).and_then(Param::as_ref_id);
+            let unit = match p.get(1) {
+                None | Some(Param::Unset | Param::Derived) => None,
+                Some(unit) => Some(unit.as_ref_id().ok_or(unread)?),
+            };
             return self.measure(id, value, unit).map(Value::Measure);
         }
         if let Some(p) = own(e, "VALUE_REPRESENTATION_ITEM") {
@@ -239,7 +244,7 @@ impl<'a> Values<'a> {
                     Quantity::Other(self.text(item, Held::Type, name))
                 }
             }
-            _ => unit.map_or(Quantity::Number, |u| quantity_of_unit(ex, u)),
+            _ => unit.map_or(Quantity::Number, |id| self.units.quantity(id)),
         };
         let converted = unit.and_then(|id| sized(ex, &quantity, id));
         let (value, unit) = match (converted, unit) {
@@ -275,146 +280,21 @@ impl<'a> Values<'a> {
 
     /// The measure `value` of item `#item`, whose unit is the one its representation's context
     /// gives for what it measures (ISO 10303-43 `value_representation_item`).
+    ///
+    /// # Errors
+    /// As [`Units::in_context`].
     fn in_context(
         &mut self,
         item: u64,
         value: &Param,
         context: Option<u64>,
     ) -> Result<Measure, Reason> {
-        let ex = self.ex;
         let unit = match (value, context) {
-            (Param::Typed { name, .. }, Some(id)) => {
-                let units = self.contexts.entry(id);
-                let units = units.or_insert_with(|| context_units(ex, id));
-                units.get(measured(name)).copied().flatten()
-            }
+            (Param::Typed { name, .. }, Some(id)) => self.units.in_context(id, name)?,
             _ => None,
         };
         self.measure(item, value, unit)
     }
-}
-
-/// The units of representation context `#id`, each under what it measures ([`measured`]): of
-/// several the one whose size is stated or, where none is, the only one. `None` where two of them
-/// differ in size, or there are several without one.
-fn context_units(ex: &Exchange, id: u64) -> BTreeMap<&str, Option<u64>> {
-    // A complex instance has the list alone, a simple one after the context's own two texts.
-    let list = ex
-        .get(id)
-        .and_then(|e| e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
-        .and_then(|p| p.iter().take(3).find_map(Param::as_list))
-        .unwrap_or(&[]);
-    let mut units: BTreeMap<&str, (Option<u64>, Option<f64>)> = BTreeMap::new();
-    for unit in list.iter().filter_map(Param::as_ref_id) {
-        for (kind, size) in kinds(ex, unit) {
-            let (kept, its) = units.entry(kind).or_insert((Some(unit), size));
-            match (*its, size) {
-                (None, Some(_)) => (*kept, *its) = (Some(unit), size),
-                (None, None) if *kept != Some(unit) => *kept = None,
-                (Some(a), Some(b)) if a != b => *kept = None,
-                _ => {}
-            }
-        }
-    }
-    units
-        .into_iter()
-        .map(|(kind, (id, _))| (kind, id))
-        .collect()
-}
-
-/// What unit `#id` measures, as the names of its types say ([`measured`]), each with its size
-/// ([`sized`]).
-fn kinds(ex: &Exchange, id: u64) -> Vec<(&str, Option<f64>)> {
-    let Some(e) = ex.get(id) else {
-        return Vec::new();
-    };
-    let size = |quantity| sized(ex, &quantity, id).map(|(size, _)| size);
-    let mut out = Vec::new();
-    for r in e.records() {
-        let Some(kind) = r.name.strip_suffix("_UNIT") else {
-            continue;
-        };
-        match kind.strip_prefix("SI_").unwrap_or(kind) {
-            "NAMED" | "DERIVED" | "SI" | "CONVERSION_BASED" | "CONTEXT_DEPENDENT" => {}
-            kind if kind.len() <= MAX_KNOWN_NAME => {
-                let sized = SIZED.into_iter().find(|(name, _)| *name == kind);
-                out.push((kind, sized.and_then(|(_, quantity)| size(quantity))));
-            }
-            _ => {}
-        }
-    }
-    let si = units::declared(e, "SI_UNIT").and_then(|p| p.get(1)?.as_enum());
-    if out.is_empty() {
-        // No type says it, as of any simple instance: what its size is of, or what it is made of.
-        let stated = |(kind, quantity)| Some((kind, Some(size(quantity)?)));
-        out.extend(SIZED.into_iter().filter_map(stated));
-        if out.is_empty() {
-            let kind = si.and_then(si_kind).or_else(|| factor_kind(ex, e));
-            out.extend(kind.map(|kind| (kind, None)));
-        }
-        if e.has("CONTEXT_DEPENDENT_UNIT") {
-            out.push(("CONTEXT_DEPENDENT", None));
-        }
-    }
-    // A temperature in degrees Celsius is in no other unit of temperature.
-    if si == Some("DEGREE_CELSIUS") {
-        out.push((CELSIUS, None));
-    }
-    out
-}
-
-/// What the factor of conversion based unit `e` measures, as the type of its value says.
-fn factor_kind<'a>(ex: &'a Exchange, e: &Instance) -> Option<&'a str> {
-    let factor = units::declared(e, "CONVERSION_BASED_UNIT")?.get(1)?;
-    let mut records = ex.get(factor.as_ref_id()?)?.records().iter();
-    records.find_map(|r| match r.params.first()? {
-        Param::Typed { name, .. } if name.len() <= MAX_KNOWN_NAME => Some(measured(name)),
-        _ => None,
-    })
-}
-
-/// What the SI unit `name` measures ([`measured`]; ISO 10303-41 `si_unit_name`).
-fn si_kind(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "METRE" => "LENGTH",
-        "GRAM" => "MASS",
-        "SECOND" => "TIME",
-        "AMPERE" => "ELECTRIC_CURRENT",
-        "KELVIN" | "DEGREE_CELSIUS" => "THERMODYNAMIC_TEMPERATURE",
-        "MOLE" => "AMOUNT_OF_SUBSTANCE",
-        "CANDELA" => "LUMINOUS_INTENSITY",
-        "RADIAN" => "PLANE_ANGLE",
-        "STERADIAN" => "SOLID_ANGLE",
-        "HERTZ" => "FREQUENCY",
-        "NEWTON" => "FORCE",
-        "PASCAL" => "PRESSURE",
-        "JOULE" => "ENERGY",
-        "WATT" => "POWER",
-        "COULOMB" => "ELECTRIC_CHARGE",
-        "VOLT" => "ELECTRIC_POTENTIAL",
-        "FARAD" => "CAPACITANCE",
-        "OHM" => "RESISTANCE",
-        "SIEMENS" => "CONDUCTANCE",
-        "WEBER" => "MAGNETIC_FLUX",
-        "TESLA" => "MAGNETIC_FLUX_DENSITY",
-        "HENRY" => "INDUCTANCE",
-        "LUMEN" => "LUMINOUS_FLUX",
-        "LUX" => "ILLUMINANCE",
-        "BECQUEREL" => "RADIOACTIVITY",
-        "GRAY" => "ABSORBED_DOSE",
-        "SIEVERT" => "DOSE_EQUIVALENT",
-        _ => return None,
-    })
-}
-
-/// What a measure of type `name` measures, as the type of its unit has it: `LENGTH` for a
-/// `POSITIVE_LENGTH_MEASURE`, whose unit is a `LENGTH_UNIT`. Only [`CELSIUS`] has no type of unit
-/// of its own: degrees Celsius are a `THERMODYNAMIC_TEMPERATURE_UNIT` too.
-fn measured(name: &str) -> &str {
-    let name = name.strip_suffix("_MEASURE").unwrap_or(name);
-    name.strip_prefix("POSITIVE_")
-        .or_else(|| name.strip_prefix("NON_NEGATIVE_"))
-        .unwrap_or(name)
 }
 
 /// The attributes representation item `e` has of its own type `name`, after the item's name: a
@@ -478,49 +358,50 @@ fn quantity(name: &str) -> Option<Quantity> {
     })
 }
 
-/// The quantity of a number the file gives no measure type, by what its unit `#id` measures.
-fn quantity_of_unit(ex: &Exchange, id: u64) -> Quantity {
-    let quantity = |kind: &str| {
-        let mut sized = SIZED.into_iter();
-        sized
-            .find_map(|(name, quantity)| (name == kind).then_some(quantity))
-            .or_else(|| (kind == "RATIO").then_some(Quantity::Ratio))
-    };
-    kinds(ex, id)
-        .into_iter()
-        .find_map(|(kind, _)| quantity(kind))
-        .unwrap_or(Quantity::Number)
-}
-
-/// The elements of derived unit `#id` (`DERIVED_UNIT`, `AREA_UNIT`, `VOLUME_UNIT`): each named
-/// unit with its exponent. `None` when it is not one, has more than [`MAX_ELEMENTS`], or an
-/// exponent that is not a whole number up to [`MAX_EXPONENT`].
-fn elements(ex: &Exchange, id: u64) -> Option<Vec<(u64, i32)>> {
-    let e = ex.get(id)?;
+/// What derived unit `e` (`DERIVED_UNIT`, `AREA_UNIT`, `VOLUME_UNIT`) lists as its elements.
+/// `None` when it is not one.
+pub(super) fn listed(e: &Instance) -> Option<&[Param]> {
     // A derived unit of a kind of its own has them in its own record (`VELOCITY_UNIT((..))`), or as
     // a complex instance in `DERIVED_UNIT`.
     let mut units = e.records().iter().filter(|r| r.name.ends_with("_UNIT"));
-    let list = units.find_map(|r| r.params.first()?.as_list())?;
+    units.find_map(|r| r.params.first()?.as_list())
+}
+
+/// The named unit and the exponent of `element`, which derived unit `#id` lists.
+///
+/// # Errors
+/// [`Reason::Dangling`] when it is not in the file, [`Reason::Unread`] when it is no element or
+/// one of the two is not there.
+pub(super) fn element(ex: &Exchange, id: u64, element: &Param) -> Result<(u64, f64), Reason> {
+    let entity = element.as_ref_id().ok_or(Reason::Unread { entity: id })?;
+    let e = ex.get(entity).ok_or(Reason::Dangling { entity })?;
+    let p = e.record("DERIVED_UNIT_ELEMENT").unwrap_or(&[]);
+    let unit = p.first().and_then(Param::as_ref_id);
+    let exponent = p.get(1).and_then(Param::as_f64);
+    unit.zip(exponent).ok_or(Reason::Unread { entity })
+}
+
+/// The elements of derived unit `#id` that a size is worked out from: each named unit with its
+/// exponent. `None` when it is not one, has more than [`MAX_ELEMENTS`], or an exponent that is not
+/// a whole number up to [`MAX_EXPONENT`]. Its name has no such bounds ([`unit_name`]).
+fn elements(ex: &Exchange, id: u64) -> Option<Vec<(u64, i32)>> {
+    let list = listed(ex.get(id)?)?;
     if list.len() > MAX_ELEMENTS {
         return None;
     }
     list.iter()
-        .map(|element| {
-            let p = ex
-                .get(element.as_ref_id()?)?
-                .record("DERIVED_UNIT_ELEMENT")?;
-            let exponent = p
-                .get(1)?
-                .as_i64()
-                .filter(|x| (-MAX_EXPONENT..=MAX_EXPONENT).contains(x))?;
-            Some((p.first()?.as_ref_id()?, i32::try_from(exponent).ok()?))
+        .map(|p| {
+            let (unit, exponent) = element(ex, id, p).ok()?;
+            let whole = Param::Real(exponent).as_i64()?;
+            let within = (-MAX_EXPONENT..=MAX_EXPONENT).contains(&whole);
+            Some((unit, i32::try_from(whole).ok().filter(|_| within)?))
         })
         .collect()
 }
 
 /// The size of unit `#id` of `quantity`, in the unit that quantity is converted to, which comes
 /// with it. `None` where the size is not stated, or the quantity is not converted.
-fn sized(ex: &Exchange, quantity: &Quantity, id: u64) -> Option<(f64, Unit)> {
+pub(super) fn sized(ex: &Exchange, quantity: &Quantity, id: u64) -> Option<(f64, Unit)> {
     Some(match quantity {
         Quantity::Length => (units::length_mm(ex, id)?, Unit::Millimetre),
         Quantity::Angle => (units::angle_rad(ex, id)?, Unit::Radian),
@@ -545,11 +426,13 @@ fn power_of_mm(ex: &Exchange, id: u64, dimension: i32) -> Option<f64> {
 }
 
 /// The name of unit `#id` as the file gives it ([`stated_name`]), a derived unit's without one
-/// from its elements: `kilogram metre^-3`. Empty: it has none, as a plain ratio's or one whose
-/// label is. `known` keeps the names that units state themselves.
+/// from its elements: `kilogram metre^-3`, `second^0.5`. Empty: it has none, as a plain ratio's or
+/// one whose label is. `known` keeps the names that units state themselves.
 ///
 /// # Errors
-/// [`Reason::TooLong`] past `most` bytes.
+/// [`Reason::TooLong`] past `most` bytes. [`Reason::Dangling`] when the unit, an element or an
+/// element's unit is not in the file, and [`Reason::Unread`] when an element cannot be read
+/// ([`element`]) or a derived unit says nothing: a value is not given as if it had no unit.
 fn unit_name(
     ex: &Exchange,
     id: u64,
@@ -558,30 +441,32 @@ fn unit_name(
 ) -> Result<String, Reason> {
     let mut stated = |id: u64| {
         let name = known.entry(id).or_insert_with(|| {
-            let name = ex.get(id).map(|e| stated_name(e, most));
-            name.unwrap_or_else(|| Ok(String::new())).map(Arc::from)
+            let e = ex.get(id).ok_or(Reason::Dangling { entity: id })?;
+            stated_name(e, most).map(Arc::from)
         });
         name.clone()
     };
-    let Some(e) = ex.get(id) else {
-        return Ok(String::new());
-    };
+    let e = ex.get(id).ok_or(Reason::Dangling { entity: id })?;
     let mut out = stated(id)?.to_string();
     let labelled = e.has("CONTEXT_DEPENDENT_UNIT") || e.has("CONVERSION_BASED_UNIT");
     if labelled || !out.is_empty() {
         return Ok(out);
     }
-    for (unit, exponent) in elements(ex, id).unwrap_or_default() {
+    for p in listed(e).unwrap_or(&[]) {
+        let (unit, exponent) = element(ex, id, p)?;
         let name = stated(unit)?;
         if !out.is_empty() {
             out.push(' ');
         }
         // An element without a name is no reason to give the others as the whole unit.
         out.push_str(if name.is_empty() { "?" } else { &name });
-        if exponent != 1 {
-            out.push('^');
-            out.push_str(&exponent.to_string());
-        }
+        let power = match Param::Real(exponent).as_i64() {
+            Some(1) => String::new(),
+            Some(whole) => format!("^{whole}"),
+            // The shortest digits that say it, `1e300` among them.
+            None => format!("^{exponent:?}"),
+        };
+        out.push_str(&power);
         if out.len() > most {
             return Err(Reason::TooLong { bytes: out.len() });
         }
@@ -601,6 +486,9 @@ fn unit_name(
             });
         }
         out.push_str(&words(&r.name));
+    }
+    if out.is_empty() && e.has("DERIVED_UNIT") {
+        return Err(Reason::Unread { entity: id });
     }
     Ok(out)
 }

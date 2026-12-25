@@ -12,7 +12,7 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{EdgeId, Entity, FaceId};
-use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
+use scx_mass::{Estimate, MassError, RelAccuracy, edge_length, face_area};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
@@ -53,6 +53,12 @@ impl ItemValidation {
         edges: false,
         meshes: false,
     };
+}
+
+/// Whether an item's estimate is written: as [`within`] says of a part's, it is near enough and its
+/// error is a bound.
+fn stands(e: &Estimate, accuracy: RelAccuracy) -> bool {
+    e.area_owed.is_none() && e.gaps_proved && near(e, accuracy)
 }
 
 /// The items a body is written as.
@@ -111,7 +117,7 @@ impl Items<'_> {
                     continue;
                 };
                 match face_area(face, self.accuracy, cx.scratch, &mut budget, cx.stop) {
-                    Ok(e) if near(&e, self.accuracy) => {
+                    Ok(e) if stands(&e, self.accuracy) => {
                         let sheet = in_surface_model(face);
                         let of = format!("face #{entity}");
                         let aspect = self.aspect(w, &of, written, &[entity])?;
@@ -133,7 +139,7 @@ impl Items<'_> {
                     continue;
                 };
                 match edge_length(edge, self.accuracy, &mut budget, cx.stop) {
-                    Ok(e) if near(&e, self.accuracy) => {
+                    Ok(e) if stands(&e, self.accuracy) => {
                         let of = format!("edge #{entity}");
                         let aspect = self.aspect(w, &of, written, &[entity])?;
                         let item = w.add_distinct(Instance::simple(

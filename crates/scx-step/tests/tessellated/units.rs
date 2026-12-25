@@ -112,6 +112,52 @@ fn a_length_assumed_to_place_a_body_in_a_second_representation_is_said() {
     assert_eq!(assumed(&got), [(Some(95), SAID)]);
 }
 
+/// A mapped item of #90, one along x, alone in the shape #95 of the second part.
+fn mapped_alone(second: &str, item: &str) -> String {
+    twice(second, item).replace(&format!("('',({item}),#2)"), "('',(#70),#2)")
+        + "#70=MAPPED_ITEM('',#71,#72);#71=REPRESENTATION_MAP(#74,#90);\
+           #72=AXIS2_PLACEMENT_3D('',#73,$,$);#73=CARTESIAN_POINT('',(1.,0.,0.));\
+           #74=AXIS2_PLACEMENT_3D('',#75,$,$);#75=CARTESIAN_POINT('',(0.,0.,0.));"
+}
+
+#[test]
+fn a_length_assumed_for_a_mapped_item_alone_is_said() {
+    let mesh = mapped_alone(DEGREES, "#10") + &box_of_faces(|_| [0.; 3]);
+    for data in [mesh, mapped_alone(DEGREES, "#60") + BODY] {
+        let got = read_assuming(&data);
+        let tree = &got.read.products;
+        let bodies = tree.placed.iter().map(|p| p.world);
+        let placed = bodies.chain(tree.meshes.iter().map(|p| p.world));
+        let at = |world: World| world.placed().unwrap().apply(Point3::ORIGIN).to_array()[0];
+        assert!(placed.map(at).any(|x| x == 10.0), "{data}");
+        assert_eq!(assumed(&got), [(Some(95), SAID)], "{data}");
+    }
+}
+
+#[test]
+fn a_length_assumed_for_the_origin_of_a_map_is_said() {
+    // The map's origin, one along x, is in the representation #96 of axes only, which names no
+    // length unit; the one related to it has the item, in millimetres as all else.
+    let data = |item| {
+        let data = mapped_alone(DEGREES, item)
+            .replace("(#74,#90)", "(#74,#96)")
+            .replace("('',(#70),#2)", "('',(#70),#82)")
+            .replace("(0.,0.,0.)", "(1.,0.,0.)");
+        data + "#96=SHAPE_REPRESENTATION('',(#74),#2);\
+                #97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#96,#90);"
+    };
+    let mesh = data("#10") + &box_of_faces(|_| [0.; 3]);
+    for data in [mesh, data("#60") + BODY] {
+        let got = read_assuming(&data);
+        let tree = &got.read.products;
+        let bodies = tree.placed.iter().map(|p| p.world);
+        let placed = bodies.chain(tree.meshes.iter().map(|p| p.world));
+        let at = |world: World| world.placed().unwrap().apply(Point3::ORIGIN).to_array()[0];
+        assert_eq!(placed.map(at).collect::<Vec<_>>(), [-9.0], "{data}");
+        assert_eq!(assumed(&got), [(Some(96), SAID)], "{data}");
+    }
+}
+
 #[test]
 fn a_length_assumed_for_a_body_and_a_mesh_of_one_representation_is_said_once() {
     // The representation is read for the body, which does not read, and then for the mesh.
@@ -124,13 +170,15 @@ fn a_length_assumed_for_a_body_and_a_mesh_of_one_representation_is_said_once() {
 #[test]
 fn a_prefix_that_is_not_known_is_said_of_a_second_representation_too() {
     let odd = context("#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.GROSS.,.METRE.));");
-    let got = read(&(twice(&odd, "#10") + &box_of_faces(|_| [0.; 3])));
-    let of = |w: &ImportWarning| match w {
-        ImportWarning::UnknownPrefix { representation, .. } => *representation,
-        _ => None,
-    };
-    let said: Vec<u64> = got.read.report.warnings.iter().filter_map(of).collect();
-    assert_eq!(said, [95]);
+    for data in [twice(&odd, "#10"), mapped_alone(&odd, "#10")] {
+        let got = read(&(data + &box_of_faces(|_| [0.; 3])));
+        let of = |w: &ImportWarning| match w {
+            ImportWarning::UnknownPrefix { representation, .. } => *representation,
+            _ => None,
+        };
+        let said: Vec<u64> = got.read.report.warnings.iter().filter_map(of).collect();
+        assert_eq!(said, [95]);
+    }
 }
 
 /// A part whose shape is #90 of the items `first` in millimetres and #95 of `second`, related to
@@ -255,6 +303,10 @@ fn units_a_last_bit_apart_are_one_wherever_they_are() {
     // Two of them where a third is as far from the first as one of its unit can be, and farther.
     let edge = 1.000_000_000_001_f64;
     assert_eq!(legs(1.0, edge, &[edge.next_up()]).len(), 1);
+    // One between two that are too far apart to be one unit does not make them one.
+    let (between, apart) = (1.000_000_000_000_75, 1.000_000_000_001_5);
+    assert_eq!(legs(1.0, apart, &[]).len(), 2);
+    assert_eq!(legs(1.0, apart, &[between]).len(), 2);
     let apart = 1.000_000_1_f64;
     assert_eq!(legs(1.0, apart, &[apart.next_up()]).len(), 2);
 }

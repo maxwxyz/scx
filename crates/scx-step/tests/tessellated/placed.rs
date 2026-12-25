@@ -462,6 +462,29 @@ fn a_face_is_not_placed_with_its_solid_from_another_representation_of_the_shape(
 }
 
 #[test]
+fn a_face_beside_its_solid_is_placed_with_it_where_that_does_not_read() {
+    // The faces #21 to #25 read; the solid does not, for its face #20.
+    let good = two_parts("#10,#21,#92", "#21,#92");
+    assert_eq!(placements(&good), [(10, 90), (21, 95)]);
+    let bad = good.replacen("(1,3,4)", "(1,3,9)", 1);
+    assert_eq!(placements(&bad), [(10, 90), (21, 90), (21, 95)]);
+}
+
+#[test]
+fn a_face_beside_a_drawn_set_that_has_it_is_a_mesh() {
+    // The set #50 is a drawn annotation, which is no mesh, so it takes the place of nothing.
+    let drawn = "#50=(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')STYLED_ITEM((),#50)\
+                 STYLED_TESSELLATED_ITEM_WITH_COLOURS()TESSELLATED_GEOMETRIC_SET((#21))\
+                 TESSELLATED_ITEM());";
+    let data = two_parts("#50,#21,#92", "#22,#92") + drawn;
+    assert_eq!(placements(&data), [(21, 90), (22, 95)]);
+    // Nor where a set that is a mesh of another part has it.
+    let data =
+        two_parts("#50,#21,#92", "#51,#92") + drawn + "#51=TESSELLATED_GEOMETRIC_SET('',(#50));";
+    assert_eq!(placements(&data), [(21, 90), (51, 95)]);
+}
+
+#[test]
 fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
     let data = two_parts("#99,#92", "#20,#92")
         + "#97=TESSELLATED_SHAPE_REPRESENTATION('',(#20,#10,#92),#2);\

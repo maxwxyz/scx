@@ -10,17 +10,25 @@
 
 use std::collections::BTreeMap;
 
+use scx_brep::Brep;
+use scx_mass::RelAccuracy;
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
-use scx_step::write::{Body, Child, Part, WriteOptions};
+use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
 use scx_step::{ClosedModels, ProductTree, World};
+use scx_testkit::bodies::Kind as Shape;
 
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cells, cube_with_a_flap, file, frame, open, open_as, plate, run, sheet,
+    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
+    round_in_a_cube, run, sheet, stood_off,
 };
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
@@ -580,8 +588,6 @@ fn the_places_alone_ask_for_a_body() {
 /// twice as long along one axis, the area there is not known and nothing is said of it.
 #[test]
 fn a_placement_that_stretches_is_not_checked() {
-    use scx_num::math::Affine;
-    use scx_num::vector3d::{Point3, Vec3};
     let mut opened = open(&cubes(&[at([0.0; 3])], &WriteOptions::default()));
     let mut with = |x: f64, yz: f64| {
         let tree = &mut opened.import.read.products;
@@ -714,7 +720,7 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
 fn a_body_of_solids_and_a_sheet_states_both_areas() {
     let a = block([1.0; 3]);
     let b = run(|cx| {
-        let one = scx_num::units::Length::from_mm(1.0);
+        let one = Length::from_mm(1.0);
         scx_make::block(&at([1.0, 1.0, 0.0]), [one; 3], cx)
     })
     .unwrap()
@@ -856,6 +862,363 @@ fn a_sheet_inside_a_solid_is_no_face_of_the_solid() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:#?}"
     );
+}
+
+/// The one part's validation properties at an accuracy of 0.01: written, or left out with the figures.
+fn done(bodies: &[&Brep]) -> (bool, Validation) {
+    done_at(bodies, 1e-2)
+}
+
+/// Those at `accuracy`.
+fn done_at(bodies: &[&Brep], accuracy: f64) -> (bool, Validation) {
+    let parts = [Part {
+        name: "part",
+        bodies: bodies.iter().map(|b| Body::new("body", b)).collect(),
+        ..Part::default()
+    }];
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(accuracy).unwrap());
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let (figures, omitted) = (w.validation.clone(), w.omitted.clone());
+    let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
+    let stated = ["surface area measure", "independent surface area measure"];
+    let stated = stated.map(|name| measure(&ex, name).is_some());
+    match (&figures[..], &omitted[..]) {
+        ([v], []) => {
+            assert_eq!(stated, [v.solid_area.is_some(), v.sheet_area.is_some()]);
+            (true, *v)
+        }
+        ([], [(0, Omitted::Inexact(v))]) => {
+            assert_eq!(stated, [false; 2]);
+            (false, *v)
+        }
+        _ => panic!("{figures:?} {omitted:?}"),
+    }
+}
+
+/// The file has no word on a figure's error, so a part has none written where the error of the
+/// solids' area or of the sheets' is no bound (row PF7143): two cells that share a face, each a
+/// solid or a closed surface, with the gaps of one face only sampled, whichever it is. The shared
+/// one is no part of the area of two solids' body, and is measured by itself.
+#[test]
+fn a_gap_nobody_proved_leaves_the_areas_out() {
+    for solid in [[true, true], [true, false], [false, false]] {
+        let proved = stood_off(Shape::Stack, &solid, |_| false);
+        assert_eq!(proved.faces().len(), 11);
+        let (written, v) = done(&[&proved]);
+        assert!(written && v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+        for face in 0..11 {
+            let body = stood_off(Shape::Stack, &solid, |f| f == face);
+            let (written, v) = done(&[&body]);
+            assert!(!written && !v.gaps_proved, "{solid:?} {face}: {v:?}");
+            assert!(v.solid_area_error <= 1e-2 * v.solid_area.unwrap_or(1.0));
+            assert!(v.sheet_area_error <= 1e-2 * v.sheet_area.unwrap_or(1.0));
+        }
+    }
+}
+
+/// The same for an area whose error is an estimate although every gap is proved, a cone's about
+/// its apex: it says so of the sheets where the cone is a closed surface, beside a sound solid.
+#[test]
+fn an_area_no_bound_stands_behind_is_left_out_with_the_sheets() {
+    let cube = block([1.0; 3]);
+    for solid in [true, false] {
+        let cone = stood_off(Shape::Cone, &[solid], |_| false);
+        let (written, v) = done(&[&cube, &cone]);
+        assert_eq!((written, v.area_owed), (false, Some(Owed::StripArea)));
+        assert!(v.gaps_proved && v.sheet_area.is_none() == solid, "{v:?}");
+        let cylinder = stood_off(Shape::Cylinder, &[solid], |_| false);
+        let (written, v) = done(&[&cube, &cylinder]);
+        assert!(written && v.sheet_area.is_none() == solid, "{v:?}");
+    }
+}
+
+/// A face with material on both sides is in no body's area, and what its own rests on shows in the
+/// file's all the same: a sheet inside a solid and a cylinder inside another, their gaps proved or
+/// only sampled, and a cone's wall between two solids.
+#[test]
+fn what_an_inner_faces_area_rests_on_counts() {
+    for body in [cube_with_a_flap(), round_in_a_cube(false)] {
+        let (written, v) = done(&[&gaps_inside(body.clone(), false)]);
+        assert!(written && v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+        let (written, v) = done(&[&gaps_inside(body, true)]);
+        assert!(!written && !v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+    }
+    let (written, v) = done(&[&round_in_a_cube(true)]);
+    assert!(written && v.area_owed.is_none(), "{v:?}");
+    let (written, v) = done(&[&gaps_inside(round_in_a_cube(true), false)]);
+    assert_eq!((written, v.area_owed), (false, Some(Owed::StripArea)));
+    assert!(v.gaps_proved, "{v:?}");
+}
+
+/// A centroid is written only where its own error is within the accuracy, of the part's size: a sheet
+/// of 1 mm² and a cube of 1 mm have areas known to fourteen digits wherever they are, but at 1e10 mm
+/// two numbers next to each other are 2e-6 mm apart, more than a millionth of either.
+#[test]
+fn a_centroid_that_is_not_known_well_enough_is_left_out() {
+    let accuracy = WriteOptions::default().validation.unwrap().get();
+    for (x, known) in [(0.0, true), (1e6, true), (1e10, false)] {
+        let on = at([x, 0.0, 0.0]);
+        let flat = sheet(&on, [1.0, 1.0]);
+        let cube = run(|cx| scx_make::block(&on, [Length::from_mm(1.0); 3], cx));
+        let cube = cube.unwrap().body;
+        for (body, is_sheet) in [(&flat, true), (&cube, false)] {
+            let (written, v) = done_at(&[body], accuracy);
+            assert_eq!(written, known, "{v:?}");
+            assert!(v.area_error <= accuracy * v.area && v.gaps_proved, "{v:?}");
+            let (centroid, error) = if is_sheet {
+                (v.sheet_centroid, v.sheet_centroid_error)
+            } else {
+                (v.centroid, v.centroid_error)
+            };
+            assert_eq!(error <= accuracy * v.size, known, "{v:?}");
+            assert!((centroid.unwrap()[0] - (x + 0.5)).abs() <= error, "{v:?}");
+        }
+    }
+}
+
+/// The error of an area does not grow into its centroid's with the distance from the origin: a
+/// cylinder 1e6 mm away, its area known to 4e-6 of itself, has its centroid written as near by.
+#[test]
+fn a_far_parts_centroid_is_known_as_well_as_a_near_ones() {
+    let [near, far] = [0.0, 1e6].map(|x| {
+        let (r, h) = (Length::from_mm(1.0), Length::from_mm(1.0));
+        let made = run(|cx| scx_make::cylinder(&at([x, 0.0, 0.0]), r, h, cx));
+        let (written, v) = done(&[&made.unwrap().body]);
+        assert!(written && v.area_error > 1e-6 * v.area, "{v:?}");
+        v.centroid_error
+    });
+    assert!(far <= 1.01 * near, "{far:e} {near:e}");
+}
+
+/// Three sheets of 1 mm² across x at 1e16, 1 and -1e16 have their centroid at x = 1/3. The sum of
+/// the moments loses the middle one's in the digits of the others', and the error says so.
+#[test]
+fn what_a_sum_loses_is_in_the_centroids_error() {
+    let across = |x: f64| {
+        sheet(
+            &frame([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            [1.0; 2],
+        )
+    };
+    let sheets = [1e16, 1.0, -1e16].map(across);
+    let (_, v) = done(&sheets.each_ref());
+    let off = (v.sheet_centroid.unwrap()[0] - 1.0 / 3.0).abs();
+    assert!(off > 0.1 && off <= v.sheet_centroid_error, "{off} {v:?}");
+}
+
+/// The parts written at the default accuracy, the last one the root: the file, and what is left out.
+fn left_out(parts: &[Part<'_>]) -> (String, Vec<(usize, Omitted)>) {
+    let opts = WriteOptions::default();
+    let w = run(|cx| write(parts, parts.len() - 1, &opts, cx)).unwrap();
+    let omitted = w.omitted.clone();
+    (w.into_parts().0.text, omitted)
+}
+
+/// An assembly that places `part` at each of `frames`.
+fn placing(part: usize, frames: impl IntoIterator<Item = Frame>) -> Part<'static> {
+    let child = |placement| Child {
+        part,
+        placement,
+        name: "",
+    };
+    Part {
+        name: "assembly",
+        children: frames.into_iter().map(child).collect(),
+        ..Part::default()
+    }
+}
+
+/// The notional centroids of `opened` compared once the instances stand at `worlds` (`None`: where
+/// they stood). A file's own numbers stay below 1e9, and in metres or through assemblies in
+/// assemblies the places in the world are larger.
+fn notional_at(opened: &mut Opened, worlds: &[Option<Affine>]) -> Vec<(On, Outcome)> {
+    let tree = &mut opened.import.read.products;
+    assert_eq!(tree.instances.len(), worlds.len());
+    for (i, world) in tree.instances.iter_mut().zip(worlds) {
+        if let Some(world) = world {
+            i.world = World::Placed(*world);
+        }
+    }
+    of_kind(&opened.compare(), Kind::NotionalCentre)
+}
+
+/// An assembly far out and turned, with a part near its origin. In the world the part's place is
+/// rounded to the last places there, 1.2e-4 mm at 1e12 mm and 4.9e-4 mm at 4e12 mm, and the
+/// assembly's own frame is not: the centroid the file states is right, and matches. A part that
+/// stands twice as far from it does not. Where the place in the world is exact (1 mm along x)
+/// the reader finds it to 1e-9 mm, so the turn is undone about the assembly's origin and not about
+/// the world's.
+#[test]
+fn a_turned_assembly_far_out_has_its_notional_centroid() {
+    let cube = block([20.0; 3]);
+    for (far, [x, y], eps) in [(1e12, [1.0, 0.0], 1e-9), (4e12, [0.3, 0.7], 1e-3)] {
+        let out = |o: f64| frame([o, o, 0.0], [0.0, 0.0, 1.0], [1.0, 0.017, 0.0]);
+        let place = out(far).dir_to_local(Vec3::new(x, y, 0.0));
+        let parts = [
+            Part {
+                name: "cube",
+                bodies: vec![Body::new("cube", &cube)],
+                ..Part::default()
+            },
+            placing(0, [at(place.to_array())]),
+            placing(1, [out(0.0)]),
+        ];
+        let mut opened = open(&left_out(&parts).0);
+        let tree = &opened.import.read.products;
+        let inner = On::Part(tree.parts[tree.instances[1].part].definition);
+        let mut outcome = |times: f64| {
+            let above = out(far).to_affine();
+            let own = at((place * times).to_array()).to_affine();
+            let worlds = [None, Some(above), Some(above * own)];
+            let all = notional_at(&mut opened, &worlds);
+            all.into_iter().find(|(on, _)| *on == inner).unwrap().1
+        };
+        assert_eq!(outcome(1.0), Outcome::Matches, "{far:e}");
+        let Outcome::Differs {
+            found: Value::Point(found),
+            ..
+        } = outcome(2.0)
+        else {
+            panic!("{far:e}")
+        };
+        let right = [2.0 * place.x + 10.0, 2.0 * place.y + 10.0, 10.0];
+        assert!(near(found, right, eps), "{found:?} {right:?}");
+    }
+}
+
+/// A placed part's centroid is written only where it is known to the accuracy, of the part's size:
+/// a sheet of 1/3 by 1 mm and a block of 1/3 by 1 by 1 mm, their centres at x = 1/6, are out by
+/// 4e-5 mm at 1e12 mm at least, where a millionth of their size is allowed. What such a place lost stays
+/// lost where an assembly above it brings the part back to the origin.
+#[test]
+fn a_placed_parts_centroid_is_left_out_where_it_is_not_known() {
+    let far = 1e12;
+    let lost = ((far + 1.0 / 6.0) - far - 1.0 / 6.0_f64).abs();
+    assert!(lost > 3e-5);
+    let flat = sheet(&at([0.0; 3]), [1.0 / 3.0, 1.0]);
+    let solid = block([1.0 / 3.0, 1.0, 1.0]);
+    for (body, sheets, name) in [
+        (&flat, true, "independent surface centroid"),
+        (&solid, false, "centroid"),
+    ] {
+        let parts = [
+            Part {
+                name: "part",
+                bodies: vec![Body::new("body", body)],
+                ..Part::default()
+            },
+            placing(0, [at([far, 0.0, 0.0])]),
+            placing(1, [at([-far, 0.0, 0.0])]),
+            Part {
+                children: [(0, 1e3), (0, far), (2, 0.0)]
+                    .map(|(part, x)| Child {
+                        part,
+                        placement: at([x, 0.0, 0.0]),
+                        name: "",
+                    })
+                    .into(),
+                ..placing(0, [])
+            },
+        ];
+        let (text, omitted) = left_out(&parts);
+        let left: Vec<_> = omitted
+            .iter()
+            .map(|(assembly, o)| match o {
+                Omitted::Instance {
+                    child,
+                    sheets: s,
+                    error,
+                } if *s == sheets => {
+                    assert!(*error >= lost && *error < 1e-2, "{error}");
+                    (*assembly, *child)
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(left, [(1, 0), (2, 0), (3, 1), (3, 2)]);
+        // The part's own, and that of the near one.
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let x: Vec<f64> = points(&ex, name).iter().map(|c| c[0]).collect();
+        let [own, placed] = x[..] else {
+            panic!("{x:?}")
+        };
+        assert!((own - 1.0 / 6.0).abs() < 1e-9 && (placed - 1e3 - own).abs() < 1e-9);
+    }
+}
+
+/// How well a part's volume is known does not count times how far out an assembly has it: a
+/// cylinder, whose volume is an estimate, 1e6 mm out in an assembly that stands as far the other
+/// way.
+#[test]
+fn a_far_assemblys_centroid_is_known_as_well_as_its_parts() {
+    let (r, h) = (Length::from_mm(1.0), Length::from_mm(1.0));
+    let made = run(|cx| scx_make::cylinder(&at([0.0; 3]), r, h, cx)).unwrap();
+    let parts = [
+        Part {
+            name: "pin",
+            bodies: vec![Body::new("pin", &made.body)],
+            ..Part::default()
+        },
+        placing(0, [at([1e6, 0.0, 0.0])]),
+        placing(1, [at([-1e6, 0.0, 0.0])]),
+    ];
+    let (text, omitted) = left_out(&parts);
+    assert_eq!(omitted, []);
+    assert_eq!(placed(&open(&text).compare()), [Outcome::Matches; 2]);
+}
+
+/// Four hundred places, half of them as far to the left as the others to the right, but for 3e-5
+/// mm: the mean of their points is (10, 10, 10), but for half of that. At 1e11 mm the sum has no
+/// room for the last digits of each. They are chosen so that it rounds down at every step, and it
+/// comes out wrong by more than the 0.0001 mm a reader allows: the centroid is left out. One that is stated all the same is held against the sum with what that lost, and differs
+/// when a part stands 400 mm off, which moves it by 1 mm. At 1e6 mm it is written.
+#[test]
+fn many_places_far_to_either_side_have_a_notional_centroid_or_none() {
+    const LAST: f64 = 1.0 / 65536.0;
+    // Large enough for its own centre to be known there.
+    let cube = block([100.0; 3]);
+    let places =
+        |x: f64| (0..400).map(move |i| at([if i < 200 { x - LAST } else { -x - LAST }, 0.0, 0.0]));
+    let row = |x: f64| {
+        let cube = Part {
+            name: "cube",
+            bodies: vec![Body::new("cube", &cube)],
+            ..Part::default()
+        };
+        left_out(&[cube, placing(0, places(x))])
+    };
+    let x = 1e11 + 1.0 / 1024.0;
+    let sum: f64 = places(x).map(|p| p.origin().x + 10.0).sum();
+    let lost = (sum / 400.0 - 10.0).abs();
+    assert!(lost > 2e-4, "{lost}");
+    let (text, omitted) = row(x);
+    let [(1, Omitted::Notional { error })] = omitted[..] else {
+        panic!("{omitted:?}")
+    };
+    assert!(error >= lost && error < 0.1, "{error}");
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    assert!(points(&ex, "notional solids centroid").is_empty());
+
+    let (text, omitted) = row(1e6);
+    assert_eq!(omitted, []);
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let [stated] = points(&ex, "notional solids centroid")[..] else {
+        panic!()
+    };
+    assert!(near(stated, [10.0 - LAST, 10.0, 10.0], 1e-6), "{stated:?}");
+    let mut opened = open(&text);
+    let mut worlds = vec![None; 401];
+    let outcomes = notional_at(&mut opened, &worlds);
+    assert!(matches!(outcomes[..], [(_, Outcome::Matches)]));
+    for (world, place) in worlds.iter_mut().skip(1).zip(places(x)) {
+        *world = Some(place.to_affine());
+    }
+    let outcomes = notional_at(&mut opened, &worlds);
+    assert!(matches!(outcomes[..], [(_, Outcome::Matches)]));
+    worlds[400] = Some(at([400.0 - x, 0.0, 0.0]).to_affine());
+    let outcomes = notional_at(&mut opened, &worlds);
+    assert!(matches!(outcomes[..], [(_, Outcome::Differs { .. })]));
 }
 
 /// A cube of a thousandth of a millimetre, 6e-6 mm² of area, beside a sheet of a million: taken
