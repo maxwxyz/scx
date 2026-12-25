@@ -15,14 +15,15 @@ use scx_step::composite::{
     Basis, Composites, Outline, PlyKind, Segment, ShapeKind, TableKind, read,
 };
 use scx_step::write::composite::{
-    Angle, Composite, Ply, PlyShape, Rosette, Sequence, Stock, Table,
+    Angle, Composite, Ply, PlyShape, Record, Rosette, Sequence, Stock, Table,
 };
 use scx_step::write::{
-    Body, Child, CompositeCause, Part, WriteError, WriteOptions, write, write_composite,
+    Body, Child, CompositeCause, Element, Need, Omitted, Part, WriteError, WriteOptions,
+    plan_composite, write, write_composite,
 };
 use scx_step::{ReadOptions, build_body, import};
 
-use super::file::{FOUR, File, plate};
+use super::file::{FOUR, File, Layer, plate};
 
 /// A sheet of 200 × 100 mm at height `z`.
 fn sheet(z: f64) -> Brep {
@@ -120,8 +121,9 @@ fn sheets() -> Vec<Brep> {
     (0..4).map(|i| sheet(0.125 * f64::from(i))).collect()
 }
 
-fn fourth() -> WriteOptions {
-    WriteOptions::default().in_edition(Ap242Edition::Fourth)
+/// Whatever does not write refuses the file: these tests are to see all of it written.
+fn strict() -> WriteOptions {
+    WriteOptions::default().refusing_unwritable()
 }
 
 /// One part, `plate`, with the body `b`.
@@ -146,7 +148,7 @@ fn written(
 
 fn cause(c: &Composite<'_>) -> CompositeCause {
     let b = sheet(0.0);
-    match written(&parts(&b), c, &fourth()) {
+    match written(&parts(&b), c, &strict()) {
         Err(WriteError::Composite { cause }) => cause,
         other => panic!("{other:?}"),
     }
@@ -177,7 +179,7 @@ fn all_match(ex: &Exchange, c: &Composites) -> usize {
 fn four_plies_come_back() {
     let sheets = sheets();
     let b = sheet(0.0);
-    let ex = written(&parts(&b), &four(&sheets), &fourth()).unwrap();
+    let ex = written(&parts(&b), &four(&sheets), &strict()).unwrap();
     let c = read(&ex, &ReadOptions::default());
     assert_eq!((&c.unread[..], &c.faults[..]), (&[][..], &[][..]));
     let t = &c.tables[0];
@@ -225,29 +227,65 @@ fn four_plies_come_back() {
     assert!(ex.header.schemas()[0].contains("10303 442 7 1 4"));
 }
 
+/// An earlier edition does not hold layers: asked for by name it is written without them, each
+/// table listed, or refused where nothing may be left out.
 #[test]
-fn any_other_edition_is_refused() {
+fn an_earlier_edition_has_no_layers() {
     let sheets = sheets();
     let b = sheet(0.0);
     let c = four(&sheets);
+    let doc = Document::default();
     for asked in [
         Ap242Edition::First,
         Ap242Edition::Second,
         Ap242Edition::Third,
     ] {
+        let cause = CompositeCause::Edition {
+            first: Ap242Edition::Fourth,
+        };
         let opts = WriteOptions::default().in_edition(asked);
-        let e = written(&parts(&b), &c, &opts).unwrap_err();
-        let cause = CompositeCause::Edition { asked };
+        let w = write_composite(&parts(&b), 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_eq!((w.edition, &w.needing[..]), (asked, &[][..]));
+        let omitted = Omitted::Composite {
+            record: Record::Table(0),
+            cause: cause.clone(),
+        };
+        assert_eq!(w.omitted, [(0, omitted)]);
+        // Byte for byte the file of the part alone.
+        let plain = write(&parts(&b), 0, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_eq!(w.into_parts().0.text, plain.into_parts().0.text);
+
+        let e = written(&parts(&b), &c, &opts.refusing_unwritable()).unwrap_err();
         assert_eq!(e, WriteError::Composite { cause });
         assert_eq!(e.name(), "step_composite_edition");
+        let line = e.one_line().to_string();
+        assert!(line.contains("needs edition 4 of AP242"), "{line}");
     }
-    let e = written(
-        &parts(&b),
-        &c,
-        &WriteOptions::default().in_edition(Ap242Edition::Third),
+}
+
+/// With no edition named the file is in the fourth, for the tables alone.
+#[test]
+fn layers_take_the_file_to_edition_4() {
+    let sheets = sheets();
+    let b = sheet(0.0);
+    let c = four(&sheets);
+    let doc = Document::default();
+    let opts = WriteOptions::default();
+    let w = write_composite(&parts(&b), 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    let need = Need {
+        element: Element::Table { table: 0 },
+        first: Ap242Edition::Fourth,
+    };
+    assert_eq!(
+        (w.edition, &w.needing[..]),
+        (Ap242Edition::Fourth, &[need][..])
     );
-    let line = e.unwrap_err().one_line().to_string();
-    assert!(line.contains("edition 4 of AP242, not in 3"), "{line}");
+    assert_eq!(w.omitted, []);
+    let plan = plan_composite(&parts(&b), 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(
+        (plan.edition, plan.needing, plan.omitted),
+        (w.edition, w.needing.clone(), vec![])
+    );
 }
 
 /// With no layers the file is the one [`write`] gives, in any edition.
@@ -292,11 +330,11 @@ fn a_composite_assembly_with_everything() {
     let bases = [
         Basis::Placement(UP),
         Basis::Curve {
-            curve: guide.clone(),
+            curve: Arc::new(guide.clone()),
             offset: 0.25,
             reverse: true,
         },
-        Basis::Cylinder(outline(vec![along(axis, true)])),
+        Basis::Cylinder(Arc::new(outline(vec![along(axis, true)]))),
         Basis::Radial(UP),
     ];
     let at = |rosette, radians| {
@@ -336,7 +374,7 @@ fn a_composite_assembly_with_everything() {
         let q = plies.iter().map(|&p| seq("", vec![p])).collect();
         table(0, TableKind::Thickness, name, q)
     };
-    let c = Composite {
+    let mut c = Composite {
         materials: vec![
             Stock {
                 name: "tape",
@@ -393,6 +431,8 @@ fn a_composite_assembly_with_everything() {
             zone("Zone 2", &[0, 2]),
         ],
     };
+    // No ply's angle names the first basis: the table does.
+    c.tables[0].rosettes = vec![0];
     let parts = vec![
         Part {
             name: "panel",
@@ -404,7 +444,7 @@ fn a_composite_assembly_with_everything() {
             ..Part::default()
         },
     ];
-    let ex = written(&parts, &c, &fourth()).unwrap();
+    let ex = written(&parts, &c, &strict()).unwrap();
     let back = read(&ex, &ReadOptions::default());
     assert_eq!((&back.unread[..], &back.faults[..]), (&[][..], &[][..]));
     let names = |t: usize| -> Vec<&str> {
@@ -440,8 +480,6 @@ fn a_composite_assembly_with_everything() {
     let got: Vec<_> = back.rosettes.iter().map(|r| shape(&r.basis)).collect();
     let mut want: Vec<_> = bases.iter().map(shape).collect();
     let mut sorted = got.clone();
-    // The first basis is of no table: no ply's angle names it.
-    want.remove(0);
     want.sort();
     sorted.sort();
     assert_eq!(sorted, want);
@@ -493,7 +531,7 @@ fn a_percentage_table_comes_back() {
         ..Composite::default()
     };
     let b = sheet(0.0);
-    let ex = written(&parts(&b), &c, &fourth()).unwrap();
+    let ex = written(&parts(&b), &c, &strict()).unwrap();
     let back = read(&ex, &ReadOptions::default());
     assert_eq!(back.unread, []);
     let t = &back.tables[0];
@@ -524,7 +562,7 @@ fn an_assembly_keeps_its_parts() {
     });
     let doc = Document::default();
     let c = four(&sheets);
-    let w = write_composite(&parts, 1, &c, &fourth(), &mut PlainCx::new().cx(&doc)).unwrap();
+    let w = write_composite(&parts, 1, &c, &strict(), &mut PlainCx::new().cx(&doc)).unwrap();
     let ex = w.into_parts().0.exchange;
     let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
     let names: Vec<_> = read
@@ -591,7 +629,7 @@ fn what_would_not_come_back_is_refused() {
         refused(&base, |c| {
             c.tables[0].sequences.pop();
         }),
-        C::Unused { ply: 3 }
+        C::Unused
     );
     assert!(matches!(
         refused(&base, |c| c.plies[0].thickness = Some(f64::NAN)),
@@ -613,7 +651,7 @@ fn what_would_not_come_back_is_refused() {
     };
     c.tables[0].kind = TableKind::CompositeAssembly;
     let b = sheet(0.0);
-    let e = written(&parts(&b), &c, &fourth()).unwrap_err();
+    let e = written(&parts(&b), &c, &strict()).unwrap_err();
     assert_eq!(e, WriteError::Recursive);
 }
 
@@ -622,7 +660,7 @@ fn what_would_not_come_back_is_refused() {
 fn the_figures_file_and_the_writers_agree() {
     let sheets = sheets();
     let b = sheet(0.0);
-    let ex = written(&parts(&b), &four(&sheets), &fourth()).unwrap();
+    let ex = written(&parts(&b), &four(&sheets), &strict()).unwrap();
     let ours = read(&ex, &ReadOptions::default());
     let theirs = plate("PLY_LAMINATE", &FOUR, 0.0).file.composites();
     let of = |c: &Composites| {
@@ -637,4 +675,387 @@ fn the_figures_file_and_the_writers_agree() {
             .collect::<Vec<_>>()
     };
     assert_eq!(of(&ours), of(&theirs));
+}
+
+/// A table that does not write goes whole, with the tables its part is a layer of, and with the
+/// plies, materials and bases that only they have. The others are the file they are alone.
+#[test]
+fn a_table_left_out_takes_only_what_rests_on_it() {
+    let sheets = sheets();
+    let b = sheet(0.0);
+    let mut c = four(&sheets);
+    let ply = |name, thickness| Ply {
+        thickness: Some(thickness),
+        ..Ply::new(PlyKind::Ply, name)
+    };
+    c.materials.push(Stock {
+        name: "of the lost ply",
+        ..Stock::default()
+    });
+    c.plies.extend([
+        Ply {
+            material: Some(1),
+            ..ply("bad", f64::INFINITY)
+        },
+        Ply {
+            part: Some(1),
+            ..Ply::new(PlyKind::Laminate, "")
+        },
+        ply("loose", 1.0),
+    ]);
+    let table = |part, kind, plies: &[usize]| Table {
+        part,
+        kind,
+        name: "",
+        description: "",
+        sequences: plies
+            .iter()
+            .map(|&p| Sequence {
+                name: "",
+                entries: vec![p],
+            })
+            .collect(),
+        thickness: None,
+        base: None,
+        rosettes: Vec::new(),
+    };
+    c.tables
+        .push(table(0, TableKind::CompositeAssembly, &[0, 5]));
+    c.tables.push(table(1, TableKind::Ply, &[4]));
+    let mut parts = parts(&b);
+    parts.push(Part {
+        name: "skin",
+        ..Part::default()
+    });
+    let doc = Document::default();
+    let opts = WriteOptions::default();
+    let w = write_composite(&parts, 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    let left = |part, record, cause| (part, Omitted::Composite { record, cause });
+    let value = f64::INFINITY;
+    assert_eq!(
+        w.omitted,
+        [
+            left(1, Record::Table(2), CompositeCause::NotANumber { value }),
+            left(
+                0,
+                Record::Table(1),
+                CompositeCause::LaminateLeftOut { table: 2 }
+            ),
+            left(0, Record::Ply(6), CompositeCause::Unused),
+        ]
+    );
+    let plan = plan_composite(&parts, 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(plan.omitted, w.omitted);
+    let text = w.into_parts().0.text;
+    let alone = four(&sheets);
+    let alone = write_composite(&parts, 0, &alone, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(text, alone.into_parts().0.text);
+}
+
+/// A zone of no description among others, or over a ply of pieces, would not be told apart.
+#[test]
+fn a_zone_needs_a_description_of_its_own() {
+    let sheets = sheets();
+    let base = four(&sheets);
+    let zone = |description, plies: &[usize]| Table {
+        kind: TableKind::Thickness,
+        description,
+        sequences: plies
+            .iter()
+            .map(|&p| Sequence {
+                name: "",
+                entries: vec![p],
+            })
+            .collect(),
+        ..four(&[]).tables.remove(0)
+    };
+    let mut c = base.clone();
+    c.tables.extend([zone("", &[0, 1]), zone("b", &[0, 2])]);
+    assert_eq!(cause(&c), CompositeCause::Zone { table: 2 });
+    let mut c = base.clone();
+    c.plies.push(Ply::new(PlyKind::Ply, "piece"));
+    c.plies[0].pieces = vec![4];
+    c.tables.push(zone("", &[0, 1]));
+    assert_eq!(cause(&c), CompositeCause::Zone { table: 1 });
+    // Alone, or each with one, they come back.
+    let b = sheet(0.0);
+    let mut c = base.clone();
+    c.tables.push(zone("", &[0, 1]));
+    let ex = written(&parts(&b), &c, &strict()).unwrap();
+    assert_eq!(read(&ex, &ReadOptions::default()).tables.len(), 2);
+}
+
+/// What a laminate says, without the ids of the file it is in and in a form that compares
+/// within the rounding of an inch.
+#[derive(Debug, PartialEq)]
+struct Said {
+    kind: TableKind,
+    names: Vec<(String, Vec<String>)>,
+    /// Thicknesses, angles in degrees and areas, each to a millionth.
+    numbers: Vec<i64>,
+    materials: Vec<Option<String>>,
+}
+
+fn millionths(x: f64) -> i64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let n = (x * 1e6).round() as i64;
+    n
+}
+
+/// Every table of `ex`, that of the laminate in it too.
+fn said(ex: &Exchange) -> Vec<Said> {
+    let c = read(ex, &ReadOptions::default());
+    assert_eq!((&c.unread[..], &c.faults[..]), (&[][..], &[][..]));
+    let doc = Document::default();
+    let accuracy = RelAccuracy::new(1e-9).unwrap();
+    let mut plain = PlainCx::new();
+    let area = areas(
+        ex,
+        &c,
+        &ReadOptions::default(),
+        accuracy,
+        &mut plain.cx(&doc),
+    );
+    let mut all: Vec<Said> = c
+        .tables
+        .iter()
+        .map(|t| {
+            let mut numbers = vec![millionths(t.thickness.unwrap())];
+            for p in c.entries(t) {
+                numbers.push(millionths(p.thickness.unwrap()));
+                let o = c.orientation(t, p);
+                numbers.push(o.map_or(-1, |o| millionths(o.angle.to_degrees())));
+                numbers.push(area.get(&p.definition).map_or(-1, |a| millionths(*a)));
+                if let Some(d) = c.fibre(t, p) {
+                    numbers.extend([d.x, d.y, d.z].map(millionths));
+                }
+            }
+            let name = |p: usize| c.plies[p].name.clone();
+            Said {
+                kind: t.kind,
+                names: t
+                    .sequences
+                    .iter()
+                    .map(|q| {
+                        let entries = q.entries.iter().map(|&p| name(p)).collect();
+                        (q.name.clone(), entries)
+                    })
+                    .collect(),
+                numbers,
+                materials: c
+                    .entries(t)
+                    .map(|p| p.material.map(|m| c.materials[m].name.clone()))
+                    .collect(),
+            }
+        })
+        .collect();
+    all.sort_by_key(|t| t.kind);
+    all
+}
+
+/// A panel of plies, a core and a laminate with a table of its own, as a file in millimetres or
+/// in inches states it.
+fn panel(inches: bool) -> Exchange {
+    let mut p = plate(
+        "COMPOSITE_ASSEMBLY",
+        &[
+            super::file::ply(0.0, 0),
+            Layer {
+                category: "processed_core",
+                thickness: 10.0,
+                ..super::file::ply(90.0, 1)
+            },
+            super::file::ply(45.0, 2),
+        ],
+        30.0,
+    );
+    let f = &mut p.file;
+    let (formation, skin) = f.product("skin", "ply_laminate");
+    let table = f.definition("PLY_LAMINATE_TABLE", "skin table", "", formation);
+    f.made_from(skin, table);
+    let basis = f.cartesian(table, 15.0);
+    let (_, glass) = f.product("glass tape", "filament_assembly");
+    let mut before = table;
+    for (i, angle) in [-45.0, 12.5].into_iter().enumerate() {
+        let name = format!("S{i}");
+        let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", &name, "", formation);
+        f.uses(before, s);
+        before = s;
+        let (_, d) = f.product(&format!("skin ply {i}"), "ply");
+        f.uses(s, d);
+        f.made_from(d, glass);
+        f.thickness(d, 0.25, 1);
+        f.angle(d, angle, basis);
+        let model = f.sheet([50.0, 20.0], 11.0);
+        let rep = f.laid(model);
+        f.aspect(d, "laid ply shape", rep);
+    }
+    let s = f.definition(
+        "COMPOSITE_ASSEMBLY_SEQUENCE_DEFINITION",
+        "sequence 4",
+        "",
+        p.formation,
+    );
+    f.uses(p.sequences[2], s);
+    f.uses(s, skin);
+    let whole = f.whole();
+    if !inches {
+        return scx_p21::parse(&whole).unwrap().exchange;
+    }
+    // The same panel in inches: every coordinate and thickness over 25.4, every context and
+    // thickness in the inch, whose factor is a complex instance in the file.
+    let mut text = String::new();
+    for l in whole.lines() {
+        let l = l
+            .replace("CONTEXT((#1,", "CONTEXT((#9,")
+            .replace("),#1)", "),#9)");
+        let l = if l.contains("=CARTESIAN_POINT(") || l.contains("'thickness',LENGTH_MEASURE(") {
+            over(&l, 25.4)
+        } else if l.contains("=(LENGTH_MEASURE_WITH_UNIT()") {
+            l.replace("),#9)", "),#1)")
+        } else {
+            l
+        };
+        text.push_str(&l);
+        text.push('\n');
+    }
+    scx_p21::parse(&text).unwrap().exchange
+}
+
+/// `line` with every real in its last brackets over `by`.
+fn over(line: &str, by: f64) -> String {
+    let (head, tail) = line.rsplit_once('(').unwrap();
+    let (numbers, rest) = tail.split_once(')').unwrap();
+    let numbers: Vec<String> = numbers
+        .split(',')
+        .map(|n| format!("{:?}", n.parse::<f64>().unwrap() / by))
+        .collect();
+    format!("{head}({}){rest}", numbers.join(","))
+}
+
+/// `ex` read, its sheets built, and all of it written again.
+fn again(ex: &Exchange) -> Exchange {
+    let c = read(ex, &ReadOptions::default());
+    let doc = Document::default();
+    let build = |b| {
+        let made = build_body(ex, b, &ReadOptions::default(), &mut PlainCx::new().cx(&doc));
+        made.unwrap().body
+    };
+    let bodies: Vec<Vec<Brep>> = c
+        .plies
+        .iter()
+        .map(|p| {
+            let shape = p.shapes.iter().find(|s| s.kind == ShapeKind::Laid);
+            shape.map_or_else(Vec::new, |s| s.bodies.iter().map(|b| build(b)).collect())
+        })
+        .collect();
+    // The assembly's part, and the skin.
+    let part_of = |table: u64| usize::from(c.table(table).unwrap().kind == TableKind::Ply);
+    let made = Composite {
+        materials: c
+            .materials
+            .iter()
+            .map(|m| Stock {
+                id: &m.id,
+                name: &m.name,
+                category: &m.category,
+                density: m.density,
+            })
+            .collect(),
+        rosettes: c
+            .rosettes
+            .iter()
+            .map(|r| Rosette {
+                name: &r.name,
+                basis: r.basis.clone(),
+            })
+            .collect(),
+        plies: c
+            .plies
+            .iter()
+            .zip(&bodies)
+            .map(|(p, bodies)| Ply {
+                kind: p.kind,
+                name: &p.name,
+                material: p.material,
+                thickness: p.thickness,
+                percentage: p.percentage,
+                angle: p.orientations.first().map(|o| Angle {
+                    radians: o.angle,
+                    name: &o.name,
+                    rosette: o.rosette.unwrap(),
+                }),
+                shapes: if bodies.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![PlyShape {
+                        kind: ShapeKind::Laid,
+                        manufacturing: false,
+                        bodies: bodies.iter().collect(),
+                        curves: Vec::new(),
+                    }]
+                },
+                part: p.table.map(part_of),
+                pieces: p.pieces.clone(),
+            })
+            .collect(),
+        tables: c
+            .tables
+            .iter()
+            .map(|t| Table {
+                part: part_of(t.entity),
+                kind: t.kind,
+                name: &t.name,
+                description: &t.description,
+                sequences: t
+                    .sequences
+                    .iter()
+                    .map(|q| Sequence {
+                        name: &q.name,
+                        entries: q.entries.clone(),
+                    })
+                    .collect(),
+                thickness: None,
+                base: None,
+                rosettes: t.rosettes.clone(),
+            })
+            .collect(),
+    };
+    let b = sheet(0.0);
+    let mut parts = parts(&b);
+    parts.push(Part {
+        name: "skin",
+        ..Part::default()
+    });
+    written(&parts, &made, &strict()).unwrap()
+}
+
+/// A laminate with plies, angles, thicknesses and a table in a table says the same read in inches
+/// or in millimetres, and the same again once written and read back.
+#[test]
+fn a_nested_laminate_comes_back_from_inches_and_millimetres() {
+    let (mm, inches) = (panel(false), panel(true));
+    let want = said(&mm);
+    let first = |ex| read(ex, &ReadOptions::default()).plies.remove(0);
+    let unit = |ex| first(ex).shapes[0].bodies[0].context.units.len;
+    assert_eq!((unit(&mm), unit(&inches)), (1.0, 25.4));
+    // By hand: two plies of 0.125, a core of 10 and the skin of two plies of 0.25.
+    assert_eq!(want.len(), 2);
+    let of = |k| want.iter().find(|t| t.kind == k).unwrap();
+    let (outer, skin) = (of(TableKind::CompositeAssembly), of(TableKind::Ply));
+    assert_eq!(outer.numbers[0], millionths(10.75));
+    assert_eq!(skin.numbers[0], millionths(0.5));
+    // The skin's first ply: 0.25 mm, -45°, 50 × 20 mm, its fibres at 15° - 45°.
+    assert_eq!(skin.numbers[1..4], [250_000, -45_000_000, 1_000_000_000]);
+    let (x, y) = (0.75_f64.sqrt(), -0.5);
+    assert_eq!(skin.numbers[4..7], [millionths(x), millionths(y), 0]);
+    assert_eq!(outer.names[3], ("sequence 4".into(), vec!["skin".into()]));
+    assert_eq!(said(&inches), want);
+    assert_eq!(said(&again(&mm)), want);
+    assert_eq!(said(&again(&inches)), want);
+    let (ex, c) = (
+        again(&inches),
+        read(&again(&inches), &ReadOptions::default()),
+    );
+    all_match(&ex, &c);
 }

@@ -824,7 +824,7 @@ fn instances(
     // The tables that write, and the parts they use as layers. Which of them the edition holds
     // is settled below.
     let mut laid = composite::Held::check(laminates, parts.len());
-    let reach = laid.reached(laminates, parts, &placed)?;
+    let mut reach = laid.reached(laminates, parts, &placed)?;
     laid.refused(refuse)?;
     let order_of = |reach: &[bool]| -> Vec<usize> {
         (0..parts.len())
@@ -887,8 +887,9 @@ fn instances(
     if laid.within(&taken) {
         laid.refused(refuse)?;
         // Without its table a part used as a layer alone is in no one's way, and in no place.
-        order = order_of(&placed);
-        held.retain(|pi, _| order.contains(pi));
+        reach.clone_from(&placed);
+        order = order_of(&reach);
+        held.retain(|&pi, _| reach.get(pi) == Some(&true));
         if !drawn(&order) {
             return Err(WriteError::Nothing);
         }
@@ -1353,7 +1354,7 @@ fn instances(
     out.needing = taken.needing(|element| match element {
         Element::Table { table } => !laid.holds(table),
         // The part is in the file no more than its table is.
-        Element::Pmi { part, .. } if !order.contains(&part) => true,
+        Element::Pmi { part, .. } if reach.get(part) != Some(&true) => true,
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
         }),
