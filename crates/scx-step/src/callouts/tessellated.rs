@@ -126,7 +126,7 @@ impl Read<'_, '_> {
     }
 
     fn triangles(&mut self, id: u64, e: &Instance, places: &[Frame]) -> Result<(), Skip> {
-        let set = Written::of_set(self.ex, id, e).map_err(|_| Skip::Broken)?;
+        let set = Written::of(self.ex, id, e).map_err(|_| Skip::Broken)?;
         let points = listed(self.ex, set.list)?;
         // Counted before they are walked or memory is taken. A strip goes from one patch to the next through
         // triangles with a corner twice; they are no area, and are left out.
