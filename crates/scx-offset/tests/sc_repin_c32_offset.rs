@@ -901,18 +901,37 @@ fn a_flat_moved_past_the_round_of_a_leg_beside_it_is_right_or_refused() {
 
 // ---- #37601, #39565: a corner sheet whose seam is slanted --------------------------------
 
-/// A floor and a wall at a right angle whose seam is not square to their side edges, thickened 3
-/// into the corner: the floor's part over its area less the wall's strip, the wall's part, less
-/// what the end walls leave out where the two meet, `9 * slope`.
+/// A floor and a wall at a right angle whose seam is not square to their side edges, `t` thick to
+/// either side. Each face's part is the face slid along its normal up to the plane the two meet
+/// in, so the solid holds the whole sheet: `t (floor + wall)`, less (into the corner) or more
+/// (round it) a strip beside the seam, `z` wide at the height `z` over either face: `long t^2 / 2`
+/// of the wall, and of the floor `long t^2 / 2 +- c t^3 / 6`, `c` being how much longer the strip
+/// gets per unit of its width.
+///
+/// Solidcore cuts the wall's foot off with the floor's end into the corner, so its solid lacks a
+/// corner of the sheet itself: 27668.525 for the first of these, 1.8 less.
+/// (bug:pin-skewed-corner-thickened-without-the-walls-foot)
 #[test]
-fn a_skewed_corner_sheet_thickens_into_the_corner() {
+fn a_skewed_corner_sheet_thickens_to_either_side() {
     let mut table = Table::default();
-    for [w, d0, d1] in [[100.0, 40.0, 50.0], [60.0, 20.0, 80.0]] {
-        let plan = [[0.0, 0.0], [w, 0.0], [w, d1], [0.0, d0]];
+    for [w, d0, d1, k] in [
+        [100.0, 40.0, 50.0, 0.0],
+        [100.0, 50.0, 40.0, 0.0],
+        [60.0, 20.0, 80.0, 0.0],
+        [60.0, 80.0, 20.0, 0.0],
+        [60.0, 40.0, 40.1, 0.0],
+        [60.0, 40.0, 40.0, 0.0],
+        [60.0, 40.0, 40.0, 15.0],
+        [60.0, 40.0, 40.0, -15.0],
+        [60.0, 30.0, 50.0, 20.0],
+        [60.0, 30.0, 50.0, -10.0],
+    ] {
+        let far = w + k;
+        let plan = [[0.0, 0.0], [w, 0.0], [far, d1], [0.0, d0]];
         let prism = extruded(polygon(&plan), &at([0.0; 3]), 0.0, 50.0);
         let keep = [
             face(&prism, [w / 2.0, 5.0, 0.0]),
-            face(&prism, [w / 2.0, (d0 + d1) / 2.0, 25.0]),
+            face(&prism, [far / 2.0, (d0 + d1) / 2.0, 25.0]),
         ];
         let drop: Vec<_> = prism
             .faces()
@@ -923,16 +942,24 @@ fn a_skewed_corner_sheet_thickens_into_the_corner() {
             .unwrap()
             .done
             .body;
-        let how = Thicken::Toward {
-            point: Point3::new(w / 2.0, 5.0, 10.0),
-            thickness: mm(3.0),
-        };
-        let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
-            .map(|d| d.body)
-            .map_err(|e| format!("{e:?}"));
-        let (slope, long) = ((d1 - d0) / w, hypot(w, d1 - d0));
-        let want = 3.0 * w * (d0 + d1) / 2.0 + 141.0 * long - 18.0 * slope;
-        table.open(&format!("slope {slope}"), &made, want, None);
+        let long = hypot(far, d1 - d0);
+        let floor = (w * d1 + far * d1 - far * (d1 - d0)) / 2.0;
+        // down the right side and the left one from the seam: along it, and away from it
+        let lean = |x: f64, y: f64| (x * far + y * (d1 - d0)) / (x * (d1 - d0) - y * far);
+        let c = lean(-k, -d1) - lean(0.0, -d0);
+        for (t, z) in [(3.0, 10.0), (0.5, 10.0), (3.0, -10.0), (0.5, -10.0)] {
+            let how = Thicken::Toward {
+                point: Point3::new(w / 2.0, 5.0, z),
+                thickness: mm(t),
+            };
+            let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
+                .map(|d| d.body)
+                .map_err(|e| format!("{e:?}"));
+            let strip = t * t * long + if z > 0.0 { c } else { -c } * t * t * t / 6.0;
+            let want = t * (floor + 50.0 * long) + if z > 0.0 { -strip } else { strip };
+            let what = format!("{w} {d0} {d1} {k}, {t} toward {z}");
+            table.case(&what, &made, want, None);
+        }
     }
     table.done();
 }
