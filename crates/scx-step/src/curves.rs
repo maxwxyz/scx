@@ -450,7 +450,11 @@ impl<'a> Work<'a> {
                     });
                 }
             }
-            CurveSetKind::Curve => held.push(Held::Curve(id)),
+            CurveSetKind::Curve => {
+                // It is in no list that counts it.
+                self.follow(1)?;
+                held.push(Held::Curve(id));
+            }
             CurveSetKind::Edges => {
                 for edges in self.list(id, "EDGE_BASED_WIREFRAME_MODEL", 1)? {
                     match self.list(edges, "CONNECTED_EDGE_SET", 1) {

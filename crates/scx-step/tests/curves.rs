@@ -444,6 +444,54 @@ fn an_edge_on_a_turned_trimmed_curve_is_the_trimmed_arc() {
     }
 }
 
+/// A trimmed curve on a replica runs as the replica does, which runs as its parent: a quarter of a
+/// circle where the parent is trimmed against its basis, not the other three. So it is through a
+/// second replica, a surface curve and a mirror, which turns the circle over.
+#[test]
+fn a_trimmed_curve_on_a_replica_of_a_turned_one_is_the_trimmed_arc() {
+    let r = 0.5_f64.sqrt();
+    let down = [[1.0, 0.0, 0.0], [r, -r, 0.0], [0.0, -1.0, 0.0]];
+    let mut up = down;
+    up.reverse();
+    let over = down.map(|[x, y, z]| [x, -y, z]);
+    for (curve, want) in [
+        ("TRIMMED_CURVE('',#45,(#43),(#44),.T.,.CARTESIAN.)", down),
+        ("TRIMMED_CURVE('',#45,(#44),(#43),.F.,.CARTESIAN.)", up),
+        ("TRIMMED_CURVE('',#46,(#43),(#44),.T.,.CARTESIAN.)", down),
+        ("TRIMMED_CURVE('',#47,(#43),(#44),.T.,.CARTESIAN.)", down),
+        // The replica of one with the sense of its basis, for comparison.
+        ("TRIMMED_CURVE('',#48,(#44),(#43),.T.,.CARTESIAN.)", up),
+        ("TRIMMED_CURVE('',#53,(#43),(#54),.T.,.CARTESIAN.)", over),
+    ] {
+        let set = set_in(
+            14,
+            "#39",
+            &format!(
+                "#39={curve};
+#40=CIRCLE('',#101,1.);
+#41=TRIMMED_CURVE('',#40,(#43),(#44),.F.,.CARTESIAN.);
+#42=TRIMMED_CURVE('',#40,(#44),(#43),.T.,.CARTESIAN.);
+#43=CARTESIAN_POINT('',(1.,0.,0.));
+#44=CARTESIAN_POINT('',(0.,-1.,0.));
+#45=CURVE_REPLICA('',#41,#49);
+#46=CURVE_REPLICA('',#45,#49);
+#47=SURFACE_CURVE('',#45,(#50),.CURVE_3D.);
+#48=CURVE_REPLICA('',#42,#49);
+#49=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#100,1.,$);
+#50=PLANE('',#101);
+#51=DIRECTION('',(1.,0.,0.));
+#52=DIRECTION('',(0.,-1.,0.));
+#53=CURVE_REPLICA('',#41,#55);
+#54=CARTESIAN_POINT('',(0.,1.,0.));
+#55=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#51,#52,#100,1.,#56);
+#56=DIRECTION('',(0.,0.,1.));"
+            ),
+        );
+        assert_eq!(set.left_out, [], "{curve}");
+        assert_way(&set.curves[0].pieces, &want, curve);
+    }
+}
+
 /// A composite curve too deep in one curve of a set is made where the set lists it too. Curves
 /// that are too deep count each time they are tried, so many of them end at the bound.
 #[test]
@@ -784,6 +832,49 @@ fn shared_sets_are_bounded() {
     assert_eq!(
         got.report.warnings.iter().filter(|w| **w == said).count(),
         1
+    );
+}
+
+/// Curves a shape lists by themselves count against the bound as those in a set do: here sets
+/// of points leave room for two, and the third circle is not made.
+#[test]
+fn curves_listed_by_themselves_are_bounded() {
+    const EACH: usize = 1_000;
+    let ids = |from: usize, n: usize| -> String {
+        let ids: Vec<String> = (from..from + n).map(|k| format!("#{k}")).collect();
+        ids.join(",")
+    };
+    let sets = MAX_CURVES / EACH;
+    let mut text = format!(
+        "#20=SHAPE_REPRESENTATION('',({},#40,#41,#42,#43),#14);\n",
+        ids(20_000, sets)
+    );
+    for k in 0..EACH {
+        text += &format!("#{}=CARTESIAN_POINT('',({k}.,0.,0.));\n", 10_000 + k);
+    }
+    for k in 0..sets {
+        let n = if k == 0 { EACH - 2 } else { EACH };
+        text += &format!(
+            "#{}=GEOMETRIC_CURVE_SET('',({}));\n",
+            20_000 + k,
+            ids(10_000, n)
+        );
+    }
+    for k in 40..44 {
+        text += &format!("#{k}=CIRCLE('',#101,{k}.);\n");
+    }
+    let got = imported(&file(&text));
+    let points: usize = got.curves.iter().map(|s| s.points.len()).sum();
+    let curves: Vec<u64> = got
+        .curves
+        .iter()
+        .flat_map(|s| s.curves.iter().map(|c| c.entity))
+        .collect();
+    assert_eq!((points, curves), (MAX_CURVES - 2, vec![40, 41]));
+    let limit = MAX_CURVES;
+    assert_eq!(
+        got.read.report.warnings.last(),
+        Some(&ImportWarning::CurvesLeftOut { limit })
     );
 }
 
