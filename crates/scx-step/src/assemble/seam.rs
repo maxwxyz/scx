@@ -3039,6 +3039,39 @@ impl Assembler<'_> {
     }
 }
 
+/// Whether a sphere's face bounded by a point at a pole and by rims made of `edges` (each its curve
+/// over its interval) has room for a seam, so that the file need not have one (the writer's
+/// `unseamed`): a meridian is clear of them all, each widened by `tol`, as
+/// [`Assembler::clear_meridian`] finds it, and no edge runs more than a quarter turn round the
+/// axis between two of the points [`Assembler::lift`] follows it by. A rim just beside a pole does,
+/// and a reader that follows it by points may take it for one that runs round the pole.
+///
+/// The angles are measured from the clear meridian, which no edge reaches, so they run on without
+/// a jump.
+pub(crate) fn seam_has_room(surface: &Surface, edges: &[(&Curve, Extent1d)], tol: f64) -> bool {
+    let Some(frame) = Perpendicular::of(surface) else {
+        return false;
+    };
+    let arcs = edges
+        .iter()
+        .flat_map(|(curve, over)| {
+            let form = curve.nurbs_form(*over).ok();
+            frame.pieces(form.as_ref().map(|f| &*f.curve), tol)
+        })
+        .map(|p| p.blocked())
+        .collect();
+    let Some(clear) = (Blocked { arcs }).widest_clear() else {
+        return false;
+    };
+    edges.iter().all(|(curve, over)| {
+        let at = |i: usize| {
+            let t = over.min() + (over.max() - over.min()) * (i as f64 / STEPS as f64);
+            (frame.angle(curve.point(t)) - clear).rem_euclid(core::f64::consts::TAU)
+        };
+        (0..STEPS).all(|i| (at(i + 1) - at(i)).abs() <= FRAC_PI_2)
+    })
+}
+
 /// The middle of the widest stretch of one turn (`[0, 1)`, periodic) that none of `spans`
 /// covers, each span `(lo, hi)` with `lo` in `[0, 1)` and `hi - lo < 1`, when the middle is
 /// clear of them by more than `clear` (the pin's `widest_free`, read from extents, not
