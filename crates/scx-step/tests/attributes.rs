@@ -2021,3 +2021,43 @@ fn a_complex_value_or_unit_reads_as_the_simple_one() {
         .collect();
     assert_eq!(found, cases.map(|(_, value)| value));
 }
+
+/// An edge, a vertex, a solid and an oriented use are told by any record of a complex instance,
+/// also where the first in the alphabet is not theirs.
+#[test]
+fn a_complex_item_is_of_its_kind() {
+    let topology = "REPRESENTATION_ITEM('') TOPOLOGICAL_REPRESENTATION_ITEM()";
+    let entities = format!(
+        "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,(#50,#51,#52,#53,#54,#55));\n\
+         #50=( EDGE(#33,#33) EDGE_CURVE($,.T.) GEOMETRIC_REPRESENTATION_ITEM() {topology} );\n\
+         #51=( GEOMETRIC_REPRESENTATION_ITEM() {topology} VERTEX() VERTEX_POINT($) );\n\
+         #52=( BREP_WITH_VOIDS(()) GEOMETRIC_REPRESENTATION_ITEM() MANIFOLD_SOLID_BREP(#21) REPRESENTATION_ITEM('') SOLID_MODEL() );\n\
+         #53=( EDGE(*,*) ORIENTED_EDGE(#32,.T.) {topology} );\n\
+         #54=( FACE(*) ORIENTED_FACE(#30,.F.) {topology} );\n\
+         #55=( CLOSED_SHELL() CONNECTED_FACE_SET(*) ORIENTED_CLOSED_SHELL(#21,.F.) {topology} );\n\
+         #42=SHAPE_ASPECT('','',#13,.T.);\n\
+         #43=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#99,(#56));\n\
+         #56=ORIENTED_CLOSED_SHELL('',*,#21,.F.);\n"
+    ) + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 42, &text("x"));
+    let items: Vec<Vec<Item>> = whole(&file(MM, &entities))
+        .iter()
+        .map(|a| match &a.on {
+            On::Shape { items, .. } => items.to_vec(),
+            on => panic!("{on:?}"),
+        })
+        .collect();
+    let expected = [
+        vec![
+            Item::Edge(50),
+            Item::Vertex(51),
+            Item::Body(52),
+            Item::Edge(32),
+            Item::Face(30),
+            Item::Body(21),
+        ],
+        vec![Item::Body(21)],
+    ];
+    assert_eq!(items, expected);
+}

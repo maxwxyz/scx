@@ -429,25 +429,36 @@ fn is_composite(e: &Instance) -> bool {
     .any(|n| e.has(n))
 }
 
-/// What item `#id` is. A face or an edge named through its oriented use is the one used.
+/// The oriented uses of an item, each with the place of the one used in a simple instance: after
+/// what it inherits, which a complex instance has in other records.
+const USES: [(&str, usize); 4] = [
+    ("ORIENTED_FACE", 2),
+    ("ORIENTED_EDGE", 3),
+    ("ORIENTED_CLOSED_SHELL", 2),
+    ("ORIENTED_OPEN_SHELL", 2),
+];
+
+/// What item `#id` is. One named through its oriented use is the one used.
 fn kind(ex: &Exchange, id: u64) -> Item {
     let mut at = id;
     for _ in 0..=ORIENTED_FACE_DEPTH {
         let Some(e) = ex.get(at) else { break };
-        let used = match e.name() {
-            "ADVANCED_FACE" | "FACE_SURFACE" => return Item::Face(at),
-            "EDGE_CURVE" => return Item::Edge(at),
-            "VERTEX_POINT" => return Item::Vertex(at),
-            "CLOSED_SHELL" | "OPEN_SHELL" => return Item::Body(at),
-            n if body_kind(n).is_some() => return Item::Body(at),
-            "ORIENTED_FACE" => reference(e.params(), 2),
-            "ORIENTED_EDGE" => reference(e.params(), 3),
-            _ => None,
-        };
-        match used {
-            Some(used) => at = used,
-            None => break,
+        let mut uses = USES.into_iter();
+        if let Some((p, place)) = uses.find_map(|(name, place)| Some((e.record(name)?, place))) {
+            match reference(p, if e.is_complex() { 0 } else { place }) {
+                Some(used) => at = used,
+                None => break,
+            }
+            continue;
         }
+        let item = e.records().iter().find_map(|r| match r.name.as_str() {
+            "ADVANCED_FACE" | "FACE_SURFACE" => Some(Item::Face(at)),
+            "EDGE_CURVE" => Some(Item::Edge(at)),
+            "VERTEX_POINT" => Some(Item::Vertex(at)),
+            "CLOSED_SHELL" | "OPEN_SHELL" => Some(Item::Body(at)),
+            name => body_kind(name).map(|_| Item::Body(at)),
+        });
+        return item.unwrap_or(Item::Other(id));
     }
     Item::Other(id)
 }
