@@ -388,6 +388,24 @@ pub(super) fn round_ball(v: &Big, c: i64) -> Option<f64> {
     (lo.to_bits() == hi.to_bits()).then_some(lo)
 }
 
+/// [`round_ball`] for a value whose error is stated against `max(|v|, 1)`: a sum whose terms
+/// may cancel. The rounded value of `v`, if every real within `2^(c - 1 - 64p) max(|v|, 1)`
+/// of it rounds to the same double (`c >= 2`).
+///
+/// The ends are summed with truncation as there, which moves each by below `2^(1 - 64p)`
+/// of the larger of `|v|` and the radius, so by less than half the radius.
+fn round_ball_abs(v: &Big, c: i64) -> Option<f64> {
+    let size = if v.exponent() > 0 {
+        v.with_sign(false)
+    } else {
+        Big::from_u64(1, v.p)
+    };
+    let r = size.mul_pow2(c - 64 * v.p as i64);
+    let lo = v.sub(r).to_f64();
+    let hi = v.add(r).to_f64();
+    (lo.to_bits() == hi.to_bits()).then_some(lo)
+}
+
 /// Ziv's accurate phase: `f(p)` at each precision of [`LADDER`] until [`round_ball`]
 /// decides it with error constant `c`, else the last one rounded (see the research note:
 /// no input known needs it).
@@ -397,10 +415,20 @@ pub(super) fn ziv(c: i64, f: impl Fn(usize) -> Big) -> f64 {
 
 /// [`ziv`] on the precisions `ladder` (ascending, the last [`LADDER`]'s).
 pub(super) fn ziv_on(ladder: &[usize], c: i64, f: impl Fn(usize) -> Big) -> f64 {
+    climb(ladder, |v| round_ball(v, c), f)
+}
+
+/// [`ziv_on`] for a value whose error is stated against `max(|v|, 1)` ([`round_ball_abs`]).
+pub(super) fn ziv_abs(ladder: &[usize], c: i64, f: impl Fn(usize) -> Big) -> f64 {
+    climb(ladder, |v| round_ball_abs(v, c), f)
+}
+
+/// `f(p)` at each precision of `ladder` until `test` decides it, else the last one rounded.
+fn climb(ladder: &[usize], test: impl Fn(&Big) -> Option<f64>, f: impl Fn(usize) -> Big) -> f64 {
     let mut last = Big::zero(1);
     for &p in ladder {
         last = f(p);
-        if let Some(r) = round_ball(&last, c) {
+        if let Some(r) = test(&last) {
             return r;
         }
     }
@@ -468,5 +496,10 @@ mod tests {
         assert_eq!(b(f64::MAX).add(half_ulp).sub(b(1.0)).to_f64(), f64::MAX);
         assert_eq!(round_ball(&tie, 8), None);
         assert_eq!(round_ball(&up, 8), Some(1.0 + f64::EPSILON));
+        // An error of 2^(c - 1 - 64p) absolute decides 1, and no value as small as itself.
+        assert_eq!(round_ball_abs(&up, 8), Some(1.0 + f64::EPSILON));
+        assert_eq!(round_ball_abs(&up.mul_pow2(-140), 8), None);
+        assert!(round_ball(&up.mul_pow2(-140), 8).is_some());
+        assert_eq!(round_ball_abs(&Big::zero(3), 8), None);
     }
 }
