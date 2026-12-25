@@ -462,7 +462,9 @@ mod tests {
     }
 
     fn wait_until(shared: &Shared, holds: fn(&Turn) -> bool) {
+        let clock = Clock::start();
         while !holds(&shared.turn()) {
+            assert!(clock.passed() < Duration::from_secs(30), "waited too long");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -483,7 +485,8 @@ mod tests {
             panic!("no finding");
         };
         assert_eq!((input.text.as_str(), kind), ("1", "timeout"));
-        // It comes back now: the worker goes no further.
+        // It comes back now: the worker is in `end`, past the input, and goes no further.
+        wait_until(&shared, |t| t.given_up && t.input.is_none());
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(shared.started.load(Ordering::SeqCst), 1);
         assert!(!shared.done.load(Ordering::SeqCst));
