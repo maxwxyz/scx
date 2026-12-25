@@ -183,23 +183,37 @@ fn an_edge_with_no_speed_at_an_end_blends_as_its_line() {
 /// `body` with its edge `g` rounded by cross sections, the radius running 1 to 2 from `from`:
 /// what the blend warns of a law read in the parameter, and the volume.
 fn one_to_two(body: &Brep, g: EdgeId, from: Point3) -> (Vec<LawUnmapped>, f64) {
+    changing(body, g, from, [1.0, 2.0]).unwrap()
+}
+
+/// As [`one_to_two`] for a radius running `radii[0]` to `radii[1]`, or the refusal.
+fn changing(
+    body: &Brep,
+    g: EdgeId,
+    from: Point3,
+    radii: [f64; 2],
+) -> Result<(Vec<LawUnmapped>, f64), InsertError> {
     let from = (body.vertices())
-        .find(|v| (v.point() - from).length() < 1e-9)
+        .find(|v| (v.point() - from).length() < 1e-8)
         .unwrap()
         .id();
-    let radii = [mm(1.0), mm(2.0)];
-    let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &radii, from).unwrap();
+    let law = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &radii.map(mm),
+        from,
+    );
     let ask = BlendAsk {
         edges: vec![g],
-        size: Size::law(law),
+        size: Size::law(law.unwrap()),
         section: Section::Circle,
     };
-    let done = with(|cx| blend(body, &[ask], cx)).unwrap().done;
+    let done = with(|cx| blend(body, &[ask], cx))?.done;
     let whys = done.report.warnings.iter().filter_map(|w| match w.kind {
         WarningKind::LawByParameter { why } => Some(why),
         _ => None,
     });
-    (whys.collect(), vol(&done.body))
+    Ok((whys.collect(), vol(&done.body)))
 }
 
 /// A radius running 1 to 2 along the same edge standing still at an end runs evenly along its
@@ -248,6 +262,37 @@ fn a_law_read_in_the_parameter_is_warned_of() {
     let b = near_arc(&plain, g, Still::Start, 1e-9);
     let (warned, v) = one_to_two(&b, g, ends[0]);
     assert_eq!(warned, [LawUnmapped::NoSpeed], "{v}");
+}
+
+/// The pie with its top a net and its top arc run by `(u^2 + u^3) / 2` from an end: with that end
+/// 1e-9 past the net its changing round is refused (by its own parameter it was built, and warned
+/// of); with the end on the net it is the plain arc's. The Full check says the same of both
+/// bodies: the edge's end poles are equal.
+#[test]
+fn an_arc_past_the_end_of_a_net_is_refused_and_on_it_is_built() {
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    let plain = pie();
+    let g = edge_at(&plain, ends[0], ends[1]);
+    let (_, want) = changing(&plain, g, ends[0], [0.5, 1.0]).unwrap();
+    let top = (plain.faces())
+        .find(|f| f.uses().all(|u| u.edge().start().point().z > SIDE - 1e-9))
+        .unwrap()
+        .id();
+    let net = crate::plan::as_nurbs(&plain, top);
+    let found = |b: &Brep| {
+        let list = with(|cx| scx_check::check(b, cx, Scope::Full).unwrap()).list;
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert!(format!("{list:?}").contains("test: EndPoles"), "{list:?}");
+    };
+    let past = mixed_arc(&net, g, Still::End, -1e-9);
+    found(&past);
+    let got = changing(&past, g, ends[0], [0.5, 1.0]);
+    assert!(matches!(got, Err(InsertError::Plan(_))), "{got:?}");
+    let on = mixed_arc(&net, g, Still::End, 0.0);
+    found(&on);
+    let (warned, v) = changing(&on, g, ends[0], [0.5, 1.0]).unwrap();
+    assert_eq!(warned, [], "{v}");
+    assert!((v - want).abs() < 1e-6 * want, "{v} for {want}");
 }
 
 /// The radius of [`pie`]'s arc.
@@ -346,6 +391,24 @@ fn near_arc(body: &Brep, g: EdgeId, still: Still, off: f64) -> Brep {
         [b[0], b[1], SIDE * w, w],
         [c[0], c[1], SIDE, 1.0],
     ];
+    paced(body, g, still, Pace::Mixed, h)
+}
+
+/// `body` with its edge `g` run by `(u^2 + u^3) / 2` along [`ARC`]'s circle from its end `still`,
+/// that end `off` up the circle from the edge's.
+fn mixed_arc(body: &Brep, g: EdgeId, still: Still, off: f64) -> Brep {
+    let a = off / ARC;
+    let half = 0.5 * (std::f64::consts::FRAC_PI_2 - a);
+    let w = half.cos();
+    let h = [
+        [ARC * a.cos(), ARC * a.sin(), 1.0],
+        [ARC * (a + half).cos(), ARC * (a + half).sin(), w],
+        [0.0, ARC, 1.0],
+    ];
+    let h = h.map(|[x, y, w]| match still {
+        Still::Start => [x, y, SIDE * w, w],
+        Still::End => [y, x, SIDE * w, w],
+    });
     paced(body, g, still, Pace::Mixed, h)
 }
 
