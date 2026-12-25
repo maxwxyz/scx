@@ -534,12 +534,19 @@ impl Run {
     /// refused so, never capped there (row `PF8817`).
     #[must_use]
     pub(crate) fn walls_end(&self, end: usize) -> Option<TraceError> {
-        let t = self.walls_end.get(end).copied().flatten()?;
+        let at = self.walls_end.get(end).copied().flatten()?;
         Some(TraceError::SpineOffWall {
             edge: self.lead(),
-            t,
+            t: at.t,
             off: f64::INFINITY,
         })
+    }
+
+    /// Whether the march came to where its walls, continued, meet no farther at the edge's end
+    /// `end` ([`Self::walls_end`]): a run asked on past there ends there again.
+    fn walls_ended(&self, end: usize) -> bool {
+        let at = self.walls_end.get(end).copied().flatten();
+        at.is_some_and(|at| at.ended)
     }
 
     /// Per support, where the support is the pin's net of a closed chamfer on an offset
@@ -1815,7 +1822,8 @@ fn on_beside<'r>(
 
 /// The run `r` of the link of `ask`, started at `first`, with a rail that ran out at an open
 /// end short of its support's edge there run on until it crosses it (row `PT10b`,
-/// [`crate::runout::run_on`]), at most `most_on` times; and how far its ends ran on.
+/// [`crate::runout::run_on`]), at most `most_on` times; and how far its ends ran on. Not past where
+/// the walls of a held chamfer, continued, meet no farther ([`Run::walls_ended`]).
 fn ran_on_out(
     ask: &LinkAsk<'_, '_>,
     mut r: Run,
@@ -1841,7 +1849,10 @@ fn ran_on_out(
             crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
             _ => TraceError::Stopped,
         })?;
-        if want == [None; 2] {
+        // nor where each end asked on is where its walls meet no farther: the whole run was traced
+        // again, up to three times, to the same end (row PF9315)
+        let ended = |end: usize, w: &Option<f64>| w.is_none() || r.walls_ended(end);
+        if want.iter().enumerate().all(|(end, w)| ended(end, w)) {
             break;
         }
         for (slot, w) in on.iter_mut().zip(want) {
@@ -7333,7 +7344,7 @@ fn run<R: Reach>(
     // was followed, to the end of a wall's continued domain: the curve carried on past there is no
     // meeting of theirs, and its sections turn away (row PF8817)
     for (((l, c), stop), dir) in lims.iter_mut().zip(&mut caps).zip(stops).zip([-1.0, 1.0]) {
-        if let Some(stop) = stop {
+        if let Some(LineEnd { t: stop, .. }) = stop {
             for x in [l, c] {
                 if (*x - stop) * dir > 0.0 {
                     *x = stop;
@@ -8825,7 +8836,17 @@ const CURVE_SHARE: f64 = 0.125;
 /// For each end of a spine carried on along its walls' meeting ([`met_past`]), the spine's
 /// parameter where that curve ends, for the length asked or short of it; `None` where the walls
 /// were not continued past their domains.
-type Stops = [Option<f64>; 2];
+type Stops = [Option<LineEnd>; 2];
+
+/// An end of the curve two walls, continued, go on meeting in ([`Stops`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LineEnd {
+    /// The spine's parameter there.
+    t: f64,
+    /// Whether the walls meet no farther, however far the run is asked on; else the curve was
+    /// followed for the length asked.
+    ended: bool,
+}
 
 /// Row `PF1992`: `spine`, the fitted edge `e`'s curve over `[ta, tb]`, carried on past each end `open`
 /// by the curve its supports go on meeting in there. A held chamfer's sections are measured from
@@ -8933,7 +8954,7 @@ fn met_past(
         } else {
             dom
         };
-        let on = match crate::rib_march::onward(
+        let (on, ended) = match crate::rib_march::onward(
             a,
             b,
             dom,
@@ -8944,7 +8965,7 @@ fn met_past(
             budget,
             stop,
         ) {
-            Ok(Onward::Runs(on)) => *on,
+            Ok(Onward::Runs { on, ended }) => (*on, ended),
             Ok(Onward::Touch | Onward::Side) => continue,
             Ok(Onward::Stalled) | Err(crate::rib_march::Miss::Declined) => return Err(stalled),
             Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
@@ -8962,7 +8983,10 @@ fn met_past(
         out = joined.curved_at_last_joint(after, CURVE_SHARE * tol).0;
         // the curve's parameter runs at its own speed, the spine's at the edge's
         let piece = if after { out.after() } else { out.before() }.last();
-        *stopped = piece.filter(|_| runs_on).map(|p| p.t(last));
+        *stopped = piece.filter(|_| runs_on).map(|p| LineEnd {
+            t: p.t(last),
+            ended,
+        });
     }
     Ok((out, stops))
 }
@@ -10704,8 +10728,8 @@ fn march_run<R: Reach>(
     let [before, after] = tracer.sides.stops;
     let on_face = |leg: &Leg| leg.exits.iter().any(Option::is_none);
     let walls_end = [
-        before.filter(|t| on_face(&bwd) && bwd.reached <= *t),
-        after.filter(|t| on_face(&fwd) && fwd.reached >= *t),
+        before.filter(|at| on_face(&bwd) && bwd.reached <= at.t),
+        after.filter(|at| on_face(&fwd) && fwd.reached >= at.t),
     ];
 
     let mut spans: Vec<RailSpan> = bwd.spans.iter().rev().copied().collect();
@@ -18282,7 +18306,7 @@ mod tests {
                 _ => None,
             });
             let (wall, net) = round.unwrap();
-            let run = |k: f64| {
+            let run = |k: f64, far: f64| {
                 let knots = n.knot_vector().knots().iter().map(|t| t * k).collect();
                 let knots = KnotVector::new(n.knot_vector().degree(), knots).unwrap();
                 let c = scx_nurbs::NurbsCurve::new(
@@ -18298,22 +18322,26 @@ mod tests {
                     [faces[0], faces[1]],
                     [ta * k, tb * k],
                     open,
-                    [1.0; 2],
+                    [far; 2],
                     1e-5,
                     &mut Budget::unlimited(),
                     &stop,
                 )
                 .unwrap();
                 assert_eq!(stops[1 - end], None);
-                let t = stops[end].unwrap();
+                let LineEnd { t, ended } = stops[end].unwrap();
                 let piece = [spine.before(), spine.after()][end].last().unwrap();
                 let Curve::Nurbs(on) = &piece.curve else {
                     panic!("a followed curve is a net's");
                 };
                 assert!((piece.u(t) - on.domain().max()).abs() < 1e-12);
-                ((t - [ta, tb][end] * k) / k, spine.point(t))
+                ((t - [ta, tb][end] * k) / k, spine.point(t), ended)
             };
-            let (len, at) = run(1.0);
+            let (len, at, ended) = run(1.0, 1.0);
+            assert!(ended, "the walls meet no farther");
+            // asked for less than that, no less than the edge's own length, it goes that far only
+            let (short, _, ended) = run(1.0, 0.0);
+            assert!(!ended && short.abs() < 0.8 * len.abs(), "{short} of {len}");
             // the side of the round's domain, continued by half of it: 51.8 degrees round the ball
             // past the rail; the point is inside it, and well past the net's own side
             assert!((len.abs() - 0.158).abs() < 1e-3, "{len}");
@@ -18327,7 +18355,7 @@ mod tests {
             let off = foot_past(wall, at, near, room::continued(net).unwrap());
             assert!(off.is_some_and(|d| d < 1e-5), "{off:?}");
             for k in [0.5, 2.0] {
-                let (l, p) = run(k);
+                let (l, p, _) = run(k, 1.0);
                 assert!((p - at).length() < 1e-9, "{k}: {p:?} for {at:?}");
                 assert!((l - len).abs() < 1e-9, "{k}: {l} for {len}");
             }

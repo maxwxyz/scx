@@ -167029,3 +167029,25 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+### PF9315 as built (12-25)
+
+**A run is not traced again to an end it cannot pass.** A rail that runs out at an open end short of its crossing is owed it further on, and the run is traced again from its start with a longer reach, at most three times (`trace::ran_on_out`, row `PT10b`).
+Since PF8817 a held chamfer that runs on along its walls ends at the latest where the walls, continued, meet no farther. With a rail still on its face there every longer reach gave the same run to the same end: four whole traces for one refusal (`trace_spine_off_wall`).
+
+- The curve the walls go on meeting in now says whether it ended there or was followed for the length asked (`rib_march::Onward::Runs`, `trace::LineEnd`). `ran_on_out` stops where every end it would ask on is one of the first kind. One end that can still go on is asked as before.
+- The rod (r 1) with a leaning boss (r 0.49) and a round of 0.1, the arc of its end chamfered, Sample; thousand million instructions, the body's own 1.5 in each, read on 9ca028b8aa:
+
+| size | before PF8817 | main | now | answer |
+|---|---|---|---|---|
+| 0.0447 | 32.4 | 63.4 | 63.4 | built |
+| 0.05 | 35.3 | 75.0 | 75.1 | built |
+| 0.0541 | not measured | 144.0 | 38.0 | refused |
+| 0.055 | 42.7 (built) | 145.0 | 38.0 | refused |
+| 0.06 | 43.6 (built) | 152.9 | 40.0 | refused |
+| 0.08 | 52.8 (built) | 182.7 | 47.9 | refused |
+
+- Sizes 0.01 to 0.0539 give main's volumes to the last of 12 digits, 0.0541 to 0.5 main's refusals.
+- What builds still costs about twice what it did before PF8817: its traces reach farther along the walls (966 stations for 587 in the first, 1259 for 521 in the last, at 0.0447). Not touched here.
+- pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
+- Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).

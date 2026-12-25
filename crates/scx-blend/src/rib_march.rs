@@ -3205,7 +3205,13 @@ pub(crate) enum Onward {
     Side,
     /// It goes on along this curve, whose parameter is its chords' length: for the length asked,
     /// or to where the surfaces stop crossing or a domain ends.
-    Runs(Box<Marched>),
+    Runs {
+        /// The curve.
+        on: Box<Marched>,
+        /// Whether it ends short of the length asked, no step from there being left: asked for more,
+        /// it ends there too.
+        ended: bool,
+    },
     /// The surfaces cross at the point and the march takes no step from it.
     Stalled,
 }
@@ -3280,7 +3286,10 @@ pub(crate) fn onward(
     Ok((rib.states.len() > 1)
         .then(|| cubic_rib(&rib, false))
         .flatten()
-        .map_or(Onward::Stalled, |m| Onward::Runs(Box::new(m))))
+        .map_or(Onward::Stalled, |m| Onward::Runs {
+            on: Box::new(m),
+            ended: run < len && h <= tol,
+        }))
 }
 
 /// How a march ends on its far point, chosen up front from the geometry there ([`between`]).
