@@ -571,8 +571,8 @@ impl Reading<'_> {
         let stated = self.thickness(d);
         let height = if kind == PlyKind::Core && stated.is_none() {
             let bevelled = |s: &&Shape| {
-                let e = self.ex.get(s.representation);
-                e.is_some_and(|e| e.has("BEVELED_SHEET_REPRESENTATION"))
+                let mut from = s.representations.iter().filter_map(|r| self.ex.get(*r));
+                from.any(|e| e.has("BEVELED_SHEET_REPRESENTATION"))
             };
             let mut heights = shapes.iter().filter(bevelled).filter_map(|s| s.length);
             let height = heights.next();

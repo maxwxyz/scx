@@ -325,9 +325,12 @@ fn a_shape_is_followed_through_every_relation() {
         let f = &mut p.file;
         let model = f.sheet([10.0, 10.0], 1.0);
         let o = f.point([0.0; 3]);
-        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        // A frame of its own in each: one that several list would be one placement.
         let mut chain: Vec<u64> = (0..3)
-            .map(|_| f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)")))
+            .map(|_| {
+                let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+                f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"))
+            })
             .collect();
         chain.push(f.laid(model));
         let first = chain[0];
@@ -541,7 +544,10 @@ fn a_transformed_related_representation_is_said() {
     let f = &mut p.file;
     let at = f.point([1.0, 2.0, 3.0]);
     let reps: Vec<u64> = (0..4)
-        .map(|_| f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)")))
+        .map(|i| {
+            let own = f.point([f64::from(i), 2.0, 3.0]);
+            f.add(format!("SHAPE_REPRESENTATION('',(#{own}),#4)"))
+        })
         .collect();
     for (a, b) in [(reps[0], reps[1]), (reps[1], reps[2])] {
         f.add(format!(
@@ -1103,5 +1109,99 @@ fn two_makeups_of_a_percentage_ply_are_none() {
         let ply = c.plies.iter().find(|p| p.definition == d).unwrap();
         assert_eq!(ply.table, (n == 0).then_some(m));
         assert_eq!(said(&c, d, &UnreadKind::Table), n == 1);
+    }
+}
+
+/// A sheet and a plane that a frame's two related representations both list are one of each.
+#[test]
+fn what_related_representations_share_is_one() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let model = f.sheet([10.0, 10.0], 1.0);
+    let plane = f.plane("", 3.0);
+    let (o, d) = (f.point([1.0, 2.0, 3.0]), f.direction([0.0, 1.0, 0.0]));
+    let reps = [0; 2].map(|_| {
+        f.add(format!(
+            "SHAPE_REPRESENTATION('',(#{model},#{plane},#{o},#{d}),#4)"
+        ))
+    });
+    f.add(format!(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{})",
+        reps[0], reps[1]
+    ));
+    f.aspect(p.plies[0], "outer edge", reps[0]);
+    let c = f.composites();
+    assert_eq!(c.unread, []);
+    let s = &c.plies[0].shapes[1];
+    assert_eq!((s.bodies.len(), s.surfaces.len()), (1, 1));
+    assert_eq!((s.points.len(), s.directions.len()), (1, 1));
+    assert_eq!(s.representations, reps);
+}
+
+/// A curve that carries the offset of the basis it also is, as an outline: it is a curve, and
+/// its offset no angle of the shape.
+#[test]
+fn a_curve_that_carries_a_measure_is_a_curve() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let (o, d) = (f.point([0.0; 3]), f.direction([1.0, 0.0, 0.0]));
+    let v = f.add(format!("VECTOR('',#{d},1.)"));
+    let curve = f.add(format!(
+        "(CURVE()CURVE_11()GEOMETRIC_REPRESENTATION_ITEM()LINE(#{o},#{v})\
+         MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(5.),#10)\
+         REPRESENTATION_ITEM(''))"
+    ));
+    let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{curve}),#4)"));
+    f.aspect(p.plies[0], "outer edge", rep);
+    let c = f.composites();
+    assert_eq!(c.unread, []);
+    let s = &c.plies[0].shapes[1];
+    assert_eq!((s.curves.len(), s.angle), (1, None));
+}
+
+/// A core whose shape is a frame, its bevelled sheet in a representation related to that.
+#[test]
+fn a_related_bevelled_sheet_gives_a_cores_height() {
+    let mut p = plate("COMPOSITE_ASSEMBLY", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let (_, core) = f.product("core", "processed core");
+    f.uses(p.sequences[0], core);
+    let o = f.point([0.0; 3]);
+    let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+    let frame = f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"));
+    let height = f.add("MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(10.),#1)");
+    let bevel = f.add(format!("BEVELED_SHEET_REPRESENTATION('',(#{height}),#4)"));
+    f.add(format!(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{frame},#{bevel})"
+    ));
+    f.aspect(core, "core shape", frame);
+    let c = f.composites();
+    assert_eq!(c.unread, []);
+    assert_eq!(c.plies[1].thickness, Some(10.0));
+    assert_eq!(c.tables[0].thickness, Some(10.0));
+}
+
+/// The surfaces made from another surface, as complex instances.
+#[test]
+fn a_complex_surface_of_a_surface_is_read() {
+    for (record, inherits) in [
+        ("OFFSET_SURFACE(#B,1.,.F.)", ""),
+        (
+            "RECTANGULAR_TRIMMED_SURFACE(#B,0.,1.,0.,1.,.T.,.T.)",
+            "BOUNDED_SURFACE()",
+        ),
+    ] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let basis = f.plane("", 1.0);
+        let record = record.replace("#B", &format!("#{basis}"));
+        let surface = f.add(format!(
+            "({inherits}GEOMETRIC_REPRESENTATION_ITEM(){record}REPRESENTATION_ITEM('')SURFACE())"
+        ));
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{surface}),#4)"));
+        f.aspect(p.plies[0], "projected surface ply shape", rep);
+        let c = f.composites();
+        assert_eq!(c.unread, []);
+        assert_eq!(c.plies[0].shapes[1].surfaces.len(), 1);
     }
 }
