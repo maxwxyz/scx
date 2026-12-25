@@ -2,7 +2,7 @@ scx-qif: write a part's model as QIF 3.0 with persistent identifiers
 
 Part of #434 (tracker #436). First of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**final: `c3b25035`**, which contains `main` at f61b022f.
+**final: `5ab6c562`**, which contains `main` at f61b022f.
 
 **Base:** `main`. Nothing else has to land first. The own XML crate (#449) this branch used before is gone from it.
 
@@ -53,9 +53,9 @@ No schema or sample file is in this PR, and no text of one is copied. The tests 
 
 ## Checks
 
-Run on c3b25035:
+Run on 5ab6c562:
 
-- `cargo test -p scx-qif`: 24 tests passed (6 unit, 18 integration)
+- `cargo test -p scx-qif`: 27 tests passed (7 unit, 20 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed

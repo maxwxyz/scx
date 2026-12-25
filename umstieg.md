@@ -1,6 +1,6 @@
 # Umstieg von `scx-xml` auf quick-xml
 
-**Erledigt am 25. Dezember 2026:** Alle vier Branches nutzen quick-xml 0.43.0. Was gilt, steht in den PR-Texten von #462 und #472. Neu ist eine Grenze für die Dateigröße (1 GiB). Offen ist nur noch der Abschnitt „PMI-Datensätze“ (#445).
+**Erledigt am 25. Dezember 2026:** Alle vier Branches nutzen quick-xml 0.43.0. Was gilt, steht in den PR-Texten von #462 und #472. Neu ist eine Grenze für die Dateigröße (1 GiB). Auch der Abschnitt „PMI-Datensätze“ ist erledigt: #471, #472 und #475 nutzen `scx_step::pmi` aus `main` (3d2378fa).
 
 Der Rest ist die Notiz von vorher, Stand `claude/qif-read` 456be180.
 

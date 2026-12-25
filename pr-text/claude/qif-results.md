@@ -2,9 +2,9 @@ scx-qif: read measured results with the requirement each answers
 
 Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**final: `6d864c48`**, which contains `claude/qif-requirements` (#471) at 95d5592e and `main` at f61b022f.
+**final: `87a1b0c8`**, which contains `claude/qif-requirements` (#471) at 7e7633af and `main` at 3d2378fa.
 
-**Base:** `claude/qif-requirements` (#471), and with it #462 and #445. This PR stays a draft until the PMI records of #445 are in `main`.
+**Base:** `claude/qif-requirements` (#471), and with it #462. They have to land first.
 
 ## What changes and why
 
@@ -38,6 +38,7 @@ Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-
 - A document cut off anywhere is refused. So are a second root, text outside the root, forbidden characters, wrong names, undeclared prefixes and repeated attributes.
 - UTF-8 and UTF-16 are read, other encodings are refused.
 - An error names the line and column where the piece of markup starts.
+- Text of the document in an error is escaped when printed, so it stays on one line.
 - `ReadError` has its own `XmlFault` and `XmlLimit`, so `quick-xml`'s types stay out of the interface.
 
 Less strict than #449 was: an encoding declaration that contradicts the bytes, such as UTF-16 in a UTF-8 file, is read by the bytes. The value of `standalone` and the order inside the XML declaration are not checked.
@@ -54,13 +55,13 @@ Only lengths and angles. Statistics, measured features and point clouds are not 
 
 ## Checks
 
-Run on 6d864c48:
+Run on 87a1b0c8:
 
-- `cargo test -p scx-qif`: 64 tests passed (22 unit, 42 integration)
+- `cargo test -p scx-qif`: 68 tests passed (24 unit, 44 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
 - By hand: the 38 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 34 of them are the same bytes the earlier version with our own XML crate wrote, the other four are new.
-- By hand: the reader takes all 58 of the DMSC's samples without an error and gives 1043 measurements. 12 more state no unit and are named as not read. This ran on `claude/qif-read` at 9f5d7918, which contains this branch.
+- By hand: the reader takes all 58 of the DMSC's samples without an error and gives 1043 measurements. 12 more state no unit and are named as not read. This ran on `claude/qif-read` at 58e1dbaf, which contains this branch.
 
 Not run: the workspace's full test suite and `scx-difftest`.
