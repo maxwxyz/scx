@@ -166017,10 +166017,13 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   pairs than the search starts from; one that ends sooner is as it was. Read from stored cylinders and planes only: a net has no such bound and goes the long way.
 - `interference/bored.rs`: where the first bracket is wider than three coincidences, the pin is pushed across the bore's axis and searched again. A gap proved there bounds the depth above; a point inside both bodies bounds it below.
 - **Ours on top:** the pushes take `2^16` units in all at most (`UNITS`). Without a limit a short pin that leans, or one with a flat, took minutes where main took 2 ms; it now keeps the bracket reached.
+- **The pushed body is a rounded copy** (t2 1301N). A plane may be stored from an origin far out along it: at 2^34 the copy's face stands 1.5e-7 off the exact push, where the boxes allowed 7e-13. `bored/drift.rs` compares the copy with the
+  body record by record (surfaces, edges, vertices; a net by its control points under its own weights) and what it may be off is taken off the gap. Where that is not bounded (a procedural surface, an open conic, a net read more than a rounding past its knots)
+  the bracket stays as it was, and so it does where two bounds would cross.
 - **Checked** on 747 random positions (round, half and flattened pins, ending inside or running through; plain, keyed and cross-drilled bores; two pins in two bores; net plates and net pins; four frames; either body first). The depths were
   held against a least push worked out apart from scx, but for the few it did not settle, and every gap against main's search where main's run ended (556 positions). No bracket is wrong, either body first gives the same answer, and no search
   that ended within 384 units changed. 104 searches that 300,000 units did not end now end.
 - Of 718 overlaps, 658 have a depth within 1 mm of width or less, the median 0.0002 mm. The rest keep a wide true bracket.
 - slow-downs: an overlap no plane parts costs the pushes. Three positions, both orders, whole run: 1.49 G to 5.49 G, 0.22 G to 3.43 G and 2.11 G to 9.89 G instructions.
 - sampled: none. retries: none (each push goes on from what the last one proved).
-- Tests: scx-bodyq `contact_pin`, scx-boolean `interference_pin`, `interference::bored::tests`, `interference::tests::a_clearance_is_from_an_edge_less_what_it_stands_off`.
+- Tests: scx-bodyq `contact_pin`, scx-boolean `interference_pin`, `interference::bored::tests`, `interference::bored::drift::tests`, `interference::tests::a_clearance_is_from_an_edge_less_what_it_stands_off`.

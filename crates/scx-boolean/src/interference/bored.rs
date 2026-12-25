@@ -8,7 +8,9 @@
 //! - *Above.* `b` moved by a vector `w` is searched against `a` again ([`contact`]). Where their interiors are proved
 //!   disjoint and their boundaries at least `g > 0` apart, any push that differs from `w` by less than `g` leaves them
 //!   so too: along the straight way between the two no point of `b`'s boundary moves by `g`, so the boundaries never
-//!   meet. So a push of `|w| - g` along `w` frees `b`, and the depth is no more.
+//!   meet. So a push of `|w| - g` along `w` frees `b`, and the depth is no more. The body searched is a copy whose
+//!   numbers are rounded: what it may lie off the exact move is taken off `g` first (`drift`), and where that is not
+//!   bounded the push proves nothing.
 //! - *Below.* A point inside both bodies bounds the depth by the sum of its clearances from their boundaries
 //!   ([`clearances`]). Where the bodies come free is where they were deepest, so the points tried are beside the nearest
 //!   ones the search at the last push found, `b`'s taken back by it. Each is moved a hair into its own body
@@ -22,6 +24,8 @@
 //!
 //! The two ends meet where the pin comes free of one place, along the push. One that comes free of two at once (off to
 //! one side and leaning across it) is deeper than either place shows, and the lower end stays below by that.
+
+mod drift;
 
 use std::collections::BTreeSet;
 
@@ -53,9 +57,6 @@ const UNITS: u64 = 1 << 16;
 
 /// How far from along each other a pin's axis and a bore's may run: the cosine between them.
 const ALONG: f64 = 0.9;
-
-/// The share of the coordinates a moved body's may be off by, rounded.
-const ROUND: f64 = 16.0 * f64::EPSILON;
 
 /// `depth`'s bracket for operands whose interiors overlap, narrowed where one is a pin in a bore of the other's
 /// (module docs), to about `width` where that is reached. Where [`UNITS`] or the budget's rest does not do, or a query does not take
@@ -173,15 +174,13 @@ fn push_along(
         return Ok(());
     };
     let u = u.as_vec();
-    let size = |b: &Brep| {
-        b.bounding_box().map_or(0.0, |x| {
-            x.min().to_vec().length().max(x.max().to_vec().length())
-        })
-    };
-    let off = ROUND * (size(ops.a) + size(ops.b) + by);
     for _ in 0..PUSHES {
         let push = u * by;
         let Some(moved) = moved(ops.b, push, doc, budget)? else {
+            return Ok(());
+        };
+        // the search is of the copy as rounded: what that may lie off the exact move is taken off its gap
+        let Some(off) = drift::drift(ops.b, &moved, push) else {
             return Ok(());
         };
         let near = match contact(ops.a, &moved, Aim::Width(0.5 * coin), budget, stop) {
@@ -195,11 +194,12 @@ fn push_along(
             }
             Err(ContactError::Query(e)) => return Err(query(e)),
         };
-        let clear = near.closest.gap.lower() - off;
+        let clear = (Ivl::from(near.closest.gap.lower()) - Ivl::from(off)).lo;
         if near.interiors != Interiors::Disjoint || clear.is_nan() || clear <= 0.0 {
             return Ok(());
         }
-        let freed = (Ivl::from(by) - Ivl::from(clear)).hi.max(0.0);
+        let long = push.map(Ivl::from).norm();
+        let freed = (long - Ivl::from(clear)).hi.max(0.0);
         let upper = freed.min(depth.upper());
         let mut lower = depth.lower();
         if let Some(w) = near.closest.witness {
@@ -216,9 +216,11 @@ fn push_along(
                 }
             }
         }
-        if let Some(met) = Bracket::new(lower.min(upper), upper) {
-            *depth = met;
-        }
+        // (two bounds that cross prove nothing: the bracket stays as it was)
+        let Some(met) = Bracket::new(lower, upper) else {
+            return Ok(());
+        };
+        *depth = met;
         // a hair out of where this one is proved free: nearer than that no gap is proved
         let next = freed + 0.5 * coin;
         if depth.width() <= width || next >= by {

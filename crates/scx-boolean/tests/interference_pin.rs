@@ -242,6 +242,25 @@ fn a_pin_that_ends_inside_its_bore_is_as_deep_as_one_through_it() {
     }
 }
 
+/// A plate whose planes are nets round a stored bore, moved or not: the push that frees the pin is as short as with
+/// planes. (The lower end is not as high: a point's clearance from a net may be read by the net's box. In a turned frame
+/// the search over the nets may end first, and the bracket stays as wide as it was.)
+#[test]
+fn a_plate_of_nets_gives_the_push_out_of_its_bore() {
+    for (i, at) in frames().iter().enumerate() {
+        let plate = plate(at);
+        let bore = |f: Face<'_>| matches!(f.surface(), Surface::Cylinder(_)).then(|| f.id());
+        let bore: Vec<_> = plate.faces().filter_map(bore).collect();
+        let nets = scx_bodyq::nurbs_twin(&plate, &bore).unwrap().body;
+        let pin = pin(at, 0.15, 0.0, 0.0);
+        for got in [run(&nets, &pin, 40 * MOST), run(&pin, &nets, 40 * MOST)] {
+            let d = depth(&got);
+            holds(d, 0.05);
+            assert!(i > 0 || d.upper() <= 0.05 + 3.0 * COIN, "{d:?}");
+        }
+    }
+}
+
 /// Off along the way it leans, the pin is pushed back square to its own axis until its nearer rim is clear.
 #[test]
 fn a_leaning_pin_past_its_play_is_as_deep_as_its_nearer_rim() {
