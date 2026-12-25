@@ -45,6 +45,7 @@ use crate::pmi::FileItem;
 
 mod placeholder;
 mod reader;
+mod shapes;
 mod strokes;
 mod tessellated;
 #[cfg(test)]
@@ -107,7 +108,8 @@ pub struct Callout {
     /// The name its author sees (`Linear Size.1`).
     pub name: String,
     /// The part it belongs to: the `PRODUCT_DEFINITION_SHAPE` its links lead to, else the one
-    /// part that shares its representation's context; none where neither says.
+    /// part whose shape its models map, else the one part that shares its representation's
+    /// context; none where nothing says.
     pub shape: Option<u64>,
     /// The `DRAUGHTING_MODEL`s that show it, itself or with its plane, by entity id.
     pub models: Vec<u64>,

@@ -586,6 +586,33 @@ fn planes_of_several_data_sections_are_in_id_order() {
     assert_eq!(ids, [100, 200, 300]);
 }
 
+/// A callout with no link is the part's whose shape its model maps, itself or through a plain
+/// relationship, where two parts share the context; one whose model maps both, or none, is no
+/// part's. A link goes before the model.
+#[test]
+fn an_unlinked_callout_is_the_part_s_its_model_shows() {
+    let ex = file(
+        AP242,
+        MM,
+        "#30=PRODUCT_DEFINITION('design','',$,$);\n#31=PRODUCT_DEFINITION_SHAPE('','',#30);\n\
+         #32=SHAPE_REPRESENTATION('',(#40),#5);\n#33=SHAPE_DEFINITION_REPRESENTATION(#31,#32);\n\
+         #34=SHAPE_REPRESENTATION('',(#40),#5);\n#35=SHAPE_REPRESENTATION_RELATIONSHIP('','',#32,#34);\n\
+         #40=AXIS2_PLACEMENT_3D('',#41,$,$);\n#41=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #42=REPRESENTATION_MAP(#40,#20);\n#43=MAPPED_ITEM('',#42,#40);\n\
+         #44=REPRESENTATION_MAP(#40,#34);\n#45=MAPPED_ITEM('',#44,#40);\n#46=STYLED_ITEM('',(),#45);\n\
+         #100=DRAUGHTING_MODEL('',(#43,#101),#5);\n#101=DRAUGHTING_CALLOUT('one',());\n\
+         #110=DRAUGHTING_MODEL('',(#46,#111),#5);\n#111=DRAUGHTING_CALLOUT('two',());\n\
+         #120=DRAUGHTING_MODEL('',(#43,#45,#121),#5);\n#121=DRAUGHTING_CALLOUT('both',());\n\
+         #130=DRAUGHTING_MODEL('',(#131),#5);\n#131=DRAUGHTING_CALLOUT('none',());\n\
+         #140=DRAUGHTING_MODEL('',(#43,#141),#5);\n#141=DRAUGHTING_CALLOUT('linked',());\n\
+         #142=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#31,#140,#141);\n",
+    );
+    let r = read(&ex, &ReadOptions::default());
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let shapes: Vec<_> = r.callouts.iter().map(|c| c.shape).collect();
+    assert_eq!(shapes, [Some(13), Some(31), None, None, Some(31)]);
+}
+
 /// A link and a placeholder written as complex instances read as simple ones do.
 #[test]
 fn complex_links_and_placeholders_read() {
