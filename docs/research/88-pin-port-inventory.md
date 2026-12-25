@@ -166019,13 +166019,22 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   out of the wall, one of the two flats is taken off, the rest of the edit is made, and the flat is cut again at its
   plane. A flat past the wall is gone. Where neither flat can be taken off, the edit is refused and names both.
   It is read ahead of the used-up faces (`vanish`), which healed a middle flat over to a corner outside the bar.
-- **What is a bar.** A wall that goes more than half way round, by its rims. A shorter one is also the bulged end
-  of a plate, whose corners stay square wherever they go. A bar cut down to half a turn or less keeps today's reading.
+- **Where the wall comes back.** Where it goes more than half way round at the height of the edge that leaves. This
+  is a convention, above half a turn as well as up to it: no body says whether it was cut from a bar. A plate's bulged
+  end goes half way round at most and its corners must stay square, so up to half a turn they stay square here, and
+  a bar cut that deep comes out larger than the bar would be (known, as before and as solidcore).
+- **How the turn is read.** In the section through the middle of that edge, on the cylinder the two flats bound: from
+  where the patches' edges pass it, less the resolution at each end that two patches do not share. It is a lower
+  bound, and only a bound over half a turn brings the wall back: flats 60 degrees apart at half the radius leave
+  exactly half, and give the square corner whichever way the bar is turned. A full foot of the same radius under the
+  flats lends nothing.
+- **Nets are left out.** Rims on a circle prove neither what lies between them nor the side the material is on. A bar
+  whose wall is written as nets keeps the local edit, and so the fault where that builds.
 - **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
   same counts in both: of 553 wrong bodies 328 are right and 16 refused; 376 refusals build; none of the 1,061 right
   bodies is lost. The other 209 are one stock, flats at 8 and 7 square to each other, whose wall goes 176 degrees,
   read as a bar.
 - **Still refused**: three flats in a row beside a tilted end (`Ambiguous`, from the deletion); flats over a
   chamfered rim.
-- **Cost** (instructions, optimised test build): a plain block's end 0.01%, a bar's flat short of parting 2.2%
-  (3.20 M to 3.27 M), an edit that parts them 11.9 M.
+- **Cost** (instructions, optimised test build): a plain block's end under 0.01%, a bar's flat short of parting
+  1.7% (3.30 M to 3.36 M), an edit that parts them 12.0 M.

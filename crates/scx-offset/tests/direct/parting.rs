@@ -121,7 +121,7 @@ fn the_middle_of_three_flats_leaves_the_wall_on_both_sides() {
     });
 }
 
-/// A plate with a bulged end is no bar: its square corners stay square wherever they go, inside
+/// A plate with a bulged end is not read as a bar: its square corners stay square wherever they go, inside
 /// the circle of the bulge or outside it.
 #[test]
 fn the_corners_of_a_plate_with_a_bulged_end_stay_square() {
@@ -214,6 +214,37 @@ fn an_edge_that_leaves_a_leaning_bar_part_way_ends_on_the_wall() {
             let got = valid(&made.body, cx);
             assert!((got - want).abs() < 1e-6, "{d}: {got}");
             no_tool(&made.changes);
+        }
+    });
+}
+
+/// Two flats 60 degrees apart, both moved out by 5. Cut at 5.5, half the radius, the wall goes
+/// exactly half a turn and the corner stays square whichever way the bar is turned. Cut a tenth
+/// shallower the wall comes back, a tenth deeper the corner is square again.
+#[test]
+fn half_a_turn_of_wall_reads_the_same_whichever_way_it_faces() {
+    in_both(|cx| {
+        for k in [0., 249., 300.] {
+            for (h, faces) in [(5.4, 5), (5.5, 5), (5.6, 6)] {
+                let b = stock(&[(k, h), (k + 60., h)], 8.5, cx);
+                let pick = [k, k + 60.].map(|a| facing(&b, at(a)));
+                let made = direct::move_faces(&b, &pick, Motion::Offset(mm(5.)), cx).unwrap();
+                let d = h + 5.;
+                let round = apart(17., &[d, d]);
+                // The corner past the wall: the kite to the corner less the 60 degrees of the bar
+                // it covers.
+                let half = ((11. - d) * (11. + d)).sqrt();
+                let sixth = std::f64::consts::PI / 6.;
+                let bar = d * half + 121. * (sixth - scx_num::fmath::atan2(half, d));
+                let kite = d * d / 3_f64.sqrt();
+                let want = if faces == 5 {
+                    round + 17. * (kite - bar)
+                } else {
+                    round
+                };
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{k} {h}");
+                assert_eq!(made.body.faces().count(), faces, "{k} {h}");
+            }
         }
     });
 }

@@ -6,9 +6,11 @@
 //! off instead, which gives the wall and the other flat their own ground
 //! back, the rest of the edit is made, and the flat is cut again.
 //!
-//! A round is a bar where its wall goes more than half way about its axis.
-//! The round of an edge and the bulged end of a plate never do: the corners
-//! of those stand where their planes meet, whatever the radius.
+//! The wall comes back only where it goes more than half way about its axis
+//! at the height of that edge. That is a convention: nothing in a body says
+//! whether it was cut from a bar or is a plate with a bulged end. A plate's
+//! bulge goes half way round at most, and its corners stay square, so up to
+//! half a turn, and where the turn is not known to be more, they do here.
 
 use super::flat::support::Wall;
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
@@ -16,7 +18,7 @@ use super::{edge_top, flat, scan, section, without};
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{EdgeShape, FaceSide};
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::Motion;
 use scx_num::frame::Frame;
@@ -27,9 +29,7 @@ use std::f64::consts::{PI, TAU};
 
 type Side = (Point3, Vec3);
 
-const EPS: f64 = 64. * f64::EPSILON;
-
-/// The outer round wall that `rim`, an edge of the plane face `end`, bounds.
+/// An outer round wall: the cylinder, and its patches all over the body.
 struct Round {
     at: Frame,
     r: f64,
@@ -77,113 +77,197 @@ fn targets(
     Some(out)
 }
 
-/// The bar `flat` is cut from: a round wall beside it that goes more than
-/// half way about its axis, read off the arcs it has on plane ends.
-fn bar(b: &Brep, flat: FaceId, tick: &mut dyn FnMut() -> Option<()>) -> Option<Round> {
-    // A net has no axis of its own, its circular rim does.
-    let mut found: Option<(Frame, f64)> = None;
-    for u in b.face(flat)?.uses() {
-        tick()?;
-        for fin in u.edge().fins().filter(|f| f.face != flat) {
-            let w = b.face(fin.face)?;
-            match w.surface() {
-                Surface::Cylinder(c) => found = Some((*c.frame(), c.radius().mm())),
-                Surface::Nurbs(_) => {
-                    for u in w.uses() {
-                        tick()?;
-                        if let EdgeShape::Curve {
-                            curve: Curve::Circle(c),
-                            ..
-                        } = u.edge().shape()
-                        {
-                            found = Some((*c.frame(), c.radius().mm()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if found.is_some() {
-            break;
-        }
-    }
-    let (at, r) = found?;
-    let (o, z) = (at.origin(), at.z().as_vec());
+/// The outer cylinders the flats of `pair` bound. A wall written as a net is
+/// left out: its rims prove neither what lies between them nor on which side
+/// the material is, so its body keeps the local edit.
+fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> Option<Vec<Round>> {
     let zone = b.resolution().zone().mm();
-    let on = |p: Point3| (z.cross(p - o).length() - r).abs() <= zone;
-    let mut patches = Vec::new();
-    // The turns about the axis the rims cover, each from its start.
-    let mut arcs: Vec<[f64; 2]> = Vec::new();
-    for w in b.faces() {
-        tick()?;
-        match w.surface() {
-            Surface::Cylinder(c)
-                if (c.radius().mm() - r).abs() <= zone
-                    && c.frame().z().as_vec().cross(z).length() <= scx_local::TANGENT_ANGLE
-                    && z.cross(c.frame().origin() - o).length() <= zone
-                    && w.shell(FaceSide::Front).region().is_solid() != (c.sense().sign() > 0.) => {}
-            Surface::Nurbs(_) => {
-                let mut rims = false;
-                for u in w.uses() {
-                    tick()?;
-                    let e = u.edge();
-                    if !on(e.start().point()) || !on(e.end().point()) {
-                        rims = false;
-                        break;
-                    }
-                    rims |= matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
-                        if (c.radius().mm() - r).abs() <= zone);
-                }
-                if !rims {
-                    continue;
-                }
-            }
-            _ => continue,
-        }
-        patches.push(w.id());
-        for u in w.uses() {
+    let outer = |id: FaceId| {
+        let w = b.face(id)?;
+        let Surface::Cylinder(c) = w.surface() else {
+            return None;
+        };
+        (w.shell(FaceSide::Front).region().is_solid() != (c.sense().sign() > 0.))
+            .then(|| (*c.frame(), c.radius().mm()))
+    };
+    let same = |(at, r): (Frame, f64), (to, s): (Frame, f64)| {
+        let z = at.z().as_vec();
+        (r - s).abs() <= zone
+            && to.z().as_vec().cross(z).length() <= scx_local::TANGENT_ANGLE
+            && z.cross(to.origin() - at.origin()).length() <= zone
+    };
+    let mut out: Vec<Round> = Vec::new();
+    for id in pair {
+        for u in b.face(id)?.uses() {
             tick()?;
-            let e = u.edge();
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                continue;
-            };
-            if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
-                continue;
+            for fin in u.edge().fins().filter(|f| f.face != id) {
+                if let Some((at, r)) = outer(fin.face)
+                    && !out.iter().any(|o| same((o.at, o.r), (at, r)))
+                {
+                    let patches = Vec::new();
+                    out.push(Round { at, r, patches });
+                }
             }
-            let angle = |p: Point3| {
-                let v = p - o;
-                scx_num::fmath::atan2(v.dot(at.y().as_vec()), v.dot(at.x().as_vec()))
-            };
-            let [from, mid, to] =
-                [0., 0.5, 1.].map(|s| angle(curve.point(interval.min() + s * interval.length())));
-            let on = |a: f64| (a - from).rem_euclid(TAU);
-            arcs.push(if interval.length() >= TAU - EPS {
-                [from, TAU]
-            } else if on(mid) < on(to) {
-                [from, on(to)]
-            } else {
-                [to, TAU - on(to)]
-            });
         }
     }
-    (covered(&mut arcs) > PI).then_some(Round { at, r, patches })
+    if !out.is_empty() {
+        for f in b.faces() {
+            tick()?;
+            if let Some(wall) = outer(f.id()) {
+                for o in &mut out {
+                    if same((o.at, o.r), wall) {
+                        o.patches.push(f.id());
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
-/// How much of a turn arcs cover, each a start and a length.
-fn covered(arcs: &mut [[f64; 2]]) -> f64 {
-    for a in arcs.iter_mut() {
-        a[0] = a[0].rem_euclid(TAU);
+/// Where an edge of a patch passes the station: the angle, how far off it can
+/// be, and the edge.
+type Pass = (f64, f64, EdgeId);
+
+/// A lower bound of how far `round` goes about its axis in the section square
+/// to it through `s`; None where the section is not read.
+///
+/// A stored edge is within the resolution of the wall's own, so each end of a
+/// covered stretch may be off by that. Where two patches share the edge
+/// nothing is lost between them.
+fn turn(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
+    let zone = b.resolution().zone().mm();
+    let (o, r) = (round.at.origin(), round.r);
+    let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
+    let centre = o + z * (s - o).dot(z);
+    let angle = |p: Point3| {
+        let v = p - o;
+        scx_num::fmath::atan2(v.dot(y), v.dot(x)).rem_euclid(TAU)
+    };
+    let mut stretches: Vec<(f64, [Pass; 2])> = Vec::new();
+    for &id in &round.patches {
+        let f = b.face(id)?;
+        let Surface::Cylinder(c) = f.surface() else {
+            return None;
+        };
+        let covers = |a: f64| {
+            let (sin, cos) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+            let q = centre + x * (r * cos) + y * (r * sin);
+            f.contains_uv(c.invert(q, None).foot().at)
+        };
+        // Between two passes all is in the patch or nothing is. A point can
+        // stand on the patch's own seam, where it does not say.
+        let within = |from: f64, long: f64| {
+            [0.5, 0.29, 0.73]
+                .into_iter()
+                .find_map(|k| match covers(from + k * long) {
+                    Some(UvSide::Inside) => Some(true),
+                    Some(UvSide::Outside) => Some(false),
+                    _ => None,
+                })
+                == Some(true)
+        };
+        let mut passes: Vec<Pass> = Vec::new();
+        for u in f.uses() {
+            tick()?;
+            let e = u.edge();
+            // A seam bounds the chart, not the wall.
+            if e.fins().all(|fin| fin.face == id) {
+                continue;
+            }
+            for (p, off) in passes_of(e, centre, z, r, zone)? {
+                passes.push((angle(p), off, e.id()));
+            }
+        }
+        passes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some(&first) = passes.first() else {
+            if within(0., TAU) {
+                return Some(TAU);
+            }
+            continue;
+        };
+        let next = passes.iter().skip(1).copied();
+        let next = next.chain([(first.0 + TAU, first.1, first.2)]);
+        for (from, to) in passes.iter().copied().zip(next) {
+            tick()?;
+            let long = to.0 - from.0;
+            if long > from.1 + to.1 && within(from.0, long) {
+                stretches.push((long, [from, to]));
+            }
+        }
     }
-    arcs.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    // What the arcs that run over the start of the turn cover there.
-    let mut end = arcs.iter().fold(0., |e: f64, a| e.max(a[0] + a[1] - TAU));
-    let mut sum = end;
-    for &[from, long] in arcs.iter() {
-        let to = (from + long).min(TAU);
-        sum += (to - from.max(end)).max(0.);
-        end = end.max(to);
+    let mut sum = 0.;
+    for (i, (long, ends)) in stretches.iter().enumerate() {
+        sum += long;
+        for (_, off, edge) in ends {
+            tick()?;
+            let shared = stretches
+                .iter()
+                .enumerate()
+                .any(|(j, s)| j != i && s.1.iter().any(|e| e.2 == *edge));
+            if !shared {
+                sum -= off;
+            }
+        }
     }
-    sum
+    Some(sum)
+}
+
+/// Where the edge `e` of a round wall of radius `r` passes the plane through
+/// `s` square to `z`, and how far about the axis each place can be off. None
+/// where it runs along that plane, or is no ruling and no plane cut and comes
+/// near it.
+fn passes_of(e: Edge<'_>, s: Point3, z: Vec3, r: f64, zone: f64) -> Option<Vec<(Point3, f64)>> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let up = |p: Point3| (p - s).dot(z);
+    match curve {
+        Curve::Line(_) => {
+            let [a, b] = [e.start().point(), e.end().point()];
+            let (h, k) = (up(a), up(b));
+            if h.min(k) > zone || h.max(k) < -zone {
+                return Some(Vec::new());
+            }
+            let t = if (k - h).abs() <= zone {
+                0.5
+            } else {
+                (-h / (k - h)).clamp(0., 1.)
+            };
+            Some(vec![(a + (b - a) * t, zone / r)])
+        }
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            // Both are a centre and two axes under the cosine and the sine.
+            let [p, q, w] = [0., 0.5 * PI, PI].map(|t| curve.point(t));
+            let o = p + (w - p) * 0.5;
+            let (a, b, h) = ((p - o).dot(z), (q - o).dot(z), up(o));
+            let high = scx_num::vector3d::sqrt(a * a + b * b);
+            if h.abs() > high + zone {
+                return Some(Vec::new());
+            }
+            if h.abs() >= high - zone {
+                // It touches the plane or lies in it: read whether this part does.
+                let (lo, hi) = scx_curve::circle_gap::distance_range(curve, *interval, s, z)?;
+                return (lo > zone || hi < -zone).then(Vec::new);
+            }
+            let (mid, half) = (scx_num::fmath::atan2(b, a), scx_num::fmath::acos(-h / high));
+            // An error in height goes about the axis by one over the slope.
+            let steep = scx_num::vector3d::sqrt((high - h) * (high + h));
+            let off = zone / r + zone / steep;
+            let mut out = Vec::new();
+            for t in [mid - half, mid + half] {
+                let past = (t - interval.min()).rem_euclid(TAU);
+                if past <= interval.length() + off || past >= TAU - off {
+                    out.push((curve.point(t), off));
+                }
+            }
+            Some(out)
+        }
+        _ => {
+            let [lo, hi] = e.curve_box()?.span_along(s, z);
+            (lo > zone || hi < -zone).then(Vec::new)
+        }
+    }
 }
 
 /// Whether a plane of normal `n` is a side of a bar along `z`, not an end.
@@ -199,16 +283,14 @@ fn plan(
     if b.lumps().take(2).count() != 1 {
         return None;
     }
-    // A body of planes and cones has no bar.
     if !b
         .faces()
-        .any(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Nurbs(_)))
+        .any(|f| matches!(f.surface(), Surface::Cylinder(_)))
     {
         return None;
     }
     let zone = b.resolution().zone().mm();
     let target = |id: FaceId| to.iter().find(|t| t.0 == id).map(|t| t.2);
-    let mut read: Vec<(FaceId, Option<Round>)> = Vec::new();
     for edge in b.edges() {
         tick()?;
         let pair: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
@@ -236,79 +318,71 @@ fn plan(
         if !asked {
             continue;
         }
-        let mut round = None;
-        for id in pair {
-            if !read.iter().any(|r| r.0 == id) {
-                let found = bar(b, id, tick);
-                tick()?;
-                read.push((id, found));
-            }
-            round = round.or_else(|| read.iter().position(|r| r.0 == id && r.1.is_some()));
-        }
-        let Some(Some(round)) = round.and_then(|i| read.get(i)).map(|r| &r.1) else {
-            continue;
-        };
-        let (o, z) = (round.at.origin(), round.at.z().as_vec());
-        // Of two sides, an edge of the bar. An end that passes a flat's
-        // chord is read by `flat::event`.
-        let [(p, n), (q, m)] = [target(i).unwrap_or(old), target(j).unwrap_or(next)];
-        if !beside(n, z) || !beside(m, z) {
-            continue;
-        }
-        // Both ends of the edge are ends of the wall. A square column in
-        // a round collar has edges inside the collar's circle that are none.
-        let bounds = |f: &FaceId| {
-            b.face(*f).is_some_and(|f| {
-                f.uses()
-                    .any(|u| u.edge().fins().any(|f| round.patches.contains(&f.face)))
-            })
-        };
-        if !ends.iter().all(|(_, on)| on.iter().any(bounds)) {
-            continue;
-        }
-        let off = |p: Point3| z.cross(p - o).length() - round.r;
-        let mut leaves = false;
-        for (at, on) in &ends {
-            // An end on the wall itself slides along it.
-            if on.iter().any(|f| round.patches.contains(f)) {
+        for round in rounds(b, pair, tick)? {
+            let (o, z) = (round.at.origin(), round.at.z().as_vec());
+            // Of two sides, an edge of the bar. An end that passes a flat's
+            // chord is read by `flat::event`.
+            let [(p, n), (q, m)] = [target(i).unwrap_or(old), target(j).unwrap_or(next)];
+            if !beside(n, z) || !beside(m, z) {
                 continue;
             }
-            // On a plane end the corner goes along with it, on any other it
-            // is read at the station where it stands.
-            let mut cap = (*at, z);
-            if let [f] = on.iter().copied().collect::<Vec<_>>()[..]
-                && let Some(plane) = target(f).or_else(|| b.face(f).and_then(outward_plane))
-            {
-                cap = plane;
-            }
-            let (s, w) = cap;
-            let (nm, mw, wn) = (n.cross(m), m.cross(w), w.cross(n));
-            let det = n.dot(mw);
-            if det.abs() <= scx_local::TANGENT_ANGLE {
+            // Both ends of the edge are ends of the wall. A square column in
+            // a round collar has edges inside the collar's circle that are none.
+            let bounds = |f: &FaceId| {
+                b.face(*f).is_some_and(|f| {
+                    f.uses()
+                        .any(|u| u.edge().fins().any(|f| round.patches.contains(&f.face)))
+                })
+            };
+            if !ends.iter().all(|(_, on)| on.iter().any(bounds)) {
                 continue;
             }
-            let [a, c, d] = [(p, n), (q, m), (s, w)].map(|(p, n)| flat::travel(p, *at, n));
-            let to = *at + (mw * a + wn * c + nm * d) * (1. / det);
-            if !to.to_vec().is_finite() {
-                return None;
-            }
-            // Half the resolution: nearer the wall the corner stands on it.
-            leaves |= off(*at) <= zone && off(to) > 0.5 * zone;
-        }
-        if leaves {
-            let mut lift = Vec::new();
-            for id in pair {
-                if ready(b, id, target(id), &round.patches, tick)? {
-                    lift.push(id);
+            let off = |p: Point3| z.cross(p - o).length() - round.r;
+            let mut leaves = false;
+            for (at, on) in &ends {
+                // An end on the wall itself slides along it.
+                if on.iter().any(|f| round.patches.contains(f)) {
+                    continue;
                 }
+                // On a plane end the corner goes along with it, on any other it
+                // is read at the station where it stands.
+                let mut cap = (*at, z);
+                if let [f] = on.iter().copied().collect::<Vec<_>>()[..]
+                    && let Some(plane) = target(f).or_else(|| b.face(f).and_then(outward_plane))
+                {
+                    cap = plane;
+                }
+                let (s, w) = cap;
+                let (nm, mw, wn) = (n.cross(m), m.cross(w), w.cross(n));
+                let det = n.dot(mw);
+                if det.abs() <= scx_local::TANGENT_ANGLE {
+                    continue;
+                }
+                let [a, c, d] = [(p, n), (q, m), (s, w)].map(|(p, n)| flat::travel(p, *at, n));
+                let to = *at + (mw * a + wn * c + nm * d) * (1. / det);
+                if !to.to_vec().is_finite() {
+                    return None;
+                }
+                // Half the resolution: nearer the wall the corner stands on it.
+                leaves |= off(*at) <= zone && off(to) > 0.5 * zone;
             }
-            lift.sort_by_key(|&id| (target(id).is_none(), id));
-            return Some(Plan {
-                lift,
-                pair,
-                at: round.at,
-                r: round.r,
-            });
+            // The wall at the height of the edge, and no foot or collar beside it.
+            let mid = edge.start().point() + (edge.end().point() - edge.start().point()) * 0.5;
+            if leaves && turn(b, &round, mid, tick).is_some_and(|t| t > PI) {
+                let mut lift = Vec::new();
+                for id in pair {
+                    if ready(b, id, target(id), &round.patches, tick)? {
+                        lift.push(id);
+                    }
+                }
+                lift.sort_by_key(|&id| (target(id).is_none(), id));
+                return Some(Plan {
+                    lift,
+                    pair,
+                    at: round.at,
+                    r: round.r,
+                });
+            }
         }
     }
     None
@@ -467,4 +541,159 @@ fn segment(b: &Brep, plan: &Plan, high: f64, n: Vec3) -> Option<scx_brep::op::Re
     let left = scx_num::interval::Ivl::new(0., high);
     let wall = Wall::new(&plan.at, plan.r);
     flat::ring::removed(left, wall.segment(left, n, [low?, top?]))?
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::units::Length;
+
+    fn post(z: f64, long: f64, cx: &mut Cx<'_>) -> Brep {
+        let at = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
+        let [r, long] = [11., long].map(Length::from_mm);
+        scx_make::cylinder(&at, r, long, cx).unwrap().body
+    }
+
+    /// `b` less what lies past `h` at `degrees` from X, over `z`.
+    fn flat(b: &Brep, degrees: f64, h: f64, z: f64, cx: &mut Cx<'_>) -> Brep {
+        let a = degrees.to_radians();
+        let n = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.);
+        let y = Vec3::Z.cross(n);
+        let at = Frame::new(Point3::new(0., 0., z) + n * h - y * 40., Vec3::Z, n).unwrap();
+        let tool = scx_make::block(&at, [80.; 3].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        boolean(b, &tool, BooleanOp::Subtract, cx).unwrap().body
+    }
+
+    /// The turn read at the edge between the two flats.
+    fn read(b: &Brep) -> Option<f64> {
+        let mut found = None;
+        for e in b.edges() {
+            let fins: Vec<_> = e.fins().map(|f| f.face).collect();
+            let &[i, j] = fins.as_slice() else { continue };
+            let side =
+                |id| outward_plane(b.face(id).unwrap()).is_some_and(|(_, n)| n.z.abs() < 0.5);
+            if !side(i) || !side(j) {
+                continue;
+            }
+            assert!(found.is_none());
+            let tick = &mut || Some(());
+            let rounds = rounds(b, [i, j], tick).unwrap();
+            let [round] = rounds.as_slice() else {
+                return None;
+            };
+            let mid = e.start().point() + (e.end().point() - e.start().point()) * 0.5;
+            found = turn(b, round, mid, tick);
+        }
+        found
+    }
+
+    /// Two flats at half the radius, 60 degrees apart, leave exactly half a turn. The bound
+    /// stands under it and within its own allowance of it wherever the flats face.
+    #[test]
+    fn exactly_half_a_turn_is_never_read_as_more() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        for k in [0., 17., 90., 180., 249., 300., 333.] {
+            for (h, over) in [(5.5, None), (5.6, Some(true)), (5.4, Some(false))] {
+                let mut b = post(-8.5, 17., cx);
+                for a in [k, k + 60.] {
+                    b = flat(&b, a, h, -20., cx);
+                }
+                let got = read(&b).unwrap();
+                let true_turn = TAU - PI / 3. - 2. * scx_num::fmath::acos(h / 11.);
+                assert!(got < true_turn && got > true_turn - 1e-5, "{k} {h}: {got}");
+                assert_eq!(got > PI, over == Some(true), "{k} {h}: {got}");
+            }
+        }
+    }
+
+    /// A wall in two patches reads as the whole one: the line between them costs nothing.
+    #[test]
+    fn a_line_across_the_wall_does_not_change_the_turn() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        for h in [5.4, 5.5, 5.6] {
+            let mut b = post(-8.5, 17., cx);
+            for a in [0., 60.] {
+                b = flat(&b, a, h, -20., cx);
+            }
+            let whole = read(&b).unwrap();
+            let foot = Point3::new(
+                11. * scx_num::fmath::cos(4.),
+                11. * scx_num::fmath::sin(4.),
+                0.,
+            );
+            let wall = b
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Cylinder(c)
+                        if f.contains_uv(c.invert(foot, None).foot().at) == Some(UvSide::Inside))
+                })
+                .unwrap()
+                .id();
+            let line = scx_curve::Line::new(foot, Vec3::Z).unwrap();
+            let ivl = scx_num::extent1d::Extent1d::new(-9., 9.).unwrap();
+            let cut = scx_boolean::Cut::over(Curve::Line(line), ivl);
+            let split = scx_boolean::imprint_curves(&b, wall, &[cut], cx).unwrap();
+            let split = split.done.body;
+            assert!(split.faces().count() > b.faces().count());
+            assert!((read(&split).unwrap() - whole).abs() < 1e-12, "{h}");
+        }
+    }
+
+    /// A full foot of the same radius under the flats is one face with the wall over it. Only
+    /// the wall at the height of the flats' edge counts.
+    #[test]
+    fn a_full_foot_below_the_flats_lends_no_turn() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        for (h, bar) in [(5., false), (6., true)] {
+            let mut b = post(-28.5, 37., cx);
+            for a in [0., 60.] {
+                b = flat(&b, a, h, -8.5, cx);
+            }
+            assert_eq!(read(&b).unwrap() > PI, bar, "{h}");
+        }
+    }
+
+    /// The rims of a wall written as nets are the circles they were. Nothing here proves what
+    /// lies between them, so no bar is read.
+    #[test]
+    fn a_wall_of_nets_is_no_bar() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-8.5, 17., cx);
+        for a in [0., 40.] {
+            b = flat(&b, a, 10., -20., cx);
+        }
+        assert!(read(&b).unwrap() > PI);
+        let mut draft = b.edit();
+        for f in b.faces() {
+            if matches!(f.surface(), Surface::Cylinder(_)) {
+                let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+                let net = std::sync::Arc::new(net).with_smooth_periods();
+                draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(net);
+                draft
+                    .write_pcurves_fitting(
+                        f.id(),
+                        &doc,
+                        scx_brep::op::Proofs::Prove,
+                        &mut scx_num::budget::Budget::unlimited(),
+                        &scx_num::budget::Stop::new(),
+                    )
+                    .unwrap();
+            }
+        }
+        assert_eq!(read(&draft.finish(&doc).unwrap().0), None);
+    }
 }

@@ -42,9 +42,10 @@
 //! or recover a chord at either end, or disappear at the last one.
 //! Other flats must stay clear of its sweep.
 //! Two flats that meet in an edge part where a move takes that edge out of
-//! the wall, and the wall stands between them again (`end::corner`). That
-//! holds for a wall that goes more than half way round. A shorter one may be
-//! the bulged end of a plate, whose corners stay square.
+//! the wall, and the wall stands between them again (`end::corner`). By
+//! convention that holds for a wall known to go more than half way round;
+//! with a shorter one the corner stays square, as on a plate with a bulged
+//! end.
 //! A cap that passes a whole conical band (a chamfer or a countersink)
 //! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! Other inputs go to the local operator.
