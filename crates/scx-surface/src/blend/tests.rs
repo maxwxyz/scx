@@ -1248,3 +1248,29 @@ fn a_round_along_a_line_is_read_where_its_rails_run() {
         }
     }
 }
+
+/// Rails that share no run: a support standing for a plane is still read where its own rail runs,
+/// within the box its claim was proved over (row `PF6347`), not at the line's 0 past it.
+#[test]
+fn rails_that_share_no_run_leave_a_stand_in_read_on_its_own() {
+    use scx_num::budget::{Budget, Stop};
+    let (w, r) = (&WEDGES[0], 2.0);
+    let b = w.blend(Size::Constant(mm(r)));
+    let [s0, s1] = b.supports();
+    let Surface::Plane(k) = s0.surface() else {
+        panic!("a plane")
+    };
+    let own = Extent2d::from_bounds(95.0, -5.0, 105.0, 5.0).unwrap();
+    let net = Surface::Nurbs(Arc::new(k.to_nurbs(&own).unwrap()));
+    let acc = scx_num::units::Accuracy::new(mm(5e-6)).unwrap();
+    let claim = StandIn::of(&net, &own, acc, &mut Budget::unlimited(), &Stop::new());
+    let claim = claim.unwrap().unwrap();
+    let along = |run: [f64; 2], j: usize| rail_with_a_short_end(run, run[0], |t| w.uv(t, r)[j]);
+    let stands = Support::standing_for(Arc::new(net), s0.side(), along([100.0, 101.0], 0), claim);
+    let apart = [stands, s1.with_rail(along([0.0, 1.0], 1))];
+    let b = Blend::new(apart, b.spine().clone(), b.size().clone(), b.section()).unwrap();
+    let Some(ExactRound::Cylinder(k)) = b.exact() else {
+        panic!("{:?}", b.exact());
+    };
+    assert!((k.radius().mm() - r).abs() < 1e-12, "{k:?}");
+}
