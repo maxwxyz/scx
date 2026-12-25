@@ -151,18 +151,18 @@ impl Copies {
     }
 
     /// The representations of the shape of `start`, in the order a search from it finds them:
-    /// those related to it, then those related to the first of these, and so on; and whether what
-    /// is placed is as that order has it. Where the way can lead through other shapes, each
+    /// those related to it, then those related to the first of these, and so on; and of which
+    /// [`Duplicates`] it is not certain that they are placed as that order has them. Where the way can lead through other shapes, each
     /// relationship looked at is taken from `left`. Where that does not suffice for all, the search
-    /// goes on until it has the first listing of each of `duplicates`; the rest follow in the order
-    /// of the file, which then changes no placement.
+    /// goes on until it has the listings of each of `duplicates` whose order counts; the rest follow
+    /// in the order of the file, which then changes no placement.
     fn search(
         &self,
         related: &Related,
         start: usize,
         left: &mut Left,
         duplicates: impl FnOnce() -> Rc<Duplicates>,
-    ) -> (Vec<usize>, bool) {
+    ) -> (Vec<usize>, Unsettled) {
         let shape = self.shape(start);
         let closed = self.closed.get(shape) == Some(&true);
         let all = self.copied(start);
@@ -170,9 +170,10 @@ impl Copies {
         let mut seen = BTreeSet::from([start]);
         let mut found = vec![start];
         let mut duplicates = Some(duplicates);
-        // Once the work for all does not suffice: the duplicates, and those with no listing yet.
-        let mut open: Option<(Rc<Duplicates>, BTreeSet<usize>)> = None;
-        let mut certain = true;
+        // Once the work for all does not suffice: the duplicates, and how many listings
+        // of each are to be found yet, of those with any.
+        let mut open: Option<(Rc<Duplicates>, BTreeMap<usize, usize>)> = None;
+        let mut unsettled = Unsettled::default();
         let mut at = 0;
         while let Some(&r) = met.get(at).filter(|_| found.len() < all.len()) {
             at += 1;
@@ -186,18 +187,22 @@ impl Copies {
                     left.all = 0;
                     if let Some(duplicates) = duplicates.take() {
                         let of = duplicates();
-                        let mut without: BTreeSet<usize> = (0..of.count).collect();
-                        for d in found.iter().flat_map(|&r| of.listed_by(r)) {
-                            without.remove(d);
+                        let needed = of.all.iter().map(|d| d.needed).enumerate();
+                        let mut needed = needed.collect();
+                        for &r in &found {
+                            of.found(r, &mut needed);
                         }
-                        open = Some((of, without));
+                        open = Some((of, needed));
                     }
-                    if open.as_ref().is_none_or(|(_, without)| without.is_empty()) {
+                    let Some((of, needed)) = open.as_ref().filter(|o| !o.1.is_empty()) else {
                         break;
-                    }
+                    };
                     let Some(more) = left.duplicates.checked_sub(next.len()) else {
                         left.duplicates = 0;
-                        certain = false;
+                        for d in needed.keys().filter_map(|&d| of.all.get(d)) {
+                            unsettled.first |= !d.in_order;
+                            unsettled.order |= d.in_order;
+                        }
                         break;
                     };
                     left.duplicates = more;
@@ -210,10 +215,8 @@ impl Copies {
                     met.push(next);
                     if self.shape(next) == shape {
                         found.push(next);
-                        if let Some((of, without)) = &mut open {
-                            for d in of.listed_by(next) {
-                                without.remove(d);
-                            }
+                        if let Some((of, needed)) = &mut open {
+                            of.found(next, needed);
                         }
                     }
                 }
@@ -222,47 +225,110 @@ impl Copies {
         if found.len() < all.len() {
             found.extend(all.iter().filter(|r| !seen.contains(r)));
         }
-        (found, certain)
+        (found, unsettled)
     }
 }
 
-/// The bodies and mapped items that several representations of one shape list and do not all place
-/// alike, as their length units differ: the first of the listings is the one that counts.
+/// What several representations of one shape list so that the order of the listings changes what is
+/// placed.
 #[derive(Default)]
 pub(super) struct Duplicates {
-    count: usize,
-    /// Those each representation lists, by number.
+    all: Vec<Duplicate>,
+    /// Those each representation lists, by their places in `all`.
     listed: BTreeMap<usize, Vec<usize>>,
 }
 
+struct Duplicate {
+    /// How many of its listings a search has to find.
+    needed: usize,
+    /// Whether the order of all counts, not only which is the first.
+    in_order: bool,
+}
+
+/// Which [`Duplicates`] a search did not settle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Unsettled {
+    /// Some whose first listing counts.
+    pub(super) first: bool,
+    /// Some whose listings count in their order.
+    pub(super) order: bool,
+}
+
+/// One listing of [`Duplicates::new`].
+pub(super) struct Listing<P, U> {
+    /// What is listed (entity id).
+    pub(super) item: u64,
+    /// The representation that lists it.
+    pub(super) rep: usize,
+    /// How it is placed by that, where only the first listing places it.
+    pub(super) place: Option<P>,
+    /// The unit it is placed in by that, where each listing places it whose unit is not one with
+    /// that of another that has placed it.
+    pub(super) unit: Option<U>,
+}
+
 impl Duplicates {
-    /// Those of `listings`: what is listed (entity id), by which representation, and how that
-    /// places it.
-    pub(super) fn new<P: PartialEq>(listings: impl Iterator<Item = (u64, usize, P)>) -> Self {
-        let mut by_item: BTreeMap<u64, (Vec<usize>, P, bool)> = BTreeMap::new();
-        for (item, rep, place) in listings {
-            match by_item.get_mut(&item) {
-                Some((reps, first, differ)) => {
-                    reps.push(rep);
-                    *differ |= *first != place;
-                }
-                None => {
-                    by_item.insert(item, (vec![rep], place, false));
-                }
+    /// Those of `listings`. `one` says of two units, the lesser first, whether they are one; of
+    /// three it can hold for the first two and the last two alone, so that all are placed or the
+    /// one between them, by their order.
+    pub(super) fn new<P: PartialEq, U: Ord + Copy>(
+        listings: impl Iterator<Item = Listing<P, U>>,
+        one: impl Fn(U, U) -> bool,
+    ) -> Self {
+        struct Of<P, U> {
+            reps: Vec<usize>,
+            place: Option<P>,
+            differ: bool,
+            units: BTreeSet<U>,
+        }
+        let mut by_item: BTreeMap<u64, Of<P, U>> = BTreeMap::new();
+        for listing in listings {
+            let of = by_item.entry(listing.item).or_insert_with(|| Of {
+                reps: Vec::new(),
+                place: None,
+                differ: false,
+                units: BTreeSet::new(),
+            });
+            of.reps.push(listing.rep);
+            of.units.extend(listing.unit);
+            if of.place.is_none() {
+                of.place = listing.place;
+            } else {
+                of.differ |= of.place != listing.place;
             }
         }
         let mut out = Self::default();
-        for (reps, ..) in by_item.into_values().filter(|(_, _, differ)| *differ) {
-            for rep in reps {
-                out.listed.entry(rep).or_default().push(out.count);
+        for of in by_item.into_values() {
+            if of.differ {
+                out.add(&of.reps, 1, false);
             }
-            out.count += 1;
+            // The one that is found last, or not found, is after all others.
+            let next = of.units.iter().skip(1);
+            if of.units.iter().zip(next).any(|(&a, &b)| one(a, b)) {
+                out.add(&of.reps, of.reps.len() - 1, true);
+            }
         }
         out
     }
 
-    fn listed_by(&self, rep: usize) -> &[usize] {
-        self.listed.get(&rep).map_or(&[][..], Vec::as_slice)
+    fn add(&mut self, reps: &[usize], needed: usize, in_order: bool) {
+        for &rep in reps {
+            self.listed.entry(rep).or_default().push(self.all.len());
+        }
+        self.all.push(Duplicate { needed, in_order });
+    }
+
+    /// Takes the listings of `rep` from those `needed` of each duplicate, and the duplicates that
+    /// need no more.
+    fn found(&self, rep: usize, needed: &mut BTreeMap<usize, usize>) {
+        for &d in self.listed.get(&rep).into_iter().flatten() {
+            if let Some(n) = needed.get_mut(&d) {
+                *n -= 1;
+                if *n == 0 {
+                    needed.remove(&d);
+                }
+            }
+        }
     }
 }
 
@@ -270,7 +336,7 @@ impl Duplicates {
 struct Left {
     /// For the order of all representations of a shape.
     all: usize,
-    /// After that, for the first listing of each of its [`Duplicates`].
+    /// After that, for the listings of its [`Duplicates`].
     duplicates: usize,
 }
 
@@ -365,25 +431,24 @@ impl Searches {
     }
 
     /// What a mapped item of `rep` copies, in the order of a search from it as far as the limits
-    /// let it be made ([`Copies::search`]): all of them are there either way. `false` where a
-    /// duplicate can be placed as another listing than the first has it; said when the search is
-    /// made. `duplicates` has those of the representations given.
+    /// let it be made ([`Copies::search`]): all of them are there either way. With it, the duplicates
+    /// that may be placed in another way than that order has them; said when the search is made. `duplicates` has those of the representations given.
     pub(super) fn from(
         &mut self,
         related: &Related,
         copies: &Copies,
         rep: usize,
         duplicates: impl FnOnce(&[usize]) -> Duplicates,
-    ) -> (Rc<[usize]>, bool) {
+    ) -> (Rc<[usize]>, Unsettled) {
         if let Some(found) = self.made.get(&rep) {
-            return (Rc::clone(found), true);
+            return (Rc::clone(found), Unsettled::default());
         }
         let known = self.duplicates.entry(copies.shape(rep));
         let of = || Rc::clone(known.or_insert_with(|| Rc::new(duplicates(copies.copied(rep)))));
-        let (found, certain) = copies.search(related, rep, &mut self.left, of);
+        let (found, unsettled) = copies.search(related, rep, &mut self.left, of);
         let found: Rc<[usize]> = found.into();
         self.made.insert(rep, Rc::clone(&found));
-        (found, certain)
+        (found, unsettled)
     }
 }
 

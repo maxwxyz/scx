@@ -252,6 +252,15 @@ pub enum ImportWarning {
         /// The limit met: relationships looked at.
         limit: usize,
     },
+    /// As [`ListingsNotCompared`](Self::ListingsNotCompared), for meshes. One that a copied shape
+    /// lists in several length units is placed once for each, and once for those that are one but
+    /// for rounding. Where three or more are so close that the first and the last are just two, how
+    /// often it is placed goes by the order of the listings, which was not found: a placement of
+    /// nearly the same size as one that is there can be missing, or be there beside it.
+    MeshUnitsNotCompared {
+        /// The limit met: relationships looked at.
+        limit: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -419,6 +428,12 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "more than {limit} relationships between representations of the same shapes: a body \
                  that copies of a shape list in several units may be placed at the size of another"
+            ),
+            Self::MeshUnitsNotCompared { limit } => write!(
+                f,
+                "more than {limit} relationships between representations of the same shapes: a mesh \
+                 that copies of a shape list in several units of nearly the same length may be \
+                 placed once for two of them, or for each"
             ),
         }
     }

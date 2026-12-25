@@ -12,7 +12,7 @@ use scx_p21::P21Error;
 use scx_p21::product::{Definition, Link, MAX_VISITS, ProductStructure, Representation, read};
 use scx_p21::units::Context;
 
-use super::{Copies, Duplicates, Related, Searches};
+use super::{Copies, Duplicates, Listing, Related, Searches, Unsettled};
 use crate::products::{Lengths, MAX_LOOKED_AT, MAX_SEARCHED, ProductTree, World, tree};
 use crate::report::ImportWarning;
 use crate::shapes::{Alternatives, given};
@@ -62,7 +62,7 @@ fn plainly(ps: &ProductStructure, start: usize) -> Vec<usize> {
 #[test]
 fn the_groups_and_searches_are_those_of_a_plain_search() {
     let mut rng = Rng::new(0x5EA2);
-    let (mut closed, mut said) = ([0, 0], [0, 0]);
+    let (mut closed, mut said) = ([0, 0], [[0, 0]; 2]);
     let none = |_: &[usize]| Duplicates::default();
     for round in 0..600 {
         let mut pick = |n: usize| usize::try_from(rng.next_u64() % n as u64).unwrap();
@@ -114,49 +114,78 @@ fn the_groups_and_searches_are_those_of_a_plain_search() {
                 same.retain(|&other| at == 0 || apart[other] == apart[r]);
                 let mut searches = Searches::new(usize::MAX);
                 for again in [false, true] {
-                    let (found, certain) = searches.from(&related, copies, r, none);
-                    assert!(certain);
+                    let (found, unsettled) = searches.from(&related, copies, r, none);
+                    assert_eq!(unsettled, Unsettled::default());
                     assert_eq!(*found, *same, "{r} of {links:?}, {apart:?}, {again}");
                 }
                 // With no work left it is the same, or what is after the start is in the order of
                 // the file.
-                let (found, certain) = Searches::new(0).from(&related, copies, r, none);
-                assert!(certain);
+                let (found, unsettled) = Searches::new(0).from(&related, copies, r, none);
+                assert_eq!(unsettled, Unsettled::default());
                 let in_order = copies.closed[copies.shape(r)];
                 closed[usize::from(in_order)] += 1;
                 let mut rest = sorted(same.clone());
                 rest.retain(|&other| other != r);
                 let by_file = [vec![r], rest].concat();
                 assert_eq!(*found, *if in_order { &same } else { &by_file });
-                // With work for the duplicates alone the first to list each is the same; and with
-                // little, that is so or it is said.
-                let listings: Vec<(u64, usize, usize)> = (0..pick(6))
-                    .map(|_| (pick(3) as u64, same[pick(same.len())], pick(2)))
-                    .collect();
-                for work in [usize::MAX, pick(12)] {
+                // With work for the duplicates alone each is placed as the search has it; and with
+                // little, that is so or it is said. Units next to each other are one.
+                let mut listings: BTreeMap<(u64, usize), usize> = BTreeMap::new();
+                for _ in 0..pick(9) {
+                    listings.insert((pick(3) as u64, same[pick(same.len())]), pick(6));
+                }
+                let first = |order: &[usize], item: u64| {
+                    let mut places = order.iter().filter_map(|&r| listings.get(&(item, r)));
+                    places.next().copied()
+                };
+                let each = |order: &[usize], item: u64| {
+                    let mut placed: Vec<usize> = Vec::new();
+                    for &unit in order.iter().filter_map(|&r| listings.get(&(item, r))) {
+                        if placed.iter().all(|p| p.abs_diff(unit) > 1) {
+                            placed.push(unit);
+                        }
+                    }
+                    sorted(placed)
+                };
+                for (work, in_order) in [usize::MAX, pick(12)]
+                    .into_iter()
+                    .flat_map(|work| [(work, false), (work, true)])
+                {
                     let mut searches = Searches::new(0);
                     searches.left.duplicates = work;
-                    let of = |_: &[usize]| Duplicates::new(listings.iter().copied());
-                    let (found, certain) = searches.from(&related, copies, r, of);
+                    let listing = |(&(item, rep), &at): (&(u64, usize), &usize)| Listing {
+                        item,
+                        rep,
+                        place: (!in_order).then_some(at),
+                        unit: in_order.then_some(at),
+                    };
+                    let of = |_: &[usize]| {
+                        Duplicates::new(listings.iter().map(listing), |a, b| b - a <= 1)
+                    };
+                    let (found, unsettled) = searches.from(&related, copies, r, of);
                     assert_eq!(sorted(found.to_vec()), sorted(same.clone()));
                     assert_eq!(found[0], r);
-                    let differ = |item: u64| {
-                        let mut of = listings.iter().filter(|l| l.0 == item).map(|l| l.2);
-                        let first = of.next();
-                        of.any(|place| Some(place) != first)
-                    };
-                    let first = |order: &[usize], item: u64| {
-                        let lists = |r: &&usize| listings.iter().any(|l| (l.0, l.1) == (item, **r));
-                        order.iter().find(lists).copied()
-                    };
-                    let mut differing = (0..3).filter(|&item| differ(item));
-                    let kept = differing.all(|i| first(&found, i) == first(&same, i));
+                    let kept = (0..3).all(|item| {
+                        if in_order {
+                            each(&found, item) == each(&same, item)
+                        } else {
+                            first(&found, item) == first(&same, item)
+                        }
+                    });
+                    let certain = unsettled == Unsettled::default();
                     assert!(
                         kept || !certain,
                         "{r} of {links:?}, {apart:?}, {listings:?}"
                     );
                     assert!(certain || work != usize::MAX);
-                    said[usize::from(certain)] += 1;
+                    assert!(
+                        !(if in_order {
+                            unsettled.first
+                        } else {
+                            unsettled.order
+                        })
+                    );
+                    said[usize::from(in_order)][usize::from(certain)] += 1;
                 }
             }
         }
@@ -169,7 +198,7 @@ fn the_groups_and_searches_are_those_of_a_plain_search() {
         }
     }
     assert!(closed.iter().all(|&n| n > 1_000), "{closed:?}");
-    assert!(said.iter().all(|&n| n > 100), "{said:?}");
+    assert!(said.iter().flatten().all(|&n| n > 100), "{said:?}");
 }
 
 /// Chains, rings and stars of 20,000 representations: a search looks at each relationship once
@@ -292,19 +321,34 @@ fn walked_with(
     ps: &ProductStructure,
     alternatives: Alternatives,
 ) -> (ProductTree, Vec<ImportWarning>, usize) {
-    let related = Related::new(ps);
     let mm = |entity| {
         let inches = (30_000..40_000).contains(&entity);
-        Ok(if inches { 25.4 } else { 1.0 })
+        if inches { 25.4 } else { 1.0 }
     };
-    let one = || ps.representations.iter().map(|r| (r.entity, mm(r.entity)));
+    walked_in(ps, alternatives, mm, &BTreeMap::new())
+}
+
+/// The same with each representation in units of `mm` millimetres, and with `meshes`, each with
+/// the representation it is read in.
+fn walked_in(
+    ps: &ProductStructure,
+    alternatives: Alternatives,
+    mm: impl Fn(u64) -> f64,
+    meshes: &BTreeMap<u64, u64>,
+) -> (ProductTree, Vec<ImportWarning>, usize) {
+    let related = Related::new(ps);
+    let all = || {
+        ps.representations
+            .iter()
+            .map(|r| (r.entity, Ok(mm(r.entity))))
+    };
     let lengths = Lengths {
-        bodies: one().collect(),
-        meshes: one().collect(),
+        bodies: all().collect(),
+        meshes: all().collect(),
     };
-    let (meshes, mut holders) = (BTreeMap::new(), Holders::default());
+    let mut holders = Holders::default();
     let (tree, warnings) =
-        tree(ps, &related, &lengths, &meshes, &mut holders, alternatives).unwrap();
+        tree(ps, &related, &lengths, meshes, &mut holders, alternatives).unwrap();
     (tree, warnings, related.looked_at.load(Ordering::Relaxed))
 }
 
@@ -625,6 +669,120 @@ fn long_way(n: u64, with: u64) -> (ProductTree, Vec<ImportWarning>) {
     let n = usize::try_from(n).unwrap();
     assert_eq!((tree.placed.len(), tree.alternatives.len()), (n + 1, n));
     (tree, warnings)
+}
+
+/// `n` alternatives of a part, each copied by its main shape #1000: the chain #20000, #40000,
+/// #30000, #45000 of representations and so on, the first related to the main shape and the second
+/// to the first of the next, so that a way leads round through the others. The last three list the
+/// mesh #12, or with `mapped` a mapped item of a shape that has it. The unit of the third is one
+/// with that of the second and with that of the fourth, and these two are not one.
+fn mesh_in_three_units(n: u64, mapped: bool) -> (ProductTree, Vec<ImportWarning>) {
+    let maps: Vec<_> = (10_000..10_000 + n).map(|id| format!("#{id}")).collect();
+    let mut shape = format!(
+        "#1000=SHAPE_REPRESENTATION('',(#10,{},#6),#5);#12=TESSELLATED_CURVE_SET('',$,());\
+         #13=MAPPED_ITEM('',#14,#8);#14=REPRESENTATION_MAP(#6,#15);\
+         #15=SHAPE_REPRESENTATION('',(#12,#6),#5);",
+        maps.join(",")
+    );
+    let item = if mapped { 13 } else { 12 };
+    for i in 0..n {
+        let [a, b, c, d] = [20_000 + i, 40_000 + i, 30_000 + i, 45_000 + i];
+        write!(
+            shape,
+            "#{}=MAPPED_ITEM('',#{},#8);#{}=REPRESENTATION_MAP(#6,#{a});\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#100003,#{a});\
+             #{a}=SHAPE_REPRESENTATION('',(#6),#5);",
+            10_000 + i,
+            50_000 + i,
+            50_000 + i,
+            60_000 + i,
+        )
+        .unwrap();
+        for rep in [b, c, d] {
+            write!(shape, "#{rep}=SHAPE_REPRESENTATION('',(#{item},#6),#5);").unwrap();
+        }
+        let next = if i + 1 < n { a + 1 } else { a };
+        let links = [
+            (70_000, 1000, a),
+            (75_000, b, next),
+            (80_000, a, b),
+            (90_000, b, c),
+            (200_000, c, d),
+        ];
+        for (from, one, other) in links {
+            write!(
+                shape,
+                "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{one},#{other});",
+                from + i
+            )
+            .unwrap();
+        }
+    }
+    let mm = |rep| match rep {
+        30_000..40_000 => 1.0 + 7.5e-13,
+        45_000..50_000 => 1.0 + 1.5e-12,
+        _ => 1.0,
+    };
+    let marked = (20_000..20_000 + n).map(|a| (100_000, a)).collect();
+    let read_in = BTreeMap::from([(12, if mapped { 15 } else { 40_000 })]);
+    let (tree, warnings, looked_at) = walked_in(&doubled(1, &shape), marked, mm, &read_in);
+    assert!(looked_at > MAX_SEARCHED - 100_000, "{looked_at}");
+    assert_eq!(looked_at_limits(&warnings), 0);
+    assert_eq!(not_compared(&warnings), 0);
+    (tree, warnings)
+}
+
+/// How often `warnings` say that the units of a mesh were not all compared.
+fn units_not_compared(warnings: &[ImportWarning]) -> usize {
+    let said = ImportWarning::MeshUnitsNotCompared {
+        limit: MAX_SEARCHED,
+    };
+    warnings.iter().filter(|&w| *w == said).count()
+}
+
+/// A mesh in three units, of which the one between is one with either of the others, is placed as
+/// the search has it past the limit too: for the first and the last, and not for the one between,
+/// as it comes second. So it is where the units are those of a mapped item on the way to it.
+#[test]
+fn a_mesh_in_three_units_is_placed_as_often_past_the_limit() {
+    let n = 3_300;
+    for mapped in [false, true] {
+        let (tree, warnings) = mesh_in_three_units(n, mapped);
+        assert_eq!(units_not_compared(&warnings), 0);
+        // By the main shape's copies two each; by the alternatives, in the order of the file, one.
+        assert_eq!(tree.meshes.len() as u64, 3 * n);
+        let of_main = |by: u64| {
+            let meshes = tree.meshes.iter();
+            let by = meshes.filter(|m| m.mapped_by.first() == Some(&by));
+            by.map(|m| {
+                let World::Placed(at) = m.world else {
+                    panic!("{m:?}")
+                };
+                (m.representation, at.x_axis().x)
+            })
+            .collect::<Vec<_>>()
+        };
+        for i in [0, 1, n / 2, n - 2, n - 1] {
+            let placed = of_main(10_000 + i);
+            if mapped {
+                assert_eq!(placed, [(15, 1.0); 2]);
+            } else {
+                let last = 1.0 + 1.5e-12;
+                assert_eq!(placed, [(40_000 + i, 1.0), (45_000 + i, last)]);
+            }
+        }
+    }
+}
+
+/// Where the work does not suffice for that, it is said, once, and not as a body's size.
+#[test]
+fn units_of_a_mesh_that_were_not_compared_are_said_once() {
+    for mapped in [false, true] {
+        let (tree, warnings) = mesh_in_three_units(4_700, mapped);
+        assert_eq!(units_not_compared(&warnings), 1, "{warnings:?}");
+        // Each copy has at least the one between.
+        assert!(tree.meshes.len() >= 2 * 4_700);
+    }
 }
 
 /// The limit on what a walk looks at is met two mapped items deep, and said once. The alternative

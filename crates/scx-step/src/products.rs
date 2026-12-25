@@ -47,7 +47,7 @@ use crate::tessellated::{self, Holders, PlacedMesh};
 mod related;
 
 pub(crate) use related::Related;
-use related::{Copies, Duplicates, Searches};
+use related::{Copies, Duplicates, Listing, Searches};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -60,9 +60,9 @@ const MAX_LOOKED_AT: usize = 100 * MAX_VISITS;
 
 /// The most relationships looked at for the order of the shapes mapped items copy, where the way
 /// from one representation of a shape to another can lead through other shapes. Past it as many
-/// more are looked at for the first listing of what a shape lists in several units; the rest of it
-/// is walked in the order of the file. Nothing is left out
-/// ([`ImportWarning::ListingsNotCompared`]).
+/// more are looked at for the listings of what a shape lists in several units; the rest of it is
+/// walked in the order of the file ([`ImportWarning::ListingsNotCompared`],
+/// [`ImportWarning::MeshUnitsNotCompared`]).
 const MAX_SEARCHED: usize = 100 * MAX_VISITS;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
@@ -452,6 +452,12 @@ pub(crate) fn tree<'a>(
 /// `f64`: the factors are all above zero, where the bits are in the order of the numbers. `None`
 /// where it has none that reads.
 type Unit = Option<u64>;
+/// That of representation `rep` (entity id) in `lengths`.
+fn unit(lengths: &LengthOf, rep: u64) -> Unit {
+    let mm = lengths.get(&rep)?.as_ref().ok()?;
+    Some(mm.to_bits())
+}
+
 /// Meshes of a shape that others of it have, each with the unit it is listed in: beside one of
 /// another unit it is a mesh of another size.
 type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
@@ -589,8 +595,7 @@ impl Reach<'_> {
 
     /// The length factor of representation `rep` (entity id).
     fn unit(&self, rep: u64) -> Unit {
-        let mm = self.lengths.get(&rep)?.as_ref().ok()?;
-        Some(mm.to_bits())
+        unit(self.lengths, rep)
     }
 
     /// Places `mesh`, once in an instance by the same items in the same units: a shape written in
@@ -926,8 +931,10 @@ impl Walk<'_> {
         Some(mapped)
     }
 
-    /// The bodies and mapped items that `reps`, representations of one shape, place differently.
-    /// A mesh is no such: it is placed for each unit it is listed in ([`Reach::place_mesh`]).
+    /// What `reps`, representations of one shape, list so that the order of the listings counts.
+    /// The first of a body or mapped item places it. A mesh is placed for each unit it is listed
+    /// in, and what a mapped item copies has the unit that item is listed in too
+    /// ([`Reach::place_mesh`]): there the order counts where two of the units are one.
     fn duplicates(&self, reps: &[usize]) -> Duplicates {
         /// How a listing places what it lists; `None` for a body it does not place.
         #[derive(PartialEq)]
@@ -938,24 +945,35 @@ impl Walk<'_> {
         let listed = |&rep: &usize| {
             let entity = self.ps.representations.get(rep).map_or(0, |r| r.entity);
             let items = self.items.get(rep).into_iter().flatten();
-            items.filter_map(move |item| {
+            let unit = unit(&self.lengths.meshes, entity);
+            items.map(move |item| {
                 let place = match &item.kind {
                     ItemKind::Body(_) => {
                         let read_in = self.read_in.get(&item.entity);
                         let own = World::Placed(Affine::IDENTITY);
                         let world = sized(&self.lengths.bodies, read_in, entity, &own);
-                        Place::Body(match world {
+                        Some(Place::Body(match world {
                             World::Placed(at) => Some(at),
                             World::Unplaced(_) => None,
-                        })
+                        }))
                     }
-                    ItemKind::Mapped { target, .. } => Place::Mapped(target),
-                    _ => return None,
+                    ItemKind::Mapped { target, .. } => Some(Place::Mapped(target)),
+                    _ => None,
                 };
-                Some((item.entity, rep, place))
+                let of_mesh = match &item.kind {
+                    ItemKind::Body(_) | ItemKind::Unread(_) => false,
+                    ItemKind::Mapped { .. } => !self.meshes.is_empty(),
+                    _ => true,
+                };
+                Listing {
+                    item: item.entity,
+                    rep,
+                    place,
+                    unit: of_mesh.then_some(unit),
+                }
             })
         };
-        Duplicates::new(reps.iter().flat_map(listed))
+        Duplicates::new(reps.iter().flat_map(listed), same_unit)
     }
 
     /// The map that places definition `child`, that of `occurrence`, in its parent.
@@ -1145,11 +1163,14 @@ impl Walk<'_> {
                     }
                     let searches = &mut reach.searches;
                     let of = |reps: &[usize]| self.duplicates(reps);
-                    let (shape, certain) =
+                    let (shape, unsettled) =
                         searches.from(self.related, &self.copies, m.representation, of);
-                    if !certain {
-                        let limit = MAX_SEARCHED;
+                    let limit = MAX_SEARCHED;
+                    if unsettled.first {
                         reach.say(ImportWarning::ListingsNotCompared { limit });
+                    }
+                    if unsettled.order {
+                        reach.say(ImportWarning::MeshUnitsNotCompared { limit });
                     }
                     via.push(item.entity);
                     reach.path.push((item.entity, unit));
