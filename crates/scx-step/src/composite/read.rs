@@ -2,8 +2,10 @@
 //! The read of the tables: first every table's chain, then what its entries are.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_p21::exchange::Exchange;
+use scx_p21::part42::geom::Surface;
 
 use super::graph::{
     Categories, Graph, Role, Usage, any_table, definition, items, plain, product_of,
@@ -372,11 +374,14 @@ impl Reading<'_> {
         let of = || shapes.iter().filter(|s| is(s));
         let any = of().any(named);
         let surfaces = || {
-            let all = of().flat_map(|s| &s.surfaces).map(|s| s.0);
-            all.filter(|&id| !any || is_named(id))
+            let all = of().flat_map(|s| &s.surfaces);
+            all.filter(|s| !any || is_named(s.0))
         };
-        let entity = surfaces().next()?;
-        if surfaces().any(|id| id != entity) {
+        // One entity read in two units is two surfaces.
+        let first = surfaces().next()?;
+        let same = |s: &Arc<Surface>| Arc::ptr_eq(s, &first.1) || *s == first.1;
+        let (entity, differ) = (first.0, surfaces().any(|s| s.0 != first.0 || !same(&s.1)));
+        if differ {
             self.unread.say(table, UnreadKind::BaseSurface);
             return None;
         }

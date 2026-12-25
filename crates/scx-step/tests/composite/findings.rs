@@ -1660,3 +1660,105 @@ fn the_pieces_of_a_shared_body_are_counted() {
     assert!(said(&c, model, &UnreadKind::TooMany));
     assert!(shapes.iter().all(|s| s.whole == (s.bodies.len() == 1_001)));
 }
+
+/// An angle or a flag a shape lists beside a curve under a name of its own is no offset and no
+/// sense of the basis that curve is too. One in the basis itself, which it can only be meant for,
+/// leaves the basis unread.
+#[test]
+fn another_angle_beside_a_curve_is_no_offset() {
+    let bevel = "MEASURE_REPRESENTATION_ITEM('bevel',PLANE_ANGLE_MEASURE(30.),#10)";
+    let closed = "BOOLEAN_REPRESENTATION_ITEM('closed',.T.)";
+    let own = "MEASURE_REPRESENTATION_ITEM('fiber_11_offset',PLANE_ANGLE_MEASURE(5.),#10)";
+    let blank = "MEASURE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(7.),#10)";
+    for (listed, degrees) in [
+        (vec![bevel, closed], 0.0),
+        (vec![bevel, own], 5.0),
+        (vec![bevel, blank], 7.0),
+    ] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let o = f.point([0.0; 3]);
+        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        let curve = f.add(format!(
+            "(CIRCLE(20.)CONIC(#{at})CURVE()CURVE_11()GEOMETRIC_REPRESENTATION_ITEM()\
+             REPRESENTATION_ITEM(''))"
+        ));
+        let basis = f.basis(p.table, curve);
+        let listed: Vec<String> = listed.iter().map(|m| format!("#{}", f.add(m))).collect();
+        let rep = f.add(format!(
+            "SHAPE_REPRESENTATION('',(#{curve},{}),#4)",
+            listed.join(",")
+        ));
+        f.aspect(p.plies[0], "outer edge", rep);
+        let c = f.composites();
+        let r = c.rosettes.iter().find(|r| r.entity == basis).unwrap();
+        let Basis::Curve {
+            offset, reverse, ..
+        } = r.basis
+        else {
+            panic!("{r:?}")
+        };
+        assert!((offset.to_degrees() - degrees).abs() < 1e-9, "{offset}");
+        assert!(!reverse);
+        let within = f.add(format!(
+            "REINFORCEMENT_ORIENTATION_BASIS('',(#{curve},{}),#4)",
+            listed[0]
+        ));
+        f.property("basis", p.table, within);
+        assert!(said(&f.composites(), within, &UnreadKind::CurveOffset));
+    }
+}
+
+/// One surface that two representations in different units list is two surfaces.
+#[test]
+fn a_base_surface_in_two_units_is_said() {
+    for (unit, one) in [("#1", true), ("#13", false)] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        f.text
+            .push_str("#13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n");
+        let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+        let plane = f.plane("base_surface", 3.0);
+        let context = f.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(({unit},#10,#3))\
+             REPRESENTATION_CONTEXT('',''))"
+        ));
+        for context in [4, context] {
+            let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{plane}),#{context})"));
+            f.aspect(t, "base surface", rep);
+        }
+        let c = f.composites();
+        assert_eq!(c.table(t).unwrap().base_surface.is_some(), one);
+        assert_eq!(said(&c, t, &UnreadKind::BaseSurface), !one);
+    }
+}
+
+/// A relationship that places an occurrence, with no transformation, does not make the shape of
+/// the assembly it is in the ply's.
+#[test]
+fn an_occurrences_placement_joins_no_shapes() {
+    for placed in [true, false] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let o = f.point([1.0, 2.0, 3.0]);
+        let [laid, other] = [0; 2].map(|_| {
+            let own = f.point([4.0, 5.0, 6.0]);
+            f.add(format!("SHAPE_REPRESENTATION('',(#{o},#{own}),#4)"))
+        });
+        f.aspect(p.plies[0], "outer edge", laid);
+        let link = f.add(format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{laid},#{other})"
+        ));
+        if placed {
+            let (_, wing) = f.product("wing", "part");
+            let of = f.uses(wing, p.plies[0]);
+            let pds = f.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{of})"));
+            f.add(format!(
+                "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{link},#{pds})"
+            ));
+        }
+        let c = f.composites();
+        let points = c.plies[0].shapes[1].points.len();
+        assert_eq!(points, if placed { 2 } else { 3 });
+    }
+}
