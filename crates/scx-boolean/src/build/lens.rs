@@ -131,7 +131,7 @@ pub(crate) fn lenses(
 ) -> Result<Lenses, BooleanError> {
     let mut collapsed = BTreeMap::new();
     let mut raised = Vec::new();
-    let mut reaches = Reaches::of(m, doc);
+    let mut reaches = Reaches::of(m, crossings, doc);
     let mut todo: BTreeSet<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
     let mut out = Vec::new();
     // Crevices read as no strip, or strips whose collapse did not write, each with its
@@ -818,7 +818,8 @@ fn seam_target(m: &Imprint, f: FaceId, g: FaceId, v: VertexId) -> Option<VertexI
 }
 
 /// Each edge's reach as the op found it, before any collapse raised it: its recorded
-/// accuracy, at least the zone. The bar a pair test sets ([`lens`], [`crevice`]) is the sum of
+/// accuracy, at least the zone, or the thinnest lens two walls cross over where that is a
+/// rounding under the zone. The bar a pair test sets ([`lens`], [`crevice`]) is the sum of
 /// these, so a collapse's raise (the gap it measured, not a reach the edge was built to)
 /// widens no later collapse.
 struct Reaches {
@@ -827,8 +828,12 @@ struct Reaches {
 }
 
 impl Reaches {
-    fn of(m: &Imprint, doc: Document) -> Self {
+    fn of(m: &Imprint, crossings: &OwnCrossings, doc: Document) -> Self {
+        // Two walls that cross do so though their lens is thinner than the zone by the rounding their
+        // crossing was read to, and its end faces are as deep as it: no end of a lens that stands is
+        // under the bar (PF7777).
         let zone = doc.resolution().zone().mm();
+        let zone = crossings.thinnest().map_or(zone, |t| zone.min(t));
         let of = m
             .draft
             .edges()
@@ -1964,7 +1969,12 @@ fn beside_fold(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<bool> {
-    let aim = Aim::Width(zone / 64.0);
+    // Only whether each gap is under the zone is asked. A gap of the zone itself, as between the two end
+    // arcs of a lens exactly the zone deep, is left straddling it, and is not under it.
+    let aim = Aim::Decide {
+        allowance: zone,
+        width: zone / 64.0,
+    };
     let curve_of = |e: EdgeId| match &m.draft.edge(e)?.geometry().shape {
         EdgeShape::Curve { curve, interval } => Some((
             curve.clone(),

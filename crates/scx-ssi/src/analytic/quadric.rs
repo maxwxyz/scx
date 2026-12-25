@@ -173,9 +173,16 @@ impl Parallel {
         // (up to `delta`) is the leaning readings' (`leaning_touch`), not added here (a
         // tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean of
         // 1e-6 under a 3e-6 lens as crossing).
+        //
+        // Past that the lens is under the zone only by more than the rounding of copies at the walls'
+        // coordinates, as a node's lens is (`section`): every later reading of the pair, off its rims,
+        // seams and caps, rounds as much. A lens nearer the zone than that was a touch here and as deep
+        // as the zone there (PF7777: a rod at 1300 mm sunk by 1e-5 as written, 2e-13 less as stored).
+        let far = |r: &Revolution| (r.axes.o - Point3::ORIGIN).length() + r.reach;
         let depth = Depth::Zone {
             zone,
-            moved: gamma(8) * (rb.axes.o - ra.axes.o).length(),
+            moved: gamma(8) * (rb.axes.o - ra.axes.o).length()
+                + scx_num::tol::rounding_of_copies(far(ra).max(far(rb))).mm(),
         };
         let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta, depth);
         Some(Self {

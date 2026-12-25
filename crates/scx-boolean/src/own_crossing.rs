@@ -73,6 +73,7 @@ use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -147,6 +148,8 @@ struct Crossed {
     /// and the rounding of copies, no record's accuracy. A record anywhere on either wall widens
     /// [`Walls::reach`], which finds what may meet; it says nothing of where this line ends.
     at_rim: f64,
+    /// How thick their lens is at least, the rounding of copies taken off.
+    thick: f64,
 }
 
 /// Where a wall ends: a plane across its axis, square to it or slanted, by its height along the
@@ -158,6 +161,10 @@ struct End {
     /// How the height rises from there across the axis: a vector square to it, zero for a plane square to the
     /// axis.
     lean: Vec3,
+    /// The plane as stored: a point of it and its normal, for [`End::over`].
+    plane: (Point3, Vec3),
+    /// Whether the rim is an ellipse; a circle's end is read as square to the axis, to rounding.
+    slanted: bool,
 }
 
 impl End {
@@ -168,7 +175,28 @@ impl End {
         (up.abs() * size > slack).then(|| Self {
             level: n.dot(at - o) / up,
             lean: (z * up - n) / up,
+            plane: (at, n),
+            slanted: true,
         })
+    }
+
+    /// The end square to the axis through `o` along `z`, through `at`.
+    fn level(at: Point3, (o, z): (Point3, Vec3)) -> Self {
+        Self {
+            level: (at - o).dot(z),
+            lean: Vec3::new(0.0, 0.0, 0.0),
+            plane: (at, z),
+            slanted: false,
+        }
+    }
+
+    /// The height over `p` along `z` from `o`, enclosed: every number as stored, the rounding of the
+    /// sums and of the division in it however steep the plane stands.
+    fn over(&self, (o, z): (Point3, Vec3), p: Point3) -> Ivl {
+        let (at, n) = self.plane;
+        let from = |q: Point3| q.map(Ivl::from) - p.map(Ivl::from);
+        let (n, z) = (n.map(Ivl::from), z.map(Ivl::from));
+        n.dot(from(at)) / n.dot(z) - z.dot(from(o))
     }
 
     /// The height over `p`, for heights from `o`.
@@ -194,6 +222,7 @@ impl End {
         Self {
             level: (from + along * self.at(from, o) - o).dot(z),
             lean: self.lean * turn,
+            ..*self
         }
     }
 }
@@ -371,6 +400,7 @@ impl OwnCrossings {
                 axis: (frame.origin(), frame.z().as_vec()),
                 ends: met.ends,
                 at_rim: ops.coincidence(None, None),
+                thick: thickness(ca, cb) - met.slack,
             };
             out.crossed.insert(i, crossed);
             for (side, f, g) in beyond.closing {
@@ -401,6 +431,11 @@ impl OwnCrossings {
             }
         }
         Ok(out)
+    }
+
+    /// The thinnest lens of two walls decided to cross in two lines, at least.
+    pub(crate) fn thinnest(&self) -> Option<f64> {
+        self.crossed.values().map(|c| c.thick).reduce(f64::min)
     }
 
     /// The lines the walls of `f` of `side` and of `g` of the other side cross in, where they
@@ -819,9 +854,9 @@ fn wall_faces<'a>(body: &'a Brep, wall: &Cylinder, at: Point3) -> Option<WallFac
                 Curve::Circle(k)
                     if k.frame().z().as_vec().cross(z).length() * k.radius().mm() <= slack =>
                 {
-                    let level = (curve.point(interval.min()) - o).dot(z);
-                    let lean = Vec3::new(0.0, 0.0, 0.0);
-                    rims.push(End { level, lean });
+                    let end = End::level(curve.point(interval.min()), axis);
+                    let level = end.level;
+                    rims.push(end);
                     let faces = past(body, rim, f.id());
                     if !faces.is_empty() {
                         beyond.push(Past { rim, level, faces });
@@ -975,7 +1010,7 @@ impl<'a> Walls<'a> {
         let mut eb = eb.map(|x| x.along((oc, zc), (o, z)));
         eb.sort_by(|x, y| x.level.total_cmp(&y.level));
         let ends = [ea, eb];
-        if steepest(&ends) > 1.0 && !(pa.is_empty() && pb.is_empty()) {
+        if ends.iter().flatten().any(|x| x.slanted) && !(pa.is_empty() && pb.is_empty()) {
             return Ok(None);
         }
         let reach = ops.coincidence(
@@ -1230,12 +1265,20 @@ impl<'a> Walls<'a> {
         }))
     }
 
+    /// A height both walls share over `p`, along the axis through `o` along `z`: no more than they do, of each
+    /// wall's ends as stored on one of its faces. Another face's rim is that end to rounding.
+    fn common(&self, axis: (Point3, Vec3), p: Point3) -> f64 {
+        let [[a0, a1], [b0, b1]] = self.ends.map(|w| w.map(|x| x.over(axis, p)));
+        (Ivl::from(a1.lo.min(b1.lo)) - Ivl::from(a0.hi.max(b0.hi))).lo
+    }
+
     /// The two lines the walls cross in, where that is their whole answer and each runs over
     /// the whole height they share there; `None` for any other, and where they share none.
     ///
     /// The height shared over a place is the least of two planes' heights less the greatest of two others', so between
     /// the lines it is no less than at the lower of the two. The lens stands off the plane through its lines by less than it is
-    /// thick, and the height changes over that by no more than two ends' slants make of it.
+    /// thick, and the height changes over that by no more than two ends' slants make of it. The height at each line is a proved
+    /// lower bound ([`Self::common`]): a pair not proved to share one is not decided.
     ///
     /// # Errors
     ///
@@ -1254,6 +1297,21 @@ impl<'a> Walls<'a> {
         let [ca, cb] = self.cylinders;
         let bulge = 2.0 * (steep * steep - 1.0).max(0.0).sqrt() * thickness(ca, cb);
         let slack = self.slack * steep;
+        // Where a slanted end and the other wall's are neither one plane nor clear of each other
+        // all over the lens, the lens ends on both, and which is its end changes inside it.
+        let [ra, rb] = self.cylinders.map(|c| c.radius().mm());
+        let r = ra.max(rb);
+        let clear = |lines: &[Line]| {
+            let [[a0, a1], [b0, b1]] = &self.ends;
+            [(a0, b0), (a1, b1)].into_iter().all(|(x, y)| {
+                let bar = self.reach * steep + bulge;
+                let past = |l: &Line| x.at(o, l.origin()) - y.at(o, l.origin());
+                !(x.slanted || y.slanted)
+                    || x.is(y, r, self.slack)
+                    || lines.iter().all(|l| past(l) > bar)
+                    || lines.iter().all(|l| past(l) < -bar)
+            })
+        };
         let mut lines = Vec::with_capacity(2);
         for f in &self.faces[0] {
             for g in &self.faces[1] {
@@ -1286,7 +1344,7 @@ impl<'a> Walls<'a> {
                     let [lo, hi] = shared(&self.ends, o, l.origin());
                     let whole = tips[0].min(tips[1]) <= lo + slack
                         && tips[0].max(tips[1]) >= hi - slack
-                        && hi - lo > self.reach + bulge;
+                        && self.common((o, z), l.origin()) > self.reach + bulge + 2.0 * slack;
                     if c.contact != Contact::Transversal || !whole {
                         return Ok(None);
                     }
@@ -1294,7 +1352,7 @@ impl<'a> Walls<'a> {
                 }
             }
         }
-        Ok(<[Line; 2]>::try_from(lines).ok())
+        Ok(<[Line; 2]>::try_from(lines).ok().filter(|l| clear(l)))
     }
 }
 
@@ -1378,12 +1436,16 @@ impl<'a> Leaning<'a> {
         let [ca, cb] = self.cylinders;
         let slack = rounding(ca, cb, self.at);
         budget.charge(scan(ops))?;
-        let (Some((fa, h, _)), Some((fb, k, _))) = (
+        let (Some((fa, ea, _)), Some((fb, eb, _))) = (
             wall_faces(ops.a, ca, self.at),
             wall_faces(ops.b, cb, self.at),
         ) else {
             return Ok(None);
         };
+        if ea.iter().chain(&eb).any(|x| x.slanted) {
+            return Ok(None);
+        }
+        let [h, k] = [ea, eb].map(|w| w.map(|x| x.level));
         let (o, z) = (ca.frame().origin(), ca.frame().z().as_vec());
         let (oc, zc) = (cb.frame().origin(), cb.frame().z().as_vec());
         let k = k.map(|h| (oc + zc * h - o).dot(z));
