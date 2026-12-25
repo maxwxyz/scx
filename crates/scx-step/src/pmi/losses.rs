@@ -14,7 +14,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
 use super::{
-    COMPOSITES, Limits, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone,
+    COMPOSITES, FileLimits, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -760,7 +760,7 @@ impl Reader<'_> {
             return;
         }
         let (low, high) = match (nominal, self.limits(id)) {
-            (Some(n), Ok(Some(Limits::Deviations { upper, lower }))) => {
+            (Some(n), Ok(Some(FileLimits::Deviations { upper, lower }))) => {
                 (Some(n + lower), Some(n + upper))
             }
             _ => (None, None),
@@ -953,5 +953,33 @@ END-ISO-10303-21;
         let (value, label, is_angle) = Reader::new(&ex).measure(2).unwrap();
         assert_eq!((value, label.len(), is_angle), (25.0, text.len(), false));
         assert_eq!(label.as_ptr(), text.as_ptr());
+    }
+
+    /// Many dimensions share a fit whose class may be long: comparing their limits takes the
+    /// class from the file and no copy of it.
+    #[test]
+    fn the_class_of_a_fit_is_the_files_own_text() {
+        let file = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=LIMITS_AND_FITS('H','hole','7','');
+#2=PLUS_MINUS_TOLERANCE(#1,#3);
+#3=DIMENSIONAL_SIZE(#4,'diameter');
+#4=SHAPE_ASPECT('',$,$,.T.);
+ENDSEC;
+END-ISO-10303-21;
+";
+        let ex = scx_p21::parse(file).unwrap().exchange;
+        let text = |k: usize| ex.get(1).unwrap().params()[k].as_str().unwrap();
+        let Ok(Some(FileLimits::Fit { deviation, grade })) = Reader::new(&ex).limits(3) else {
+            panic!("the fit is not read");
+        };
+        assert_eq!((deviation, grade), ("H", "7"));
+        assert_eq!(deviation.as_ptr(), text(0).as_ptr());
+        assert_eq!(grade.as_ptr(), text(2).as_ptr());
     }
 }

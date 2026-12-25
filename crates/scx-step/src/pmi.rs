@@ -1159,6 +1159,25 @@ fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
     }
 }
 
+/// [`Limits`] with the class of a fit in the file's own text, which may be long and which many
+/// dimensions may share.
+enum FileLimits<'a> {
+    Deviations { upper: f64, lower: f64 },
+    Fit { deviation: &'a str, grade: &'a str },
+}
+
+impl From<FileLimits<'_>> for Limits {
+    fn from(limits: FileLimits<'_>) -> Self {
+        match limits {
+            FileLimits::Deviations { upper, lower } => Self::Deviations { upper, lower },
+            FileLimits::Fit { deviation, grade } => Self::Fit {
+                deviation: deviation.to_owned(),
+                grade: grade.to_owned(),
+            },
+        }
+    }
+}
+
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
@@ -1778,7 +1797,7 @@ impl<'a> Reader<'a> {
             }
         }
         let value = value.ok_or(Skip::NoValue)?;
-        let limits = self.limits(id)?;
+        let limits = self.limits(id)?.map(Limits::from);
         Ok((
             shape,
             Dimension {
@@ -1794,7 +1813,7 @@ impl<'a> Reader<'a> {
 
     /// How the dimension `id` is toleranced: a `TOLERANCE_VALUE` holds deviations from the
     /// nominal value, not limits (RP 4.1 §5.2.3).
-    fn limits(&self, id: u64) -> Why<Option<Limits>> {
+    fn limits(&self, id: u64) -> Why<Option<FileLimits<'a>>> {
         let mut limits = None;
         for range in self.ranges.get(&id).map_or(&[][..], Vec::as_slice) {
             let x = self.get(*range)?;
@@ -1808,14 +1827,14 @@ impl<'a> Reader<'a> {
                             .and_then(|l| self.measure(l))
                             .map(|m| m.0)
                     };
-                    Limits::Deviations {
+                    FileLimits::Deviations {
                         lower: limit(0)?,
                         upper: limit(1)?,
                     }
                 }
                 "LIMITS_AND_FITS" => {
-                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("").to_owned();
-                    Limits::Fit {
+                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("");
+                    FileLimits::Fit {
                         deviation: word(0),
                         grade: word(2),
                     }
