@@ -85,6 +85,7 @@ On 7f9b56d8, which is on #492 at b761c2d6:
 
 - `cargo metadata --locked` for the workspace and for `crates/scx-lab`, `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`: passed.
 - The whole tests of `scx-step`, `scx-p21`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the 33 NIST files: 1,485 passed, 0 failed, 9 not run (those the crates mark as ignored). The long ones of `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
+- The cases of `scx-difftest` for STEP files, their replays and recorded calls (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`): 29 passed, 0 failed.
 - Time of `scx_step::read` for 98,051 instances of parts, before and after: 24 ms and 22 to 27 ms.
 
 The answers before and after were compared on 341bf7b5. The commit after it changes only how four expressions are written, for clippy.
