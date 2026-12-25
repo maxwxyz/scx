@@ -144,6 +144,45 @@ mod tests {
         assert!(tail < -68.9, "{tail}");
     }
 
+    /// `e^(-a^2) G(a)` is within half of [`TAIL_ERR`] of `erfc a` at 512 bits, the subnormal
+    /// results included.
+    #[test]
+    fn the_product_is_within_half_its_radius() {
+        let mut rng = Rng::new(0x533);
+        let mut most = 0.0f64;
+        for i in 0..1500 {
+            let top = if i % 2 == 0 { 3.0 } else { ZERO };
+            let a = uniform(&mut rng, SERIES, top);
+            let (p, e) = two_prod(a, a);
+            let (gauss, m) = exp_core(-p, -e);
+            let (h, l) = dd::mul(gauss, scaled(a));
+            let got = Big::from_f64(h, 8).add(Big::from_f64(l, 8));
+            let want = accurate::erfc_big(a, 8).mul_pow2(-i64::from(m));
+            let off = got.sub(want).div(want).to_f64().abs();
+            most = most.max(off / TAIL_ERR);
+        }
+        println!("of the radius: {most:.3}");
+        assert!(most <= 0.5, "{most}");
+    }
+
+    /// `erf`'s series, recomputed at 512 bits: `c_k = 2/sqrt(pi) (-1)^k / (k! (2k + 1))`.
+    #[test]
+    fn the_series_of_erf_is_its_taylor_series() {
+        let mut over_factorial = accurate::two_over_sqrt_pi(8);
+        for k in 0..ERF.len() + ERF_TAIL.len() {
+            if k > 0 {
+                over_factorial = over_factorial.div_small(k as u64).neg();
+            }
+            let c = over_factorial.div_small(2 * k as u64 + 1);
+            let hi = c.to_f64();
+            if let Some(&pair) = ERF.get(k) {
+                assert_eq!(pair, (hi, c.sub(Big::from_f64(hi, 8)).to_f64()), "{k}");
+            } else {
+                assert_eq!(ERF_TAIL[k - ERF.len()], hi, "{k}");
+            }
+        }
+    }
+
     /// Every row of the table is the Taylor series at its centre, recomputed at 512 bits:
     /// `g_1 = 2 c g_0 - 2/sqrt(pi)` and `(k + 1) g_(k+1) = 2 c g_k + 2 g_(k-1)`, from
     /// `G' = 2 x G - 2/sqrt(pi)`.

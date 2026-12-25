@@ -539,7 +539,8 @@ pub(super) const TWO_OVER_PI_BITS: [u64; 28] = [
 ];
 
 // The tables of `erfc` and `ln_gamma`, generated once with Python's `mpmath` at 160 digits (its
-// `erfc`, `zeta` and `euler`), rounded as the others are.
+// `erfc`, `zeta` and `euler`), rounded as the others are. The tests of `erf` and `gamma` compute
+// every entry again in `Big`, from the definitions, and compare the bits.
 /// The Taylor coefficients of `e^(x^2) erfc x` at the centre `c` of each quarter of a binade
 /// from 1/2 to 28 (`c = 9/16, 11/16, ...`): those of `h^0` to `h^5` as (high, low), then those
 /// of `h^6` to `h^22`.

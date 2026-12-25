@@ -57,7 +57,8 @@ pub(super) fn ln_gamma(x: f64) -> f64 {
         return stirling(x);
     }
     if x > -0.5 {
-        return below_16(x);
+        let (h, l, err) = below_16(x);
+        return round_ball_or(h, l, err, || accurate::ln_gamma(x));
     }
     accurate::ln_gamma(x)
 }
@@ -76,13 +77,14 @@ fn series(z: f64) -> (f64, f64) {
 }
 
 /// `ln |Gamma(x)|` for `-1/2 < x < 16` but 0, 1 and 2: `ln Gamma(2 + z)` and the logarithms of the
-/// factors between, `z` exact in each case. The error is stated absolutely, from each
-/// part's size, so what cancels between the parts is counted.
-fn below_16(x: f64) -> f64 {
+/// factors between, `z` exact in each case: the value as a double-double, and the rounding
+/// test's radius. That is absolute, from each part's size, so what cancels between the parts
+/// is counted.
+fn below_16(x: f64) -> (f64, f64, f64) {
     let of = |z: f64| dd::mul(series(z), (z, 0.0));
     if (1.5..2.5).contains(&x) {
         let (h, l) = of(x - 2.0);
-        return round_or(h, l, SERIES_ERR, || accurate::ln_gamma(x));
+        return (h, l, SERIES_ERR * h.abs());
     }
     let (s, a, b, b_err);
     if x < 0.5 {
@@ -118,25 +120,32 @@ fn below_16(x: f64) -> f64 {
         + ln_radius(a.0)
         + b_err
         + PARTS_ERR * (s.0.abs() + a.0.abs() + b.0.abs());
-    round_ball_or(h, l, err, || accurate::ln_gamma(x))
+    (h, l, err)
 }
 
 fn neg((h, l): (f64, f64)) -> (f64, f64) {
     (-h, -l)
 }
 
-/// `ln Gamma(x)` for `16 <= x < 2^1015`:
-/// `(x - 1/2) (ln x - 1) + (ln(2 pi) - 1)/2 + 1/(12 x) - 1/(360 x^3) + ...`, eight terms of the
-/// series, the first of them in double-double. The first term left out, `43867/(244188 x^17)`,
-/// bounds the rest.
+/// `ln Gamma(x)` for `16 <= x < 2^1015`, rounded.
 fn stirling(x: f64) -> f64 {
-    let u = dd::add(ln_dd(x), (-1.0, 0.0));
     let accurate = || accurate::ln_gamma(x);
     if x >= LARGE {
         // The other terms are below 2^-890 of this one.
+        let u = dd::add(ln_dd(x), (-1.0, 0.0));
         let (h, l) = dd::mul(u, (x * dd::pow2(-DOWN), 0.0));
         return round_scaled_or(h, l, STIRLING_ERR, DOWN, accurate);
     }
+    let (h, l) = stirling_sum(x);
+    round_or(h, l, STIRLING_ERR, accurate)
+}
+
+/// `ln Gamma(x)` for `16 <= x < 2^900`, within half of [`STIRLING_ERR`]:
+/// `(x - 1/2) (ln x - 1) + (ln(2 pi) - 1)/2 + 1/(12 x) - 1/(360 x^3) + ...`, eight terms of the
+/// series, the first of them in double-double. The first term left out, `43867/(244188 x^17)`,
+/// bounds the rest.
+fn stirling_sum(x: f64) -> (f64, f64) {
+    let u = dd::add(ln_dd(x), (-1.0, 0.0));
     let main = dd::mul(u, two_sum(x, -0.5));
     let w = dd::recip((x, 0.0));
     let t = w.0 * w.0;
@@ -147,8 +156,7 @@ fn stirling(x: f64) -> f64 {
                     + t * (-691.0 / 360_360.0 + t * (1.0 / 156.0 + t * (-3617.0 / 122_400.0))))));
     let first = dd::mul(TWELFTH, w);
     let small = dd::add(HALF_LN_2PI_LESS_HALF, (first.0, first.1 + w.0 * t * rest));
-    let (h, l) = dd::add(main, small);
-    round_or(h, l, STIRLING_ERR, accurate)
+    dd::add(main, small)
 }
 
 #[cfg(test)]
@@ -180,5 +188,122 @@ mod tests {
         }
         println!("ln Gamma(2 + z) 2^{most:.2}");
         assert!(most < -70.5, "{most}");
+    }
+
+    /// Each double-double value is within half of its rounding test's radius of the value at
+    /// 512 bits: what the test needs, and random inputs alone would not show, as few lie near
+    /// a halfway point.
+    #[test]
+    fn the_sums_are_within_half_their_radii() {
+        let mut rng = Rng::new(0x533);
+        let (mut below, mut above) = (0.0f64, 0.0f64);
+        let of_radius = |(h, l): (f64, f64), radius: f64, x: f64| {
+            let got = Big::from_f64(h, 8).add(Big::from_f64(l, 8));
+            let off = got.sub(accurate::ln_gamma_big(x, 8)).to_f64().abs();
+            off / radius
+        };
+        for i in 0..600 {
+            let near = dd::pow2(-(i % 50)) * uniform(&mut rng, -0.5, 0.5);
+            for x in [uniform(&mut rng, -0.5, 16.0), 1.0 + near, 2.0 + near, near] {
+                if x != 0.0 && x != 1.0 && x != 2.0 {
+                    let (h, l, radius) = below_16(x);
+                    below = below.max(of_radius((h, l), radius, x));
+                }
+            }
+            let far = dd::pow2(4 + (7 * i) % 896) * uniform(&mut rng, 1.0, 2.0);
+            for x in [uniform(&mut rng, 16.0, 40.0), far] {
+                let (h, l) = stirling_sum(x);
+                above = above.max(of_radius((h, l), STIRLING_ERR * h.abs(), x));
+            }
+        }
+        println!("of the radius: below 16 {below:.3}, from 16 {above:.3}");
+        assert!(below <= 0.5 && above <= 0.5, "{below} {above}");
+    }
+
+    /// Where the sums of [`zeta_less_one`] and [`euler`] stop and the Euler-Maclaurin formula
+    /// takes over, and the Bernoulli numbers `B_2` to `B_20` it uses: the first term left out
+    /// is below `2^-160` of the result.
+    const N: u64 = 256;
+    const BERNOULLI: [(u64, u64); 10] = [
+        (1, 6),
+        (1, 30),
+        (1, 42),
+        (1, 30),
+        (5, 66),
+        (691, 2730),
+        (7, 6),
+        (3617, 510),
+        (43867, 798),
+        (174_611, 330),
+    ];
+
+    /// `|B_2j|`, negated for an even `j`, at 512 bits.
+    fn bernoulli(j: usize) -> Big {
+        let (n, d) = BERNOULLI[j - 1];
+        Big::from_u64(n, 8)
+            .div_small(d)
+            .with_sign(j.is_multiple_of(2))
+    }
+
+    /// `k^-n` at 512 bits.
+    fn inverse_power(k: u64, n: u64) -> Big {
+        (0..n).fold(accurate::one(8), |v, _| v.div_small(k))
+    }
+
+    /// `zeta(n) - 1 = 2^-n + 3^-n + ...`.
+    fn zeta_less_one(n: u64) -> Big {
+        let mut sum = (2..N).fold(Big::zero(8), |s, k| s.add(inverse_power(k, n)));
+        sum = sum.add(inverse_power(N, n - 1).div_small(n - 1));
+        sum = sum.add(inverse_power(N, n).mul_pow2(-1));
+        // n (n + 1) ... (n + 2j - 2) / (2j)! N^(1 - n - 2j)
+        let mut factor = inverse_power(N, n + 1).mul_small(n).mul_pow2(-1);
+        for j in 1..=BERNOULLI.len() {
+            sum = sum.add(factor.mul(bernoulli(j)));
+            let (j, two_j) = (j as u64, 2 * j as u64);
+            factor = factor.mul_small(n + two_j - 1).mul_small(n + two_j);
+            factor = factor.div_small(two_j + 1).div_small(2 * (j + 1));
+            factor = factor.div_small(N).div_small(N);
+        }
+        sum
+    }
+
+    /// Euler's constant: `1 + 1/2 + ... + 1/(N - 1) + 1/(2 N) - ln N + B_2/(2 N^2) + ...`.
+    fn euler() -> Big {
+        let mut sum = (1..N).fold(Big::zero(8), |s, k| s.add(inverse_power(k, 1)));
+        sum = sum.add(inverse_power(N, 1).mul_pow2(-1));
+        sum = sum.sub(accurate::ln_big(N as f64, 8));
+        for j in 1..=BERNOULLI.len() {
+            let two_j = 2 * j as u64;
+            sum = sum.add(bernoulli(j).mul(inverse_power(N, two_j)).div_small(two_j));
+        }
+        sum
+    }
+
+    /// The tables, recomputed at 512 bits: `1 - gamma`, `(-1)^n (zeta(n) - 1) / n` for `n` from
+    /// 2, and `ln(2 pi)/2 - 1/2 = ln Gamma(1/2) + ln(2)/2 - 1/2`, as `Gamma(1/2) = sqrt(pi)`.
+    #[test]
+    fn the_tables_are_what_they_say() {
+        let pair = |v: Big| {
+            let hi = v.to_f64();
+            (hi, v.sub(Big::from_f64(hi, 8)).to_f64())
+        };
+        let one = accurate::one(8);
+        for i in 0..LN_GAMMA_2.len() + LN_GAMMA_2_TAIL.len() {
+            let n = i as u64 + 1;
+            let want = if i == 0 {
+                one.sub(euler())
+            } else {
+                zeta_less_one(n).div_small(n).with_sign(n % 2 == 1)
+            };
+            if let Some(&got) = LN_GAMMA_2.get(i) {
+                assert_eq!(got, pair(want), "{i}");
+            } else {
+                assert_eq!(LN_GAMMA_2_TAIL[i - LN_GAMMA_2.len()], want.to_f64(), "{i}");
+            }
+        }
+        let half_ln_pi = accurate::ln_gamma_big(0.5, 8);
+        let half_ln_2 = accurate::ln_big(2.0, 8).mul_pow2(-1);
+        let want = half_ln_pi.add(half_ln_2).sub(one.mul_pow2(-1));
+        assert_eq!(HALF_LN_2PI_LESS_HALF, pair(want));
     }
 }

@@ -190,7 +190,12 @@ macro_rules! worst {
                     .unwrap_or_else(|e| panic!("{name}.wc: {e}"));
                 // every file runs; the failures are listed at the end
                 match std::panic::catch_unwind(|| check(name, &text)) {
-                    Ok(o) => eprintln!("{name}: {o:?}"),
+                    Ok(o) => {
+                        eprintln!("{name}: {o:?}");
+                        if o.misrounded > 0 {
+                            failed.push(name);
+                        }
+                    }
                     Err(_) => failed.push(name),
                 }
             }

@@ -143,7 +143,8 @@ Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `
 Special values: `erfc` is 1 up to `2^-55` in size, 2 below -6 and 0 above 27.3. `ln_gamma` is `+inf` at
 zero, at the negative integers and at both infinities, `+0` at 1 and 2, and `+inf` from `2^1015`.
 
-The tables come from `mpmath` at 160 digits. CORE-MATH's code was not used; its worst cases are
+The tables come from `mpmath` at 160 digits; tests in `erf.rs` and `gamma.rs` compute every entry
+again from its definition at 512 bits and compare the bits. CORE-MATH's code was not used; its worst cases are
 (`tests/data/core-math/erfc.wc` and `lgamma.wc`).
 
 ### 4.3 `sin`, `cos`, `sin_cos`, `tan`
@@ -259,7 +260,9 @@ argument that midpoints cannot occur, or an exact decision.
   `2^-118.05`, and in 61 below zero. The 192-bit rung resolves `2^-119` for `erfc` and `2^-143` for
   `ln_gamma` (of `max(|v|, 1)`), the last rung `2^-439` and `2^-463`. So each value is proved by its
   own rounding test, and that the ladder always ends in one rests on that search. If no rung decided,
-  the 512-bit value would be rounded as it is; no input known does that.
+  the 512-bit value would be rounded as it is (`big::undecided`): the ladder has two rungs and never
+  goes on, and the result is one of the two doubles beside the true value, the same on every
+  platform. No input known does that.
 
 ## 6. Cost
 

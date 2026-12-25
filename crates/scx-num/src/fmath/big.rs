@@ -423,7 +423,8 @@ pub(super) fn ziv_abs(ladder: &[usize], c: i64, f: impl Fn(usize) -> Big) -> f64
     climb(ladder, |v| round_ball_abs(v, c), f)
 }
 
-/// `f(p)` at each precision of `ladder` until `test` decides it, else the last one rounded.
+/// `f(p)` at each precision of `ladder` until `test` decides it, else [`undecided`]: at most
+/// one evaluation a precision.
 fn climb(ladder: &[usize], test: impl Fn(&Big) -> Option<f64>, f: impl Fn(usize) -> Big) -> f64 {
     let mut last = Big::zero(1);
     for &p in ladder {
@@ -432,6 +433,18 @@ fn climb(ladder: &[usize], test: impl Fn(&Big) -> Option<f64>, f: impl Fn(usize)
             return r;
         }
     }
+    undecided(last)
+}
+
+/// The result where no precision decided: the most precise value, rounded. The true value and
+/// `last` then lie within the last radius (about `2^-440` of the value) of a halfway point, so
+/// this is one of the two doubles next to it, at worst the neighbour of the correct one, and
+/// the same one on every platform.
+///
+/// For most functions a theorem or an exact check keeps every input from here. For `erfc` and
+/// `ln_gamma` only a search for the nearest cases does (research note 70, section 5).
+#[cold]
+fn undecided(last: Big) -> f64 {
     last.to_f64()
 }
 
@@ -501,5 +514,23 @@ mod tests {
         assert_eq!(round_ball_abs(&up.mul_pow2(-140), 8), None);
         assert!(round_ball(&up.mul_pow2(-140), 8).is_some());
         assert_eq!(round_ball_abs(&Big::zero(3), 8), None);
+    }
+
+    /// A value no precision decides (a halfway point) ends after one evaluation at each, as
+    /// one of the two doubles beside it.
+    #[test]
+    fn an_undecided_value_ends_beside_its_halfway_point() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let half_ulp = f64::EPSILON / 2.0;
+        let calls = core::sync::atomic::AtomicUsize::new(0);
+        for run in [ziv_on, ziv_abs] {
+            calls.store(0, Relaxed);
+            let r = run(&LADDER, 8, |p| {
+                calls.fetch_add(1, Relaxed);
+                Big::from_u64(1, p).add(Big::from_f64(half_ulp, p))
+            });
+            assert_eq!(calls.load(Relaxed), LADDER.len());
+            assert!(r == 1.0 || r == 1.0f64.next_up(), "{r:e}");
+        }
     }
 }

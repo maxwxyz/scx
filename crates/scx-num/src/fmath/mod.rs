@@ -59,7 +59,8 @@
 //! us says so: that the accurate phase always reaches a decision rests on CORE-MATH's search for
 //! the nearest cases. For `erfc` that is `2^-113` of the value away, where the phase resolves
 //! `2^-439`; for `ln_gamma` `2^-118`, where it resolves `2^-463` of `max(|v|, 1)`. Each result
-//! it decides is proved by its own rounding test.
+//! it decides is proved by its own rounding test. An input nearer than that, if there is one,
+//! still ends after the 512 bits, with one of the two doubles beside its true value.
 //!
 //! `tests/fmath_worst.rs` keeps that, pinning each function's misround count at 0, and
 //! `tests/fmath.rs` holds random inputs and a table of hard
@@ -167,6 +168,10 @@ pub fn ln_1p(x: f64) -> f64 {
 /// distribution past `z` standard deviations. It keeps its relative accuracy where it is
 /// tiny (`1 - erf(x)` in doubles is 0 from about 5.9 on); it is subnormal from about 26.55
 /// and 0 from about 27.23.
+///
+/// Correctly rounded wherever the rounding test decides, which is every input known; if one
+/// exists that it does not, the result is one of the two doubles beside the true value (see
+/// the module's notes on accuracy).
 #[inline]
 #[must_use]
 pub fn erfc(x: f64) -> f64 {
@@ -177,7 +182,9 @@ pub fn erfc(x: f64) -> f64 {
 /// `ln_gamma(n + 1)` is `ln(n!)`. The sign of `Gamma(x)`, which is negative between -1 and 0,
 /// -3 and -2 and so on, is not part of the result.
 ///
-/// Infinite at the poles (zero and the negative integers), as C99's `lgamma`.
+/// Infinite at the poles (zero and the negative integers), as C99's `lgamma`. Rounded as
+/// [`erfc`] is. Below -1/2 every call takes the multi-precision path, some hundred times
+/// slower.
 #[inline]
 #[must_use]
 pub fn ln_gamma(x: f64) -> f64 {
