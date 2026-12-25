@@ -411,6 +411,30 @@ fn points_that_do_not_read_leave_the_limit_to_the_next() {
 }
 
 #[test]
+fn a_list_too_far_out_in_one_unit_reads_in_a_smaller_one() {
+    // One list with a point at 1e8: 1e9 mm in centimetres is refused, 1e8 mm is not. The
+    // faces are read by their ids, so the one that is refused is first.
+    let centi = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));";
+    let data = loose(centi, "#20", "")
+        + "#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#6))\
+           REPRESENTATION_CONTEXT('',''));#6=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+           #91=TESSELLATED_SHAPE_REPRESENTATION('',(#21),#5);\
+           #20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+           #21=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+           #30=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,-100000000.,0.)));";
+    let got = read(&data).meshes;
+    assert_eq!(
+        got[0].mesh,
+        Err(TessellatedError::Malformed {
+            entity: 30,
+            what: Malformed::Coordinate
+        })
+    );
+    let points = &got[1].mesh.as_ref().unwrap().positions;
+    assert_eq!(points[2].to_array(), [0., -1e8, 0.]);
+}
+
+#[test]
 fn a_file_of_meshes_only_says_so() {
     let got = read(&loose(MM, "#10", &box_of_faces(|_| [0.; 3])));
     let said = &got.read.report.warnings;
