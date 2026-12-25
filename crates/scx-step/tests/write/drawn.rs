@@ -3,7 +3,7 @@
 //! `scx_step::callouts` and `scx_step::views`, checked in the file's own graph, refused piece by
 //! piece, and the drawings of the NIST files written once more.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::protocol::Ap242Edition;
 use scx_step::callouts::{
@@ -14,7 +14,7 @@ use scx_step::views::{self, Camera, Projection, Section, Setup, View as ViewRead
 use scx_step::write::drawn::{
     About, Callout, DrawnCause, Leader, LeaderTo, Piece, Placeholder, Plane, View,
 };
-use scx_step::write::{Drawn, Element, Need, Omitted};
+use scx_step::write::{Drawn, Element, FileNames, Need, Omitted, write_files};
 
 #[path = "../callouts/files.rs"]
 mod files;
@@ -515,13 +515,16 @@ fn drawn_pmi_reads_back_as_written() {
     );
 }
 
-/// The records the callouts of `read` are about, by their links, of the one part of `pmi`: each
-/// once.
-fn records(read: &callouts::Read, pmi: &Read) -> Vec<(String, Vec<Record>)> {
+/// The records the callouts of `read` are about, by their links, of the one part of the file:
+/// each once.
+fn records(
+    read: &callouts::Read,
+    by_entity: &BTreeMap<u64, (usize, Record)>,
+) -> Vec<(String, Vec<Record>)> {
     let of = |c: &callouts::Callout| {
-        let links = c.links.iter().flat_map(|l| pmi.records_of(l.definition));
+        let links = c.links.iter().filter_map(|l| by_entity.get(&l.definition));
         let mut out: Vec<Record> = Vec::new();
-        for (part, record) in links {
+        for &(part, record) in links {
             assert_eq!(part, 0);
             if !out.contains(&record) {
                 out.push(record);
@@ -554,7 +557,7 @@ fn callouts_keep_their_records_from_file_to_file() {
     let (ex, imp) = read_back(&w.into_parts().0.text);
     let (read, _) = back(&ex);
     let semantic = pmi::read(&ex);
-    let first = records(&read, &semantic);
+    let first = records(&read, &semantic.records());
     let part = &semantic.parts[0].pmi;
     let (_, original, _) = everything();
     let texts: Vec<Vec<String>> = first
@@ -574,39 +577,41 @@ fn callouts_keep_their_records_from_file_to_file() {
         assert_eq!(found, &want, "{name}");
     }
     // Once more, from what was read.
-    let (carried, left) = on_bodies(part, &imp.built);
-    let callouts = read
-        .callouts
-        .iter()
-        .zip(&first)
-        .map(|(c, (_, about))| Callout {
-            name: c.name.clone(),
-            plane: read
-                .planes
-                .iter()
-                .position(|p| Some(&p.entity) == c.planes.first())
-                .unwrap(),
-            drawings: c.drawings.clone(),
-            placeholder: None,
-            about: about
-                .iter()
-                .filter_map(|r| pmi::place_after(*r, &left))
-                .map(About::Record)
-                .collect(),
-            related: vec![],
-        });
+    let carried = on_bodies(&semantic, &imp.built).parts.remove(0);
+    // On the bodies the records have places of their own, and still their ids.
+    let ids = carried.ids.records();
+    let on_them = |c: &callouts::Callout| -> Vec<About> {
+        let found: Vec<Record> = c
+            .links
+            .iter()
+            .filter_map(|l| ids.get(&l.definition).copied())
+            .collect();
+        found.into_iter().map(About::Record).collect()
+    };
+    let callouts = read.callouts.iter().map(|c| Callout {
+        name: c.name.clone(),
+        plane: read
+            .planes
+            .iter()
+            .position(|p| Some(&p.entity) == c.planes.first())
+            .unwrap(),
+        drawings: c.drawings.clone(),
+        placeholder: None,
+        about: on_them(c),
+        related: vec![],
+    });
     let again = Drawn {
         callouts: callouts.collect(),
         views: vec![],
         ..given
     };
-    let w = put(&imp.built[0].body, carried, &third().drawing(again)).unwrap();
+    let w = put(&imp.built[0].body, carried.pmi, &third().drawing(again)).unwrap();
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
     let ex = w.into_parts().0.exchange;
     let (read, _) = back(&ex);
     let semantic = pmi::read(&ex);
     let part = &semantic.parts[0].pmi;
-    for ((name, now), was) in records(&read, &semantic).iter().zip(&texts) {
+    for ((name, now), was) in records(&read, &semantic.records()).iter().zip(&texts) {
         let now: Vec<String> = now.iter().map(|r| says(part, *r)).collect();
         assert_eq!(&now, was, "{name}");
     }
@@ -798,7 +803,8 @@ fn each_piece_needs_the_edition_it_came_with() {
     plain.views[1].default = false;
     let put =
         |drawn: &Drawn, opts: WriteOptions| put(&b, pmi.clone(), &opts.drawing(drawn.clone()));
-    let auto = WriteOptions::default;
+    // The validation properties of the records ask for the second edition themselves.
+    let auto = || WriteOptions::default().without_validation();
     let needs = |piece, first| Need {
         element: Element::Drawn { part: 0, piece },
         first,
@@ -897,7 +903,9 @@ fn a_callout_whose_record_is_left_out_stays_as_drawn() {
     both.name = "Both".into();
     drawn.callouts.push(both);
     drawn.views[0].callouts = (0..9).collect();
-    let opts = WriteOptions::default().drawing(drawn);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .drawing(drawn);
     let w = put(&b, pmi.clone(), &opts).unwrap();
     let gone = |piece| (piece, DrawnCause::RecordLeftOut);
     assert_eq!(
@@ -1180,6 +1188,81 @@ fn arcs_keep_their_turn_wherever_they_start() {
     )
     .unwrap();
     assert_eq!(left(&w.omitted), [(Piece::Callout(0), DrawnCause::Stroke)]);
+}
+
+/// Written in several files, a part's drawn PMI is in its own file and the assembly's in the
+/// structure file; what does not write is refused by the part's own index.
+#[test]
+fn drawn_pmi_goes_with_its_part_into_several_files() {
+    let b = block([0.0; 3], [8.0; 3]);
+    let child = |part| Child {
+        part,
+        placement: at([20.0, 0.0, 0.0]),
+        name: "",
+    };
+    let parts = [
+        Part {
+            name: "All",
+            children: vec![child(1), child(2)],
+            ..Part::default()
+        },
+        Part {
+            name: "Bare",
+            bodies: vec![Body::new("b", &b)],
+            ..Part::default()
+        },
+        Part {
+            name: "Drawn",
+            bodies: vec![Body::new("b", &b)],
+            ..Part::default()
+        },
+    ];
+    let drawn = |part, name: &str| Drawn {
+        part,
+        planes: vec![Plane {
+            name: String::new(),
+            at: at([0.0; 3]),
+            size: None,
+        }],
+        callouts: vec![plain(name, "note", vec![About::Part])],
+        views: vec![view(name, vec![0])],
+    };
+    let names = FileNames::of_parts("all.stp", &parts);
+    let opts = WriteOptions::default()
+        .drawing(drawn(0, "whole"))
+        .drawing(drawn(2, "part"));
+    let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let said = |w: Written| -> Vec<(String, String)> {
+        assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+        let (read, v) = back(&w.into_parts().0.exchange);
+        let names = read.callouts.iter().zip(&v.views);
+        names
+            .map(|(c, v)| (c.name.clone(), v.name.clone()))
+            .collect()
+    };
+    let one = |name: &str| vec![(name.to_owned(), name.to_owned())];
+    assert_eq!(said(files.structure), one("whole"));
+    let of_parts: Vec<_> = files
+        .parts
+        .into_iter()
+        .map(|p| (p.part, said(p.written)))
+        .collect();
+    assert_eq!(of_parts, [(1, vec![]), (2, one("part"))]);
+    let mut wrong = drawn(2, "part");
+    wrong.planes[0].size = Some([0.0, 1.0]);
+    let opts = WriteOptions::default().refusing_unwritable().drawing(wrong);
+    let e = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            WriteError::Drawn {
+                part: 2,
+                piece: Piece::Plane(0),
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }
 
 /// Callouts that are about nothing are still their part's, in a file of two parts that share its

@@ -22,8 +22,9 @@
 //! the same order as in editions 2, 3 and 4 (docs/research/100-step-pmi.md, "The editions of
 //! AP242"). One value is wider than its long form allows: the validation property of a tolerance
 //! or a size is a `PROPERTY_DEFINITION` on that record, and `definition` takes one only from
-//! edition 2 on (`characterized_item`). These properties are written in edition 1 as they always
-//! were and ask for no other; one of NIST's six edition 1 files (CTC 04) has them too.
+//! edition 2 on (`characterized_item`). So each such property is a need of its own
+//! ([`Element::Check`], [`Taken::need`]), beside its record's: with no edition named it takes the
+//! file to edition 2, and in edition 1 the record is written without it.
 
 use scx_p21::protocol::Ap242Edition;
 
@@ -34,6 +35,12 @@ use crate::pmi::Record;
 const NAME: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
 
 /// Which edition of AP242 a file is written in.
+///
+/// The validation properties of a tolerance or of an ordinary size (what it affects, RP 4.1
+/// §10.1.2) need edition 2, the record itself does not: a file with them is in edition 2 where
+/// none is named, and in edition 1 the record is written without them, each listed
+/// ([`Omitted::Check`](super::Omitted::Check)). Without validation properties
+/// ([`WriteOptions::validation`](super::WriteOptions::validation)) there are none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditionChoice {
@@ -64,6 +71,14 @@ pub enum Element {
         part: usize,
         /// The piece.
         piece: Piece,
+    },
+    /// The validation properties on a tolerance or an ordinary size itself (RP 4.1 §10.1.2),
+    /// which say what it affects; the record is [`Self::Pmi`].
+    Check {
+        /// The part.
+        part: usize,
+        /// The record in its PMI.
+        record: Record,
     },
 }
 
@@ -98,6 +113,7 @@ impl Needs {
             }
         };
         Taken {
+            named: matches!(choice, EditionChoice::Named(_)),
             edition,
             needs: self.0,
         }
@@ -108,6 +124,8 @@ impl Needs {
 #[derive(Debug)]
 pub(super) struct Taken {
     pub edition: Ap242Edition,
+    /// Whether the caller named it: it stands then, whatever is needed.
+    named: bool,
     needs: Vec<Need>,
 }
 
@@ -115,6 +133,19 @@ impl Taken {
     /// Whether the file holds what `first` is the first edition to hold.
     pub fn holds(&self, first: Ap242Edition) -> bool {
         first <= self.edition
+    }
+
+    /// `element`, found once the records of the file were settled, needs `first`: takes the file
+    /// to that edition where none was named, and says whether the file holds it. A later edition
+    /// holds every record the one before did, so nothing settled changes.
+    pub fn need(&mut self, element: Element, first: Ap242Edition) -> bool {
+        if !self.named {
+            self.edition = self.edition.max(first);
+        }
+        if first > Ap242Edition::First {
+            self.needs.push(Need { element, first });
+        }
+        self.holds(first)
     }
 
     /// What is in the file that edition 1 does not hold: `left_out` says what is not in it,

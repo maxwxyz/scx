@@ -3,7 +3,7 @@
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
 common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4); slice 6 (area-step-pmi-3-4) the
-part-level validation properties. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+part-level validation properties; slice 12 (12-24) names what the reader does not keep. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -19,14 +19,16 @@ ruled (12-09) that this code may come into scx. It is ported here.
 
 - **scx-step** (`scx_step::pmi` and the writer's `write/pmi.rs`): all generic AP242 semantic PMI
   entity writing and reading. This is the whole port.
-- **scx-pmi-model** (12-24, scx issue 423): the records themselves (`Pmi`, `Datum`, `Dimension`,
-  `Tolerance`, `Target`, `Standard`, their parts and `Count`) as plain data, a base crate on
-  scx-num alone, so an application can hold them without linking the STEP and topology crates.
-  Each group of fields has a module of its own. `scx_step::pmi` re-exports them, so its paths are
-  unchanged. `On`, `Item` and `FileItem` stay in scx-step: they name a body's or a file's faces.
 - **No new helper crate.** Nothing in the port is special to SolidCraft. Finding the like holes of
   a counted diameter and measuring a dimension's current value both stay in SolidCraft. If they
   ever come into scx, they belong in a body-query crate (scx-bodyq), not in a STEP crate.
+- **The records in modules of their own** (12-25, PR #445, scx issue 423): `pmi/datum.rs`, `tolerance.rs`,
+  `dimension.rs`, `target.rs`, `standard.rs` and `part.rs` (`Pmi`, `Record`) hold them as plain data on
+  scx-num alone; `scx_step::pmi` re-exports them, so every path is as before. The modules are private, and
+  the lookups from an AP242 word to a value stay inside the crate. The PR made them a base crate,
+  `scx-pmi-model`. D141 (issue 436): modules until a format other than STEP reads or writes PMI. For that
+  move: `Count` and `Pmi::counts` are in `pmi/counts.rs` beside the reader of a file's counts, and the word
+  lookups (`of`, `word`) become public. `On`, `Item`, `FileItem` and what `read` gives stay with STEP.
 - **SolidCraft** (`crates/io` `step_pmi`): the mapping from an annotation to a `Pmi` record, and
   back.
 
@@ -38,7 +40,7 @@ ruled (12-09) that this code may come into scx. It is ported here.
     writes nothing and adds no work beyond one emptiness check per part.
   - `read(&Exchange)` gives each part's `Pmi<FileItem>`, keyed by the file's own entity ids. It
     lists what it skipped as typed `Skip`s.
-  - `on_bodies(&pmi, &import.built)` carries the read PMI onto the imported bodies through
+  - `on_bodies(&read, &import.built)` (one part's `Pmi` before slice 12) carries the read PMI onto the imported bodies through
     `Built::faces/edges/vertices`. This replaces SolidCraft's geometric matching of edges and
     vertices, which was there only because solidcore's import gave no edge or vertex map.
 - **Typed limits.** Deviations and an ISO 286 fit are one `Limits` enum, so a dimension cannot
@@ -252,6 +254,40 @@ standards and none: contexts, documents, document types and equivalences checked
 graph, each part read back) and `nist_files_read_the_standard_they_apply` (stc_07 reads
 `Asme2009`, ftc_10 none).
 
+## Persistent identifiers (12-24, #429)
+
+Read from the CAx-IF practice *Persistent IDs for Design Iteration and Downstream Exchange* 1.8 and
+the published edition 4 long form (ISO/TS 10303-442 ed-7, `mim_lf.exp`), which differs from the
+practice's listing: `uuid_relationship` has four attributes (no `tree_root`), and its WR4 forbids
+relationships that lead back to where they start.
+
+- **Reading (`scx_step::ids`).** `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE` with the file entities
+  they stand on, sets and ordered lists alike, and `UUID_RELATIONSHIP` as the file gives it. The
+  kind is the entity's, not the version digit in the text: §4.3.5.1's examples from three systems
+  disagree with the digit, and §4.3.2.2 says to pass over the schema's rule on it.
+- **Where the practice puts them.** A product on the `PRODUCT_DEFINITION_SHAPE` and a version on the
+  `PRODUCT_DEFINITION` (§4.3.1), supplemental geometry on the `SHAPE_ASPECT` that names it
+  (Figure 10), a user-defined attribute on its `PROPERTY_DEFINITION` (Figure 11).
+- **PMI.** The file's entities stand beside the records, in `PartPmi::ids` and `PartOnBodies::ids`
+  (`RecordIds`), and not on them: a record is also what an application makes, and one that is made
+  has no entity. `RecordIds::records` gives the record of each entity, which joins an identifier
+  with it. A frame below another leads to the whole tolerance, and the `DATUM` of a size that is
+  its own datum feature to the size. `on_bodies` takes the ids of the records it leaves out along
+  with them, so the places of the others stay right.
+- **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
+  `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
+- **Said in a note:** text that is no UUID, a missing entity, something named that is no entity, a
+  UUID held twice, an unknown role, an entity of a kind that no reading here has a place for (it is
+  given as `FileTarget::Other`), an entity of UUIDs without a reading, and what an attribute holds
+  beyond its UUID and items (an approximate location).
+- **On the bodies.** `ids::on_bodies` holds the places of each face and edge once, and
+  `OnBodies::of` gives those of one identifier. A list for each identifier would grow with the
+  product of the identifiers on a face and the bodies that share it.
+- **What an import names as unused** no longer has `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE`, as
+  this reader takes them. `ID_ATTRIBUTE` and the hash-based one stay there.
+- **Not tested:** no public file we know of holds a UUID, and there is no writer yet (#465), so the
+  tests splice identifiers into files scx writes or write their own.
+
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 
 When the write asks for validation properties (`WriteOptions::validation`, on by default), a part
@@ -427,86 +463,6 @@ Test: `a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_
 the origin and on one turned and moved off it. Two of the pin's faults in the same writer are in the
 catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 
-## Slice 12: the PMI a file draws (12-24, #426)
-
-`scx_step::callouts` reads the graphic presentation RP 4.1 §7-9 describes, beside the semantic
-records of `scx_step::pmi`: each callout (`DRAUGHTING_CALLOUT`, or in AP203 and AP214 files the
-annotation occurrence that stands for one), what it is drawn with, the annotation planes it lies
-on, its links and its placeholders. It is not on the import's path: a caller asks for it.
-
-- **What is drawn.** Polylines, circles, trimmed circles and lines and composite curves of them
-  (arcs stay arcs), the boundaries of filled areas, and tessellated line strips and triangles where
-  their placement puts them. Characters, symbols and pictures are not read (§7.1 puts them on
-  hold) and are listed.
-- **Links** name the PMI record, shape aspect, property or part by the file's entity id
-  (`Link::definition`). The items of a linked aspect come from the same walk `pmi::read` uses.
-- **To the record.** `pmi::read` keeps the entities each record comes from (`PartPmi::entities`), a
-  datum's `DATUM` and the frames of a composite tolerance too; `Read::records_of` finds the record a
-  link names. Of the NIST files' links to dimensions, tolerances, datums and targets 976 find
-  theirs; 23 name one that is not read.
-- **To a component** (§9.3.4). `Read::paths` has the occurrences a `COMPONENT_PATH_SHAPE_ASPECT`
-  goes through, checked to lead from one to the next, and `Read::components` the instances of the
-  product tree they end at. No NIST file has one; the test is an assembly this crate writes.
-- **A callout's part** is the one its links lead to, else the one part whose shape its models map,
-  else the one part of its context.
-- **For a display** `Drawing::polylines` and `Drawing::areas` give lines and triangles within a
-  distance the caller chooses. Boundaries that cross are refused, not guessed.
-- **Figures** (§10.2.3.1-2). `callouts::figures` compares what a file states of each annotation
-  (lengths, areas, numbers, centres) with what is read. The NIST files state 1026; all agree but
-  the lengths and centres of ten callouts of ctc_05, which leave out what fills a leader's end.
-- **Placeholders** keep edition 3's leader lines with their symbols and faces.
-- **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
-- **Units of tessellated drawings.** Their coordinates are plain numbers (§8.2): the unit is that of
-  the `TESSELLATED_SHAPE_REPRESENTATION` that lists the occurrence or its set, else the model's.
-- **Bounds.** A file may name one curve, point list or aspect any number of times, so points,
-  triangles and items each have a budget for the whole read, asked before memory is taken. So have
-  the entries of the lists, a shared list counted before each walk, whatever comes of its entries.
-
-Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
-composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.
-
-**Census** (`tests/callouts/corpus.rs`, the 22 NIST files with PMI): every callout, plane,
-placeholder, leader line and link is read, against the files' entity counts. The drawings are
-checked against figures the files state: 223 numbers of segments (equal), 290 tessellated lengths
-and 41 areas (within 2e-5, the rounding of the files' coordinates), 20 polyline lengths of ctc_05
-(exact, but for the filling of ten leader ends that its writer leaves out). What the files get
-wrong and is read all the same: a line spacing of 0 (ctc_02, 17), a leader line of one point
-(stc_08, 14; the schema asks for two).
-
-## Slice 13: saved views (12-24, #426)
-
-`scx_step::views` reads the saved views of RP 4.1 §9.4 on the callouts of slice 12: a `View` is a
-camera and the `DRAUGHTING_MODEL` that lists it; a `Model` is what is shown (callouts,
-representations, components hidden or restyled here), with or without a camera, the global one
-marked.
-
-- **The name** is the `MODEL_GEOMETRIC_VIEW`'s, else the camera's; `Views::unique_names` follows
-  the practice's import rule (the model's name, then letters).
-- **Two setups of a camera.** AP242 files put the eye at the origin and look along +z. The AP203
-  files give no view plane distance and have z point to the viewer (ISO 10303-46). `Camera::looks`,
-  `up` and `right` answer for both; seen from the eye, x of the practice's system is to the left.
-- **A section leaves the side a plane's normal points to** (§9.4.3); unions, intersections and
-  nests of them are kept as they are. `View::keeps` answers for a point.
-- **`Views::shown`** gives the bodies and meshes each model shows as places in the product tree and
-  among the built bodies: those the mapped representations list; all of a part's where its own
-  shape is mapped and lists none (most NIST files), and an assembly's components (§9.4.2.3);
-  without what an override hides on its way through the assembly, or an `INVISIBILITY`. Of the NIST
-  files' 140 views 130 say what they show.
-- **`Views::unshown`** lists the callouts in no view: 61 in the NIST files.
-- **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
-  views and annotations, the scale, and the camera's mapping.
-- **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the
-  overrides, the camera names and the stated figures have a budget too, as many models or
-  properties may name one.
-
-What the NIST files state, 141 counts, 39 scales and 33 mappings, is what is read, except:
-ctc_05 states 10 views and has 2, stc_09 13 and has 5; ftc_07 and stc_06 state the scale with the
-window's whole diagonal, twice the practice's figure (28 views). Two readings of the text were
-settled by the files: all 33 mappings are stated out of the view reference system, not into it as
-§10.2.2.3 says, and in three of the four files from the target instead of the eye; and an
-annotation given as a drawn callout and, of the same name, as a placeholder is one annotation
-(stc_06, stc_07).
-
 ## The editions of AP242 (12-24, #422)
 
 Which edition a file is in (the maintainers' decision of 12-24): with none named, the lowest that
@@ -534,19 +490,27 @@ four with the same attributes in the same order. Two attributes have a wider typ
 (`styled_item.styles` may be empty, `representation_relationship.rep_1` and `rep_2` may be a
 reference), which what is written fits as it did. The schemas' rules were not evaluated.
 
-**One value does not fit edition 1.** `property_definition.definition` is a
-`characterized_definition`, which takes in a `characterized_item`, and with it a tolerance or a
-`dimensional_size`, from edition 2 on. The validation property of one record (RP 4.1 §10.1.2) is
-written on just these, by default, in edition 1 too. It stays so: the files are as they were before
-there was a choice. Of NIST's six files that state edition 1, CTC 04 has 13 such properties and the
-others none. Whether they should ask for edition 2 is open; it would be one more need, and every
-file with a size or a tolerance and its validation properties would be in edition 2.
+**The check on one record needs edition 2** (Brett, D153, 12-25; PF8712). `property_definition.definition`
+is a `characterized_definition`, which takes in a `characterized_item`, and with it a tolerance or a
+`dimensional_size`, from edition 2 on; RP 4.1 §10.1.2 leaves both out for edition 1. The validation
+property of one record (what it affects) is written on just these, on a tolerance always, as it states
+the datum references even where there are none, and on a size or a pattern with a figure to state. So:
+- With no edition named, one such property takes the file to edition 2 (`Element::Check` in
+  `Written::needing`). Every file with a tolerance and validation properties is in edition 2 or later.
+- In edition 1, named, the record is written without it and the loss is listed (`Omitted::Check`,
+  `step_pmi_check_edition`). The strict option refuses the file.
+- The properties on a datum, a datum target, a location and a size that is a datum's feature are on
+  shape aspects or relationships of two, which edition 1 takes. They stay, as do the part's counts and
+  its volume and area.
+- Whether a size has a figure is measured before the file is begun (`write/pmi.rs`, `checks`), once.
 
 To come with a need of their own: persistent identifiers and composite layers (edition 4),
 placeholders for drawn PMI (edition 3) and the default view (edition 2).
 
-Tests: in `tests/write/edition.rs` a bare block and an assembly with every kind of PMI are in
-edition 1 with none named, and in the one that is; the four files of the assembly differ in those
+Tests: in `tests/write/edition.rs` a bare block, and an assembly with every kind of PMI and no
+validation properties, are in edition 1 with none named, and in the one that is; with these properties
+the assembly is in edition 2 (`a_check_on_a_tolerance_or_an_ordinary_size_needs_edition_2`, written and
+read back in both). Without them the four files of the assembly differ in those
 two lines only and `Protocol` reads the edition back; every entity in them is on the list read off
 edition 1; and with none named the file is byte for byte the one written at 3e3dc89396
 (`tests/data/plate_pmi.step`). `the_assembly_reads_back_as_given` reads that assembly back whole:
@@ -593,7 +557,194 @@ with the listed records taken out by hand, and the plan gives the same list. The
 together, and that a record which does not write asks for no edition, are in
 `src/write/edition/tests.rs`.
 
-## Slice 14: writing drawn PMI (12-24, #426)
+## Slice 12: what the reader does not keep is named (12-24, scx issue 421)
+
+A record that was read used to drop in silence what it has no field for: a projected zone, a
+free state, a statistical size. Nothing more is kept now, but the kinds of thing listed here are
+named where the reader leaves them out. What it still leaves out unsaid is at the end of this slice.
+The code is `pmi/losses.rs`.
+
+- **`Read::partial`.** One `Partial { entity, lost }` for each thing a record that was read does
+  not hold: the record's entity and a `Loss`, with the numbers where the file has some. `Loss` has
+  the tolerance's modifiers but Ⓜ/Ⓛ, projected and non-uniform zones, affected planes, the unit
+  basis, the disposition (Ⓤ) and the maximum tolerance; a datum reference's modifiers, with their
+  value; a dimension's notes; and `Entity`, for a record of a complex instance or a zone definition
+  that has no reading here (`RUNOUT_ZONE_DEFINITION`). One entry may have no record: two `DATUM`s
+  of a part with the same letters are a `DuplicateDatumLetters` also where neither has a datum
+  feature, so a caller cannot take every entry for one of a record.
+- **`Skipped::lost`.** The same of an entity that was skipped. In stc_07 the four tolerances with
+  its 8 projected zones are all skipped (a centre of several faces): the zones would be lost
+  with them. `Read::losses` gives both lists. An entry is a loss of a record and not an entity of
+  the file: a projected zone of two tolerances is two entries, and past a bound (below)
+  `Loss::More` stands for what is not listed. A count of entries is a count of the file's entities
+  only where neither happens, as in the NIST files, whose zones have one tolerance each.
+- **More skips.** `Skip::Kind` names a dimension or tolerance the reader has no record for:
+  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a simple
+  `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` or
+  `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`, a
+  `GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE`, a
+  `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
+  `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
+  `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
+- **Zone names (RP 4.1 Table 13).** `within a circle` and `within a cylinder` are Ø, `within a
+  sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
+  is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
+  are not of one width give a `Loss::NonUniformZone` instead: `non uniform` is `Zone::Unknown`,
+  the two between non-equidistant lines or surfaces are a width. A form whose
+  name is `unknown` or the empty string is `Zone::Unknown` with no entry, as the file says no more.
+  One whose name is not given (`$`), or a zone that leads to no form, is `Zone::Unknown` and a
+  `Loss::ZoneForm` with an empty name: the file should say which zone it is and does not. The
+  writer writes
+  `Zone::Unknown` as `unknown`.
+- **A range of values.** The limits a dimension states as values (`lower limit`, `upper limit`) are a
+  `Loss::ValueRange` unless its deviations give the same limits, to 1e-6 mm or radians. Deviations
+  that give others, a fit, or a tolerance the reader does not know leave them named. A length is
+  never the same as an angle. Of a limit stated more than once, each value that the deviations do not
+  give is an entry of its own, in any order of the set.
+- **Affected planes.** By the name or the description of the relationship, from the zone or the
+  toleranced feature to the plane, or from the plane to the zone.
+- **Tolerance principle.** Only the two names of RP 4.1 Table 5 are one (`Loss::TolerancePrinciple`).
+  Any other name of a dimension's value is a label, as CAD systems give their records, and no entry.
+- **Datums by entity.** `PartPmi::ids` has the file's `DATUM` of each datum, of each datum reference
+  frame by frame, and of each size and target that names one, in the order of the records. Two
+  datums of a part with the same letters are told apart by it, and the pair is one
+  `Loss::DuplicateDatumLetters`. The records themselves have letters alone: a record that is made
+  and not read has no entity, and an application holds the same records for both. A record that is
+  skipped or left out takes its ids with it; a reference whose datum is not there keeps its id, and
+  `DatumIds::datum` finds none for it, where the letters would find the other datum.
+- **`on_bodies`** takes the `Read` and gives an `OnBodies`: each part on the bodies with what was
+  left out of it, and both lists.
+- **One reading for each way of writing.** A datum, a datum system and its references, a value and
+  its notes, a location and the links between them have the same reading as a simple instance and
+  as a complex one, whose attributes are each in the record of their entity; the lists of RP 4.1
+  may be one member without a list. Of an id two `DATA` sections define, the first is meant.
+- **Not the same in each way of writing.** Two known deviations:
+  - A placed datum target. Its angle unit (the measure of a conversion) and its placement (the
+    `AXIS2_PLACEMENT_3D` with its point and directions) are read as simple instances only, so a
+    file that writes them complex has the target skipped. With every instance of the 17 NIST files
+    rewritten as a complex one, 17 identifiers put on placed targets no longer find their record:
+    15 for the angle unit, 2 for the placement. Every other identifier finds the same one.
+  - `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` and
+    `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`. A simple instance names no more than its own kind
+    and is a `Skip::Kind`. A complex one also names the location, the datum feature or the size it
+    is, and is read as that.
+- **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
+  two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
+  it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work
+  is bounded too: a read looks at 16 times as many members of the lists that records share, so
+  4000 tolerances on one zone of 4000 definitions are not 16 million looks.
+
+What the 17 AP242 files of NIST have of these kinds
+(`the_nist_files_say_what_the_records_do_not_hold` checks each file):
+
+| what | number | files |
+|---|---|---|
+| modifiers but Ⓜ/Ⓛ | 24: free state 14, tangent plane 6, separate requirement 2, statistical 2 | ftc_07, ftc_08, ftc_09, ftc_11, stc_07, stc_08 |
+| projected zones | 27 | ctc_04, ftc_07, ftc_09, ftc_10, stc_07, stc_09, stc_10 |
+| unit basis | 5 | ctc_03, ftc_07, ftc_10, stc_07, stc_10 |
+| unequally disposed | 3 | ctc_02 |
+| dimension modifiers | 7: statistical 3, continuous feature 2, controlled radius 2 | ctc_05, ftc_06, ftc_07, stc_06, stc_07 |
+| value ranges | 35 | ctc_01 2, ftc_07 1, stc_07 32 |
+| value qualifiers | 3: average 2, maximum 1 | ftc_11 |
+| tolerance principle | 4: independency | stc_07 |
+| size as an angle | 1 | ctc_04 |
+| notes | 96 | 13 files |
+| drawn callouts | 840 | 16 files |
+
+The value ranges are the ones to look at first: these 35 dimensions state their limits as an
+`upper limit` and a `lower limit` beside the nominal value (RP 4.1 §5.2.4) and not as a
+`PLUS_MINUS_TOLERANCE`, so they read as dimensions without a tolerance.
+
+The records read stay (102 datums, 262 dimensions, 348 tolerances, 21 targets), as do the 21
+entities skipped before: 12 centres of several faces, 5 without a value, 4 without an item.
+
+Not named: the description text of a tolerance (stc_07 has 7 such as `4 COPLANAR SURFACES`), the
+angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4.1 §4.1, §6.3),
+the qualification of a limit (`MEASURE_QUALIFICATION`), annotations outside a callout (the
+tessellated ones of the ftc_08 `-tg` file), an affected plane whose relationship leads from the
+plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s or
+`nominal value`s of one dimension.
+
+## Slice 13: the PMI a file draws (12-24, #426)
+
+`scx_step::callouts` reads the graphic presentation RP 4.1 §7-9 describes, beside the semantic
+records of `scx_step::pmi`: each callout (`DRAUGHTING_CALLOUT`, or in AP203 and AP214 files the
+annotation occurrence that stands for one), what it is drawn with, the annotation planes it lies
+on, its links and its placeholders. It is not on the import's path: a caller asks for it.
+
+- **What is drawn.** Polylines, circles, trimmed circles and lines and composite curves of them
+  (arcs stay arcs), the boundaries of filled areas, and tessellated line strips and triangles where
+  their placement puts them. Characters, symbols and pictures are not read (§7.1 puts them on
+  hold) and are listed.
+- **Links** name the PMI record, shape aspect, property or part by the file's entity id
+  (`Link::definition`). The items of a linked aspect come from the same walk `pmi::read` uses.
+- **To the record.** `pmi::Read::records` has the record of each entity (`PartPmi::ids`), so a link
+  finds the record it names. Of the NIST files' links to dimensions, tolerances, datums and targets 980 find
+  theirs; 19 name one that is not read.
+- **To a component** (§9.3.4). `Read::paths` has the occurrences a `COMPONENT_PATH_SHAPE_ASPECT`
+  goes through, checked to lead from one to the next, and `Read::components` the instances of the
+  product tree they end at. No NIST file has one; the test is an assembly this crate writes.
+- **A callout's part** is the one its links lead to, else the one part whose shape its models map,
+  else the one part of its context.
+- **For a display** `Drawing::polylines` and `Drawing::areas` give lines and triangles within a
+  distance the caller chooses. Boundaries that cross are refused, not guessed.
+- **Figures** (§10.2.3.1-2). `callouts::figures` compares what a file states of each annotation
+  (lengths, areas, numbers, centres) with what is read. The NIST files state 1026; all agree but
+  the lengths and centres of ten callouts of ctc_05, which leave out what fills a leader's end.
+- **Placeholders** keep edition 3's leader lines with their symbols and faces.
+- **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
+- **Units of tessellated drawings.** Their coordinates are plain numbers (§8.2): the unit is that of
+  the `TESSELLATED_SHAPE_REPRESENTATION` that lists the occurrence or its set, else the model's.
+- **Bounds.** A file may name one curve, point list or aspect any number of times, so points,
+  triangles and items each have a budget for the whole read, asked before memory is taken. So have
+  the entries of the lists, a shared list counted before each walk, whatever comes of its entries.
+
+Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
+composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.
+
+**Census** (`tests/callouts/corpus.rs`, the 22 NIST files with PMI): every callout, plane,
+placeholder, leader line and link is read, against the files' entity counts. The drawings are
+checked against figures the files state: 223 numbers of segments (equal), 290 tessellated lengths
+and 41 areas (within 2e-5, the rounding of the files' coordinates), 20 polyline lengths of ctc_05
+(exact, but for the filling of ten leader ends that its writer leaves out). What the files get
+wrong and is read all the same: a line spacing of 0 (ctc_02, 17), a leader line of one point
+(stc_08, 14; the schema asks for two).
+
+## Slice 14: saved views (12-24, #426)
+
+`scx_step::views` reads the saved views of RP 4.1 §9.4 on the callouts of slice 13: a `View` is a
+camera and the `DRAUGHTING_MODEL` that lists it; a `Model` is what is shown (callouts,
+representations, components hidden or restyled here), with or without a camera, the global one
+marked.
+
+- **The name** is the `MODEL_GEOMETRIC_VIEW`'s, else the camera's; `Views::unique_names` follows
+  the practice's import rule (the model's name, then letters).
+- **Two setups of a camera.** AP242 files put the eye at the origin and look along +z. The AP203
+  files give no view plane distance and have z point to the viewer (ISO 10303-46). `Camera::looks`,
+  `up` and `right` answer for both; seen from the eye, x of the practice's system is to the left.
+- **A section leaves the side a plane's normal points to** (§9.4.3); unions, intersections and
+  nests of them are kept as they are. `View::keeps` answers for a point.
+- **`Views::shown`** gives the bodies and meshes each model shows as places in the product tree and
+  among the built bodies: those the mapped representations list; all of a part's where its own
+  shape is mapped and lists none (most NIST files), and an assembly's components (§9.4.2.3);
+  without what an override hides on its way through the assembly, or an `INVISIBILITY`. Of the NIST
+  files' 140 views 130 say what they show.
+- **`Views::unshown`** lists the callouts in no view: 61 in the NIST files.
+- **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
+  views and annotations, the scale, and the camera's mapping.
+- **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the
+  overrides, the camera names and the stated figures have a budget too, as many models or
+  properties may name one.
+
+What the NIST files state, 141 counts, 39 scales and 33 mappings, is what is read, except:
+ctc_05 states 10 views and has 2, stc_09 13 and has 5; ftc_07 and stc_06 state the scale with the
+window's whole diagonal, twice the practice's figure (28 views). Two readings of the text were
+settled by the files: all 33 mappings are stated out of the view reference system, not into it as
+§10.2.2.3 says, and in three of the four files from the target instead of the eye; and an
+annotation given as a drawn callout and, of the same name, as a placeholder is one annotation
+(stc_06, stc_07).
+
+## Slice 15: writing drawn PMI (12-24, #426)
 
 `WriteOptions::drawn` takes the drawn PMI of a part (`scx_step::write::drawn`): annotation planes,
 callouts with drawings and placeholders, their links to the part's records, items or whole shape,
@@ -618,7 +769,7 @@ no caller's `Part` changes; with none given a file is the same to the byte.
 - **Polylines or triangles** are the caller's choice for each drawing: one with triangles is
   tessellated with its lines. The practice asks for one of the two in a file.
 - **Stated:** the numbers of annotations and views, those of each view by kind, and the scale. Not
-  the camera's mapping: the practice's text and the files that state it disagree (slice 13).
+  the camera's mapping: the practice's text and the files that state it disagree (slice 14).
 
 Tests: `tests/write/drawn.rs`; among them the drawn PMI of the 22 NIST files written again and
 read back with the same lengths, areas and places.
@@ -626,3 +777,5 @@ read back with the same lengths, areas and places.
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
+- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis and
+  notes.

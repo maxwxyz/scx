@@ -3,6 +3,8 @@
 //! every PMI record there is, so the tests say themselves which edition a record needs, and run
 //! the whole write with that ([`write_with`]).
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
@@ -136,7 +138,7 @@ fn written(
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    write_with(parts, 0, opts, first, &mut cx).map_err(Box::new)
+    write_with(parts, 0, &BTreeMap::new(), opts, first, &mut cx).map_err(Box::new)
 }
 
 fn part(b: &Brep, pmi: Pmi<On>) -> [Part<'_>; 1] {
@@ -157,6 +159,12 @@ const fn need(record: Record, first: Ap242Edition) -> Need {
         element: Element::Pmi { part: 0, record },
         first,
     }
+}
+
+/// Of `needs` those of the records themselves, without their validation properties'.
+fn of_records(needs: &[Need]) -> Vec<Need> {
+    let own = |n: &&Need| matches!(n.element, Element::Pmi { .. });
+    needs.iter().filter(own).copied().collect()
 }
 
 /// The records `omitted` names with their causes, and the rest of it.
@@ -201,7 +209,8 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
     let b = block();
     let parts = part(&b, pmi(&b));
     let default = WriteOptions::default();
-    let w = written(&parts, &default, &real).unwrap();
+    let bare = default.clone().without_validation();
+    let w = written(&parts, &bare, &real).unwrap();
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
 
     let first = |_: &Pmi<On>, record| match record {
@@ -213,7 +222,7 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
     assert_eq!(w.edition, Third);
     assert_eq!(w.omitted, []);
     assert_eq!(
-        w.needing,
+        of_records(&w.needing),
         [
             need(Record::Datum(1), Third),
             need(Record::Tolerance(1), Second)
@@ -221,7 +230,7 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
     );
     // The bytes of a file of that edition whose records ask for nothing.
     let same = written(&parts, &named(Third), &real).unwrap();
-    assert_eq!(same.needing, []);
+    assert_eq!(of_records(&same.needing), []);
     let (file, same) = (w.into_parts().0, same.into_parts().0);
     assert_eq!(file.text, same.text);
     let read = of_exchange(&file.exchange).protocol;
@@ -301,9 +310,10 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
             + whole.dimensions.len()
             + whole.targets.len()
             + whole.tolerances.len();
-        assert_eq!(w.needing.len(), all - left.len(), "{record:?}");
+        assert_eq!(of_records(&w.needing).len(), all - left.len(), "{record:?}");
         assert!(w.needing.iter().all(|n| {
-            let Element::Pmi { record: r, .. } = n.element else {
+            let (Element::Pmi { record: r, .. } | Element::Check { record: r, .. }) = n.element
+            else {
                 panic!("{n:?}")
             };
             n.first == Second && left.iter().all(|l| l.0 != r)
@@ -319,7 +329,8 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
             (WriteOptions::default(), Third),
         ] {
             let w = written(&parts, &opts, &first).unwrap();
-            assert_eq!((w.edition, w.needing.len()), (edition, all));
+            let needing = of_records(&w.needing).len();
+            assert_eq!((w.edition, needing), (edition, all));
             assert_eq!(w.omitted, []);
             let plain = written(&parts, &named(edition), &real).unwrap();
             assert_eq!(w.into_parts().0.text, plain.into_parts().0.text);
@@ -404,7 +415,8 @@ fn what_does_not_write_and_what_the_edition_does_not_hold_are_one_list() {
         Record::Target(1),
         Record::Tolerance(1),
     ];
-    assert_eq!(w.needing, kept.map(|record| need(record, Second)));
+    let kept = kept.map(|record| need(record, Second));
+    assert_eq!(of_records(&w.needing), kept);
     let by_hand = part(&b, without(&whole, &w.omitted));
     let by_hand = written(&by_hand, &named(Second), &real).unwrap();
     assert_eq!(w.into_parts().0.text, by_hand.into_parts().0.text);
@@ -426,7 +438,8 @@ fn a_record_that_does_not_write_asks_for_no_edition() {
     let parts = part(&b, whole);
     let w = written(&parts, &WriteOptions::default(), &first).unwrap();
     assert_eq!(w.edition, Second);
-    assert_eq!(w.needing, [need(Record::Tolerance(1), Second)]);
+    let needing = of_records(&w.needing);
+    assert_eq!(needing, [need(Record::Tolerance(1), Second)]);
     let left: Vec<Record> = split(&w.omitted).0.into_iter().map(|l| l.0).collect();
     assert_eq!(
         left,

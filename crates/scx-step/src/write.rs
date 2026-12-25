@@ -15,6 +15,8 @@
 //!   [`scx_mass`] gives them within the accuracy asked ([`WriteOptions::validation`]).
 //! - **Parts and assemblies.** A [`Part`] has bodies and placed children; the root part's
 //!   tree is written as products, next-assembly-usage occurrences and placements.
+//! - **One file per part** ([`write_files`]): the same tree as a structure file, which holds the
+//!   products and placements and names a file for each part with bodies, and those files.
 //! - **Colours and layers.** A [`Body`]'s colour styles its solids and surface model, its
 //!   faces' own colours style their faces (`STYLED_ITEM`s gathered in one
 //!   `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`), and bodies on one layer name,
@@ -47,6 +49,7 @@
 pub mod drawn;
 mod edition;
 mod error;
+mod files;
 pub mod geometry;
 mod pmi;
 mod provenance;
@@ -56,7 +59,7 @@ mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, StepBudget};
 use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::cert::Owed;
@@ -72,6 +75,7 @@ use crate::pmi::{On, Pmi};
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -125,7 +129,7 @@ pub struct WriteOptions {
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
     /// The edition of AP242 the file is written in: by default the lowest that holds everything
-    /// that is written, the first for most files, which every reader knows.
+    /// that is written.
     pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
@@ -371,7 +375,8 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, that none
     /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
     /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, the drawn PMI, and its validation properties.
+    /// targets that got smaller, the drawn PMI, and its validation properties: those of single records that the
+    /// edition does not take ([`Omitted::Check`]), then what could not be measured.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -434,12 +439,21 @@ pub enum Omitted {
     },
     /// The mass integrals failed.
     Mass(MassError),
-    /// They ran, and their error estimates are past the accuracy asked: the values (with
-    /// their estimates) are here, and none is written.
+    /// They ran, and their error estimates are past the accuracy asked, or are no bounds
+    /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
+    /// estimates) are here, and none is written.
     Inexact(Validation),
+    /// The validation properties of a PMI record that is in the file (RP 4.1 §10.1.2): the
+    /// edition named for the file takes none on a tolerance or an ordinary size.
+    Check {
+        /// The record.
+        record: crate::pmi::Record,
+        /// Why ([`PmiCause::CheckEdition`]).
+        cause: PmiCause,
+    },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
-    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked
-    /// (`None`). The record's other figures are written.
+    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
+    /// no bound (`None`). The record's other figures are written.
     Affected {
         /// The record.
         record: crate::pmi::Record,
@@ -720,21 +734,26 @@ pub fn write(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
-    write_with(parts, root, opts, &pmi::first, cx)
+    write_with(parts, root, &BTreeMap::new(), opts, &pmi::first, cx)
 }
 
-/// [`write`], with `first` saying which edition a PMI record needs.
+/// [`write`], with the parts of `external` defined by the files it names ([`files`]), and `first`
+/// saying which edition a PMI record needs.
 fn write_with(
     parts: &[Part<'_>],
     root: usize,
+    external: &BTreeMap<usize, &str>,
     opts: &WriteOptions,
     first: pmi::First<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
-    let (mut out, w) = instances(parts, root, opts, first, cx)?;
+    let (mut out, w) = instances(parts, root, external, opts, first, cx)?;
     // A body not certified says so in the file, after the caller's own lines (research 105
     // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
+    if !external.is_empty() {
+        lines.push(files::PRACTICE.to_owned());
+    }
     lines.extend(out.provenance.lines());
     let description = FileDescription {
         description: lines,
@@ -762,7 +781,18 @@ pub fn plan(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Plan, WriteError> {
-    let out = instances(parts, root, opts, &pmi::first, cx)?.0;
+    plan_with(parts, root, &BTreeMap::new(), opts, cx)
+}
+
+/// [`plan`], with the parts of `external` defined by the files it names ([`files`]).
+fn plan_with(
+    parts: &[Part<'_>],
+    root: usize,
+    external: &BTreeMap<usize, &str>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    let out = instances(parts, root, external, opts, &pmi::first, cx)?.0;
     Ok(Plan {
         edition: out.edition,
         needing: out.needing,
@@ -771,11 +801,12 @@ pub fn plan(
 }
 
 /// Every instance of the file [`write`] gives, and what it says of them: all but the file.
-/// `first` says which edition a PMI record needs.
+/// `external` names the parts' files ([`files`]), and `first` says which edition a PMI record needs.
 #[allow(clippy::too_many_lines)]
 fn instances(
     parts: &[Part<'_>],
     root: usize,
+    external: &BTreeMap<usize, &str>,
     opts: &WriteOptions,
     first: pmi::First<'_>,
     cx: &mut Cx<'_>,
@@ -792,6 +823,7 @@ fn instances(
         .filter_map(|&i| parts.get(i))
         .flat_map(|p| &p.bodies)
         .any(|b| b.body.faces().len() > 0)
+        && external.is_empty()
     {
         return Err(WriteError::Nothing);
     }
@@ -860,11 +892,38 @@ fn instances(
             drawn.needs(pi, &mut needs);
         }
     }
-    let taken = needs.take(opts.edition);
+    let mut taken = needs.take(opts.edition);
     for (&pi, held) in &mut held {
         if let Some(p) = parts.get(pi) {
             held.within(&p.pmi, first, &taken);
             refused(pi, held)?;
+        }
+    }
+    // Then the validation properties on the records that are in the file, each a need of its own.
+    let mut checks: BTreeMap<usize, (pmi::Checks, StepBudget)> = BTreeMap::new();
+    if let Some(accuracy) = opts.validation {
+        for (&pi, held) in &held {
+            let Some(p) = parts.get(pi).filter(|_| !held.records.is_empty()) else {
+                continue;
+            };
+            let mut budget = cx.budget();
+            let measure = pmi::Measure {
+                accuracy,
+                scratch: cx.scratch,
+                budget: &mut budget,
+                stop: cx.stop,
+            };
+            let mut found = pmi::checks(&p.bodies, &held.records, measure);
+            found.settle(|record, first| taken.need(Element::Check { part: pi, record }, first));
+            let left = found.left().next();
+            if let (OnUnwritable::Refuse, Some((record, cause))) = (opts.unwritable, left) {
+                return Err(WriteError::Pmi {
+                    part: pi,
+                    record,
+                    cause,
+                });
+            }
+            checks.insert(pi, (found, budget));
         }
     }
     for (&pi, drawn) in &mut held_drawn {
@@ -990,6 +1049,9 @@ fn instances(
             "SHAPE_DEFINITION_REPRESENTATION",
             vec![r(pds), r(srep)],
         ))?;
+        if let Some(file) = external.get(&pi) {
+            files::reference(&mut w, file, d, srep, ctx)?;
+        }
         for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
@@ -1192,17 +1254,26 @@ fn instances(
                 sheet_rep: reps[1],
                 bodies: &bodies,
             };
-            let mut budget = cx.budget();
-            let measure = opts.validation.map(|accuracy| pmi::Measure {
-                accuracy,
-                scratch: cx.scratch,
-                budget: &mut budget,
-                stop: cx.stop,
+            let mut checks = checks.remove(&pi);
+            if let Some((checks, _)) = &checks {
+                let left = checks.left();
+                out.omitted
+                    .extend(left.map(|(record, cause)| (pi, Omitted::Check { record, cause })));
+            }
+            let validation = checks.as_mut().zip(opts.validation);
+            let validation = validation.map(|((checks, budget), accuracy)| {
+                let measure = pmi::Measure {
+                    accuracy,
+                    scratch: cx.scratch,
+                    budget,
+                    stop: cx.stop,
+                };
+                (measure, &*checks)
             });
             let done = if records.is_empty() {
                 pmi::Written::default()
             } else {
-                pmi::write(&mut w, &anchors, records, measure)?
+                pmi::write(&mut w, &anchors, records, validation)?
             };
             out.pmi_owed = out.pmi_owed.or(done.owed);
             if let Some(drawn) = drawn {
@@ -1334,6 +1405,8 @@ fn instances(
         Element::Drawn { part, piece } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Drawn { piece: x, .. } if x.takes(piece))
         }),
+        // Asked for only where the record is in the file.
+        Element::Check { .. } => false,
     });
     Ok((out, w))
 }

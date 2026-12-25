@@ -43,6 +43,13 @@
 //!   ([`PlacedMesh`]). A mesh is never made a body.
 //! - **Alternative shapes** of a part ([`PartShape`]), such as a coarser `LOD_1`, are kept
 //!   apart from its main shape: [`ProductTree::placed`] has the main shape's bodies only.
+//! - **External files** ([`external`]) are the files a part of the structure is defined by
+//!   elsewhere, as text: the kernel opens none of them.
+//!   [`external::join`] puts files the caller has read into one assembly, and
+//!   [`write::write_files`] writes an assembly that way.
+//! - **Persistent identifiers** ([`ids`]): the UUIDs an edition 4 file puts on its products,
+//!   versions, faces, edges and PMI records, and the relationships between them. The kernel
+//!   carries them and makes none.
 //!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
@@ -66,10 +73,12 @@ mod build;
 pub mod callouts;
 pub mod carriers;
 mod error;
+pub mod external;
 mod geom;
 #[cfg(test)]
 mod geom_truth;
 mod heal;
+pub mod ids;
 mod import;
 pub mod material;
 pub mod pmi;
@@ -81,6 +90,7 @@ mod shapes;
 mod skeleton;
 pub mod tessellated;
 pub mod units;
+mod unused;
 pub mod validation;
 pub mod views;
 pub mod write;
@@ -100,3 +110,4 @@ pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use tessellated::{ImportedMesh, ListedMesh, PlacedMesh};
 pub use units::{MissingUnits, Resolved, Uncertainty};
+pub use unused::MAX_UNUSED;

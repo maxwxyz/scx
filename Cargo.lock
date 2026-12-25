@@ -784,6 +784,7 @@ dependencies = [
 name = "scx-paths"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
@@ -835,13 +836,6 @@ dependencies = [
  "scx-planar",
  "scx-surface",
  "scx-testkit",
-]
-
-[[package]]
-name = "scx-pmi-model"
-version = "0.1.0"
-dependencies = [
- "scx-num",
 ]
 
 [[package]]
@@ -998,7 +992,6 @@ dependencies = [
  "scx-offset",
  "scx-p21",
  "scx-planar",
- "scx-pmi-model",
  "scx-record",
  "scx-repair",
  "scx-ssi",

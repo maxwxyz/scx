@@ -154,6 +154,12 @@ pub enum PmiCause {
         /// The first edition that does.
         first: Ap242Edition,
     },
+    /// The edition of AP242 asked for does not take the validation properties of the record (RP
+    /// 4.1 §10.1.2), though it holds the record.
+    CheckEdition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
     /// A reference to a datum whose own record was left out: to no datum, or to another, it
     /// would be a different requirement.
     DatumLeftOut {
@@ -202,6 +208,7 @@ impl PmiCause {
             Self::TargetGeometry => "step_pmi_target_geometry",
             Self::TargetExtent => "step_pmi_target_extent",
             Self::Edition { .. } => "step_pmi_edition",
+            Self::CheckEdition { .. } => "step_pmi_check_edition",
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
@@ -275,6 +282,13 @@ impl fmt::Display for PmiCause {
             Self::Edition { first } => {
                 write!(f, "it needs edition {} of AP242", first.number())
             }
+            Self::CheckEdition { first } => {
+                write!(
+                    f,
+                    "its validation properties need edition {} of AP242",
+                    first.number()
+                )
+            }
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
                 write!(f, "a datum target of its datum `{letters}` was left out")
@@ -315,6 +329,13 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// The name of a file of [`write_files`](crate::write::write_files) is missing, is another
+    /// file's too, or is no plain path below the structure file's folder
+    /// ([`Location::Marked`](crate::external::Location::Marked)).
+    FileName {
+        /// The part whose file it is; `None` for the structure file.
+        part: Option<usize>,
+    },
     /// A part's semantic PMI does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
@@ -381,6 +402,7 @@ impl WriteError {
             | Self::BadReference { .. }
             | Self::Recursive
             | Self::DrawnPart { .. }
+            | Self::FileName { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Drawn { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
@@ -396,6 +418,7 @@ impl WriteError {
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
+            Self::FileName { .. } => "step_write_file_name",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Pmi { cause, .. } => cause.name(),
@@ -466,6 +489,13 @@ impl fmt::Display for WriteError {
                 write!(f, "part {part} is not written, or has drawn PMI twice")
             }
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
+            Self::FileName { part } => {
+                match part {
+                    Some(part) => write!(f, "the file name of part {part}")?,
+                    None => f.write_str("the structure file's name")?,
+                }
+                f.write_str(" is missing, not the only one, or leads out of the folder")
+            }
             Self::Body { part, body, cause } => {
                 write!(f, "body {body} of part {part}: {cause}")
             }
@@ -559,6 +589,7 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetGeometry
             | Self::TargetExtent
             | Self::Edition { .. }
+            | Self::CheckEdition { .. }
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. }
             | Self::NoTargetLeft { .. } => Vec::new(),
@@ -576,6 +607,7 @@ impl scx_brep::Located for WriteError {
             | Self::BadReference { .. }
             | Self::DrawnPart { .. }
             | Self::Recursive
+            | Self::FileName { .. }
             | Self::Exchange(..) => Vec::new(),
         }
     }
