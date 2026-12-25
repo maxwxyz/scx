@@ -166027,5 +166027,12 @@ now of what the built face takes (`meets::folds_past`): a fold proved is
 found that the base builds folded: past a parted edge a wall runs on Ruled, straight along its end's
 tangents, so its offset folds first at the far crease, and there no crease can be made. On a neck
 narrowing up into a plate (front `y = -c(z) x^2`) the base builds up to the wall where the front
-folds, `2 d c(3 + d) = 1`, and refuses past it, but as a defect (`Pcurves(Fit)`) or
-`Section(Uncertified)`. That refusal is now named for the fold (`meets::fold_behind`).
+folds, `2 d c(3 + d) = 1`, and refuses past it, as a defect (`Pcurves(Fit)`) or
+`Section(Uncertified)`. Those refusals keep their names.
+
+Only a proof refuses there. `Offset::fold_on`, asked of source faces, refuses at a middle whose
+factors are not shown positive, and a distance a rounding short of the least radius is one though
+nothing folds. `Offset::fold_proof` refuses at a factor proved zero or below at a point proved
+inside the face, and splits on otherwise. The box asked is the face's whole cover
+(`Face::uv_cover`, past a closed net's cut too); a face with no box, or one that runs out of the
+definition's domain, owes the proof.

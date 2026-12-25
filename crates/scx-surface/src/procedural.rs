@@ -119,8 +119,9 @@ pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
 pub use offset::{
-    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, OFFSET_FIT_MOST_BODY_TOLERANCES,
-    OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten, Place, WholeBox, fit_floor,
+    FaceRegion, Fold, FoldProof, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS,
+    OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
+    Place, WholeBox, fit_floor,
 };
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;

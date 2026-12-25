@@ -209,6 +209,24 @@ pub enum Fold {
     },
 }
 
+/// What [`Offset::fold_proof`] proved of the offset's fold: unlike [`Offset::fold_on`], which
+/// refuses where a middle is not shown clear, each of the first two answers is a proof.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FoldProof {
+    /// Both factors `1 - k d` are proved positive over the face's part of the box.
+    Clear,
+    /// One of the factors is proved zero or below at `at`, a point of the face.
+    Folds {
+        /// The point, in the base's uv.
+        at: Point2,
+    },
+    /// Neither, when the search stopped at [`MAX_FOLD_PIECES`] with the piece around `at` open.
+    Undecided {
+        /// The middle of the first undecided piece, in the base's uv.
+        at: Point2,
+    },
+}
+
 /// Where a face lies in its surface's parameters, for the fold check
 /// ([`Offset::regular_on`]): a trimmed face is only part of its parameter box, and its offset
 /// is only that part's (the pin's `FaceRegion`, #20961, `offset/construction/sheets.rs`).
@@ -444,17 +462,7 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Fold, ProceduralError> {
-        let d = distance.mm();
-        if !d.is_finite() {
-            return Err(ProceduralError::NotFinite);
-        }
-        let (lo, hi) = (regular.min(), regular.max());
-        let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
-        if !(finite && lo.x < hi.x && lo.y < hi.y) {
-            return Err(ProceduralError::Fit(ApproximateError::Domain));
-        }
-        let base = opened(base.clone(), &regular);
-        let poles = poles_of(&base);
+        let (base, poles, d) = fold_asked(base, distance, regular)?;
         fold(
             &base,
             &poles,
@@ -464,6 +472,39 @@ impl Offset {
             budget,
             stop,
         )
+    }
+
+    /// [`Offset::fold_on`] for a caller that refuses only what is proved to fold and owes the
+    /// rest (row PF9117). `fold_on` refuses at a middle whose factors are not shown positive, and
+    /// a distance a rounding short of the least radius is such a middle though nothing folds.
+    /// Here a middle whose enclosure holds zero says nothing: its piece is split on, to the cap.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`], [`ProceduralError::NoNormal`], and the budget and stop as
+    /// [`ProceduralError::Fit`]; never [`ProceduralError::SelfIntersecting`].
+    pub fn fold_proof(
+        base: &Surface,
+        distance: Length,
+        (regular, region): (Extent2d, &dyn FaceRegion),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<FoldProof, ProceduralError> {
+        let (base, poles, d) = fold_asked(base, distance, regular)?;
+        let walked = walk(
+            &base,
+            &poles,
+            d,
+            (regular, region),
+            (MAX_FOLD_PIECES, Middle::Proved),
+            budget,
+            stop,
+        )?;
+        Ok(match walked {
+            Walked::Clear => FoldProof::Clear,
+            Walked::Undecided { at } => FoldProof::Undecided { at },
+            Walked::Folds { at, .. } => FoldProof::Folds { at },
+        })
     }
 
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
@@ -1997,17 +2038,35 @@ fn defined_past(
     }
 }
 
+/// What the fold checks of [`Offset`] ask with: `base` [`opened`] over `regular`, its poles and
+/// the distance in mm.
+///
+/// # Errors
+///
+/// [`ProceduralError::NotFinite`] for the distance, [`ApproximateError::Domain`] for a box that
+/// is empty or not finite.
+fn fold_asked(
+    base: &Surface,
+    distance: Length,
+    regular: Extent2d,
+) -> Result<(Surface, Arc<[PoleFactor]>, f64), ProceduralError> {
+    let d = distance.mm();
+    if !d.is_finite() {
+        return Err(ProceduralError::NotFinite);
+    }
+    let (lo, hi) = (regular.min(), regular.max());
+    let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+    if !(finite && lo.x < hi.x && lo.y < hi.y) {
+        return Err(ProceduralError::Fit(ApproximateError::Domain));
+    }
+    let base = opened(base.clone(), &regular);
+    let poles = poles_of(&base);
+    Ok((base, poles, d))
+}
+
 /// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
 /// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
-/// [`ProceduralError::SelfIntersecting`].
-///
-/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
-/// a piece is placed against the face only once it is neither cleared nor proved to fold at
-/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
-/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
-/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
-/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
-/// The corners' normals are read only at the corners of pieces not proved off the face.
+/// [`ProceduralError::SelfIntersecting`] at a middle not shown clear ([`Middle::Doubted`]).
 fn fold(
     base: &Surface,
     poles: &[PoleFactor],
@@ -2017,6 +2076,63 @@ fn fold(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fold, ProceduralError> {
+    let asked = (cap, Middle::Doubted);
+    match walk(base, poles, d, (over, region), asked, budget, stop)? {
+        Walked::Clear => Ok(Fold::Clear),
+        Walked::Undecided { at } => Ok(Fold::Undecided { at }),
+        Walked::Folds { at, cuts: [cu, cv] } => {
+            // The refusal names the point whose radius it names (the pin's #33871): the
+            // fold's own point can bend far less tightly than the wall it names.
+            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), region, [at.x, at.y]);
+            Err(ProceduralError::SelfIntersecting {
+                at: if radius.is_finite() { named } else { at },
+                radius,
+                owed: Some(Owed::FoldWall),
+            })
+        }
+    }
+}
+
+/// Which middles of [`walk`]'s pieces end it as a fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Middle {
+    /// One not shown clear: a factor's enclosure there reaches zero.
+    Doubted,
+    /// One proved to fold: a factor's enclosure there lies at zero or below whole.
+    Proved,
+}
+
+/// [`walk`]'s answer.
+enum Walked {
+    Clear,
+    Undecided {
+        at: Point2,
+    },
+    /// The middle that ended the walk, by its [`Middle`], and the box's cuts along u and v.
+    Folds {
+        at: Point2,
+        cuts: [Vec<f64>; 2],
+    },
+}
+
+/// The walk of the fold check over `over`, to `cap` pieces or a middle that `ends` it.
+///
+/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
+/// a piece is placed against the face only once it is neither cleared nor proved to fold at
+/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
+/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
+/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
+/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
+/// The corners' normals are read only at the corners of pieces not proved off the face.
+fn walk(
+    base: &Surface,
+    poles: &[PoleFactor],
+    d: f64,
+    (over, region): (Extent2d, &dyn FaceRegion),
+    (cap, ends): (usize, Middle),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Walked, ProceduralError> {
     let cuts = |axis, lo: f64, hi: f64, ext| {
         let mut c = vec![lo];
         c.extend(breaks(base, axis, ext).ok_or(ProceduralError::Unbounded { cell: over })?);
@@ -2024,7 +2140,7 @@ fn fold(
         Ok::<_, ProceduralError>(c)
     };
     if clear_by_polynomial(base, d, over)? {
-        return Ok(Fold::Clear);
+        return Ok(Walked::Clear);
     }
     let (lo, hi) = (over.min(), over.max());
     let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval())?;
@@ -2108,26 +2224,27 @@ fn fold(
         }
         if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
             let mid = Point2::new(um, vm);
-            match place() {
+            // `Phi` is the factors' product and `Psi` their sum, each times a positive form: one
+            // of the two at zero or below puts a factor there.
+            let folds = ends == Middle::Doubted || at.phi.hi <= 0.0 || at.psi.hi <= 0.0;
+            let on_face = match place() {
                 Place::Outside => continue,
-                Place::Inside => {}
-                Place::Unknown if region.contains(mid) => {}
-                // A fold off the face says nothing of the face's offset: split on.
-                Place::Unknown => {
-                    if split(&mut queue, [u0, u1, v0, v1], false, pieces, cap) {
-                        continue;
-                    }
-                    return Ok(Fold::Undecided { at: mid });
-                }
+                Place::Inside => true,
+                Place::Unknown => folds && region.contains(mid),
+            };
+            if folds && on_face {
+                return Ok(Walked::Folds {
+                    at: mid,
+                    cuts: [cu, cv],
+                });
             }
-            // The refusal names the point whose radius it names (the pin's #33871): the
-            // fold's own point can bend far less tightly than the wall it names.
-            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]);
-            return Err(ProceduralError::SelfIntersecting {
-                at: if radius.is_finite() { named } else { mid },
-                radius,
-                owed: Some(Owed::FoldWall),
-            });
+            // A fold off the face says nothing of the face's offset, a middle in doubt nothing of
+            // the piece's: split on.
+            let inside = placed == Some(Place::Inside);
+            if split(&mut queue, [u0, u1, v0, v1], inside, pieces, cap) {
+                continue;
+            }
+            return Ok(Walked::Undecided { at: mid });
         }
         if !region.is_whole() && place() == Place::Outside {
             continue;
@@ -2150,9 +2267,9 @@ fn fold(
                     .map_err(ProceduralError::Net)?
                     == Regularity::Regular
             {
-                return Ok(Fold::Clear);
+                return Ok(Walked::Clear);
             }
-            return Ok(Fold::Undecided {
+            return Ok(Walked::Undecided {
                 at: Point2::new(um, vm),
             });
         }
@@ -2164,7 +2281,7 @@ fn fold(
             usize::MAX,
         );
     }
-    Ok(Fold::Clear)
+    Ok(Walked::Clear)
 }
 
 /// The fold check's quantities at the middle of a piece between the base's breaks, and whether

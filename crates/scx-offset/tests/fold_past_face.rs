@@ -64,17 +64,17 @@ fn a_wall_run_on_short_of_its_fold_is_right() {
     }
 }
 
-/// Walls past it, all under the 1.25 the neck itself allows, are refused for what is wrong with
-/// them: the front has no edge with the plate's wall there. The roots are at 1, 1.0619 and 1.1416.
-/// (Before, a defect: a pcurve that could not be fitted.)
+/// Walls past it, all under the 1.25 the neck itself allows, are refused: the front has no edge
+/// with the plate's wall there, which the join meets as a crease it cannot make. The roots are at
+/// 1, 1.0619 and 1.1416.
 #[test]
-fn a_wall_run_on_past_its_fold_is_refused_by_name() {
+fn a_wall_run_on_past_its_fold_is_refused() {
     for (foot, wall) in [(0.1, 1.01), (0.1, 1.2), (0.2, 1.07), (0.3, 1.15)] {
-        let refused = shelled(&neck(foot, 0.4), wall).unwrap_err();
+        let made = shelled(&neck(foot, 0.4), wall);
         assert!(
-            matches!(refused, OffsetError::ContinuationUndefined { wall: w, .. }
-                if (w.mm() - wall).abs() < 1e-12),
-            "foot {foot} wall {wall}: {refused:?}"
+            matches!(made, Err(OffsetError::Local(_))),
+            "foot {foot} wall {wall}: {:?}",
+            made.err()
         );
     }
 }
