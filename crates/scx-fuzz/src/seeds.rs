@@ -10,8 +10,9 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
-    Qualifier, Size, Standard, Tolerance, ToleranceKind, Zone,
+    AffectedPlane, Compartment, Datum, DatumModifier, DatumRef, Dimension, Item, Limits, Location,
+    Material, Measured, On, PerUnit, Pmi, Projection, Qualifier, Size, Standard, Tolerance,
+    ToleranceKind, ToleranceModifier, Zone,
 };
 use scx_step::write::{Body, Part, WriteOptions, write};
 
@@ -104,7 +105,7 @@ pub fn product_data() -> Result<String, String> {
     let faces: Vec<On> = block.faces().map(|f| on(Item::Face(f.id()))).collect();
     let edges: Vec<On> = block.edges().map(|e| on(Item::Edge(e.id()))).collect();
     let corners: Vec<On> = block.vertices().map(|v| on(Item::Vertex(v.id()))).collect();
-    let of = |v: &[On], i: usize| v.get(i).copied().into_iter().collect::<Vec<On>>();
+    let of = |v: &[On], i: usize| v.get(i).cloned().into_iter().collect::<Vec<On>>();
     let datum = |letters: &str, items| Datum {
         letters: letters.to_owned(),
         items,
@@ -117,21 +118,18 @@ pub fn product_data() -> Result<String, String> {
         qualifier,
         datum: datum.map(str::to_owned),
     };
-    let to = |letters: &str, material| {
+    let to = |letters: &str, material: Option<Material>| {
         Compartment::from(DatumRef {
-            letters: letters.to_owned(),
-            material,
+            modifiers: material.into_iter().map(DatumModifier::from).collect(),
+            ..DatumRef::new(letters)
         })
     };
-    let tolerance = |kind, zone, material, datums, items| Tolerance {
-        kind,
+    let tolerance = |kind, zone, material: Option<Material>, datums, items| Tolerance {
         name: "F".to_owned(),
-        value_mm: 0.1,
         zone,
-        material,
+        modifiers: material.into_iter().map(ToleranceModifier::from).collect(),
         datums,
-        items,
-        lower: Vec::new(),
+        ..Tolerance::new(kind, 0.1, items)
     };
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
@@ -194,6 +192,25 @@ pub fn product_data() -> Result<String, String> {
                 vec![to("A", None), to("B", Some(Material::Least))],
                 of(&faces, 1),
             ),
+            // What a tolerance says beside those: its zone, its unit, its shift and its elements.
+            Tolerance {
+                zone: Zone::NonUniform,
+                non_uniform: true,
+                projected: vec![Projection {
+                    length_mm: 5.0,
+                    from: of(&faces, 2),
+                }],
+                affected_planes: vec![AffectedPlane::Plane(frame)],
+                modifiers: vec![ToleranceModifier::EachRadialElement],
+                per_unit: Some(PerUnit::Rectangle(5.0, 6.0)),
+                unequal_mm: Some(0.02),
+                element_sizes: vec![2, 1],
+                ..Tolerance::new(
+                    ToleranceKind::SurfaceProfile,
+                    0.2,
+                    faces.iter().take(3).cloned().collect(),
+                )
+            },
         ],
     };
     let part = Part {
