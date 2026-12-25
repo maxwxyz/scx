@@ -23,6 +23,8 @@ use scx_p21::part42::geom::{self as g, Placement};
 use scx_step::write::{Unwritable, geometry};
 use scx_surface::Surface;
 
+use super::LengthUnit;
+
 pub(super) type V3 = [f64; 3];
 
 /// A curve over its `domain`.
@@ -84,6 +86,50 @@ pub(super) enum Shape {
         points: Vec<V3>,
         weights: Option<Vec<f64>>,
     },
+}
+
+/// How far a curve or surface may be from the kernel's own by the rounding of its numbers: what
+/// a tolerance between two of them has to allow for. A reader's own arithmetic is not in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Rounding {
+    /// By how its form is stated, in mm.
+    own: f64,
+    /// The sizes, in mm, of the lengths that move it when each is a little off.
+    lengths: f64,
+}
+
+/// Twice the relative error of one rounding.
+const EPS: f64 = f64::EPSILON;
+
+impl Rounding {
+    /// In `unit`, but still as mm. A length is rounded as decimal text (which reads back as the
+    /// same `f64`, but is another number), and in another unit than mm by the division too: each
+    /// time by half of [`EPS`] of itself at most.
+    pub fn of(self, unit: LengthUnit) -> f64 {
+        match unit {
+            LengthUnit::Millimetre => self.own + EPS / 2.0 * self.lengths,
+            LengthUnit::Inch => self.own + EPS * self.lengths,
+        }
+    }
+
+    /// A point's.
+    pub fn point(p: V3) -> Self {
+        Self {
+            own: 0.0,
+            lengths: size(p),
+        }
+    }
+}
+
+/// The length of `a`.
+fn size(a: V3) -> f64 {
+    fmath::hypot(fmath::hypot(a[0], a[1]), a[2])
+}
+
+/// The greatest length of `points`. A spline moves by no more than its control points do, so
+/// this stands for all of it (weights are above 0).
+fn farthest(points: &[V3]) -> f64 {
+    points.iter().map(|p| size(*p)).fold(0.0, f64::max)
 }
 
 /// An origin with its z and x axes, unit vectors square to each other.
@@ -264,13 +310,18 @@ impl Reach {
     }
 }
 
-/// `s` over the face whose boundary is `reach`.
+/// `s` over the face whose boundary is `reach`, and how far its numbers' rounding moves it.
+///
+/// What is counted, beside each length's change of unit ([`Rounding::of`]): a plane's `DirV` is
+/// a rounded product, which tilts it about its origin; a cylinder's or cone's `AxisPoint` is
+/// moved along the axis, which rounds twice at the size of what is added; a cone's diameters go
+/// through the tangent of its angle, whose error across the wall grows with the wall's length.
 ///
 /// # Errors
 ///
 /// [`Unwritable::Surface`] for a surface with no form here (a procedural one, a torus that
 /// meets itself), and for a plane, cylinder or cone whose face has no boundary or no height.
-pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<Shape, Unwritable> {
+pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), Unwritable> {
     let none = Unwritable::Surface;
     let along = |o: V3, d: V3| {
         reach
@@ -281,22 +332,31 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<Shape, Unwritable> {
     Ok(match geometry::surface(s)? {
         g::Surface::Plane { position } => {
             let frame = Axes::of(&position);
-            Shape::Plane {
-                frame,
-                domain: [
-                    along(frame.origin, frame.x)?,
-                    along(frame.origin, frame.y())?,
-                ],
-            }
+            let domain = [
+                along(frame.origin, frame.x)?,
+                along(frame.origin, frame.y())?,
+            ];
+            let [u, v] = domain.map(|[a, b]| a.abs().max(b.abs()));
+            let rounding = Rounding {
+                own: 4.0 * EPS * fmath::hypot(u, v),
+                lengths: size(frame.origin),
+            };
+            (Shape::Plane { frame, domain }, rounding)
         }
         g::Surface::Cylinder { position, radius } => {
             let frame = Axes::of(&position);
             let [a, b] = along(frame.origin, frame.z)?;
-            Shape::Cylinder {
+            let far = size(frame.origin) + a.abs();
+            let rounding = Rounding {
+                own: EPS * far,
+                lengths: far + radius,
+            };
+            let shape = Shape::Cylinder {
                 frame: frame.raised(a),
                 diameter: 2.0 * radius,
                 length: b - a,
-            }
+            };
+            (shape, rounding)
         }
         g::Surface::Cone {
             position,
@@ -311,39 +371,66 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<Shape, Unwritable> {
             if a >= b || a.is_nan() {
                 return Err(none);
             }
-            Shape::Cone {
+            let far = size(frame.origin) + a.abs();
+            let wall = radius + a.abs().max(b.abs()) * fmath::hypot(1.0, slope);
+            let rounding = Rounding {
+                own: EPS * far + 8.0 * EPS * wall,
+                lengths: far + 3.0 * wall,
+            };
+            let shape = Shape::Cone {
                 frame: frame.raised(a),
                 diameters: [a, b].map(|h| (2.0 * (radius + h * slope)).max(0.0)),
                 length: b - a,
-            }
+            };
+            (shape, rounding)
         }
-        g::Surface::Sphere { position, radius } => Shape::Sphere {
-            frame: Axes::of(&position),
-            diameter: 2.0 * radius,
-        },
+        g::Surface::Sphere { position, radius } => {
+            let rounding = Rounding {
+                own: 0.0,
+                lengths: size(position.origin) + radius,
+            };
+            let shape = Shape::Sphere {
+                frame: Axes::of(&position),
+                diameter: 2.0 * radius,
+            };
+            (shape, rounding)
+        }
         g::Surface::Torus {
             position,
             major_radius,
             minor_radius,
-        } => Shape::Torus {
-            frame: Axes::of(&position),
-            major: 2.0 * major_radius,
-            minor: 2.0 * minor_radius,
-        },
+        } => {
+            let rounding = Rounding {
+                own: 0.0,
+                lengths: size(position.origin) + major_radius + minor_radius,
+            };
+            let shape = Shape::Torus {
+                frame: Axes::of(&position),
+                major: 2.0 * major_radius,
+                minor: 2.0 * minor_radius,
+            };
+            (shape, rounding)
+        }
         g::Surface::BSpline(b) => {
             let nv = b.points.first().map_or(0, Vec::len);
             if nv == 0 || b.points.iter().any(|row| row.len() != nv) {
                 return Err(none);
             }
-            Shape::Nurbs {
+            let points = u_fastest(&b.points, nv);
+            let rounding = Rounding {
+                own: 0.0,
+                lengths: farthest(&points),
+            };
+            let shape = Shape::Nurbs {
                 orders: [b.u_degree + 1, b.v_degree + 1],
                 knots: [
                     full_knots(&b.u_knots, &b.u_multiplicities),
                     full_knots(&b.v_knots, &b.v_multiplicities),
                 ],
-                points: u_fastest(&b.points, nv),
+                points,
                 weights: b.weights.as_ref().map(|w| u_fastest(w, nv)),
-            }
+            };
+            (shape, rounding)
         }
         _ => return Err(none),
     })
@@ -367,6 +454,33 @@ impl Axes {
 }
 
 impl Curve {
+    /// How far its numbers' rounding moves it. A conic's second axis is the product of the other
+    /// two, rounded, and an ellipse's domain may be a quarter turn off the kernel's.
+    pub fn rounding(&self) -> Rounding {
+        match self {
+            Self::Segment { ends } => Rounding {
+                own: 0.0,
+                lengths: farthest(ends),
+            },
+            Self::Arc { radius, frame, .. } => Rounding {
+                own: 2.0 * EPS * radius,
+                lengths: size(frame.origin) + radius,
+            },
+            Self::Ellipse {
+                semi: [a, _],
+                frame,
+                domain,
+            } => Rounding {
+                own: EPS * a * (6.0 + domain[0].abs().max(domain[1].abs())),
+                lengths: size(frame.origin) + a,
+            },
+            Self::Nurbs { points, .. } => Rounding {
+                own: 0.0,
+                lengths: farthest(points),
+            },
+        }
+    }
+
     /// Whether every number in it is finite.
     pub fn is_finite(&self) -> bool {
         match self {

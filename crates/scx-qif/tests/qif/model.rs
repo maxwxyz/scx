@@ -915,3 +915,147 @@ fn an_accuracy_is_not_understated() {
     assert_eq!(stated(Entity::Edge(sampled)), None);
     assert_eq!(stated(Entity::Vertex(plain)), None);
 }
+
+/// The decimal `t` times 10^27, exactly but for digits past that.
+fn exact(t: &str) -> i128 {
+    let (digits, power) = t
+        .split_once('e')
+        .map_or((t, 0), |(d, e)| (d, e.parse().unwrap()));
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    let n: i128 = format!("{whole}{part}").parse().unwrap();
+    let up = 27 + power - part.len() as i32;
+    let by = 10_i128.pow(up.unsigned_abs());
+    if up < 0 { n / by } else { n * by }
+}
+
+/// Every edge along x or z of a block, against its two planes: as far as the document's own
+/// numbers put them apart, as doubles and as the decimals they are, its tolerance says so. Each
+/// number is rounded alone, so far from the origin a document in inches moves them apart
+/// (t2, 1298Q: the first two rows, where the recorded figures alone are too small).
+#[test]
+fn an_accuracy_holds_between_the_written_numbers() {
+    let far = |k: i32| fmath::powi(2.0, k);
+    let mut rows = vec![(far(30), 12e-6), (far(34), 25e-6)];
+    for k in [0, 10, 20, 26, 29, 31, 33] {
+        rows.extend([1.0, 1.37, 1.91].map(|m| (m * far(k), 11e-6)));
+    }
+    for (h, d) in rows {
+        let body = block([0.0, h, 0.0], [10.0; 3]);
+        let edge = bodies::edge_at(&body, [5.0, h + 10.0, 10.0]);
+        let corner = |v: &scx_brep::Vertex<'_>| {
+            let p = v.point();
+            p.x > 5.0 && p.y > h + 5.0 && p.z > 5.0
+        };
+        let corner = body.vertices().find(corner).unwrap();
+        let mut draft = body.edit();
+        let record = |mm: f64| {
+            let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+            let basis = Basis::Measured;
+            Some(Arc::new(Recorded { acc, basis }))
+        };
+        for e in body.edges() {
+            draft.edge_mut(e.id()).unwrap().accuracy = record(1e-10);
+        }
+        let v = draft.vertex_mut(corner.id()).unwrap();
+        let p = corner.point();
+        v.point = Point3::new(p.x, p.y + d, p.z);
+        // As far as it really went, at the spacing of the numbers there.
+        let d = v.point.y - p.y;
+        v.accuracy = record(0.02);
+        let body = draft.finish(&Document::default()).unwrap().0;
+        for unit in [LengthUnit::Inch, LengthUnit::Millimetre] {
+            let part = Part::new("far", vec![Body::new("far", &body)]);
+            let header = Header::default().in_unit(unit);
+            let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
+            let moved = w.entities.iter().find(|i| i.entity == Entity::Edge(edge));
+            let moved = moved.unwrap().id;
+            let root = Node::read(&w.into_parts().0);
+            let doc = Doc::new(&root);
+            let mut looked = 0;
+            for face in root.named("Face") {
+                let plane = doc.to(face.at("Surface")).at("Plane23Core");
+                let n = cross(plane.at("DirU").point(), plane.at("DirV").point());
+                let axis = (0..3).find(|i| n[*i].abs() == 1.0).unwrap();
+                let one = |n: &Node| {
+                    let t = n.text.split(' ').nth(axis).unwrap().to_owned();
+                    (t.parse::<f64>().unwrap(), exact(&t))
+                };
+                let plane = one(plane.at("Origin"));
+                let l = doc.by_id[&face.at("LoopIds").ids()[0]];
+                for c in &l.at("CoEdges").children {
+                    let e = doc.to(c.at("EdgeOriented"));
+                    let core = &doc.to(e.at("Curve")).children[0];
+                    let t = e.given("tolerance").unwrap();
+                    for end in ["StartPoint", "EndPoint"].map(|p| one(core.at(p))) {
+                        let off = (end.0 - plane.0).abs();
+                        assert!(off <= t.parse().unwrap(), "{h} {d} {unit:?}: {off} {t}");
+                        let off = (end.1 - plane.1).abs();
+                        assert!(off <= exact(t), "{h} {d} {unit:?}: {off} {t}");
+                        looked += 1;
+                    }
+                    // Not overstated either: a few roundings at the size of the numbers.
+                    let mm = match unit {
+                        LengthUnit::Inch => t.parse::<f64>().unwrap() * 25.4,
+                        _ => t.parse().unwrap(),
+                    };
+                    let most = 1e-10 + d + 16.0 * f64::EPSILON * (h + 30.0);
+                    assert!(mm <= most, "{h} {d} {unit:?}: {mm} {most}");
+                    assert!(e.id() != moved || mm >= d, "{mm} {d}");
+                }
+            }
+            assert_eq!(looked, 48);
+        }
+    }
+}
+
+/// The same between a rim and its wall and flat, a rim's end and its vertex: a cylinder about z
+/// far along y, whose rim begins on the x axis of its frame.
+#[test]
+fn a_rims_accuracy_holds_between_the_written_numbers() {
+    for k in [0, 10, 20, 27, 30, 32, 34] {
+        for m in [1.0, 1.37, 1.91] {
+            let h = m * fmath::powi(2.0, k);
+            let f = bodies::frame([0.3, h, 0.7], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+            let body = bodies::cylinder(&f, 3.0, 5.0);
+            let mut draft = body.edit();
+            let record = || {
+                let acc = Accuracy::new(Length::from_mm(1e-10)).unwrap();
+                let basis = Basis::Measured;
+                Some(Arc::new(Recorded { acc, basis }))
+            };
+            for e in body.edges() {
+                draft.edge_mut(e.id()).unwrap().accuracy = record();
+            }
+            for v in body.vertices() {
+                draft.vertex_mut(v.id()).unwrap().accuracy = record();
+            }
+            let body = draft.finish(&Document::default()).unwrap().0;
+            let part = Part::new("rim", vec![Body::new("rim", &body)]);
+            for unit in [LengthUnit::Inch, LengthUnit::Millimetre] {
+                let header = Header::default().in_unit(unit);
+                let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
+                let root = Node::read(&w.into_parts().0);
+                let doc = Doc::new(&root);
+                let wall = root.named("Cylinder23Core")[0];
+                let radius = exact(&wall.at("Diameter").text) / 2;
+                let y = |n: &Node| exact(n.text.split(' ').nth(1).unwrap());
+                let mut rims = 0;
+                for e in root.named("Edge") {
+                    let core = &doc.to(e.at("Curve")).children[0];
+                    if core.name != "ArcCircular13Core" {
+                        continue;
+                    }
+                    rims += 1;
+                    let says = |n: &Node| exact(n.given("tolerance").unwrap());
+                    let begins = y(core.at("Center")) + exact(&core.at("Radius").text);
+                    let of_wall = y(wall.at("Axis/AxisPoint")) + radius;
+                    assert!((begins - of_wall).abs() <= says(e), "{h}: the wall");
+                    let v = doc.to(e.at("VertexBeg"));
+                    let at = y(doc.to(v.at("Point")).at("XYZ"));
+                    assert!((begins - at).abs() <= says(v), "{h}: the vertex");
+                }
+                assert_eq!(rims, 2);
+            }
+        }
+    }
+}

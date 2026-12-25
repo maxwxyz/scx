@@ -44,7 +44,8 @@ Rules that follow, until Brett says otherwise:
 - Dependencies: MIT, Apache-2.0 or compatible; nothing copyleft. Each is reviewed first (01 §1.6).
 - `scx-qif` uses `quick-xml` 0.43 (MIT, Copyright (c) 2016 Johann Tuffe) and through it `memchr` 2.8 (Unlicense
   OR MIT, taken as MIT, Copyright (c) 2015 Andrew Gallant). Neither is copied into this repository. A product
-  that ships `scx-qif` carries both notices (sources read 2026-12-25).
+  that ships `scx-qif` carries both notices (sources read 2026-12-25). `quick-xml` has its default features
+  off; `memchr` comes with its own on (`default`, `std`, `alloc`).
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101

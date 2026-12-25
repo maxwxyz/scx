@@ -296,7 +296,7 @@ pub fn write(
     let part_id = ids.next()?;
     for (k, body) in part.bodies.iter().enumerate() {
         let before = model.values();
-        model::add(&mut model, &mut ids, k, body, cx)?;
+        model::add(&mut model, &mut ids, k, body, header.unit, cx)?;
         provenance.mark_body(body.body);
         if !model.is_finite_after(&before) {
             return Err(QifError::Body {

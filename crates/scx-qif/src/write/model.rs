@@ -17,7 +17,10 @@
 //! - **Edges** run along their curves. A collapsed edge (a pole) has no curve, and
 //!   `EdgeType` needs one: its uses are left out, and a loop of nothing else.
 //! - **`tolerance`** of an edge or vertex is the accuracy the kernel records for it, if any. A
-//!   line is written from vertex to vertex, so what its own ends miss them by is added.
+//!   line is written from vertex to vertex, so what its own ends miss them by is added. So is
+//!   what rounding the written numbers may move the curve, its faces' surfaces and the vertex by
+//!   ([`geometry::Rounding`]): far from the origin a length in inches is off by more than a small
+//!   accuracy.
 //! - **Curves in the surface's parameters** (`Curve12`) are optional and not written.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,12 +32,13 @@ use scx_brep::{
 use scx_num::budget::Stop;
 use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_step::write::{BodyCause, Unwritable, geometry as step, layout, sheet};
 use scx_surface::Surface;
 
 use super::geometry::{self, Curve, Reach, Shape, V3};
-use super::{Body, EntityId, Identified};
+use super::{Body, EntityId, Identified, LengthUnit};
 use crate::error::QifError;
 use crate::uuid::Uuid;
 
@@ -128,6 +132,7 @@ struct Source<'a> {
     uuids: BTreeMap<Entity, &'a Uuid>,
     /// Up to here an accuracy goes without a record.
     resolution: f64,
+    unit: LengthUnit,
     stop: &'a Stop,
 }
 
@@ -154,6 +159,7 @@ pub(super) fn add(
     ids: &mut Ids,
     index: usize,
     body: &Body<'_>,
+    unit: LengthUnit,
     cx: &mut Cx<'_>,
 ) -> Result<(), QifError> {
     let stop = cx.stop;
@@ -162,6 +168,7 @@ pub(super) fn add(
         name: body.name,
         uuids: BTreeMap::new(),
         resolution: body.body.resolution().zone().mm(),
+        unit,
         stop,
     };
     for Identified { entity, uuid } in body.identifiers {
@@ -255,6 +262,8 @@ struct Item<'m, 's> {
     source: &'s Source<'s>,
     vertices: BTreeMap<VertexId, u32>,
     edges: BTreeMap<EdgeId, u32>,
+    vertices_off: BTreeMap<VertexId, Off>,
+    edges_off: BTreeMap<EdgeId, Off>,
     out: BodyOut,
 }
 
@@ -266,6 +275,8 @@ impl<'m, 's> Item<'m, 's> {
             source,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
+            vertices_off: BTreeMap::new(),
+            edges_off: BTreeMap::new(),
             out: BodyOut {
                 label: source.name.to_owned(),
                 form: "UNDEFINED",
@@ -279,6 +290,18 @@ impl<'m, 's> Item<'m, 's> {
     }
 
     fn finish(mut self, form: &'static str, region: Option<Entity>) -> Result<(), QifError> {
+        // Known only once every face at an edge and every edge at a vertex is written.
+        let resolution = self.source.resolution;
+        for off in self.vertices_off.values() {
+            if let Some(v) = self.m.vertices.get_mut(off.index) {
+                v.what.tolerance = off.stated(resolution);
+            }
+        }
+        for off in self.edges_off.values() {
+            if let Some(e) = self.m.edges.get_mut(off.index) {
+                e.what.tolerance = off.stated(resolution);
+            }
+        }
         self.out.form = form;
         let id = self.ids.next()?;
         self.note(region, id);
@@ -370,7 +393,13 @@ impl<'m, 's> Item<'m, 's> {
             loops.push((k == 0, edges));
         }
         has_outer &= !loops.is_empty();
-        let shape = geometry::surface(face.surface(), &reach).map_err(unwritable)?;
+        let (shape, rounding) = geometry::surface(face.surface(), &reach).map_err(unwritable)?;
+        let moved = rounding.of(self.source.unit);
+        for u in face.uses() {
+            if let Some(off) = self.edges_off.get_mut(&u.edge().id()) {
+                off.others = off.others.max(moved);
+            }
+        }
         let surface = self.ids.next()?;
         self.m.surfaces.push((surface, shape));
         let mut written = Vec::with_capacity(loops.len());
@@ -414,6 +443,24 @@ impl<'m, 's> Item<'m, 's> {
         }
         let [a, b] = ends;
         let ends = [self.vertex(a)?, self.vertex(b)?];
+        let moved = curve.rounding().of(self.source.unit);
+        if !matches!(curve, Curve::Segment { .. }) {
+            // A segment ends at the vertices' own numbers.
+            for v in [a, b] {
+                if let Some(off) = self.vertices_off.get_mut(&v.id()) {
+                    let point = geometry::Rounding::point(geometry::point(v.point()));
+                    off.moved = point.of(self.source.unit);
+                    off.others = off.others.max(moved);
+                }
+            }
+        }
+        let off = Off {
+            index: self.m.edges.len(),
+            recorded: stated(edge.accuracy()),
+            moved: missed(edge) + moved,
+            others: 0.0,
+        };
+        self.edges_off.insert(edge.id(), off);
         let curve_id = self.ids.next()?;
         self.m.curves.push((curve_id, curve));
         let id = self.ids.next()?;
@@ -426,7 +473,7 @@ impl<'m, 's> Item<'m, 's> {
             what: EdgeOut {
                 curve: curve_id,
                 ends,
-                tolerance: edge_tolerance(edge, self.source.resolution),
+                tolerance: None,
             },
         });
         Ok(id)
@@ -440,6 +487,13 @@ impl<'m, 's> Item<'m, 's> {
         self.m.points.push((point, geometry::point(vertex.point())));
         let id = self.ids.next()?;
         self.vertices.insert(vertex.id(), id);
+        let off = Off {
+            index: self.m.vertices.len(),
+            recorded: stated(vertex.accuracy()),
+            moved: 0.0,
+            others: 0.0,
+        };
+        self.vertices_off.insert(vertex.id(), off);
         let at = Entity::Vertex(vertex.id());
         self.note(Some(at), id);
         self.out.vertices.push(id);
@@ -448,7 +502,7 @@ impl<'m, 's> Item<'m, 's> {
             uuid: self.source.uuid(at),
             what: VertexOut {
                 point,
-                tolerance: stated(vertex.accuracy()),
+                tolerance: None,
             },
         });
         Ok(id)
@@ -461,27 +515,51 @@ fn stated(record: Option<&Recorded>) -> Option<f64> {
     stated.map(|a| a.length().mm())
 }
 
-/// How far `edge` as written may be from its faces, where that is more than the body's
-/// `resolution` or has a record. A line is written from vertex to vertex, so it is further off
-/// than its record by what the kernel's own line misses them by, if anything.
-fn edge_tolerance(edge: Edge<'_>, resolution: f64) -> Option<f64> {
-    let recorded = stated(edge.accuracy());
+/// What an edge's or vertex's tolerance is made of, in mm.
+struct Off {
+    /// Where it is in the model's list.
+    index: usize,
+    /// The accuracy the kernel records.
+    recorded: Option<f64>,
+    /// What writing it moves it by against the kernel's own.
+    moved: f64,
+    /// The most that writing moves what it is measured from: an edge's surfaces, or the ends of
+    /// a vertex's edges.
+    others: f64,
+}
+
+impl Off {
+    /// How far apart they may be as written: stated where there is a record, or where writing
+    /// alone may take them past the body's `resolution`, up to which there is none.
+    fn stated(&self, resolution: f64) -> Option<f64> {
+        let by_writing = self.moved + self.others;
+        let sum = match self.recorded {
+            Some(r) if by_writing > 0.0 => r + by_writing,
+            None if by_writing > resolution => resolution + by_writing,
+            r => return r,
+        };
+        // The sums above round too.
+        Some(sum * (1.0 + 4.0 * f64::EPSILON))
+    }
+}
+
+/// What the line of `edge` misses its vertices by, which it is written between; 0 for any other
+/// curve.
+fn missed(edge: Edge<'_>) -> f64 {
     let EdgeShape::Curve {
-        curve: curve @ scx_curve::Curve::Line(_),
+        curve: scx_curve::Curve::Line(line),
         interval,
     } = &edge.geometry().shape
     else {
-        return recorded;
+        return 0.0;
     };
-    let missed = [(interval.min(), edge.start()), (interval.max(), edge.end())]
-        .map(|(t, v)| (curve.point(t) - v.point()).length());
-    let missed = missed[0].max(missed[1]);
-    match recorded {
-        // Up, so that the sum is not below its terms'.
-        Some(r) if missed > 0.0 => Some((r + missed).next_up()),
-        None if missed > resolution => Some((resolution + missed).next_up()),
-        r => r,
-    }
+    let far = |p: scx_num::vector3d::Point3| fmath::hypot(fmath::hypot(p.x, p.y), p.z);
+    let miss = |t: f64, v: Vertex<'_>| {
+        let p = line.point(t);
+        // With the rounding of the line's own point.
+        (p - v.point()).length() + 2.0 * f64::EPSILON * (far(p) + far(line.origin()))
+    };
+    miss(interval.min(), edge.start()).max(miss(interval.max(), edge.end()))
 }
 
 /// How much of a [`Model`] there was at one time.

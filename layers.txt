@@ -161,7 +161,8 @@ scx-fuzz
 [external]
 # Property tests of the readers (scx-dxf, scx-import-sc) and of chained changes (scx-brep).
 proptest: version 1; dev; no default features; features std; used by scx-brep, scx-dxf, scx-import-sc
-# QIF documents, read and written (decision D140).
+# QIF documents, written (decision D140). The features are quick-xml's own; it brings memchr with
+# memchr's default ones (default, std, alloc).
 quick-xml: version 0.43; normal; no default features; no features; used by scx-qif
 
 # Every outside crate, NAME VERSION as Cargo.lock has it, that the libraries' normal and build
