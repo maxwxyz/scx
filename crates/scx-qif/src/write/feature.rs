@@ -136,21 +136,23 @@ fn all_round(pieces: &[&Round]) -> bool {
             let of = |v: V3| v.get(i).copied().unwrap_or_default();
             c * of(p.from) + s * of(side)
         });
-        let at = scx_num::fmath::atan2(dot(start, y), dot(start, x)).rem_euclid(TAU);
-        turns.push([at, at + (b - a)]);
+        let from = scx_num::fmath::atan2(dot(start, y), dot(start, x)).rem_euclid(TAU);
+        let to = from + (b - a);
+        turns.push([from, to.min(TAU)]);
+        // What goes past the full circle is at its beginning.
+        if to > TAU {
+            turns.push([0.0, to - TAU]);
+        }
     }
     turns.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    // From the first start on, no gap up to that start a turn later.
-    let Some([from, mut to]) = turns.first().copied() else {
-        return false;
-    };
-    for [a, b] in &turns {
-        if *a > to + SAME {
+    let mut covered = 0.0;
+    for [from, to] in turns {
+        if from > covered + SAME {
             return false;
         }
-        to = to.max(*b);
+        covered = covered.max(to);
     }
-    to >= from + TAU - SAME
+    covered >= TAU - SAME
 }
 
 impl Form {
@@ -181,6 +183,14 @@ impl Form {
             ) => a.same(b, false) && (p - q).abs() < SAME,
             _ => false,
         }
+    }
+
+    /// Whether it is a piece of a sphere or torus that no latitude ends.
+    const fn is_uncut(&self) -> bool {
+        matches!(
+            self,
+            Self::Sphere { latitude: None, .. } | Self::Torus { latitude: None, .. }
+        )
     }
 
     fn round(&self) -> Option<&Round> {
@@ -217,6 +227,13 @@ impl Form {
                 }
                 round.at = along(at, axis, span[0]);
                 *length = span[1] - span[0];
+                round.turn = None;
+                Some(out)
+            }
+            // From pole to pole, or round the whole tube, in every piece.
+            Self::Sphere { round, .. } | Self::Torus { round, .. }
+                if whole && pieces.iter().all(Self::is_uncut) =>
+            {
                 round.turn = None;
                 Some(out)
             }
@@ -768,6 +785,8 @@ mod tests {
         assert!(bands(&[[1.0, 1.0 + TAU], [0.1, 0.2]]));
     }
 
+    type Make = fn(Round, Option<[f64; 2]>) -> Form;
+
     /// Two halves of a whole sphere or ring are the whole one. Pieces that end at a latitude are
     /// not, whatever their turns.
     #[test]
@@ -781,7 +800,6 @@ mod tests {
             turn: Some(turn),
         };
         let halves = [[0.0, PI], [PI, TAU]];
-        type Make = fn(Round, Option<[f64; 2]>) -> Form;
         let sphere: Make = |round, latitude| Form::Sphere { round, latitude };
         let ring: Make = |round, latitude| Form::Torus {
             round,
