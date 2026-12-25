@@ -50,12 +50,12 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-At `5184c935`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
+At `d9c6bf89`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_join` (new): 28 passed. `external_files`: 27 passed. `write`: 61 passed.
+- `external_join` (new): 28 passed. `external_files`: 30 passed. `write`: 61 passed.
 - The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: 5184c935
+final: d9c6bf89
