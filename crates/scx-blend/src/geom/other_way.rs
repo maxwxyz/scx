@@ -10,6 +10,7 @@
 //! Each struct is taken apart in full: a field added later does not compile here until it is
 //! decided whether it goes with a support.
 
+use super::groups::{EndOwes, Item};
 use super::{Chain, EndAt, Ready};
 use crate::turned_back::TurnedBack;
 
@@ -135,6 +136,7 @@ impl Ready {
             along: *along,
             overs: swap(*overs),
             on_plane: on_plane.map(|p| p.map(swap)),
+            // the surface is its run's to turn ([`Item::other_way`])
             exact: exact
                 .as_ref()
                 .map(|(round, rails)| (round.clone(), swap(rails.clone()))),
@@ -144,3 +146,53 @@ impl Ready {
         })
     }
 }
+
+impl EndOwes {
+    /// What is owed at the same end of the same rail, numbered the other way round.
+    const fn other_way(self) -> Self {
+        let Self {
+            rail,
+            end,
+            owed,
+            gap,
+        } = self;
+        Self {
+            rail: other(rail),
+            end,
+            owed,
+            gap,
+        }
+    }
+}
+
+impl Item<'_> {
+    /// A closed-form item with its supports in the other order: its run, what was made ready and
+    /// what its ends owe, turned together. `None` where one of them is not turned
+    /// ([`crate::Run::other_way`], [`Ready::other_way`]).
+    pub(super) fn other_way(&self) -> Option<Self> {
+        let Self {
+            run,
+            ready,
+            net,
+            proofs,
+            owes,
+        } = self;
+        let turned = run.other_way()?;
+        let mut ready = ready.other_way()?;
+        let (round, _) = ready.exact.as_mut()?;
+        *round = turned.exact()?;
+        Some(Self {
+            run: std::borrow::Cow::Owned(turned),
+            ready,
+            net: *net,
+            proofs: *proofs,
+            owes: owes.iter().map(|o| o.other_way()).collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(super) use tests::turn_every;
+
+#[cfg(test)]
+mod tests;

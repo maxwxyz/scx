@@ -2544,6 +2544,8 @@ pub(crate) fn chain_faces(
                 .collect(),
         });
     }
+    #[cfg(test)]
+    other_way::turn_every(&mut items);
     let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
     let one_round = groups::rounds(body, chain, &mut items, &built, tol, res);
     for ((item, slot), group) in items.into_iter().zip(&mut built).zip(one_round) {

@@ -38,7 +38,9 @@
 //! disc's rim in two edges, parted where the wall's seam or a bare vertex stands on it: two
 //! tori whose radii, read from each edge, differ in the last place). Each member keeps its own
 //! run, ends and rails and is built on the first member's surface, how far that moved under its
-//! rails recorded on their uses ([`BlendFace`]'s `moved`); insert merges the faces
+//! rails recorded on their uses ([`BlendFace`]'s `moved`). A member whose edge has the two
+//! supports in the other order is turned to the first member's before that (row `PF9139`,
+//! [`Item::other_way`]): a chamfer's two distances go with their faces. Insert merges the faces
 //! across the Join ribs between them, so the round is one face that runs over the seam.
 //!
 //! **Cost.** One march over the group's span and one net in place of a net per member (the
@@ -599,13 +601,33 @@ pub(super) fn rounds(
                 continue;
             };
             let (on, supports) = lead.take().unwrap_or((a, fa));
-            // the supports in one order: the faces' normals and rails run alike
-            let (true, Some(over_a), Some(over_b)) = (supports == fb, over_a, over_b) else {
+            // the supports in one order: the faces' normals and rails run alike. Two edges of one
+            // rim, parted at a support's seam, can have their fins in opposite orders (row PF9139):
+            // the member is then turned to the group's order whole, before its face is built
+            let turned = match fb {
+                same if same == supports => None,
+                [x, y] if [y, x] == supports => {
+                    match items.get(next.item).and_then(Item::other_way) {
+                        Some(t) => Some(t),
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let b = match turned.as_ref().map(|t| &t.ready.exact) {
+                None => b,
+                Some(Some((round, _))) => round.clone(),
+                Some(None) => continue,
+            };
+            let (Some(over_a), Some(over_b)) = (over_a, over_b) else {
                 continue;
             };
             let Some(moved) = one_form(&on, &b, &over_a.union(over_b), allowed) else {
                 continue;
             };
+            if let (Some(t), Some(slot)) = (turned, items.get_mut(next.item)) {
+                *slot = t;
+            }
             if let Some((r, _)) = items
                 .get_mut(next.item)
                 .and_then(|it| it.ready.exact.as_mut())

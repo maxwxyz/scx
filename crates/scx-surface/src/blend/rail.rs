@@ -286,11 +286,11 @@ impl RailKnot {
 /// One certified span of both rails (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailSpan {
-    t: [f64; 2],
-    controls: [[Point2; 4]; 2],
-    cells: [Extent2d; 2],
-    deviation: [f64; 4],
-    bound: [f64; 2],
+    pub(super) t: [f64; 2],
+    pub(super) controls: [[Point2; 4]; 2],
+    pub(super) cells: [Extent2d; 2],
+    pub(super) deviation: [f64; 4],
+    pub(super) bound: [f64; 2],
 }
 
 impl RailSpan {
