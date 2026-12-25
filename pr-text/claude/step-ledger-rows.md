@@ -33,11 +33,16 @@ Part of #418 (step 4).
 
 ## Checks
 
-- (WIP: the whole tests, format and Clippy on 71e78429 are still running; their numbers follow here.)
+On 71e78429:
+
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+- `cargo test -p scx-step`: all 44 test programs and the doc tests pass, the two long coil tests included. 866 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
+- `cargo test -p scx-iges -p scx-cadir`, which use the writer: 89 passed, 0 failed.
+- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 20 rows are named on main and 11 here. None of the 11 was changed on this branch.
 
 Compared with other states:
 
-- The 815 STEP files of solidcore's tests read again on 2f25bdff: the two with a `LINE` edge of no length now build as solidcore builds them, and none of the other 813 changed.
+- The 815 STEP files of solidcore's tests read again on 71e78429: the two with a `LINE` edge of no length now build as solidcore builds them, and none of the other 813 changed.
 - Counter check, the new tests on the sources of 3e3dc893, done on db81ff13: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
 - Not run: `scx-difftest` and `scx-epoch`.
 
@@ -62,3 +67,5 @@ Compared with other states:
   - On a surface the farthest control point of a line of the net from the first one of that line is such a bound only where the weights are products of one along and one across. Otherwise the bound is larger by what the weights are off that. Weights that are not positive cannot occur, because the spline types refuse them.
   - Tests in `write::geometry::tests`: `a_spike_between_the_points_looked_at_leaves_a_spline_unknown` and `a_line_goes_as_far_as_its_two_bounds_say`, which holds 60 nets with even and uneven weights against both bounds. Without the addition for uneven weights it fails.
   - The bound does not cost many flags: of the 548 flags of the splines in the 815 STEP files of solidcore's tests, 246 of curves and 302 of surfaces, none is `.U.`, and none differs from before.
+
+final: 71e78429
