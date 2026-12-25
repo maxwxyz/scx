@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, dcdd75e2), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 0b2265f5), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -46,4 +46,4 @@ Run at 1167f3b5e53b6f36334b8fdd38a393863ea37d4f, which has the maintainer's seve
 - `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
 - `cargo test -p scx-p21`: STILL RUNNING.
 - `cargo xtask lint`: STILL RUNNING.
-- By hand, outside the tests, at f1c0f1c3; the writer has not changed since: every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
+- By hand, outside the tests, at f1c0f1c3 (since then the writer differs only in how it looks up a supertype's name): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
