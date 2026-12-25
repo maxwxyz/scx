@@ -40,6 +40,8 @@ pub(super) struct Said {
     pub maps: Vec<Vec<usize>>,
     /// The two representations of each relationship of construction geometry.
     pub tied: Vec<(usize, usize)>,
+    /// Those of each relationship left out for its transformation that places no component.
+    pub lost: Vec<(usize, usize)>,
 }
 
 /// The representations of `s` that hold construction geometry, ascending.
@@ -72,7 +74,7 @@ pub(super) fn representations(s: &ProductStructure, said: &Said) -> Vec<usize> {
     let any = links
         .iter()
         .map(|l| ends(l))
-        .chain(said.tied.iter().copied());
+        .chain(said.tied.iter().chain(&said.lost).copied());
     let of_a_part = reached(&said.maps, shapes, &joined(count, any), &[]);
     let led_to = |l: &Link| of_a_part.get(l.rep_1) == Some(&true);
     let alike = links

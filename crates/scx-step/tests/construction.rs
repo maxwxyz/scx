@@ -925,6 +925,36 @@ fn what_is_plainly_the_same_as_a_sketch_is_construction_geometry() {
     assert_eq!(numbers(&got.bodies), [(100, 0), (200, 1)]);
 }
 
+/// A relationship whose transformation is not in the file still leads from a part's shape to a
+/// sketch: what is plainly the same as the sketch is construction geometry, not a body, and its
+/// missing units do not refuse the part.
+#[test]
+fn a_relationship_that_does_not_read_leads_to_a_sketch() {
+    for context in [14, 13] {
+        let got = read_in(&file(
+            &(square(100, 0.0)
+                + &square(200, 1.0)
+                + &format!(
+                    "#20={SHAPE}('',(#100),#14);
+#21={SKETCH}('',(#103),#14);
+#22={SHAPE}('',(#200),#{context});
+#23=(REPRESENTATION_RELATIONSHIP('','',#20,#21)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#999){PLAIN}());
+#24={PLAIN}('','',#21,#22);"
+                )),
+        ));
+        assert_eq!(numbers(&got.bodies), [(100, 0)]);
+        let items = &got.products.construction;
+        assert_eq!(entities(items), [103, 200]);
+        let nowhere = World::Unplaced(scx_step::Unplaced::Unread { entity: 23 });
+        for item in items {
+            assert_eq!((item.part, item.placement), (Some(0), nowhere));
+        }
+        assert_eq!(got.construction.len(), usize::from(context == 14));
+        assert_eq!(got.skipped.len(), usize::from(context == 13));
+    }
+}
+
 /// A point that a sketch in millimetres and one in inches both list is at two places, and at
 /// one where both are in millimetres.
 #[test]

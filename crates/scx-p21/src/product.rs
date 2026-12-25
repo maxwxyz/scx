@@ -1385,6 +1385,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .map(|r| ex.get(r.entity).is_some_and(is_construction))
         .collect();
     unlocated.retain(|l| !placing.contains(&l.entity));
+    let lost = unlocated.iter().map(|l| (l.from, l.to)).collect();
     let unread: BTreeSet<u64> = out
         .representations
         .iter()
@@ -1410,7 +1411,12 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     unlocated.sort_unstable_by_key(|l| (l.from, l.entity, l.to));
     unlocated.dedup();
     out.unlocated = unlocated;
-    let said = construction::Said { kind, maps, tied };
+    let said = construction::Said {
+        kind,
+        maps,
+        tied,
+        lost,
+    };
     out.construction = construction::representations(&out, &said);
     out.roots = used
         .iter()
