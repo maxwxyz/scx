@@ -166008,3 +166008,20 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9133 and PF9134 as built (2026-12-25): an edge with no speed at an end
+
+An edge written `C(t) = arc(t^2)` (its first two control points equal) has no first derivative at that end, and a blend's spine is not run on past
+such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written that way, showed two faults of one cause.
+
+- **PF9133, what was wrong.** The rail stopped at the vertex, so whether it reached the end face square to it there was the sign of a rounding:
+  the round built, or was refused (`RunOut`), by an end moved 1e-15. Constant chamfers stalled at the end.
+- **Now** (`still_line.rs`). Such an edge is written, before anything reads it, as the curve it runs along: a straight one as its line (PF1211, as
+  before), one along a circle as its arc, by whatever pace (`Curve::runs_along_arc`, the bound of `as_arc_within` for any degree), and any other
+  `C = Q(u^2)` as `Q` (`NurbsCurve::run_by_square`). Each is proved within the scaled zero of the edge (1e-12 of its size, the pin's measure of two equal curves),
+  so no rounding decides. Beside a net it is `Q`, else the arc in its NURBS form: the exact
+  pcurve of a circle on a net is refused.
+- **A law** along a still arc runs by its length, as on the plain arc, and is no longer warned of (`LawUnmapped::NoSpeed`): a round of 1 to 2 leaves
+  777.814957, where it left 776.202977. An edge that is none of the three still has the warning.
+- **The pin** (d917cbe37f) builds the plain arc's body on all these edges to radius 6, at end faces square, leaning in and out, planes and nets,
+  ends moved by 0, 1e-15 and 1e-9, but for rounds of 6 at faces leaning in with an end off by 1e-9; it refuses 8 where the faces lean out. It was not asked for a law, nor for nets as the top face.
