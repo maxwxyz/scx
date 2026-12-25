@@ -50,4 +50,9 @@ Head of this round: `0e7102c8` (whole `scx-step` tests with the corpus: all 43 t
 
 - **5051065357**: Correct, fixed in `3bb3f0f5`. The files given to all the products, versions and definitions that are one managed document, and to all of its equivalences, are now merged into one stream in the order of the records, so the limit keeps the first ones. Tests: `a_managed_documents_files_are_in_order_across_its_definitions` and `the_limit_keeps_a_managed_documents_first_files`; both failed before.
 
-final: 86813f11
+## Fifth round, checked against `86813f11`
+
+- **5051248227**: Correct, fixed in `8e61b83a`. A simple `PRODUCT_DEFINITION_SHAPE` states a document's `external definition` like the record it is a subtype of. Test: `subtypes_of_the_records_about_documents_are_read`, which failed before.
+- The other records the module reads were checked for subtypes with it, in `8e61b83a` and by the same test: a document that is a `DOCUMENT_WITH_CLASS` and a source that is a `KNOWN_SOURCE` are read too, and a part's own shape that happens to be named `external definition` stays the part's shape.
+
+final: 8e61b83a

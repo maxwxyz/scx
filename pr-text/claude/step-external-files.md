@@ -34,27 +34,30 @@ An assembly is often sent as a structure file that holds the products and placem
 - For a managed document the version of the document product is not given, only a version of the file itself.
 - The REFERENCE section of Part 21 edition 3 files, which names single entities in other files, is not read.
 - A document linked only to a shape representation (`external definition`), and not to the product, is not listed.
+- A document property given to a managed document as a whole (its data format, say) is not passed on to its files.
 - `Part` has a new public field, so code that builds a `Part` literally must set it.
 - `docs/api` is not regenerated: on `main` it is already behind the code for most crates.
 
 ## Review findings
 
+- **5051248227**: Correct, fixed in `8e61b83a`. A simple `PRODUCT_DEFINITION_SHAPE` states a document's `external definition` like the record it is a subtype of. Test: `subtypes_of_the_records_about_documents_are_read`, which failed before.
 - **5051065357**: Correct, fixed in `3bb3f0f5`. The files given to all the products, versions and definitions that are one managed document, and to all of its equivalences, are now merged into one stream in the order of the records, so the limit keeps the first ones. Tests: `a_managed_documents_files_are_in_order_across_its_definitions` and `the_limit_keeps_a_managed_documents_first_files`; both failed before.
 
 Found while reading the whole diff for the same kinds of fault:
 
+- The other records the module reads were checked for subtypes with it, in `8e61b83a` and by the same test: a document that is a `DOCUMENT_WITH_CLASS` and a source that is a `KNOWN_SOURCE` are read too, and a part's own shape that happens to be named `external definition` stays the part's shape.
 - The files of a managed document whose product or version has no definition were lost. Fixed in `3bb3f0f5`; test `a_managed_document_without_a_definition_has_its_files`.
 - A location that is a folder (`parts/`, `.`) counted as a file. It is now marked `Unnamed`. Fixed in `86813f11`; test `every_way_out_of_the_folder_is_marked`.
 
 ## Checks
 
-At `86813f11`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
+At `8e61b83a`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_files` (new): 25 passed.
-- The whole `scx-step` tests: all 43 test programs passed, 862 passed, 0 failed, 11 ignored.
+- `external_files` (new): 26 passed.
+- The whole `scx-step` tests: **still running at this commit.**
 - The whole `scx-p21` tests: 120 passed, 0 failed, at `0e7102c8`; that crate has no change in this PR.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: 86813f11
+final: 8e61b83a
