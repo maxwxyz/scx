@@ -20,12 +20,12 @@
 use scx_brep::Face;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::jet::SurfaceJet;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -206,76 +206,50 @@ fn about(
             open.push((h, depth + 1));
         }
     }
-    // the cells joined where they touch, also across the cut of a periodic surface
-    let domain = s.domain();
-    let (u, v) = (periodic(domain.u), periodic(domain.v));
-    let mut parts: Vec<Extent2d> = Vec::new();
-    while let Some(mut r) = left.pop() {
-        while let Some((i, p)) = parts
-            .iter()
-            .enumerate()
-            .find_map(|(i, p)| Some((i, turned_to(&r, *p, [u, v])?)))
-        {
-            r = r.union(p);
-            parts.swap_remove(i);
-        }
-        parts.push(r);
-    }
-    let [one] = parts[..] else {
-        return Ok(None);
-    };
-    let (Some(x), Some(y)) = (
-        pieces(one.x_min(), one.x_max(), u),
-        pieces(one.y_min(), one.y_max(), v),
-    ) else {
-        return Ok(None);
-    };
-    Ok(x.iter()
+    Ok(cover(&left, s.domain()))
+}
+
+/// The one box of parameters over all `cells`, in the pieces a periodic direction's cut parts it
+/// in: every cell lies in a piece as it stands (none is moved by a period, which would round it),
+/// and the pieces on both sides of a cut reach it. `None` where the cells leave a gap that is no
+/// cut, or there are none.
+fn cover(cells: &[Extent2d], domain: UvDomain) -> Option<Vec<Extent2d>> {
+    let x = runs(cells.iter().map(|c| [c.x_min(), c.x_max()]), domain.u)?;
+    let y = runs(cells.iter().map(|c| [c.y_min(), c.y_max()]), domain.v)?;
+    let out: Vec<Extent2d> = x
+        .iter()
         .flat_map(|x| {
             y.iter()
                 .map(|y| Extent2d::from_bounds(x[0], y[0], x[1], y[1]))
         })
-        .collect())
+        .collect::<Option<_>>()?;
+    let held = |c: &Extent2d| out.iter().any(|d| c.is_contained_by(d, 0.0));
+    cells.iter().all(held).then_some(out)
 }
 
-/// Where a period of a closed direction starts and how long it is, where it is stored as periodic.
-const fn periodic(d: ParamDomain) -> Option<[f64; 2]> {
-    match d {
-        ParamDomain::Periodic { base, period, .. } => Some([base, period]),
+/// The hull of `spans` where they run on from one to the next; or, in a direction stored as
+/// periodic, the two hulls of those that do so only across a cut, wherever the face has it: their
+/// outer ends are a period apart, and the high one is carried on to where the low one starts a
+/// period on. `None` for any other gap.
+fn runs(spans: impl Iterator<Item = [f64; 2]>, domain: ParamDomain) -> Option<Vec<[f64; 2]>> {
+    let mut spans: Vec<[f64; 2]> = spans.collect();
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for [lo, hi] in spans {
+        match out.last_mut() {
+            Some(run) if lo <= run[1] => run[1] = run[1].max(hi),
+            _ => out.push([lo, hi]),
+        }
+    }
+    match (&out[..], domain) {
+        ([_], _) => Some(out),
+        (&[low, high], ParamDomain::Periodic { period, .. }) => {
+            // (a gap a rounding may leave there is within the high piece, so it is proved)
+            let next = (low[0] + period).next_up();
+            (high[1] >= next - 1e-9 * period).then(|| vec![low, [high[0], high[1].max(next)]])
+        }
         _ => None,
     }
-}
-
-/// `p`, moved by whole periods where need be, where it then touches `r`. (The gap a rounding may
-/// leave at the cut joins too: the proof is over the box of both and so over the gap.)
-fn turned_to(r: &Extent2d, p: Extent2d, periods: [Option<[f64; 2]>; 2]) -> Option<Extent2d> {
-    let [u, v] = periods.map(|d| d.map_or([0.0; 3], |[_, period]| [0.0, period, -period]));
-    let gap = periods.map(|d| d.map_or(0.0, |[_, period]| 1e-9 * period));
-    let near = r.expanded_vec(Vec2::new(gap[0], gap[1]))?;
-    u.iter()
-        .flat_map(|&x| v.iter().map(move |&y| [x, y]))
-        .filter_map(|[x, y]| {
-            Extent2d::from_bounds(p.x_min() + x, p.y_min() + y, p.x_max() + x, p.y_max() + y)
-        })
-        .find(|q| !q.are_disjoint(&near, 0.0))
-}
-
-/// `[lo, hi]` cut where a new period starts, each piece moved into the first one; `None` for more
-/// than one period.
-fn pieces(lo: f64, hi: f64, periodic: Option<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
-    let Some([base, period]) = periodic else {
-        return Some(vec![[lo, hi]]);
-    };
-    if hi - lo >= period {
-        return None;
-    }
-    let turn = ((lo - base) / period).floor() * period;
-    let (lo, hi, end) = (lo - turn, hi - turn, base + period);
-    Some(if hi <= end {
-        vec![[lo, hi]]
-    } else {
-        vec![[lo.min(end), end], [base, hi - period]]
-    })
 }
 
 fn hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
@@ -301,6 +275,7 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::Line;
+    use scx_num::extent1d::Extent1d;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
@@ -370,6 +345,46 @@ mod tests {
             assert!(far > 0.0 && far < 500.0, "{far}");
             // within the tolerance of the start, no strip tells it from the start
             assert_eq!(clear(&wall(&[first, &back(-0.9)].concat()), 0.0, how), None);
+        }
+    }
+
+    /// Two cells on the two sides of a cut make one box that holds both as they stand, though
+    /// either, moved by the period, would round: to a shorter one, or to nothing. In a direction
+    /// not stored as periodic, or short of the cut, they are two places.
+    #[test]
+    fn cells_across_a_cut_are_held_as_they_stand() {
+        let tau = core::f64::consts::TAU;
+        let bounded = |hi: f64| ParamDomain::Bounded(Extent1d::new(-hi, hi).unwrap());
+        for (period, low, high) in [
+            (tau, [0.0, tau / 64.0], [tau - tau / 64.0, tau]),
+            (1.0, [0.0, 1e-17], [0.984_375, 1.0]),
+            // a face whose own cut is a period lower
+            (1.0, [-1.0, -0.984_375], [-1e-17, 0.0]),
+        ] {
+            let closed = ParamDomain::periodic(period, 0.0).unwrap();
+            for swapped in [false, true] {
+                let cell = |[lo, hi]: [f64; 2]| {
+                    let (a, b) = (Point2::new(lo, 0.0), Point2::new(hi, 1.0));
+                    let turn = |p: Point2| if swapped { Point2::new(p.y, p.x) } else { p };
+                    Extent2d::from_corners(turn(a), turn(b)).unwrap()
+                };
+                let over = |d: ParamDomain| {
+                    if swapped {
+                        UvDomain::new(bounded(1.0), d)
+                    } else {
+                        UvDomain::new(d, bounded(1.0))
+                    }
+                };
+                let cells = [cell(high), cell(low)];
+                let pieces = cover(&cells, over(closed)).unwrap();
+                assert_eq!(pieces.len(), 2);
+                for c in &cells {
+                    assert!(pieces.iter().any(|d| c.is_contained_by(d, 0.0)), "{c:?}");
+                }
+                assert_eq!(cover(&cells, over(bounded(period))), None);
+                let short = [cell([high[0] - 0.02, high[1] - 0.01]), cell(low)];
+                assert_eq!(cover(&short, over(closed)), None);
+            }
         }
     }
 
