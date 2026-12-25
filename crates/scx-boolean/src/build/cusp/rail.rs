@@ -443,13 +443,11 @@ impl Strip {
         kept: &BTreeMap<FaceId, Kept>,
     ) -> Option<(Fans, [Foot; 2])> {
         let edge = d.edge(id)?;
-        let EdgeShape::Curve {
-            curve: Curve::Line(_),
-            ..
-        } = edge.shape()?
-        else {
+        // a line in either form: a net's ruling is one of degree 1
+        let EdgeShape::Curve { curve, .. } = edge.shape()? else {
             return None;
         };
+        curve.as_line()?;
         // One operand's two fins lie on one plane, its piece either side of the line.
         let of = |side: Side| {
             let mut own = edge

@@ -788,8 +788,6 @@ fn a_hole_that_grazes_a_profile_s_side() {
             }
         }
     }
-    let how = Removal::Opened;
-    let opened = WarningKind::FeatureRemoved { how };
     let r = rect(5.0, 3.0);
     for kind in [Round::Rod, Round::Halves] {
         let (stored, _) = drilled(kind, 2.0);
@@ -849,13 +847,6 @@ fn a_hole_that_grazes_a_profile_s_side() {
                             })
                         });
                         assert!(through, "{case}");
-                    }
-                    if form == "net" {
-                        // the last Boolean opens a strip under the resolution there, and names its face
-                        let said = done.report.warnings.iter().filter(|w| w.kind == opened);
-                        let on: Vec<Entity> = said.map(|w| w.entity).collect();
-                        assert!(matches!(on[..], [Entity::Face(_)]), "{case}: {on:?}");
-                        continue;
                     }
                     let on = opened_on(out, &done.report.warnings);
                     assert_eq!(on.len(), 1, "{case}");
