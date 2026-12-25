@@ -53,7 +53,7 @@ pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
 /// The most links one read follows through the chains of its tables, over all of them, and
 /// apart from those the most steps it takes to what plies share (their pieces, bases and
-/// values), to the items of their shapes, to what is listed beside curve bases, and to the values
+/// values), to the items of their shapes and the bodies one of these can be, to what is listed beside curve bases, and to the values
 /// of geometry read again in a further context. A file whose tables or plies share long chains
 /// can state far more than it has entities. A table past the first is [`Fault::TooMany`]; what the
 /// others leave out is said by [`UnreadKind::TooMany`].

@@ -50,6 +50,13 @@ const ORIENTED: [&str; 3] = [
     "DRAPED_ORIENTATION_ANGLE",
 ];
 
+/// The kinds of occurrence an assembly is built of, as the product structure reads them.
+const OCCURRENCES: [&str; 3] = [
+    "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+    "ASSEMBLY_COMPONENT_USAGE",
+    "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
+];
+
 const TRANSFORMED: &str = "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION";
 
 /// The records that give a property its representation.
@@ -201,6 +208,21 @@ pub(super) fn aspect<'a>(ex: &Exchange, e: &'a Instance) -> Option<&'a [Param]> 
         && p.first()?.as_str().is_some()
         && p.get(3)?.as_enum().is_some();
     is.then_some(p)
+}
+
+/// Whether the `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` of attributes `p` places a component, as
+/// [`scx_p21::product::ProductStructure::placing`] has it: one that says it is of something other
+/// than an occurrence does not.
+fn of_occurrence(ex: &Exchange, p: &[Param]) -> bool {
+    let shape = reference(p, 1).and_then(|s| ex.get(s));
+    let of = shape.and_then(|e| {
+        let own = ["PRODUCT_DEFINITION_SHAPE", "PROPERTY_DEFINITION"];
+        let p = own
+            .iter()
+            .find_map(|n| record(e, n, "PROPERTY_DEFINITION"))?;
+        ex.get(reference(p, 2)?)
+    });
+    of.is_none_or(|e| OCCURRENCES.iter().any(|n| e.has(n)))
 }
 
 /// The product of a formation, simple or complex.
@@ -405,7 +427,9 @@ impl<'a> Graph<'a> {
                 }
             }
         } else if let Some(p) = e.record("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
-            self.placing.extend(reference(p, 0));
+            if of_occurrence(ex, p) {
+                self.placing.extend(reference(p, 0));
+            }
         } else if let Some(p) = record(e, TRANSFORMED, "REPRESENTATION_RELATIONSHIP") {
             if !e.has("FLAT_PATTERN_PLY_REPRESENTATION_RELATIONSHIP") {
                 let reps = [reference(p, 2), reference(p, 3)];
