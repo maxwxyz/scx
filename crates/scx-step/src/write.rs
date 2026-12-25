@@ -598,7 +598,8 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
+/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, or
+/// `cx.stop` set before the last part and its validation properties were done.
 #[allow(clippy::too_many_lines)]
 pub fn write(
     parts: &[Part<'_>],
@@ -1003,6 +1004,10 @@ pub fn write(
             };
             let left = items.write(&mut w, cx)?;
             out.omitted.extend(left.into_iter().map(|o| (pi, o)));
+        }
+        // It stays set: whatever above was not measured for it is not merely left out.
+        if cx.stop.is_set() {
+            return Err(WriteError::Cancelled);
         }
     }
     if !products.is_empty() {

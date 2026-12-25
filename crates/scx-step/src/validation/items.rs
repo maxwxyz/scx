@@ -81,16 +81,22 @@ fn faces(e: &Instance, id: u64) -> Option<Result<&[Param], Why>> {
     Some(list.and_then(Param::as_list).ok_or(why))
 }
 
-/// The face `item` is, or that the oriented face it is turns.
-fn face(ex: &Exchange, item: &Param) -> Option<u64> {
-    let id = item.as_ref_id()?;
+/// The kinds of item that are a face.
+const FACES: [&str; 2] = ["ADVANCED_FACE", "FACE_SURFACE"];
+
+/// The face `item` of shell `#shell` is, or that the oriented face it is turns. `Err`: it is
+/// something else, whose size would be no area.
+fn face(ex: &Exchange, shell: u64, item: &Param) -> Result<u64, Why> {
+    let id = item.as_ref_id().ok_or(Why::Unreadable { entity: shell })?;
     // A simple one has a name and the bounds it derives before it.
     let turned = |e: &Instance| {
         e.record("ORIENTED_FACE")?
             .get(if e.is_complex() { 0 } else { 2 })?
             .as_ref_id()
     };
-    Some(ex.get(id).and_then(turned).unwrap_or(id))
+    let id = ex.get(id).and_then(turned).unwrap_or(id);
+    let is_face = (ex.get(id)).is_some_and(|e| FACES.iter().any(|kind| e.has(kind)));
+    is_face.then_some(id).ok_or(Why::Item { item: id })
 }
 
 /// What an aspect names, all of one kind.
@@ -184,7 +190,7 @@ impl<'e> Aspects<'e> {
                 let any = |kinds: &[&str]| kinds.iter().any(|k| e.has(k));
                 if any(&BODIES) {
                     bodies.insert(id);
-                } else if any(&["ADVANCED_FACE", "FACE_SURFACE"]) {
+                } else if any(&FACES) {
                     faces.insert(id);
                 } else if any(&["EDGE_CURVE"]) {
                     edges.insert(id);
@@ -193,7 +199,7 @@ impl<'e> Aspects<'e> {
                         if !walk.step() {
                             return Err(Why::TooMany);
                         }
-                        faces.insert(face(ex, item).ok_or(Why::Unreadable { entity: id })?);
+                        faces.insert(face(ex, id, item)?);
                     }
                 } else if !any(&["AXIS2_PLACEMENT_3D"]) {
                     // The origin a representation lists beside its items is none of them.

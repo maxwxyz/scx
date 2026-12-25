@@ -14,13 +14,14 @@ use std::fmt::Write as _;
 
 use scx_brep::{Brep, Entity};
 use scx_mass::RelAccuracy;
+use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{
     Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, compare, measure_items, needed,
 };
-use scx_step::write::{Body, ItemValidation, Omitted, Part, WriteOptions, write};
+use scx_step::write::{Body, ItemValidation, Omitted, Part, WriteError, WriteOptions, write};
 use scx_step::{ClosedModels, Note};
 
 mod validation_files;
@@ -1008,6 +1009,74 @@ fn a_list_that_does_not_read_gives_no_total_of_the_rest() {
     let link = "#9040=PROPERTY_DEFINITION('','',#9030);\n\
                 #9042=SHAPE_DEFINITION_REPRESENTATION(#9040,$);\n";
     assert_eq!(of(one, &good, link), unreadable(9030));
+}
+
+/// The members of a shell an aspect names are compared where they are faces alone. An edge of the
+/// block 10 x 20 x 30 in it, by itself or turned by an oriented face, has a length, which the
+/// caller measured for another aspect that names the edge; it is no area of as many mm².
+#[test]
+fn a_shells_member_that_is_no_face_has_no_area() {
+    let body = block([10.0, 20.0, 30.0]);
+    let [shape, context, mm] = anchors(&[&body]);
+    let plain = stating(&[&body], "");
+    let ex = scx_p21::parse(&plain).unwrap().exchange;
+    let edge = all(&ex, "EDGE_CURVE")[0];
+    let rep = the(&plain, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let size = open(&part(&[&body], ItemValidation::ALL)).sizes[&edge];
+    for (member, entities) in [
+        (edge, String::new()),
+        (9033, format!("#9033=ORIENTED_FACE('',*,#{edge},.T.);\n")),
+    ] {
+        let entities = format!(
+            "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n#9020={};\n\
+             #9031=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9030,#{rep},#9032);\n\
+             #9032=OPEN_SHELL('',(#{member}));\n{entities}\
+             #9130=SHAPE_ASPECT('','',#{shape},.F.);\n#9120={};\n\
+             #9131=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9130,#{rep},#{edge});\n\
+             #9100=PROPERTY_DEFINITION('geometric validation property','',#9130);\n\
+             #9101=REPRESENTATION('',(#9120),#{context});\n\
+             #9102=PROPERTY_DEFINITION_REPRESENTATION(#9100,#9101);\n",
+            area(size),
+            length(size, mm)
+        );
+        let entities = property([9030, context, mm], "#9020", &entities);
+        let opened = open(&stating(&[&body], &entities));
+        assert_eq!(opened.sizes.get(&edge), Some(&size));
+        assert_eq!(
+            stated(&opened.compare()),
+            [
+                (On::Aspect(9030), Kind::Area, not(Why::Item { item: edge })),
+                (On::Aspect(9130), Kind::Length, Outcome::Matches),
+            ]
+        );
+    }
+}
+
+/// Once the caller's stop is set there is no file. The values that are not measured any more would
+/// be left out of one as if they could not be: those of the part, its box, and its items.
+#[test]
+fn a_stopped_write_gives_no_file() {
+    let body = block([10.0, 20.0, 30.0]);
+    let parts = [Part {
+        name: "part",
+        bodies: vec![Body::new("body", &body)],
+        ..Part::default()
+    }];
+    let mut items = WriteOptions::default();
+    items.item_validation = ItemValidation::ALL;
+    let plain = WriteOptions::default().without_validation();
+    for opts in [WriteOptions::default(), items, plain] {
+        let written = run(|cx| {
+            cx.stop.set();
+            write(&parts, 0, &opts, cx)
+        });
+        let e = written.map(|w| w.omitted.clone()).unwrap_err();
+        assert_eq!(e, WriteError::Cancelled);
+        assert_eq!(
+            (e.kind(), e.name()),
+            (ErrorKind::Cancelled, "step_write_cancelled")
+        );
+    }
 }
 
 /// A surface model of a closed shell and an open one, a box's surface of 2200 mm² and a sheet of
