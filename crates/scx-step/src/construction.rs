@@ -156,16 +156,20 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         reached: vec![false; ps.representations.len()],
         listed: BTreeSet::new(),
         too_deep: BTreeSet::new(),
+        cut: Vec::new(),
         unmapped: BTreeSet::new(),
         part: None,
         reach: Reach::default(),
     };
     let world = World::Placed(Affine::IDENTITY);
     for (part, definition) in ps.definitions.iter().enumerate() {
+        if list.reach.full {
+            break;
+        }
         list.of_part(Some(part));
         let mut reps: Vec<usize> = Vec::new();
         for &shape in &definition.shapes {
-            reps.extend(walk.closure(shape));
+            reps.extend(walk.shape_of(shape));
         }
         reps.sort_unstable();
         reps.dedup();
@@ -174,6 +178,7 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         }
     }
     list.of_part(None);
+    list.leave_cut();
     for &rep in &ps.construction {
         if list.reached.get(rep) == Some(&false) {
             list.construction(rep, &world, &mut Vec::new());
@@ -242,6 +247,8 @@ struct List<'a, 'w> {
     listed: BTreeSet<(u64, Vec<u64>, Place)>,
     /// The representations (entity ids) said to be too deep.
     too_deep: BTreeSet<u64>,
+    /// The same (indices), as far as they are not gone through another way.
+    cut: Vec<usize>,
     /// The mapped items said to be left out.
     unmapped: BTreeSet<u64>,
     part: Option<usize>,
@@ -268,6 +275,7 @@ impl List<'_, '_> {
         }
         if via.len() > MAX_ASSEMBLY_DEPTH {
             if self.too_deep.insert(id) {
+                self.cut.push(rep);
                 let limit = MAX_ASSEMBLY_DEPTH;
                 let error = P21Error::from(Limit::TooDeep { id, limit });
                 self.reach.warnings.push(left_out(error));
@@ -281,6 +289,31 @@ impl List<'_, '_> {
             *reached = true;
         }
         true
+    }
+
+    /// Marks what stands behind a way that was cut as gone through: it is a part's, left out and
+    /// said, not geometry of no part.
+    fn leave_cut(&mut self) {
+        let mut open = core::mem::take(&mut self.cut);
+        while let Some(rep) = open.pop() {
+            match self.reached.get_mut(rep) {
+                Some(reached) if !*reached => *reached = true,
+                _ => continue,
+            }
+            open.extend(self.ties.get(rep).into_iter().flatten().map(|(to, _)| *to));
+            let ps = self.walk.ps;
+            let Some(r) = ps.representations.get(rep) else {
+                continue;
+            };
+            for at in self.maps.get(rep).into_iter().flatten() {
+                let to = r.items.get(*at).and_then(|i| match &i.kind {
+                    ItemKind::Mapped { map, .. } => Some(ps.maps.get(*map)?.representation),
+                    _ => self.unlocated.get(&(rep, i.entity)).copied(),
+                });
+                open.extend(to);
+            }
+            open.extend(self.walk.shape_of(rep));
+        }
     }
 
     fn entity(&self, rep: usize) -> u64 {
@@ -457,7 +490,7 @@ impl List<'_, '_> {
             },
         };
         via.push(entity);
-        for next in self.walk.closure(to) {
+        for next in self.walk.shape_of(to) {
             if self.reach.full {
                 break;
             }

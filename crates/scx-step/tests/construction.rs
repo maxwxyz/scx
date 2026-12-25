@@ -1084,6 +1084,120 @@ fn a_long_chain_of_the_same_shape_is_followed() {
     assert_eq!(entities(&got.products.construction), expected);
 }
 
+/// Two parts that share a sketch are not one shape, though complex relationships tie each to it:
+/// each keeps its own body, and the other's is no body of it. An occurrence of one in the other
+/// is still placed.
+#[test]
+fn parts_that_share_a_sketch_keep_their_own_shapes() {
+    let tie = |id: usize, rep: usize| {
+        format!(
+            "#{id}=(REPRESENTATION_RELATIONSHIP('','',#{rep},#21){TIE}()\
+SHAPE_REPRESENTATION_RELATIONSHIP());\n"
+        )
+    };
+    let text = square(100, 0.0)
+        + &square(200, 1.0)
+        + &tie(24, 20)
+        + &tie(25, 22)
+        + &format!(
+            "#20={SHAPE}('',(#100,#32),#14);
+#21={SKETCH}('',(#33),#14);
+#22={SHAPE}('',(#200),#14);
+#32=AXIS2_PLACEMENT_3D('',#33,$,$);
+#33=CARTESIAN_POINT('',(0.,0.,0.));
+#42=PRODUCT_DEFINITION('design','',#6,#4);
+#43=PRODUCT_DEFINITION_SHAPE('','',#42);
+#44=SHAPE_DEFINITION_REPRESENTATION(#43,#22);\n"
+        );
+    let assembly = "#50=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#7,#42,$);
+#51=PRODUCT_DEFINITION_SHAPE('','',#50);
+#52=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);
+#53=(REPRESENTATION_RELATIONSHIP('','',#22,#20)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#54)\
+SHAPE_REPRESENTATION_RELATIONSHIP());
+#54=ITEM_DEFINED_TRANSFORMATION('','',#32,#32);";
+    for text in [text.clone(), text + assembly] {
+        let products = read_in(&file(&text)).products;
+        let of = |p: &scx_step::PlacedBody| (p.body, products.instances[p.instance].part);
+        assert_eq!(
+            products.placed.iter().map(of).collect::<Vec<_>>(),
+            [(100, 0), (200, 1)]
+        );
+        assert!(products.placed.iter().all(|p| p.world.placed().is_some()));
+        // Their numbers are those of the walk that took both for one shape.
+        assert_eq!(products.placed_construction.len(), 2);
+        let parts: Vec<_> = products
+            .construction
+            .iter()
+            .map(|i| (i.entity, i.part))
+            .collect();
+        assert_eq!(parts, [(33, Some(0)), (33, Some(1))]);
+    }
+}
+
+/// A sketch at the end of more mapped items than are followed is left out and said to be, and so
+/// is what is tied to it: neither is geometry of no part at a place of its own.
+#[test]
+fn a_sketch_past_the_depth_is_left_out() {
+    let mut text = square(100, 0.0)
+        + &format!(
+            "#20={SHAPE}('',(#100),#14);
+#21={TIE}('','',#20,#1000);
+#22=AXIS2_PLACEMENT_3D('',#23,$,$);
+#23=CARTESIAN_POINT('',(0.,0.,0.));
+#24={TIE}('','',#1034,#25);
+#25={SKETCH}('',(#23),#14);\n"
+        );
+    for level in 0..34 {
+        let (rep, map, item) = (1000 + level, 1100 + level, 1200 + level);
+        text += &format!(
+            "#{rep}={SKETCH}('',(#{item}),#14);
+#{map}=REPRESENTATION_MAP(#22,#{});
+#{item}=MAPPED_ITEM('',#{map},#22);\n",
+            rep + 1
+        );
+    }
+    text += &format!("#1034={SKETCH}('',(#23),#14);\n");
+    let got = read_in(&file(&text));
+    assert_eq!(got.products.construction, []);
+    let left = |w: &&ImportWarning| matches!(w, ImportWarning::AssemblyLeftOut(_));
+    assert_eq!(got.report.warnings.iter().filter(left).count(), 1);
+    assert_eq!(unused(&got), [""; 0]);
+}
+
+/// Once the bound of the walk is met, the shapes of the parts still to come are not gone
+/// through: three thousand parts that share three thousand representations are read in a moment.
+#[test]
+fn the_bound_of_the_walk_ends_it_for_every_part() {
+    const MANY: usize = 3_000;
+    let mut text = format!(
+        "#20={SHAPE}('',(),#14);
+#21={SKETCH}('',(#22),#14);
+#22=CARTESIAN_POINT('',(0.,0.,0.));
+#23={TIE}('','',#20,#21);\n"
+    );
+    for k in 0..MANY {
+        let (rep, before) = (100_000 + k, if k == 0 { 20 } else { 99_999 + k });
+        let id = 200_000 + 10 * k;
+        text += &format!(
+            "#{rep}={SHAPE}('',(),#14);
+#{}={PLAIN}('','',#{before},#{rep});
+#{id}=PRODUCT_DEFINITION('design','',#6,#4);
+#{}=PRODUCT_DEFINITION_SHAPE('','',#{id});
+#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#20);\n",
+            id + 3,
+            id + 1,
+            id + 2,
+            id + 1
+        );
+    }
+    let ex = file(&text);
+    let start = std::time::Instant::now();
+    let got = read_in(&ex);
+    eprintln!("read in {:?}", start.elapsed());
+    assert_eq!(got.products.instances.len(), MANY + 1);
+    assert!((20..60).contains(&got.products.construction.len()));
+}
+
 /// What the contexts give cause to say stands in the order of the representations, though a
 /// part's own are read before a sketch.
 #[test]
@@ -1265,10 +1379,8 @@ fn what_parts_share_is_listed_up_to_a_bound() {
     let limit = MAX_CONSTRUCTION;
     let left = ImportWarning::ConstructionLeftOut { limit };
     assert!(got.report.warnings.contains(&left));
-    assert_eq!(
-        unused(&got),
-        ["not used: construction geometry, 1 record(s), first #32"]
-    );
+    // That is said once: what is past the bound is not called unused too.
+    assert_eq!(unused(&got), [""; 0]);
 
     let chain: String = (0..30_000)
         .map(|k| {

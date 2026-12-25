@@ -1387,20 +1387,19 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .collect();
     unlocated.retain(|l| !placing.contains(&l.entity));
     let lost = unlocated.iter().map(|l| (l.from, l.to)).collect();
-    let unread: BTreeSet<u64> = out
-        .representations
-        .iter()
-        .flat_map(|r| &r.items)
-        .filter(|i| matches!(i.kind, ItemKind::Unread(_)))
-        .map(|i| i.entity)
-        .collect();
+    let mut unread: BTreeSet<(usize, u64)> = BTreeSet::new();
+    for (r, rep) in out.representations.iter().enumerate() {
+        let of = rep.items.iter();
+        let of = of.filter(|i| matches!(i.kind, ItemKind::Unread(_)));
+        unread.extend(of.map(|i| (r, i.entity)));
+    }
     let mut maps = vec![Vec::new(); kind.len()];
     for (from, item, to) in mapped {
         if let (Some(&from), Some(&to)) = (rep_index.get(&from), rep_index.get(&to))
             && let Some(maps) = maps.get_mut(from)
         {
             maps.push(to);
-            if unread.contains(&item) {
+            if unread.contains(&(from, item)) {
                 unlocated.push(Unlocated {
                     entity: item,
                     from,
