@@ -32,19 +32,21 @@
 //! round it again and again, and whether a step happened to land on `G` decided. A crossing with
 //! no closed form (a net) is walked as before.
 //!
-//! A step that comes onto `G` short of the period has come round only where the rest of the conic,
-//! from there on to the vertex, stays on `G` ([`Walk::comes_back`]): `C` touches a `G` its round
-//! rolls onto, so it lies on `G` within tolerance for a while before the vertex. `G` is read
-//! untrimmed, and a circle that crosses it meets it again at another vertex, the rest of the circle
-//! off it between the two: `C` ends there as at any other point of `G`.
+//! A step that comes onto a plane `G` short of the period has come round only where the rest of the
+//! conic, from there on to the vertex, stays on `G` ([`Walk::comes_back`], in closed form): `C`
+//! touches a `G` its round rolls onto, so it lies on `G` within tolerance for a while before the
+//! vertex. `G` is read untrimmed, and a circle that crosses it meets it again at another vertex, the
+//! rest of the circle off it between the two: `C` ends there as at any other point of `G`. On a `G`
+//! that is no plane nothing bounds the rest, so a step onto it short of the period ends `C` always.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -102,11 +104,6 @@ struct Lap {
     /// How far round the walk has come, its sign the way it goes.
     round: f64,
 }
-
-/// The points between a hit on `G` and the vertex at which [`Walk::comes_back`] reads the conic: an
-/// odd number, so that the middle is one, where a conic that meets a plane at both ends is
-/// farthest from it.
-const REST_READINGS: u32 = 7;
 
 /// The walk's surfaces, faces and tolerances.
 struct Walk<'a> {
@@ -370,22 +367,51 @@ impl Walk<'_> {
     }
 
     /// Whether the walk, on `G` where `lap` stands, is back at the vertex it left: the rest of the
-    /// conic, on to the vertex, lies on `G` too, at [`REST_READINGS`] points of it. How near the
-    /// vertex that is hangs on how `C` meets `G`, so no distance is asked for: a circle that touches
-    /// `G` is within a tolerance `tol` of it for `sqrt(2 r tol)` before the vertex. Another vertex
-    /// on `G` has the rest of the conic off `G` between.
-    fn comes_back(&self, lap: &Lap, budget: &mut Budget, stop: &Stop) -> Result<bool, Missed> {
+    /// conic, on to the vertex, lies on `G` too. Asked of a plane `G` only, `false` for any other,
+    /// as nothing bounds the rest there. How near the vertex that is hangs on how `C` meets `G`, so
+    /// no distance is asked for: a circle that touches `G` is within a tolerance `tol` of it for
+    /// `sqrt(2 r tol)` before the vertex. Another vertex on `G` has the rest of the conic off `G`
+    /// somewhere between, which no fixed readings are sure to see (`q` is only within tolerance of
+    /// `G`, so the farthest point is not half way).
+    ///
+    /// The conic's signed distance to the plane is `D + A cos t + B sin t`, farthest at the ends of
+    /// the rest or where `t` is along `(A, B)` or against it. The ends were read as on `G` already
+    /// and are held to the tolerance with the rounding given; an extreme inside is held to it with
+    /// the rounding taken off, so that "on `G`" is never said of a rest that leaves it.
+    fn comes_back(&self, lap: &Lap) -> bool {
+        let Surface::Plane(g) = self.pair.g else {
+            return false;
+        };
+        let centre = match &lap.curve {
+            Curve::Circle(c) => c.frame().origin(),
+            Curve::Ellipse(c) => c.frame().origin(),
+            _ => return false,
+        };
+        let (o, n) = (g.frame().origin(), g.frame().z().as_vec());
+        let d = (centre - o).dot(n);
+        let a = (lap.curve.point(0.0) - centre).dot(n);
+        let b = (lap.curve.point(FRAC_PI_2) - centre).dot(n);
+        let far = fmath::hypot(a, b);
+        let large = (centre - Point3::ORIGIN).length() + (o - Point3::ORIGIN).length() + far;
+        let pad = 32.0 * f64::EPSILON * large;
+        let tol = self.pair.on_g_tol;
+
         let rest = (TAU - lap.round.abs()).max(0.0).copysign(lap.round);
-        for i in 1..=REST_READINGS {
-            let t = lap.at + rest * f64::from(i) / f64::from(REST_READINGS + 1);
-            if !matches!(
-                self.ball(lap.curve.point(t), budget, stop)?,
-                AtC::OnOtherFace
-            ) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let (lo, hi) = (lap.at.min(lap.at + rest), lap.at.max(lap.at + rest));
+        let ends = [lo, hi].iter().all(|&t| {
+            let off = d + a * fmath::cos(t) + b * fmath::sin(t);
+            off.abs() <= tol + pad
+        });
+        // an extreme at `t`, or a whole turn from it, on the rest; one a rounding past an end counts
+        let slack = 32.0 * f64::EPSILON * TAU;
+        let inside = |t: f64| {
+            let first = t + TAU * ((lo - slack - t) / TAU).ceil();
+            first <= hi + slack
+        };
+        let top = fmath::atan2(b, a);
+        ends && [(top, d + far), (top + PI, d - far)]
+            .iter()
+            .all(|&(t, off)| !inside(t) || off.abs() + pad <= tol)
     }
 
     /// The points of `C` from `start`, the vertex, to its end on `F`, each with its ball's radius,
@@ -435,7 +461,7 @@ impl Walk<'_> {
                 AtC::Reaches | AtC::Unknown => return Ok(None),
                 AtC::OnOtherFace => {
                     if let Some(lap) = &lap
-                        && self.comes_back(lap, budget, stop)?
+                        && self.comes_back(lap)
                     {
                         return Ok(None);
                     }
@@ -487,8 +513,7 @@ impl Walk<'_> {
                     }
                     AtC::OnOtherFace => {
                         if let Some(lap) = lap.as_mut()
-                            && (!self.go_on(lap, q, budget, stop)?
-                                || self.comes_back(lap, budget, stop)?)
+                            && (!self.go_on(lap, q, budget, stop)? || self.comes_back(lap))
                         {
                             return Ok(None);
                         }
@@ -819,6 +844,23 @@ mod tests {
             .unwrap()
     }
 
+    /// The unit cylinder and a block with its wall at `x` from `y = -5` to `length` past where the
+    /// cylinder's circle crosses it, on a plate whose top is `z = 0`.
+    fn post_and_wall(x: f64, y: f64, length: f64) -> (Brep, Surface) {
+        let mm = Length::from_mm;
+        let body = with_cx(|cx| {
+            let plate = block([-10.0, -10.0, -2.0], [40.0, 40.0, 2.0], cx);
+            let post = scx_make::cylinder(&Frame::WORLD, mm(1.0), mm(6.0), cx)
+                .unwrap()
+                .body;
+            let wall = block([x, -5.0, 0.0], [8.0, y + length + 5.0, 6.0], cx);
+            let boss = boolean(&post, &wall, BooleanOp::Union, cx).unwrap().body;
+            boolean(&plate, &boss, BooleanOp::Union, cx).unwrap().body
+        });
+        let e = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        (body, Surface::Cylinder(e))
+    }
+
     /// Row `PF9007`: the unit cylinder and a block with its wall at `x = 0.5`, on a plate. The
     /// circle leaves the wall's plane at `y = sqrt(3) / 2` and comes onto it again at
     /// `-sqrt(3) / 2`, two thirds round, another vertex: `C` ends there. The step is 15 degrees,
@@ -829,23 +871,7 @@ mod tests {
         let y = 0.75_f64.sqrt();
         let length = 48.0 * (2.0 - 3.0_f64.sqrt());
         for length in [length, length + 1e-3, length - 1e-3] {
-            let body = with_cx(|cx| {
-                let plate = block([-10.0, -10.0, -2.0], [40.0, 40.0, 2.0], cx);
-                let post = scx_make::cylinder(
-                    &Frame::WORLD,
-                    Length::from_mm(1.0),
-                    Length::from_mm(6.0),
-                    cx,
-                )
-                .unwrap()
-                .body;
-                let wall = block([0.5, -5.0, 0.0], [8.0, y + length + 5.0, 6.0], cx);
-                let boss = boolean(&post, &wall, BooleanOp::Union, cx).unwrap().body;
-                boolean(&plate, &boss, BooleanOp::Union, cx).unwrap().body
-            });
-            let e = Surface::Cylinder(
-                Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
-            );
+            let (body, e) = post_and_wall(0.5, y, length);
             let start = Point3::new(0.5, y, 0.0);
             let zone = body.resolution().zone().mm();
             let points = walked(&body, &e, start, length / WALK_PARTS, zone).unwrap();
@@ -854,6 +880,25 @@ mod tests {
             assert!((most - 1.5).abs() < 1e-6, "{length}: {most}");
             let last = points.last().unwrap().0;
             assert!((last - start).length() > 1.0, "{last:?}");
+        }
+    }
+
+    /// Row `PF9007`: the wall cuts so little off the circle that its two vertices are 0.009 apart,
+    /// and the circle stands 1.0125e-5 off the wall's plane between them, a hair over the 1e-5 it
+    /// is on it within. The last step comes onto the wall at the other vertex or a little before
+    /// it, where seven even readings of the rest see 9.92e-6 at most: `C` ends there all the same.
+    #[test]
+    fn a_circle_whose_two_vertices_nearly_touch_ends_at_the_other() {
+        let a = 0.0045;
+        let (x, y) = (fmath::cos(a), fmath::sin(a));
+        let (body, e) = post_and_wall(x, y, 7.589_801_165_079_243);
+        let start = Point3::new(x, y, 0.0);
+        for short in [2.0 * a, 16.0 * a / 7.0, 2.4 * a] {
+            let step = fmath::tan((TAU - short) / 40.0);
+            let points = walked(&body, &e, start, step, 1e-5).unwrap();
+            assert_eq!(points.len(), 40, "{short}");
+            let most = points.iter().fold(0.0_f64, |m, p| m.max(p.1));
+            assert!((most - 1.999_989_875).abs() < 1e-6, "{short}: {most}");
         }
     }
 
@@ -869,7 +914,7 @@ mod tests {
         let e = Surface::Cylinder(Cylinder::new(at, Length::from_mm(r), Sense::Forward).unwrap());
         for short in [0.0, -1e-3, 1e-3, 1e-2] {
             let turn = (TAU - short) / 40.0;
-            let step = r * scx_num::fmath::tan(turn);
+            let step = r * fmath::tan(turn);
             let points = walked(&body, &e, Point3::ORIGIN, step, 1e-6);
             assert!(points.is_none(), "{short}: {points:?}");
         }
