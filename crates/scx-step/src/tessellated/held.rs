@@ -16,7 +16,7 @@ pub(crate) struct Holders {
     of: BTreeMap<u64, Vec<u64>>,
     /// Those of them that are in another.
     nested: BTreeMap<u64, Vec<u64>>,
-    /// All of them.
+    /// All of them that are listed.
     all: BTreeSet<u64>,
     /// The items that are asked about.
     items: BTreeSet<u64>,
@@ -30,7 +30,7 @@ pub(crate) struct Holders {
 }
 
 impl Holders {
-    /// Those of `items`, all the file's representations list, by entity id.
+    /// Those of `items`, all the file's representations list but drawn annotations, by entity id.
     pub(super) fn new(ex: &Exchange, items: &BTreeMap<u64, &Instance>) -> Self {
         let mut of: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         // How many of the items each has are not known to be free of loops.
@@ -81,7 +81,13 @@ impl Holders {
         let nested = of.iter().map(|(&item, holders)| (item, nested(holders)));
         Self {
             nested: nested.filter(|(_, holders)| !holders.is_empty()).collect(),
-            all: of.values().flatten().copied().collect(),
+            // One that is not among the items does not stand beside any.
+            all: of
+                .values()
+                .flatten()
+                .filter(|holder| items.contains_key(holder))
+                .copied()
+                .collect(),
             // Sets that have each other are refused, each by itself.
             items: items
                 .keys()
