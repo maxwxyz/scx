@@ -671,12 +671,13 @@ fn a_part_of_one_shape_is_found_among_very_many() {
     let n = MAX_EXTERNAL_FILES as u64 + 10;
     let others: String = (0..n)
         .map(|k| {
-            let at = 1_000 + 2 * k;
+            let at = 1_000 + 3 * k;
             format!(
-                "#{at}=PROPERTY_DEFINITION_REPRESENTATION(#61,#{});\n\
+                "#{at}=REPRESENTATION('',(),#9);\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#61,#{at});\n\
                  #{}=PROPERTY_DEFINITION_REPRESENTATION(#70,#{at});\n",
-                at,
-                at + 1
+                at + 1,
+                at + 2
             )
         })
         .collect();
@@ -1041,4 +1042,97 @@ fn a_link_with_an_end_of_another_kind_says_nothing_of_documents() {
             .sum();
         assert_eq!(given, count, "{ends}");
     }
+}
+
+/// An equivalence is with a product, a version or a definition. With anything else it says nothing:
+/// what is given to that is not the part's.
+#[test]
+fn an_equivalence_with_what_is_no_product_gives_no_files() {
+    for (other, count) in [
+        ("PRODUCT_DEFINITION_SHAPE('','',#22)", 0),
+        ("SHAPE_REPRESENTATION('',(),#9)", 0),
+        ("DOCUMENT('t','','',$)", 0),
+        ("APPLICATION_CONTEXT('')", 0),
+        ("PRODUCT('d','d','',())", 1),
+        ("PRODUCT_DEFINITION_FORMATION('','',#20)", 1),
+        ("(PRODUCT_DEFINITION_FORMATION('','',#20)X_VERSION())", 1),
+        (
+            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('','',#20,.MADE.)",
+            1,
+        ),
+        ("PRODUCT_DEFINITION('design','',#21,#8)", 1),
+        (
+            "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('','',#21,#8,())",
+            1,
+        ),
+    ] {
+        let i = read_data(&format!(
+            "{}{}{}#50=DOCUMENT('','','',$);\n#70={other};\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n\
+             #61=DOCUMENT_PRODUCT_EQUIVALENCE('','',#50,#70);\n\
+             #62=APPLIED_DOCUMENT_REFERENCE(#40,'',(#70));\n",
+            part(10),
+            part(20),
+            file(40, "a.stp", ""),
+        ));
+        assert_eq!(files(&i, 12).len(), count, "{other}");
+    }
+    // What a definition names as its version, or a version as its product, is one only if it
+    // is of that kind.
+    for (version, product) in [
+        ("SHAPE_REPRESENTATION('',(),#53)", "PRODUCT('d','d','',())"),
+        (
+            "PRODUCT_DEFINITION_FORMATION('','',#53)",
+            "APPLICATION_CONTEXT('')",
+        ),
+    ] {
+        let i = read_data(&format!(
+            "{}#51=PRODUCT_DEFINITION('d','',#52,#8);\n#52={version};\n#53={product};\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#53));\n",
+            file(40, "a.stp", ""),
+        ));
+        assert!(files(&i, 51).is_empty(), "{version} {product}");
+    }
+}
+
+/// A shape is a representation: a link to anything else ties a document to no shape.
+#[test]
+fn a_shape_is_a_representation() {
+    for (other, flags) in [
+        ("SHAPE_REPRESENTATION('',(),#9)", [true, false]),
+        (
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',(),#9)",
+            [true, false],
+        ),
+        ("APPLICATION_CONTEXT('')", [true, true]),
+    ] {
+        let more = format!(
+            "#90=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+             #91=SHAPE_DEFINITION_REPRESENTATION(#90,#92);\n#92={other};\n"
+        );
+        assert_eq!(tied(92, &more), flags, "{other}");
+    }
+}
+
+/// An entity is not looked for through every DATA section for each entry that names it: 20,000
+/// sections and 60,000 entries would be over 1e9 looks, and seconds.
+#[test]
+fn many_data_sections_are_searched_once() {
+    let items = vec!["#12"; 60_000].join(",");
+    let empty = "DATA('s',('S'));\nENDSEC;\n".repeat(20_000);
+    let text = format!(
+        "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'2;1');\
+         FILE_NAME('t','',(''),(''),'','','');FILE_SCHEMA(('S'));ENDSEC;\n{empty}\
+         DATA('last',('S'));\n#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');\n\
+         #9=APPLICATION_CONTEXT('');\n{}{}{}#50=DOCUMENT('','','',$);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#40,'',({items}));\n\
+         #61=DOCUMENT_PRODUCT_EQUIVALENCE('','',#50,#31);\nENDSEC;\nEND-ISO-10303-21;\n",
+        part(10),
+        part(30),
+        file(40, "a.stp", ""),
+    );
+    let parsed = parse(&text).unwrap_or_else(|e| panic!("{}", e.one_line()));
+    assert_eq!(parsed.exchange.sections.len(), 20_001);
+    let i = read(&parsed.exchange, &ReadOptions::default()).unwrap();
+    assert_eq!(files(&i, 12).len(), 1);
 }
