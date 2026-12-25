@@ -1,6 +1,6 @@
 scx-p21: a unit with an SI prefix STEP does not define has no stated size
 
-Status: final, head `9277a0b735a17c394dfcfb341e8596607c8afefa`.
+Status: not final, head `ecd6403cda2a763bd5c437ec6e44ee0b0df82212` with the review findings is being tested. What follows describes `9277a0b7`.
 
 Part of https://github.com/tangency-labs/scx/issues/292. Fixes finding 5050522541 on https://github.com/tangency-labs/scx/pull/447, finding 5050278947 on https://github.com/tangency-labs/scx/pull/437 and the scx half of `step-si-prefix-unknown-enum-is-one` in `docs/12-solidcore-bugs.md` (PF5701).
 

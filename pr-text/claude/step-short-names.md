@@ -1,5 +1,7 @@
 scx-p21: read every short entity name of ISO's list, and write none
 
+Status: not final, head `d06fcf872e3edc90f454967930cc5c1a5b3f3440` with the review findings is being tested. What follows describes `9e834674`.
+
 Closes https://github.com/tangency-labs/scx/issues/292 (together with its base, `claude/step-unknown-length-unit`).
 
 Branch `claude/step-short-names`, head `9e8346749a93e63ef34b5660c6b388e6d1a2eebd`, stacked on `claude/step-unknown-length-unit` at `bf7376609f481f222ae1811b16d3c151392a467c`. The head is a merge of that branch's follow-up commit; `crates/scx-p21` and `crates/scx-step` are the same as at `c0446f8c`. That branch has to land first; it is based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`.
