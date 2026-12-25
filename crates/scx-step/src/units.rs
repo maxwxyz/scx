@@ -99,6 +99,13 @@ pub(crate) fn resolve_noting(
     Ok((resolved, unreadable))
 }
 
+/// The value `v` of a figure in a unit of `size` millimetres (or radians, square millimetres, ...);
+/// `None` where the product is no figure: not finite, or 0 for a value that is not.
+pub(crate) fn scaled(v: f64, size: f64) -> Option<f64> {
+    let x = v * size;
+    (x.is_finite() && (x == 0.0) == (v == 0.0)).then_some(x)
+}
+
 /// Whether `units` can be assumed: both factors finite and positive.
 pub(crate) fn assumable(units: Units) -> bool {
     let size = |f: f64| f.is_finite() && f > 0.0;

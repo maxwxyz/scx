@@ -56,6 +56,7 @@ use scx_p21::exchange::{InIdOrder, Instance, Param};
 use scx_p21::units::{UnitKind, unit_factor};
 
 use crate::import::Built;
+use crate::units::scaled;
 
 mod body_contexts;
 pub mod counts;
@@ -1195,23 +1196,24 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        // A length is not so many radians, nor an angle so many millimetres.
-        let is_angle = name.ends_with("PLANE_ANGLE_MEASURE");
-        let of = if is_angle {
-            UnitKind::Angle
-        } else {
-            UnitKind::Length
-        };
-        let scale = match unit_factor(&self.all, unit) {
-            Some((kind, scale)) if kind == of => scale,
+        // A length is not so many radians or kilograms, nor an angle so many millimetres.
+        let of = match name.as_str() {
+            "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" => {
+                UnitKind::Length
+            }
+            "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE" => UnitKind::Angle,
             _ => return Err(Skip::NoValue),
         };
+        let v = unit_factor(&self.all, unit)
+            .filter(|(kind, _)| *kind == of)
+            .and_then(|(_, size)| scaled(v, size))
+            .ok_or(Skip::NoValue)?;
         let label = e
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
             .and_then(Param::as_str)
             .unwrap_or("");
-        Ok((v * scale, label, is_angle))
+        Ok((v, label, of == UnitKind::Angle))
     }
 
     fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {

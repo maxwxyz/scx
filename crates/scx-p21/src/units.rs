@@ -389,20 +389,20 @@ pub fn declared<'a>(e: &'a Instance, record: &str) -> Option<&'a [Param]> {
 }
 
 /// The value and unit (entity id) of conversion factor `#id`: the first two values of the record
-/// named `...MEASURE_WITH_UNIT` that has them, wherever a complex instance lists it, of a simple
-/// `MEASURE_REPRESENTATION_ITEM` after its name, or else of the first record.
+/// named `...MEASURE_WITH_UNIT` that has them, wherever a complex instance lists it, or else of the
+/// first record, after the name of a simple `MEASURE_REPRESENTATION_ITEM` that has one.
 fn measure(ex: &impl Lookup, id: u64) -> Option<(f64, u64)> {
     let m = ex.instance(id)?;
-    let with_unit = m
-        .records()
-        .iter()
-        .find(|r| r.name.ends_with("MEASURE_WITH_UNIT") && r.params.len() >= 2);
-    let p = match with_unit {
-        Some(r) => &r.params,
-        None if m.name() == "MEASURE_REPRESENTATION_ITEM" => m.params().get(1..)?,
-        None => m.params(),
+    let read = |p: &[Param]| Some((p.first()?.as_f64()?, p.get(1)?.as_ref_id()?));
+    let mut records = m.records().iter();
+    let after_name = || {
+        let item = m.name() == "MEASURE_REPRESENTATION_ITEM";
+        read(m.params().get(1..).filter(|_| item)?)
     };
-    Some((p.first()?.as_f64()?, p.get(1)?.as_ref_id()?))
+    records
+        .find_map(|r| read(&r.params).filter(|_| r.name.ends_with("MEASURE_WITH_UNIT")))
+        .or_else(|| read(m.params()))
+        .or_else(after_name)
 }
 
 /// The value and unit (entity id) one of the `CONVERSION_BASED_UNIT` `e` is.
@@ -596,11 +596,12 @@ fn listed_by<'a>(ex: &'a impl Lookup, e: &Instance) -> Vec<Listed<'a>> {
         .collect()
 }
 
-/// The list that type `record` of the representation context `e` declares. A context that is
-/// nothing else, a simple instance, has its identifier and type first.
+/// The list that type `record` of the representation context `e` declares: the first value, also of
+/// a simple instance that leaves its identifier and type out, or the one after those two.
 fn assigned<'a>(e: &'a Instance, record: &str) -> Option<&'a [Param]> {
-    let first = if e.is_complex() { 0 } else { 2 };
-    e.record(record)?.get(first)?.as_list()
+    let p = e.record(record)?;
+    let whole = || p.get(2).filter(|_| !e.is_complex())?.as_list();
+    p.first()?.as_list().or_else(whole)
 }
 
 /// The units and uncertainty of the representation context `#id` (nothing named when `#id` is
@@ -1696,6 +1697,56 @@ mod tests {
             listed(&ex, 100),
             [(UnitKind::Length, 1), (UnitKind::Angle, 2)]
         );
+    }
+
+    /// A simple context may leave its identifier and type out, and its units and its uncertainties
+    /// are read all the same: a file in centimetres is not taken for one that names no unit.
+    #[test]
+    fn a_context_is_read_with_and_without_its_identifier_and_type() {
+        let data = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\
+             #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\
+             #5=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-4),#1,'d','');";
+        for before in ["", "'','',", "$,$,"] {
+            let ex = parse(&format!(
+                "{data}#3=GLOBAL_UNIT_ASSIGNED_CONTEXT({before}(#1,#2));\
+                 #4=GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT({before}(#5));"
+            ));
+            let c = context(&ex, 3);
+            let cm = 1e-2 * 1000.0;
+            assert_eq!(
+                (c.length, c.angle),
+                (Unit::Named(cm), Unit::Named(1.0)),
+                "{before}"
+            );
+            assert_eq!(
+                listed(&ex, 3),
+                [(UnitKind::Length, 1), (UnitKind::Angle, 2)]
+            );
+            assert_eq!(context(&ex, 4).distances, [(1e-4, Some(cm))], "{before}");
+            assert_eq!(listed(&ex, 4), []);
+        }
+        // The identifier and type of a complex one are in its REPRESENTATION_CONTEXT.
+        let ex = parse(&format!(
+            "{data}#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT('','',(#1,#2))REPRESENTATION_CONTEXT('',''));"
+        ));
+        assert_eq!(context(&ex, 3), Context::default());
+    }
+
+    /// A conversion factor's value and unit in the forms that leave something out.
+    #[test]
+    fn a_conversion_factor_is_read_with_and_without_its_name() {
+        for factor in [
+            "MEASURE_REPRESENTATION_ITEM('inch',LENGTH_MEASURE(2.54),#1)",
+            "MEASURE_REPRESENTATION_ITEM(LENGTH_MEASURE(2.54),#1)",
+            "(MEASURE_REPRESENTATION_ITEM(LENGTH_MEASURE(2.54),#1)MEASURE_WITH_UNIT($,$))",
+            "LENGTH_MEASURE_WITH_UNIT(2.54,#1)",
+        ] {
+            let ex = parse(&format!(
+                "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));#2={factor};\
+                 #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));"
+            ));
+            assert_eq!(length_mm(&ex, 3), Some(2.54 * (1e-2 * 1000.0)), "{factor}");
+        }
     }
 
     /// An uncertainty in a simple SI unit is a distance: it was left out as one of another kind.

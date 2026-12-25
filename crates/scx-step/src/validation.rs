@@ -38,6 +38,8 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 use scx_p21::units::{UnitKind, length_mm, listed};
 
+use crate::units::scaled;
+
 mod assembly;
 mod compare;
 mod outcome;
@@ -353,11 +355,9 @@ fn point(e: &Instance, kind: Kind, length: Option<f64>) -> Result<[f64; 3], Unre
         return Err(bad());
     };
     let length = length.ok_or(Unread::Unit(kind, None))?;
-    let c = [x, y, z].map(|v| v * length);
-    if c.iter().all(|v| v.is_finite()) {
-        Ok(c)
-    } else {
-        Err(bad())
+    match [x, y, z].map(|v| scaled(v, length)) {
+        [Some(x), Some(y), Some(z)] => Ok([x, y, z]),
+        _ => Err(bad()),
     }
 }
 
@@ -402,19 +402,14 @@ fn quantity<'e>(
     };
     let value = value.as_f64().filter(|_| name == measure).ok_or_else(bad)?;
     let unit = unit.and_then(Param::as_ref_id);
-    let v = value
-        * unit
-            .and_then(|u| {
-                *scales
-                    .entry((u, dimension))
-                    .or_insert_with(|| scale(ex, u, dimension))
-            })
-            .ok_or(Unread::Unit(kind, unit))?;
-    if v.is_finite() {
-        Ok(make(v))
-    } else {
-        Err(bad())
-    }
+    let size = unit
+        .and_then(|u| {
+            *scales
+                .entry((u, dimension))
+                .or_insert_with(|| scale(ex, u, dimension))
+        })
+        .ok_or(Unread::Unit(kind, unit))?;
+    scaled(value, size).map(make).ok_or_else(bad)
 }
 
 /// The elements of derived unit `#id`, when it is one.

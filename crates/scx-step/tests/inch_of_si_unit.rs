@@ -751,14 +751,15 @@ fn a_block_of_inches_is_the_same_when_written_and_read_again() {
     assert_eq!(again.compare().outcome(), Outcome::Matches);
 }
 
-/// A flatness stated as a length in radians, or as an angle, is not a number of millimetres.
+/// A flatness of `measure` in a unit, an angle or a mass, is not a number of millimetres, nor is one
+/// too large or too small to be one.
 #[test]
-fn a_length_in_an_angle_unit_is_no_figure() {
+fn a_flatness_is_a_length_that_has_a_number() {
     let flatness = |measure: &str, unit: &str| {
         let ex = scx_p21::parse(&format!(
             "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'4;1');FILE_NAME('','',(''),(''),'','','');\
              FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));ENDSEC;DATA;\
-             #1={unit};#2=MEASURE_WITH_UNIT({measure}(2.),#1);#3=FLATNESS_TOLERANCE('','',#2,#4);\
+             #1={unit};#2=MEASURE_WITH_UNIT({measure},#1);#3=FLATNESS_TOLERANCE('','',#2,#4);\
              #4=SHAPE_ASPECT('','',#7,.T.);#5=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#4,$,#6);\
              #6=ADVANCED_FACE('',(),$,.T.);#7=PRODUCT_DEFINITION_SHAPE('','',$);\
              ENDSEC;END-ISO-10303-21;"
@@ -769,14 +770,57 @@ fn a_length_in_an_angle_unit_is_no_figure() {
         let of = |p: &scx_step::pmi::PartPmi| p.pmi.tolerances.first().map(|t| t.value_mm);
         (read.parts.first().and_then(of), read.skipped.len())
     };
+    let of = |v: f64| (Some(v), 0);
+    let none = (None, 1);
     for (cm, rad) in [
         ("SI_UNIT(*,.CENTI.,.METRE.)", "SI_UNIT(*,$,.RADIAN.)"),
         (CM, RAD),
     ] {
-        assert_eq!(flatness("LENGTH_MEASURE", cm), (Some(20.0), 0));
-        assert_eq!(flatness("POSITIVE_LENGTH_MEASURE", cm), (Some(20.0), 0));
-        assert_eq!(flatness("LENGTH_MEASURE", rad), (None, 1));
-        assert_eq!(flatness("PLANE_ANGLE_MEASURE", rad), (None, 1));
-        assert_eq!(flatness("PLANE_ANGLE_MEASURE", cm), (None, 1));
+        for (measure, unit, want) in [
+            ("LENGTH_MEASURE(2.)", cm, of(20.0)),
+            ("POSITIVE_LENGTH_MEASURE(2.)", cm, of(20.0)),
+            ("NON_NEGATIVE_LENGTH_MEASURE(0.)", cm, of(0.0)),
+            ("LENGTH_MEASURE(-2.)", cm, of(-20.0)),
+            ("LENGTH_MEASURE(2.)", rad, none),
+            ("PLANE_ANGLE_MEASURE(2.)", rad, none),
+            ("POSITIVE_PLANE_ANGLE_MEASURE(2.)", rad, none),
+            ("PLANE_ANGLE_MEASURE(2.)", cm, none),
+            ("MASS_MEASURE(3.)", cm, none),
+            ("LENGTH_MEASURE(1.E300)", "SI_UNIT(*,.EXA.,.METRE.)", none),
+            ("LENGTH_MEASURE(-1.E300)", "SI_UNIT(*,.EXA.,.METRE.)", none),
+            ("LENGTH_MEASURE(1.E-320)", "SI_UNIT(*,.ATTO.,.METRE.)", none),
+            ("LENGTH_MEASURE(0.)", "SI_UNIT(*,.ATTO.,.METRE.)", of(0.0)),
+        ] {
+            assert_eq!(flatness(measure, unit), want, "{measure} in {unit}");
+        }
+    }
+    // The mass in a unit of ten centimetres, itself converted.
+    let ten = "CONVERSION_BASED_UNIT(*,'ten',#23);\
+               #23=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#24);\
+               #24=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.))";
+    assert_eq!(flatness("MASS_MEASURE(3.)", ten), none);
+    assert_eq!(flatness("LENGTH_MEASURE(3.)", ten), of(30.0));
+}
+
+/// A stated volume, area or centre that its unit takes beyond the numbers, or to 0, is no figure.
+#[test]
+fn a_stated_value_too_large_or_small_for_its_unit_is_not_read() {
+    let part = part();
+    let count = |text: &str| read_validation(&scx_p21::parse(text).unwrap().exchange).len();
+    let (all, volume) = (count(&part), part.find("VOLUME_MEASURE(").unwrap());
+    let end = volume + part[volume..].find(')').unwrap();
+    let stated = |v: &str| format!("{}VOLUME_MEASURE({v}{}", &part[..volume], &part[end..]);
+    for (v, prefix, read) in [
+        ("6.", ".KILO.", all),
+        ("0.", ".ATTO.", all),
+        ("1.E300", ".KILO.", all - 1),
+        ("1.E-300", ".PICO.", all - 1),
+    ] {
+        let unit = format!("SI_UNIT(*,{prefix},.METRE.)");
+        assert_eq!(
+            count(&with(&stated(v), MM, &unit, "")),
+            read,
+            "{v} {prefix}"
+        );
     }
 }
