@@ -93,6 +93,9 @@ pub(crate) struct Sizes {
     ends: f64,
     /// How far a side may be off by the turn and scale of all, as a part of its length.
     turn: f64,
+    /// Whether some of them are stretched one way more than another, and which way is not known:
+    /// nothing is of their sizes.
+    distorted: bool,
 }
 
 /// A number and how far it may be off.
@@ -146,6 +149,7 @@ impl Sizes {
         each: 0.0,
         ends: 0.0,
         turn: 0.0,
+        distorted: false,
     };
 
     /// Those of `triangles` on `positions`.
@@ -262,6 +266,7 @@ impl Sizes {
             each: self.each.max(more.each),
             ends: self.ends.max(more.ends),
             turn: self.turn.max(more.turn),
+            distorted: self.distorted || more.distorted,
         }
     }
 
@@ -281,6 +286,16 @@ impl Sizes {
     /// `e` off take `e` times the two sides and twice its square; all sides together are at most
     /// the root of twice their squares and their number.
     pub(crate) fn area(&self) -> Known {
+        self.sized(self.by_sides())
+    }
+
+    /// `size`, of which nothing is known where all are distorted.
+    const fn sized(&self, (size, error): Known) -> Known {
+        (size, if self.distorted { f64::INFINITY } else { error })
+    }
+
+    /// [`Self::area`] as if none were distorted.
+    fn by_sides(&self) -> Known {
         let (n, turned) = (number(self.facets), self.turned());
         let e = (1.0 + turned) * self.ends;
         let sides = (2.0 * self.sides).sqrt() * n.sqrt();
@@ -288,7 +303,7 @@ impl Sizes {
         (self.area.value(), error + LOST * number(self.tiny_facets))
     }
 
-    /// The length of the curves.
+    /// The length of the curves, as if none were distorted.
     fn curves(&self) -> Known {
         let (length, turned) = (self.length.value(), self.turned());
         let ends = 2.0 * (1.0 + turned) * self.ends * number(self.segments);
@@ -319,9 +334,14 @@ impl Sizes {
         // The rounding is there for each of the three axes. What is lost of a turn counts by how
         // far the point is from the origin, and is in `moved`.
         let error = self.moved + self.each + 16.0 * f64::EPSILON * far;
-        // A whole of no size has its centre in it, whatever its parts weigh.
+        // A whole of no size has its centre in it, whatever its parts weigh. So has any other.
         let size = diagonal(hull) + 2.0 * self.each;
         let error = error + if size > 0.0 { share * size } else { 0.0 };
+        let error = if self.distorted {
+            error + size + 2.0 * self.moved
+        } else {
+            error
+        };
         let error = if products == 0 {
             error
         } else if off < weight {
@@ -334,7 +354,7 @@ impl Sizes {
 
     /// The centre of the area and how far it may be off; `None` for no area.
     pub(crate) fn centre(&self) -> Option<([f64; 3], f64)> {
-        self.mean(self.by_area, self.area(), self.facets)
+        self.mean(self.by_area, self.by_sides(), self.facets)
     }
 
     /// The box about what the file does not hide.
@@ -392,7 +412,7 @@ impl Sizes {
             (Kind::MeshArea, Value::Number(a)) => number_of(a, self.area()),
             (Kind::MeshCentre, Value::Point(c)) => point(c, self.centre()),
             (Kind::Segments, Value::Count(n)) => counted(n, self.segments),
-            (Kind::CurveLength, Value::Number(l)) => number_of(l, self.curves()),
+            (Kind::CurveLength, Value::Number(l)) => number_of(l, self.sized(self.curves())),
             (Kind::CurveCentre, Value::Point(c)) => {
                 point(c, self.mean(self.by_length, self.curves(), self.segments))
             }
@@ -534,18 +554,21 @@ impl<'a> Meshes<'a> {
         // the more of it the less evenly the part is scaled there.
         let uneven = (scale(parent) * scale(&parent.inverse().ok_or(unread)?) / 3.0).max(1.0);
         let placed = uneven * p.turned.moved(read);
+        let mesh = m.mesh.as_ref().map_err(|_| unread)?;
+        let (within, uncertain) = mesh.turned;
+        let distorted = p.turned.distorts(uncertain);
         let sheared = uneven * p.turned.sheared();
         // One place for the part and the mesh does not say that the map between them does nothing:
         // far out, a small one is lost in the rounding of the two. It is no more than that.
         if world == parent {
             return Ok(Sizes {
                 moved: origin + axes * read + placed,
-                turn: (axes + sheared) * scale(&Affine::IDENTITY),
+                turn: (axes + sheared + within) * scale(&Affine::IDENTITY),
+                distorted,
                 ..as_read
             });
         }
         let local = parent.inverse().ok_or(unread)? * *world;
-        let mesh = m.mesh.as_ref().map_err(|_| unread)?;
         let polylines = mesh.curves.iter().map(|c| c.points.len());
         let points = mesh.points.iter().map(|p| p.points.len());
         let size = mesh.triangles.len() + polylines.sum::<usize>() + points.sum::<usize>();
@@ -554,7 +577,9 @@ impl<'a> Meshes<'a> {
         let moved = sizes.hull.finish().map_or(0.0, far);
         sizes.moved = origin + axes * read + placed;
         let applied = 8.0 * f64::EPSILON * scale(&local);
-        sizes.turn = (axes + sheared + applied) * scale(&local.inverse().ok_or(unread)?);
+        sizes.turn = (axes + sheared + applied + scale(&local) * within)
+            * scale(&local.inverse().ok_or(unread)?);
+        sizes.distorted = distorted;
         let [each, ends] = mesh.off.map(|off| scale(&local) * off + LOST);
         sizes.ends = ends;
         sizes.each = applied * read + 8.0 * f64::EPSILON * moved + each;

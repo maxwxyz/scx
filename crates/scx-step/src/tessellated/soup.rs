@@ -49,6 +49,9 @@ pub struct TessellatedMesh {
     /// How far a position may be from what the file states, mm ([`read_error`]), and how much of
     /// that is not the same for all of one item.
     pub(crate) off: [f64; 2],
+    /// How far the placements of its items may turn a side, as a part of its length, and whether
+    /// they may by more. That is no part of its size here, and is where a map stretches it.
+    pub(crate) turned: (f64, bool),
 }
 
 /// How far a number may be from the file's where it is `size` mm: by its digits, by the size of its
@@ -138,6 +141,7 @@ impl TessellatedMesh {
             curves: Vec::new(),
             points: Vec::new(),
             off: [0.0; 2],
+            turned: (0.0, false),
         }
     }
 

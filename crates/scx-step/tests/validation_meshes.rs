@@ -1539,6 +1539,163 @@ fn an_operator_that_may_be_mirrored_leaves_the_place_uncertain() {
     assert_eq!(of, not(Why::Uncertain));
 }
 
+/// The text of an operator of the id it is given.
+type Target = fn(u64) -> String;
+
+/// #54 on `points` in mapped items in each other, to the operators `chain`, the outermost first.
+fn chained(points: &[[f64; 3]], chain: &[Target]) -> String {
+    let mut data = drawn(points).replace("#5", "#105").replace("#1050", "#54");
+    data += &axes(64, [0.0; 3], [None; 2]);
+    let last = chain.len() as u64;
+    for (k, target) in (1..).zip(chain) {
+        let next = if k == last { 54 } else { 100 * k + 50 };
+        data += &mapped(100 * k - 50, 18 + 2 * k, 100 * k - 28);
+        let list = format!("(#{next})");
+        writeln!(
+            data,
+            "#{}=TESSELLATED_SHAPE_REPRESENTATION('',{list},#5);",
+            18 + 2 * k
+        )
+        .unwrap();
+        data += &target(100 * k - 28);
+    }
+    data
+}
+
+/// The operator #`id` with Z, X along (1,1,0) and (1,1+e,0) for its second axis.
+fn leaning(id: u64, e: f64) -> String {
+    let y = [1.0, 1.0 + e, 0.0];
+    operator(id, [Some([1.0, 1.0, 0.0]), Some(y), Some([0.0, 0.0, 1.0])])
+}
+
+/// The operator #`id` that stretches Y twice.
+fn stretching(id: u64) -> String {
+    let name = "CARTESIAN_TRANSFORMATION_OPERATOR_3D";
+    format!(
+        "#{id}={name}_NON_UNIFORM('','',$,$,#{0},1.,$,2.,1.);\n#{0}=CARTESIAN_POINT('',(0.,0.,0.));\n",
+        id + 1
+    )
+}
+
+/// The segment (0,0,0) to (1,1,0), and the triangle of it and (0,0,1) with half its length for an
+/// area. An operator that may be mirrored puts them along X or along Y, and one around it that
+/// stretches Y makes them √2 or 2√2 long: neither is said to match nor to differ. What stands
+/// further in than the uncertain one does not matter, what stands further out does unless it
+/// scales all ways alike, however many there are. The copies are placed and the counts and a place
+/// far off are decided all the same.
+#[test]
+fn an_uncertain_turn_with_a_stretch_further_out_leaves_the_size_uncertain() {
+    let line = [[0.0; 3], [1.0, 1.0, 0.0]];
+    let triangle = [[0.0; 3], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let (two, five) = (std::f64::consts::SQRT_2, 5.0_f64.sqrt());
+    let area = "tessellated surface area";
+    let loose: Target = |id| leaning(id, -5e-13);
+    let looser: Target = |id| leaning(id, -9e-13);
+    let sure: Target = |id| leaning(id, 5e-13);
+    let surer: Target = |id| leaning(id, 9e-13);
+    let turned: Target = |id| leaning(id, -1.0);
+    let same: Target = |id| scaled(id, 1.0);
+    let double: Target = |id| scaled(id, 2.0);
+    let stretch: Target = stretching;
+
+    let unsure: [&[Target]; 9] = [
+        &[stretch, loose],
+        &[stretch, looser],
+        &[stretch, same, loose],
+        &[same, stretch, loose],
+        &[stretch, loose, same],
+        &[double, stretch, looser],
+        &[loose, stretch, loose],
+        &[stretch, loose, stretch],
+        &[stretch, loose, sure],
+    ];
+    for (k, chain) in unsure.iter().enumerate() {
+        for (points, what) in [(&line[..], LENGTH), (&triangle[..], area)] {
+            let data = chained(points, chain);
+            assert_eq!(placed(&data), [1, 1], "{k}");
+            let of = |item: &str| to_within(&data, item, false, 1e-9);
+            for size in [two, 2.0 * two, two / 2.0, 100.0] {
+                assert_eq!(of(&number(what, size)), not(Why::Uncertain), "{k} {size}");
+            }
+            let (kind, count) = if what == area {
+                ("surface", "facets")
+            } else {
+                ("curve", "segments")
+            };
+            let count = format!("INTEGER_REPRESENTATION_ITEM|number of {count}|1.");
+            assert_eq!(of(&count), Outcome::Matches, "{k}");
+            let far = of(&centre(kind, [1000.0; 3]));
+            assert!(matches!(far, Outcome::Differs { .. }), "{k}: {far:?}");
+        }
+    }
+
+    // The length, and the area as so many halves.
+    let known: [(&[Target], f64, f64); 9] = [
+        (&[loose, stretch], five, five),
+        (&[loose, same, stretch], five, five),
+        (&[same, loose, stretch], five, five),
+        (&[double, loose], 2.0 * two, 4.0 * two),
+        (&[double, loose, double], 4.0 * two, 16.0 * two),
+        (&[same, looser, same], two, two),
+        (&[stretch, sure], 2.0 * two, 2.0 * two),
+        (&[stretch, surer], 2.0 * two, 2.0 * two),
+        (&[stretch, turned], two, two),
+    ];
+    for (k, (chain, length, halves)) in known.iter().enumerate() {
+        for (points, what, size) in [
+            (&line[..], LENGTH, *length),
+            (&triangle[..], area, halves / 2.0),
+        ] {
+            let data = chained(points, chain);
+            assert_eq!(placed(&data), [1, 1], "{k}");
+            let of = |x: f64| to_within(&data, &number(what, x), false, 1e-9);
+            assert_eq!(of(size), Outcome::Matches, "{k} {what}");
+            for wrong in [1.01 * size, 2.0 * size, size / 2.0] {
+                let said = of(wrong);
+                assert!(
+                    matches!(said, Outcome::Differs { .. }),
+                    "{k} {what}: {said:?}"
+                );
+            }
+        }
+    }
+}
+
+/// So does the turn of a map's origin, which comes before its target's stretch, and that of a
+/// placement in the mesh itself, by directions that are nearly one. Around neither a common scale
+/// takes anything of the length.
+#[test]
+fn a_stretch_around_directions_that_are_nearly_one_leaves_the_size_uncertain() {
+    let near = nearly_one(1.0 / 8_589_934_592.0);
+    let line = [[0.0; 3], [1.0, 1.0, 0.0]];
+    let by_origin = |target: String| copy_of(line, &axes(64, [0.0; 3], near), &target);
+    let within = |target: String| {
+        [
+            mapped(50, 20, 72),
+            "#20=TESSELLATED_SHAPE_REPRESENTATION('',(#54),#5);\n".to_owned(),
+            put(54, 82, 55),
+            drawn(&line).replace("#50=", "#55="),
+            axes(82, [0.0; 3], near),
+            axes(64, [0.0; 3], [None; 2]),
+            target,
+        ]
+        .concat()
+    };
+    let two = std::f64::consts::SQRT_2;
+    for (stretched, double) in [
+        (by_origin(stretching(72)), by_origin(scaled(72, 2.0))),
+        (within(stretching(72)), within(scaled(72, 2.0))),
+    ] {
+        assert_eq!(placed(&stretched), [1, 1]);
+        let of = |data: &str, x: f64| to_within(data, &number(LENGTH, x), false, 1e-9);
+        for size in [two, 2.0 * two] {
+            assert_eq!(of(&stretched, size), not(Why::Uncertain));
+        }
+        assert_eq!(of(&double, 2.0 * two), Outcome::Matches);
+        assert!(matches!(of(&double, two), Outcome::Differs { .. }));
+    }
+}
+
 /// Three mapped items in each other move a segment of 2^-26 mm by 2^-26 mm, by 2^28 mm and back:
 /// the first is lost in the second, and nothing of the way is left in the place they come to. Its
 /// centre was found at half its length and not at one and a half.

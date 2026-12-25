@@ -4,6 +4,12 @@
 //!
 //! An axis is made square to another by a difference. Of two directions that are nearly one it
 //! leaves little more than their rounding, so what it takes goes by one over their sine.
+//!
+//! A turn moves what it turns and keeps its size, however little is known of it. It does so no
+//! more where a map further out stretches one way more than another: the turn says then what is
+//! stretched. One rule holds for a whole chain of places ([`Turned::distorts`]): once a turn is
+//! uncertain, a length or an area is known only if every map further out turns, mirrors or scales
+//! all ways alike.
 
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
@@ -23,13 +29,19 @@ const UNKNOWN: f64 = 2.0;
 /// The sine under which rounding may turn an axis round.
 const NOISE: f64 = 4.0 * TURN;
 
+/// The largest turn that is charged to the sides whatever maps are further out; more than this is
+/// uncertain, and is not.
+const CHARGED: f64 = 1024.0 * TURN;
+
 /// The map of a placement or an operator, and how far it may be off.
 pub(crate) struct Made {
     map: Affine,
     /// The turn of its axes, as a part of their length.
     turn: f64,
-    /// What of that their lengths and the angles between them are off by.
+    /// What of that their lengths and the angles between them are off by, or are taken to be.
     shear: f64,
+    /// Whether it scales all ways alike, by the file's own numbers.
+    even: bool,
 }
 
 const fn vec([x, y, z]: [f64; 3]) -> Vec3 {
@@ -75,10 +87,12 @@ impl Made {
     /// `AXIS2_PLACEMENT_3D` `p`; `None` where it has no map. Its axes are unit and square to each
     /// other however near its directions are.
     pub(crate) fn placement(p: &Placement) -> Option<Self> {
+        let turn = by_sine(sine(p.axis, p.ref_direction).unwrap_or(0.0));
         Some(Self {
             map: crate::products::placement(p)?,
-            turn: by_sine(sine(p.axis, p.ref_direction).unwrap_or(0.0)),
-            shear: TURN,
+            turn,
+            shear: turn.min(CHARGED),
+            even: true,
         })
     }
 
@@ -103,6 +117,11 @@ impl Made {
             turn,
             // The product is square to the others whichever way it is.
             shear: if product { by_sine(first) } else { turn },
+            even: {
+                let first = o.scale.unwrap_or(1.0).abs();
+                let is = |scale: Option<f64>| scale.is_none_or(|s| s.abs() == first);
+                is(o.scale2) && is(o.scale3)
+            },
         })
     }
 
@@ -115,6 +134,11 @@ impl Made {
 
     pub(crate) const fn map(&self) -> &Affine {
         &self.map
+    }
+
+    /// Whether more of its turn is uncertain than is charged to the sides.
+    fn uncertain(&self) -> bool {
+        self.turn > self.shear
     }
 }
 
@@ -143,6 +167,12 @@ pub(crate) struct Turned {
     by: f64,
     /// By how much of its length there a side is off.
     sheared: f64,
+    /// Whether all of them scale all ways alike.
+    even: bool,
+    /// Whether the turn of one is uncertain.
+    uncertain: bool,
+    /// Whether one further out than that does not scale all ways alike.
+    distorts: bool,
 }
 
 impl Turned {
@@ -152,6 +182,9 @@ impl Turned {
         at: 0.0,
         by: 0.0,
         sheared: 0.0,
+        even: true,
+        uncertain: false,
+        distorts: false,
     };
 
     /// These with what is put from `origin`, or from the frame it is in, to `target`. `None` for
@@ -169,6 +202,9 @@ impl Turned {
         let turn = of(target.turn, own);
         let map = self.map * local;
         let origins = read_error(from(&target.map) + to * in_it * out);
+        // The inverse of the origin turns first and scales then.
+        let even = self.even && target.even && origin.is_none_or(|o| o.even);
+        let from_origin = origin.is_some_and(Made::uncertain);
         Some(Self {
             map,
             at: self.at
@@ -177,6 +213,9 @@ impl Turned {
                 + read_error(from(&map)),
             by: self.by * scale(&local) + outer * turn,
             sheared: self.sheared * scale(&local) + outer * of(target.shear, shear),
+            even,
+            uncertain: self.uncertain || target.uncertain() || from_origin,
+            distorts: self.distorts || (target.uncertain() && !self.even) || (from_origin && !even),
         })
     }
 
@@ -188,6 +227,17 @@ impl Turned {
     /// How far a side may be off, as a part of its length in its own frame.
     pub(crate) fn sheared(&self) -> f64 {
         known(self.sheared)
+    }
+
+    /// Whether a turn among them is uncertain.
+    pub(crate) const fn uncertain(&self) -> bool {
+        self.uncertain
+    }
+
+    /// Whether the size of what is in the last is unknown, as an uncertain turn says which way it
+    /// is stretched; `turned`: what is in it has an uncertain turn of its own.
+    pub(crate) const fn distorts(&self, turned: bool) -> bool {
+        self.distorts || (turned && !self.even)
     }
 }
 

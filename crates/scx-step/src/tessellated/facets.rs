@@ -353,6 +353,10 @@ impl<'a> Reader<'a> {
             self.fill(piece, c, mm, placed, &mut used, &mut mesh)?;
         }
         mesh.off = self.off(pieces, &lists, mm, &mesh.positions);
+        let turned = pieces.carried.iter().map(|(_, turned)| turned);
+        mesh.turned = turned.fold((0.0, false), |(by, more), turned| {
+            (turned.sheared().max(by), more || turned.uncertain())
+        });
         Ok(mesh)
     }
 
