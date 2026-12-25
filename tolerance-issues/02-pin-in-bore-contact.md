@@ -18,7 +18,7 @@ At scx `f61b022f77`. The test bodies are a plate of 40 × 40 × 10 mm with a hol
 | 1° | 0.011976 | 66,280 units, 249 ms | 79,890 units, 348 ms | 39,234 units, 174 ms |
 | 1.13° | 0.000423 | `Undecided` after 262 units | 251,060 units, 1,054 ms | 155,773 units, 673 ms |
 
-Every bracket holds the exact gap, so the answers are right. They cost 70 to 380 times the units of the straight pin. Asking only the two walls with `faces_contact` (`:328`) takes 78 to 184 ms at `1e-6`.
+Every bracket holds the exact gap, so the answers are right. With a width as the aim, they cost 70 to 380 times the units of the straight pin. Asking only the two walls with `faces_contact` (`:328`) takes 78 to 184 ms at `1e-6`.
 
 10,000 trials with one such pin at 0.35 s each are about an hour of pure distance queries. A straight pin takes half a minute.
 
@@ -31,12 +31,12 @@ Every bracket holds the exact gap, so the answers are right. They cost 70 to 380
 | 0.101 | overlaps, a shift back by 0.001 clears it | `Overlap`, depth 0 to 15 |
 | 0.150 | overlaps, a shift back by 0.05 clears it | `Overlap`, depth 0 to 15 |
 
-The bracket is true and says nothing. Its upper end is the push that takes the pin out of the plate lengthwise, because the search only knows pushes that leave a plane between the bodies, and no plane separates a pin from the hole around it. Its lower end is 0 because the point it starts from is not in the crescent where the bodies overlap.
+The bracket is true and says nothing. Its upper end is the push that takes the pin out of the plate lengthwise, because the depth is bounded above only by pushes that leave the two bodies' ranges along a direction apart (module text of `interference.rs`), and a pin inside a plate has no such push sideways. Its lower end is 0 because the points tried are the middle of the two boxes' overlap and points a quarter of it away. They lie in the pin but in the empty hole of the plate, not in the thin crescent where the bodies overlap.
 
 ## Proposed
 
 - **Gap of two cylinder walls that are nearly parallel.** Where the angle between the axes is small, the wall pair is long and thin and the search has to cut it into many cells. The nearest places are on a rim of the hole or on an end of the pin, and the distance from a point on a rim to a cylinder is a closed form. A bound for the pair that uses this ends the search where the straight pin ends it. The exact method is for whoever builds it to choose. What counts is the work in the table below.
-- **Depth of an overlap that has no separating plane.** Two more steps in `interference`: start the lower bound at the deepest point the contact search already finds, and try as a push the direction across the axes, proved by one more contact search on the moved body.
+- **Depth of an overlap that has no separating plane.** Two more steps in `interference`: also start the lower bound from the nearest points the contact search already has, and try as a push the direction across the axes, proved by one more contact search on the moved body.
 
 No signature changes.
 
@@ -48,9 +48,9 @@ Same bodies as above. θ is the tilt about the middle of the hole. The gap is `5
 |---|---|
 | θ = 0.25°, 0.5°, 1° at `Aim::Width(1e-6)` | bracket holds 0.078135857, 0.056176938, 0.011976444, in at most 5,000 units each |
 | θ = 1.13° at `Aim::Width(1e-6)` | bracket holds 0.000422906, in at most 20,000 units |
-| θ = 1.13° at `Aim::Width(1e-3)` | `Disjoint`, not `Undecided` |
+| θ = 1.13° at `Aim::Against(0)` | `Disjoint`, in at most 20,000 units |
 | θ = 1.2° | `Overlap` |
-| The pin moved by 0.05 across the axis and then turned by 0.25° about that axis's middle, both in one plane | bracket holds 0.028136333 |
+| The pin moved by 0.05 across the hole, then turned by 0.25° in the same plane about the middle of its own axis inside the plate | bracket holds 0.028136333 |
 | Straight pin shifted by 0.101 | `Overlap`, depth holds 0.001 and its bracket is at most three coincidences wide |
 | Straight pin shifted by 0.150 | `Overlap`, depth holds 0.05 and its bracket is at most three coincidences wide |
 

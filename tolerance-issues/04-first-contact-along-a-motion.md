@@ -23,7 +23,7 @@ Speed is not the reason to want it here. Measured in a release build with a ⌀9
 
 The move is 2 to 19 % of the query, and moving the pin instead costs 0.05 ms. What a caller cannot do from outside is prove the way between two positions.
 
-An example of the jump, with a cube of 2 mm and a wall 0.4 mm thick that starts 10.3 mm ahead of it. Positions every 5 mm give gaps of 10.3, 5.3, 0.3, 2.3 and 7.3 mm. All are clear, and the cube has gone through the wall.
+An example of the jump, with a cube of 2 mm and a wall 0.4 mm thick that starts 10.3 mm ahead of it. `contact` at positions every 5 mm gives gaps of 10.3, 5.3, 0.3, 2.3 and 7.3 mm. All are clear, and the cube has gone through the wall. At 11 mm it overlaps.
 
 ## Proposed
 
@@ -42,7 +42,7 @@ One query in `scx-bodyq`:
 | `Already` | the bodies are nearer than the clearance at the start |
 | `Short` | the budget or the precision ended first. Gives how far the way is proved clear |
 
-A known method fits what is there. At a place with a proved gap g, no point of `b` can use up g before it has moved that far. For a shift the speed is known, for a turn it is at most the angle times the distance of the farthest point from the axis. So the way can advance by a safe step, take the gap again and go on. It is called conservative advancement and is described for bodies that also turn in [C2A](https://pure.ewha.ac.kr/en/publications/csup2supa-controlled-conservative-advancement-for-continuous-coll-2/) and [Rigid IPC](https://cims.nyu.edu/gcl/papers/2021-RigidIPC.pdf). The lower end of `contact`'s bracket makes the step a proof. Searching the pairs of faces over a range of s at once is the faster way and needs `Placed`. Which one comes first is for the builder to choose.
+A known method fits what is there. At a place with a proved gap g, no point of `b` can use up g before it has moved that far. For a shift the speed is known, for a turn it is at most the angle times the distance of the farthest point from the axis. So the way can advance by a safe step, take the gap again and go on. The method is known as conservative advancement, for example in M. Tang, Y. J. Kim and D. Manocha, [Controlled conservative advancement for continuous collision detection of polygonal models](https://doi.org/10.1109/ROBOT.2009.5152234). The lower end of `contact`'s bracket makes the step a proof. Searching the pairs of faces over a range of s at once is the faster way and needs `Placed`. Which one comes first is for the builder to choose.
 
 A way that only grazes, where the least gap equals the clearance, ends as `Short` and names the place. It is never called clear.
 

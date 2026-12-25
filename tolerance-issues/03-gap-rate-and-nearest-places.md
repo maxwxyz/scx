@@ -10,7 +10,7 @@ At scx `f61b022f77`:
 
 - `contact` (`crates/scx-bodyq/src/contact.rs:284`) and `faces_contact` (`:328`) return a proved bracket of the gap and one `Witness` (`:151`): a point and its face, edge or vertex on each body. The search orders its pairs so that the same input gives the same witness, but it does not say how many places are as near.
 - `faces_contact` compares chosen faces, so a study can ask about the faces it means.
-- No query returns a rate. A search of `scx-bodyq`, `scx-surface` and `scx-boolean` finds rates of curves and surfaces, and none of a distance between bodies.
+- No query returns a rate of a distance. A text search of `scx-bodyq`, `scx-surface` and `scx-boolean` finds rates of curves and of curvature (`section_rates.rs`), and none of a gap between bodies.
 
 For one nearest pair with points a and b, the change follows from the pair. With n = (b − a) / |b − a| and the second body moved by a shift t and a small turn ω about a point o, the rate is n · (t + ω × (b − o)). Checked with a release build of that commit:
 
@@ -24,7 +24,9 @@ Where several places are nearest, one pair gives a wrong answer:
 |---|---|---|---|
 | The same pin, centred and straight, shifted by 0.001 in any direction | the whole wall | −1 per mm in every direction | between −1 and +1, by the direction |
 | Two parallel faces of 10 × 10 mm, 3 mm apart, one turned about its middle | the whole face | −5 mm per radian for either sense | 0, because the witness is the middle |
-| A ball ⌀2 midway between two walls 4 mm apart | one point on each wall | −1 per mm for either sense | −1 for one sense and +1 for the other |
+| A ball ⌀2 midway between two walls 4 mm apart that belong to one body | one point on each wall | −1 per mm for either sense | −1 for one sense and +1 for the other |
+
+The first two rows were run: `contact` names the point (5, 0, 0) of the wall for the pin and the middle of the two faces for the squares, and each change was taken from a second call. The third follows from the geometry.
 
 In all three the gap has no derivative. It has a different rate for each sense of the motion, and both are well defined.
 
