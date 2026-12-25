@@ -135,6 +135,7 @@ fn a_part_with_notes_states_their_counts() {
             bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
             children: Vec::new(),
             pmi,
+            ..Part::default()
         };
         let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
         w.into_parts().0.text

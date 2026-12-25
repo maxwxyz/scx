@@ -126,9 +126,8 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
     };
     let turned = frame_of_turn();
     let child = |part, placement, name| Child {
-        part,
-        placement,
         name,
+        ..Child::new(part, placement)
     };
     let assembly = |bodies: [&Brep; 2], pmi: [Pmi<On>; 2]| {
         let [p, q] = pmi;
@@ -139,6 +138,7 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
             bodies: vec![Body::new("Block", body)],
             children: vec![],
             pmi,
+            ..Part::default()
         };
         let parts = [
             Part {
@@ -152,6 +152,7 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
                     child(1, turned, "first, turned"),
                 ],
                 pmi: Pmi::default(),
+                ..Part::default()
             },
             part("First", bodies[0], p),
             part("Second", bodies[1], q),

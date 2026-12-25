@@ -174,6 +174,7 @@ fn a_tolerance_of_the_whole_part_is_on_its_shape() {
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi: pmi.clone(),
+        ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
     let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;

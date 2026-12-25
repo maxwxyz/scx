@@ -116,6 +116,7 @@ fn part() -> String {
         }],
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     file(&[part], &WriteOptions::default().refusing_unwritable())
 }
@@ -340,6 +341,7 @@ fn an_angle_in_degrees_is_its_size_in_every_spelling() {
             bodies: vec![Body::new("cone", &cone)],
             children: Vec::new(),
             pmi: Pmi::default(),
+            ..Part::default()
         }],
         &WriteOptions::default(),
     );
@@ -739,6 +741,7 @@ fn a_block_of_inches_is_the_same_when_written_and_read_again() {
         bodies: vec![Body::new("block", &read.import.built[0].body)],
         children: Vec::new(),
         pmi: Pmi::default(),
+        ..Part::default()
     };
     let again = file(&[part], &WriteOptions::default());
     assert_eq!(again.matches(MM).count(), 1);
