@@ -16,6 +16,31 @@
 //! - a managed document (section 6.2): the part's reference is to a `DOCUMENT` that a
 //!   `DOCUMENT_PRODUCT_EQUIVALENCE` makes a product, whose definition lists the files.
 //!
+//! # What each link may join
+//!
+//! A link is read only where both its ends are of the kinds it is for; with any other end it says
+//! nothing of documents. A **document** is an instance with a `DOCUMENT`, `DOCUMENT_FILE` or
+//! `DOCUMENT_WITH_CLASS` record. A **product** is a `PRODUCT`, a version or a definition of one;
+//! it is a **managed document** where an equivalence says so, else a **part**.
+//!
+//! | Link | From | To | Says |
+//! |---|---|---|---|
+//! | `APPLIED_DOCUMENT_REFERENCE`, `CC_DESIGN_SPECIFICATION_REFERENCE` | document | product (the ends either way round) | the document is given to the product and all its definitions |
+//! | `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` | definition | documents | they are given to that definition |
+//! | `DOCUMENT_PRODUCT_EQUIVALENCE` | document | product | the product is that managed document: the files given to it are the parts' the document is given to |
+//! | `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` | name and source | documents | where the file is |
+//! | `APPLIED_IDENTIFICATION_ASSIGNMENT` | version | documents | the file's version |
+//! | `DOCUMENT_REPRESENTATION_TYPE` | `physical` | document | it is no file |
+//! | a property `external definition` | document | representation | the file defines that shape |
+//! | a property `document property` | document | representation | the file's data format |
+//! | `PRODUCT_DEFINITION_SHAPE` | part's definition | representation, by either link below | that is the part's shape |
+//! | any other property, whatever its name | part's definition, or its `PRODUCT_DEFINITION_SHAPE` | representation, by `SHAPE_DEFINITION_REPRESENTATION` alone | that is the part's shape |
+//!
+//! A property is joined to its representation by a `PROPERTY_DEFINITION_REPRESENTATION` or a
+//! `SHAPE_DEFINITION_REPRESENTATION`. Representations joined by plain relationships are one
+//! shape. A document reference to anything else (an occurrence, a shape, a tolerancing
+//! context) gives no part a file.
+//!
 //! [`named`] gives each file of a whole assembly once, with the parts that name it.
 //!
 //! **Nothing here opens a file.** The names are text a stranger wrote. [`ExternalFile::location`]
@@ -393,6 +418,19 @@ fn of<'a>(ex: &'a Exchange, e: u64, name: &str) -> Option<&'a [Param]> {
     ex.get(e).and_then(|i| i.record(name))
 }
 
+/// The document's own attributes, where `e` is a document. A complex instance has them in its
+/// `DOCUMENT` record.
+fn document(e: &Instance) -> Option<&[Param]> {
+    ["DOCUMENT", "DOCUMENT_FILE", "DOCUMENT_WITH_CLASS"]
+        .iter()
+        .find_map(|name| e.record(name))
+}
+
+/// Whether `#e` is a document.
+fn is_document(ex: &Exchange, e: u64) -> bool {
+    ex.get(e).and_then(document).is_some()
+}
+
 impl<'a> Records<'a> {
     fn new(ex: &'a Exchange) -> Self {
         let mut out = Self::default();
@@ -479,7 +517,8 @@ impl<'a> Records<'a> {
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
                 let own = inherited(i, "DOCUMENT_PRODUCT_ASSOCIATION", p);
-                if let (Some(d), Some(version)) = (id(own, 2), id(own, 3)) {
+                let d = id(own, 2).filter(|d| is_document(ex, *d));
+                if let (Some(d), Some(version)) = (d, id(own, 3)) {
                     self.versions.entry(d).or_default().push(version);
                 }
             }
@@ -496,7 +535,10 @@ impl<'a> Records<'a> {
             // is empty.
             "PROPERTY_DEFINITION" | "PRODUCT_DEFINITION_SHAPE" => {
                 let name = text(p, 0);
-                if let Some(d) = id(p, 2).filter(|_| matches!(name, DEFINITION | PROPERTY)) {
+                if !matches!(name, DEFINITION | PROPERTY) {
+                    return;
+                }
+                if let Some(d) = id(p, 2).filter(|d| is_document(ex, *d)) {
                     self.properties.insert(e, (name, d));
                 }
             }
@@ -559,7 +601,7 @@ pub(crate) fn fill(
     structure: &ProductStructure,
     parts: &mut [Part],
 ) -> Option<ImportWarning> {
-    let mut records = Records::new(ex);
+    let records = Records::new(ex);
     if records.given.is_empty() {
         return None;
     }
@@ -575,7 +617,10 @@ pub(crate) fn fill(
                 2,
             )
         });
-        let Some(version) = version else { continue };
+        // A document is no product, whatever names it as one.
+        let Some(version) = version.filter(|v| !is_document(ex, *v)) else {
+            continue;
+        };
         below.entry(version).or_default().push(part.definition);
         let product = ex.get(version).and_then(|i| {
             // A complex instance's first record may be a subtype's.
@@ -583,15 +628,21 @@ pub(crate) fn fill(
             id(own.unwrap_or_else(|| i.params()), 2)
         });
         above.insert(part.definition, version);
-        if let Some(product) = product {
+        if let Some(product) = product.filter(|p| !is_document(ex, *p)) {
             above.insert(version, product);
             below.entry(product).or_default().push(part.definition);
         }
     }
-    // A property of a part is the part's, whatever its name.
-    records
-        .properties
-        .retain(|_, (_, d)| !part_of.contains_key(d));
+    // The definitions that are documents, not parts: their files are the parts' they are given to.
+    let versions: BTreeSet<u64> = records.versions.values().flatten().copied().collect();
+    let mut documents: BTreeSet<u64> = versions
+        .iter()
+        .filter_map(|v| below.get(v))
+        .flatten()
+        .copied()
+        .collect();
+    // An equivalence may also name a definition itself.
+    documents.extend(versions);
     let mut formats: BTreeMap<u64, &str> = BTreeMap::new();
     // The shapes each document is stated to define, and the definitions' own shapes.
     let mut defining: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
@@ -619,11 +670,14 @@ pub(crate) fn fill(
         if !shape && shape_of(*property).is_none() {
             continue;
         }
-        let of_part = |d: &u64| part_of.contains_key(d);
+        let of_part = |d: &u64| part_of.contains_key(d) && !documents.contains(d);
         let first = of_what(*property);
-        let part = first
-            .filter(of_part)
-            .or_else(|| first.and_then(of_what).filter(of_part));
+        let part = first.filter(of_part).or_else(|| {
+            first
+                .filter(|f| shape_of(*f).is_some())
+                .and_then(of_what)
+                .filter(of_part)
+        });
         if let Some(definition) = part {
             shapes.entry(definition).or_default().insert(*rep);
         }
@@ -653,27 +707,17 @@ pub(crate) fn fill(
             formats.entry(*d).or_insert(f);
         }
     }
-    // The definitions that are documents, not parts: their files are the parts' they are given to.
-    let versions: BTreeSet<u64> = records.versions.values().flatten().copied().collect();
-    let mut documents: BTreeSet<u64> = versions
-        .iter()
-        .filter_map(|v| below.get(v))
-        .flatten()
-        .copied()
-        .collect();
-    // An equivalence may also name a definition itself.
-    documents.extend(versions);
     // The documents given to each definition, version or product, by either form of record, with
     // the record's place among them: where a managed document's files are found. Only what names
     // an entity is kept, once, since a list may be gone through for each reference to it.
     let mut given_to: BTreeMap<u64, Vec<(usize, u64)>> = BTreeMap::new();
-    // The document and what it is given to, of a reference's two ends. The practices' own section
-    // 6.2 writes them the other way round.
+    // The document and what it is given to, of a reference's two ends; `None` where neither is a
+    // document. The practices' own section 6.2 writes them the other way round.
     let ends = |first: u64, item: u64| {
-        if part_of.contains_key(&first) || below.contains_key(&first) {
-            (item, first)
+        if is_document(ex, first) {
+            Some((first, item))
         } else {
-            (first, item)
+            is_document(ex, item).then_some((item, first))
         }
     };
     if !documents.is_empty() {
@@ -688,8 +732,9 @@ pub(crate) fn fill(
                 }
                 Given::Reference(first, items) => {
                     for item in items.iter().filter_map(Param::as_ref_id) {
-                        let (d, to) = ends(*first, item);
-                        given_to.entry(to).or_default().push((at, d));
+                        if let Some((d, to)) = ends(*first, item) {
+                            given_to.entry(to).or_default().push((at, d));
+                        }
                     }
                 }
             }
@@ -738,7 +783,9 @@ pub(crate) fn fill(
             }
             Given::Reference(first, items) => {
                 for item in items.iter().filter_map(Param::as_ref_id) {
-                    let (d, to) = ends(*first, item);
+                    let Some((d, to)) = ends(*first, item) else {
+                        continue;
+                    };
                     let one = [to];
                     let to = below.get(&to).map_or(&one[..], Vec::as_slice);
                     for t in to {
@@ -898,11 +945,7 @@ impl Fill<'_> {
             return;
         }
         let Some(e) = self.ex.get(d) else { return };
-        // A complex instance has the document's own attributes in its `DOCUMENT` record.
-        let own = ["DOCUMENT", "DOCUMENT_FILE", "DOCUMENT_WITH_CLASS"]
-            .iter()
-            .find_map(|name| e.record(name));
-        let Some(own) = own else { return };
+        let Some(own) = document(e) else { return };
         let (name, folder) = match self.records.located.get(&d) {
             Some(&(_, name, folder)) => (name, folder),
             // A document that is not a file and is located nowhere is only a title.
