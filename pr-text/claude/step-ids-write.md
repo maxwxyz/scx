@@ -1,6 +1,6 @@
 scx-step: write persistent identifiers, in edition 4 only
 
-final: 42e6d5fb
+final: b19c4e24
 
 Closes #429. Stacked on three PRs, which have to land first: #461 (`claude/step-ids-read` at 560c0edd, with #444 in it), #439 and #446 (`claude/step-export-omitted` at a20d18af). What this PR adds is the difference to those.
 
@@ -34,9 +34,15 @@ Also:
 - The practice wants `-` as the revision of a part without one. The revision is still written as given.
 - The files were read back with this crate's reader only, and not run through a schema checker.
 
+## Review findings
+
+- 5052675005 (`ids.rs`, supplemental geometry on a complex aspect): correct, fixed in b19c4e24. A `SHAPE_ASPECT` that is also a `CHARACTERIZED_OBJECT` and nothing else now leads to its geometry. This is in the reading module of #461 and is fixed here so that #461 stays as reviewed.
+
 ## Checks
 
-At 42e6d5fb, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
+At b19c4e24: `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` passed, `--test ids` 26 passed, `--test write` 130 passed, 0 failed. The new test fails without the fix.
+
+The last whole run was before that fix. At 42e6d5fb, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
 - Every `scx-step` test program, unit tests included: 941 passed, 0 failed, 11 ignored (none of them added here).
