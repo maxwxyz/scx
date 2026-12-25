@@ -12,9 +12,9 @@ use scx_p21::units::UnitsFault;
 use scx_p21::{Exchange, Instance, Param};
 
 use super::facets::Reader;
+use super::held::Holders;
 use super::soup::TessellatedMesh;
-use super::{MAX_TRIANGLES, TessellatedError, is_item, kind_name, length};
-use crate::ReadOptions;
+use super::{Contexts, TessellatedError, is_item, kind_name};
 use crate::presentation::{Presentation, Style, presentation};
 
 /// What kind of tessellated item a mesh is read from.
@@ -66,7 +66,7 @@ pub struct ListedMesh {
     pub representation: u64,
     /// That representation's context (entity id), if it gives one.
     pub context: Option<u64>,
-    /// Millimetres per length unit of that context, as [`ReadOptions::assume_units`] where it
+    /// Millimetres per length unit of that context, as [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it
     /// names none. A mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
 }
@@ -137,32 +137,43 @@ fn shape_representation(e: &Instance) -> Option<(&[Param], Option<u64>)> {
 }
 
 /// What a shell or solid lists; nothing of any other item.
-fn faces_of(e: &Instance) -> &[Param] {
+pub(super) fn faces_of(e: &Instance) -> &[Param] {
     let holds = matches!(MeshKind::of(e), MeshKind::Solid | MeshKind::Shell) && !e.is_complex();
     let listed = holds.then(|| e.params().get(1)?.as_list()).flatten();
     listed.unwrap_or_default()
 }
 
-/// The file's representations of shapes in id order, each with its context and the tessellated
-/// items it lists.
-fn representations(
-    ex: &Exchange,
-) -> impl Iterator<Item = (u64, Option<u64>, Vec<(u64, &Instance)>)> {
-    ex.instances().filter_map(|(id, e)| {
+/// A representation of a shape.
+struct Representation<'a> {
+    id: u64,
+    context: Option<u64>,
+    /// The tessellated items it lists.
+    items: Vec<(u64, &'a Instance)>,
+}
+
+/// The file's representations of shapes, in id order.
+fn representations(ex: &Exchange) -> Vec<Representation<'_>> {
+    let all = ex.in_id_order();
+    let read = |(id, e)| {
         let (listed, context) = shape_representation(e)?;
         let ids = listed.iter().filter_map(Param::as_ref_id);
         let items = ids.filter_map(|item| Some((item, ex.get(item).filter(|e| is_item(e))?)));
-        Some((id, context, items.collect()))
-    })
+        Some(Representation {
+            id,
+            context,
+            items: items.collect(),
+        })
+    };
+    all.iter().filter_map(read).collect()
 }
 
 /// Every tessellated item the file's representations of shapes list: item -> the first
 /// representation (by id) that lists it, and its context.
 pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
     let mut all = BTreeMap::new();
-    for (id, context, items) in representations(ex) {
-        for (item, _) in items {
-            all.entry(item).or_insert((id, context));
+    for r in representations(ex) {
+        for (item, _) in r.items {
+            all.entry(item).or_insert((r.id, r.context));
         }
     }
     all
@@ -170,27 +181,21 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
 
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
 /// the drawn annotations, and the faces that a shell or solid beside them has already. A face
-/// another representation lists alone is a mesh of its own, in each that lists it.
-pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
+/// another representation lists alone is a mesh of its own. With them, the shells and solids
+/// that have a listed face.
+pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
+    let representations = representations(ex);
+    let items: BTreeMap<u64, &Instance> = representations
+        .iter()
+        .flat_map(|r| r.items.iter().copied())
+        .collect();
+    let mut holders = Holders::new(&items);
     let mut all = BTreeMap::new();
-    // One solid can be in many representations, so looking into it for each has a limit.
-    let mut left = MAX_TRIANGLES;
-    for (id, context, items) in representations(ex) {
-        let mut within = BTreeSet::new();
-        if items.len() > 1 {
-            for (_, e) in &items {
-                let faces = faces_of(e);
-                if faces.len() > left {
-                    break;
-                }
-                left -= faces.len();
-                within.extend(faces.iter().filter_map(Param::as_ref_id));
-            }
-        }
-        for (item, _) in items {
-            if !within.contains(&item) {
-                all.entry(item).or_insert((id, context));
-            }
+    for r in representations {
+        let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();
+        let had = holders.had(&items);
+        for &item in items.difference(&had) {
+            all.entry(item).or_insert((r.id, r.context));
         }
     }
     // What a callout is drawn with is no mesh of the part, where a representation lists it for
@@ -202,7 +207,10 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
             all.remove(&drawn);
         }
     }
-    all.into_iter()
+    // The tree asks again where it places those that are meshes.
+    let holders = holders.only(|face| all.contains_key(face));
+    let meshes = all
+        .into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
             let drawn = e.records().iter().any(|r| {
@@ -217,10 +225,11 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
                 kind: MeshKind::of(e),
                 representation,
                 context,
-                mm: length(ex, context, opts),
+                mm: contexts.length(context),
             })
         })
-        .collect()
+        .collect();
+    (meshes, holders)
 }
 
 /// Reads each of `listed` ([`Imported::meshes`](crate::Imported::meshes)) in millimetres
