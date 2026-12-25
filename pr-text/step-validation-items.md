@@ -2,9 +2,9 @@ scx-step: validation values of single bodies, faces and edges, a part's bounding
 
 Part of #428 (points 4, 7 and 8).
 
-Base: `claude/step-validation-assembly` (`18d82809`, merged in). Head: `claude/step-validation-items`. Third of the stack.
+Base: `claude/step-validation-assembly` (`cbf086bc`, merged in). Head: `claude/step-validation-items`. Third of the stack.
 
-final: `11314ada73a8e259d5ce7d5aa013e6aba4ab1a8f`
+final: `800f7fc12a1bd486278bebfdc5c605461405ac59`
 
 ## What changes and why
 
@@ -14,7 +14,7 @@ When writing, `WriteOptions::item_validation` asks for bodies, faces or edges. I
 
 **Bounding box of a part (point 7).** The writer states the tight box of each part by two `bounding box corner point`s. `compare` judges the two corners together, in either order, when the caller gives the boxes (`Found::boxed`).
 
-**Limits by kind of value (point 8).** `Limits` has one for volume, area, length, centre, box corner and notional centroid. The defaults are the practice's examples (section 4.13.3): 0.5 % for volume, area and length, 0.02 mm + 0.1 % of the size for a centre, 0.5 % of the diagonal for a box corner. The caller changes them with `Found::within`.
+**Limits by kind of value (point 8).** `Limits` has one for volume, area, length, centre, box corner and notional centroid. The defaults are the practice's examples (section 4.13.3): 0.5 % for volume, area and length, 0.02 mm + 0.1 % of the size for a centre, 0.0001 mm + 0.5 % of the diagonal for a box corner. The caller changes them with `Found::within`; a limit below 0 matches nothing.
 
 ## Decisions
 
@@ -24,7 +24,9 @@ When writing, `WriteOptions::item_validation` asks for bodies, faces or edges. I
 - The box is written by default, since it is two points for each part. A box that cannot be found, and an item that cannot be measured, are listed in `Written::omitted`; the other values are written.
 - The box is written by the points the bodies reach (`tight_body_boxes`), not by the certified box. That one is grown by the body's zone, 0.00001 mm on every side, and would put points outside the part into the file. Where the two are more than 0.001 mm apart, the certified side is written: the search may not have proved a bulge there.
 - An edge's length is stated on its `EDGE_CURVE`. A body written as several solids is named in one `ITEM_IDENTIFIED_REPRESENTATION_USAGE`.
-- An aspect that lists something that is no reference is not checked, since the total of the rest is not its value.
+- A corner of a box may be 0.0001 mm off besides the practice's 0.5 %. The box a caller has of a body is the certified one, 0.00001 mm wider on every side than what the writer states. For a part of a few thousandths of a millimetre that alone is more than 0.5 %.
+- Nothing is totalled from a part of what an aspect names. A list that does not read, an item that is no reference and a shell the caller has nothing of keep the value from being checked.
+- The values of a body by itself are those of its faces as they are written, like the part's: a face it has twice in the file counts twice.
 
 ## Limits
 
@@ -34,13 +36,29 @@ When writing, `WriteOptions::item_validation` asks for bodies, faces or edges. I
 - Subtypes of `SHAPE_ASPECT` written as a simple instance are `NotChecked` (`NotOfAPart`).
 - `scx-bodyq` moves from a dev-dependency to a dependency of `scx-step`. It was already below it through `scx-check`. The lock files of `scx-bench` and `scx-pin-record` were changed by hand, because they need the pin's checkout to be resolved.
 
+## Review findings
+
+All seven were right on `11314ada` and are fixed by further commits. The tests are in `tests/validation_items.rs` where no other file is named; each fails when its fix alone is taken back.
+
+- **5051148103, a shell's list that does not read.** Fixed: `Why::Unreadable` with the shell. The same was wrong in two more places. A usage or a representation of the aspect without its items was passed over, and so was a surface model's shell the caller has nothing of. Tests: `a_list_that_does_not_read_gives_no_total_of_the_rest`, `a_surface_model_of_several_shells_is_all_of_them`.
+- **5051148107, limits below 0.** Fixed in `Near::holds` and for the plain fractions. A limit of 0 stays valid for equal values. Test: `the_caller_changes_the_limits`.
+- **5051148109, the box of a very small part.** Fixed by the first of the two corrections named, the absolute 0.0001 mm. Test: `a_very_small_parts_box_matches`, a cube of 0.001 mm; a corner 0.001 mm off still differs.
+- **5051148115, the solids' area as a difference.** Fixed in `claude/step-validation-assembly` and merged; the values of single bodies use the same sum. Test: `a_small_solids_area_is_not_lost_in_a_sheets` in `tests/validation_assembly.rs`.
+- **5051148118, recursion over shared assemblies.** Fixed there too, without recursion. Test: `a_deep_chain_of_shared_assemblies_is_summed` in `tests/validation_assembly.rs`.
+- **5051148123, a face in two shells.** Fixed for the part there and for the single body here. Test: `a_bodys_own_values_have_a_face_written_twice_twice`, for closed surfaces and for solids.
+- **5051148125, the test helper.** Fixed: it takes every body an entity became. `totals`, `boxed` and `covered` take an item that is there several times. Test: `a_surface_model_of_several_shells_is_all_of_them`.
+
+Reading the change again for complex instances: a complex `OPEN_SHELL` or `CLOSED_SHELL` has its faces in the `CONNECTED_FACE_SET`, a complex `ORIENTED_FACE` has its face first, and a complex usage or `SHAPE_DEFINITION_REPRESENTATION` has its attributes in the record of its supertype. All of them are read now, tested in `a_list_that_does_not_read_gives_no_total_of_the_rest`.
+
+One expected value in a test of this pull request changed: `a_body_of_several_solids_and_a_sheet_has_an_aspect_for_each_kind` has the sheet's centre as a further value, which the writer now states.
+
 ## Checks
 
-On `11314ada`:
+On `800f7fc1`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
-- Whole tests of `scx-step` with the 33 NIST PMI files: 890 passed, 0 failed, 11 ignored (those the crate marks so), in 45 test programs. The crate has no doc tests.
-- Whole tests of `scx-p21`: 121 passed, 0 failed.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 899 passed, 0 failed, 11 ignored (those the crate marks so), in 45 test programs. The crate has no doc tests.
+- Whole tests of `scx-p21`: 121 passed, 0 failed. `scx-mass` is the same as on `cbf086bc`, where its whole tests passed (214).
 - In the NIST files no value differs. The 37 values `main` finds right match, and so do 41 values of single items and 4 bounding boxes, which were not compared before.
 
 `cargo metadata --locked` for `prototypes/motor-demo` passed on `95985d2a`; its lock file and the manifests are the same since.
