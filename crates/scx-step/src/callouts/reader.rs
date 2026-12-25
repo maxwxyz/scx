@@ -7,7 +7,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::read::Reader as P42;
 use scx_p21::product::representation_params;
-use scx_p21::units::UnitsFault;
+use scx_p21::units::{Units, UnitsFault};
 
 use super::component::path as path_to;
 use super::placeholder::{boxed, frame, placeholder};
@@ -20,6 +20,7 @@ use super::{
 };
 use crate::ReadOptions;
 use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
+use crate::tessellated::Contexts;
 
 /// Longest chain of references followed from a PMI record to its part.
 const MAX_STEPS: usize = 8;
@@ -117,24 +118,28 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             hidden: (invisible.contains(&c.entity) && ex.get(c.entity).is_some_and(is_callout))
                 || (!c.contents.is_empty() && c.contents.iter().all(|i| invisible.contains(i))),
         };
-        if let Err(fault) = readers.get(context) {
+        // A tessellated drawing may have units where the rest of the callout has none.
+        let fault = readers.get(context).err();
+        let has_units = |id: &u64| fault.is_none() || is_tessellated(ex, *id);
+        if let Some(fault) = fault
+            && (c.contents.is_empty() || !c.contents.iter().all(has_units))
+        {
             out.skipped.push(Skipped {
                 entity: c.entity,
                 why: Skip::Units(fault),
             });
-        } else {
-            for &id in &c.contents {
-                if let Err(why) = occurrence(
-                    &g,
-                    &mut readers,
-                    context,
-                    id,
-                    &mut left,
-                    &mut callout,
-                    &mut out.skipped,
-                ) {
-                    out.skipped.push(Skipped { entity: id, why });
-                }
+        }
+        for &id in c.contents.iter().filter(|id| has_units(id)) {
+            if let Err(why) = occurrence(
+                &g,
+                &mut readers,
+                context,
+                id,
+                &mut left,
+                &mut callout,
+                &mut out.skipped,
+            ) {
+                out.skipped.push(Skipped { entity: id, why });
             }
         }
         out.callouts.push(callout);
@@ -518,6 +523,9 @@ pub(crate) struct Readers<'a> {
     ex: &'a Exchange,
     opts: &'a ReadOptions,
     by_context: BTreeMap<Option<u64>, Result<P42<'a>, UnitsFault>>,
+    /// Those that need no angle unit.
+    by_length: BTreeMap<Option<u64>, Result<P42<'a>, UnitsFault>>,
+    contexts: Contexts<'a>,
 }
 
 impl<'a> Readers<'a> {
@@ -526,7 +534,24 @@ impl<'a> Readers<'a> {
             ex,
             opts,
             by_context: BTreeMap::new(),
+            by_length: BTreeMap::new(),
+            contexts: Contexts::new(ex, opts),
         }
+    }
+
+    /// The reader of what has points, directions and lengths alone, for which a context need not
+    /// name an angle unit: tessellated items and their placements, as the meshes of a part are
+    /// read. It reads no curve.
+    pub(crate) fn lengths(&mut self, context: Option<u64>) -> Result<&P42<'a>, UnitsFault> {
+        let (ex, contexts) = (self.ex, &mut self.contexts);
+        self.by_length
+            .entry(context)
+            .or_insert_with(|| {
+                let len = contexts.length(context)?;
+                Ok(P42::new(ex, Units { len, ang: 1.0 }))
+            })
+            .as_ref()
+            .map_err(|f| *f)
     }
 
     pub(crate) fn get(&mut self, context: Option<u64>) -> Result<&mut P42<'a>, UnitsFault> {
@@ -732,6 +757,25 @@ fn shape_of(ex: &Exchange, mut id: u64) -> Option<u64> {
     None
 }
 
+/// Whether `set` is tessellated, and no set of curves.
+fn tessellated_set(set: &Instance) -> bool {
+    let curves = [
+        "ANNOTATION_FILL_AREA",
+        "GEOMETRIC_CURVE_SET",
+        "GEOMETRIC_SET",
+    ];
+    let mut names = set.records().iter().map(|r| r.name.as_str());
+    !curves.iter().any(|n| set.has(n)) && names.any(crate::tessellated::is_name)
+}
+
+/// Whether the occurrence `id` is drawn with a tessellated item.
+fn is_tessellated(ex: &Exchange, id: u64) -> bool {
+    let e = ex.get(id);
+    e.is_some_and(|e| occurrence_kind(e) == Some(Occurrence::Drawn))
+        && e.and_then(|e| ex.get(styled(e).1?))
+            .is_some_and(tessellated_set)
+}
+
 /// Reads the occurrence `id` into `c`, whose representation has the context `context`.
 fn occurrence(
     g: &Graph<'_>,
@@ -781,33 +825,38 @@ fn drawing(
         None
     };
     let own = [Param::Ref(item)];
+    let mut mm = None;
     let curves = if let Some(curves) = curves {
         curves
     } else if filled || set.has("GEOMETRIC_CURVE_SET") || set.has("GEOMETRIC_SET") {
         &[]
-    } else if set
-        .records()
-        .iter()
-        .any(|r| crate::tessellated::is_name(&r.name))
-    {
+    } else if tessellated_set(set) {
         let unit = [id, item].iter().find_map(|i| g.coordinates.get(i));
         let unit = unit.copied().flatten().or(context);
-        let p42 = readers.get(unit).map_err(Skip::Units)?;
+        let p42 = readers.lengths(unit).map_err(Skip::Units)?;
         tessellation(ex, p42, item, left, &mut tessellated, skipped);
+        // The width of its lines is a length of the model's, where that has a unit.
+        let own = p42.units().len;
+        mm = Some(readers.lengths(context).map_or(own, |p42| p42.units().len));
         &[]
     } else {
         // An `ANNOTATION_CURVE_OCCURRENCE` may be of one curve.
         &own[..]
     };
     take(&mut left.entries, curves.len())?;
-    let p42 = readers.get(context).map_err(Skip::Units)?;
     let mut paths = tessellated.paths;
-    for c in curves.iter().filter_map(Param::as_ref_id) {
-        match path(ex, p42, c, &mut left.points) {
-            Ok(p) => paths.push(p),
-            Err(why) => skipped.push(Skipped { entity: c, why }),
+    let mm = if let Some(mm) = mm {
+        mm
+    } else {
+        let p42 = readers.get(context).map_err(Skip::Units)?;
+        for c in curves.iter().filter_map(Param::as_ref_id) {
+            match path(ex, p42, c, &mut left.points) {
+                Ok(p) => paths.push(p),
+                Err(why) => skipped.push(Skipped { entity: c, why }),
+            }
         }
-    }
+        p42.units().len
+    };
     let line = crate::presentation::line(ex, styles);
     Ok(Drawing {
         entity: id,
@@ -819,7 +868,7 @@ fn drawing(
             colour: line.colour,
             width: line
                 .width
-                .map(|w| w * p42.units().len)
+                .map(|w| w * mm)
                 .filter(|w| w.is_finite() && *w >= 0.0),
             font: match line.font {
                 Some(font) => Some(text(font, left)?),
