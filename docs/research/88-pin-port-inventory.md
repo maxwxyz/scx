@@ -167304,3 +167304,30 @@ stated; r 80, 1e-6 off: a sixth of the volume).
   pad drilled by the same ellipse over another length, joined. Over the same length the two are one face and it is clean.
 - **Open:** a keyway or a flat that runs out through the wall's end is no closed opening; its side still stands
   square to the wall.
+## PF7443 slice 1 as built (12-25): the piece an edge goes on in past an opening
+
+`scx_bodyq::edges_across_openings` (`across_opening.rs`) answers, for each end of each edge asked about, the piece
+the same edge goes on in past a hole that splits it, an opening not crossed and why, or no opening. Beyond the pin:
+its chain stops at a hole as `tangent_edge_chain` does. A read for the application's chain; no blend calls it.
+
+- **Crossed** when the next piece on the edge's line or circle lies between the same two surfaces of the same solid,
+  alike convex, both ends on one wall surface that joins them, and nothing of the body comes to the stretch between.
+- **A round wall** may be joined by the hole's other faces about its axis (barrel, ledge, floor), so the answer does
+  not turn on a countersink's depth. A flat square to the axis counts only where it faces the opening: a bore cut
+  through lengthwise is not joined by the face it runs out through.
+- **A flat milled on a round rim** is one wall that joins the rim's ends, so the rim is crossed. The
+  answer says how the wall bends (`OpeningWall`): hollow for a hole, flat or bulged where the outline cuts the rim
+  short. It is read on the line between the two ends, whatever the surface's kind; the application decides on it.
+- **Spline faces** are read as the analytic surface they are proved to be. Two free-form faces are sampled as one
+  surface (`face_covers`), and the answer then owes `SurfaceCover`.
+  A carrying surface that is only sampled is read as the face it is near the opening, and an answer that took a face at
+  an end for no wall by the grid owes the same.
+- **The wall touches the stretch at its two ends**, where no distance tells a second touch from the known one. Near
+  each end it is proved that the wall does not come back to the line (`across_opening/departs.rs`: an interval
+  determinant clear of 0 makes surface less line one to one there), and it is measured from there on; no proof is
+  `Unsure`. The surface near the end must be one box of its parameters, joined across a cut only where the surface is
+  stored as periodic: another part of it that passes near the end may meet the line further in. So a closed
+  spline wall stored as bounded, its cut right on the hole's end, is `Unsure` where the bore it copies is crossed (three
+  rows of the tests). An edge of a carrying face is let off only where it lies on such a wall, any other is measured over the whole
+  stretch.
+- `Draft::turn_edge` is public: the tests ask bodies with edges run the other way.
