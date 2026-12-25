@@ -166024,3 +166024,20 @@ A closed net that records no period has a seam since those rows. Two form twins 
 - The pin builds both; it turns a cylinder's seam out of the band (`turn_seam`) where scx unrolls the net.
 - The pin's swept-cut test at two placements with the seam in the window ("0, 0" and "0, 5") still refuses `PastFace` at 0.25 on the net, as before PF7311.
 - sampled: none. retries: none. slow-downs: beside such a seam, its curve is enclosed up to 41 times against the two ends' planes; not measured.
+## PF9238 as built (2026-12-25): a corner on a net that covers its start twice, and a run-on that stalls
+
+- **A net a turn and more long.** Since PF7705 a round goes on past its support's seam as one face, whose net runs once round the rim and
+  past both corners. A corner's march read the foot of each end over the whole net, the nearest of two copies a turn apart, whichever
+  rounding chose; the box it gave only labels a foot inside or outside. The two ends of one mitre came out on different copies and the
+  mitre was refused. `turn::held_to` now cuts the net to the face's own part, on the same parameters, wherever a corner's feet are read
+  (`queried`, `net_mitre`, `net_side_turn`, a two-point side cut).
+- **A run on past an open end that stalls.** Past a square wall the sections of a round come to a limit point. Told by their fold, the
+  spans up to it were kept; since PF6126 and PF6129 the steps' creep tells it first, and the whole run-on was dropped. The net then ended
+  on the rails' ends and the wall's cut left it (`RibNeedsGeneral`). A stalled run-on is now kept to the end of its first span whose far
+  section lies past every end plane (`past_end::up_to_the_cut`, `EndCut::arc_past`), so the cut's rib is on it.
+  An end face that is a net proved flat counts as its plane, for a chamfer's planned end too. Where no plane cuts the
+  end, or no section gets past, it is dropped as before. Kept whole, as a chamfer's is (PF1992, the pin's `c4_trace`), it lost a mitre
+  (`gable_rim_turn`) and two rounds of the lab's `angled_corner_block`: its last spans are 1e-7 long, and a corner's march continues the
+  net past its end by the end piece's polynomial.
+- sampled: none new. retries: none. slow-downs: at such an end a station is solved per span up to the cut, and the net is longer by those spans; a net that runs
+  past its face's corners is cut once for each corner; not measured.

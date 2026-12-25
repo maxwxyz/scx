@@ -363,6 +363,21 @@ impl EndCut {
             .iter()
             .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w)
     }
+
+    /// Whether a ball's section, the arc about `centre` between its feet, lies wholly past every
+    /// plane (row `PF9238`): it is inside the triangle of its feet and the point their two tangents
+    /// meet at. [`EndCut::past`] where the feet are a half turn apart, which have no such point.
+    pub(crate) fn arc_past(&self, centre: Point3, [p, q]: [Point3; 2]) -> bool {
+        let to = p + (q - p) * 0.5 - centre;
+        let r2 = (p - centre).length_squared();
+        let apex = centre + to * (r2 / to.length_squared());
+        if !(apex - centre).length().is_finite() {
+            return self.past(p, q);
+        }
+        self.outs
+            .iter()
+            .all(|&(o, n)| [p, q, apex].iter().all(|x| (*x - o).dot(n) > 0.0))
+    }
 }
 
 /// Each of `blend`'s supports' domains grown as the pin grows its base surfaces' before a

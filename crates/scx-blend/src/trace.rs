@@ -4945,6 +4945,16 @@ mod sampled {
     }
 }
 
+/// What a [`Tracer`]'s march traces.
+#[derive(Debug, Clone, Copy)]
+enum Stretch {
+    /// An edge's run.
+    Edge,
+    /// The run on past a net's open end ([`past_end`]), which keeps the spans it traced where it
+    /// stalls (row PF9238).
+    PastEnd,
+}
+
 struct Tracer<'a> {
     body: &'a Brep,
     edge: LinkEdge<'a>,
@@ -5042,6 +5052,8 @@ struct Tracer<'a> {
     /// PF1992, [`room`]): each step is cut where a foot's prediction leaves its domain, and
     /// the march ends where a foot stands on that boundary. `None` elsewhere.
     grown: Option<room::Domains>,
+    /// What this march traces.
+    stretch: Stretch,
     /// At the run's start and end, per support, the domain a flat B-spline support is carried
     /// on over to the crossing the trace is sized for there (row PF1992,
     /// [`room::flat_past`]), in place of the pin's half domain; `None` keeps the pin's.
@@ -7143,6 +7155,7 @@ fn run<R: Reach>(
         on_meeting,
         proofs: rims.proofs(),
         grown: None,
+        stretch: Stretch::Edge,
         flat_past: [[None; 2]; 2],
         ring_rail: None,
         planned: None,
@@ -14984,13 +14997,15 @@ impl<'a> Tracer<'a> {
                     leg.out = true;
                     break;
                 }
-                // row PF1992: a run on past a net's open end (its grown domains set,
-                // [`past_end`]) that stalls keeps the spans it traced, as the pin's trace past
-                // an `extend_before`/`extend_after` end keeps the fillet traced up to where its
-                // solver stopped (`c4_trace`, `fillet_solver/p4.rs`, the branch for a trace that
-                // did not reach a surface boundary); the pin's cusp recovery past the stop is
-                // not ported
-                if here.grown.is_some() && !leg.spans.is_empty() {
+                // row PF1992: a run on past a net's open end ([`past_end`]) that stalls keeps the
+                // spans it traced, as the pin's trace past an `extend_before`/`extend_after` end
+                // keeps the fillet traced up to where its solver stopped (`c4_trace`,
+                // `fillet_solver/p4.rs`, the branch for a trace that did not reach a surface
+                // boundary); the pin's cusp recovery past the stop is not ported
+                // row PF9238: a round's too, as far as its end faces' cut
+                // ([`past_end::up_to_the_cut`]). Dropped, its net ended where its rails leave their
+                // faces, and an end face's cut that bulges past that had no net to lie on
+                if matches!(here.stretch, Stretch::PastEnd) && !leg.spans.is_empty() {
                     leg.stall = Some([cur.t(), h]);
                     break;
                 }
@@ -15323,8 +15338,8 @@ impl<'a> Tracer<'a> {
             // longer than the step rule gives at the new knot (before the growth and
             // knot-line caps, which only shorten it), cover at most that step times their
             // count. Where that falls short of the leg's limit the cap ends the leg with the
-            // same stall, and `past_end` builds the net over the run as traced either way, so
-            // the leg ends here. A knot whose rate probe met a knot line gives no step and is
+            // same stall, and `past_end` keeps the same of its spans either way, so the leg
+            // ends here. A knot whose rate probe met a knot line gives no step and is
             // not read. The chamfer fit's legs crept about 3,300 spans each before their feet
             // moved less than the tolerance; this ends them after about 400. A leg of the
             // trace itself is not read so: its stall is a refusal, not a run as traced.
@@ -18478,6 +18493,7 @@ mod tests {
                 on_meeting: false,
                 proofs: Proofs::Sample,
                 grown: None,
+                stretch: Stretch::Edge,
                 flat_past: [[None; 2]; 2],
                 ring_rail: None,
                 planned: None,
@@ -19922,6 +19938,7 @@ mod tests {
             on_meeting: false,
             proofs: Proofs::Prove,
             grown: None,
+            stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,
@@ -21711,6 +21728,7 @@ mod tests {
             on_meeting: false,
             proofs: Proofs::Prove,
             grown: None,
+            stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,

@@ -340,6 +340,7 @@ pub(super) fn on_neighbour(
             on_meeting: tracer.on_meeting,
             proofs: tracer.proofs,
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,

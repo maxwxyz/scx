@@ -4888,7 +4888,10 @@ fn build_face(
         if !on {
             continue;
         }
-        let planes = ends.get(end).map_or_else(Vec::new, |e| end_planes(body, e));
+        let planes = match ends.get(end) {
+            Some(e) => end_planes(body, e, tol, budget, stop)?,
+            None => Vec::new(),
+        };
         let planned = (planes.as_slice(), inner);
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
@@ -5721,22 +5724,38 @@ fn turn_past(body: &Brep, spine: &Spine, (t, end): (f64, usize), v: VertexId, to
 }
 
 /// The planes of the end faces that cut the net at `end` past its rails' ends: an end face
-/// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`). Empty where the end is cut by none,
-/// or where any of them is not a plane (the net is then kept to its room alone).
-fn end_planes(body: &Brep, end: &EndAt) -> Vec<Frame> {
+/// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`), each a plane or a net proved one within `tol`
+/// ([`crate::flat::proved_plane`], row `PF9238`: they say only how far the net runs on). Empty where
+/// the end is cut by none, or where any of them is no plane (a chamfer's net is then kept to its room
+/// alone, and a round's as [`crate::trace::past_end`] says).
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+// perf: one recognition for each end face that is a net
+fn end_planes(
+    body: &Brep,
+    end: &EndAt,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Frame>, GeomError> {
     let faces: Vec<FaceId> = match end {
         EndAt::Cut(_, f) | EndAt::OnPlane(_, f) => vec![*f],
         EndAt::Cuts(_, chain) => chain.faces().to_vec(),
         _ => Vec::new(),
     };
-    let planes: Option<Vec<Frame>> = faces
-        .iter()
-        .map(|&f| match body.face(f).map(scx_brep::Face::surface) {
-            Some(Surface::Plane(p)) => Some(*p.frame()),
-            _ => None,
-        })
-        .collect();
-    planes.unwrap_or_default()
+    let Some(acc) = Accuracy::new(Length::from_mm(tol)) else {
+        return Ok(Vec::new());
+    };
+    let mut planes = Vec::with_capacity(faces.len());
+    for f in faces {
+        let Some(p) = crate::flat::proved_plane(body, f, acc, budget, stop)? else {
+            return Ok(Vec::new());
+        };
+        planes.push(*p.frame());
+    }
+    Ok(planes)
 }
 
 /// The planned end of the net kept past `from` at `end` (0 or 1): the far end of the first of

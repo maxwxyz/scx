@@ -538,6 +538,7 @@ impl Rolling<'_> {
             on_meeting: self.run.on_meeting,
             proofs: self.run.proofs(),
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,
