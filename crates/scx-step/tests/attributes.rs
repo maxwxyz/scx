@@ -1756,3 +1756,20 @@ fn a_contexts_unit_is_the_one_with_a_stated_size() {
     let expected = cases.map(|(_, value, unit)| measure(Quantity::Length, value, unit));
     assert_eq!(found, expected);
 }
+
+/// Of a list that many aspects share, the entries that name nothing count as looked at too.
+#[test]
+fn a_shared_list_that_names_nothing_is_looked_through_in_time() {
+    let list = vec!["$"; 1 << 20].join(",");
+    let mut entities = format!("#53=SHAPE_REPRESENTATION('',({list}),#5);\n");
+    entities.extend((1000..).step_by(10).take(SHARING).map(|at| {
+        format!(
+            "#{at}=SHAPE_ASPECT('','',#13,.T.);\n#{}=SHAPE_DEFINITION_REPRESENTATION(#{at},#53);\n{}",
+            at + 1,
+            attribute(at + 2, "a", at, &text("x"))
+        )
+    }));
+    let read = in_time(&file(MM, &entities));
+    let shared = |l: &&LeftOut| l.reason == Reason::Shared;
+    assert_eq!(read.left_out.iter().filter(shared).count(), SHARING);
+}

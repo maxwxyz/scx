@@ -114,7 +114,7 @@ pub(super) struct Targets<'a> {
     /// What each aspect asked for is by its description, looked through once: many attributes may
     /// share it.
     described: BTreeMap<u64, Described>,
-    /// The items and aspects that may still be looked at.
+    /// The entries of lists, usages and aspects that may still be looked at.
     looks: usize,
 }
 
@@ -269,10 +269,13 @@ impl<'a> Targets<'a> {
                     .and_then(representation_params)
                     .and_then(|p| p.get(1))
                     .and_then(Param::as_list);
-                for item in named.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
+                for item in named.unwrap_or(&[]) {
+                    // Also one that names nothing: many aspects may share the list.
                     look()?;
-                    own = true;
-                    list(&mut items, item);
+                    if let Some(item) = item.as_ref_id() {
+                        own = true;
+                        list(&mut items, item);
+                    }
                 }
             }
             if !own && ex.get(at).is_some_and(is_composite) {
