@@ -251,7 +251,8 @@ impl<'a> Reader<'a> {
                 Raw::Eof if self.depth > 0 => return Err(XmlFault::End),
                 Raw::Eof if !self.root_seen => return Err(XmlFault::End),
                 Raw::Eof => return Ok(None),
-                _ => return Err(XmlFault::Syntax("markup that is not known")),
+                // Not given: empty elements are expanded into a start and an end.
+                Raw::Empty(_) => return Err(XmlFault::Syntax("markup that is not known")),
             }
         }
     }
