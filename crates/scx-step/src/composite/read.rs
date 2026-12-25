@@ -470,10 +470,12 @@ impl Reading<'_> {
         &mut self,
         d: u64,
         value: impl Fn(&Exchange, &scx_p21::Instance) -> Stated<f64>,
-    ) -> Vec<(String, Result<f64, NoValue>)> {
+    ) -> Vec<(u64, String, Result<f64, NoValue>)> {
         let (ex, graph) = (self.ex, self.graph);
         let mut found = Vec::new();
-        for p in graph.properties_of(d) {
+        // What a property for validation states is a check, and no value of the ply.
+        let stated = graph.properties_of(d).iter();
+        for p in stated.filter(|p| !plain(p.name).ends_with("validation property")) {
             let Some(rep) = ex.get(p.representation) else {
                 continue;
             };
@@ -482,7 +484,7 @@ impl Reading<'_> {
                 if !self.steps.one() {
                     // What is left may be the value: there is none, rather than another's.
                     self.unread.say(d, UnreadKind::TooMany);
-                    return vec![(String::new(), Err(NoValue))];
+                    return vec![(d, String::new(), Err(NoValue))];
                 }
                 let Some(item) = ex.get(id) else { continue };
                 if let Some(v) = value(ex, item) {
@@ -490,20 +492,40 @@ impl Reading<'_> {
                         self.unread.say(id, UnreadKind::Unit);
                     }
                     let names = format!("{} {named} {}", item_name(item), p.name);
-                    found.push((names.to_ascii_lowercase(), v));
+                    found.push((id, names.trim().to_ascii_lowercase(), v));
                 }
             }
         }
         found
     }
 
+    /// The one value of `found`, the measures of one kind: of those whose name has `word`, else
+    /// of those with no name, which the practice asks none for. One of another name is not taken
+    /// for it, and is said where there is nothing else.
+    fn stated(
+        &mut self,
+        found: Vec<(u64, String, Result<f64, NoValue>)>,
+        word: &str,
+    ) -> Stated<f64> {
+        let any = found.iter().any(|f| f.1.contains(word));
+        let is = |n: &str| if any { n.contains(word) } else { n.is_empty() };
+        let (own, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| is(&f.1));
+        if own.is_empty() {
+            for other in others {
+                self.unread.say(other.0, UnreadKind::OtherMeasure);
+            }
+        }
+        let own: Vec<_> = own.into_iter().map(|(_, n, v)| (n, v)).collect();
+        one_of(&own, word)
+    }
+
     /// The thickness definition `#d` states (mm); `Err` where it states one that is none.
     fn thickness(&mut self, d: u64) -> Stated<f64> {
         let mut found = self.measures(d, length);
-        for (_, v) in &mut found {
+        for (_, _, v) in &mut found {
             *v = v.and_then(|v| if v >= 0.0 { Ok(v) } else { Err(NoValue) });
         }
-        let thickness = one_of(&found, "thickness")?;
+        let thickness = self.stated(found, "thickness")?;
         if thickness.is_err() {
             self.unread.say(d, UnreadKind::Thickness);
         }
@@ -597,9 +619,10 @@ impl Reading<'_> {
         let thickness = stated.map_or(height, Result::ok);
         let percentage = if kind == PlyKind::Percentage {
             let found = self.measures(d, ratio);
-            let share = one_of(&found, "percentage");
             // Of one with no value that is said already.
-            if matches!(share, Some(Err(_))) && found.iter().all(|f| f.1.is_ok()) {
+            let sound = found.iter().all(|f| f.2.is_ok());
+            let share = self.stated(found, "percent");
+            if matches!(share, Some(Err(_))) && sound {
                 self.unread.say(d, UnreadKind::Percentage);
             }
             share.and_then(Result::ok)

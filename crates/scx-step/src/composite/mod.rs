@@ -314,6 +314,9 @@ pub enum UnreadKind {
     /// A ply that states several lengths and does not say which is its thickness, or a core
     /// whose bevelled sheets state several heights.
     Thickness,
+    /// A length or ratio a ply or table states under a name that is not a thickness' or a
+    /// share's, where it states neither under one: it is not taken for it.
+    OtherMeasure,
     /// A measure whose unit does not say its size, or that has no number: it gives no value.
     Unit,
     /// A curve basis whose offset or sense is stated twice differently, or does not read: the
@@ -377,6 +380,7 @@ impl UnreadKind {
             Self::OtherBasis => "composite_other_basis",
             Self::OtherMaterial => "composite_other_material",
             Self::Thickness => "composite_thickness",
+            Self::OtherMeasure => "composite_other_measure",
             Self::Unit => "composite_unit",
             Self::CurveOffset => "composite_curve_offset",
             Self::TooMany => "composite_too_many",

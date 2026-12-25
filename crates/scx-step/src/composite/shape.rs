@@ -710,7 +710,7 @@ const PARAMETRIC: &str = "DEFINITIONAL_REPRESENTATION";
 /// those it inherits. `None` for one that is read as it is, or is none of these.
 fn simple(e: &Instance) -> Option<Instance> {
     if !e.is_complex() {
-        return None;
+        return is_basis(e).then(|| Instance::simple("AXIS2_PLACEMENT_3D", e.params().to_vec()));
     }
     if e.has(PARAMETRIC) {
         // No item: its name is the representation's.
@@ -749,9 +749,16 @@ pub(super) fn normalised(ex: &Exchange) -> Exchange {
     copy
 }
 
+/// Whether `e` is a basis by a placement as a simple instance, with the placement's attributes.
+/// The schema has it as a complex one alone.
+fn is_basis(e: &Instance) -> bool {
+    !e.is_complex() && matches!(e.name(), "CARTESIAN_11" | "POLAR_11")
+}
+
 fn is_geometry(e: &Instance) -> bool {
     body_kind(e.name()).is_none()
         && (is_surface(e)
+            || is_basis(e)
             || is_curve(e)
             || [
                 "AXIS2_PLACEMENT_3D",
