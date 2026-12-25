@@ -23,7 +23,7 @@ The code is built optimised, with debug assertions and overflow checks.
 | Limit | Value |
 |---|---|
 | one input | 64 KiB |
-| memory of the process | 2 GiB (where `/proc/self/status` exists) |
+| memory of the process | 512 MiB (where `/proc/self/status` exists) |
 | `parse`, `pmi` | 5 s |
 | `import`, `rewrite` | after 10 s the stop flag is set, and the call must come back within 10 s more |
 | stack | 2 MiB, a new thread's |

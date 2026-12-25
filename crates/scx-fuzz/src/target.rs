@@ -312,7 +312,7 @@ impl Write for Shape {
             }
             // A number goes with its exponent (`1e-7`).
             self.number = c.is_ascii_digit() || (self.number && matches!(c, '.' | 'e' | '-'));
-            if self.quoted || self.number || !(c.is_ascii_alphabetic()) {
+            if self.quoted || self.number || !c.is_ascii_alphabetic() {
                 continue;
             }
             if self.text.len() >= 120 {

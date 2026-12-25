@@ -16,8 +16,8 @@ use scx_num::budget::Stop;
 
 /// The exit code of a worker whose input took too long or too much memory: the input is kept.
 pub const ENDED: i32 = 3;
-/// The most memory a worker may hold, in bytes. The longest input is 64 KiB.
-const MEMORY: u64 = 2 << 30;
+/// The most memory a worker may hold, in bytes: five times what the seeds and their changes take.
+const MEMORY: u64 = 512 << 20;
 /// The most findings kept of one name without a place in the code (`timeout`, `memory`, `abort`).
 const EACH: usize = 10;
 /// The most inputs kept to change further.

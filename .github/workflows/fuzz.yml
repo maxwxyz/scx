@@ -26,6 +26,7 @@ jobs:
         with:
           persist-credentials: false # nothing below writes to the repository
       # No --locked: with no crate from outside, a stale lock only lacks a crate of this repository.
+      - run: cargo clippy --manifest-path crates/scx-fuzz/Cargo.toml --all-targets -- -D warnings
       - name: Build and test the harness
         run: cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml
       - name: Run the targets
