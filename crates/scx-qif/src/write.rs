@@ -7,6 +7,7 @@ mod feature;
 mod geometry;
 mod model;
 mod requirements;
+mod xml;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
