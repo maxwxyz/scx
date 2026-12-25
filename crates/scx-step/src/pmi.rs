@@ -50,7 +50,7 @@
 //!   face, not product definitional, and identified with the cylinder's axis, an
 //!   `AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's
 //!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face; a centre of
-//!   several faces derives from one aspect of them all, its geometry an axis or a middle `PLANE`;
+//!   several faces derives from one aspect of them all, its geometry an axis or a placement in the middle plane;
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
 //!   whose `applies_to` is itself (WR1).
 
@@ -633,6 +633,26 @@ pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
         .into_values()
         .map(|(document, _)| document)
         .collect()
+}
+
+/// The lines the tolerances' affected planes are given by ([`AffectedPlane::Line`]), where a
+/// record holds them: geometry whose shape the read has, not only its entity's id.
+pub(crate) fn plane_lines(ex: &Exchange) -> BTreeSet<u64> {
+    let relates = |e: &Instance| {
+        let relationship = e.record("SHAPE_ASPECT_RELATIONSHIP");
+        relationship.is_some_and(losses::affected_plane)
+    };
+    // Few files have one, and the relations below take a pass of their own.
+    if !ex.instances().any(|(_, e)| relates(e)) {
+        return BTreeSet::new();
+    }
+    let r = Reader::new(ex);
+    let zones = r.zones.values().filter_map(|zones| zones.last().copied());
+    let zones: BTreeSet<u64> = zones.collect();
+    let planes = zones.into_iter().flat_map(|zone| r.affected_planes(zone));
+    let lines = planes.filter(|(_, plane)| matches!(plane, AffectedPlane::Line { .. }));
+    let items = lines.filter_map(|(aspect, _)| r.usages.get(&aspect)?.first().copied());
+    items.collect()
 }
 
 /// [`Limits`] with the class of a fit in the file's own text, which may be long and which many

@@ -20,7 +20,9 @@
 //!
 //! **What edition 1 holds.** Every entity the writer has a form for, with the same attributes in
 //! the same order as in editions 2, 3 and 4 (docs/research/100-step-pmi.md, "The editions of
-//! AP242"). One value is wider than its long form allows: the validation property of a tolerance
+//! AP242"). Two things are wider than its long form allows. Some words of a tolerance (its
+//! modifiers, its zone's form) came with a later edition, so such a tolerance needs that one
+//! (`write/pmi/tolerance.rs`). And the validation property of a tolerance
 //! or a size is a `PROPERTY_DEFINITION` on that record, and `definition` takes one only from
 //! edition 2 on (`characterized_item`). So each such property is a need of its own
 //! ([`Element::Check`], [`Taken::need`]), beside its record's: with no edition named it takes the

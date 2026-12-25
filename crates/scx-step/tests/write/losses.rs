@@ -1360,19 +1360,14 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
         changed(&compartment, &complex(kind, "#32", held), ""),
         whole
     );
-    let translation = lost(
-        43,
-        Loss::DatumModifier {
-            letters: "A".into(),
-            word: "TRANSLATION".into(),
-            value_mm: None,
-        },
-    );
+    // The modifiers of each reference of the tolerance's one compartment.
+    let held_by = |got: &Read| -> Vec<Vec<DatumModifier>> {
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let datums = &got.parts[0].pmi.tolerances[0].datums[0].0;
+        datums.iter().map(|d| d.modifiers.clone()).collect()
+    };
     let got = changed(&compartment, &complex(kind, "#32", moved), "");
-    assert_eq!(
-        (&got.skipped, &got.partial),
-        (&vec![], &vec![translation.clone()])
-    );
+    assert_eq!(held_by(&got), [vec![DatumModifier::Translation]]);
     let got = changed(
         &compartment,
         &complex(kind, "COMMON_DATUM_LIST((#60,#61))", "$"),
@@ -1381,7 +1376,8 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
             complex("DATUM_REFERENCE_ELEMENT", "#32", moved)
         ),
     );
-    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![translation]));
+    let want = [vec![DatumModifier::Translation], vec![]];
+    assert_eq!(held_by(&got), want);
     assert_eq!(referred(&got), (vec!["A", "A"], &[32, 32][..]));
     // The one datum system of a simple tolerance, without its list.
     let got = changed("", "", "#60=PERPENDICULARITY_TOLERANCE('','',#40,#20,#42);");

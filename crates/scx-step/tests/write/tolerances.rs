@@ -740,11 +740,9 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
             projected(vec![]),
         ),
         (
-            "",
-            "",
-            "#60=NON_UNIFORM_ZONE_DEFINITION(#61,());
-#61=TOLERANCE_ZONE('',$,#1,.F.,(#43),#62);
-#62=TOLERANCE_ZONE_FORM('non uniform');",
+            "'cylindrical or circular'",
+            "'non uniform'",
+            "#60=NON_UNIFORM_ZONE_DEFINITION(#45,());",
             Tolerance {
                 non_uniform: true,
                 zone: Zone::NonUniform,
@@ -909,8 +907,9 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
     };
     let ex = returned(&b, &of(sides.clone()));
     let middle = geometry(&ex);
-    assert_eq!(kind(&ex, middle), "PLANE");
-    let place = get(&ex, rid(&get(&ex, middle).params()[1])).params();
+    // Its x-y plane, as RP 4.1 gives a plane beside a zone (Figure 54).
+    assert_eq!(kind(&ex, middle), "AXIS2_PLACEMENT_3D");
+    let place = get(&ex, middle).params();
     assert_eq!(point(&ex, rid(&place[1]))[0], 40.0);
     assert_eq!(point(&ex, rid(&place[2]))[0].abs(), 1.0);
 

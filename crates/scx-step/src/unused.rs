@@ -13,7 +13,8 @@
 //!
 //! Four things the kind does not say are looked up. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). What a constructive
-//! geometry representation lists is construction geometry, and a curve or surface a shape
+//! geometry representation lists is construction geometry, but the line a tolerance's affected
+//! plane is given by, whose shape the PMI read has, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
 //! document is used where the PMI read takes a part's dimensioning standard from it, or where it
@@ -37,7 +38,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
-use crate::pmi::standard_documents;
+use crate::pmi::{plane_lines, standard_documents};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -285,6 +286,9 @@ impl<'a> Kinds<'a> {
             documents: standard_documents(ex),
         };
         kinds.place();
+        for line in plane_lines(ex) {
+            kinds.placed.remove(&line);
+        }
         kinds
     }
 
