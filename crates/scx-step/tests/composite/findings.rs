@@ -1548,3 +1548,52 @@ fn a_simple_placement_basis_is_read() {
     let c = f.composites();
     assert!(c.unread.iter().any(|u| u.entity == bare));
 }
+
+/// One of the three names of a measure, its item's, its representation's or its property's, has
+/// to be a thickness' or a share's own: a tolerance of one is another value.
+#[test]
+fn a_tolerance_is_no_thickness() {
+    let mut p = plate("PLY_LAMINATE", &[], 0.0);
+    let f = &mut p.file;
+    let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", p.formation);
+    f.uses(p.table, s);
+    let t = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+    let unit = f.add("(NAMED_UNIT(#11)RATIO_UNIT())");
+    let mut ply = |stated: &[([&str; 3], f64)], share: bool| {
+        let (_, d) = f.product("ply", "ply");
+        f.uses(if share { t } else { s }, d);
+        let mut last = 0;
+        for ([item, rep, property], v) in stated {
+            last = f.add(if share {
+                format!("MEASURE_REPRESENTATION_ITEM('{item}',RATIO_MEASURE({v:?}),#{unit})")
+            } else {
+                format!("MEASURE_REPRESENTATION_ITEM('{item}',LENGTH_MEASURE({v:?}),#1)")
+            });
+            let rep = f.add(format!("REPRESENTATION('{rep}',(#{last}),#4)"));
+            f.property(property, d, rep);
+        }
+        (d, last)
+    };
+    let own = (["thickness"; 3], 2.0);
+    let tolerance = (["core thickness tolerance", "", ""], 0.1);
+    let (both, _) = ply(&[own, tolerance], false);
+    let (alone, listed) = ply(&[tolerance], false);
+    let parts = [
+        ["Thickness", "", ""],
+        ["", "thickness", ""],
+        ["", "x", "thickness"],
+    ];
+    let named = parts.map(|n| ply(&[(n, 3.0)], false).0);
+    let off = (["percentage tolerance", "", ""], 0.1);
+    let (share, _) = ply(&[(["percentage"; 3], 0.5), off], true);
+    let (no_share, _) = ply(&[off], true);
+    let c = f.composites();
+    let of = |d: u64| c.plies.iter().find(|p| p.definition == d).unwrap();
+    assert_eq!((of(both).thickness, of(alone).thickness), (Some(2.0), None));
+    assert!(said(&c, listed, &UnreadKind::OtherMeasure));
+    assert!(named.iter().all(|d| of(*d).thickness == Some(3.0)));
+    assert_eq!(
+        (of(share).percentage, of(no_share).percentage),
+        (Some(0.5), None)
+    );
+}
