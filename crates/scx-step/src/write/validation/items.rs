@@ -16,8 +16,9 @@ use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
+use super::super::topology::in_surface_model;
 use super::super::{Body, Omitted};
-use super::{Validation, area_item, bare, r, s, state, totals, value_of, within};
+use super::{Validation, area_item, r, s, state, totals, value_of, within};
 use crate::validation::within as near;
 
 /// Which items of a part have validation properties of their own, beside the part's. None by
@@ -105,7 +106,7 @@ impl Items<'_> {
                 };
                 match face_area(face, self.accuracy, cx.scratch, &mut budget, cx.stop) {
                     Ok(e) if near(&e, self.accuracy) => {
-                        let sheet = bare(face);
+                        let sheet = in_surface_model(face);
                         let of = format!("face #{entity}");
                         let aspect = self.aspect(w, &of, written, &[entity])?;
                         let item = area_item(w, sheet, e.value)?;

@@ -25,7 +25,9 @@ use scx_step::write::{Body, ItemValidation, Part, WriteOptions};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, cells, file, frame, open, open_as, run, sheet};
+use validation_files::{
+    Opened, at, block, cells, cube_with_a_flap, file, frame, open, open_as, run, sheet,
+};
 
 /// The file of one part of `bodies`, with the values of the items `which` has.
 fn part(bodies: &[&Brep], which: ItemValidation) -> String {
@@ -826,6 +828,24 @@ fn a_bodys_own_values_have_a_face_written_twice_twice() {
             "{report:#?}"
         );
     }
+}
+
+/// A sheet inside a cube of 600 mm² is the surface model's, whose own values it has, and its face
+/// states an independent surface's area: 16 mm² each, and for the part.
+#[test]
+fn a_sheet_inside_a_solid_has_a_sheets_values() {
+    let opened = open(&part(&[&cube_with_a_flap()], ItemValidation::ALL));
+    let sheets = measures(&opened.ex, "independent surface area measure");
+    assert!(same(&sheets, &[16.0; 3]), "{sheets:?}");
+    // The part, the solid and its six walls.
+    let solids = measures(&opened.ex, "surface area measure");
+    let walls = [100.0; 6].into_iter().chain([600.0; 2]);
+    assert!(same(&solids, &walls.collect::<Vec<_>>()), "{solids:?}");
+    let report = opened.compare();
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:#?}"
+    );
 }
 
 /// A cube of a thousandth of a millimetre states the box its corners reach. The certified box the
