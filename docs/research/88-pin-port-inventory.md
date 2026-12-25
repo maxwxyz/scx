@@ -166008,3 +166008,37 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9073 as built (12-25): both rounds of a step lower than the two
+
+`crates/scx-blend/src/low_step.rs`, asked in `blend_asked` before anything is built. The law, the choice it makes and
+what is read are in the module's docs; the cases in `crates/scx-blend/tests/low_step_pairs.rs`.
+
+- **What is ported:** the placement solidcore's caller gets by rounding the top first and then the foot (its `lone_rounds_in_turn`
+  is the application's). `blend::paired_riser`, asked for by an option after a refusal and for equal radii, keeps the foot's
+  round in place; it is not ported (`bug:low-step-two-placements`).
+- **Two turns, one answer.** The second turn finds the foot again on what the first left. Where the top's round took the
+  whole riser that is the edge between the round and the lower face; the face is known by its surface, because the round that
+  rolls past the foot makes it again with no origin.
+- **Nets.** Each turn has one of the two rounds, so neither puts the nets on their planes for the other: that is done first.
+- **Changed answers in one call** (radii top and foot, height): 2 and 4, 4 high, 14488.7217 to 14447.5442; 2 and 4, 3.6 high,
+  14249.1861 to 14197.2533; 1 and 1, 1.5 high on a floor 0.97 wide, 389.5712 to 388.6237. The old ones are right bodies
+  with the foot's round in place.
+- **Not by the law** (the owner's D165): a floor, flat or curved about the edge's direction, too narrow for the foot's round
+  beside the top's. The foot's ball rests on the floor's far edge, as before, and
+  `WarningKind::StepFootKeptItsPlace { needs, has }` on the foot's edge says so: radii 1, 1.5 high, needs 0.936492; at 0.8
+  the body stays 384.268881. At the limit the volume jumps by 0.930; the top's place on the far edge, which has no jump, is
+  row PF9300.
+- **A top's round cut short.** Where the upper flat ends before the line in which the two rounds would meet (0.5 wide, 0.2
+  high, radii 1) the foot's ball rests on the floor and on the far end of the top's round, 255.077577 on a floor 8 wide.
+- **Not at a picked corner.** Where another pick meets a pick of the step at an angle (a post's or a pocket's loops with its
+  uprights) the request is answered as before. Two turns hold only some of a corner's rounds: they gave clean bodies up to
+  2.25 off the closed form on a square post. Most such requests are refused. One known to build has the foot's round in its
+  place: a square pocket 6 wide and 2.5 deep, uprights 1, foot 1, top 2, 2776.915916 (the top's in place 2774.413889).
+  Smooth loops, the uprights round already, follow the law.
+- **Size tables against main** (924 steps of planes and nets; 190 stairs, walls, slanted and curved floors, holes, pockets and
+  pins; 612 loops and sides of posts and pockets): no body main builds is lost, and none is unclean. Those that change have
+  the law's volume.
+- **The options.** Both turns read `EdgeOverflow` as a request of two edges does: under `KeepEdges` too the top's round rolls
+  past a tread narrower than it. Each round asked alone keeps the tread's far edge under `KeepEdges`, as before.
+- **Refused by name:** #38561 with the hole's mouth within 0.08 of the line where the rounds meet, or through the riser.
