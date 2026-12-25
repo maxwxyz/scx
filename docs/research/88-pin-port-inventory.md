@@ -166008,3 +166008,21 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9043 as built (12-25)
+
+**A shell with two faces on one side of an edge, on one closed surface, is refused by name.** A ring torus R 12, r 2 written as a patch and the rest round it, an edge 1e-4 mm or more off the ring: the rest was read as the patch turned
+over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign undecided, for 947.482.
+
+- **The side.** `torus_outside` asked for exact pcurves, which an edge off the ring has none of. PR #496 (scx#417) writes such loops as far off as each edge is proved to lie (`assemble/seam/near.rs`), and reads the side from their certified
+  area. That cures the ring; this row holds it by tests and adds nothing to it. The pin decides from 16 samples an edge.
+- **What was left.** Where no side is settled the rest is still the patch: a contradictory file (the rest's `same_sense` or loop turned), and a spindle torus, whose apple is a spline of its own that no rule completes. Prove ended without a
+  sign; Sample built a solid of 2e-13 mm3 with nothing found.
+- **The refusal** (`assemble/seam/folded.rs`, was `unfolded_spheres`): two faces of one shell on the same side of an edge only they use. It held on one sphere (PF8246). It now holds on one torus, within the reader's allowance, and on the very
+  same spline or revolution where that is closed all round: a pole at either end, or closed both ways. Such a surface has two sides, so the edge has one in each face. `BuildError::Folded` (`step_folded_faces`), in either mode, before any mass
+  is measured. It is topology and flags, no sample.
+- **Table.** Rings with the patch clear of the seams, over either, over both, on the hole's side, most of the way round, 1 degree wide, and two patches; loops written backwards, inches, spline edges, the ring as a spline, two frames, R 1 to
+  300, r 11.9 in R 12; balls, cones and cylinders the same way: edges 0 and 1e-6 to 5e-3 off, both ways. Every ring, ball and wall is right in both modes but one: the ring of R 1, r 0.2 at 5e-3 is refused as
+  `step_gap_past_body`, as before, and so are some of the others from 0.02 off. The pin builds those.
+- **The apple's rest is not built.** The pin does not build it either (its kernel refuses the record, or its volume).
+- Tests: scx-step `torus_patches`.
