@@ -166025,3 +166025,17 @@ such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written
   777.814957, where it left 776.202977. An edge that is none of the three still has the warning.
 - **The pin** (d917cbe37f) builds the plain arc's body on all these edges to radius 6, at end faces square, leaning in and out, planes and nets,
   ends moved by 0, 1e-15 and 1e-9, but for rounds of 6 at faces leaning in with an end off by 1e-9; it refuses 8 where the faces lean out. It was not asked for a law, nor for nets as the top face.
+- **PF9134, what was wrong.** Beside end faces that lean out, `corner::missed_side` read the rail that stops at the vertex as one that misses its side edge
+  (PF4311) and capped the round with a plane through the vertex. The part of the round past that plane was left standing as a fin: 0.16 to 1 %
+  too little taken, under Sample or a net sometimes with no finding.
+- **Now** a rail along a spine with no speed at the vertex is not read as missing its side edge. The edges PF9133 writes evenly run on and are cut by the end face; the
+  others are refused by name.
+- **Table.** End faces leaning 3, 10, 20 and 30 degrees in and out, planes and nets of degree 1, 2 and 3; rounds and chamfers of 0.1 to 9.9, still at
+  either end, both modes, Full check: 7,404 cells give the plain arc's body to its volume with nothing found, 1,044 are refused where the plain arc is.
+  Before, 6,032 of the first were refused, 80 were wrong and 1,292 were left undecided or with a finding. Square and 13 degree ends, laws and nets as the top face: a second table, the same but for the open cases.
+- **Open.** An edge with no speed at an end that is no line, arc or square of a parameter, its end face leaning out, is refused: its spine would have to be
+  run on past the end. So, mostly, is an arc run by another pace than the square where it is 1e-9
+  longer than a top net it bounds.
+- Tests: `zero_speed_spine` (volumes against an integral taken outside the kernel, and against the same body on planes), scx-curve
+  `an_arc_run_by_a_square_runs_along_the_arc`, scx-nurbs `squared`.
+- pin-shape: none. sampled: none new. retries: none. splits: none.
