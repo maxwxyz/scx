@@ -58,9 +58,9 @@ use crate::text;
 /// The longest text read by default, in bytes.
 pub const MAX_BYTES: usize = 512 << 20;
 
-/// The fewest bytes a parameter takes in a file (`1,`): the counts follow the text's size at
-/// this density.
-const BYTES_PER_PARAM: usize = 4;
+/// The fewest bytes a parameter takes in a file: one character and its comma (`1,`), or the two
+/// parentheses of a list. No text that follows the grammar holds more.
+const BYTES_PER_PARAM: usize = 2;
 
 /// The fewest bytes an instance or record takes in a file of real data.
 const BYTES_PER_RECORD: usize = 16;
@@ -85,6 +85,9 @@ const MAX_DEPTH: usize = 64;
 const MAX_COMPLEX_PARTS: usize = 64;
 
 /// The memory a parse takes at its peak, per byte of text, at most.
+///
+/// Parameters are the densest part: 32 bytes for two of text. So a list read holds no spare
+/// room, and one being read grows no further than the text left can fill (`Lexer::push`).
 pub const PEAK_PER_BYTE: usize = 32;
 
 /// How many instances are read between two questions to the [`Progress`].
@@ -604,13 +607,25 @@ impl Lexer<'_> {
             return Ok(v);
         }
         loop {
-            v.push(self.param(depth)?);
+            let p = self.param(depth)?;
+            self.push(&mut v, p);
             if self.eat(b',')? {
                 continue;
             }
             self.expect(b')')?;
+            v.shrink_to_fit();
             return Ok(v);
         }
+    }
+
+    /// Adds `p` to the list `v`. A full list doubles, but takes no more room than the text left
+    /// can fill: old and new storage together stay within [`PEAK_PER_BYTE`].
+    fn push(&self, v: &mut Vec<Param>, p: Param) {
+        if v.len() == v.capacity() {
+            let left = self.s.len().saturating_sub(self.i) / BYTES_PER_PARAM + 1;
+            v.reserve_exact(v.len().max(4).min(left));
+        }
+        v.push(p);
     }
 
     fn record(&mut self) -> Result<Record, P21Error> {
@@ -748,6 +763,7 @@ impl Lexer<'_> {
             if parts.is_empty() {
                 return self.fail(Syntax::ExpectedKeyword);
             }
+            parts.shrink_to_fit();
             Instance::Complex(parts)
         } else {
             Instance::Simple(self.record()?)
