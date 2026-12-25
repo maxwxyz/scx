@@ -50,12 +50,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, RegionId, ShellId, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Fin, Origin, RegionId, ShellId, VertexId,
+};
+use scx_curve::Curve;
 use scx_num::units::Length;
 
 use crate::error::{OffsetDefect, OffsetError};
+use crate::faces::asked_faces;
 use crate::join::{Join, Offset, offset_faces_by};
-use crate::shell::{Shelled, offset_origins, operands_as, solid_boolean};
+use crate::shell::{Shelled, offset_origins, operands_as, runs_on, solid_boolean};
 
 /// One cavity: its void region, its shell, and the material's shell across its faces.
 pub(crate) struct Cavity {
@@ -276,6 +280,9 @@ fn shell_offset(
 /// Whether a cavity of `found` shares a vertex with a face of another shell where a face of
 /// `asks` ends (the pin's `by_shell::touches_where_moved`).
 fn touch_where_moved(body: &Brep, found: &[Cavity], asks: &[(FaceId, Length)]) -> bool {
+    if found.is_empty() {
+        return false;
+    }
     let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
     for e in body.edges() {
         for v in e.geometry().ends {
@@ -348,6 +355,8 @@ pub(crate) fn offset_faces_by_shell(
         }
         return offset_faces_by(body, asks, join, cx);
     }
+    // each part below is asked for its own faces only, so a face that is none is refused here
+    asked_faces(body, asks).map_err(OffsetError::Faces)?;
     let (solid, cut) = outer(body, &found, cx)?;
     // those of `asks` on the part's own faces, turned for a cavity's solid
     let of = |b: &Brep, turn: f64| -> Vec<(FaceId, Length)> {
@@ -362,8 +371,9 @@ pub(crate) fn offset_faces_by_shell(
     for c in &found {
         let room = cavity_solid(body, c, cx)?;
         let own = of(&room, -1.0);
+        let every = room.faces().all(|f| own.iter().any(|a| a.0 == f.id()));
         let shrunk = match part_moved(&room, &own, join, cx) {
-            Err(e) if vanishes(&e) && own.len() == room.faces().len() => continue,
+            Err(e) if vanishes(&e) && every => continue,
             other => other?,
         };
         report = report.then(shrunk.report.kind());
@@ -407,18 +417,56 @@ fn skin_origins(skin: &Changes, grown: &Changes, x: Entity) -> Vec<Origin> {
         .collect()
 }
 
+/// Whether `made`'s edge `e` is a piece of `body`'s edge `old`: on it over its whole length, and
+/// with the same uses, each by what `changes` made of the same face, and no other. A piece that is
+/// longer, a merge that lost a face, or a curve that cannot be read along the old one is none.
+fn piece_of(body: &Brep, made: &Brep, changes: &Changes, e: EdgeId, old: EdgeId) -> bool {
+    let (Some(e), Some(old)) = (made.edge(e), body.edge(old)) else {
+        return false;
+    };
+    let (now, was) = (e.shape(), old.shape());
+    if !runs_on(
+        now,
+        core::slice::from_ref(was),
+        body.resolution().zone().mm(),
+    ) {
+        return false;
+    }
+    let run = |s: &EdgeShape| match s {
+        EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } => Some(l.point(1.0) - l.point(0.0)),
+        _ => None,
+    };
+    // on one curve the two run the same way; two lines may run against each other
+    let against = matches!((run(now), run(was)), (Some(a), Some(b)) if a.dot(b) < 0.0);
+    let from = |f: FaceId, o: FaceId| match changes.faces.origins(f) {
+        Some(of) => of.iter().any(|x| *x == Origin::Face(o)),
+        None => f == o,
+    };
+    let mut left: Vec<Fin> = e.fins().collect();
+    old.fins().all(|o| {
+        let same = left
+            .iter()
+            .position(|n| (n.sense == o.sense) != against && from(n.face, o.face));
+        same.map(|i| left.swap_remove(i)).is_some()
+    }) && left.is_empty()
+}
+
 /// Refuses `made`, which `changes` lead to from `body`, where it touches itself along an edge that
-/// is no piece of one `body` touches itself along (the pin's `Expect::touching`, #38821, takes
-/// any). A cavity that touches a pocket along an edge still does once the walls are there.
+/// is no piece ([`piece_of`]) of one `body` touches itself along (the pin's `Expect::touching`,
+/// #38821, takes any). A cavity that touches a pocket along an edge still does once the walls are
+/// there.
 fn touches_as_before(body: &Brep, made: &Brep, changes: &Changes) -> Result<(), OffsetError> {
     let touch = |e: EdgeId| body.edge(e).is_some_and(|e| e.fins().len() > 2);
+    let kept = |e: EdgeId, old: EdgeId| touch(old) && piece_of(body, made, changes, e, old);
     let new = made.edges().filter(|e| e.fins().len() > 2).find(|e| {
-        changes.edges.origins(e.id()).map_or_else(
-            || !touch(e.id()),
+        !changes.edges.origins(e.id()).map_or_else(
+            || kept(e.id(), e.id()),
             |from| {
-                !from
-                    .iter()
-                    .any(|o| matches!(o, Origin::Edge(b) if touch(*b)))
+                from.iter()
+                    .any(|o| matches!(o, Origin::Edge(b) if kept(e.id(), *b)))
             },
         )
     });
@@ -509,4 +557,100 @@ pub(crate) fn shell_by_shell(
         touches_as_before(body, &made, &changes)?;
     }
     Ok(Some(Done::new(made, changes, report)))
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{Document, Origins};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::math::{Affine, Point3, Vec3};
+
+    use super::*;
+
+    fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// A block with a hollow whose edge from (6, 5, 4) up to y = 8.5 a pocket from the front
+    /// touches as far as y = `to`. The ids are the same for every `to` short of 8.5.
+    fn touching(to: f64) -> Brep {
+        let made = |lo: [f64; 3], hi: [f64; 3]| {
+            let frame = Frame::new(
+                Point3::new(lo[0], lo[1], lo[2]),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let size = [0, 1, 2].map(|i| Length::from_mm(hi[i] - lo[i]));
+            with_cx(|cx| scx_make::block(&frame, size, cx).unwrap().body)
+        };
+        let cut =
+            |a: &Brep, b: &Brep| with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx).unwrap().body);
+        let hollow = made([3.5, 5.0, 3.0], [6.0, 8.5, 4.0]);
+        let pocket = made([6.0, -9.0, 4.0], [10.0, to, 99.0]);
+        cut(&cut(&made([0.0; 3], [28.0, 24.0, 8.0]), &hollow), &pocket)
+    }
+
+    fn touch(b: &Brep) -> (EdgeId, f64) {
+        let on: Vec<_> = b.edges().filter(|e| e.fins().len() > 2).collect();
+        let [e] = on[..] else {
+            panic!("{} edges of more than two faces", on.len());
+        };
+        let ends = e.geometry().ends.map(|v| b.vertex(v).unwrap().point());
+        (e.id(), (ends[1] - ends[0]).length())
+    }
+
+    /// A touch stays where it is a piece of the old one, and no longer.
+    #[test]
+    fn a_touch_past_the_old_ones_end_is_refused() {
+        let (short, long) = (touching(6.0), touching(6.5));
+        let ((e, a), (f, b)) = (touch(&short), touch(&long));
+        assert_eq!(e, f);
+        assert!((a - 1.0).abs() < 1e-9 && (b - 1.5).abs() < 1e-9, "{a} {b}");
+        let same = Changes::default();
+        assert!(touches_as_before(&short, &short, &same).is_ok());
+        assert!(touches_as_before(&long, &short, &same).is_ok());
+        assert!(touches_as_before(&short, &long, &same).is_err());
+    }
+
+    /// The same edge turned out of its place is not the old touch.
+    #[test]
+    fn a_touch_that_moved_is_refused() {
+        let b = touching(6.5);
+        let axis = Vec3::new(1.0, 2.0, 0.5) * (1.0 / 5.25_f64.sqrt());
+        let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), axis, 0.7).unwrap();
+        let (turned, changes) = with_cx(|cx| {
+            let mut d = b.edit();
+            d.transform(&turn, cx.doc).unwrap();
+            d.finish(cx.doc).unwrap()
+        });
+        assert!(touches_as_before(&b, &turned, &changes).is_err());
+        assert!(touches_as_before(&turned, &turned, &Changes::default()).is_ok());
+    }
+
+    /// An edge in the old place between other faces is not the old touch.
+    #[test]
+    fn a_touch_of_another_face_is_refused() {
+        let b = touching(6.5);
+        let (e, _) = touch(&b);
+        let first = b.edge(e).unwrap().fins().next().unwrap().face;
+        let far = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .find(|&f| b.edge(e).unwrap().fins().all(|x| x.face != f))
+            .unwrap();
+        let named = |now: FaceId, was: FaceId| -> Changes {
+            let mut c = Changes::default();
+            c.faces
+                .created
+                .push((now, Origins::new(vec![Origin::Face(was)])));
+            c
+        };
+        assert!(touches_as_before(&b, &b, &named(first, first)).is_ok());
+        assert!(touches_as_before(&b, &b, &named(first, far)).is_err());
+    }
 }

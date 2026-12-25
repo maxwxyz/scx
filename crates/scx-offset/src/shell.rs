@@ -611,7 +611,7 @@ fn enters(
 /// of it in common, however short it is: over the stretches of its own
 /// curve they hold, or, a line's, over the lines on it within `tol` (two pieces' lines made one
 /// keep neither's record).
-fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
+pub(crate) fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e else {
         return by.iter().any(|x| matches!(x, EdgeShape::Collapsed));
     };

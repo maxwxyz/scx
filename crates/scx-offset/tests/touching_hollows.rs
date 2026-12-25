@@ -12,7 +12,7 @@
 use scx_brep::{Brep, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::math::{Affine, Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_offset::{Join, OffsetError, OffsetFacesError, offset_faces, shell};
 
 use crate::sc_b11::{block, cut, cylinder, face_at, mm, union, vol, with_cx};
 
@@ -299,4 +299,28 @@ fn one_face_of_a_touching_hollow_moves() {
     let grown = ([15.4, 15.4, 6.5], [18.5, 18.5, 9.6]);
     let want = left(part.0, &[cuts[0], grown], None);
     right("a thin tab", &got, want, &b);
+}
+
+/// A pick that is no face of the body, or one given twice, is refused beside a good one as it is
+/// alone, in any order.
+#[test]
+fn a_bad_pick_beside_a_good_one_is_refused() {
+    let b = body(CORNER);
+    let (good, bad) = (at(&b, [6.0, 6.0, 3.5]), FaceId::from_raw(998_887));
+    let far = at(&b, [22.0, 18.0, 8.0]);
+    assert!(moved(&b, &[good], 0.3).is_ok());
+    for picks in [&[bad][..], &[good, bad], &[bad, good]] {
+        let e = moved(&b, picks, 0.3).unwrap_err();
+        assert!(
+            matches!(e, OffsetError::Faces(OffsetFacesError::NoFace { face }) if face == bad),
+            "{picks:?}: {e:?}"
+        );
+    }
+    for picks in [&[good, good][..], &[good, far, good], &[far, good, good]] {
+        let e = moved(&b, picks, 0.3).unwrap_err();
+        assert!(
+            matches!(e, OffsetError::Faces(OffsetFacesError::Repeated { face }) if face == good),
+            "{picks:?}: {e:?}"
+        );
+    }
 }

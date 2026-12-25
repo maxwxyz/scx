@@ -133,7 +133,7 @@ fn a_loft_that_narrows_to_a_slot_is_shelled_open_at_the_slot() {
 }
 
 /// Turned, the volume is right, and the full check leaves two pairs of walls undecided
-/// (`SsiRefused`, `Untraced`), with no finding: a gap of the check, a follow-up of `PF8954`.
+/// (`SsiRefused`, `Untraced`), with no finding: a gap of the check, row `PF9304`.
 #[test]
 fn a_thin_wall_on_a_loft_that_narrows_to_a_slot_is_shelled_open_at_the_slot() {
     holds(11.5, [4.0, 6.0], 6.5, 0.2, [false, false]);
@@ -141,5 +141,5 @@ fn a_thin_wall_on_a_loft_that_narrows_to_a_slot_is_shelled_open_at_the_slot() {
 
 #[test]
 fn a_loft_that_narrows_to_a_slot_is_shelled_open_at_both_ends() {
-    holds(9.0, [5.0, 4.0], 11.0, 1.0, [true, true]);
+    holds(10.0, [5.0, 5.0], 10.0, 1.5, [true, true]);
 }
