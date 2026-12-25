@@ -461,6 +461,30 @@ impl Surface {
         self.over_pieces(uv, true, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
+    /// The two partials `S_u` and `S_v` over `uv`, certified: [`Surface::swept_jet_over`]'s, a
+    /// blend's from the net it is exactly, and a sweep's and a drafted wall's from its
+    /// definition, as [`Surface::normal_over`] reads its normal. For what needs the partials
+    /// apart: how far a way on the surface goes in the parameters.
+    ///
+    /// `None` as [`Surface::normal_over`].
+    #[must_use]
+    pub fn partials_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
+        if let Self::Procedural(p) = self {
+            if let Some(net) = p.exact_shared_net() {
+                return Self::Nurbs(net.clone()).partials_over(uv);
+            }
+            if matches!(
+                p.definition(),
+                Definition::Sweep(_) | Definition::DraftWall(_)
+            ) {
+                let both = |su, sv| Some((finite_vec(su)?, finite_vec(sv)?));
+                let hull = |(a, b), (c, d)| (vec_hull(a, c), vec_hull(b, d));
+                return over_slopes(p, uv, both, hull);
+            }
+        }
+        self.swept_jet_over(uv).map(|j| (j.su, j.sv))
+    }
+
     /// The point and first partials over `uv`, as [`Surface::jet_over`] encloses them, at
     /// about a third of its cost ([`Patch::jet1_tight`]).
     #[must_use]
@@ -741,16 +765,30 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
 /// part too wide to keep its tangent from zero leaves a drafted wall's turning normal with
 /// no enclosure, as [`definition_along`] says).
 fn slopes_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    over_slopes(p, uv, |su, sv| finite_vec(su.cross(sv)), vec_hull)
+}
+
+/// `each` of the two partials [`definition_slopes`] encloses over each part of `uv` (the box
+/// cut where [`Procedural::cuts`] cuts it), joined.
+fn over_slopes<R>(
+    p: &Procedural,
+    uv: Extent2d,
+    each: impl Fn(Vec3<Ivl>, Vec3<Ivl>) -> Option<R>,
+    join: impl Fn(R, R) -> R,
+) -> Option<R> {
     let (cu, cv) = p.cuts(1);
     let us = parts((uv.min().x, uv.max().x), cu)?;
     let vs = parts((uv.min().y, uv.max().y), cv)?;
-    let mut out: Option<Vec3<Ivl>> = None;
+    let mut out: Option<R> = None;
     for &(v0, v1) in &vs {
         for &(u0, u1) in &us {
             let near = Point2::new(u0, v0);
             let (su, sv) = definition_slopes(p, Ivl::new(u0, u1), Ivl::new(v0, v1), near)?;
-            let n = finite_vec(su.cross(sv))?;
-            out = Some(out.map_or(n, |o| vec_hull(o, n)));
+            let r = each(su, sv)?;
+            out = Some(match out {
+                None => r,
+                Some(o) => join(o, r),
+            });
         }
     }
     out
@@ -2573,6 +2611,7 @@ mod tests {
             ] {
                 let b = uv(at(a), v0, at(b), v1);
                 normal_holds(&s, b);
+                partials_hold(&s, b);
                 along_holds(&s, Vec3::new(0.3, -0.5, 0.8), b);
             }
             let width = |h: f64| {
@@ -2583,6 +2622,30 @@ mod tests {
             };
             let ratio = width(1e-3) / width(1e-4);
             assert!((9.0..11.0).contains(&ratio), "{ratio}");
+        }
+    }
+
+    /// The two boxes of [`Surface::partials_over`] hold the surface's partials at every sample.
+    fn partials_hold(s: &Surface, b: Extent2d) {
+        let (su, sv) = s
+            .partials_over(b)
+            .unwrap_or_else(|| panic!("no partials over {b:?}"));
+        for i in 0..=12_u32 {
+            for j in 0..=12_u32 {
+                let at = |i: u32| f64::from(i) / 12.0;
+                let q = b.evaluate(at(i), at(j));
+                let jet = s.jet::<1>(q, [Approach::Above; 2]);
+                for (d, b) in [(jet.get(1, 0), su), (jet.get(0, 1), sv)] {
+                    let d = d.unwrap_or_else(|| panic!("no partial at {q:?}"));
+                    for (c, b) in [(d.x, b.x), (d.y, b.y), (d.z, b.z)] {
+                        let slack = 1e-9 * (1.0 + c.abs());
+                        assert!(
+                            b.lo - slack <= c && c <= b.hi + slack,
+                            "{d:?} outside at {q:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 
