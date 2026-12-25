@@ -43,7 +43,7 @@ use scx_num::{
     frame::Sense,
     interval::Ivl,
     vector2d::Point2,
-    vector3d::Vec3,
+    vector3d::{Point3, Vec3},
 };
 use scx_surface::{Aim, GapError, Surface, pcurve_edge_gap};
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
@@ -105,20 +105,63 @@ fn across(u: Vec3) -> (Vec3, Vec3) {
     (x, u.cross(x))
 }
 
-/// How many parts [`strip`] takes a strip in, across: a wall that curves away stands about half as far
-/// off as its slope at the far side says.
+/// How many parts [`strip`] takes a strip in, across, and [`lifted`] a line in, along: a wall that
+/// curves away stands about half as far off as its slope at the far side says.
 const PARTS: u8 = 8;
+
+/// How far `had`, over its interval, lifted to `surface`, stands along `out` from the plane through
+/// `origin`: signed, enclosed over all of it. The edge it is a use of may stand elsewhere, by up to the
+/// zone or the gap on its record. Each part goes from its middle by the derivative over all of it.
+fn lifted(
+    surface: &Surface,
+    (had, over): (&Curve2, Extent1d),
+    (origin, out): (Point3, Vec3),
+) -> Option<Ivl> {
+    let at = |ts: Ivl| {
+        let on = had.enclose_over(ts.lo, ts.hi);
+        let uv = Extent2d::from_intervals(
+            Extent1d::new(on.x.lo, on.x.hi)?,
+            Extent1d::new(on.y.lo, on.y.hi)?,
+        );
+        surface.swept_jet_over(uv)
+    };
+    let stop = |i: u8| {
+        let share = f64::from(i) / f64::from(PARTS);
+        (over.min() + (over.max() - over.min()) * share).min(over.max())
+    };
+    let mut all: Option<Ivl> = None;
+    for i in 0..PARTS {
+        let part = Ivl::new(
+            stop(i),
+            if i + 1 == PARTS {
+                over.max()
+            } else {
+                stop(i + 1)
+            },
+        );
+        let mid = Ivl::from(0.5 * (part.lo + part.hi));
+        let (here, j) = (at(mid)?.p, at(part)?);
+        let [d] = had.enclose_derivs_over::<1>(part).d;
+        let rate = along(j.su, out) * d.x + along(j.sv, out) * d.y;
+        let here = along(offset(Point3::new(here.x, here.y, here.z), origin), out);
+        let high = here + rate * (part - mid);
+        all = Some(all.map_or(high, |a| a.hull(high)));
+    }
+    all.filter(|a| a.mag().is_finite())
+}
 
 /// The strip of `surface` between the pcurve `had`, over its interval, and the straight one between the
 /// two places `to`, each point of the one with the other's at the same share of the way: the
-/// farthest two such stand apart along the surface, and the farthest any of the strip stands from a
-/// plane along `out`, where `had` is `from` off it. Both by the partials over boxes that hold it.
+/// farthest two such stand apart along the surface, and the farthest any of the strip stands from the
+/// plane through `origin`, along its normal `out`, counted from where `had` itself stands ([`lifted`]).
+/// Both by the partials over boxes that hold it.
 fn strip(
     surface: &Surface,
     (had, over): (&Curve2, Extent1d),
     to: [Point2; 2],
-    (from, out): (Ivl, Vec3),
+    (origin, out): (Point3, Vec3),
 ) -> Option<[f64; 2]> {
+    let from = lifted(surface, (had, over), (origin, out))?;
     let whole = Ivl::new(over.min(), over.max());
     let moves = had.enclose_derivs_over::<1>(whole).d[0];
     let long = Ivl::from(over.max()) - Ivl::from(over.min());
@@ -218,7 +261,7 @@ impl Foot {
         &self,
         d: &Draft,
         cuts: Vec<Cut>,
-        points: [scx_num::vector3d::Point3; 2],
+        points: [Point3; 2],
         reach: f64,
     ) -> Option<Opening> {
         let mut points = points.map(|p| (p, 0.0));
@@ -560,8 +603,8 @@ impl Strip {
             let p = curve.point_over(Ivl::from(t));
             along(offset(p, plane.frame().origin()), out)
         };
-        let from = over(interval.min()).hull(over(interval.max()));
-        let (mut wide, mut high) = (0.0_f64, from.mag());
+        let line = over(interval.min()).hull(over(interval.max()));
+        let (mut wide, mut high) = (0.0_f64, line.mag());
         let mut uses = Vec::with_capacity(4);
         for fin in edge.fins() {
             let side = fans.iter().position(|x| x.contains(&fin))?;
@@ -585,7 +628,12 @@ impl Strip {
             else {
                 return None;
             };
-            let [w, h] = strip(face.surface(), (had, *interval), to, (from, out))?;
+            let [w, h] = strip(
+                face.surface(),
+                (had, *interval),
+                to,
+                (plane.frame().origin(), out),
+            )?;
             wide = wide.max(w);
             high = high.max(h);
             let uv = Curve2::Line(Line2::through(to[0], to[1]).ok()?);

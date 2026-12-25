@@ -3,7 +3,6 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
@@ -66,12 +65,17 @@ fn a_side_that_bends_before_its_new_end_is_not_straight() {
 /// A wall 10 long that leans over the plane z = 0 by a half, its middle `h` higher near the line at
 /// x 0, its two ends and its line as without.
 fn wall(h: f64) -> Surface {
+    let up = |x: f64, y: f64| if x == 1e-5 && y == 5.0 { h } else { 0.0 };
+    net(|x, y| 0.5 * x + up(x, y))
+}
+
+/// The net of [`wall`]'s knots with its controls at the heights `z`.
+fn net(z: impl Fn(f64, f64) -> f64) -> Surface {
     let xs = [0.0, 1e-5, 2e-5, 1.0];
     let mut p = Vec::new();
     for x in xs {
         for y in [0.0, 5.0, 10.0] {
-            let up = if x == 1e-5 && y == 5.0 { h } else { 0.0 };
-            p.push([x, y, 0.5 * x + up]);
+            p.push([x, y, z(x, y)]);
         }
     }
     let u = KnotVector::new(1, vec![0.0, 0.0, 1e-5, 2e-5, 1.0, 1.0]).unwrap();
@@ -89,7 +93,7 @@ fn a_wall_that_rises_between_two_straight_ends_is_seen() {
     let [a, b] = at(0.0);
     let had = Curve2::Line(Line2::through(a, b).unwrap());
     let over = Extent1d::new(0.0, 1.0).unwrap();
-    let ask = |h: f64| strip(&wall(h), (&had, over), at(2e-5), (Ivl::from(0.0), Vec3::Z)).unwrap();
+    let ask = |h: f64| strip(&wall(h), (&had, over), at(2e-5), (Point3::ORIGIN, Vec3::Z)).unwrap();
     let [wide, high] = ask(0.0);
     let long = 2e-5 * scx_num::vector3d::sqrt(1.25);
     assert!((long..1.001 * long).contains(&wide), "{wide}");
@@ -99,6 +103,26 @@ fn a_wall_that_rises_between_two_straight_ends_is_seen() {
         let [wide, high] = ask(h);
         assert!(wide > h && high > h + 0.5e-5, "{h}: {wide} {high}");
     }
+}
+
+/// An old use that stands off the line within the zone, 9e-6 in its middle, on a wall that rises faster
+/// there (t2 1296M): what is taken off starts from the use's own place on the wall, not from the line.
+#[test]
+fn a_strip_is_measured_from_where_the_old_use_stands() {
+    let wall = net(|x, y| if y == 5.0 { 1.125 * x + 9e-6 } else { 0.5 * x });
+    let at = |x: f64| [Point2::new(x, 0.0), Point2::new(x, 1.0)];
+    let [a, b] = at(0.0);
+    let had = Curve2::Line(Line2::through(a, b).unwrap());
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let plane = (Point3::ORIGIN, Vec3::Z);
+    let from = lifted(&wall, (&had, over), plane).unwrap();
+    assert!((-1e-12..=0.0).contains(&from.lo), "{from:?}");
+    assert!((9e-6..9.001e-6).contains(&from.hi), "{from:?}");
+    let [_, high] = strip(&wall, (&had, over), at(2e-5), plane).unwrap();
+    let top = wall.point(Point2::new(2e-5, 0.5)).z;
+    assert!((top - 3.15e-5).abs() < 1e-15);
+    // past the three zones that a strip may stand off
+    assert!(high >= top && high > 3.0 * ZONE, "{high} {top}");
 }
 
 /// A rod of radius 2 beside its tangent plane, a strip about 0.01 wide and 4 long: it stands off as far
@@ -116,8 +140,8 @@ fn a_wall_that_curves_away_is_read_in_parts() {
     let [near, end] = [0.0, 0.01].map(|u| rod.point(Point2::new(u, 0.0)));
     let (chord, sagitta) = (near.distance(end), near.x - end.x);
     for from in [0.0, 1e-5] {
-        let ask = (Ivl::from(from), Vec3::X);
-        let [wide, high] = strip(&rod, (&had, over), at(0.01), ask).unwrap();
+        let plane = Point3::new(2.0 - from, 0.0, 0.0);
+        let [wide, high] = strip(&rod, (&had, over), at(0.01), (plane, Vec3::X)).unwrap();
         assert!((chord..1.001 * chord).contains(&wide), "{wide} {chord}");
         // the arc goes to -x, a line on the +x side comes back over the plane first
         let far = (sagitta - from).max(from);
