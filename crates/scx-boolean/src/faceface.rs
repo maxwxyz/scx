@@ -468,6 +468,9 @@ pub(crate) struct FaceFace {
     /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
     /// each and records it as removed.
     pub(crate) dips: Vec<DipLens>,
+    /// The points taken out with a seam inside a held touch (PF8231, [`crate::seam_strip`]): no
+    /// contact of the touch kept, and the ends of its mouth's closing arcs where it is opened.
+    pub(crate) left_over: Vec<Point>,
     /// The deepest points of plane-torus pairs overlapping under the resolution whose touch
     /// the plane face's extent clipped out while its lens still reaches into the face
     /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
@@ -6484,6 +6487,8 @@ fn stage(
             besides = now;
             besided = true;
             hold_on_beside_edges(ops, &mut found.points, &out.welds);
+            let more = crate::weld::seams_crossed(ops, &found.points, &out.welds, budget, stop)?;
+            found.points.extend(more);
             seeds.clear();
             seeded = false;
             continue;
@@ -8653,6 +8658,7 @@ fn pairs<'o>(
         if let Some(SharedCrescent::Along(line)) = crescent {
             out.crescents.insert([fa, fb], (line, reach));
         }
+        let over = touched.over_seams(ops, [face_a, face_b], reach);
         // The decision site CoincideBudget (PF4645): two nets certified one surface within the
         // pin's budget of exact work under Sample; its mark is recorded on what the pair builds.
         let mut closed = ops
@@ -8664,6 +8670,7 @@ fn pairs<'o>(
                 pb_acc,
                 touched.rims(ops, Side::A, face_a, face_b),
                 lens,
+                over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
@@ -8702,6 +8709,7 @@ fn pairs<'o>(
                 found.links.as_ref(),
                 [face_a, face_b],
                 [&ua, &ub],
+                &over,
                 reach,
                 closed,
                 budget,
@@ -8722,8 +8730,14 @@ fn pairs<'o>(
                 && let Closed::Solved(answer) = closed
             {
                 // PF2785: a union's touch where the solids overlap is its weld's curve.
-                let (answer, weld) =
-                    crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
+                let (answer, weld) = crate::weld::weld(
+                    ops,
+                    [face_a, face_b],
+                    [&ua, &ub],
+                    [pa_acc, pb_acc],
+                    answer,
+                    (budget, stop),
+                )?;
                 match weld {
                     crate::weld::Welded::Weld(w) => {
                         welded = true;
@@ -8740,7 +8754,7 @@ fn pairs<'o>(
         // reading leaves that lens out, so the build names it (a union refused above).
         if matches!(closed, Closed::Solved(Intersection::Empty))
             && let Some(at) =
-                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
+                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])?
         {
             out.clipped.push(([fa, fb], at));
         }
@@ -8835,9 +8849,10 @@ fn pairs<'o>(
             let answer = if spindles.is_some() {
                 None
             } else {
+                let over = touched.over_seams(ops, [face_a, face_b], reach);
                 readings.intersect(
                     ops,
-                    [face_a, face_b],
+                    ([face_a, face_b], over.beyond()),
                     [&ua, &ub],
                     [pa_acc, pb_acc],
                     budget,
@@ -9385,7 +9400,7 @@ fn pairs<'o>(
                     alone: true,
                 });
             } else if let Some(at) =
-                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
+                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])?
             {
                 // PF3553: a plane-torus touch the place reading leaves off the faces (on or
                 // just past the plane face's rim, the closed forms' clip within reach) whose

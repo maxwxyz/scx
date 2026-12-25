@@ -19,6 +19,7 @@ use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
 use crate::imprint::{Dangling, Imprint, imprint};
+use crate::one_touch::without_twin_touches;
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
 use crate::rim_touch;
@@ -659,6 +660,8 @@ pub(crate) fn meet_sampling(
                 |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
             rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
+            // The points a held touch left over stand on the mouth's closing arcs (PF8231).
+            found.points.append(&mut ff.left_over);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
         }
@@ -896,6 +899,8 @@ pub(crate) fn interfere_pairs(
     contacts.extend(corners);
     // A crossing of two edges beside a corner that can only be that corner (PF7886).
     let contacts = without_corner_crossings(ops, contacts);
+    // One touch of two edges, met from both sides at two places (PF8742).
+    let contacts = without_twin_touches(ops, contacts, sampling)?;
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
     let points = merged.points;
     let mut spans = found.spans;

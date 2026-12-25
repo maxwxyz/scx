@@ -58,6 +58,7 @@ mod clearance;
 mod contact;
 mod coplanar_circles;
 mod corner_crossing;
+mod covered;
 mod crescent;
 pub mod curve_sweep;
 mod error;
@@ -77,6 +78,7 @@ mod interference;
 mod intersect;
 mod iso_tool;
 mod junction;
+mod loss;
 mod lump;
 mod merge;
 mod mouth;
@@ -84,6 +86,8 @@ mod nary;
 mod near_touch;
 mod one_crossing;
 mod one_sphere;
+mod one_touch;
+mod over_seam;
 mod own_crossing;
 mod pairs;
 mod pinch;
@@ -119,7 +123,10 @@ mod weld;
 mod wires;
 mod witness;
 
-pub use analytics::{analytic_reading, with_analytics};
+pub use analytics::{
+    ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
+    with_analytics_repaired,
+};
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
     combine_with, manifold,

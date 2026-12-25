@@ -244,6 +244,38 @@ pub enum ChamferCorner {
     Facet,
 }
 
+/// What two chamfers on both edges of a flat leave where together they are wider than it: a ridge
+/// where the two meet, or one plane in place of the flat (row `PF8849`, Brett D159 12-25).
+/// Chamfers that both fit on the flat are two chamfers either way, and rounds do not read it: they
+/// go on as one round across the corner.
+///
+/// A new chamfer is a ridge. **A caller replaying a saved design must set it**, and write it with
+/// every design it saves: a file without it says nothing by itself. Designs saved on scx before the
+/// choice existed were built with one plane, designs saved on solidcore with the ridge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChamfersMeet {
+    /// Each chamfer stands as asked and the two meet in a ridge, at every size and every lean of
+    /// the faces beside the flat (solidcore's body). A chamfer so large that it leaves
+    /// nothing of the other at one end is refused as too large, naming that size, though between
+    /// edges that are not parallel some of the other would be left at its far end.
+    #[default]
+    Ridge,
+    /// One plane in place of the flat and both its edges, set back the size asked from the flat's
+    /// own edges, where the sizes are equal and the faces beside the flat meet in a corner over it
+    /// (row `PF4028`). Where those faces are parallel there is no such corner, and equal chamfers
+    /// leave the ridge.
+    OnePlane,
+}
+
+impl ChamfersMeet {
+    /// Whether this is [`ChamfersMeet::Ridge`].
+    #[must_use]
+    pub const fn is_ridge(&self) -> bool {
+        matches!(self, Self::Ridge)
+    }
+}
+
 /// How the corner of a filling (concave) and a cutting (convex) chamfer made in one blend is
 /// closed where the vertex's one other edge stays sharp (row `PF7424`, Brett D127 12-23). Both
 /// give a proper solid; chamfers made one after another are not read by it.
@@ -460,9 +492,11 @@ pub enum CornerRoute {
     /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
     /// `crate::mixed::concave_nxn`).
     ConcaveNxN,
-    /// Three blends of one convexity along lines between planes, every edge at the vertex
-    /// blended, a chord or a chamfer among ball rounds, so no ball meets them all (row
-    /// `PF2442`): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
+    /// Two ball rounds and a chord or a chamfer of one convexity along lines between planes,
+    /// every edge at the vertex blended, so no ball meets them all (rows `PF2442`, `PF8825`):
+    /// taken only where no order of passes ends the rounds on the chamfer
+    /// ([`bevel_rim`], row `PF9001`), with a warning
+    /// ([`NotHonoured::RoundsNotOnChamfer`](scx_brep::op::NotHonoured::RoundsNotOnChamfer)): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
     /// convexity whichever it is; `fillet_corner::topology::make_convex_nxn_corner_topology`
     /// and `create_corner_patch_default_with`'s three-sided patch), one face between the
     /// three rails' crossings ([`crate::mixed::convex_nxn`]). Also more than four ball rounds
@@ -595,6 +629,10 @@ pub struct BlendOptions {
     /// (the default, what every design saved before the choice has), or one flat face where it
     /// fits, which a new feature asks for and saves.
     pub mixed_chamfers: MixedChamfers,
+    /// What two chamfers on both edges of a flat, together wider than it, leave (row `PF8849`,
+    /// Brett D159): a ridge (the default, for a new chamfer) or one plane in the flat's place. A
+    /// caller replaying a saved design must set it ([`ChamfersMeet`]).
+    pub chamfers_meet: ChamfersMeet,
     /// How a turn of two rounds is built (row `PT8b`), where no edge of the turn has a rule
     /// in [`BlendOptions::edge_turns`].
     pub turn: TurnChoice,
@@ -1562,11 +1600,13 @@ fn auto_route(
                     && (ball_round(plan, asks, e)
                         || ask(e).is_some_and(|a| a.section == Section::Chord))
             })
+            && blended.len() == 3
             && !blended.iter().any(|&e| opts.asked(e, v).is_some())
         {
-            // a chord or chamfer among ball rounds of one convexity along lines between
-            // planes, every edge there blended (row `PF2442`): the pin's convex N x N corner,
-            // its three-sided patch between the rails' crossings
+            // chords or chamfers among ball rounds, three of one convexity along lines between
+            // planes, every edge there blended: the pin's three-sided patch between the rails'
+            // crossings (row `PF2442`), which the blend comes to only where `bevel_rim` finds
+            // no order that ends the rounds on the chamfers (row `PF8825`)
             CornerRoute::ConvexNxN
         } else if chords > 0 {
             // a chord meeting rounds: no sphere or bisector plane meets both tangentially
@@ -5079,9 +5119,10 @@ pub(crate) struct EndPlane {
 /// plan does not settle on).
 #[allow(clippy::option_option)] // none read / square cap / the cap's normal
 pub(crate) fn held_out(body: &Brep, run: &Run, v: VertexId) -> Option<Option<Vec3>> {
-    let out = -crate::runout::leaving(body, run.sole(), v)?;
+    let e = run.along(body).ok()?.at_vertex(body, v)?;
+    let out = -crate::runout::leaving(body, e, v)?;
     let tol = body.resolution().approx().mm();
-    let h = held(body, run, run.sole(), v, out, tol);
+    let h = held(body, run, e, v, out, tol);
     h.retried.is_none().then_some(h.value)
 }
 
@@ -5096,15 +5137,11 @@ fn held(
     let mut retried = None;
     let value = (|| {
         let point = body.vertex(v)?.point();
-        let edge = body.edge(e)?;
-        let EdgeShape::Curve { interval, .. } = edge.shape() else {
-            return None;
-        };
-        let t = if edge.start().id() == v {
-            interval.min()
-        } else {
-            interval.max()
-        };
+        // where `v` is on the run's own parameter
+        let link = run.along(body).ok()?;
+        let [start, _] = link.ends(body).ok()?;
+        let (_, [t0, t1]) = link.curve(body).ok()?;
+        let t = if start == v { t0 } else { t1 };
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
         let [s0, s1] = run.blend().supports();
         let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
