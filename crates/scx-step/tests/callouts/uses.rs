@@ -6,7 +6,7 @@
 use scx_num::fmath::cos;
 use scx_step::callouts::figures::{Figure, check, stated};
 use scx_step::callouts::{Look, NotFlat, Triangles, instances_of};
-use scx_step::pmi::{self, Record, place_after};
+use scx_step::pmi::{self, Record};
 use scx_step::write::{Body, Child, Part, WriteOptions, write};
 
 use super::files::files;
@@ -382,14 +382,8 @@ fn the_links_of_the_nist_files_find_their_records() {
     for (name, ex) in files {
         let r = read(&ex, &ReadOptions::default());
         let p = pmi::read(&ex);
+        let by_entity = p.records();
         let skipped: Vec<u64> = p.skipped.iter().map(|s| s.entity).collect();
-        for part in &p.parts {
-            let n = part.pmi.datums.len()
-                + part.pmi.dimensions.len()
-                + part.pmi.tolerances.len()
-                + part.pmi.targets.len();
-            assert!(part.entities.len() >= n && part.entities.is_sorted_by_key(|e| e.0));
-        }
         for (c, l) in r
             .callouts
             .iter()
@@ -401,7 +395,7 @@ fn the_links_of_the_nist_files_find_their_records() {
             ) {
                 continue;
             }
-            let records: Vec<_> = p.records_of(l.definition).collect();
+            let records: Vec<_> = by_entity.get(&l.definition).copied().into_iter().collect();
             if records.is_empty() {
                 if !skipped.contains(&l.definition) {
                     unlisted.push((
@@ -432,24 +426,4 @@ fn the_links_of_the_nist_files_find_their_records() {
     let datum = ("stc_07".to_owned(), "DATUM".to_owned());
     let angle = ("ctc_04".to_owned(), "ANGULAR_SIZE".to_owned());
     assert_eq!(unlisted, [vec![angle], vec![datum; 4]].concat());
-}
-
-/// A record's place after others are left out.
-#[test]
-fn a_record_moves_up_when_others_are_left_out() {
-    let left = [
-        (Record::Datum(0), ()),
-        (Record::Dimension(1), ()),
-        (Record::Dimension(3), ()),
-    ];
-    for (record, now) in [
-        (Record::Datum(2), Some(Record::Datum(1))),
-        (Record::Dimension(0), Some(Record::Dimension(0))),
-        (Record::Dimension(3), None),
-        (Record::Dimension(5), Some(Record::Dimension(3))),
-        (Record::Tolerance(1), Some(Record::Tolerance(1))),
-        (Record::Target(0), Some(Record::Target(0))),
-    ] {
-        assert_eq!(place_after(record, &left), now);
-    }
 }

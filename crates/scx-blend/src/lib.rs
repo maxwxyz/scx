@@ -80,11 +80,13 @@
 mod apart;
 mod asked_rail;
 mod ball_crease;
+mod ball_seam;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;
 mod carried;
 mod carried_down;
+mod carried_end;
 mod carry_on;
 mod chain;
 mod chamfer_section;
@@ -95,6 +97,7 @@ mod cone_flat;
 mod cone_join;
 mod cone_wall;
 mod corner;
+mod corner_face;
 mod crease;
 mod crease_end;
 mod crease_net;
@@ -107,8 +110,10 @@ mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_read;
 mod end_sheet;
 mod end_tight;
+mod enters_past_end;
 mod error;
 mod far_edge;
 mod fill;
@@ -142,17 +147,22 @@ mod meridian;
 mod mixed;
 mod mixed_order;
 mod narrow_end;
+mod narrow_split;
 mod narrowing;
 mod nested;
 mod off_judge;
 mod on_edge;
 mod open_corners;
 mod open_end;
+mod opening;
 mod outline;
 mod overflow;
+mod own_plane;
 mod own_splits;
+mod passed_strip;
 mod past_ends;
 mod past_opening;
+mod past_part;
 mod past_voids;
 mod pieces;
 mod pinched_wall;
@@ -183,10 +193,13 @@ mod side_strip;
 mod size;
 mod split_back;
 mod split_support;
+mod square_run;
 mod stand_in;
 mod still_line;
 mod strip;
 mod strip_end;
+mod strip_inside;
+mod swallowed;
 mod swath;
 mod taken_whole;
 mod tangent_roll;
@@ -198,8 +211,10 @@ mod touching_faces;
 mod trace;
 mod turn;
 mod turned_back;
+mod turns_passed;
 mod two_distance;
 mod unroll;
+mod used_up;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
@@ -215,8 +230,8 @@ pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
-    MixedChamfers, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy,
-    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
+    MixedChamfers, MixedPatch, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy,
+    SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
     patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
@@ -240,6 +255,7 @@ pub use insert::{
 pub use keep_features::KeepError;
 pub use kept::kept;
 pub use leave::{Leave, leaves};
+pub use made_merge::OneNet;
 pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
     ThreeTwoStep, mixed_vertices,
