@@ -41,9 +41,9 @@ A plain tolerance is still written as the same single instance.
 - Changed test expectations: the tests that listed these things as lost now expect them in the record, and the NIST read counts went up.
 
 **Checks**
-- At the head fc37fb21: `cargo fmt --all --check`, `cargo xtask lint-static`, `cargo xtask layers` and `cargo xtask located` pass.
-- On the same sources, with the NIST PMI corpus files: the library tests and the test programs `write`, `unused`, `ids` and `validation_outcomes` of `scx-step`: 412 passed, 0 failed.
-- Among them: a written file for each modifier and zone name with its edition, the issue's eleven named NIST values, all tolerances of the 17 files written and read back equal, and the test asked for in review, `parts_with_the_same_datum_letters_keep_their_own_datum_systems` in `tests/write/tolerances.rs`. The NIST tests pass without checking anything where `SCX_CORPUS_CACHE` is not set.
-- Not finished yet: Clippy over the workspace and the whole tests of `scx-step`, `scx-iges`, `scx-cadir`, `scx-rig` and `scx-epoch`. This text is updated when they are done.
+- At the head 24fc01ee: `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass, and `cargo test -p scx-step --test validation_outcomes`: 24 passed, 0 failed.
+- At fc37fb21, which differs from the head in a helper function of that one test program only: the whole tests of `scx-step` and the crates that use it, `cargo test -p scx-step -p scx-iges -p scx-cadir -p scx-rig -p scx-epoch -j 4 --no-fail-fast` with the NIST PMI corpus files: 1375 passed, 0 failed, 9 ignored. `cargo xtask layers` and `cargo xtask located` pass.
+- Among them: a written file for each modifier and zone name with its edition, the issue's eleven named NIST values, all tolerances of the 17 files written and read back equal, and the test asked for in review, `parts_with_the_same_datum_letters_keep_their_own_datum_systems` in `crates/scx-step/tests/write/tolerances.rs`. The NIST tests pass without checking anything where `SCX_CORPUS_CACHE` is not set.
+- Not run: the tests of `scx-difftest`, and the crates that are workspaces of their own (`scx-lab`, `scx-bench`, `scx-pin-record`).
 
 Closes https://github.com/tangency-labs/scx/issues/423
