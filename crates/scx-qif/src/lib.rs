@@ -2,8 +2,8 @@
 //! QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it
 //! and what was measured.
 //!
-//! - [`write`](write()): a header, the units (mm and radians) and one part with its surfaces, curves,
-//!   vertices, edges, loops, faces, shells and bodies.
+//! - [`write`](write()): a header, the units (mm or inches, and radians) and one part with its
+//!   surfaces, curves, vertices, edges, loops, faces, shells and bodies.
 //! - [`Requirements`]: the part's PMI ([`scx_step::pmi`]) as features, datums,
 //!   datum targets and characteristics with their designators and identifiers.
 //! - [`read::model`]: the bodies, checked by `scx-step`'s build, their identifiers and the part's
@@ -41,7 +41,8 @@ mod write;
 pub use error::{QifError, RequirementCause};
 pub use uuid::Uuid;
 pub use write::{
-    Body, EntityId, Header, Identified, Mark, Omission, Part, Requirements, Written, write,
+    Body, EntityId, Header, Identified, LengthUnit, Mark, Omission, Part, Requirements, Written,
+    write,
 };
 
 /// The namespace of every QIF 3 element.

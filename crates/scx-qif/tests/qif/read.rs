@@ -5,12 +5,14 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::{Brep, Entity};
+use scx_brep::{Brep, Document, Entity, compound};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::error::ErrorKind;
 use scx_p21::units::Units;
 use scx_qif::read::{Model, ReadError, Unread, model};
-use scx_qif::{Body, EntityId, Header, Identified, Mark, Part, Requirements, Uuid, write};
+use scx_qif::{
+    Body, EntityId, Header, Identified, LengthUnit, Mark, Part, Requirements, Uuid, write,
+};
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
     Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
@@ -20,7 +22,7 @@ use scx_step::{Built, Note, ReadOptions, SolidOrSheet};
 use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, edge_at, frame, run};
-use crate::model::{certified, document, uuid};
+use crate::model::{certified, document, kept, uuid};
 use crate::tree::Node;
 
 fn read(text: &str) -> Model {
@@ -497,6 +499,52 @@ fn a_model_in_inches_comes_in_millimetres() {
     assert!((vol(&m.bodies[0].built.body) - 6000.0).abs() < 1e-3);
 }
 
+/// The plate written in inches comes back in the same mm: its volume, its sizes and every value,
+/// deviation and tolerance.
+#[test]
+fn a_part_written_in_inches_comes_back_in_the_same_millimetres() {
+    let body = bodies::plate();
+    let r = requirements(&body);
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r.clone());
+    let header = Header::default().in_unit(LengthUnit::Inch);
+    let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
+    let text = kept("inch_plate_all", certified(w));
+    assert!(text.contains("<UnitName>inch</UnitName>"));
+    let (inch, mm) = (read(&text), read(&text_of(&part).0));
+    assert_eq!(inch.skipped, []);
+    let b = &inch.bodies[0].built;
+    as_written("plate", b);
+    let (v, t) = (vol(&b.body), truth("plate"));
+    assert!((v - t).abs() <= 1e-7 * t, "{v} {t}");
+    let near = |a: f64, b: f64| assert!((a - b).abs() <= 1e-15 * (1.0 + b.abs()), "{a} {b}");
+    let (p, q) = (&inch.requirements.pmi, &r.pmi);
+    assert_eq!(p.dimensions.len(), q.dimensions.len());
+    for (a, b) in p.dimensions.iter().zip(&q.dimensions) {
+        near(a.value, b.value);
+        match (&a.limits, &b.limits) {
+            (
+                Some(Limits::Deviations { upper, lower }),
+                Some(Limits::Deviations { upper: u, lower: l }),
+            ) => {
+                near(*upper, *u);
+                near(*lower, *l);
+            }
+            (a, b) => assert_eq!(a, b),
+        }
+    }
+    assert_eq!(p.tolerances.len(), q.tolerances.len());
+    for (a, b) in p.tolerances.iter().zip(&q.tolerances) {
+        near(a.value_mm, b.value_mm);
+    }
+    // Written in mm again, it is the document it would have been.
+    let again = |m: &Model| {
+        let b = &m.bodies[0];
+        let part = Part::new("Plate", vec![Body::new("Plate", &b.built.body)]);
+        text_of(&part.requiring(m.requirements.clone())).0
+    };
+    same_but_rounding("plate", &again(&inch), &again(&mm));
+}
+
 /// The other ways the schema has to state the same solids: a sphere without loops, and a shell
 /// turned as a whole.
 #[test]
@@ -826,6 +874,278 @@ fn other_ways_to_state_a_requirement_are_the_same_requirement() {
         assert_eq!(m.requirements.pmi.dimensions.len(), 1);
         assert_eq!(m.skipped[0].element, "PositionCharacteristicNominal");
     }
+}
+
+/// A `Body` of a closed shell and an open one is a body for each piece the build makes of it: the
+/// closed surface, and the sheet beside it. Each has its own identifiers.
+#[test]
+fn every_piece_of_a_body_is_read() {
+    let skin = bodies::emptied(&block([20.0, 0.0, 0.0], [1.0, 2.0, 3.0]));
+    let patch = bodies::patch();
+    let both = compound(&[&skin, &patch], &Document::default()).unwrap().0;
+    let named: Vec<Identified> = both
+        .faces()
+        .enumerate()
+        .map(|(k, f)| Identified {
+            entity: Entity::Face(f.id()),
+            uuid: uuid(k),
+        })
+        .collect();
+    let part = Part::new("Both", vec![Body::new("Both", &both).identified(&named)]);
+    let (text, numbers) = text_of(&part);
+    let root = Node::read(&text);
+    assert_eq!(root.named("Body").len(), 1);
+    let closed: Vec<_> = root
+        .named("Shell")
+        .iter()
+        .map(|s| s.given("closed"))
+        .collect();
+    assert_eq!(closed.len(), 2);
+    assert!(closed.contains(&Some("true")) && closed.contains(&Some("false")));
+
+    let m = read(&text);
+    assert_eq!(m.skipped, []);
+    let mut faces: Vec<usize> = Vec::new();
+    for (k, b) in m.bodies.iter().enumerate() {
+        assert_eq!(
+            (b.name.as_str(), b.id),
+            ("Both", root.named("Body")[0].id())
+        );
+        assert_eq!(b.built.kind, SolidOrSheet::Sheet);
+        assert!(b.entities.iter().all(|e| e.body == k));
+        faces.push(b.built.body.faces().count());
+        assert_eq!(b.identifiers.len(), b.built.body.faces().count());
+    }
+    faces.sort_unstable();
+    assert_eq!(faces, [1, 6]);
+    // Every face, by its number and its identifier.
+    let mut found: Vec<(u32, Uuid)> = Vec::new();
+    for b in &m.bodies {
+        for i in &b.identifiers {
+            let id = b.entities.iter().find(|e| e.entity == i.entity).unwrap().id;
+            found.push((id, i.uuid.clone()));
+        }
+    }
+    found.sort();
+    let mut own: Vec<(u32, Uuid)> = named
+        .iter()
+        .map(|i| {
+            let n = numbers.iter().find(|n| n.entity == i.entity).unwrap();
+            (n.id, i.uuid.clone())
+        })
+        .collect();
+    own.sort();
+    assert_eq!(found, own);
+}
+
+/// The document of a body with a distance between two of its items, and what of `from` is `to`.
+fn distance(body: &Brep, ends: [Item; 2], value: f64, from: &str, to: &str) -> Model {
+    let text = distance_text(body, ends, value);
+    assert!(text.contains(from), "{from}");
+    read(&text.replacen(from, to, 1))
+}
+
+fn distance_text(body: &Brep, ends: [Item; 2], value: f64) -> String {
+    let [from_item, to_item] = ends;
+    let pmi = Pmi {
+        dimensions: vec![Dimension {
+            measured: Measured::Distance {
+                location: Location::Linear,
+                from: vec![on(from_item)],
+                to: vec![on(to_item)],
+            },
+            value,
+            limits: None,
+            qualifier: None,
+            datum: None,
+        }],
+        ..Pmi::default()
+    };
+    let r = Requirements {
+        pmi,
+        marks: Vec::new(),
+    };
+    text_of(&Part::new("Plate", vec![Body::new("Plate", body)]).requiring(r)).0
+}
+
+/// 3 mm along x between two corners that are 4 mm apart in y as well are no distance of 5 mm. A
+/// record has no direction, so such a distance is named, whatever else would say it is one.
+#[test]
+fn a_distance_along_a_direction_is_not_read_as_a_straight_one() {
+    let body = block([0.0; 3], [3.0, 4.0, 5.0]);
+    let corner = |x: f64, y: f64| {
+        let v = body.vertices().find(|v| {
+            let p = v.point();
+            [p.x, p.y, p.z] == [x, y, 0.0]
+        });
+        Item::Vertex(v.unwrap().id())
+    };
+    let ends = [corner(0.0, 0.0), corner(3.0, 4.0)];
+    let mode = "<AnalysisMode>THREEDIMENSIONAL</AnalysisMode>";
+    let along = |v: &str, mode: &str| {
+        format!("<AnalysisVector>{v}</AnalysisVector><AnalysisMode>{mode}</AnalysisMode>")
+    };
+    let m = distance(&body, ends, 5.0, mode, mode);
+    assert_eq!(m.requirements.pmi.dimensions[0].value, 5.0);
+    assert_eq!(m.skipped, []);
+    for (value, to, why) in [
+        (3.0, along("1 0 0", "ONEDIMENSIONAL"), "ONEDIMENSIONAL"),
+        (5.0, along("0 0 1", "TWODIMENSIONAL"), "TWODIMENSIONAL"),
+    ] {
+        let m = distance(&body, ends, value, mode, &to);
+        assert!(m.requirements.pmi.dimensions.is_empty(), "{to}");
+        let [s] = m.skipped.as_slice() else {
+            panic!("{:?}", m.skipped)
+        };
+        assert_eq!(s.element, "DistanceBetweenCharacteristicNominal");
+        assert_eq!(s.why, Unread::Kind(why.to_owned()));
+    }
+    // Along the normal of a plane it is the distance of the record, whichever way it points.
+    let side = |x: f64| {
+        let f = body
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().x == x));
+        Item::Face(f.unwrap().id())
+    };
+    let sides = [side(0.0), side(3.0)];
+    let written = "<AnalysisMode>ONEDIMENSIONAL</AnalysisMode>";
+    let m = distance(&body, sides, 3.0, written, written);
+    assert_eq!(
+        (m.requirements.pmi.dimensions.len(), m.skipped.len()),
+        (1, 0)
+    );
+    let text = distance_text(&body, sides, 3.0);
+    let from = text.find("<AnalysisVector>").unwrap();
+    let to = from + text[from..].find("</AnalysisVector>").unwrap() + "</AnalysisVector>".len();
+    let m = read(&text.replace(&text[from..to], "<AnalysisVector>0 1 0</AnalysisVector>"));
+    assert_eq!(
+        (m.requirements.pmi.dimensions.len(), m.skipped.len()),
+        (0, 1)
+    );
+}
+
+/// What a characteristic says of its kind that no record holds is named: another way to take an
+/// angle, a zone that it holds in alone, the angle of an angularity.
+#[test]
+fn what_a_characteristic_says_beside_its_value_is_named() {
+    let body = bodies::plate();
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(requirements(&body));
+    let text = text_of(&part).0;
+    let whole = read(&text);
+    assert_eq!(whole.skipped, []);
+    let count = |m: &Model| {
+        let pmi = &m.requirements.pmi;
+        pmi.dimensions.len() + pmi.tolerances.len()
+    };
+    let change = |kind: &str, at: &str, to: &str| {
+        let from = text
+            .find(&format!("<{kind}CharacteristicNominal "))
+            .unwrap();
+        let k = from + text[from..].find(at).unwrap();
+        let m = read(&format!("{}{to}{}", &text[..k], &text[k + at.len()..]));
+        let [s] = m.skipped.as_slice() else {
+            panic!("{kind}: {:?}", m.skipped)
+        };
+        (count(&whole) - count(&m), s.element.clone(), s.why.clone())
+    };
+    let kind = |k: &str| Unread::Kind(k.to_owned());
+    // Not read: it would be another requirement.
+    assert_eq!(
+        change(
+            "AngleBetween",
+            "<AnalysisMode>THREEDIMENSIONAL",
+            "<AnalysisVector>0 0 1</AnalysisVector><AnalysisMode>TWODIMENSIONAL"
+        ),
+        (
+            1,
+            "AngleBetweenCharacteristicNominal".to_owned(),
+            kind("TWODIMENSIONAL")
+        )
+    );
+    let ids = "</FeatureNominalIds>";
+    let zones = format!("{ids}<FeatureZoneIds n=\"1\"><Id>1</Id></FeatureZoneIds>");
+    assert_eq!(
+        change("Flatness", ids, &zones),
+        (
+            1,
+            "FlatnessCharacteristicNominal".to_owned(),
+            kind("FeatureZoneIds")
+        )
+    );
+    // Read, and the rest named.
+    let end = "</AngularityCharacteristicNominal>";
+    let angle = format!("<Angle>0.5</Angle>{end}");
+    assert_eq!(
+        change("Angularity", end, &angle),
+        (0, "Angle".to_owned(), kind("Angle"))
+    );
+}
+
+/// Of a document of two parts only the one its `RootPart` names comes in, with its own bodies
+/// and requirements. A body no part lists is named.
+#[test]
+fn the_bodies_and_requirements_are_the_chosen_parts() {
+    let (a, b) = (bodies::plate(), block([90.0, 0.0, 0.0], [2.0; 3]));
+    let bodies = vec![Body::new("a", &a), Body::new("b", &b)];
+    let (text, _) = text_of(&Part::new("One", bodies).requiring(requirements(&a)));
+    let root = Node::read(&text);
+    let ids: Vec<u32> = root.named("Body").iter().map(|b| b.id()).collect();
+    let own = root.at("Product/PartSet/Part").id();
+    let list = |ids: &[u32]| {
+        let each: String = ids.iter().map(|i| format!("<Id>{i}</Id>")).collect();
+        format!("<BodyIds n=\"{}\">{each}</BodyIds>", ids.len())
+    };
+    let from = text.find("<BodyIds").unwrap();
+    let to = text.find("</BodyIds>").unwrap() + "</BodyIds>".len();
+    // The second part, `lists`, and what the first one lists of bodies.
+    let two = |first: &str, lists: &str, chosen: u32| {
+        let text = format!("{}{first}{}", &text[..from], &text[to..]);
+        let part =
+            format!("</Part><Part id=\"4000000\"><Header><Name>Two</Name></Header>{lists}</Part>");
+        let text = text.replacen("</Part>", &part, 1);
+        let root_part = text.rfind("<RootPart>").unwrap();
+        let tail = text[root_part..].replacen(&own.to_string(), &chosen.to_string(), 1);
+        read(&format!("{}{tail}", &text[..root_part]))
+    };
+    let names = |m: &Model| m.bodies.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    let records = |m: &Model| {
+        let pmi = &m.requirements.pmi;
+        [
+            pmi.datums.len(),
+            pmi.targets.len(),
+            pmi.dimensions.len(),
+            pmi.tolerances.len(),
+        ]
+    };
+    let all = records(&read(&text));
+
+    let m = two(&list(&ids[..1]), &list(&ids[1..]), own);
+    assert_eq!((m.name.as_str(), names(&m)), ("One", vec!["a".to_owned()]));
+    assert_eq!(records(&m), all);
+    let [s] = m.skipped.as_slice() else {
+        panic!("{:?}", m.skipped)
+    };
+    assert_eq!((s.element.as_str(), s.id), ("Part", Some(4_000_000)));
+
+    // The other one: none of the first part's requirements.
+    let m = two(&list(&ids[..1]), &list(&ids[1..]), 4_000_000);
+    assert_eq!((m.name.as_str(), names(&m)), ("Two", vec!["b".to_owned()]));
+    assert_eq!(records(&m), [0; 4]);
+    assert_eq!(m.skipped.len(), 1);
+
+    // Bodies that no part lists are nobody's, once there are two parts.
+    let m = two("", "", own);
+    assert_eq!(names(&m), [""; 0]);
+    let unowned: Vec<_> = m
+        .skipped
+        .iter()
+        .filter(|s| s.why == Unread::Unowned)
+        .map(|s| s.id.unwrap())
+        .collect();
+    assert_eq!(unowned, ids);
+    // With one part they are its own.
+    let bare = format!("{}{}", &text[..from], &text[to..]);
+    assert_eq!(names(&read(&bare)), ["a", "b"]);
 }
 
 /// Many requirements on one element of many children end: what is followed counts, and what is

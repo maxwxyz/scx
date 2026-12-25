@@ -21,8 +21,38 @@ pub(crate) use document::PERSISTENT_ID;
 use model::{Ids, Model};
 pub(crate) use xml::is_character;
 
-/// Who and what made the document, and when (`Header` and `Version`). An empty text is left
-/// out, except the application's name, which is then `solidcorex`.
+/// The unit a document states its lengths in. Angles are in radians with either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LengthUnit {
+    /// Millimetres, the kernel's own: every length is written as it is.
+    #[default]
+    Millimetre,
+    /// Inches of 25.4 mm. A length divided by that and multiplied again is the same but for the
+    /// rounding of its last digits.
+    Inch,
+}
+
+impl LengthUnit {
+    /// The length `mm` in this unit.
+    const fn of_mm(self, mm: f64) -> f64 {
+        match self {
+            Self::Millimetre => mm,
+            Self::Inch => mm / 25.4,
+        }
+    }
+
+    /// Its name and what it is of a metre.
+    const fn stated(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Millimetre => ("mm", "0.001"),
+            Self::Inch => ("inch", "0.0254"),
+        }
+    }
+}
+
+/// Who and what made the document, and when (`Header` and `Version`), and the unit of its
+/// lengths. An empty text is left out, except the application's name, which is then `solidcorex`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Header {
@@ -37,6 +67,8 @@ pub struct Header {
     /// When it was made, an `xs:dateTime` such as `2026-12-24T20:54:44Z`. The writer reads no
     /// clock.
     pub created: String,
+    /// What its lengths are in: all of them, the geometry's and the requirements'.
+    pub unit: LengthUnit,
 }
 
 impl Header {
@@ -68,6 +100,13 @@ impl Header {
     #[must_use]
     pub fn at(mut self, created: impl Into<String>) -> Self {
         self.created = created.into();
+        self
+    }
+
+    /// This header with the unit of the document's lengths.
+    #[must_use]
+    pub const fn in_unit(mut self, unit: LengthUnit) -> Self {
+        self.unit = unit;
         self
     }
 }
@@ -281,7 +320,8 @@ impl Written {
     }
 }
 
-/// `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in mm and radians.
+/// `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit
+/// of length and radians.
 ///
 /// - Numbers are decimal text, the shortest that reads back as the same value.
 /// - A persistent identifier of an entity is an attribute named `PersistentId`

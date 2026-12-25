@@ -11,14 +11,27 @@
 //! holds is named in [`Results::skipped`]: measured features, measured point sets (their numbers
 //! may be binary), and characteristics of other quantities.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::error::{Malformed, ReadError};
 use super::tree::{At, Tree, Work, id, number};
 use super::units::Units;
+use crate::time::is_date_time;
 use crate::uuid::Uuid;
 
 pub use super::units::Quantity;
+
+/// A part that was measured (`ActualComponent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Component {
+    /// Its number, which result sets and measurements refer to it by.
+    pub id: u32,
+    /// Its serial number.
+    pub serial: Option<String>,
+    /// Where in the assembly it belongs (`AsmPathId`).
+    pub path: Option<Reference>,
+}
 
 /// The results of a document.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +41,8 @@ pub struct Results {
     pub document: Uuid,
     /// Its result sets (`MeasurementResults`), such as one for each part measured.
     pub sets: Vec<ResultSet>,
+    /// The parts measured, those the document names.
+    pub components: Vec<Component>,
     /// What of them is not read.
     pub skipped: Vec<Skipped>,
 }
@@ -40,6 +55,11 @@ pub struct ResultSet {
     pub id: u32,
     /// Its own identifier (`ThisResultsInstanceQPId`).
     pub uuid: Option<Uuid>,
+    /// The numbers of the parts it is about ([`Results::components`]).
+    pub components: Vec<u32>,
+    /// When the inspection started (`InspectionStart`), the document's own `xs:dateTime`. One
+    /// without a zone at its end says no zone.
+    pub started: Option<String>,
     /// The measured characteristics, in the document's order.
     pub measurements: Vec<Measurement>,
 }
@@ -64,6 +84,12 @@ pub struct Measurement {
     pub min: Option<f64>,
     /// The combined uncertainty of the value.
     pub uncertainty: Option<f64>,
+    /// The number of the part measured ([`Results::components`]), where the measurement itself
+    /// names it. The set may name one ([`ResultSet::components`]) where this does not.
+    pub component: Option<u32>,
+    /// When it was measured (`TimeStamp`), the document's own `xs:dateTime`. One without a zone
+    /// at its end says no zone.
+    pub time: Option<String>,
     /// What it answers.
     pub requirement: Requirement,
 }
@@ -119,6 +145,26 @@ pub enum Skipped {
         set: u32,
         /// The element.
         name: String,
+    },
+    /// A reference to a part measured that is no component of the document. What refers to it
+    /// is read without it.
+    Component {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number; `None` for the set's own list.
+        measurement: Option<u32>,
+        /// What it refers to; `None` where that is no reference.
+        named: Option<Reference>,
+    },
+    /// A time that is no `xs:dateTime` this crate takes: it has years of four digits and hours
+    /// below 24. What it is the time of is read without it.
+    Time {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number; `None` for the set's own start.
+        measurement: Option<u32>,
+        /// The document's text.
+        text: String,
     },
     /// A measured characteristic.
     Measurement {
@@ -239,6 +285,8 @@ pub fn results(
             parts.entry(set).or_default().push(name.to_owned());
             false
         }
+        "InspectionTraceability" => name == "InspectionStart",
+        "ActualComponent" => matches!(name, "SerialNumber" | "AsmPathId"),
         _ => true,
     })?;
     let root = tree.root();
@@ -248,14 +296,17 @@ pub fn results(
             .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
             .uuid()?,
         sets: Vec::new(),
+        components: Vec::new(),
         skipped: Vec::new(),
     };
     let mut reader = Reader {
         units: Units::read(root, assume_units)?,
         by_id: tree.by_id()?,
         others: others(root)?,
+        components: BTreeSet::new(),
         work: Work::default(),
     };
+    out.components = reader.components(root)?;
     let sets = root
         .find(&["Results", "MeasurementResultsSet"])
         .into_iter()
@@ -273,7 +324,21 @@ pub fn results(
             .flat_map(At::children)
         {
             match reader.measurement(m) {
-                Ok(m) => measurements.push(m),
+                Ok(mut read) => {
+                    let id = Some(read.id);
+                    if let Some(c) = m.child("ActualComponentId") {
+                        match reader.component(c) {
+                            Ok(c) => read.component = Some(c),
+                            Err(named) => out.skipped.push(Skipped::Component {
+                                set,
+                                measurement: id,
+                                named,
+                            }),
+                        }
+                    }
+                    read.time = time(m.child("TimeStamp"), set, id, &mut out.skipped);
+                    measurements.push(read);
+                }
                 Err(why) => out.skipped.push(Skipped::Measurement {
                     set,
                     id: m.id().ok(),
@@ -281,16 +346,54 @@ pub fn results(
                 }),
             }
         }
+        let mut components = Vec::new();
+        for c in s
+            .child("ActualComponentIds")
+            .into_iter()
+            .flat_map(At::children)
+        {
+            match reader.component(c) {
+                Ok(c) => components.push(c),
+                Err(named) => out.skipped.push(Skipped::Component {
+                    set,
+                    measurement: None,
+                    named,
+                }),
+            }
+        }
+        let started = s.find(&["InspectionTraceability", "InspectionStart"]);
+        let started = time(started, set, None, &mut out.skipped);
         out.sets.push(ResultSet {
             id: set,
             uuid: s
                 .child("ThisResultsInstanceQPId")
                 .map(At::uuid)
                 .transpose()?,
+            components,
+            started,
             measurements,
         });
     }
     Ok(out)
+}
+
+/// The time `at` holds, as the document writes it; one that is none is named.
+fn time(
+    at: Option<At<'_, '_>>,
+    set: u32,
+    measurement: Option<u32>,
+    skipped: &mut Vec<Skipped>,
+) -> Option<String> {
+    let text = at?.text().to_owned();
+    if is_date_time(&text) {
+        return Some(text);
+    }
+    skipped.push(Skipped::Time {
+        set,
+        measurement,
+        text,
+    });
+    None
 }
 
 /// The identifiers of the documents this one refers to, by the numbers it gives them.
@@ -314,11 +417,15 @@ struct Reader<'t, 'a> {
     units: Units,
     by_id: BTreeMap<u32, At<'t, 'a>>,
     others: BTreeMap<u32, Uuid>,
+    /// The numbers of the parts measured.
+    components: BTreeSet<u32>,
     work: Work,
 }
 
 impl<'t, 'a> Reader<'t, 'a> {
     fn measurement(&mut self, m: At<'t, 'a>) -> Result<Measurement, Unreadable> {
+        // perf: once the work is spent, no other measurement asks for any.
+        self.work.spend(0).ok_or(Unreadable::Limit)?;
         let id = m.id().map_err(|_| Unreadable::Incomplete)?;
         let name = m.name();
         let kind = name.strip_suffix("CharacteristicMeasurement");
@@ -370,6 +477,8 @@ impl<'t, 'a> Reader<'t, 'a> {
             max,
             min,
             uncertainty,
+            component: None,
+            time: None,
             requirement,
         })
     }
@@ -400,13 +509,49 @@ impl<'t, 'a> Reader<'t, 'a> {
         let of = |e: Option<At<'t, 'a>>, name: &str| {
             e.and_then(|e| e.find(&["CharacteristicDesignator", name]))
         };
-        out.designator = of(Some(item), "Designator")
-            .or_else(|| of(stated, "Designator"))
-            .map(|d| d.text().to_owned());
+        let designator = of(Some(item), "Designator").or_else(|| of(stated, "Designator"));
+        if let Some(d) = designator {
+            // Many measurements may answer one requirement: each copy of its text counts.
+            self.work.spend(d.text().len())?;
+            out.designator = Some(d.text().to_owned());
+        }
         out.uuid = of(stated, "UUID")
             .or_else(|| of(Some(item), "UUID"))
             .and_then(|u| u.uuid().ok());
         Some(out)
+    }
+
+    /// The parts measured, by the document.
+    fn components(&mut self, root: At<'t, 'a>) -> Result<Vec<Component>, ReadError> {
+        let mut out = Vec::new();
+        for c in root
+            .find(&["Results", "ActualComponentSets"])
+            .into_iter()
+            .flat_map(At::children)
+            .flat_map(At::children)
+            .filter(|c| c.name() == "ActualComponent")
+        {
+            let id = c.id()?;
+            let path = c
+                .child("AsmPathId")
+                .map(|p| self.reference(p).ok_or_else(|| p.wrong(Malformed::Id)));
+            self.components.insert(id);
+            out.push(Component {
+                id,
+                serial: c.child("SerialNumber").map(|s| s.text().to_owned()),
+                path: path.transpose()?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The number of the part measured that `r` refers to, or else what it refers to.
+    fn component(&self, r: At<'t, 'a>) -> Result<u32, Option<Reference>> {
+        let named = self.reference(r);
+        match &named {
+            Some(n) if n.document.is_none() && self.components.contains(&n.id) => Ok(n.id),
+            _ => Err(named),
+        }
     }
 
     /// The element `id` of a kind whose name ends in `kind`.

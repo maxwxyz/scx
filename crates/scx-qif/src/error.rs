@@ -38,6 +38,8 @@ pub enum RequirementCause {
     Letters,
     /// Two datums of the same letters on different features.
     DatumTwice,
+    /// A direction a datum target moves in that is not finite or has no length.
+    Direction,
     /// Letters that no datum of the part has.
     UnknownDatum,
     /// More than three datums in a frame.
@@ -60,6 +62,7 @@ impl RequirementCause {
             Self::Fit => "qif_fit",
             Self::Letters => "qif_letters",
             Self::DatumTwice => "qif_datum_twice",
+            Self::Direction => "qif_direction",
             Self::UnknownDatum => "qif_unknown_datum",
             Self::TooManyDatums => "qif_too_many_datums",
             Self::NoSuchRecord => "qif_no_such_record",
@@ -86,6 +89,7 @@ impl fmt::Display for RequirementCause {
             Self::Fit => f.write_str("the fit is not an ISO 286 class"),
             Self::Letters => f.write_str("the letters cannot be a label"),
             Self::DatumTwice => f.write_str("another feature has the same datum letters"),
+            Self::Direction => f.write_str("the direction is not finite or has no length"),
             Self::UnknownDatum => f.write_str("no datum of the part has the letters"),
             Self::TooManyDatums => f.write_str("a frame has more than three datums"),
             Self::NoSuchRecord => f.write_str("the part has no such record"),
@@ -106,6 +110,7 @@ impl Located for RequirementCause {
             | Self::Fit
             | Self::Letters
             | Self::DatumTwice
+            | Self::Direction
             | Self::UnknownDatum
             | Self::TooManyDatums
             | Self::NoSuchRecord

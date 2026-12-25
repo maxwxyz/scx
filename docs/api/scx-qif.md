@@ -13,7 +13,7 @@
 |---|---|---|---|
 | `scx_qif::read::model` | `fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model, ReadError>` | [model.rs](../../crates/scx-qif/src/read/model.rs) | The part in a QIF document: its bodies, their identifiers and its requirements. |
 | `scx_qif::read::results` | `fn results(bytes: &[u8], assume_units: Option<scx_p21::units::Units>) -> Result<Results, ReadError>` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The results in a QIF document. |
-| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in mm and radians. |
+| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit of length and radians. |
 
 ### Types
 
@@ -23,12 +23,14 @@
 | `Body::new` | `const fn new(name: &'a str, body: &'a Brep) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | `body` named `name`, without identifiers. |
 | `Body::identified` | `const fn identified(mut self, identifiers: &'a [Identified]) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This body with the identifiers of its entities. |
 | `scx_qif::EntityId` | `struct EntityId` | [write.rs](../../crates/scx-qif/src/write.rs) | The number (`id`) an entity has in the document, which other documents refer to it by together with the document's `Uuid`. |
-| `scx_qif::Header` | `struct Header` | [write.rs](../../crates/scx-qif/src/write.rs) | Who and what made the document, and when (`Header` and `Version`). An empty text is left out, except the application's name, which is then `solidcorex`. |
+| `scx_qif::Header` | `struct Header` | [write.rs](../../crates/scx-qif/src/write.rs) | Who and what made the document, and when (`Header` and `Version`), and the unit of its lengths. An empty text is left out, except the application's name, which is then `solidcorex`. |
 | `Header::new` | `fn new(name: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | A header that names the application `name`. |
 | `Header::by` | `fn by(mut self, author: impl Into<String>, organization: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with its author and their organization. |
 | `Header::describing` | `fn describing(mut self, description: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with what the document is. |
 | `Header::at` | `fn at(mut self, created: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with when the document was made (`Header::created`). |
+| `Header::in_unit` | `const fn in_unit(mut self, unit: LengthUnit) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with the unit of the document's lengths. |
 | `scx_qif::Identified` | `struct Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | An entity's persistent identifier. One identifier may stand on several entities, such as the halves of a hole's cylinder. |
+| `scx_qif::LengthUnit` | `enum LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | The unit a document states its lengths in. Angles are in radians with either. |
 | `scx_qif::Mark` | `struct Mark` | [write.rs](../../crates/scx-qif/src/write.rs) | How others name a requirement: the number in its balloon and its persistent identifier, which measured results refer to it by. |
 | `scx_qif::Omission` | `enum Omission` | [write.rs](../../crates/scx-qif/src/write.rs) | Why a requirement is not in the document: QIF has no element for it, or for a part of it without which it would say something else. |
 | `scx_qif::Part` | `struct Part<'a>` | [write.rs](../../crates/scx-qif/src/write.rs) | A part: its name, its identifier and its bodies. |
@@ -44,6 +46,7 @@
 | `scx_qif::Written` | `struct Written` | [write.rs](../../crates/scx-qif/src/write.rs) | A written document. The text comes out only with what in it is not certified (`Written::into_parts`), as from the other writers. |
 | `Written::into_parts` | `fn into_parts(self) -> (String, Provenance)` | [write.rs](../../crates/scx-qif/src/write.rs) | The text and what in it is not certified. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-qif/src/write.rs) | What in the text is not certified. |
+| `scx_qif::read::Component` | `struct Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A part that was measured (`ActualComponent`). |
 | `scx_qif::read::Malformed` | `enum Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | What is wrong with an element. |
 | `Malformed::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
 | `scx_qif::read::Measurement` | `struct Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A measured characteristic. |
@@ -110,6 +113,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::EntityId` | `EntityId` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Header` | `Header` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Identified` | `Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::LengthUnit` | `LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Mark` | `Mark` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Omission` | `Omission` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Part` | `Part` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
@@ -118,6 +122,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::Requirements` | `Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::read::Component` | `Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_ATTRIBUTES` | `MAX_ATTRIBUTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_BYTES` | `MAX_BYTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_DEPTH` | `MAX_DEPTH` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
