@@ -640,7 +640,8 @@ fn pieces(t: &Turn, bx: Extent2d, most: f64, least: f64) -> [u32; 2] {
 }
 
 /// [`height_hessian_over`] `bx` as the hull of its enclosures over `nu` by `nv` equal pieces, whose
-/// sides are shared to the bit; `None` where one has none.
+/// sides are shared to the bit, each cut where the surface's own pieces meet
+/// ([`Surface::jets_over`]); `None` where one has none.
 fn hessian_in_pieces(
     s: &Surface,
     bx: Extent2d,
@@ -662,14 +663,16 @@ fn hessian_in_pieces(
     for i in 0..nu {
         for j in 0..nv {
             let piece = Extent2d::from_bounds(u(i), v(j), u(i + 1), v(j + 1))?;
-            let h = height_hessian_over(s, piece, frame)?;
-            out = Some(match out {
-                Some([p, q, r]) => {
-                    let [x, y, z] = h;
-                    [p.hull(x), q.hull(y), r.hull(z)]
-                }
-                None => h,
-            });
+            for jet in s.jets_over(piece)? {
+                let h = height_hessian_of(&jet, frame)?;
+                out = Some(match out {
+                    Some([p, q, r]) => {
+                        let [x, y, z] = h;
+                        [p.hull(x), q.hull(y), r.hull(z)]
+                    }
+                    None => h,
+                });
+            }
         }
     }
     out
@@ -1427,6 +1430,28 @@ mod tests {
 
     fn plane_extent() -> Extent2d {
         Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap()
+    }
+
+    /// Where two of a cylinder's arcs meet its curvature is read as closely as anywhere: each arc
+    /// by itself, though their second partials differ there (row PF7255).
+    #[test]
+    fn a_curvature_across_two_arcs_is_the_cylinder_s() {
+        let s = roller(1.0);
+        for turn in 0..4 {
+            let uv = Point2::new(f64::from(turn) * core::f64::consts::FRAC_PI_2, 0.3);
+            let t = turn_of(&s, uv);
+            let bx = ball_box(&s, uv, 1e-5).unwrap();
+            let [h11, h12, h22] = hessian_in_pieces(&s, bx, [1; 2], t).unwrap();
+            let sum = h11 + h22;
+            assert!((sum.lo.abs() - 1.0).abs() < 1e-3 && (sum.hi.abs() - 1.0).abs() < 1e-3);
+            assert!(h12.mag() < 1e-3, "{h12:?}");
+        }
+    }
+
+    fn turn_of(s: &Surface, uv: Point2) -> [Vec3; 3] {
+        let t = turn(s, uv).unwrap();
+        let e1 = Vec3::from(t.su.normalized().unwrap());
+        [e1, t.n.cross(e1), t.n]
     }
 
     /// The cylinder of radius 1 along x, its axis at height `h`.
