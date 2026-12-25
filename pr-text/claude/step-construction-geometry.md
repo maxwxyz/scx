@@ -34,7 +34,7 @@ A product body after a construction surface keeps its number; the gap belongs to
 
 ## API changes
 
-New: `ProductStructure::unlocated` (what names two representations but gives no placement that can be read), `Unplaced::Unread` and `Context::length_factor`. New fields on `ProductStructure`, `Link`, `ImportedBody`, `Imported`, `Built`, `Import`, `PlacedBody` and `ProductTree`. `on_bodies` takes any iterator of `&Built`; existing calls compile unchanged. #444 changes the same function, so whichever lands second has a small conflict there.
+`Representation::units` is an `Arc<Context>`. New: `ProductStructure::unlocated` (what names two representations but gives no placement that can be read), `Unplaced::Unread` and `Context::length_factor`. New fields on `ProductStructure`, `Link`, `ImportedBody`, `Imported`, `Built`, `Import`, `PlacedBody` and `ProductTree`. `on_bodies` takes any iterator of `&Built`; existing calls compile unchanged. #444 changes the same function, so whichever lands second has a small conflict there.
 
 ## NIST files
 
@@ -85,15 +85,27 @@ All eight apply; they have six causes. Each has a test in `tests/construction.rs
 
 - **5052562907** (an ordinary relationship whose transformation cannot be read did not count as a way from a part's shape to a sketch, so what is joined to the sketch came in as a body or refused the file): applies, fixed. Every relationship that places no component counts, whether or not its transformation reads. Test `a_relationship_that_does_not_read_leads_to_a_sketch`, which fails without the fix.
 
+## Review findings at a96503a7
+
+Both apply and are fixed. The test of the second fails without its fix; that of the first uses the shared type, so it does not compile without it.
+
+- **5052865652** (each representation kept its own copy of its context's uncertainties): the representations of one context now share it (`Representation::units` is an `Arc<Context>`), so the list is in memory once. Test `representations_of_one_context_share_it`. Representations that list a body grow the same way on main (3e3dc893); sharing the context ends it for them too.
+- **5052865662** (a mapped item that leads to construction geometry hid all else it maps from the report): what is read is passed to the report item by item, and a mapped item counts as used without what it maps. Test `a_mesh_a_sketch_maps_beside_a_point_is_reported`. It uses a `COMPLEX_TRIANGULATED_SURFACE_SET`: the report never names a plain `TRIANGULATED_SURFACE_SET`, as `tessellated` reads that kind.
+
 ## Checks
 
-At a96503a7, the last commit, with the NIST files present:
+At eb72f435, the last commit, with the NIST files present:
+
+- The unit tests of `scx-p21` and `scx-step` and the test programs `product`, `construction`, `products` and `unused`: 269 passed, 0 failed.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+At a96503a7, the commit before it, with the NIST files present:
 
 - The unit tests of `scx-p21` and `scx-step` and the test programs `product`, `construction`, `products` and `unused`: 267 passed, 0 failed.
 - Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
-At d0d4dbdc, the commit before it, with the NIST files present:
+At d0d4dbdc, the commit before that, with the NIST files present:
 
 - The whole tests of `scx-p21`, and those of `scx-step` (library, every test program, documentation) without `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 1005 passed, 0 failed, 7 ignored.
 - The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
@@ -116,4 +128,4 @@ The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 4
 
 Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
 
-final: a96503a70522f33c56d4e047fb39be2ae5e8aee8
+final: eb72f43571f90ec1a2b39fd81768530259e172f4
