@@ -19,7 +19,9 @@
 //!    or its floor: a countersink too shallow for its flanks to meet is crossed as a deeper one
 //!    is. A flat milled on a round rim is one wall that joins the rim's two ends: it is crossed;
 //! 4. nothing of the body comes to the line or circle between the two ends, and the middle of
-//!    that stretch is outside the material. So no other edge lies between.
+//!    that stretch is outside the material. So no other edge lies between. The wall touches the
+//!    stretch at its two ends: near each it is proved not to come back to it, and measured from
+//!    there on; where that is not proved the answer is unsure.
 //!
 //! Where a proof does not settle, the answer is [`NotAcross::Unsure`], never a crossing.
 //!
@@ -58,7 +60,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::datum::{Analytic, analytic_of};
-use scx_surface::{Aim, Short, Surface, same_surface};
+use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap, same_surface};
 
 use crate::classify::{PointClass, classify_point};
 use crate::contact::{ContactError, curve_contact};
@@ -71,12 +73,20 @@ use crate::reads::outward_normal_near;
 use crate::seam::one_side_out;
 use crate::tangent::{Tangency, tangent_all_along};
 
+mod departs;
+
+use departs::{Meets, Strip};
+
 const UNIT: u64 = 1;
 
-/// How far in from an end of the gap, in coincidences, the faces that meet it there (the wall
-/// and the carrying faces) are first asked to stand clear of it: they touch it at the end itself,
-/// and a wall at a thousandth of a radian to the edge is a coincidence off it there.
+/// How far in from an end of the gap, in coincidences and at most, a face that meets it there is
+/// proved not to come back to it ([`Strip`]) before its distance is measured: they touch at the
+/// end itself, and a wall at a thousandth of a radian to the edge is a coincidence off it there.
 const FROM_END: f64 = 1e3;
+
+/// How far off, in coincidences, a carrying face that is measured as a face must stay: near an
+/// end it is proved a coincidence off the stretch at most, of one that starts a coincidence off.
+const FREE_CLEAR: f64 = 3.0;
 
 /// The caller's budget and stop, and the surfaces read so far.
 struct Reads<'r> {
@@ -752,7 +762,7 @@ impl<'a> Walk<'a, '_> {
             Ok(w) => w,
             Err(why) => return Ok(Err(why)),
         };
-        if let Err(why) = self.empty(next, [lo, hi], &wall.faces, at)? {
+        if let Err(why) = self.empty(next, [from, enters], [lo, hi], at_end, &wall.faces, at)? {
             return Ok(Err(why));
         }
         let owed = (sampled || wall.sampled).then_some(Owed::SurfaceCover);
@@ -768,24 +778,38 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// Whether `f` lies on one of the two carrying surfaces.
-    fn carries(&self, f: Face<'_>, at: &mut Reads<'_>) -> Result<bool, BodyqError> {
+    /// Whether `f` lies on one of the two carrying surfaces: sampled only where neither is
+    /// proved.
+    fn carries(&self, f: Face<'_>, at: &mut Reads<'_>) -> Result<Same, BodyqError> {
         let Sides([a, b]) = self.sides;
-        Ok(same_side(self.body, [a, f], at)? != Same::No
-            || same_side(self.body, [b, f], at)? != Same::No)
+        let first = same_side(self.body, [a, f], at)?;
+        if first == Same::Yes {
+            return Ok(first);
+        }
+        let second = same_side(self.body, [b, f], at)?;
+        Ok(if second == Same::No { first } else { second })
     }
 
-    /// The faces at `v` off the two carrying surfaces.
-    fn walls_at(&self, v: VertexId, at: &mut Reads<'_>) -> Result<BTreeSet<FaceId>, BodyqError> {
-        let mut out = BTreeSet::new();
+    /// The faces at `v` off the two carrying surfaces, and whether one was left out for being
+    /// sampled on them.
+    fn walls_at(
+        &self,
+        v: VertexId,
+        at: &mut Reads<'_>,
+    ) -> Result<(BTreeSet<FaceId>, bool), BodyqError> {
+        let (mut out, mut sampled) = (BTreeSet::new(), false);
         for id in faces_at(self.body, v) {
-            if let Some(f) = self.body.face(id)
-                && !self.carries(f, at)?
-            {
-                out.insert(id);
+            if let Some(f) = self.body.face(id) {
+                match self.carries(f, at)? {
+                    Same::No => {
+                        out.insert(id);
+                    }
+                    Same::Sampled => sampled = true,
+                    Same::Yes => {}
+                }
             }
         }
-        Ok(out)
+        Ok((out, sampled))
     }
 
     /// The one wall surface at the opening's two ends, proved joined between them: over faces on
@@ -798,8 +822,9 @@ impl<'a> Walk<'a, '_> {
         tol: f64,
         at: &mut Reads<'_>,
     ) -> Result<Result<Wall, NotAcross>, BodyqError> {
-        let near = self.walls_at(from, at)?;
-        let far = self.walls_at(to, at)?;
+        let (near, left_near) = self.walls_at(from, at)?;
+        let (far, left_far) = self.walls_at(to, at)?;
+        let left_out = left_near || left_far;
         if near.is_empty() || far.is_empty() {
             return Ok(Err(NotAcross::Unsure));
         }
@@ -829,7 +854,7 @@ impl<'a> Walk<'a, '_> {
                 return Ok(Ok(Wall {
                     faces: faces.into_iter().filter_map(on).collect(),
                     shape,
-                    sampled,
+                    sampled: sampled || left_out,
                 }));
             }
         }
@@ -917,16 +942,18 @@ impl<'a> Walk<'a, '_> {
     }
 
     /// Whether nothing of the body comes to the stretch before `next`, and its middle is outside
-    /// the material. The `wall` and the carrying faces' edges meet the stretch at its ends, and
-    /// are asked from [`FROM_END`] in.
+    /// the material. What does not end at one of the stretch's two `ends` is measured over all of
+    /// it; what does is measured from where it is proved not to come back ([`Strip`]).
     fn empty(
         &self,
         next: &Ahead<'a, '_>,
+        [from, enters]: [VertexId; 2],
         [lo, hi]: [f64; 2],
+        at_end: bool,
         wall: &[FaceId],
         at: &mut Reads<'_>,
     ) -> Result<Result<(), NotAcross>, BodyqError> {
-        let (gap, tol) = (next.gap, next.tol);
+        let tol = next.tol;
         let middle = self.curve.point(0.5 * (lo + hi));
         match classify_point(self.body, middle, at.budget, at.stop) {
             Ok(PointClass::In(r)) if self.body.region(r).is_some_and(|r| !r.is_solid()) => {}
@@ -937,59 +964,226 @@ impl<'a> Walk<'a, '_> {
         let Some(bx) = curve_box(self.curve, lo, hi).and_then(|b| b.expanded(tol)) else {
             return Ok(Err(NotAcross::Unsure));
         };
-        let (mut walls, mut others) = (Vec::new(), Vec::new());
-        let mut rims = BTreeSet::new();
+        // the stretch's low end and its high end
+        let at_ends = if at_end {
+            [from, enters]
+        } else {
+            [enters, from]
+        };
+        let ends = at_ends.map(|v| (v, faces_at(self.body, v)));
+        let mut asked = Asked::default();
+        // how far in from each end each wall face is proved clear
+        let mut clear: BTreeMap<FaceId, [f64; 2]> = BTreeMap::new();
+        let mut rims: BTreeMap<EdgeId, f64> = BTreeMap::new();
         for f in self.body.faces_meeting(bx) {
-            if wall.contains(&f.id()) {
-                walls.push(f.id());
-            } else if self.carries(f, at)? {
-                // perf: the stretch lies in this face's surface and its middle is off the face,
-                // so the face comes to it only over one of its own edges: a top face of
-                // thousands of edges is read by the few beside the opening
-                for u in f.uses() {
-                    at.budget.charge(UNIT)?;
-                    if beside(u.edge(), bx) {
-                        rims.insert(u.edge().id());
-                    }
-                }
-            } else {
-                others.push(f.id());
-            }
-        }
-        let rims: Vec<EdgeId> = rims.into_iter().collect();
-        let inset = (FROM_END * tol / self.picked.carrier.speed()).min(0.25 * gap);
-        for (faces, edges, [lo, hi]) in [
-            (&others[..], &[][..], [lo, hi]),
-            (&walls[..], &rims[..], [lo + inset, hi - inset]),
-        ] {
-            if faces.is_empty() && edges.is_empty() {
+            let on = wall.contains(&f.id());
+            let carried = if on { Same::No } else { self.carries(f, at)? };
+            if !on && carried == Same::No {
+                asked.add([0.0; 2], tol).0.push(f.id());
                 continue;
             }
-            let Some(over) = Extent1d::new(lo, hi) else {
+            let along = carried == Same::Yes && self.runs_in(f, [lo, hi], tol, at)?;
+            if !along {
+                let how = if on { Meets::Across } else { Meets::Along };
+                let Some(insets) = self.insets(f, how, &ends, [lo, hi], tol, at)? else {
+                    return Ok(Err(NotAcross::Unsure));
+                };
+                if on {
+                    clear.insert(f.id(), insets);
+                    asked.add(insets, tol).0.push(f.id());
+                    continue;
+                }
+                asked.add(insets, FREE_CLEAR * tol).0.push(f.id());
+            }
+            // perf: where the stretch lies in this face's surface and its middle is off the face,
+            // the face comes to it only over one of its own edges: a top face of thousands of
+            // edges is read by the few beside the opening
+            let off = if along { tol } else { FREE_CLEAR * tol };
+            for u in f.uses() {
+                at.budget.charge(UNIT)?;
+                if beside(u.edge(), bx) {
+                    let most = rims.entry(u.edge().id()).or_insert(off);
+                    *most = most.max(off);
+                }
+            }
+        }
+        for (id, off) in rims {
+            let Some(insets) = self.rim_insets(id, next, &ends, [lo, hi], &clear, tol) else {
                 return Ok(Err(NotAcross::Unsure));
             };
-            let aim = Aim::near(tol);
-            let near = curve_contact(
-                self.curve, over, self.body, faces, edges, aim, at.budget, at.stop,
-            );
-            let reached = match near {
-                Ok(near) => near.gap,
-                Err(ContactError::Query(e)) => return Err(e),
-                Err(ContactError::Short { reached, why }) => {
-                    at.stop.check()?;
-                    if let Short::Exhausted(x) = why {
-                        return Err(x.into());
-                    }
-                    reached.gap
-                }
+            asked.add(insets, off).1.push(id);
+        }
+        for (key, (faces, edges)) in asked.0 {
+            let [from_lo, from_hi, off] = key.map(f64::from_bits);
+            let Some(over) = Extent1d::new(lo + from_lo, hi - from_hi) else {
+                return Ok(Err(NotAcross::Unsure));
             };
-            match reached.exceeds(tol) {
-                Some(true) => {}
-                Some(false) => return Ok(Err(NotAcross::Blocked)),
-                None => return Ok(Err(NotAcross::Unsure)),
+            if let Err(why) = self.stands_off(&faces, &edges, over, [tol, off], at)? {
+                return Ok(Err(why));
             }
         }
         Ok(Ok(()))
+    }
+
+    /// Whether `faces` and `edges` keep further than `off` from the edge's line or circle over
+    /// `over`: blocked where they come within `tol`.
+    fn stands_off(
+        &self,
+        faces: &[FaceId],
+        edges: &[EdgeId],
+        over: Extent1d,
+        [tol, off]: [f64; 2],
+        at: &mut Reads<'_>,
+    ) -> Result<Result<(), NotAcross>, BodyqError> {
+        let aim = Aim::near(off);
+        let near = curve_contact(
+            self.curve, over, self.body, faces, edges, aim, at.budget, at.stop,
+        );
+        let reached = match near {
+            Ok(near) => near.gap,
+            Err(ContactError::Query(e)) => return Err(e),
+            Err(ContactError::Short { reached, why }) => {
+                at.stop.check()?;
+                if let Short::Exhausted(x) = why {
+                    return Err(x.into());
+                }
+                reached.gap
+            }
+        };
+        Ok(match (reached.exceeds(off), reached.exceeds(tol)) {
+            (Some(true), _) => Ok(()),
+            (_, Some(false)) => Err(NotAcross::Blocked),
+            _ => Err(NotAcross::Unsure),
+        })
+    }
+
+    /// Whether the whole stretch `[lo, hi]` lies in `f`'s surface within `tol`: proved for an
+    /// analytic one, which does not come back to it. A free-form surface may bend away between
+    /// the two pieces or pass over itself, so it is always read as the face it is.
+    fn runs_in(
+        &self,
+        f: Face<'_>,
+        [lo, hi]: [f64; 2],
+        tol: f64,
+        at: &mut Reads<'_>,
+    ) -> Result<bool, BodyqError> {
+        let form = at.form(self.body, f)?;
+        if analytic_of(&form).is_err() {
+            return Ok(false);
+        }
+        let Some(over) = Extent1d::new(lo, hi) else {
+            return Ok(false);
+        };
+        match curve_surface_gap(
+            self.curve,
+            &over,
+            &form,
+            Aim::Against(tol),
+            at.budget,
+            at.stop,
+        ) {
+            Ok(gap) => Ok(gap.exceeds(tol) == Some(false)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(x),
+                ..
+            }) => Err(x.into()),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(BodyqError::Cancelled),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// How far in from the stretch's low end and its high end face `f` is proved not to come back
+    /// to it: nothing where it does not end there, and `None` where it does and no proof holds.
+    fn insets(
+        &self,
+        f: Face<'_>,
+        how: Meets,
+        ends: &[(VertexId, BTreeSet<FaceId>); 2],
+        [lo, hi]: [f64; 2],
+        tol: f64,
+        at: &mut Reads<'_>,
+    ) -> Result<Option<[f64; 2]>, BodyqError> {
+        let most = self.inset(hi - lo, tol);
+        let mut out = [0.0; 2];
+        for (((v, faces), (from, way)), out) in
+            ends.iter().zip([(lo, 1.0), (hi, -1.0)]).zip(&mut out)
+        {
+            if !faces.contains(&f.id()) {
+                continue;
+            }
+            let Some(v) = self.body.vertex(*v) else {
+                return Ok(None);
+            };
+            let strip = Strip {
+                curve: self.curve,
+                from,
+                place: v.point(),
+                most: way * most,
+                tol,
+            };
+            let Some(long) = strip.clear_of(f, how, at.budget, at.stop)? else {
+                return Ok(None);
+            };
+            *out = long;
+        }
+        Ok(Some(out))
+    }
+
+    /// The most that is let off at an end of a stretch of length `gap`.
+    fn inset(&self, gap: f64, tol: f64) -> f64 {
+        (FROM_END * tol / self.picked.carrier.speed()).min(0.25 * gap)
+    }
+
+    /// As [`Walk::insets`] for the edge `id` of a carrying face: where it ends at the stretch's
+    /// end it lies on a wall proved clear there, or is one of the two pieces, which leave the
+    /// other way.
+    fn rim_insets(
+        &self,
+        id: EdgeId,
+        next: &Ahead<'a, '_>,
+        ends: &[(VertexId, BTreeSet<FaceId>); 2],
+        [lo, hi]: [f64; 2],
+        clear: &BTreeMap<FaceId, [f64; 2]>,
+        tol: f64,
+    ) -> Option<[f64; 2]> {
+        let edge = self.body.edge(id)?;
+        let piece = [self.picked.edge.id(), next.piece.edge.id()].contains(&id);
+        let mut out = [0.0; 2];
+        for (k, ((v, _), out)) in ends.iter().zip(&mut out).enumerate() {
+            if !edge.ends().contains(v) {
+                continue;
+            }
+            let on_wall = edge
+                .fins()
+                .filter_map(|f| clear.get(&f.face)?.get(k).copied())
+                .fold(0.0, f64::max);
+            *out = if piece {
+                self.inset(hi - lo, tol)
+            } else if on_wall > 0.0 {
+                on_wall
+            } else {
+                return None;
+            };
+        }
+        Some(out)
+    }
+}
+
+/// What is measured, by how far in from the stretch's low end and its high end and by how far it
+/// must stand off (each as its bits).
+#[derive(Default)]
+struct Asked(BTreeMap<[u64; 3], Bounds>);
+
+/// Faces and edges measured together.
+type Bounds = (Vec<FaceId>, Vec<EdgeId>);
+
+impl Asked {
+    fn add(&mut self, [lo, hi]: [f64; 2], off: f64) -> &mut Bounds {
+        let key = [lo, hi, off].map(f64::to_bits);
+        self.0.entry(key).or_default()
     }
 }
 
@@ -1052,6 +1246,7 @@ struct Wall {
     /// The faces joined that lie on it.
     faces: Vec<FaceId>,
     shape: OpeningWall,
-    /// Whether the ends are joined only through faces sampled as one surface.
+    /// Whether the ends are joined only through faces sampled as one surface, or a face at an
+    /// end was taken for no wall because it was sampled on a carrying surface.
     sampled: bool,
 }
