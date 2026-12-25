@@ -551,7 +551,8 @@ fn a_faces_moment_says_what_its_area_rests_on() {
         for f in finish(d).faces() {
             let (s, b, stop) = (&mut Scratch::new(), &mut Budget::unlimited(), Stop::new());
             let area = face_area(f, acc, s, b, &stop).unwrap();
-            let (with, _) = face_area_moment(f, Point3::ORIGIN, acc, s, b, &stop).unwrap();
+            let moment = face_area_moment(f, Point3::ORIGIN, acc, s, b, &stop).unwrap();
+            let with = moment.area;
             assert_eq!(with.area_owed, area.area_owed);
             assert_eq!(with.gaps_proved, area.gaps_proved);
             assert_eq!(with.edges, area.edges);

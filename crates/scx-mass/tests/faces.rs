@@ -238,13 +238,13 @@ fn a_faces_moment_is_its_area_at_its_centre() {
     let about = Point3::new(3.0, -7.0, 2.0);
     for frame in [at(), tilted()] {
         let cyl = cylinder(&frame, mm(r), mm(h), &d).unwrap();
-        let (mut area, mut first) = (0.0, Vec3::ZERO);
+        let (mut area, mut first, mut error) = (0.0, Vec3::ZERO, Vec3::ZERO);
         for (id, z, want) in [
             (cyl.faces.wall, h / 2.0, 2.0 * PI * r * h),
             (cyl.faces.top, h, PI * r * r),
             (cyl.faces.bottom, 0.0, PI * r * r),
         ] {
-            let (a, m) = face_area_moment(
+            let m = face_area_moment(
                 cyl.body.face(id).unwrap(),
                 about,
                 acc,
@@ -253,15 +253,20 @@ fn a_faces_moment_is_its_area_at_its_centre() {
                 &Stop::new(),
             )
             .unwrap();
+            let a = m.area;
             assert!(
                 (a.value - want).abs() <= 1e-9 * want,
                 "{a:?} against {want}"
             );
             let centre = frame.to_world(Point3::new(0.0, 0.0, z)) - about;
-            let off = (m - centre * want).length();
-            assert!(off <= 1e-9 * want * centre.length().max(1.0), "{off:e}");
+            let off = (m.first - centre * want).length();
+            let moment = want * centre.length().max(1.0);
+            assert!(off <= 1e-9 * moment, "{off:e}");
+            // Within what it says of itself, but for the rounding of `want`.
+            assert!(off <= m.first_error.length() + 1e-15 * moment, "{off:e}");
             area += a.value;
-            first += m;
+            first += m.first;
+            error += m.first_error;
         }
         let whole = mass(
             &cyl.body,
@@ -273,5 +278,9 @@ fn a_faces_moment_is_its_area_at_its_centre() {
         .unwrap();
         assert!((whole.area - area).abs() <= 1e-12 * area);
         assert!((whole.area_first - first).length() <= 1e-12 * first.length().max(area));
+        // The faces' errors are the body's, but for the rounding of its sum.
+        let rounding = 1e-14 * first.length().max(area);
+        assert!(error.length() > 0.0);
+        assert!((whole.error.area_first - error).length() <= rounding);
     }
 }
