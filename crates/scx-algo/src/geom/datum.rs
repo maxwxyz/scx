@@ -319,13 +319,13 @@ pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame> {
 
 /// The frame at `origin` with unit normal `normal` and unit x axis `x` square to it: `x` is
 /// made square again within rounding ([`Frame::new`]).
-fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame> {
+pub(super) fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame> {
     Frame::new(origin, *normal, *x).ok_or(DatumError::NoDirection)
 }
 
 /// `base` moved to `origin`, its axes kept to the bit ([`Frame::from_axes`] of a frame's own
 /// axes).
-fn moved(base: &Frame, origin: Point3) -> Result<Frame> {
+pub(super) fn moved(base: &Frame, origin: Point3) -> Result<Frame> {
     Frame::from_axes(origin, *base.x(), *base.z()).map_err(|_| DatumError::NotFinite)
 }
 
@@ -383,7 +383,7 @@ pub fn tilt_within(sine: f64, extent: f64, tol: &Tolerances) -> bool {
 }
 
 /// Refuses a coordinate that is not finite: a datum is built from finite numbers only.
-fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()> {
+pub(super) fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()> {
     if points.iter().all(|p| p.is_finite()) && vectors.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {
@@ -407,7 +407,7 @@ pub fn unit_or_no_direction(v: Vec3) -> Result<UnitVec3> {
 
 /// Whether two unit directions are parallel over `ext` ([`tilt_within`] of their cross
 /// product).
-fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
+pub(super) fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
     tilt_within(u.cross(v).length(), ext, tol)
 }
 
