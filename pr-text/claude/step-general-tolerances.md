@@ -41,7 +41,4 @@ Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`, on
 The test found a fault. `check_unspecified` held a part's general tolerance against every imported body, so in an assembly it reported the other part's faces as missing. It now takes the indices of the part's own bodies (50724bca).
 
 **Checks that ran**
-All on 10a6f4df, the head, on `main` at 3d2378facc:
-- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`, with the NIST corpus: 1391 passed, none failed, 9 ignored (none of them new).
-- The STEP replay of `scx-difftest` (`t_step_replay`): passed. The rest of `scx-difftest` was not run.
-- `cargo xtask lint`: passed. `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- The whole tests and lint of the heads d2bf5031, 21c4113e and a4362419 are **still running**.

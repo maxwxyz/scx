@@ -11,7 +11,7 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 - No `GENERAL_PROPERTY` is written. Figure 77 has none, and a reader that does not know the name would take the note for a user attribute.
 - A note on a tolerance or an ordinary size is a `PROPERTY_DEFINITION` on that record, which AP242 takes only from edition 2 on. It takes the file there, as a validation property does, and is left out of a file named to be edition 1.
 - A note goes with the record it is on when that is left out of an export, and is listed in `Written::omitted`.
-- A note on a shape aspect without geometry is a note of the whole part. Five NIST files write their general notes that way.
+- A note on a feature of which only a part names items is skipped, by the rule of #467. A note on a shape aspect that names nothing at all is a note of the whole part. Five NIST files write their general notes that way.
 - For the counts of Table 17, a note on a shape aspect described `NOTE` is one on PMI, because the aspect was made for the note. `stc_08` counts its notes so.
 - A note's name is kept per line, as the file has it, not once per note as the issue sketches.
 - `Pmi::map` keeps a note with its record when indices move, and leaves it out with the record's own refusal. Its error type must now be `Clone`.
@@ -35,10 +35,8 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 
 **Limits**
 - The four note counts are stated only for a part that has a note, then with their zeros. A part with PMI and no note states none of them. The issue asks for zeros there too, but the existing test `the_pmi_validation_counts_are_the_files_own` fixes the exact list of counts for such a part, and its expected values were not changed.
+- The items of a feature are gathered by `main`'s `Reader::gather`, which recurses through nested aspects. #467 replaces it with a loop.
 - `nist_ctc_01` has two more texts, in unnamed properties on an aspect described `NOTE`. They are not in the practice's form and are not read. The attribute reader leaves them out too, as notes, so for now neither reader returns them.
 
 **Checks that ran**
-- Whole tests of `scx-step` on this branch alone (9aad08a3), with the NIST corpus: 1174 passed, none failed, 9 ignored (none of them new).
-- `cargo clippy -p scx-step --all-targets -- -D warnings` and `cargo fmt --check` (9aad08a3): clean.
-- The top of the stack (10a6f4df), which contains this branch: 1391 passed over `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`, none failed; `cargo xtask lint` passed; `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- The round trip over an assembly that the maintainers asked for is on the top of the stack: `each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_back`, passed.
+- The whole tests and lint of the heads d2bf5031, 21c4113e and a4362419 are **still running**.
