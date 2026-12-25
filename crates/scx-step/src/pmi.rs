@@ -304,11 +304,15 @@ pub struct Read {
 /// with what a record does not hold in [`Read::partial`].
 #[must_use]
 pub fn read(ex: &Exchange) -> Read {
-    let r = Reader::new(ex);
+    read_by(&Reader::new(ex), losses::Room::new(ex.instances().count()))
+}
+
+/// [`read`], of the file `r` was made of, with `room` for what the records do not hold.
+fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
     let mut parts: BTreeMap<u64, (Pmi<FileItem>, RecordIds)> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut done = Done {
-        room: losses::Room::new(ex.instances().count()),
+        room,
         ..Done::default()
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
@@ -625,7 +629,8 @@ impl From<FileLimits<'_>> for Limits {
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
-    /// The file's instances in one id space.
+    /// The file's instances in one id space. An entity, a unit included, is looked up here: a file
+    /// may have as many DATA sections as entities, and [`Exchange::get`] asks each in turn.
     all: InIdOrder<'a>,
     /// Each shape aspect's items, in file order.
     usages: BTreeMap<u64, Vec<u64>>,
@@ -1067,7 +1072,7 @@ impl<'a> Reader<'a> {
             .ok_or(Skip::Broken)?;
         let rep = self.get(*rep)?;
         let context = rep.params().get(2).and_then(Param::as_ref_id);
-        let units = crate::units::resolve(self.ex, context, None)
+        let units = crate::units::resolve(&self.all, context, None)
             .map_err(|_| Skip::NoValue)?
             .units;
         let (mut at, mut movable) = (None, None);
@@ -1167,7 +1172,7 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        let Some((UnitKind::Length | UnitKind::Angle, scale)) = unit_factor(self.ex, unit) else {
+        let Some((UnitKind::Length | UnitKind::Angle, scale)) = unit_factor(&self.all, unit) else {
             return Err(Skip::NoValue);
         };
         let label = e

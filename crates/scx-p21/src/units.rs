@@ -14,7 +14,8 @@
 // prefix STEP does not define; the length unit a context names keeps the pin's reading of it.
 // One function (`stated`) reads the size of a unit for every reader, in a simple instance, whose
 // dimensions come first, as in a complex one; a conversion factor is read wherever a complex one
-// lists its measure; and a length in radians has no size (scx#436, research 74 §23.9).
+// lists its measure; and a length in radians has no size (scx#436, research 74 §23.9). The unit is
+// looked up in what the caller has, the exchange or its list in id order (`Lookup`), and once.
 //
 // A unit is a factor: millimetres per file length unit, radians per file plane angle unit. An
 // SI unit is its prefix times its base (`METRE` = 1000 mm, `RADIAN` = 1 rad); a
@@ -36,8 +37,9 @@
 //! The units of a representation context (ISO 10303-41 measures and units, ISO 10303-43
 //! representation contexts): `GLOBAL_UNIT_ASSIGNED_CONTEXT`'s length and plane angle units and
 //! `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT`'s distance uncertainty, read from a parsed
-//! [`Exchange`]. A unit the context does not name is [`Unit::Missing`], and two different ones are
-//! [`Unit::Conflicting`]; nothing is defaulted here, and nothing here fails.
+//! [`Exchange`](crate::Exchange) or its list in id order (each a [`Lookup`]). A unit the context
+//! does not name is [`Unit::Missing`], and two different ones are [`Unit::Conflicting`]; nothing is
+//! defaulted here, and nothing here fails.
 //!
 //! A unit is a factor: millimetres per file length unit, radians per file plane angle unit. An
 //! SI unit is its prefix times its base (`METRE` = 1000 mm, `RADIAN` = 1 rad); a
@@ -55,7 +57,7 @@
 //! `MAX_CONVERSION_DEPTH` (was the literal 4). Otherwise only formatting and doc comments on every
 //! public item.
 
-use crate::exchange::{Exchange, Instance, Param, Record};
+use crate::exchange::{Instance, Lookup, Param, Record};
 
 /// Most `CONVERSION_BASED_UNIT` links followed from one unit (a unit defined from a unit defined
 /// from …); a deeper chain, or a cycle, reads as no unit.
@@ -256,13 +258,13 @@ fn si_prefix(p: Option<&Param>) -> Option<f64> {
     }
 }
 
-/// Length unit `#id` read as if it had no prefix, where its own `SI_UNIT` names one STEP does not
+/// Length unit `e` read as if it had no prefix, where its own `SI_UNIT` names one STEP does not
 /// define: how [`context`] reads the length unit it lists, and says so
 /// ([`Context::unknown_prefix`]). A unit that no `LENGTH_UNIT` says is a length is not read so.
-fn unprefixed_length(ex: &Exchange, id: u64) -> Option<f64> {
-    let e = ex
-        .get(id)
-        .filter(|e| typed_kind(e) == Some(UnitKind::Length))?;
+fn unprefixed_length(e: &Instance) -> Option<f64> {
+    if typed_kind(e) != Some(UnitKind::Length) {
+        return None;
+    }
     let si = declared(e, "SI_UNIT")?;
     (Base::of(si)? == Base::Metre && si_prefix(si.first()).is_none()).then(|| Base::Metre.size())
 }
@@ -373,8 +375,8 @@ pub fn declared<'a>(e: &'a Instance, record: &str) -> Option<&'a [Param]> {
 /// The value and unit (entity id) of conversion factor `#id`: the first two values of the record
 /// named `...MEASURE_WITH_UNIT` that has them, wherever a complex instance lists it, of a simple
 /// `MEASURE_REPRESENTATION_ITEM` after its name, or else of the first record.
-fn measure(ex: &Exchange, id: u64) -> Option<(f64, u64)> {
-    let m = ex.get(id)?;
+fn measure(ex: &impl Lookup, id: u64) -> Option<(f64, u64)> {
+    let m = ex.instance(id)?;
     let with_unit = m
         .records()
         .iter()
@@ -388,12 +390,12 @@ fn measure(ex: &Exchange, id: u64) -> Option<(f64, u64)> {
 }
 
 /// The value and unit (entity id) one of the `CONVERSION_BASED_UNIT` `e` is.
-fn conversion(ex: &Exchange, e: &Instance) -> Option<(f64, u64)> {
+fn conversion(ex: &impl Lookup, e: &Instance) -> Option<(f64, u64)> {
     let factor = declared(e, "CONVERSION_BASED_UNIT")?.get(1)?;
     measure(ex, factor.as_ref_id()?)
 }
 
-/// The size of unit `#id` as the file states it: how many millimetres, radians or grams, by the
+/// The size of unit `e` as the file states it: how many millimetres, radians or grams, by the
 /// base it is stated in. That is an `SI_UNIT` of one of the three with a prefix STEP defines or
 /// none, or a `CONVERSION_BASED_UNIT` of a unit with a stated size, each as a simple or a complex
 /// instance. `None` for any other unit, one whose type does not fit the base (a length in
@@ -402,14 +404,16 @@ fn conversion(ex: &Exchange, e: &Instance) -> Option<(f64, u64)> {
 ///
 /// Every reader takes a unit's size from here ([`unit_factor`], [`length_mm`], [`grams`]), so that
 /// the geometry, the PMI, the validation properties and the materials of a file agree.
-fn stated(ex: &Exchange, id: u64, depth: usize) -> Option<(Base, f64)> {
-    let e = ex.get(id).filter(|_| depth <= MAX_CONVERSION_DEPTH)?;
+fn stated(ex: &impl Lookup, e: &Instance, depth: usize) -> Option<(Base, f64)> {
+    if depth > MAX_CONVERSION_DEPTH {
+        return None;
+    }
     let (base, f) = if let Some(si) = declared(e, "SI_UNIT") {
         let base = Base::of(si)?;
         (base, si_prefix(si.first())? * base.size())
     } else {
         let (value, of) = conversion(ex, e)?;
-        let (base, f) = stated(ex, of, depth + 1)?;
+        let (base, f) = stated(ex, ex.instance(of)?, depth + 1)?;
         (base, value * f)
     };
     (size(f) && base.fits(e)).then_some((base, f))
@@ -433,21 +437,19 @@ fn typed_kind(e: &Instance) -> Option<UnitKind> {
     }
 }
 
-/// What unit `#id` measures: by its type, or, where it has none that says it, by its SI unit or
+/// What unit `e` measures: by its type, or, where it has none that says it, by its SI unit or
 /// that of the unit it is converted from. That holds whether or not its size reads.
-fn kind_of(ex: &Exchange, id: u64) -> UnitKind {
-    let mut next = Some(id);
+fn kind_of(ex: &impl Lookup, e: &Instance) -> UnitKind {
+    let mut next = Some(e);
     for _ in 0..=MAX_CONVERSION_DEPTH {
-        let Some(e) = next.and_then(|id| ex.get(id)) else {
-            break;
-        };
+        let Some(e) = next else { break };
         if let Some(kind) = typed_kind(e) {
             return kind;
         }
         if let Some(si) = declared(e, "SI_UNIT") {
             return Base::of(si).map_or(UnitKind::Other, Base::kind);
         }
-        next = conversion(ex, e).map(|(_, of)| of);
+        next = conversion(ex, e).and_then(|(_, of)| ex.instance(of));
     }
     UnitKind::Other
 }
@@ -458,32 +460,39 @@ fn kind_of(ex: &Exchange, id: u64) -> UnitKind {
 /// another base (one that is not its kind's included) or with a prefix STEP does not define, a
 /// unit with neither an `SI_UNIT` nor a `CONVERSION_BASED_UNIT` record, a conversion of any of
 /// these, or one whose measure cannot be read or is not finite and positive.
-pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
-    let kind = kind_of(ex, id);
-    let factor = match kind {
-        UnitKind::Length | UnitKind::Angle => stated(ex, id, 0)?.1,
-        UnitKind::Other => unread_factor(ex, id, 0)?,
-    };
-    Some((kind, factor))
+pub fn unit_factor(ex: &impl Lookup, id: u64) -> Option<(UnitKind, f64)> {
+    let e = ex.instance(id)?;
+    let kind = kind_of(ex, e);
+    Some((kind, factor(ex, e, kind)?))
+}
+
+/// The size [`unit_factor`] gives unit `e`, which measures `kind`.
+fn factor(ex: &impl Lookup, e: &Instance, kind: UnitKind) -> Option<f64> {
+    match kind {
+        UnitKind::Length | UnitKind::Angle => stated(ex, e, 0).map(|(_, f)| f),
+        UnitKind::Other => unread_factor(ex, e, 0),
+    }
 }
 
 /// The factor of a unit that is neither a length nor a plane angle, as the pin has it.
-fn unread_factor(ex: &Exchange, id: u64, depth: usize) -> Option<f64> {
-    let e = ex.get(id).filter(|_| depth <= MAX_CONVERSION_DEPTH)?;
+fn unread_factor(ex: &impl Lookup, e: &Instance, depth: usize) -> Option<f64> {
+    if depth > MAX_CONVERSION_DEPTH {
+        return None;
+    }
     if e.has("SI_UNIT") || !e.has("CONVERSION_BASED_UNIT") {
-        return Some(match stated(ex, id, depth) {
+        return Some(match stated(ex, e, depth) {
             Some((Base::Metre | Base::Radian, f)) => f,
             _ => 1.0,
         });
     }
     let (value, of) = conversion(ex, e)?;
-    Some(value * unread_factor(ex, of, depth + 1)?).filter(|f| size(*f))
+    Some(value * unread_factor(ex, ex.instance(of)?, depth + 1)?).filter(|f| size(*f))
 }
 
 /// The millimetres in length unit `#id`, when its size is stated ([`unit_factor`]). `None` for a
 /// unit that is not a length, or one whose size is not stated: a quantity never guesses a size.
 #[must_use]
-pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
+pub fn length_mm(ex: &impl Lookup, id: u64) -> Option<f64> {
     match unit_factor(ex, id)? {
         (UnitKind::Length, mm) => Some(mm),
         _ => None,
@@ -495,10 +504,11 @@ pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
 /// mass unit (a pound given as 0.45359237 kg). `None` for a unit that is not a mass, or one whose
 /// size cannot be read.
 #[must_use]
-pub fn grams(ex: &Exchange, id: u64) -> Option<f64> {
-    ex.get(id)
+pub fn grams(ex: &impl Lookup, id: u64) -> Option<f64> {
+    let e = ex
+        .instance(id)
         .filter(|e| e.has("MASS_UNIT") || typed_kind(e).is_none())?;
-    match stated(ex, id, 0)? {
+    match stated(ex, e, 0)? {
         (Base::Gram, g) => Some(g),
         _ => None,
     }
@@ -509,32 +519,46 @@ pub fn grams(ex: &Exchange, id: u64) -> Option<f64> {
 /// those without such a type that measure it (`SI_UNIT(*,.MILLI.,.METRE.)`), which beside one that
 /// has it are not taken for a second unit of the context.
 #[must_use]
-pub fn listed(ex: &Exchange, id: u64) -> Vec<(UnitKind, u64)> {
-    let units = ex
-        .get(id)
-        .and_then(|e| e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
+pub fn listed(ex: &impl Lookup, id: u64) -> Vec<(UnitKind, u64)> {
+    let context = ex.instance(id);
+    let units = context.map_or_else(Vec::new, |e| listed_by(ex, e));
+    units.into_iter().map(|u| (u.kind, u.id)).collect()
+}
+
+/// A length or plane angle unit a context lists.
+#[derive(Clone, Copy)]
+struct Listed<'a> {
+    kind: UnitKind,
+    id: u64,
+    unit: &'a Instance,
+}
+
+/// [`listed`], of the context `e`.
+fn listed_by<'a>(ex: &'a impl Lookup, e: &Instance) -> Vec<Listed<'a>> {
+    let units: Vec<(Listed<'a>, bool)> = e
+        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")
         .and_then(<[Param]>::first)
-        .and_then(Param::as_list);
-    let units: Vec<(UnitKind, u64, bool)> = units
+        .and_then(Param::as_list)
         .unwrap_or(&[])
         .iter()
         .filter_map(|p| {
-            let unit = p.as_ref_id()?;
-            let typed = typed_kind(ex.get(unit)?).is_some();
-            Some((kind_of(ex, unit), unit, typed))
+            let id = p.as_ref_id()?;
+            let unit = ex.instance(id)?;
+            let kind = kind_of(ex, unit);
+            Some((Listed { kind, id, unit }, typed_kind(unit).is_some()))
         })
         .collect();
-    let any_typed = |kind| units.iter().any(|&(k, _, typed)| typed && k == kind);
+    let any_typed = |kind| units.iter().any(|(u, typed)| *typed && u.kind == kind);
     let lengths = any_typed(UnitKind::Length);
     let angles = any_typed(UnitKind::Angle);
     units
         .into_iter()
-        .filter(|&(kind, _, typed)| match kind {
-            UnitKind::Length => typed || !lengths,
-            UnitKind::Angle => typed || !angles,
+        .filter(|(u, typed)| match u.kind {
+            UnitKind::Length => *typed || !lengths,
+            UnitKind::Angle => *typed || !angles,
             UnitKind::Other => false,
         })
-        .map(|(kind, unit, _)| (kind, unit))
+        .map(|(u, _)| u)
         .collect()
 }
 
@@ -550,20 +574,19 @@ pub fn listed(ex: &Exchange, id: u64) -> Vec<(UnitKind, u64)> {
 /// uncertainty is no distance tolerance, as the pin's since #23899) or of a size that does not
 /// read ([`Context::unreadable_distances`]).
 #[must_use]
-pub fn context(ex: &Exchange, id: u64) -> Context {
+pub fn context(ex: &impl Lookup, id: u64) -> Context {
     let mut c = Context::default();
-    let Some(e) = ex.get(id) else { return c };
-    let factor = |unit| unit_factor(ex, unit).map(|(_, f)| f);
-    let units = listed(ex, id);
-    for &(kind, unit) in &units {
-        let unprefixed = unprefixed_length(ex, unit);
+    let Some(e) = ex.instance(id) else { return c };
+    let units = listed_by(ex, e);
+    for &Listed { kind, id, unit } in &units {
+        let unprefixed = unprefixed_length(unit);
         if unprefixed.is_some() {
-            c.unknown_prefix = Some(unit);
+            c.unknown_prefix = Some(id);
         }
-        match (kind, factor(unit).or(unprefixed)) {
+        match (kind, factor(ex, unit, kind).or(unprefixed)) {
             (UnitKind::Length, Some(f)) => c.length.name(f),
             (UnitKind::Angle, Some(f)) => c.angle.name(f),
-            (_, None) => c.unreadable.push((kind, unit)),
+            (_, None) => c.unreadable.push((kind, id)),
             (UnitKind::Other, _) => {}
         }
     }
@@ -573,21 +596,31 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
         .and_then(Param::as_list)
     {
         for uid in unc.iter().filter_map(Param::as_ref_id) {
-            let Some(m) = ex.get(uid) else { continue };
+            let Some(m) = ex.instance(uid) else {
+                continue;
+            };
             if let Some(v) = m.params().first().and_then(Param::as_f64) {
                 let unit = m.params().get(1).and_then(Param::as_ref_id);
+                let unit = unit.map(|id| (id, ex.instance(id)));
                 // An angle or other dimension cannot describe a distance tolerance, whether or
                 // not its size reads.
-                if unit.is_some_and(|x| ex.get(x).is_some() && kind_of(ex, x) != UnitKind::Length) {
+                if let Some((_, Some(x))) = unit
+                    && kind_of(ex, x) != UnitKind::Length
+                {
                     continue;
                 }
                 // The context's own unit, if only an assumption can size it or it is read as if it
                 // had no prefix.
-                let own = |x| {
-                    units.contains(&(UnitKind::Length, x))
-                        && (c.length == Unit::Missing || unprefixed_length(ex, x).is_some())
+                let own = |id: u64, x: &Instance| {
+                    (units.iter()).any(|u| u.kind == UnitKind::Length && u.id == id)
+                        && (c.length == Unit::Missing || unprefixed_length(x).is_some())
                 };
-                match unit.map(|x| (factor(x), own(x))) {
+                let read = |(id, x): (u64, Option<&Instance>)| {
+                    x.map_or((None, false), |x| {
+                        (factor(ex, x, UnitKind::Length), own(id, x))
+                    })
+                };
+                match unit.map(read) {
                     None | Some((None, true)) => c.distances.push((v, None)),
                     Some((Some(f), _)) => c.distances.push((v, Some(f))),
                     Some((None, false)) => c.unreadable_distances.push(uid),
@@ -601,6 +634,8 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Exchange;
+    use std::cell::Cell;
     use std::f64::consts::PI;
     use std::fmt::Write as _;
 
@@ -1539,5 +1574,75 @@ mod tests {
             assert_eq!(of(simple), of(complex), "{record}");
             assert_eq!(declared(ex.get(simple).unwrap(), "NAMED_UNIT"), None);
         }
+    }
+
+    /// Looks up what the wrapped one does, and counts how often it is asked.
+    struct Counted<'a, L>(&'a L, Cell<usize>);
+
+    impl<L: Lookup> Lookup for Counted<'_, L> {
+        fn instance(&self, id: u64) -> Option<&Instance> {
+            self.1.set(self.1.get() + 1);
+            self.0.instance(id)
+        }
+    }
+
+    /// A unit is asked for once, with the factors and units it is converted from, in what the
+    /// caller has: the exchange, or its list in id order, which is as quick in a file of many DATA
+    /// sections. One whose type does not say what it measures is followed twice.
+    #[test]
+    fn a_unit_asks_for_as_few_instances_in_many_sections_as_in_one() {
+        const N: usize = 500;
+        let fillers: String = (0..N).map(|k| format!("#{}=X();", 1000 + k)).collect();
+        // The units come last, the ones they are converted from after them.
+        let data = format!(
+            "{fillers}#100=(GEOMETRIC_REPRESENTATION_CONTEXT(3)\
+             GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#101))GLOBAL_UNIT_ASSIGNED_CONTEXT((#21,#2,#3))\
+             REPRESENTATION_CONTEXT('',''));\
+             #101=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),#1,'','');\
+             #41=(CONVERSION_BASED_UNIT('POUND',#40)MASS_UNIT()NAMED_UNIT(*));\
+             #40=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(0.5),#5);\
+             #5=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.));\
+             #31=CONVERSION_BASED_UNIT(*,'INCH',#30);\
+             #30=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.54),#4);\
+             #4=SI_UNIT(*,.CENTI.,.METRE.);\
+             #21=(CONVERSION_BASED_UNIT('FOOT',#20)LENGTH_UNIT()NAMED_UNIT(*));\
+             #20=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#11);\
+             #11=(CONVERSION_BASED_UNIT('INCH',#10)LENGTH_UNIT()NAMED_UNIT(*));\
+             #10=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);{MM}"
+        );
+        let one = parse(&data);
+        let many = parse(&data.replace(";#", ";\nENDSEC;\nDATA;\n#"));
+        assert_eq!((one.sections.len(), many.sections.len()), (1, N + 15));
+        let length = |mm| Some((UnitKind::Length, mm));
+        // Each unit, its size and how many instances are asked for.
+        let units = [
+            (1, length(1.0), 1),
+            (11, length(25.4), 3),
+            (21, length(12.0 * 25.4), 5),
+            (4, length(1e-2 * 1000.0), 1),
+            (31, length(2.54 * (1e-2 * 1000.0)), 5),
+            (3, Some((UnitKind::Other, 1.0)), 1),
+            (999, None, 1),
+        ];
+        fn check(ex: &impl Lookup, units: &[(u64, Option<(UnitKind, f64)>, usize)]) {
+            let asked = Counted(ex, Cell::new(0));
+            for &(id, size, asks) in units {
+                assert_eq!(unit_factor(&asked, id), size, "#{id}");
+                assert_eq!(asked.1.take(), asks, "#{id}");
+            }
+            assert_eq!((grams(&asked, 41), asked.1.take()), (Some(500.0), 3));
+            // The context, its three units with the four instances the foot is converted from, the
+            // uncertainty and its unit.
+            let c = context(&asked, 100);
+            assert_eq!(asked.1.take(), 1 + 3 + 4 + 2);
+            assert_eq!(units_of(&c).len, 12.0 * 25.4);
+            assert_eq!(c.uncertainty(1.0).largest, Some(0.01));
+            assert_eq!(listed(&asked, 100).len(), 2);
+            assert_eq!(asked.1.take(), 1 + 3);
+        }
+        check(&one, &units);
+        check(&one.in_id_order(), &units);
+        check(&many, &units);
+        check(&many.in_id_order(), &units);
     }
 }

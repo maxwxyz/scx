@@ -7,7 +7,7 @@
 //! ([`MissingUnits`], [`UnitsFault`]), and keeps [`Uncertainty::Absent`] for a context that
 //! states none.
 
-use scx_p21::Exchange;
+use scx_p21::Lookup;
 pub use scx_p21::units::{MissingUnits, UnitsFault};
 use scx_p21::units::{UnitKind, Units, context};
 
@@ -50,7 +50,7 @@ pub struct Resolved {
 /// # Errors
 /// [`UnitsFault`]: a unit missing and not assumed, or two different units of one kind.
 pub fn resolve(
-    ex: &Exchange,
+    ex: &impl Lookup,
     context_id: Option<u64>,
     assume: Option<Units>,
 ) -> Result<Resolved, UnitsFault> {
@@ -67,7 +67,7 @@ pub(crate) struct Unreadable {
 
 /// [`resolve`], with what it could not read.
 pub(crate) fn resolve_noting(
-    ex: &Exchange,
+    ex: &impl Lookup,
     context_id: Option<u64>,
     assume: Option<Units>,
 ) -> Result<(Resolved, Unreadable), UnitsFault> {
