@@ -8631,3 +8631,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): with the block 255.221267 at 11 and 233.164800 at 12; without it 42.933333 and 46.933333. At 10 it is right (500) on both. It carries the turned side on through the part as a wall over the face, and keeps all the chamfer would take behind it.
 - scx took 10.933333 and 11.933333 with the block until PF8833, and was wrong at exactly 10 as well; both are now right.
 - Row: PF8833. Evidence: crates/scx-blend/tests/side_trim.rs.
+
+### `split-rim-loses-its-far-edge`
+
+**A rim picked in two pieces is chamfered past the boss's foot that the same rim in one piece keeps.**
+- Input: a disc of radius 20 and height 10 under a coaxial boss of 17, 5 or 1 high; the disc's rim split at two points and both pieces chamfered 4, edges to be kept (the default).
+- Truth: the body is the same however its circle is divided, so the foot stays (Brett, D134): `2 pi 4 (30 - 1.5)` = 716.283125 mm3.
+- solidcore (pin d917cbe37f, every fix on, run): the whole rim 716.283125; in two pieces 885.929128, past the foot, with no notice. It keeps edges for a request of one edge alone (`edges.len() == 1`) and takes out
+  a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
+- scx did the same until PF9244; now 716.283125 for both.
+- Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.

@@ -48,6 +48,20 @@
 //! edge). The pin keeps the split for chamfers (two cone faces, the same volume): docs/12
 //! `split-ruling-chamfer-one-cone-face`. Any other chamfer keeps the body as given.
 //!
+//! **A picked run split into pieces** (rows `PF9244`, `PF9245`, [`at_far_edges`]). Which edge a
+//! blend keeps is a matter of the shape, never of how a line or circle is divided, and the rules
+//! for a face's far edge are read on one picked edge ([`crate::outline`]). So where a blend comes
+//! to a far edge beside such a run or passes it, the run is made one edge before anything counts
+//! the picks: each vertex where two picks of one size and section meet and nothing else of the
+//! solid does goes, with the splits of one surface that end there, for chamfers of every kind
+//! too and also where the arcs of one circle are written as several records ([`circles_held`]). A
+//! run that closes on itself is joined under either option. An open one is only where edges are
+//! to be kept and it ends as one that keeps them does ([`crate::outline::ends_as_one_kept`]): any
+//! other rolls past the same in its pieces, and a whole arc that runs on into straight sides may be
+//! refused, or come out unsound, where its pieces build. A chamfer keeps no outer edge, so its
+//! pieces stay there. A vertex that a setback, a corner's style or a turn's rule names is the
+//! caller's, and stays. Elsewhere the body is left to the rules above.
+//!
 //! **Beside the seam steps** ([`crate::seam_pieces`]). This one takes out edges between two
 //! faces on one surface, and runs first. The other two turn the own seam of a closed face,
 //! which no merge can take out: one off a chain it splits, before the blend, the other off an
@@ -73,7 +87,7 @@ use scx_surface::certificate::{Analytic, Proof, on_analytic};
 
 use crate::corner::{BlendOptions, EdgeTurn};
 use crate::plan::BlendAsk;
-use crate::{Chamfer, Size};
+use crate::{Chamfer, InsertError, Size};
 
 /// The pieces and points one spline face's proof and its pcurves may take.
 pub(crate) const BUDGET: u64 = 1 << 20;
@@ -145,21 +159,7 @@ pub(crate) fn out(
         if free.is_empty() {
             return None;
         }
-        let kept: BTreeSet<EdgeId> = body
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|e| !free.contains(e))
-            .collect();
-        let mut draft = body.edit();
-        let beside: BTreeSet<FaceId> = free
-            .iter()
-            .filter_map(|e| body.edge(*e))
-            .flat_map(|e| e.fins().map(|f| f.face))
-            .collect();
-        for (face, cover) in covers.0.iter().filter(|(f, _)| beside.contains(f)) {
-            put(&mut draft, *face, cover, &mut Budget::new(BUDGET), cx)?;
-        }
-        draft.merge_faces(&kept, cx.doc).ok()?;
+        let draft = without(body, &free, &covers, cx)?;
         let held: Vec<VertexId> = at
             .iter()
             .copied()
@@ -170,13 +170,179 @@ pub(crate) fn out(
             })
             .collect();
         if held.is_empty() {
-            return joined(draft, asks, &opts.edge_turns, &at, cx).filter(|c| c.one_size);
+            return joined(draft, asks, &opts.edge_turns, (&at, true), cx).filter(|c| c.one_size);
         }
         for v in held {
             at.remove(&v);
         }
     }
     None
+}
+
+/// [`Clean`] for `asks` on `body` where a run of picks split into pieces comes to a face's
+/// far edge or passes it (rows `PF9244`, `PF9245`, module docs); `None` where no two picks meet, none
+/// reaches one, or no vertex goes.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: the ends of the picks; where two meet at a vertex, `foot_beside` for each pick there up to
+// the first that reaches a far edge; where one does, one edit of the body
+pub(crate) fn at_far_edges(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Clean>, InsertError> {
+    let mut ends: BTreeMap<VertexId, Vec<(EdgeId, usize)>> = BTreeMap::new();
+    for (i, ask) in asks.iter().enumerate() {
+        for &e in &ask.edges {
+            for v in body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec()) {
+                ends.entry(v).or_default().push((e, i));
+            }
+        }
+    }
+    let named = |v: VertexId, e: EdgeId| {
+        opts.corner_at.iter().any(|c| c.vertex == v)
+            || opts.edge_turns.iter().any(|t| t.vertex == Some(v))
+            || opts
+                .setbacks
+                .iter()
+                .any(|s| s.vertex == Some(v) || s.vertex.is_none() && s.edge == e)
+    };
+    ends.retain(|&v, at| {
+        matches!(at.as_slice(), &[(e, i), (o, j)] if e != o
+            && matches!((asks.get(i), asks.get(j)), (Some(a), Some(b))
+                if a.size == b.size && a.section == b.section)
+            && !named(v, e)
+            && !named(v, o)
+            && crate::outline::one_curve(body, e, o))
+    });
+    let mut at: BTreeSet<VertexId> = BTreeSet::new();
+    let mut left: BTreeSet<VertexId> = ends.keys().copied().collect();
+    while let Some(v) = left.pop_first() {
+        let run = Run::of(body, v, &ends, &mut left);
+        let whole = match run.ends {
+            None => true,
+            // an open run on its own: one that keeps its far edge asks for it, any other is
+            // built in its pieces as it is whole
+            Some(ends) => {
+                opts.edge_overflow != crate::EdgeOverflow::RollPast
+                    && crate::outline::ends_as_one_kept(body, ends, cx.promotes())
+            }
+        };
+        if !whole {
+            continue;
+        }
+        for (e, i) in run.pieces {
+            if let Some(ask) = asks.get(i)
+                && crate::outline::reaches_far_edge(body, ask, e, budget, cx.stop)?
+            {
+                at.extend(run.at);
+                break;
+            }
+        }
+    }
+    if at.is_empty() {
+        return Ok(None);
+    }
+    let picks: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut covers = Covers::default();
+    let splits: BTreeMap<VertexId, Option<Vec<EdgeId>>> = at
+        .iter()
+        .map(|&v| (v, splits_at(body, v, &picks, false, &mut covers, cx)))
+        .collect();
+    let at: BTreeSet<VertexId> = splits
+        .iter()
+        .filter(|(_, s)| s.is_some())
+        .map(|(v, _)| *v)
+        .collect();
+    let free = free_at(body, &splits, &at);
+    Ok(without(body, &free, &covers, cx)
+        .and_then(|draft| joined(draft, asks, &opts.edge_turns, (&at, false), cx))
+        .filter(|c| c.body.edges().len() < body.edges().len())
+        .map(|mut c| {
+            // a chamfer's first face, where it went into another
+            for a in &mut c.asks {
+                if let Size::Chamfer(chamfer) = a.size {
+                    a.size = Size::Chamfer(
+                        chamfer
+                            .with_along(|f| c.changes.faces.kept(f).first().copied().unwrap_or(f)),
+                    );
+                }
+            }
+            c
+        }))
+}
+
+/// The pieces of one line or circle picked one after another.
+struct Run {
+    /// Each with the place of its ask.
+    pieces: BTreeSet<(EdgeId, usize)>,
+    /// The vertices between them.
+    at: BTreeSet<VertexId>,
+    /// The two pieces it ends with and where; `None` where it closes on itself.
+    ends: Option<[(EdgeId, VertexId); 2]>,
+}
+
+impl Run {
+    /// The run through `v`, `between` the two pieces that meet at each vertex of such a run; its
+    /// vertices are taken out of `left`.
+    fn of(
+        body: &Brep,
+        v: VertexId,
+        between: &BTreeMap<VertexId, Vec<(EdgeId, usize)>>,
+        left: &mut BTreeSet<VertexId>,
+    ) -> Self {
+        let (mut pieces, mut at) = (BTreeSet::new(), BTreeSet::from([v]));
+        let mut ends = Vec::new();
+        let mut next = vec![v];
+        while let Some(v) = next.pop() {
+            left.remove(&v);
+            for &(e, i) in between.get(&v).into_iter().flatten() {
+                if !pieces.insert((e, i)) {
+                    continue;
+                }
+                for w in body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec()) {
+                    if !between.contains_key(&w) {
+                        ends.push((e, w));
+                    } else if at.insert(w) {
+                        next.push(w);
+                    }
+                }
+            }
+        }
+        Self {
+            pieces,
+            at,
+            ends: <[_; 2]>::try_from(ends).ok(),
+        }
+    }
+}
+
+/// `body` in edit with the splits `free` gone, the faces beside them put on the surfaces that
+/// cover them; `None` where a face does not go on one or a merge fails.
+fn without(body: &Brep, free: &BTreeSet<EdgeId>, covers: &Covers, cx: &Cx<'_>) -> Option<Draft> {
+    let mut draft = body.edit();
+    if free.is_empty() {
+        return Some(draft);
+    }
+    let kept: BTreeSet<EdgeId> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| !free.contains(e))
+        .collect();
+    let beside: BTreeSet<FaceId> = free
+        .iter()
+        .filter_map(|e| body.edge(*e))
+        .flat_map(|e| e.fins().map(|f| f.face))
+        .collect();
+    for (face, cover) in covers.0.iter().filter(|(f, _)| beside.contains(f)) {
+        put(&mut draft, *face, cover, &mut Budget::new(BUDGET), cx)?;
+    }
+    draft.merge_faces(&kept, cx.doc).ok()?;
+    Some(draft)
 }
 
 /// Whether the asked edges at `v` are two collinear pieces of one line, to the records'
@@ -565,18 +731,23 @@ fn free_at(
 }
 
 /// `draft` with the vertices `at` gone that its merges left redundant, finished, and `asks` on
-/// it; `None` where asked edges are joined that are not all of one size and section.
+/// it; `None` where asked edges are joined that are not all of one size and section. Where `hold`,
+/// the arcs of one circle written as several records stay apart ([`circles_held`]).
 fn joined(
     mut draft: Draft,
     asks: &[BlendAsk],
     turns: &[EdgeTurn],
-    at: &BTreeSet<VertexId>,
+    (at, hold): (&BTreeSet<VertexId>, bool),
     cx: &Cx<'_>,
 ) -> Option<Clean> {
     let none = BTreeSet::new();
     let mut gone: BTreeSet<EdgeId> = BTreeSet::new();
     let mut turns = turns.to_vec();
-    let held = circles_held(&draft, at);
+    let held = if hold {
+        circles_held(&draft, at)
+    } else {
+        BTreeSet::new()
+    };
     for &v in at {
         if held.contains(&v) {
             continue;
@@ -744,7 +915,7 @@ pub(crate) fn beside(
         .filter(|e| !splits.contains(e))
         .collect();
     draft.merge_faces(&kept, cx.doc).ok()?;
-    let c = joined(draft, asks, turns, &at, cx)?;
+    let c = joined(draft, asks, turns, (&at, true), cx)?;
     (c.body.edges().len() < before && c.asks.len() == asks.len()).then_some(c)
 }
 

@@ -574,6 +574,7 @@ mod spline_prism_rim;
 mod spline_three_face_corner;
 mod split_disc_edge;
 mod split_invariance;
+mod split_rim;
 mod split_seam;
 mod split_slant_rim;
 mod spring_on_face;

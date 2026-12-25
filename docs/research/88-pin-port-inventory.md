@@ -167186,3 +167186,25 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+### PF9244 and PF9245 as built (12-25)
+
+**A rim picked in pieces is one rim wherever its blend comes to a far edge.** A disc of 20 under a boss of 17, its rim in two pieces: a chamfer of 4 ran past the foot (885.929128) where the whole rim keeps it (716.283125). A low boss's
+or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`) where the whole one builds.
+
+- Which edge is kept was decided by the number of edges asked (`insert::ordinary`), and each piece was then an open arc with no end face. `own_splits::at_far_edges` now runs before anything counts them: where two picks of one size and
+  section meet at a vertex with nothing else of the solid there, and one of them comes to a far edge of a face beside it or passes it (`outline::reaches_far_edge`), the pieces are joined, with the splits of one surface that end there. The
+  blend is made on that body and its changes are composed with the join's. A vertex a setback, a corner's style or a turn's rule names stays.
+- Joined only where it decides something: a run that closes on itself, under either option, and an open one where edges are to be kept and it ends as one that keeps them does (`outline::ends_as_one_kept`). A chamfer keeps no outer edge, so
+  its pieces stay there. Joined everywhere, right bodies were lost: a whole arc that runs on into straight sides is refused in Sample when chamfered past the foot, and has a finding at Full when the blend just comes to it, where its pieces
+  build; and a plate's rim as nets with promotion off is refused whole and builds in pieces.
+- Not joined: a round as wide as the flat end the rim goes round, that only comes to a foot. The end goes to a point, which is refused of a whole circle (`StandsStill`, `PF3263`) and built from its pieces (`PF4836`, a rod's
+  quarter ball).
+- Changed with it: a tube's rim in arcs under a circular round that comes within the zone of its other rim leaves that rim's own vertices all standing, as beside a whole rim (`rim_full_width`).
+- The foot itself in pieces: `keep_features` read each arc as standing in the rim's band and blended the disc without its boss. A loop that is one circle in pieces is now read as that circle.
+- Pin: the same fault (docs/12 `split-rim-loses-its-far-edge`). It joins a split between picks only where another edge ends there; scx does so at a plain vertex too, at a far edge only, so a chamfer that stays inside
+  its side keeps the pieces it had.
+- One piece picked alone is read as before: it is an open arc.
+- On nets, a blend that stays inside its side is still fitted piece by piece: the same body to 6e-5 of what it takes, not to the last digit.
+- sampled: none new. retries: none. slow-downs: `foot_beside` for each pick at a vertex where two meet, up to the first that comes to a far edge, and there one edit of the body; not measured.
+- Tests: scx-blend `split_rim`.
