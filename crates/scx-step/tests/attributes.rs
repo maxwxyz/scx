@@ -2061,3 +2061,54 @@ fn a_complex_item_is_of_its_kind() {
     ];
     assert_eq!(items, expected);
 }
+
+/// A named unit that many derived units share, with a label of a mebibyte of spaces or a list as
+/// long after its name, is not looked through for each of them. Nor is a part's number that is
+/// given again.
+#[test]
+fn a_unit_that_derived_units_share_is_looked_through_in_time() {
+    let spaces = " ".repeat(1 << 20);
+    let units = [
+        format!("( CONTEXT_DEPENDENT_UNIT('{spaces}') NAMED_UNIT(*) )"),
+        format!("SI_UNIT(*,$,$,{})", vec!["$"; 1 << 20].join(",")),
+    ];
+    let many = || (1000..).step_by(10).take(SHARING);
+    for unit in units {
+        let mut entities = format!("#40={unit};\n#41=DERIVED_UNIT_ELEMENT(#40,2.);\n");
+        // Each on a part of its own, so that all are read.
+        entities.extend(many().map(|at| {
+            let item = format!(
+                "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(1.),#{})",
+                at + 6
+            );
+            attribute(at, "a", at + 7, &item)
+                + &format!(
+                    "#{}=DERIVED_UNIT((#41));\n#{}=PRODUCT_DEFINITION('','',#11,$);\n",
+                    at + 6,
+                    at + 7
+                )
+        }));
+        let read = in_time(&file(MM, &entities));
+        let unnamed = measure(Quantity::Number, 1.0, Unit::Named("?^2".into()));
+        assert_eq!(read.attributes.len(), SHARING);
+        assert!(read.attributes.iter().all(|a| a.value == unnamed));
+    }
+
+    let number = "x".repeat(1 << 22);
+    let mut entities = format!(
+        "#40=PRODUCT('{number}','','',());\n#41=PRODUCT_DEFINITION_FORMATION('','',#40);\n\
+         #42=PRODUCT_DEFINITION('','',#41,$);\n#43=REPRESENTATION('',(#44),#5);\n#44={};\n",
+        text(&number)
+    );
+    entities.extend(many().map(|at| {
+        format!(
+            "#{at}=PROPERTY_DEFINITION('part_number','',#42);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{at},#43);\n",
+            at + 1
+        )
+    }));
+    let read = in_time(&file(MM, &entities));
+    let reason = Reason::TooLong { bytes: 1 << 22 };
+    assert_eq!(read.left_out.len(), SHARING);
+    assert!(read.left_out.iter().all(|l| l.reason == reason));
+}

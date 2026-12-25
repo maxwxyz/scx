@@ -110,6 +110,9 @@ pub(super) enum Held {
     Type,
 }
 
+/// A unit's name (empty: none), or why it cannot be read.
+type UnitName = Result<Arc<str>, Reason>;
+
 /// Reads values, each unit's name and each context's units once.
 pub(super) struct Values<'a> {
     ex: &'a Exchange,
@@ -119,7 +122,9 @@ pub(super) struct Values<'a> {
     /// attributes share is kept once.
     texts: BTreeMap<(u64, Held), Arc<str>>,
     /// Each unit's name, or why it has none.
-    names: BTreeMap<u64, Result<Arc<str>, Reason>>,
+    names: BTreeMap<u64, UnitName>,
+    /// Each unit's name that it states itself ([`stated_name`]): many derived units may share one.
+    stated: BTreeMap<u64, UnitName>,
     /// The units of each representation context ([`context_units`]).
     contexts: BTreeMap<u64, BTreeMap<&'a str, Option<u64>>>,
 }
@@ -131,6 +136,7 @@ impl<'a> Values<'a> {
             text_bytes,
             texts: BTreeMap::new(),
             names: BTreeMap::new(),
+            stated: BTreeMap::new(),
             contexts: BTreeMap::new(),
         }
     }
@@ -244,10 +250,11 @@ impl<'a> Values<'a> {
     /// Unit `#id` by its name.
     fn unit(&mut self, id: u64) -> Result<Unit, Reason> {
         let (ex, most) = (self.ex, self.text_bytes);
+        let stated = &mut self.stated;
         let name = self
             .names
             .entry(id)
-            .or_insert_with(|| unit_name(ex, id, most).map(Arc::from))
+            .or_insert_with(|| unit_name(ex, id, most, stated).map(Arc::from))
             .clone()?;
         Ok(if name.is_empty() {
             Unit::Missing
@@ -491,24 +498,33 @@ fn power_of_mm(ex: &Exchange, id: u64, dimension: i32) -> Option<f64> {
 
 /// The name of unit `#id` as the file gives it ([`stated_name`]), a derived unit's without one
 /// from its elements: `kilogram metre^-3`. Empty: it has none, as a plain ratio's or one whose
-/// label is.
+/// label is. `known` keeps the names that units state themselves.
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
-fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
+fn unit_name(
+    ex: &Exchange,
+    id: u64,
+    most: usize,
+    known: &mut BTreeMap<u64, UnitName>,
+) -> Result<String, Reason> {
+    let mut stated = |id: u64| {
+        let name = known.entry(id).or_insert_with(|| {
+            let name = ex.get(id).map(|e| stated_name(e, most));
+            name.unwrap_or_else(|| Ok(String::new())).map(Arc::from)
+        });
+        name.clone()
+    };
     let Some(e) = ex.get(id) else {
         return Ok(String::new());
     };
-    let mut out = stated_name(e, most)?;
+    let mut out = stated(id)?.to_string();
     let labelled = e.has("CONTEXT_DEPENDENT_UNIT") || e.has("CONVERSION_BASED_UNIT");
     if labelled || !out.is_empty() {
         return Ok(out);
     }
     for (unit, exponent) in elements(ex, id).unwrap_or_default() {
-        let name = match ex.get(unit) {
-            Some(e) => stated_name(e, most)?,
-            None => String::new(),
-        };
+        let name = stated(unit)?;
         if !out.is_empty() {
             out.push(' ');
         }

@@ -444,8 +444,10 @@ impl<'a> Reader<'a> {
         // The part number a writer gives a second time, to say it was given
         // ([`crate::write::Part::part_number`]).
         let again = |number| {
-            value::own(said, "DESCRIPTIVE_REPRESENTATION_ITEM")
-                .is_some_and(|p| text(p, 0) == number)
+            // One past the limit is not compared for each of the properties that may share it.
+            self.values.short(number).is_ok()
+                && value::own(said, "DESCRIPTIVE_REPRESENTATION_ITEM")
+                    .is_some_and(|p| text(p, 0) == number)
         };
         if name == "part_number" && self.targets.part_number(part).is_some_and(again) {
             return;
