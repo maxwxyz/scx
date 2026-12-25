@@ -39,7 +39,7 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 7a4c192b25f3aac1d262ece8d6da4ddb15f34178:
+Run at 7e5bac51945b4eba0d9f7e3163287478546b1e03:
 
 - `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
 - `cargo test -p scx-p21`: STILL RUNNING.
@@ -81,7 +81,7 @@ On cdb62259 (twelve; seven were already covered by the maintainer's points above
 - **5051386812** (fibre of a transformed basis): fixed, point 6. `a_transformed_basis_gives_no_direction`
 - **5051386857** (sides of a base surface): fixed, point 4. `of_two_different_statements_none_is_taken`
 - **5051386861** (transformations of the further representations): fixed in cdb62259. `a_transformed_related_representation_is_said`
-- **5051386865** (several makeups of a percentage ply): fixed, point 4: `UnreadKind::Table`. `of_two_different_statements_none_is_taken`
+- **5051386865** (several makeups of a percentage ply): fixed, point 4: `UnreadKind::Table`. `two_makeups_of_a_percentage_ply_are_none`
 - **5051386869** (shares that differ): fixed, point 4. `shares_that_differ_are_said`
 - **5051386874** (several angles): fixed, point 4. `of_two_different_statements_none_is_taken`
 - **5051386882** (several measures of a shape): fixed, point 4. `of_two_different_statements_none_is_taken`
