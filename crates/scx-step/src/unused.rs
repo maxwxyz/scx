@@ -171,7 +171,8 @@ impl<'a> Group<'a> {
 }
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped
-/// and `listed` the construction geometry it gives: the named groups in the tables' order, then the other kinds by their first record; at most
+/// and `listed` the construction geometry it gives: the named groups in the tables' order,
+/// then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,

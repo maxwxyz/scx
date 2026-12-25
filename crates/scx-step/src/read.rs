@@ -366,16 +366,15 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             };
             let representation = products.representations.get(r).map(|r| r.entity);
             let context = match contexts.get(&r) {
-                Some(context) => *context,
-                None => match resolve(representation, rep.context) {
-                    Ok(context) => *contexts.entry(r).or_insert(context),
-                    // Units that do not read refuse a part's shape, not a sketch beside it.
-                    Err(_) => {
-                        no_units.push((item.entity, rep));
-                        continue;
-                    }
-                },
+                Some(context) => Ok(*context),
+                None => resolve(representation, rep.context),
             };
+            // Units that do not read refuse a part's shape (above), not a sketch beside it.
+            let Ok(context) = context else {
+                no_units.push((item.entity, rep));
+                continue;
+            };
+            contexts.insert(r, context);
             plan(
                 item.entity,
                 &item.name,

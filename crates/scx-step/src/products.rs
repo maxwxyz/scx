@@ -417,9 +417,15 @@ pub(crate) fn tree(
         .into_iter()
         .partition(|p| construction.contains(&p.representation));
     let (construction, left_out) = construction::items(&walk, ex);
-    for w in left_out {
-        reach.say(w);
-    }
+    // What the walk of bodies said already is not said again.
+    let item = |w: &ImportWarning| match w {
+        ImportWarning::MappedItemLeftOut { item, .. } => Some(*item),
+        _ => None,
+    };
+    let said: BTreeSet<u64> = reach.warnings.iter().filter_map(item).collect();
+    let new = left_out.into_iter();
+    let new = new.filter(|w| item(w).is_none_or(|i| !said.contains(&i)));
+    reach.warnings.extend(new);
     Ok((
         ProductTree {
             parts,

@@ -645,6 +645,34 @@ fn what_parts_share_is_listed_up_to_a_bound() {
 #33=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#1000);\n{chain}"
     )));
     assert_eq!(entities(&got.products.construction), [32]);
+
+    // One relationship written a thousand times over a shape that three hundred parts share.
+    let mut text = String::from(
+        "#20=SHAPE_REPRESENTATION('',(),#14);
+#31=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#32),#14);
+#32=CARTESIAN_POINT('',(1.,2.,3.));\n",
+    );
+    for k in 0..1000 {
+        text += &format!(
+            "#{}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#31);\n",
+            1000 + k
+        );
+    }
+    for id in (10_000..13_000).step_by(10) {
+        text += &format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#6,#4);
+#{}=PRODUCT_DEFINITION_SHAPE('','',#{id});
+#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#20);\n",
+            id + 1,
+            id + 2,
+            id + 1
+        );
+    }
+    let got = read_in(&file(&text));
+    let left = |w: &ImportWarning| matches!(w, ImportWarning::AssemblyLeftOut(_));
+    assert_eq!(got.report.warnings.iter().filter(|w| left(w)).count(), 1);
+    let parts = got.products.construction.len();
+    assert!((50..300).contains(&parts), "{parts}");
 }
 
 /// Each NIST file by name: the bodies it had before construction geometry was told apart, their

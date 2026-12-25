@@ -10,17 +10,20 @@
 //! A surface model or a solid among it was read as a body of the file before. Its number then,
 //! and those of the bodies about it, are kept ([`ImportedBody::number`](crate::ImportedBody)).
 
+use std::collections::BTreeSet;
+
 use scx_num::math::Affine;
-use scx_p21::product::{BodyKind, ItemKind, ProductStructure, body_kind};
+use scx_p21::error::Limit;
+use scx_p21::product::{
+    BodyKind, ItemKind, Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, ProductStructure, Transformation,
+    body_kind,
+};
 use scx_p21::{Exchange, P21Error};
 
-use crate::products::{Reach, Walk, World, composed, frame};
+use crate::products::{Reach, Walk, World, composed, frame, mapped};
 use crate::report::{ImportWarning, MappedFault};
 use crate::unused::{CURVES, SURFACES};
 use crate::{Unplaced, tessellated};
-use scx_p21::error::Limit;
-use scx_p21::product::{Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Transformation};
-use std::collections::BTreeSet;
 
 /// The most items of construction geometry listed, of all parts together: parts may share a
 /// representation, so without a bound a file could ask for the product of two of its counts.
@@ -137,6 +140,7 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         seen: BTreeSet::new(),
         reached: vec![false; ps.representations.len()],
         listed: BTreeSet::new(),
+        unmapped: BTreeSet::new(),
         part: None,
         reach: Reach::default(),
     };
@@ -189,6 +193,8 @@ struct List<'a, 'w> {
     reached: Vec<bool>,
     /// The items listed for the part, each through its mapped items.
     listed: BTreeSet<(u64, Vec<u64>)>,
+    /// The mapped items said to be left out.
+    unmapped: BTreeSet<u64>,
     part: Option<usize>,
     reach: Reach,
 }
@@ -203,7 +209,7 @@ impl List<'_, '_> {
     /// Whether the walk goes into `rep`: not a second time the same way, not too deep, and not
     /// past what one read walks.
     fn enters(&mut self, rep: usize, via: &[u64]) -> bool {
-        if self.reach.full || !self.seen.insert((rep, via.to_vec())) {
+        if self.reach.full {
             return false;
         }
         let id = self
@@ -212,23 +218,44 @@ impl List<'_, '_> {
             .representations
             .get(rep)
             .map_or(0, |r| r.entity);
-        if via.len() > MAX_ASSEMBLY_DEPTH {
-            let limit = MAX_ASSEMBLY_DEPTH;
-            self.reach.say(left_out(Limit::TooDeep { id, limit }));
+        if !self.seen.insert((rep, via.to_vec())) {
+            self.visits(id);
             return false;
         }
-        self.reach.visits += 1;
-        if self.reach.visits > MAX_VISITS {
-            self.reach.full = true;
-            let limit = MAX_VISITS;
-            self.reach
-                .say(left_out(Limit::TooManyInstances { id, limit }));
+        if via.len() > MAX_ASSEMBLY_DEPTH {
+            let limit = MAX_ASSEMBLY_DEPTH;
+            let error = P21Error::from(Limit::TooDeep { id, limit });
+            self.reach.say(left_out(error));
+            return false;
+        }
+        if !self.visits(id) {
             return false;
         }
         if let Some(reached) = self.reached.get_mut(rep) {
             *reached = true;
         }
         true
+    }
+
+    /// Counts one more look at something of `id` that lists nothing new; `false` past
+    /// [`MAX_VISITS`], after which nothing more is walked.
+    fn visits(&mut self, id: u64) -> bool {
+        self.reach.visits += 1;
+        if self.reach.visits > MAX_VISITS {
+            self.reach.full = true;
+            let limit = MAX_VISITS;
+            let error = P21Error::from(Limit::TooManyInstances { id, limit });
+            self.reach.warnings.push(left_out(error));
+        }
+        !self.reach.full
+    }
+
+    /// Says, once, that the mapped item `item` is left out.
+    fn unmapped(&mut self, item: u64, why: MappedFault) {
+        if self.unmapped.insert(item) {
+            let said = ImportWarning::MappedItemLeftOut { item, why };
+            self.reach.warnings.push(said);
+        }
     }
 
     /// The construction geometry tied to `rep`, one of the part's own shape placed by `world`,
@@ -239,6 +266,9 @@ impl List<'_, '_> {
         }
         self.tied(rep, world, via);
         for k in 0..self.maps.get(rep).map_or(0, Vec::len) {
+            if self.reach.full {
+                return;
+            }
             let at = self.maps.get(rep).and_then(|m| m.get(k));
             if let Some(&at) = at {
                 self.mapped(rep, at, world, via, false);
@@ -275,12 +305,14 @@ impl List<'_, '_> {
             }
             match &item.kind {
                 ItemKind::Mapped { .. } => self.mapped(rep, k, world, via, true),
-                ItemKind::Unread(why) => self.reach.say(ImportWarning::MappedItemLeftOut {
-                    item: item.entity,
-                    why: MappedFault::Unread(why.clone()),
-                }),
+                ItemKind::Unread(why) => {
+                    if self.visits(r.entity) && !self.unmapped.contains(&item.entity) {
+                        self.unmapped(item.entity, MappedFault::Unread(why.clone()));
+                    }
+                }
                 _ => {
                     if !self.listed.insert((item.entity, via.clone())) {
+                        self.visits(r.entity);
                         continue;
                     }
                     if self.out.len() >= MAX_CONSTRUCTION {
@@ -309,6 +341,9 @@ impl List<'_, '_> {
     /// The representations of construction geometry tied to `rep`, of a part's own shape.
     fn tied(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
         for k in 0..self.ties.get(rep).map_or(0, Vec::len) {
+            if self.reach.full {
+                return;
+            }
             let tie = self.ties.get(rep).and_then(|t| t.get(k));
             if let Some(&(to, link)) = tie {
                 self.construction(to, &tie_placement(world, link, to), via);
@@ -327,12 +362,9 @@ impl List<'_, '_> {
         }) else {
             return;
         };
-        let Some(world) = crate::products::mapped(world, target, &map.origin, entity) else {
-            if listed {
-                self.reach.say(ImportWarning::MappedItemLeftOut {
-                    item: entity,
-                    why: MappedFault::NotFinite,
-                });
+        let Some(world) = mapped(world, target, &map.origin, entity) else {
+            if listed && self.visits(entity) {
+                self.unmapped(entity, MappedFault::NotFinite);
             }
             return;
         };
@@ -386,6 +418,6 @@ fn tie_placement(world: &World, link: &Link, to: usize) -> World {
     )
 }
 
-fn left_out(limit: Limit) -> ImportWarning {
-    ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(limit)))
+fn left_out(error: P21Error) -> ImportWarning {
+    ImportWarning::AssemblyLeftOut(Box::new(error))
 }
