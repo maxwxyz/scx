@@ -1659,28 +1659,22 @@ fn a_nearly_round_spindle_pin_end_in_halves_imports_whole() {
     near(sheet_area(&b), a);
 }
 
-/// [`a_nearly_round_spindle_pin_end_in_halves_imports_whole`]'s file with one number changed, as
-/// a fuzz run changed it: a vertex pi mm off its edges, on a pin 0.35 mm in radius. The gap there
-/// may hold more than the pin's whole volume, so no refinement decides the shell's sign. The
-/// import says so by name, for no more than a few times the work of the whole file (it refined to
-/// the cap of 131,072 cells, 21.7 million units and 25 s).
-#[test]
-fn a_vertex_far_off_its_edges_is_undecided_in_little_work() {
-    let whole = include_str!("data/spindle_pin_end_in_halves.step");
-    let work = |text: &str| {
-        let ex = parse(text).unwrap().exchange;
-        let doc = Document::default();
-        let mut plain = PlainCx::new();
-        let got = import(&ex, &ReadOptions::default(), &mut plain.cx(&doc)).unwrap();
-        (got, plain.charged())
-    };
-    let (got, sound) = work(whole);
-    assert_eq!(got.built.len(), 1);
+/// The work a file's import takes, and what it gives.
+fn worked(text: &str) -> (Import, u64) {
+    let ex = parse(text).unwrap().exchange;
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let got = import(&ex, &ReadOptions::default(), &mut plain.cx(&doc)).unwrap();
+    (got, plain.charged())
+}
 
-    let point = "#15=CARTESIAN_POINT('',(0.3500000000000000,0.,0.));";
-    assert!(whole.contains(point));
-    let off = "#15=CARTESIAN_POINT('',(0.3500000000000000,3.141592653589793,0.));";
-    let (got, spent) = work(&whole.replace(point, off));
+/// The file `whole` with its text `from` made `to`: its one body is refused, its shell's sign
+/// undecided, for at most `times` the work of the whole file.
+fn undecided_in_little_work(whole: &str, from: &str, to: &str, times: u64) {
+    let (got, sound) = worked(whole);
+    assert_eq!(got.built.len(), 1);
+    assert_eq!(whole.matches(from).count(), 1);
+    let (got, spent) = worked(&whole.replace(from, to));
     assert!(got.built.is_empty());
     let [unbuilt] = &got.unbuilt[..] else {
         panic!("one body, refused: {:?}", got.unbuilt);
@@ -1689,12 +1683,40 @@ fn a_vertex_far_off_its_edges_is_undecided_in_little_work() {
         matches!(
             unbuilt.why,
             BuildError::Mass {
-                shell: 64,
-                cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. })
+                cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+                ..
             }
         ),
         "{:?}",
         unbuilt.why
     );
-    assert!(spent <= 3 * sound, "{spent} against {sound}");
+    assert!(spent <= times * sound, "{spent} against {sound}");
+}
+
+/// [`a_nearly_round_spindle_pin_end_in_halves_imports_whole`]'s file with one number changed, as
+/// a fuzz run changed it: a vertex pi mm off its edges, on a pin 0.35 mm in radius. The gap there
+/// may hold more than the pin's whole volume, so no refinement decides the shell's sign, and
+/// the import says so at once (it refined to the cap of 131,072 cells: 21.7 million units, 25 s).
+#[test]
+fn a_vertex_far_off_its_edges_leaves_the_sign_undecided_in_little_work() {
+    undecided_in_little_work(
+        include_str!("data/spindle_pin_end_in_halves.step"),
+        "(0.3500000000000000,0.,0.)",
+        "(0.3500000000000000,3.141592653589793,0.)",
+        3,
+    );
+}
+
+/// A torus written as a patch and the rest, one control point of an edge moved 0.1 mm: both
+/// faces read as the same patch, one on the other, and bound nothing. The enclosure closes in on
+/// zero and never leaves it; the import stops once it is thinner than the resolution, not at
+/// the cell cap (7.4 million units, 8.5 s).
+#[test]
+fn a_shell_folded_onto_itself_leaves_the_sign_undecided_in_little_work() {
+    undecided_in_little_work(
+        include_str!("data/b19_torus_patch_and_rest.step"),
+        "(14.099182298059022,0.0,-0.19462303039488116)",
+        "(14.099182298059022,0.1,-0.19462303039488116)",
+        40,
+    );
 }
