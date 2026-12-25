@@ -33,6 +33,7 @@ A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named
 - The surfaces of a `GEOMETRIC_SET` are not read. Such a set is still reported, though its curves come back.
 - A set in a construction sketch stays an item of the construction geometry, with id and placement.
 - `OFFSET_CURVE_3D`, a trimmed composite curve, `POINT_ON_CURVE` and the like are in `left_out`.
+- The edges of bodies have the first finding's fault too, on main as here: an `EDGE_CURVE` on a `TRIMMED_CURVE` with `sense_agreement` `.F.` is built on the other arc. This PR does not change how bodies are built.
 - A face-based model no representation lists is reported, not read.
 - The writer writes no free curves. `docs/api` is not regenerated.
 
@@ -53,15 +54,22 @@ Codex reported them on #494 at a02465ad. Both apply. They are fixed here, as #49
 
 This lifts the limit #494 names for a sketch tied to no part that maps another one.
 
+## Review findings at beaad5f9
+
+Both apply and are fixed. Each has a test that fails without its fix.
+
+- **5054255131** (an edge on a `TRIMMED_CURVE` that runs against its basis came back as the other arc): Fixed in dcbb004f: the sense of every trimmed curve down to the basis, also through surface curves and replicas, is combined with the edge's `same_sense`. Test `an_edge_on_a_turned_trimmed_curve_is_the_trimmed_arc`.
+- **5054255134** (a composite curve too deep in one curve was missing where the set lists it by itself): Fixed in 11ae3baf: a depth fault belongs to the way and is not kept for the curve. What is followed again counts against the bound of 1,000,000 again. Test `a_curve_too_deep_in_one_is_made_by_itself`, which checks that bound too.
+
 ## Checks
 
-At beaad5f9, with the NIST files present:
+At e4a8c684, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1034 passed, 0 failed, 11 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1036 passed, 0 failed, 11 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
-- Bodies, placements and warnings of the 33 NIST files: the same as before these two fixes.
+- Bodies, placements and warnings of the 33 NIST files: the same as at beaad5f9.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: beaad5f96f187ba827cf5abfc2dd1ded3803d410
+final: e4a8c6848be4372e74290d2e1cd2ed43d35627ce
