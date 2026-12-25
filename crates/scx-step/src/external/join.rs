@@ -22,10 +22,12 @@
 //!   shape ([`ExternalFile::defines_shape`]), else the first.
 //!
 //! What cannot be joined is left out and said, never the whole assembly: a file that was not
-//! read, files that name each other, more files inside files than [`MAX_ASSEMBLY_DEPTH`], and
+//! read, files that name each other, more files inside files, or more levels of components across
+//! all of them, than [`MAX_ASSEMBLY_DEPTH`], and
 //! what passes the limits a single file's tree has ([`MAX_VISITS`], [`MAX_PLACED`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_num::math::Affine;
 use scx_p21::product::{MAX_ASSEMBLY_DEPTH, MAX_VISITS};
@@ -141,6 +143,12 @@ pub enum JoinWarning {
         /// The file.
         file: usize,
     },
+    /// The part would stand more than [`MAX_ASSEMBLY_DEPTH`] levels below the top, counted
+    /// across the files: it and what is below it are left out there, as in one file.
+    ComponentTooDeep {
+        /// The part.
+        part: In,
+    },
     /// The file has no product.
     NoProduct {
         /// The part that names it.
@@ -193,6 +201,9 @@ pub fn join_with(
         which,
         indexed: BTreeMap::new(),
         chosen: BTreeMap::new(),
+        cut: BTreeMap::new(),
+        too_deep: BTreeSet::new(),
+        levels: Vec::new(),
         said: BTreeSet::new(),
         full: false,
         out: Joined::default(),
@@ -286,7 +297,10 @@ impl Place {
 /// A file's tree by instance.
 struct Index<'a> {
     /// Each top-level instance with everything below it, in the tree's order.
-    below: BTreeMap<usize, Vec<usize>>,
+    below: BTreeMap<usize, Rc<Vec<usize>>>,
+    /// How far each instance is below its top-level one, and how far the lowest is.
+    levels: Vec<usize>,
+    height: BTreeMap<usize, usize>,
     /// The bodies of each instance (indices into [`ProductTree::placed`]).
     bodies: Vec<Vec<usize>>,
     /// Whether each instance has a component.
@@ -304,6 +318,8 @@ impl<'a> Index<'a> {
         let mut below: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         let mut root_of: Vec<Option<usize>> = Vec::with_capacity(n);
         let mut components = vec![false; n];
+        let mut levels: Vec<usize> = Vec::with_capacity(n);
+        let mut height: BTreeMap<usize, usize> = BTreeMap::new();
         for (i, instance) in tree.instances.iter().enumerate() {
             // A parent comes before its children; one that does not is a tree built by hand,
             // and its instance is under no root.
@@ -312,8 +328,13 @@ impl<'a> Index<'a> {
                 Some(p) => root_of.get(p).copied().flatten(),
             };
             root_of.push(root);
+            let above = instance.parent.and_then(|p| levels.get(p));
+            let level = above.map_or(0, |l| l + 1);
+            levels.push(level);
             if let Some(r) = root {
                 below.entry(r).or_default().push(i);
+                let height = height.entry(r).or_default();
+                *height = level.max(*height);
             }
             if let Some(c) = instance.parent.and_then(|p| components.get_mut(p)) {
                 *c = true;
@@ -347,7 +368,9 @@ impl<'a> Index<'a> {
         };
         let (by_number, by_name) = (only(|p| &p.part_number), only(|p| &p.name));
         Self {
-            below,
+            below: below.into_iter().map(|(r, b)| (r, b.into())).collect(),
+            levels,
+            height,
             bodies,
             components,
             roots,
@@ -389,9 +412,16 @@ struct Join<'a, W> {
     files: &'a [ReadFile<'a>],
     which: W,
     /// Each file's index, made when it is first joined.
-    indexed: BTreeMap<usize, std::rc::Rc<Index<'a>>>,
+    indexed: BTreeMap<usize, Rc<Index<'a>>>,
     /// What each part met says of its files.
     chosen: BTreeMap<In, Choice>,
+    /// What of a file stands below one of its top-level instances where it has only so many
+    /// levels left: found once for each number.
+    cut: BTreeMap<(In, usize), Rc<Vec<usize>>>,
+    /// The parts whose files' several products were met too deep.
+    too_deep: BTreeSet<In>,
+    /// How far each instance of the assembly is below its top-level one.
+    levels: Vec<usize>,
     said: BTreeSet<JoinWarning>,
     full: bool,
     out: Joined,
@@ -404,13 +434,13 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         }
     }
 
-    fn index(&mut self, file: usize) -> Option<std::rc::Rc<Index<'a>>> {
+    fn index(&mut self, file: usize) -> Option<Rc<Index<'a>>> {
         let tree = self.files.get(file)?.products;
         let index = self
             .indexed
             .entry(file)
-            .or_insert_with(|| std::rc::Rc::new(Index::new(tree)));
-        Some(std::rc::Rc::clone(index))
+            .or_insert_with(|| Rc::new(Index::new(tree)));
+        Some(Rc::clone(index))
     }
 
     /// A new instance of the assembly; `None` past the limit.
@@ -422,6 +452,8 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         if self.full {
             return None;
         }
+        let above = parent.and_then(|p| self.levels.get(p));
+        self.levels.push(above.map_or(0, |l| l + 1));
         self.out.instances.push(JoinedInstance {
             instance,
             defined_by: Vec::new(),
@@ -429,6 +461,48 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
             place,
         });
         Some(self.out.instances.len() - 1)
+    }
+
+    /// The levels there may still be below the instance `node`.
+    fn room(&self, node: usize) -> usize {
+        MAX_ASSEMBLY_DEPTH.saturating_sub(self.levels.get(node).copied().unwrap_or_default())
+    }
+
+    /// `root` and what is below it in its file, as far as `room` levels go; the parts that would
+    /// be the next are said.
+    fn members(
+        &mut self,
+        root: In,
+        tree: &ProductTree,
+        index: &Index<'_>,
+        room: usize,
+    ) -> Rc<Vec<usize>> {
+        let all = index.below.get(&root.index).cloned().unwrap_or_default();
+        if index.height.get(&root.index).is_none_or(|h| *h <= room) {
+            return all;
+        }
+        if let Some(cut) = self.cut.get(&(root, room)) {
+            return Rc::clone(cut);
+        }
+        let mut kept = Vec::new();
+        for &m in all.iter() {
+            match index.levels.get(m) {
+                Some(level) if *level <= room => kept.push(m),
+                Some(level) if *level == room + 1 => {
+                    if let Some(i) = tree.instances.get(m) {
+                        let part = In {
+                            file: root.file,
+                            index: i.part,
+                        };
+                        self.say(JoinWarning::ComponentTooDeep { part });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let kept = Rc::new(kept);
+        self.cut.insert((root, room), Rc::clone(&kept));
+        kept
     }
 
     /// Puts the top-level instance `root` and, `deep`, everything below it into the assembly:
@@ -441,14 +515,14 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         let Some(index) = self.index(root.file) else {
             return;
         };
-        let members = index.below.get(&root.index).map_or(&[][..], Vec::as_slice);
         let members = if deep {
-            members
+            let room = self.room(node);
+            self.members(root, tree, &index, room)
         } else {
-            members.get(..1).unwrap_or(&[])
+            Rc::new(vec![root.index])
         };
         let mut nodes: BTreeMap<usize, usize> = BTreeMap::from([(root.index, node)]);
-        for &m in members {
+        for &m in members.iter() {
             let Some(instance) = tree.instances.get(m) else {
                 continue;
             };
@@ -500,7 +574,7 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
                 file: root.file,
                 index: instance.part,
             };
-            self.follow(named, part, own, node, open);
+            self.follow(named, part, own, deep, node, open);
             if self.full {
                 return;
             }
@@ -535,12 +609,14 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
     }
 
     /// Joins the file `part` names to its instance `node`. `own` says whether the part has
-    /// bodies and components in its own file.
+    /// bodies and components in its own file, `deep` whether it takes components at all: not
+    /// where a part further up the chain of files has its own.
     fn follow(
         &mut self,
         at: In,
         part: &Part,
         (bodies, components): (bool, bool),
+        deep: bool,
         node: usize,
         open: &mut Vec<Open>,
     ) {
@@ -570,6 +646,7 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         if open.len() > MAX_ASSEMBLY_DEPTH {
             return self.say(JoinWarning::TooDeep { part: at, file });
         }
+        let components = components || !deep;
         let (Some(tree), Some(index)) =
             (self.files.get(file).map(|f| f.products), self.index(file))
         else {
@@ -595,10 +672,22 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
             self.say(JoinWarning::ComponentsLeftOut { part: at, file });
         } else {
             self.say(JoinWarning::SeveralProducts { part: at, file });
+            // The products are the next level; where there is none, their parts are said once.
+            let room = self.room(node);
+            if room == 0 && !self.too_deep.insert(at) {
+                open.pop();
+                return;
+            }
             for &r in &index.roots {
                 let world = tree.instances.get(r).map(|i| i.world);
                 let Some(world) = world else { continue };
                 let root = In { file, index: r };
+                if room == 0 {
+                    let part = tree.instances.get(r).map_or(0, |i| i.part);
+                    let part = In { file, index: part };
+                    self.say(JoinWarning::ComponentTooDeep { part });
+                    continue;
+                }
                 let Some(child) = self.node(root, Some(node), base.then(file, world, 0)) else {
                     break;
                 };

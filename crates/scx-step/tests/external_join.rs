@@ -529,7 +529,8 @@ fn file_names_that_cannot_be_used_are_refused() {
     };
     assert_eq!(try_names("a.stp", "b.stp"), Ok(()));
     for name in [
-        "", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "./a.stp", "parts/", "nul.stp",
+        "", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "./a.stp", "parts/", "nul.stp", ".",
+        "parts/.",
     ] {
         assert_eq!(
             try_names("a.stp", name),
@@ -768,7 +769,8 @@ fn the_file_that_defines_the_shape_goes_first() {
         ("model.stp", &model),
     ]
     .map(|(name, products)| ReadFile { name, products });
-    assert!(join(&files, 0).bodies.iter().all(|b| b.body.file == 2));
+    let from = |j: &Joined| j.bodies.iter().map(|b| b.body.file).collect::<Vec<_>>();
+    assert_eq!(from(&join(&files, 0)), [2, 2]);
     // The caller's own rule is asked once for each file named, however often it is used.
     let mut asked = 0;
     let j = join_with(&files, 0, |from, f| {
@@ -777,7 +779,7 @@ fn the_file_that_defines_the_shape_goes_first() {
         (f.name == "sheet.stp").then_some(1)
     });
     assert_eq!(asked, 2);
-    assert!(j.bodies.iter().all(|b| b.body.file == 1));
+    assert_eq!(from(&j), [1, 1]);
     // An index past the list is a file not read.
     let j = join_with(&files, 0, |_, _| Some(3));
     assert_eq!(j.warnings, [JoinWarning::Missing { part: LEAF }]);
@@ -813,12 +815,26 @@ fn files_built_to_grow_without_end_are_cut_and_say_so() {
     let j = run(&chain(12, 10));
     assert_eq!(j.instances.len(), MAX_VISITS);
     assert!(j.warnings.contains(&JoinWarning::InstancesLeftOut));
-    let j = run(&chain(40, 1));
+    // Files that are each only the next one add no level, and are cut by their own number.
+    let mut same = chain(40, 0);
+    for (k, (_, tree)) in same.iter_mut().enumerate() {
+        tree.parts[0] = part("root", &[&format!("{}.stp", k + 1)]);
+    }
+    let j = run(&same);
     assert_eq!(
         j.warnings,
         [JoinWarning::TooDeep {
-            part: In { file: 32, index: 1 },
+            part: In { file: 32, index: 0 },
             file: 33
+        }]
+    );
+    // One use of the next in each is one level more in each.
+    let j = run(&chain(40, 1));
+    assert_eq!(j.instances.len(), 33);
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::ComponentTooDeep {
+            part: In { file: 32, index: 1 },
         }]
     );
     let mut many = chain(5, 10);
@@ -1059,4 +1075,100 @@ fn colour_layer_material_and_pmi_come_back_on_their_parts_body() {
     assert!(look.styles.is_empty() && look.layers.is_empty());
     assert!(material::read(&exchanges[0]).is_empty());
     assert!(pmi::read(&exchanges[0]).parts.is_empty());
+}
+
+/// A chain of files that ends at a part with components gives a part that has its own only the
+/// body: the restriction holds through every file on the way, not for the next one alone.
+#[test]
+fn components_do_not_come_back_through_a_second_file() {
+    let mut main = uses("unused.stp", 1);
+    main.parts = vec![part("root", &[]), part("sub", &["x.stp"]), part("own", &[])];
+    main.instances.push(used(2, Some(1), 1.0));
+    let mut on = leaf("sub");
+    on.parts = vec![part("sub", &["y.stp"])];
+    on.placed.clear();
+    let mut whole = uses("unused.stp", 1);
+    whole.parts = vec![part("sub", &[]), part("own", &[])];
+    whole.placed = vec![body(0), body(1)];
+    let j = join_trees(&[("a.stp", main), ("x.stp", on), ("y.stp", whole)]);
+    assert_eq!(j.instances.len(), 3);
+    assert_eq!(j.bodies.len(), 1);
+    assert_eq!(j.bodies[0].body, In { file: 2, index: 0 });
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::ComponentsLeftOut {
+            part: In { file: 1, index: 0 },
+            file: 2
+        }]
+    );
+}
+
+/// The levels count across files: two chains of 20 in two files are cut where one of 40 in one
+/// file is, and a part cut in one place stands whole where there is room.
+#[test]
+fn levels_are_counted_across_files() {
+    let chain = |levels: usize, file: &[&str]| ProductTree {
+        parts: (0..=levels)
+            .map(|k| part("p", if k == levels { file } else { &[] }))
+            .collect(),
+        instances: (0..=levels)
+            .map(|k| used(k, k.checked_sub(1), 1.0))
+            .collect(),
+        placed: vec![body(levels)],
+    };
+    let upper = |levels| {
+        let mut upper = chain(levels, &["low.stp"]);
+        upper.placed.clear();
+        upper
+    };
+    let deepest = |j: &Joined| {
+        let mut levels: Vec<usize> = Vec::new();
+        for i in &j.instances {
+            levels.push(i.parent.map_or(0, |p| levels[p] + 1));
+        }
+        levels.into_iter().max().unwrap()
+    };
+    // Exactly the 32 levels below the root that one file may have, and more.
+    let j = join_trees(&[("a.stp", upper(12)), ("low.stp", chain(20, &[]))]);
+    assert_eq!((deepest(&j), j.bodies.len(), j.warnings.len()), (32, 1, 0));
+    let j = join_trees(&[("a.stp", upper(20)), ("low.stp", chain(20, &[]))]);
+    assert_eq!((deepest(&j), j.bodies.len()), (32, 0));
+    let part_13 = In { file: 1, index: 13 };
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::ComponentTooDeep { part: part_13 }]
+    );
+    // Used at the top as well, the same file is whole there.
+    let mut both = upper(20);
+    both.instances.push(used(20, Some(0), 1.0));
+    let j = join_trees(&[("a.stp", both), ("low.stp", chain(20, &[]))]);
+    assert_eq!((deepest(&j), j.bodies.len()), (32, 1));
+    // Several products of a file are one level below the part, too.
+    let mut library = chain(0, &[]);
+    library.parts = vec![part("x", &[]), part("y", &[])];
+    library.instances = vec![used(0, None, 0.0), used(1, None, 0.0)];
+    library.placed = vec![body(0), body(1)];
+    let j = join_trees(&[("a.stp", upper(32)), ("low.stp", library)]);
+    assert_eq!((deepest(&j), j.bodies.len()), (32, 0));
+}
+
+/// A large file that is cut almost whole at each of very many places is not gone through at each.
+#[test]
+fn a_cut_file_is_not_gone_through_at_every_use() {
+    let mut deep = uses("wide.stp", 0);
+    deep.parts = (0..32)
+        .map(|k| part("p", if k == 31 { &["wide.stp"] } else { &[] }))
+        .collect();
+    deep.instances = (0..31).map(|k| used(k, k.checked_sub(1), 1.0)).collect();
+    let user = used(31, Some(30), 1.0);
+    deep.instances.extend(vec![user; 40_000]);
+    // One component, with very many components of its own.
+    let mut wide = uses("none", 1);
+    wide.parts[1].external_files.clear();
+    let below = used(1, Some(1), 1.0);
+    wide.instances.extend(vec![below; 90_000]);
+    let j = join_trees(&[("a.stp", deep), ("wide.stp", wide)]);
+    assert!(j.warnings.contains(&JoinWarning::ComponentTooDeep {
+        part: In { file: 1, index: 1 }
+    }));
 }
