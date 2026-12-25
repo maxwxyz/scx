@@ -980,7 +980,9 @@ pub fn read(ex: &Exchange) -> Read {
         ..Done::default()
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
-    for (id, e) in ex.instances() {
+    // Of an id two DATA sections define the first, as a reference to it finds it.
+    let all = ex.in_id_order();
+    for (id, e) in all.iter() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             match r.datum(id) {
@@ -1287,7 +1289,7 @@ impl<'a> Reader<'a> {
             shapes: BTreeMap::new(),
             target_features: BTreeMap::new(),
         };
-        for (id, e) in ex.instances() {
+        for (id, e) in ex.in_id_order().iter() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             match e.name() {
@@ -1446,20 +1448,17 @@ impl<'a> Reader<'a> {
     /// The datum a datum reference compartment or element `r` names, with its material
     /// modifier.
     fn datum_ref(&self, r: &Instance) -> Why<DatumRef> {
-        let d = r
-            .params()
-            .get(4)
-            .and_then(Param::as_ref_id)
-            .and_then(|d| self.ex.get(d))
-            .filter(|d| d.name() == "DATUM");
-        let letters = d
-            .and_then(|d| d.params().get(4))
-            .and_then(Param::as_str)
+        let datum = r.params().get(4).and_then(Param::as_ref_id);
+        // A `COMMON_DATUM` is a datum of two others and none of its own letters.
+        let one = |d: &u64| !self.ex.get(*d).is_some_and(|d| d.has("COMMON_DATUM"));
+        let letters = datum
+            .filter(one)
+            .and_then(|d| self.identification(d))
             .ok_or(Skip::DatumReference)?
             .to_owned();
         Ok(DatumRef {
             letters,
-            entity: r.params().get(4).and_then(Param::as_ref_id),
+            entity: datum,
             material: losses::material(losses::members(r.params().get(5))),
         })
     }
@@ -1581,14 +1580,13 @@ impl<'a> Reader<'a> {
 
     /// The letters of the `DATUM` `datum`, where it has some.
     fn datum_letters(&self, datum: u64) -> Option<&'a str> {
+        self.identification(datum).filter(|s| !s.is_empty())
+    }
+
+    /// The identification of the `DATUM` `datum`: its letters, or an empty text.
+    fn identification(&self, datum: u64) -> Option<&'a str> {
         let e = self.ex.get(datum).filter(|e| e.has("DATUM"))?;
-        // A simple DATUM carries the identification after the shape aspect's four.
-        let id = if e.is_complex() {
-            e.record("DATUM").and_then(|p| p.first())
-        } else {
-            e.params().get(4)
-        };
-        id.and_then(Param::as_str).filter(|s| !s.is_empty())
+        losses::attributes(e, "DATUM", 4).first()?.as_str()
     }
 
     /// The datum target `id` (a `PLACED_DATUM_TARGET_FEATURE` or a `DATUM_TARGET`) and its
