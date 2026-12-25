@@ -79,17 +79,12 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
             preference,
         } => {
             // The curve under every trim: an outer trim says the ends alone, the inner ones
-            // which way it runs.
-            let (mut under, mut same) = (basis, true);
-            loop {
-                match &**under {
-                    geom::Curve::SurfaceCurve { curve_3d, .. } => under = curve_3d,
-                    geom::Curve::Trimmed { basis, sense, .. } => {
-                        same ^= !sense;
-                        under = basis;
-                    }
-                    _ => break,
-                }
+            // which way it runs, those of a replica's parent too.
+            let (mut under, same) = (basis, runs_as_made(basis));
+            while let geom::Curve::SurfaceCurve { curve_3d: next, .. }
+            | geom::Curve::Trimmed { basis: next, .. } = &**under
+            {
+                under = next;
             }
             let g = match edge_curve(under)? {
                 (g, true) => g,
