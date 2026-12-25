@@ -75,6 +75,14 @@ pub struct Validation {
     pub solid_area_error: f64,
     /// That of the sheets' area.
     pub sheet_area_error: f64,
+    /// How far the centroid may be off, mm: the integrator's estimate and the rounding of the sums.
+    /// Zero when there is none.
+    pub centroid_error: f64,
+    /// That of the sheets' centroid.
+    pub sheet_centroid_error: f64,
+    /// The diagonal of the box about the bodies, mm: what a centroid's error is held against, as
+    /// where a point lies says nothing of its accuracy.
+    pub size: f64,
     /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
     pub owed: Option<Owed>,
@@ -93,40 +101,68 @@ fn in_mass(f: Face<'_>) -> bool {
         .any(|&side| !f.shell(side).region().is_solid())
 }
 
-/// The area of some faces, its moment about the origin and the integrator's error estimate.
-#[derive(Clone, Copy)]
-struct Skin {
-    area: f64,
-    first: Vec3,
+/// A sum of estimates, and how far it may be off: by the error of each and by its own rounding.
+#[derive(Clone, Copy, Default)]
+struct Total {
+    value: f64,
     error: f64,
-    /// Whether there is any face.
+}
+
+impl Total {
+    /// Adds `times` times the estimate `x`.
+    fn add(&mut self, times: f64, x: f64, error: f64) {
+        let x = times * x;
+        self.value += x;
+        // Each of the two is half of this off at most; the rest is for the error's own rounding.
+        self.error += times * error + f64::EPSILON * (x.abs() + self.value.abs());
+    }
+}
+
+/// The volume or the area of some bodies or faces, and its first moment about a reference.
+#[derive(Clone, Copy, Default)]
+struct Moment {
+    amount: Total,
+    first: [Total; 3],
+    /// Whether there is any body or face.
     any: bool,
 }
 
-impl Skin {
-    const NONE: Self = Self {
-        area: 0.0,
-        first: Vec3::ZERO,
-        error: 0.0,
-        any: false,
-    };
-
-    fn add(&mut self, area: f64, first: Vec3, error: f64) {
-        self.area += area;
-        self.first += first;
-        self.error += error;
+impl Moment {
+    /// Adds `times` times an amount and its moment, each with its error estimate.
+    fn add(&mut self, times: f64, amount: [f64; 2], first: [Vec3; 2]) {
+        self.amount.add(times, amount[0], amount[1]);
+        let [x, error] = first.map(|v| [v.x, v.y, v.z]);
+        for (sum, (x, error)) in self.first.iter_mut().zip(x.into_iter().zip(error)) {
+            sum.add(times, x, error);
+        }
         self.any = true;
     }
 
-    /// The area; `None` for no face.
-    fn area(&self) -> Option<f64> {
-        self.any.then_some(self.area)
+    /// The amount; `None` for no face.
+    fn value(&self) -> Option<f64> {
+        self.any.then_some(self.amount.value)
     }
 
-    /// The area's centroid; `None` for no area.
-    fn centroid(&self) -> Option<[f64; 3]> {
-        let Vec3 { x, y, z } = self.first;
-        (self.area > 0.0).then(|| [x, y, z].map(|x| x / self.area))
+    /// The centroid, `about` being the reference, and how far it may be off; `None` for no amount.
+    fn centroid(&self, about: Point3) -> Option<([f64; 3], f64)> {
+        let Total { value, error } = self.amount;
+        if value.is_nan() || value <= 0.0 {
+            return None;
+        }
+        let axis = |sum: Total, about: f64| {
+            let from = sum.value / value;
+            let at = about + from;
+            let off = (sum.error + from.abs() * error) / (value - error);
+            (at, off + f64::EPSILON * (from.abs() + at.abs()))
+        };
+        let [x, y, z] = self.first;
+        let [x, y, z] = [axis(x, about.x), axis(y, about.y), axis(z, about.z)];
+        let off = if error < value {
+            Vec3::new(x.1, y.1, z.1).length()
+        } else {
+            f64::INFINITY
+        };
+        Some(([x.0, y.0, z.0], off))
     }
 }
 
@@ -134,38 +170,36 @@ impl Skin {
 /// there twice).
 pub(crate) fn totals<'b>(
     part: usize,
-    bodies: impl IntoIterator<Item = (&'b Brep, &'b [(FaceId, u64)])>,
+    bodies: impl IntoIterator<Item = (&'b Brep, &'b [(FaceId, u64)])> + Clone,
     accuracy: RelAccuracy,
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Validation, MassError> {
-    let about = Point3::ORIGIN;
+    // The moments are about the bodies' middle: about the origin that of a part far from it would
+    // be known no better than its area times the distance.
+    let boxes = bodies.clone().into_iter();
+    let about_all = (boxes.filter_map(|(b, _)| b.bounding_box())).reduce(Extent3d::union);
+    let about = about_all.map_or(Point3::ORIGIN, |b| b.mid());
+    let size = about_all.map_or(0.0, |b| (b.max() - b.min()).length());
     let spec = MassSpec::new(accuracy).with_about(about);
-    let (mut volume, mut first) = (0.0, [0.0; 3]);
-    let (mut volume_error, mut owed) = (0.0, None);
-    let (mut area_owed, mut gaps_proved) = (None, true);
+    let (mut owed, mut area_owed, mut gaps_proved) = (None, None, true);
+    let mut volume = Moment::default();
     // Added up apart: the smaller of the two is lost in the digits of their sum.
-    let (mut solids, mut sheets) = (Skin::NONE, Skin::NONE);
+    let (mut solids, mut sheets) = (Moment::default(), Moment::default());
     for (b, written) in bodies.into_iter().filter(|(b, _)| b.faces().len() > 0) {
         let m = mass(b, &spec, scratch, budget, stop)?;
-        volume += m.volume;
-        first = [
-            first[0] + m.first.x,
-            first[1] + m.first.y,
-            first[2] + m.first.z,
-        ];
-        volume_error += m.error.volume;
+        volume.add(1.0, [m.volume, m.error.volume], [m.first, m.error.first]);
         owed = owed.or(m.owed);
         area_owed = area_owed.or(m.area_owed);
         gaps_proved &= m.gaps_proved;
-        let mut skin = |f: Face<'_>, area: f64, first: Vec3, error: f64| {
+        let mut skin = |f: Face<'_>, times: f64, area: [f64; 2], first: [Vec3; 2]| {
             let skin = if in_surface_model(f) {
                 &mut sheets
             } else {
                 &mut solids
             };
-            skin.add(area, first, error);
+            skin.add(times, area, first);
         };
         // The body's own area is that of some of its faces, once each: taken as it is where they
         // are all of one kind.
@@ -175,7 +209,8 @@ pub(crate) fn totals<'b>(
             own.all(|f| in_surface_model(f) == kind)
         });
         if let Some(one) = own {
-            skin(one, m.area, m.area_first, m.error.area);
+            let first = [m.area_first, m.error.area_first];
+            skin(one, 1.0, [m.area, m.error.area], first);
         }
         let mut times: BTreeMap<FaceId, u32> = BTreeMap::new();
         for (id, _) in written {
@@ -186,8 +221,14 @@ pub(crate) fn totals<'b>(
             let counted = u32::from(own.is_some() && in_mass(face));
             let more = f64::from(times.saturating_sub(counted));
             if more > 0.0 {
-                let (area, first) = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
-                skin(face, more * area.value, first * more, more * area.error);
+                let m = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
+                let area = m.area;
+                skin(
+                    face,
+                    more,
+                    [area.value, area.error],
+                    [m.first, m.first_error],
+                );
                 owed = owed.or(area.owed);
                 // Not known from the body where it leaves the face out.
                 area_owed = area_owed.or(area.area_owed);
@@ -195,20 +236,23 @@ pub(crate) fn totals<'b>(
             }
         }
     }
-    let solid = volume > 0.0;
+    let (centroid, sheet_centroid) = (volume.centroid(about), sheets.centroid(about));
     Ok(Validation {
         part,
-        volume: solid.then_some(volume),
-        area: solids.area + sheets.area,
-        centroid: solid.then(|| first.map(|x| x / volume)),
-        solid_area: solids.area(),
-        sheet_area: sheets.area(),
-        sheet_centroid: sheets.centroid(),
+        volume: centroid.map(|_| volume.amount.value),
+        area: solids.amount.value + sheets.amount.value,
+        centroid: centroid.map(|c| c.0),
+        solid_area: solids.value(),
+        sheet_area: sheets.value(),
+        sheet_centroid: sheet_centroid.map(|c| c.0),
         bounding_box: None,
-        volume_error,
-        area_error: solids.error + sheets.error,
-        solid_area_error: solids.error,
-        sheet_area_error: sheets.error,
+        volume_error: volume.amount.error,
+        area_error: solids.amount.error + sheets.amount.error,
+        solid_area_error: solids.amount.error,
+        sheet_area_error: sheets.amount.error,
+        centroid_error: centroid.map_or(0.0, |c| c.1),
+        sheet_centroid_error: sheet_centroid.map_or(0.0, |c| c.1),
+        size,
         owed,
         area_owed,
         gaps_proved,
@@ -259,17 +303,23 @@ fn by_axis([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3], f: fn(f64, f64) -> f6
 
 /// Whether the estimate of each value is within `accuracy` of it, and stands for one: what "proved"
 /// means for a number the integrator estimates. Not where the error of an area is no bound, or where
-/// a gap one rests on is not proved (row PF7143), of the solids or of the sheets.
+/// a gap one rests on is not proved (row PF7143), of the solids or of the sheets. A centroid is held
+/// against the size of the bodies, as the practice's own limit for it is (section 4.13.3).
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
     let values = [
         (v.volume, v.volume_error),
         (v.solid_area, v.solid_area_error),
         (v.sheet_area, v.sheet_area_error),
     ];
+    let centroids = [
+        (v.centroid, v.centroid_error),
+        (v.sheet_centroid, v.sheet_centroid_error),
+    ];
     let near = |x: f64, error: f64| error <= accuracy.get() * x.abs();
     v.area_owed.is_none()
         && v.gaps_proved
         && (values.into_iter()).all(|(value, error)| value.is_none_or(|x| near(x, error)))
+        && (centroids.into_iter()).all(|(c, error)| c.is_none() || near(v.size, error))
 }
 
 fn s(text: &str) -> Param {
@@ -450,3 +500,27 @@ const BOX_CORNER: &str = "bounding box corner point";
 
 /// The name of the representation of a sheet's centroid.
 const SHEET_CENTROID: &str = "independent surface centroid";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// What rounding alone takes is in the errors, those of the integrals being zero: 1 of the sum
+    /// of 1e16, 1 and -1e16, and a third of a centroid at 1e16 and a third.
+    #[test]
+    fn what_rounding_takes_is_in_the_errors() {
+        let mut sum = Total::default();
+        for x in [1e16, 1.0, -1e16] {
+            sum.add(1.0, x, 0.0);
+        }
+        let off = (sum.value - 1.0).abs();
+        assert!(off > 0.5 && off <= sum.error, "{off} {}", sum.error);
+
+        let mut third = Moment::default();
+        third.add(1.0, [3.0, 0.0], [Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO]);
+        let (at, error) = third.centroid(Point3::new(1e16, 0.0, 0.0)).unwrap();
+        let off = (at[0] - 1e16 - 1.0 / 3.0).abs();
+        assert!(off > 0.1 && off <= error, "{off} {error}");
+    }
+}

@@ -15,7 +15,7 @@ use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
 use crate::memo;
 use crate::rounding::{Sum, gamma};
-use crate::spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
+use crate::spec::{AreaMoment, Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
 
 /// Whether the region on `side` of `face` is solid.
 fn solid(face: Face<'_>, side: FaceSide) -> bool {
@@ -228,7 +228,7 @@ pub fn face_area_moment(
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Estimate, Vec3), MassError> {
+) -> Result<AreaMoment, MassError> {
     if !(about.x.is_finite() && about.y.is_finite() && about.z.is_finite()) {
         return Err(MassError::Refused(MassRefusal::BadReference));
     }
@@ -243,7 +243,11 @@ pub fn face_area_moment(
         area_owed: r.area_owed,
         owed: r.owed,
     };
-    Ok((area, Vec3::new(r.value[1], r.value[2], r.value[3])))
+    Ok(AreaMoment {
+        area,
+        first: Vec3::new(r.value[1], r.value[2], r.value[3]),
+        first_error: Vec3::new(r.error[1], r.error[2], r.error[3]),
+    })
 }
 
 /// The body's mass properties ([`Mass`]) as `spec` asks.

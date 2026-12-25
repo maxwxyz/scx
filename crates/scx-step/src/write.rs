@@ -319,6 +319,7 @@ impl Written {
 /// Why some of a part's validation properties are not written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
     /// The mass integrals failed.
     Mass(MassError),

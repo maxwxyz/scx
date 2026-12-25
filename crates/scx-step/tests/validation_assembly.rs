@@ -14,6 +14,7 @@ use scx_brep::Brep;
 use scx_mass::RelAccuracy;
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
@@ -728,7 +729,7 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
 fn a_body_of_solids_and_a_sheet_states_both_areas() {
     let a = block([1.0; 3]);
     let b = run(|cx| {
-        let one = scx_num::units::Length::from_mm(1.0);
+        let one = Length::from_mm(1.0);
         scx_make::block(&at([1.0, 1.0, 0.0]), [one; 3], cx)
     })
     .unwrap()
@@ -876,15 +877,20 @@ fn a_sheet_inside_a_solid_is_no_face_of_the_solid() {
     );
 }
 
-/// The one part's validation properties: written, or left out with the figures.
+/// The one part's validation properties at an accuracy of 0.01: written, or left out with the figures.
 fn done(bodies: &[&Brep]) -> (bool, Validation) {
+    done_at(bodies, 1e-2)
+}
+
+/// Those at `accuracy`.
+fn done_at(bodies: &[&Brep], accuracy: f64) -> (bool, Validation) {
     let parts = [Part {
         name: "part",
         bodies: bodies.iter().map(|b| Body::new("body", b)).collect(),
         ..Part::default()
     }];
     let mut opts = WriteOptions::default();
-    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+    opts.validation = Some(RelAccuracy::new(accuracy).unwrap());
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     let (figures, omitted) = (w.validation.clone(), w.omitted.clone());
     let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
@@ -956,6 +962,62 @@ fn what_an_inner_faces_area_rests_on_counts() {
     let (written, v) = done(&[&gaps_inside(round_in_a_cube(true), false)]);
     assert_eq!((written, v.area_owed), (false, Some(Owed::StripArea)));
     assert!(v.gaps_proved, "{v:?}");
+}
+
+/// A centroid is written only where its own error is within the accuracy, of the part's size: a sheet
+/// of 1 mm² and a cube of 1 mm have areas known to fourteen digits wherever they are, but at 1e10 mm
+/// two numbers next to each other are 2e-6 mm apart, more than a millionth of either.
+#[test]
+fn a_centroid_that_is_not_known_well_enough_is_left_out() {
+    let accuracy = WriteOptions::default().validation.unwrap().get();
+    for (x, known) in [(0.0, true), (1e6, true), (1e10, false)] {
+        let on = at([x, 0.0, 0.0]);
+        let flat = sheet(&on, [1.0, 1.0]);
+        let cube = run(|cx| scx_make::block(&on, [Length::from_mm(1.0); 3], cx));
+        let cube = cube.unwrap().body;
+        for (body, is_sheet) in [(&flat, true), (&cube, false)] {
+            let (written, v) = done_at(&[body], accuracy);
+            assert_eq!(written, known, "{v:?}");
+            assert!(v.area_error <= accuracy * v.area && v.gaps_proved, "{v:?}");
+            let (centroid, error) = if is_sheet {
+                (v.sheet_centroid, v.sheet_centroid_error)
+            } else {
+                (v.centroid, v.centroid_error)
+            };
+            assert_eq!(error <= accuracy * v.size, known, "{v:?}");
+            assert!((centroid.unwrap()[0] - (x + 0.5)).abs() <= error, "{v:?}");
+        }
+    }
+}
+
+/// The error of an area does not grow into its centroid's with the distance from the origin: a
+/// cylinder 1e6 mm away, its area known to 4e-6 of itself, has its centroid written as near by.
+#[test]
+fn a_far_parts_centroid_is_known_as_well_as_a_near_ones() {
+    let [near, far] = [0.0, 1e6].map(|x| {
+        let (r, h) = (Length::from_mm(1.0), Length::from_mm(1.0));
+        let made = run(|cx| scx_make::cylinder(&at([x, 0.0, 0.0]), r, h, cx));
+        let (written, v) = done(&[&made.unwrap().body]);
+        assert!(written && v.area_error > 1e-6 * v.area, "{v:?}");
+        v.centroid_error
+    });
+    assert!(far <= 1.01 * near, "{far:e} {near:e}");
+}
+
+/// Three sheets of 1 mm² across x at 1e16, 1 and -1e16 have their centroid at x = 1/3. The sum of
+/// the moments loses the middle one's in the digits of the others', and the error says so.
+#[test]
+fn what_a_sum_loses_is_in_the_centroids_error() {
+    let across = |x: f64| {
+        sheet(
+            &frame([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            [1.0; 2],
+        )
+    };
+    let sheets = [1e16, 1.0, -1e16].map(across);
+    let (_, v) = done(&sheets.each_ref());
+    let off = (v.sheet_centroid.unwrap()[0] - 1.0 / 3.0).abs();
+    assert!(off > 0.1 && off <= v.sheet_centroid_error, "{off} {v:?}");
 }
 
 /// A cube of a thousandth of a millimetre, 6e-6 mm² of area, beside a sheet of a million: taken
