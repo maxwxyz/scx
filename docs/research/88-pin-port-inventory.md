@@ -163418,7 +163418,7 @@ No body changed.
   - `past_opening`: the same for a cube in a bore the round runs over.
   The outline, cone wall and swept trims had none wrong; they go through the same function.
 - One function, PF8811's `set_aside.rs`: `in_the_way` (boxes first, then the exact intersection, so a box that only comes near leaves the body and its ids whole), `cut`, and `around` for a route that is run again on
-  the part alone. Last, `others_stay` reads each finished blend of a body of several solids or with sheets, wires or lone vertices, and refuses one where any of them is not found where it was.
+  the part alone. Last, `others_stay` reads each finished blend of a body of several solids or with sheets, wires or lone vertices, and refuses one where any of them is not found where it was. What hangs together with the pick is not loose: a blend on a sheet changes that sheet.
 - As before: a piece of the picked edge that two bites part off as a solid of its own is read as that, and refused by name where nobody picked it (PF8589);
   a solid that touches the blended one is not set aside; the pin's rule for a chip in a bore (`pin_c28_run_out`) stands.
 - The survey again, cured: none lost, none cut, none swallowed, and no blend refused that was built. The arm is looked for at narrow ends only; arms in the other routes' tools were not surveyed.

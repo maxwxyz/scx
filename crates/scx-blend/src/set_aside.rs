@@ -12,12 +12,13 @@
 //! [`Apart::Loose`], for the caller to refuse by name; so also where such a one is in a tool's reach
 //! itself. With all of them clear of the tools, the body is worked on whole.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError, RegionId,
+    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError,
+    RegionId, VertexId,
 };
 use scx_curve::CurveError;
 use scx_num::extent3d::Extent3d;
@@ -223,7 +224,7 @@ fn goes_on(
 /// perf: PF9243: every finished blend: its solids counted; of several, the faces and corners of
 /// those with no pick read before, and of all after.
 pub(crate) fn others_stay(body: &Brep, picked: &impl Fn(EdgeId) -> bool, out: &Brep) -> bool {
-    if !keeps_loose(body, out) {
+    if !keeps_loose(body, picked, out) {
         return false;
     }
     if body.lumps().nth(1).is_none() {
@@ -300,14 +301,19 @@ impl Shape {
 }
 
 /// Whether `out` still has every sheet, wire and lone vertex `body` has in space, each in the box it
-/// had: a Boolean writes them anew, under new ids.
-fn keeps_loose(body: &Brep, out: &Brep) -> bool {
-    let mut had = in_space(body).peekable();
-    if had.peek().is_none() {
+/// had: a Boolean writes them anew, under new ids. Not what hangs together with a `picked` edge: the
+/// sheet a blend is on is what it changes.
+///
+/// perf: PF9243: a body with nothing in space is looked through once; another walks its edges and
+/// faces once.
+fn keeps_loose(body: &Brep, picked: &impl Fn(EdgeId) -> bool, out: &Brep) -> bool {
+    if in_space(body, &BTreeSet::new()).next().is_none() {
         return true;
     }
+    let own = connected(body, picked);
+    let mut had = in_space(body, &own);
     let tol = body.resolution().approx().mm();
-    let now: Vec<Option<Extent3d>> = in_space(out).collect();
+    let now: Vec<Option<Extent3d>> = in_space(out, &BTreeSet::new()).collect();
     let is = |was: Option<Extent3d>, now: &Option<Extent3d>| match (was, now) {
         (Some(a), Some(b)) => a.min().distance(b.min()) <= tol && a.max().distance(b.max()) <= tol,
         (a, b) => a.is_none() && b.is_none(),
@@ -345,7 +351,7 @@ pub(crate) fn apart(
             _ => true,
         })
     };
-    if in_space(body).any(near) {
+    if in_space(body, &BTreeSet::new()).any(near) {
         return Apart::Loose;
     }
     let reached = reached(body, picked, near);
@@ -412,19 +418,60 @@ fn reached(
         .collect()
 }
 
+/// The vertices that hang together with the `picked` edges of `body`, over edges and faces.
+fn connected(body: &Brep, picked: &impl Fn(EdgeId) -> bool) -> BTreeSet<VertexId> {
+    let mut links: BTreeMap<VertexId, Vec<VertexId>> = BTreeMap::new();
+    let mut link = |[a, b]: [VertexId; 2]| {
+        links.entry(a).or_default().push(b);
+        links.entry(b).or_default().push(a);
+    };
+    for e in body.edges() {
+        link(e.ends());
+    }
+    // a face's loops hang together
+    for f in body.faces() {
+        if let Some(first) = corners(f).next() {
+            corners(f).for_each(|v| link([first, v]));
+        }
+    }
+    let mut own = BTreeSet::new();
+    let mut next: Vec<VertexId> = body
+        .edges()
+        .filter(|e| picked(e.id()))
+        .flat_map(scx_brep::Edge::ends)
+        .collect();
+    while let Some(v) = next.pop() {
+        if own.insert(v) {
+            next.extend(links.get(&v).into_iter().flatten());
+        }
+    }
+    own
+}
+
+/// The vertices of `f`'s loops.
+fn corners(f: scx_brep::Face<'_>) -> impl Iterator<Item = VertexId> + '_ {
+    f.uses().flat_map(|u| u.edge().ends())
+}
+
 /// The boxes of what `body` has in space with no solid: its sheets' faces, its wires and its lone
-/// vertices, `None` for one with no box.
-fn in_space(body: &Brep) -> impl Iterator<Item = Option<Extent3d>> + '_ {
+/// vertices, `None` for one with no box; not those with a vertex in `but`.
+fn in_space<'a>(
+    body: &'a Brep,
+    but: &'a BTreeSet<VertexId>,
+) -> impl Iterator<Item = Option<Extent3d>> + 'a {
     let sheets = body
         .faces()
         .filter(in_no_solid)
+        .filter(|f| !corners(*f).any(|v| but.contains(&v)))
         .map(scx_brep::Face::bounding_box);
     let space = || body.shells().filter(|s| !s.region().is_solid());
     let wires = space()
         .flat_map(scx_brep::Shell::wires)
+        .filter(|e| !e.ends().iter().any(|v| but.contains(v)))
         .map(scx_brep::Edge::bounding_box);
     let points = space()
         .flat_map(scx_brep::Shell::lone_vertices)
+        .filter(|v| !but.contains(&v.id()))
         .map(scx_brep::Vertex::bounding_box);
     sheets.chain(wires).chain(points)
 }
