@@ -485,6 +485,24 @@ fn a_partly_filled_hole_is_refused_where_its_wall_comes_back_out() {
     assert!(others.is_empty(), "{others:#?}");
 }
 
+/// A bar 20 long over a lip 0.25 wide and 2.4 high, its side above the lip leaning by the slope `s`
+/// from there to the top at 5, between two end blocks.
+fn leaning_lip(s: f64) -> Brep {
+    let side = polygon(&[
+        [0.0, 0.0],
+        [3.0, 0.0],
+        [3.0, 5.0],
+        [0.25 + 2.6 * s, 5.0],
+        [0.25, 2.4],
+        [0.0, 2.4],
+    ]);
+    [-4.0, 20.0]
+        .iter()
+        .fold(extrude_xy(side, 0.0, 20.0), |b, &z| {
+            union(&b, &block([0.0, 0.0, z], [3.0, 8.0, 4.0]))
+        })
+}
+
 /// A lip under an open side that leans by the slope `s`, either way: the wall 0.4 is thicker than
 /// the lip, 0.25, and its line crosses the opening's far past the body, so the lip's top turns
 /// over and the shell is whole at every slope, as at none. The stock less the cavity between the
@@ -495,19 +513,7 @@ fn a_lip_beside_a_leaning_opening_shells_at_any_small_slope() {
     for s in [
         0.0, 9e-9, 1.1e-8, -1.1e-8, 1e-5, -1e-5, 1e-3, -1e-3, 0.02, -0.02,
     ] {
-        let side = polygon(&[
-            [0.0, 0.0],
-            [3.0, 0.0],
-            [3.0, 5.0],
-            [0.25 + 2.6 * s, 5.0],
-            [0.25, 2.4],
-            [0.0, 2.4],
-        ]);
-        let b = [-4.0, 20.0]
-            .iter()
-            .fold(extrude_xy(side, 0.0, 20.0), |b, &z| {
-                union(&b, &block([0.0, 0.0, z], [3.0, 8.0, 4.0]))
-            });
+        let b = leaning_lip(s);
         let stock = 479.0 - 20.0 * s * 2.6 * 2.6 / 2.0;
         let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (5.0 - 2.0 * t)
             + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * 3.0
@@ -527,6 +533,51 @@ fn a_lip_beside_a_leaning_opening_shells_at_any_small_slope() {
             assert!(inside(&made, place([0.24, 2.2, 10.0])), "lip {s}");
             assert!(inside(&made, place([0.39, 1.9, 10.0])), "lip {s}");
             assert!(!inside(&made, place([0.41, 1.9, 10.0])), "lip {s}");
+        }
+    }
+}
+
+/// The same bar leaning more: from the slope 0.15 / 2.2 the wall's line crosses the opening's inside the
+/// cavity, and the lip's side wall must not come out thinner than the lip. The wall's inset ends on
+/// the opening, or, where the lip's side and the opening meet below the bar, the shell is refused
+/// with the largest wall that leaves the lip's top a width.
+#[test]
+fn a_lip_beside_an_opening_that_leans_more_ends_its_wall_on_it_or_is_refused() {
+    let t = 0.4;
+    for s in [0.07, 0.08, 0.1, 0.2, 0.4, 0.6] {
+        for to in TURNS {
+            let b = leaning_lip(s);
+            let (b, place) = turned(&b, to);
+            let open = [place([0.25 + 1.6 * s, 4.0, 10.0])];
+            if s > 0.15 {
+                // the inset box less what lies past the opening's plane above the crossing
+                let up = 4.6 - (2.4 + 0.15 / s);
+                let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (5.0 - 2.0 * t)
+                    + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * 3.0
+                    - (20.0 + 2.0 * t) * s * up * up / 2.0;
+                let stock = 479.0 - 20.0 * s * 2.6 * 2.6 / 2.0;
+                builds(
+                    &format!("lip {s} turned {to:?}"),
+                    &b,
+                    &open,
+                    t,
+                    stock - cavity,
+                );
+                continue;
+            }
+            let top = face_at(&b, place([0.1, 2.4, 10.0]));
+            match shelled(&b, &open, t) {
+                Err(OffsetError::FaceCloses { face, largest, .. }) => {
+                    assert_eq!(face, top, "lip {s}");
+                    assert!(
+                        (largest.mm() - 0.25 / (1.0 + s)).abs() < 1e-9,
+                        "{largest:?}"
+                    );
+                    let made = shelled(&b, &open, 0.99 * largest.mm()).unwrap();
+                    sound("the largest wall", &made);
+                }
+                other => panic!("lip {s}: {other:?}"),
+            }
         }
     }
 }
