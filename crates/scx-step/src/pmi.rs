@@ -76,7 +76,7 @@ pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 pub use general::{Allowed, Applies, Cell, General};
 pub use losses::{Loss, Partial};
 pub use note::{Line, Note, NoteOn};
-pub(crate) use notes::PROPERTY as NOTE_PROPERTY;
+pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record, Unspecified};
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};

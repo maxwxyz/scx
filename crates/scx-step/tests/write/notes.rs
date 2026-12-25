@@ -596,25 +596,217 @@ fn a_note_goes_with_the_record_it_is_on() {
     assert_eq!(got.notes, [Note::new("second", NoteOn::Record(on(1)))]);
 }
 
+/// `text` with the entities `more`.
+fn with(text: &str, more: &str) -> String {
+    let at = text.rfind("ENDSEC;").unwrap();
+    format!("{}{more}{}", &text[..at], &text[at..])
+}
+
+/// A plain file of `every_kind`'s bodies, with its part's shape, the representation of its first
+/// body and two faces of that.
+fn plain() -> (String, u64, u64, [u64; 2]) {
+    let (bodies, _) = every_kind();
+    let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let pds = named(&ex, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let rep = named(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0].0;
+    let faces = named(&ex, "ADVANCED_FACE");
+    (text, pds, rep, [faces[0].0, faces[1].0])
+}
+
 /// The `GENERAL_PROPERTY` that some systems give a note beside its property is no attribute the
-/// import left behind; one of another name is.
+/// import left behind; one of another name is, and one of that name that no note refers to.
 #[test]
 fn a_notes_general_property_is_no_unused_attribute() {
-    let (bodies, _) = every_kind();
-    let pmi = Pmi {
-        notes: vec![Note::new("DEBURR", NoteOn::Part)],
-        ..Pmi::default()
-    };
-    let text = export(&bodies, pmi).unwrap().into_parts().0.text;
-    let unused = |name: &str| {
-        let more = format!("#90001=GENERAL_PROPERTY('','{name}',$);\n");
-        let at = text.rfind("ENDSEC;").unwrap();
-        let text = format!("{}{more}{}", &text[..at], &text[at..]);
-        let ex = parse(&text).unwrap().exchange;
+    let (text, pds, ..) = plain();
+    let unused = |name: &str, property: &str| {
+        let more = format!(
+            "#90001=GENERAL_PROPERTY('','{name}',$);\n\
+             #90002=GENERAL_PROPERTY_ASSOCIATION('',$,#90001,#90003);\n\
+             #90003=PROPERTY_DEFINITION('{property}',$,#{pds});\n\
+             #90004=PROPERTY_DEFINITION_REPRESENTATION(#90003,#90005);\n\
+             #90005=REPRESENTATION('',(#90006),$);\n\
+             #90006=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n"
+        );
+        let ex = parse(&with(&text, &more)).unwrap().exchange;
         let report = read(&ex, &ReadOptions::default()).unwrap().report;
         let of = |w: &ImportWarning| matches!(w, ImportWarning::Unused { .. });
         report.warnings.iter().filter(|w| of(w)).count()
     };
-    assert_eq!(unused("semantic text"), 0);
-    assert_eq!(unused("Finish"), 1);
+    assert_eq!(unused("semantic text", "semantic text"), 0);
+    assert_eq!(unused("Finish", "semantic text"), 1);
+    assert_eq!(unused("semantic text", "Finish"), 1);
+}
+
+/// A note on a feature of which one component names nothing is skipped: on the rest it would be
+/// on less than the file says, and on the part on more. One on a feature that names nothing at
+/// all is the part's, and one on a datum that is no record is on nothing.
+#[test]
+fn a_note_on_a_feature_with_an_empty_component_is_skipped() {
+    let (text, pds, rep, [face, _]) = plain();
+    let more = format!(
+        "#90001=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90002=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90001,#{rep},#{face});\n\
+         #90003=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90004=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+         #90005=SHAPE_ASPECT_RELATIONSHIP('',$,#90004,#90001);\n\
+         #90006=SHAPE_ASPECT_RELATIONSHIP('',$,#90004,#90003);\n\
+         #90007=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+         #90008=SHAPE_ASPECT_RELATIONSHIP('',$,#90007,#90003);\n\
+         #90009=DATUM('',$,#{pds},.F.,'A');\n\
+         #90010=REPRESENTATION('',(#90011),$);\n\
+         #90011=DESCRIPTIVE_REPRESENTATION_ITEM('','DEBURR');\n"
+    );
+    let on = |aspect: u64| {
+        let note = format!(
+            "#90020=PROPERTY_DEFINITION('semantic text',$,#{aspect});\n\
+             #90021=PROPERTY_DEFINITION_REPRESENTATION(#90020,#90010);\n"
+        );
+        let text = with(&text, &(more.clone() + &note));
+        let mut got = read_pmi(&parse(&text).unwrap().exchange);
+        let notes = got.parts.pop().map_or(vec![], |p| p.pmi.notes);
+        let why: Vec<Skip> = got.skipped.into_iter().map(|s| s.why).collect();
+        (notes, why)
+    };
+    let note = |on| (vec![Note::new("DEBURR", on)], vec![]);
+    assert_eq!(on(90001), note(NoteOn::Items(vec![FileItem::Face(face)])));
+    assert_eq!(on(90004), (vec![], vec![Skip::NoItems]));
+    assert_eq!(on(90003), note(NoteOn::Part));
+    assert_eq!(on(90007), note(NoteOn::Part));
+    assert_eq!(on(90009), (vec![], vec![Skip::NotePlace { entity: 90009 }]));
+}
+
+/// Notes on many features that share one long list of items are within what may be read before
+/// a list is gathered, also those that are skipped for having no text.
+#[test]
+fn notes_on_features_that_share_their_items_do_not_multiply_them() {
+    const LONG: usize = 2000;
+    let (text, pds, rep, [face, _]) = plain();
+    let list = vec![format!("#{face}"); LONG].join(",");
+    let mut more = format!(
+        "#90001=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90002=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#90001,#{rep},SET_REPRESENTATION_ITEM(({list})));\n\
+         #90003=REPRESENTATION('',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n"
+    );
+    for k in 0..500 {
+        let id = 91_000 + 4 * k;
+        more += &format!(
+            "#{id}=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+             #{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{id},#90001);\n\
+             #{}=PROPERTY_DEFINITION('semantic text',$,#{id});\n",
+            id + 1,
+            id + 2
+        );
+        // Every second one has no text.
+        if k % 2 == 0 {
+            more += &format!(
+                "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#90003);\n",
+                id + 3,
+                id + 2
+            );
+        }
+    }
+    let got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+    let read = got.parts[0].pmi.notes.len();
+    let none = got.skipped.iter().filter(|s| s.why == Skip::NoText).count();
+    let past = got.skipped.iter().filter(|s| s.why == Skip::TooManyNotes);
+    // 65536 looks in all, 2000 and a few for each.
+    assert!((1..=33).contains(&(read + none)), "{read} {none}");
+    assert_eq!(read + none + past.count(), 500);
+}
+
+/// A note counts where the reader finds it: one on a `DATUM` is on the datum's record. One that
+/// is skipped is accounted for in its part's figures, in all and by its place, whatever it is on.
+#[test]
+fn a_note_counts_where_it_is_read_and_a_skipped_one_accounts_for_itself() {
+    let (bodies, mut pmi) = every_kind();
+    let face = on(0, Item::Face(bodies[0].faces().next().unwrap().id()));
+    let pattern = |d: &scx_step::pmi::Dimension<On>| {
+        matches!(d.measured, scx_step::pmi::Measured::Pattern { .. })
+    };
+    let size = pmi.dimensions.iter().position(pattern).unwrap();
+    pmi.notes = vec![
+        Note::new("on the datum", NoteOn::Record(Record::Datum(0))),
+        Note::new("on a size", NoteOn::Record(Record::Dimension(size))),
+        Note::new("on a tolerance", NoteOn::Record(Record::Tolerance(0))),
+        Note::new("on a face", NoteOn::Items(vec![face])),
+        Note::new("on the part", NoteOn::Part),
+    ];
+    let part = Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        pmi: pmi.clone(),
+        ..Part::default()
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let text = w.into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let feature = named(&ex, "DATUM_FEATURE")[0].0;
+    let datum = named(&ex, "DATUM")[0].0;
+    let (pd, pds) = (
+        named(&ex, "PRODUCT_DEFINITION")[0].0,
+        named(&ex, "PRODUCT_DEFINITION_SHAPE")[0].0,
+    );
+    let property = |on: u64| format!("PROPERTY_DEFINITION('semantic text','',#{on})");
+    // The one on the datum's feature is put on its `DATUM`, the one on the part on its definition.
+    let moved = text
+        .replace(&property(feature), &property(datum))
+        .replace(&property(pds), &property(pd));
+    assert_ne!(moved, text);
+    let ex = parse(&moved).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert_eq!(
+        got.parts[0].pmi.notes[0].on,
+        NoteOn::Record(Record::Datum(0))
+    );
+    assert_eq!(counts::check(&ex, &got), []);
+
+    let on_pmi = Count::NotesOnPmi;
+    for (note, place) in pmi.notes.iter().zip([
+        on_pmi,
+        on_pmi,
+        on_pmi,
+        Count::NotesOnGeometry,
+        Count::NotesOnPart,
+    ]) {
+        for file in [&text, &moved] {
+            let lost = file.replace(&format!("'','{}'", note.text()), "'',''");
+            assert_ne!(&lost, file);
+            let ex = parse(&lost).unwrap().exchange;
+            let found = counts::check(&ex, &read_pmi(&ex));
+            let kinds: Vec<Count> = found.iter().map(|m| m.count).collect();
+            assert_eq!(kinds, [Count::Notes, place], "{}", note.text());
+            assert!(found.iter().all(|m| m.skipped == 1 && m.accounted()));
+        }
+    }
+}
+
+/// The long name of a complex text item, in its `REPRESENTATION_ITEM`, is among what the file
+/// holds, so the note is read. A `\r` is part of a line break only before its `\n`.
+#[test]
+fn a_complex_items_name_and_a_lone_carriage_return_are_the_notes() {
+    let (text, pds, ..) = plain();
+    let read = |item: &str| {
+        let more = format!(
+            "#90001=PROPERTY_DEFINITION('semantic text',$,#{pds});\n\
+             #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+             #90003=REPRESENTATION('',(#90004),$);\n#90004={item};\n"
+        );
+        let mut got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+        assert_eq!(got.skipped, vec![]);
+        got.parts.remove(0).pmi.notes.remove(0).lines
+    };
+    let long = "n".repeat(100_000);
+    let lines = read(&format!(
+        "(DESCRIPTIVE_REPRESENTATION_ITEM('x') REPRESENTATION_ITEM('{long}'))"
+    ));
+    assert_eq!((lines.len(), lines[0].name.len()), (1, 100_000));
+    let texts = |form: &str| -> Vec<String> {
+        let lines = read(&format!("DESCRIPTIVE_REPRESENTATION_ITEM('','{form}')"));
+        lines.into_iter().map(|l| l.text).collect()
+    };
+    assert_eq!(texts(r"A\X\0D"), ["A\r"]);
+    assert_eq!(texts(r"A\X\0D\X\0AB\X\0D"), ["A", "B\r"]);
+    assert_eq!(texts(r"A\X\0DB\X\0AC"), ["A\rB", "C"]);
 }

@@ -678,8 +678,10 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
   not have or on a note (`step_pmi_note_record`).
 - **Read** from the name, in any case. A property of a datum feature, dimension, tolerance or
   datum target that is read is on that record (of a frame below another, on the uppermost);
-  one of any other shape aspect is on its items. An aspect the file gives no items is a note of
-  the whole part, which is how five of the NIST files write their general notes. The lines are
+  one of any other shape aspect is on its items. An aspect the file gives no items at
+  all is a note of the whole part, which is how five of the NIST files write their general notes;
+  one of which only a part has items is skipped (`NoItems`), and so is a datum that is no record
+  (`NotePlace`). The lines are
   the file's: two files part them by lines of `/n`, others
   put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
   each line an item. New skips:
@@ -729,7 +731,8 @@ such a text travels as a note.
 - **Only drawn.** `pmi::symbols::drawn` gives the texts a file states only as the `equivalent
   unicode string` of a drawn annotation (RP 4.1 §10.2.3.3.1), to the character, with the `Kind`
   its geometry is named (Table 18: `surface roughness`, `weld symbol`, `general tolerance`) or
-  else its keyword's, on the features the annotation is linked to. They are apart from
+  else its keyword's, on the features the annotation is linked to. One on a
+  feature that is not read whole is listed as skipped, not put on the part. They are apart from
   `Pmi::notes`, as they are no `semantic text` and the file's counts leave them out.
 - **Edge conditions** (ISO 13715) have no text form in the specification: they are notes.
 

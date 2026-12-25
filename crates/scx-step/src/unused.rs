@@ -12,7 +12,7 @@
 //! - any other kind is reported by its own entity name.
 //!
 //! Five things the kind does not say are looked up. The `GENERAL_PROPERTY` some systems give a
-//! PMI note, by its name, is no attribute: the PMI read takes the note or lists it. A body is unused where the read neither
+//! PMI note, named as it, is no attribute: the PMI read takes the note or lists it. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). What a constructive
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
@@ -38,7 +38,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
-use crate::pmi::{NOTE_PROPERTY, standard_documents};
+use crate::pmi::{NOTE_PROPERTY, is_note, standard_documents};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -266,6 +266,8 @@ struct Kinds<'a> {
     mapped: BTreeSet<u64>,
     /// The documents that are read: for a standard by the PMI read, or as a part's external file.
     documents: BTreeSet<u64>,
+    /// The general properties of notes.
+    of_notes: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -284,17 +286,23 @@ impl<'a> Kinds<'a> {
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
             documents: standard_documents(ex),
+            of_notes: BTreeSet::new(),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`] and [`Self::mapped`], in one pass over the file.
+    /// Fills [`Self::placed`], [`Self::mapped`] and [`Self::of_notes`], in one pass over the file.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
         for (_, e) in self.ex.instances() {
+            if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
+                let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+                let note = at(3).and_then(|n| self.ex.get(n)).is_some_and(is_note);
+                self.of_notes.extend(at(2).filter(|_| note));
+            }
             if let Some(map) = e.record("REPRESENTATION_MAP") {
                 self.mapped.extend(map.get(1).and_then(Param::as_ref_id));
             }
@@ -347,6 +355,7 @@ impl<'a> Kinds<'a> {
         if e.record("GENERAL_PROPERTY")
             .and_then(name)
             .is_some_and(|n| n.trim().eq_ignore_ascii_case(NOTE_PROPERTY))
+            && self.of_notes.contains(&id)
         {
             return None;
         }

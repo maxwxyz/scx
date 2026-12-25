@@ -5,18 +5,22 @@
 //!
 //! What a note is on decides its [`NoteOn`]: the part's shape (or the part itself, as a user
 //! attribute may be) is the part; a datum feature, dimension, tolerance or datum target that is
-//! read is that record; any other shape aspect is its items. An aspect the file gives no items
-//! is a note of the whole part: that is how several systems write their general notes.
+//! read is that record; any other shape aspect is its items. An aspect the file gives no items at
+//! all is a note of the whole part: that is how several systems write their general notes. One of
+//! which a part has none is skipped: the rest is not all the note is on.
 //!
 //! [`crate::pmi::read`] lists a note it cannot read as skipped. The lines and characters it reads
 //! are at most a few times what the file holds, however many notes share them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_p21::exchange::{Exchange, Param};
+use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{FileItem, Line, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip, Skipped, Why};
+use super::{
+    COMPOSITES, FileItem, Line, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip, Skipped, Why,
+    is_record,
+};
 
 /// The name of the property a note is.
 pub(crate) const PROPERTY: &str = "semantic text";
@@ -38,6 +42,28 @@ type Parts = BTreeMap<u64, (Pmi<FileItem>, RecordIds)>;
 /// The records read and their parts' shapes, by the entities each was read from.
 type Records = BTreeMap<u64, (u64, Record)>;
 
+/// The name and the text of a `DESCRIPTIVE_REPRESENTATION_ITEM`, empty where not given. A complex
+/// instance has its name in its `REPRESENTATION_ITEM` record.
+pub(super) fn described(e: &Instance) -> Option<(&str, &str)> {
+    let p = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
+    let (name, text) = if e.is_complex() {
+        let named = e.record("REPRESENTATION_ITEM").and_then(|p| p.first());
+        (named, p.first())
+    } else {
+        (p.first(), p.get(1))
+    };
+    let name = name.and_then(Param::as_str).unwrap_or("");
+    Some((name, text.and_then(Param::as_str).unwrap_or("")))
+}
+
+/// Whether `e` is a note's property.
+pub(crate) fn is_note(e: &Instance) -> bool {
+    e.record("PROPERTY_DEFINITION")
+        .and_then(|p| p.first())
+        .and_then(Param::as_str)
+        .is_some_and(|name| name.trim().eq_ignore_ascii_case(PROPERTY))
+}
+
 /// What may still be read for the notes of a file.
 pub(super) struct Budget {
     /// Lines and items.
@@ -49,8 +75,8 @@ pub(super) struct Budget {
 impl Budget {
     fn new(ex: &Exchange) -> Self {
         let texts = ex.instances().filter_map(|(_, e)| {
-            let p = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
-            Some(p.iter().filter_map(Param::as_str).map(str::len).sum())
+            let (name, text) = described(e)?;
+            Some(name.len().saturating_add(text.len()))
         });
         Self {
             entries: ex.len().saturating_mul(SHARED).max(ALWAYS),
@@ -75,7 +101,8 @@ pub(super) struct Notes {
     pub(super) representations: BTreeMap<u64, Vec<u64>>,
     /// Each part's (`PRODUCT_DEFINITION`) shape.
     pub(super) shapes: BTreeMap<u64, u64>,
-    /// The items of each aspect a note was on.
+    /// The items of each aspect a note was on; none of one that stands for nothing. Each list was
+    /// within the budget before it was gathered.
     items: BTreeMap<u64, Why<Vec<FileItem>>>,
     on: Records,
     pub(super) budget: Budget,
@@ -133,12 +160,10 @@ impl Reader<'_> {
     pub(super) fn note_properties(&self) -> Vec<(u64, Option<u64>)> {
         self.all
             .iter()
-            .filter_map(|(id, e)| {
-                let p = e.record("PROPERTY_DEFINITION")?;
-                let name = p.first().and_then(Param::as_str)?;
-                name.trim()
-                    .eq_ignore_ascii_case(PROPERTY)
-                    .then(|| (id, p.get(2).and_then(Param::as_ref_id)))
+            .filter(|(_, e)| is_note(e))
+            .map(|(id, e)| {
+                let p = e.record("PROPERTY_DEFINITION").unwrap_or(&[]);
+                (id, p.get(2).and_then(Param::as_ref_id))
             })
             .collect()
     }
@@ -168,30 +193,27 @@ impl Reader<'_> {
             for item in items {
                 let item = item.as_ref_id().ok_or(Skip::Broken)?;
                 let e = self.get(item)?;
-                let Some(p) = e.record("DESCRIPTIVE_REPRESENTATION_ITEM") else {
+                let Some((name, text)) = described(e) else {
                     continue;
                 };
-                // A complex instance has its name in its `REPRESENTATION_ITEM` record.
-                let (name, text) = if e.is_complex() {
-                    let named = e.record("REPRESENTATION_ITEM").and_then(|p| p.first());
-                    (named, p.first())
-                } else {
-                    (p.first(), p.get(1))
-                };
-                let text_of =
-                    |p: Option<&Param>| p.and_then(Param::as_str).unwrap_or("").to_owned();
-                let bytes = |p: Option<&Param>| p.and_then(Param::as_str).map_or(0, str::len);
-                notes
-                    .budget
-                    .take(0, bytes(name).saturating_add(bytes(text)))?;
                 // Some systems keep a whole note in one item, with line breaks. Each is at least
                 // a byte of its text, so the lines are within the budget; their name is not.
-                for text in text_of(text).split('\n') {
-                    notes.budget.take(0, bytes(name))?;
+                notes.budget.take(0, text.len())?;
+                let mut rest = Some(text);
+                while let Some(at) = rest {
+                    notes.budget.take(0, name.len())?;
+                    // A `\r` is part of the break only before its `\n`.
+                    let (line, after) = match at.split_once('\n') {
+                        Some((line, after)) => {
+                            (line.strip_suffix('\r').unwrap_or(line), Some(after))
+                        }
+                        None => (at, None),
+                    };
                     lines.push(Line {
-                        name: text_of(name),
-                        text: text.strip_suffix('\r').unwrap_or(text).to_owned(),
+                        name: name.to_owned(),
+                        text: line.to_owned(),
                     });
+                    rest = after;
                 }
             }
         }
@@ -231,17 +253,79 @@ impl Reader<'_> {
                     .is_some_and(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
             })
             .ok_or_else(other)?;
-        let items = notes
-            .items
-            .entry(definition)
-            .or_insert_with(|| self.items(definition));
-        match items {
-            Ok(items) => {
-                notes.budget.take(items.len(), 0)?;
-                Ok((shape, NoteOn::Items(items.clone())))
+        let items = if let Some(known) = notes.items.get(&definition) {
+            notes.budget.take(known.as_ref().map_or(0, Vec::len), 0)?;
+            known.clone()?
+        } else {
+            let found = self.items_or_nothing(definition, &mut notes.budget.entries);
+            if found == Err(Skip::TooManyNotes) {
+                return Err(Skip::TooManyNotes);
             }
-            Err(Skip::NoItems) => Ok((shape, NoteOn::Part)),
-            Err(why) => Err(why.clone()),
+            notes.items.insert(definition, found.clone());
+            found?
+        };
+        if !items.is_empty() {
+            return Ok((shape, NoteOn::Items(items)));
+        }
+        // A datum or another record that is not read is no feature without geometry.
+        if is_record(e) {
+            return Err(other());
+        }
+        Ok((shape, NoteOn::Part))
+    }
+
+    /// The items of the shape aspect `aspect`, which may stand for nothing at all: none then, and
+    /// a cause where only a part of it does. At most `left` aspects and items are looked at, and
+    /// that before any is gathered.
+    fn items_or_nothing(&self, aspect: u64, left: &mut usize) -> Why<Vec<FileItem>> {
+        let (mut missing, mut any) = (false, false);
+        let mut seen = BTreeSet::new();
+        let mut open = vec![aspect];
+        while let Some(aspect) = open.pop() {
+            let mut visit = |n: usize| -> Why<()> {
+                let after = left.checked_sub(n);
+                *left = after.unwrap_or(0);
+                after.map(|_| ()).ok_or(Skip::TooManyNotes)
+            };
+            visit(1)?;
+            if !seen.insert(aspect) {
+                continue;
+            }
+            // As `gather` goes through it.
+            let e = self.get(aspect)?;
+            if e.has("CENTRE_OF_SYMMETRY") {
+                any = true;
+                continue;
+            }
+            if let Some(ids) = self.usages.get(&aspect) {
+                visit(ids.len())?;
+                any |= !ids.is_empty();
+                missing |= ids.is_empty();
+                continue;
+            }
+            if COMPOSITES.iter().any(|n| e.has(n)) {
+                let parts = self.components(aspect);
+                if !parts.is_empty() {
+                    open.extend(parts);
+                    continue;
+                }
+            }
+            let mut named = 0;
+            if e.has("DATUM_FEATURE") {
+                for d in self.related.get(&aspect).into_iter().flatten() {
+                    if self.get(*d)?.has("DATUM") {
+                        named += self.usages.get(d).map_or(0, Vec::len);
+                    }
+                }
+                visit(named)?;
+            }
+            any |= named > 0;
+            missing |= named == 0;
+        }
+        match (missing, any) {
+            (true, false) => Ok(Vec::new()),
+            (true, true) => Err(Skip::NoItems),
+            (false, _) => self.items(aspect),
         }
     }
 }
