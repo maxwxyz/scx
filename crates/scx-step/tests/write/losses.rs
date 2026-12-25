@@ -1261,3 +1261,67 @@ fn a_dimension_skipped_for_having_no_value_says_its_other_records() {
     let got = changed("", "", &format!("{more}\n{value}"));
     assert_eq!((got.skipped, got.partial), (vec![], vec![lost(60, path)]));
 }
+
+/// Limits stated as values beside a dimension's deviations are said where they are other limits
+/// than those the record holds: the nominal value and each deviation added to it.
+#[test]
+fn limits_as_values_are_said_where_the_deviations_do_not_give_them() {
+    let measure = |v: f64, name: &str| {
+        format!(
+            "(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
+MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
+        )
+    };
+    // The nominal value is 10; the deviations are from it, the lower one negative.
+    let deviations = "TOLERANCE_VALUE(#64,#65)";
+    let range = |lower, upper| Some(Loss::ValueRange { lower, upper });
+    let (low, high) = ("lower limit", "upper limit");
+    for (held, [a, b], want) in [
+        (deviations, [(9.5, low), (10.25, high)], None),
+        (deviations, [(9.5 + 1e-10, low), (10.25, high)], None),
+        (
+            deviations,
+            [(9.4, low), (10.25, high)],
+            range(Some(9.4), Some(10.25)),
+        ),
+        (
+            deviations,
+            [(9.5, low), (10.3, high)],
+            range(Some(9.5), Some(10.3)),
+        ),
+        (
+            deviations,
+            [(-0.5, low), (0.25, high)],
+            range(Some(-0.5), Some(0.25)),
+        ),
+        (
+            deviations,
+            [(9.5, low), (12.0, "nominal value")],
+            range(Some(9.5), None),
+        ),
+        // A class of fit has no numbers to compare with.
+        (
+            "LIMITS_AND_FITS('H','hole','7','')",
+            [(10.0, low), (10.015, high)],
+            range(Some(10.0), Some(10.015)),
+        ),
+    ] {
+        let more = format!(
+            "#60={};\n#61={};\n#62=PLUS_MINUS_TOLERANCE(#63,#50);\n#63={held};\n#64={};\n#65={};",
+            measure(a.0, a.1),
+            measure(b.0, b.1),
+            measure(-0.5, low),
+            measure(0.25, high),
+        );
+        let value = "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)";
+        let got = changed(
+            value,
+            "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60,#61),$)",
+            &more,
+        );
+        assert_eq!(got.skipped, vec![], "{held} {a:?} {b:?}");
+        assert!(got.parts[0].pmi.dimensions[0].limits.is_some());
+        let want: Vec<_> = want.into_iter().map(|l| lost(50, l)).collect();
+        assert_eq!(got.partial, want, "{held} {a:?} {b:?}");
+    }
+}

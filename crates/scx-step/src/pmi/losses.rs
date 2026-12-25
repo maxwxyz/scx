@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
-use super::{COMPOSITES, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone};
+use super::{
+    COMPOSITES, Limits, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone,
+};
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
 /// angles radians; a number is `None` where the file's cannot be read.
@@ -77,8 +79,9 @@ pub enum Loss {
     /// A qualifier of a dimension's nominal value (RP 4.1 Table 6: `maximum`, `minimum`,
     /// `average`).
     ValueQualifier(String),
-    /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4)
-    /// and not as deviations: the record has no [`Limits`](super::Limits).
+    /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4),
+    /// where the record's [`Limits`](super::Limits) do not give the same: it has none, or a
+    /// class of fit, or deviations to other values.
     ValueRange {
         /// The lower limit, a value and no deviation.
         lower: Option<f64>,
@@ -144,6 +147,10 @@ const VISITS: usize = 16;
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
 /// Records share those too.
 const MAX_TEXT: usize = 200;
+
+/// How far a limit may be from the nominal value and its deviation, in mm or radians, to be the
+/// same one written with other digits.
+const ROUNDING: f64 = 1e-6;
 
 /// What a read may still list, and still look at to find it.
 #[derive(Default)]
@@ -723,7 +730,7 @@ impl Reader<'_> {
             return;
         }
         let held = self.qualifier(items);
-        let (mut lower, mut upper, mut range) = (None, None, false);
+        let (mut nominal, mut lower, mut upper) = (None, None, None);
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(x) = self.ex.get(item) else {
                 continue;
@@ -736,15 +743,12 @@ impl Reader<'_> {
                 self.compound_losses(x, lost);
             } else {
                 match self.measure(item) {
-                    Ok((_, "nominal value", _)) => {
+                    Ok((v, "nominal value", _)) => {
+                        nominal = Some(v);
                         self.qualifier_losses(x, lost);
                     }
-                    Ok((v, "lower limit", _)) => {
-                        (lower, range) = (Some(v).filter(|v| v.is_finite()), true);
-                    }
-                    Ok((v, "upper limit", _)) => {
-                        (upper, range) = (Some(v).filter(|v| v.is_finite()), true);
-                    }
+                    Ok((v, "lower limit", _)) => lower = Some(v),
+                    Ok((v, "upper limit", _)) => upper = Some(v),
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
             }
@@ -752,8 +756,24 @@ impl Reader<'_> {
                 return;
             }
         }
-        if range && !self.ranges.contains_key(&id) {
-            lost.push(Loss::ValueRange { lower, upper });
+        if lower.is_none() && upper.is_none() {
+            return;
+        }
+        let (low, high) = match (nominal, self.limits(id)) {
+            (Some(n), Ok(Some(Limits::Deviations { upper, lower }))) => {
+                (Some(n + lower), Some(n + upper))
+            }
+            _ => (None, None),
+        };
+        let given = |stated: Option<f64>, held: Option<f64>| {
+            stated.is_none_or(|s| held.is_some_and(|h| (s - h).abs() <= ROUNDING))
+        };
+        if !given(lower, low) || !given(upper, high) {
+            let finite = |v: Option<f64>| v.filter(|v| v.is_finite());
+            lost.push(Loss::ValueRange {
+                lower: finite(lower),
+                upper: finite(upper),
+            });
         }
     }
 

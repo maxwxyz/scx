@@ -1768,6 +1768,23 @@ impl<'a> Reader<'a> {
             }
         }
         let value = value.ok_or(Skip::NoValue)?;
+        let limits = self.limits(id)?;
+        Ok((
+            shape,
+            Dimension {
+                measured,
+                value,
+                limits,
+                qualifier: self.qualifier(items),
+                datum,
+                datum_entity,
+            },
+        ))
+    }
+
+    /// How the dimension `id` is toleranced: a `TOLERANCE_VALUE` holds deviations from the
+    /// nominal value, not limits (RP 4.1 §5.2.3).
+    fn limits(&self, id: u64) -> Why<Option<Limits>> {
         let mut limits = None;
         for range in self.ranges.get(&id).map_or(&[][..], Vec::as_slice) {
             let x = self.get(*range)?;
@@ -1796,17 +1813,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(Skip::RangeKind),
             });
         }
-        Ok((
-            shape,
-            Dimension {
-                measured,
-                value,
-                limits,
-                qualifier: self.qualifier(items),
-                datum,
-                datum_entity,
-            },
-        ))
+        Ok(limits)
     }
 
     fn tolerance(
