@@ -54,12 +54,14 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Fin, Origin, RegionId, ShellId, VertexId,
 };
 use scx_curve::Curve;
+use scx_num::certified::gamma;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::faces::asked_faces;
 use crate::join::{Join, Offset, offset_faces_by};
-use crate::shell::{Shelled, offset_origins, operands_as, runs_on, solid_boolean};
+use crate::shell::{Shelled, offset_origins, operands_as, solid_boolean};
 
 /// One cavity: its void region, its shell, and the material's shell across its faces.
 pub(crate) struct Cavity {
@@ -417,30 +419,70 @@ fn skin_origins(skin: &Changes, grown: &Changes, x: Entity) -> Vec<Origin> {
         .collect()
 }
 
-/// Whether `made`'s edge `e` is a piece of `body`'s edge `old`: on it over its whole length, and
-/// with the same uses, each by what `changes` made of the same face, and no other. A piece that is
-/// longer, a merge that lost a face, or a curve that cannot be read along the old one is none.
+/// Whether every point of the edge `now` is proved within `zone` of the edge `was`, and then whether
+/// the two run against each other; `None` where it is not proved.
+///
+/// Two lines are read from their own origins and directions, about the old one's origin: each end
+/// of `now` in one distance to the nearest point of the old segment, the rounding added, and what
+/// lies between the ends is no farther. Of one curve otherwise, what `now` has past an end of `was`
+/// lies within `zone` of that end.
+fn along(now: &EdgeShape, was: &EdgeShape, zone: f64) -> Option<bool> {
+    let (
+        EdgeShape::Curve { curve, interval },
+        EdgeShape::Curve {
+            curve: old,
+            interval: over,
+        },
+    ) = (now, was)
+    else {
+        return None;
+    };
+    if let (Curve::Line(l), Curve::Line(o)) = (curve, old) {
+        let (d, e, off) = (l.direction(), o.direction(), l.origin() - o.origin());
+        let size = |v: Vec3| v.x.abs().max(v.y.abs()).max(v.z.abs());
+        let near = |t: f64| {
+            let run = d * t;
+            let at = off + run;
+            // any place on the old segment bounds the distance from above
+            let foot = e * (at.dot(e) / e.dot(e)).clamp(over.min(), over.max());
+            let rounding = gamma(8) * (size(off) + size(run) + size(foot));
+            (at - foot).length() * (1.0 + gamma(8)) + 2.0 * rounding <= zone
+        };
+        let turn = d.dot(e);
+        // an edge hardly longer than the zone may lie across the old one
+        let told = turn.abs() > 0.5 * d.length() * e.length();
+        return (told && near(interval.min()) && near(interval.max())).then_some(turn < 0.0);
+    }
+    if curve != old {
+        return None;
+    }
+    let near = |end: f64, a: f64, b: f64| {
+        let (Some((from, r)), Some((hull, s))) =
+            (curve.hull_points(end, end), curve.hull_points(a, b))
+        else {
+            return false;
+        };
+        from.first().is_some_and(|&from| {
+            let far = |q: &Point3| (*q - from).length() * (1.0 + gamma(8)) + 2.0 * (r + s);
+            hull.iter().all(|q| far(q) <= zone)
+        })
+    };
+    let low = interval.min() >= over.min() || near(over.min(), interval.min(), over.min());
+    let high = interval.max() <= over.max() || near(over.max(), over.max(), interval.max());
+    (low && high).then_some(false)
+}
+
+/// Whether `made`'s edge `e` is a piece of `body`'s edge `old`: on it over its whole length
+/// ([`along`]), and with the same uses, each by what `changes` made of the same face, and no other.
+/// A piece that is longer, a merge that lost a face, or a curve that cannot be read along the old
+/// one is none.
 fn piece_of(body: &Brep, made: &Brep, changes: &Changes, e: EdgeId, old: EdgeId) -> bool {
     let (Some(e), Some(old)) = (made.edge(e), body.edge(old)) else {
         return false;
     };
-    let (now, was) = (e.shape(), old.shape());
-    if !runs_on(
-        now,
-        core::slice::from_ref(was),
-        body.resolution().zone().mm(),
-    ) {
+    let Some(against) = along(e.shape(), old.shape(), body.resolution().zone().mm()) else {
         return false;
-    }
-    let run = |s: &EdgeShape| match s {
-        EdgeShape::Curve {
-            curve: Curve::Line(l),
-            ..
-        } => Some(l.point(1.0) - l.point(0.0)),
-        _ => None,
     };
-    // on one curve the two run the same way; two lines may run against each other
-    let against = matches!((run(now), run(was)), (Some(a), Some(b)) if a.dot(b) < 0.0);
     let from = |f: FaceId, o: FaceId| match changes.faces.origins(f) {
         Some(of) => of.iter().any(|x| *x == Origin::Face(o)),
         None => f == o,
@@ -563,9 +605,11 @@ pub(crate) fn shell_by_shell(
 mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, Origins};
+    use scx_curve::{Circle, Line};
     use scx_num::budget::Stop;
-    use scx_num::frame::Frame;
-    use scx_num::math::{Affine, Point3, Vec3};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
 
     use super::*;
 
@@ -630,6 +674,72 @@ mod tests {
         });
         assert!(touches_as_before(&b, &turned, &changes).is_err());
         assert!(touches_as_before(&turned, &turned, &Changes::default()).is_ok());
+    }
+
+    /// Moved by 0.9 of the zone along itself and as much aside, the touch's end is 1.27 zones off
+    /// the old one's: neither part of the way may take the whole zone for itself.
+    #[test]
+    fn a_touch_moved_past_the_zone_in_two_directions_is_refused() {
+        let b = touching(6.5);
+        let by = |d: f64| {
+            with_cx(|cx| {
+                let mut e = b.edit();
+                e.transform(&Affine::translation(Vec3::new(d, d, 0.0)), cx.doc)
+                    .unwrap();
+                e.finish(cx.doc).unwrap()
+            })
+        };
+        let (off, changes) = by(9e-6);
+        assert!(touches_as_before(&b, &off, &changes).is_err());
+        let (near, changes) = by(5e-6);
+        assert!(touches_as_before(&b, &near, &changes).is_ok());
+    }
+
+    fn piece(curve: Curve, from: f64, to: f64) -> EdgeShape {
+        EdgeShape::Curve {
+            curve,
+            interval: Extent1d::new(from, to).unwrap(),
+        }
+    }
+
+    /// A line 15000 long that leaves the old one by 0.00015 at its end, near the origin and so
+    /// far from it that the points of the line no longer show its direction.
+    #[test]
+    fn a_line_that_leaves_the_old_one_far_from_the_origin_is_refused() {
+        for x in [0.0, 268_435_466.0] {
+            let line = |dx: f64, dy: f64, from: f64, to: f64| {
+                let l = Line::new(Point3::new(x, 0.0, 0.0), Vec3::new(dx, dy, 0.0)).unwrap();
+                piece(Curve::Line(l), from, to)
+            };
+            let old = line(0.0, 1.0, 0.0, 15_000.0);
+            assert_eq!(along(&line(-1e-8, 1.0, 0.0, 15_000.0), &old, 1e-5), None);
+            assert_eq!(along(&old, &old, 1e-5), Some(false));
+            // the same place written from the other side
+            let back = line(0.0, -1.0, -15_000.0, -1.0);
+            assert_eq!(along(&back, &old, 1e-5), Some(true));
+            assert_eq!(along(&line(0.0, 1.0, 1.0, 15_000.1), &old, 1e-5), None);
+        }
+    }
+
+    /// Past the end of a circle of radius 100000 by an angle that is nothing beside its
+    /// interval, and five zones long.
+    #[test]
+    fn an_arc_past_the_old_ones_end_is_measured_in_space() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let arc = |from: f64, to: f64| {
+            let c = Circle::new(frame, Length::from_mm(1e5), Sense::Forward).unwrap();
+            piece(Curve::Circle(c), from, to)
+        };
+        let old = arc(0.0, 1.0);
+        assert_eq!(along(&arc(0.0, 1.0 + 5e-10), &old, 1e-5), None);
+        assert_eq!(along(&arc(-5e-10, 1.0), &old, 1e-5), None);
+        assert_eq!(along(&arc(0.0, 1.0 + 5e-11), &old, 1e-5), Some(false));
+        assert_eq!(along(&arc(0.25, 0.75), &old, 1e-5), Some(false));
     }
 
     /// An edge in the old place between other faces is not the old touch.
