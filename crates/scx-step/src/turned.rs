@@ -20,6 +20,9 @@ const TURN: f64 = 32.0 * f64::EPSILON;
 /// An axis nothing is known of is at most turned round: a point moves by twice its distance.
 const UNKNOWN: f64 = 2.0;
 
+/// The sine under which rounding may turn an axis round.
+const NOISE: f64 = 4.0 * TURN;
+
 /// The map of a placement or an operator, and how far it may be off.
 pub(crate) struct Made {
     map: Affine,
@@ -35,11 +38,7 @@ const fn vec([x, y, z]: [f64; 3]) -> Vec3 {
 
 /// What axes made by dividing by `sine` may be off by.
 fn by_sine(sine: f64) -> f64 {
-    if sine > TURN / UNKNOWN {
-        TURN / sine
-    } else {
-        UNKNOWN
-    }
+    if sine > NOISE { TURN / sine } else { UNKNOWN }
 }
 
 /// The sine of the angle between `z`, made unit, and `hint`, or the X axis where the file gives
@@ -60,32 +59,50 @@ fn sine(z: Option<[f64; 3]>, hint: Option<[f64; 3]>) -> Option<f64> {
     Some(z.cross(unit(hint)?).length())
 }
 
+/// Whether the directions of `o` are in one plane by what is written of them and not by a product
+/// that may round to it: all have the same coordinate 0.
+fn flat(o: &Operator) -> bool {
+    let z = o.axis3.unwrap_or([0.0, 0.0, 1.0]);
+    let x = o
+        .axis1
+        .unwrap_or_else(|| crate::geom::default_ref(vec(z)).to_array());
+    let y = o.axis2.unwrap_or([0.0, 1.0, 0.0]);
+    let zero = |(x, (y, z)): (f64, (f64, f64))| x == 0.0 && y == 0.0 && z == 0.0;
+    x.into_iter().zip(y.into_iter().zip(z)).any(zero)
+}
+
 impl Made {
     /// `AXIS2_PLACEMENT_3D` `p`; `None` where it has no map. Its axes are unit and square to each
     /// other however near its directions are.
     pub(crate) fn placement(p: &Placement) -> Option<Self> {
         Some(Self {
             map: crate::products::placement(p)?,
-            turn: by_sine(sine(p.axis, p.ref_direction)?),
+            turn: by_sine(sine(p.axis, p.ref_direction).unwrap_or(0.0)),
             shear: TURN,
         })
     }
 
-    /// `CARTESIAN_TRANSFORMATION_OPERATOR_3D` `o`. Its axes are not made square again, and its Y
-    /// goes by what the other two leave of `axis2`.
+    /// `CARTESIAN_TRANSFORMATION_OPERATOR_3D` `o`; `None` where it has no map. Its axes are not
+    /// made square again, and its Y goes by what the other two leave of `axis2`.
     fn operator(o: &Operator) -> Option<Self> {
-        let map = crate::products::operator(o)?;
-        let unit = |v: Vec3| v.normalized().map(|u| *u);
-        let first = sine(o.axis3, o.axis1)?;
-        // The sine of `axis2` to the plane of the others. In it exactly, Y is their product.
-        let second = o.axis2.map_or(Vec3::Y, vec);
-        let square = unit(map.x_axis())?.cross(unit(map.z_axis())?);
-        let second = unit(second).map_or(0.0, |v| v.dot(square).abs());
-        let turn = by_sine(first * if second > 0.0 { second } else { 1.0 });
+        let (map, [x, _, z], product) = crate::products::operator_axes(o)?;
+        let first = sine(o.axis3, o.axis1).unwrap_or(0.0);
+        // Of `axis2` to the plane of the others, on the side of their product.
+        let second = o.axis2.map_or(Vec3::Y, vec).length_and_unit();
+        let second = second.map_or(0.0, |(_, v)| v.dot(z.cross(x)));
+        let turn = if !product {
+            by_sine(first * second.abs())
+        } else if first * second > NOISE || flat(o) {
+            by_sine(first)
+        } else {
+            // Nothing says that Y is not the other way.
+            UNKNOWN
+        };
         Some(Self {
             map,
             turn,
-            shear: turn,
+            // The product is square to the others whichever way it is.
+            shear: if product { by_sine(first) } else { turn },
         })
     }
 
@@ -108,6 +125,11 @@ pub(crate) fn scale(map: &Affine) -> f64 {
 
 fn from(map: &Affine) -> f64 {
     norm(map.translation_part().to_array())
+}
+
+/// `error`, or all there is where it is no number: the larger of two leaves that out.
+fn known(error: f64) -> f64 {
+    if error.is_nan() { f64::INFINITY } else { error }
 }
 
 /// Places in places, the outermost first, and how far what is in the last may be from where the
@@ -160,12 +182,12 @@ impl Turned {
 
     /// How far a point `far` mm from the origin of its own frame may be off, mm.
     pub(crate) fn moved(&self, far: f64) -> f64 {
-        self.at + self.by * far
+        known(self.at + self.by * far)
     }
 
     /// How far a side may be off, as a part of its length in its own frame.
-    pub(crate) const fn sheared(&self) -> f64 {
-        self.sheared
+    pub(crate) fn sheared(&self) -> f64 {
+        known(self.sheared)
     }
 }
 

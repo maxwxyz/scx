@@ -1435,6 +1435,110 @@ fn a_mapped_mesh_put_by_directions_that_are_nearly_one_is_uncertain() {
     assert_eq!(of(&copy), Outcome::Matches);
 }
 
+/// The operator #`id` of `scale` with X, Y and Z of its own.
+fn scaled(id: u64, scale: f64) -> String {
+    operator(id, [None; 3]).replace(",1.,", &format!(",{},", real(scale)))
+}
+
+/// How many meshes and bodies the tree of `data` places, with a body beside the mesh #54.
+fn placed(data: &str) -> [usize; 2] {
+    let units = "GLOBAL_UNIT_ASSIGNED_CONTEXT((#1";
+    let text = part("#50", data)
+        .replace("('',(#54),#5)", "('',(#54,#95),#5)")
+        .replace(&format!("{units}))"), &format!("{units},#7))"))
+        .replace(
+            "ENDSEC;\nEND-ISO",
+            "#7=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+             #95=MANIFOLD_SOLID_BREP('',#96);\n#96=CLOSED_SHELL('',());\nENDSEC;\nEND-ISO",
+        );
+    assert!(text.contains("(#54,#95)"));
+    let o = open(&text);
+    let tree = &o.import.read.products;
+    [tree.meshes.len(), tree.placed.len()]
+}
+
+/// An operator of a scale of 1e-13 places what it copies, a mesh and a body, as one of 1 does: its
+/// directions are read before they are scaled. So does one in another that undoes it, and the
+/// segment along Y has its length and centre then.
+#[test]
+fn a_copy_of_any_scale_is_placed() {
+    let list = |id: u64, items: &str| {
+        format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',({items}),#5);\n")
+    };
+    let shapes = [
+        drawn(&[[0.0; 3], [0.0, 2.0, 0.0]]).replace("#50=", "#54="),
+        axes(64, [0.0; 3], [None; 2]),
+    ]
+    .concat();
+    for scale in [1.0, 1e-11, 1e-13, 1e-30, 1e13] {
+        let one = [
+            mapped(50, 20, 72),
+            list(20, "#54"),
+            scaled(72, scale),
+            shapes.clone(),
+        ];
+        assert_eq!(placed(&one.concat()), [1, 1], "{scale:e}");
+
+        let two = [
+            mapped(50, 20, 72),
+            list(20, "#150"),
+            mapped(150, 22, 172),
+            list(22, "#54"),
+            scaled(72, scale),
+            scaled(172, 1.0 / scale),
+            shapes.clone(),
+        ]
+        .concat();
+        assert_eq!(placed(&two), [1, 1], "{scale:e}");
+        known(&two, [0.0, 1.0, 0.0]);
+        let length = to_within(&two, &number(LENGTH, 2.0), false, 1e-9);
+        assert_eq!(length, Outcome::Matches, "{scale:e}");
+    }
+}
+
+/// An operator with X and Z along the axes and (1,e,0) for the second axis, whose part square to
+/// them is Y or, with e below 0, -Y. The reader takes Z x X for one below 1e-12, the other way: a
+/// segment of 2 mm along it is then not said to differ from its right centre (0,-1,0). Its mesh is
+/// placed whatever is known of it. In the plane as it is written, or clearly on the side of
+/// Z x X, the axis is known.
+#[test]
+fn an_operator_that_may_be_mirrored_leaves_the_place_uncertain() {
+    let along = [[0.0; 3], [0.0, 2.0, 0.0]];
+    let data = |x: [f64; 3], y: [f64; 3], z: [f64; 3]| {
+        let target = operator(72, [Some(x), Some(y), Some(z)]);
+        copy_of(along, &axes(64, [0.0; 3], [None; 2]), &target)
+    };
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    for y in [
+        [1.0, -5e-13, 0.0],
+        [1.0, -9e-13, 0.0],
+        [1.0, -1e-15, 0.0],
+        [0.0, -5e-13, 0.0],
+    ] {
+        let data = data(x, y, z);
+        assert_eq!(placed(&data), [1, 1], "{y:?}");
+        for at in [-1.0, 1.0] {
+            let of = to_within(&data, &centre("curve", [0.0, at, 0.0]), false, 1e-9);
+            assert_eq!(of, not(Why::Uncertain), "{y:?} {at}");
+        }
+        let far = to_within(&data, &centre("curve", [0.0, 100.0, 0.0]), false, 1e-9);
+        assert!(matches!(far, Outcome::Differs { .. }), "{y:?}: {far:?}");
+        let length = to_within(&data, &number(LENGTH, 2.0), false, 1e-9);
+        assert_eq!(length, Outcome::Matches, "{y:?}");
+    }
+    for (e, at) in [(-1.0, -1.0), (1.0, 1.0), (5e-13, 1.0), (0.0, 1.0)] {
+        let data = data(x, [1.0, e, 0.0], z);
+        assert_eq!(placed(&data), [1, 1], "{e:e}");
+        known(&data, [0.0, at, 0.0]);
+    }
+    // In one plane by a product that rounds to it, and not by what is written.
+    let (u, v) = ([1.0, 1.0, 1.0], [1.0, -1.0, 0.0]);
+    let data = data(v, [2.0, 0.0, 1.0], u);
+    assert_eq!(placed(&data), [1, 1]);
+    let of = to_within(&data, &centre("curve", [0.0; 3]), false, 1e-9);
+    assert_eq!(of, not(Why::Uncertain));
+}
+
 /// Three mapped items in each other move a segment of 2^-26 mm by 2^-26 mm, by 2^28 mm and back:
 /// the first is lost in the second, and nothing of the way is left in the place they come to. Its
 /// centre was found at half its length and not at one and a half.
