@@ -32,6 +32,7 @@ Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in 
 - A view with a camera in the older AP203 setup is left out or refused; it has no view distance to write.
 - A section nested deeper than 31 is left out with its view, as the reader does not follow it.
 - A drawing with triangles cannot have arcs.
+- An arc of less than 1e-12 radians is no stroke: the file gives an arc by its ends, which are then one.
 - The name of a placeholder's PMI kind is written as given. The schema ties some names to record types; a "linear dimension" for a distance between two features is one it does not list.
 - Hidden or restyled components of a view are read, not written.
 - The curve lengths and centroids of single callouts are not stated.
@@ -55,9 +56,9 @@ The other rows of the issue's table are in the two PRs below this one. All of th
 
 ## Checks
 
-head: `ffa7455d84dc7dd267085e6eaa5f8dedf749c707` (not final: the final heads of #466 and #487 are still to be merged, and the whole tests follow then)
+head: `b1950a1833fe1c24f97f9aa4562344a31e3ad15c` (not final: #466 is merged at its final head `302c6d49`; that of #487 is still to be merged, and the whole tests follow then)
 
-At that commit: `cargo test -p scx-step --lib --test callouts --test views --test write --test tessellated --test extras` with the NIST PMI corpus, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: pass, clean.
+At that commit: `cargo test -p scx-step --lib --test callouts --test views --test write --test tessellated` with the NIST PMI corpus, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: pass, clean.
 
 At `35a2b16285538b2ab5098c19d7138029ce0dd489`, before the review fixes:
 
@@ -66,3 +67,9 @@ At `35a2b16285538b2ab5098c19d7138029ce0dd489`, before the review fixes:
 - `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the corpus): 931 passed, 0 failed, 11 ignored.
 
 A plate with every form of drawn PMI reads back as given. A section written on a box keeps the half its normal points to, both ways round. 32 broken inputs each give their cause and place: listed and left out by default, refused when asked. A file in a lower edition is the same to the byte as one written without the pieces that edition does not hold. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
+
+## Review
+
+- 5051810478: fixed. A whole turn is always written as a circle, its axes turned to where the arc starts. Test `arcs_keep_their_turn_wherever_they_start`: eight starts with six sweeps, alone and between two lines.
+- 5051810484: fixed in #468 and merged here. Test `callouts_about_nothing_are_their_part_s`.
+- 5051810488: fixed in #468 and merged here (5051727875 there).

@@ -30,6 +30,7 @@ Changes outside the new module:
 - A representation with no units draws nothing unless the caller assumes them.
 - A line spacing that is not positive reads as none, and a leader line of one point is kept, because NIST files have both.
 - The coordinates of a tessellated drawing are in the unit of the `TESSELLATED_SHAPE_REPRESENTATION` that lists it (recommended practice 4.1, 8.2), else the model's.
+- A callout belongs to the part its links lead to, else the one whose shape its models map, else the only part of its context.
 - Links and placeholders written as complex instances read as simple ones do.
 - Points, triangles and linked items each have a budget for the whole read, and so have the entries of every list on the way (4,000,000), because many callouts may name one list. Each is asked before the list is walked.
 
@@ -57,9 +58,9 @@ The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callou
 
 ## Checks
 
-head: `a6904df17e0a247307976ed4ccac63da5aa7a40a` (not final: the final heads of #466 and #487 are still to be merged, and the whole tests follow then)
+head: `ee5239ce74f4b6e8a45454b1d21b38bc5cbc02a0` (not final: #466 is merged at its final head `302c6d49`; that of #487 is still to be merged, and the whole tests follow then)
 
-At that commit: `cargo test -p scx-step --test callouts` with the NIST PMI corpus (28) and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean. The unit tests and `--test tessellated --test extras --test write` passed one commit earlier, before the planes were sorted.
+At that commit: `cargo test -p scx-step --test callouts` with the NIST PMI corpus and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean. The unit tests and `--test tessellated --test extras --test write` passed one commit earlier.
 
 At `3797f31b54371e11ce536686f5a3d0946a6cbd59`, before the review fixes:
 
@@ -82,5 +83,6 @@ Numbers of the findings on #468, with those on #477 for the same point. Work is 
 - 5051729713: fixed. Test `a_group_is_hidden_when_all_of_it_is`, with each of the two occurrences hidden alone.
 - 5051729763: fixed. Test `what_a_callout_is_drawn_with_is_no_mesh`.
 - 5051729767, 5051729771: fixed. Only a missing directory is no corpus, and the files are all 22 by name or none. Test `a_corpus_is_there_whole_or_not_at_all`.
-- 5051729744, 5051729747, 5051729751, 5051729757, 5051729775: in #466; they come with its final head.
+- 5051729744, 5051729747, 5051729751, 5051729757, 5051729775: in #466; merged with its final head.
 - Found beside them: annotation planes of a file with several data sections were not in id order. Test `planes_of_several_data_sections_are_in_id_order`.
+- 5051810484 (on #478): fixed. A callout with no link is the part's whose shape its model maps; the view reader uses the same code. Tests `an_unlinked_callout_is_the_part_s_its_model_shows` and, in #478, `callouts_about_nothing_are_their_part_s`.

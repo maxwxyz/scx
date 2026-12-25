@@ -41,9 +41,9 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 ## Checks
 
-head: `3c5d08a852da61f7211637f029ade1f87a17d1e3` (not final: the final heads of #466 and #487 are still to be merged, and the whole tests follow then)
+head: `339b9358ad34893605081e203468e0530224259e` (not final: #466 is merged at its final head `302c6d49`; that of #487 is still to be merged, and the whole tests follow then)
 
-At that commit: `cargo test -p scx-step --test callouts --test views --test tessellated` with the NIST PMI corpus and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean.
+At that commit: `cargo test -p scx-step --test views` with the NIST PMI corpus and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean. The unit tests and `--test callouts` passed on the same code before a last change of form.
 
 At `c18474302d2f6428cb5486851249ea05ded0405d`, before the review fixes:
 
