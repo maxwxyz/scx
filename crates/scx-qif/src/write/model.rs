@@ -441,21 +441,111 @@ impl<'m, 's> Item<'m, 's> {
     }
 }
 
+/// How much of a [`Model`] there was at one time.
+pub(super) struct Values {
+    points: usize,
+    curves: usize,
+    surfaces: usize,
+    vertices: usize,
+    edges: usize,
+}
+
 impl Model {
-    /// Whether every number in it is finite.
-    pub fn is_finite(&self) -> bool {
+    /// How much of it there is now, for [`Self::is_finite_after`].
+    pub const fn values(&self) -> Values {
+        Values {
+            points: self.points.len(),
+            curves: self.curves.len(),
+            surfaces: self.surfaces.len(),
+            vertices: self.vertices.len(),
+            edges: self.edges.len(),
+        }
+    }
+
+    /// Whether every number that came to it after `before` is finite. So each body is looked at
+    /// once, however many a part has.
+    pub fn is_finite_after(&self, before: &Values) -> bool {
+        let mut tolerances = self
+            .vertices
+            .iter()
+            .skip(before.vertices)
+            .map(|v| v.what.tolerance)
+            .chain(
+                self.edges
+                    .iter()
+                    .skip(before.edges)
+                    .map(|e| e.what.tolerance),
+            )
+            .flatten();
         self.points
             .iter()
+            .skip(before.points)
             .flat_map(|(_, p)| p)
             .all(|x| x.is_finite())
-            && self.curves.iter().all(|(_, c)| c.is_finite())
-            && self.surfaces.iter().all(|(_, s)| s.is_finite())
             && self
-                .vertices
+                .curves
                 .iter()
-                .map(|v| v.what.tolerance)
-                .chain(self.edges.iter().map(|e| e.what.tolerance))
-                .flatten()
-                .all(f64::is_finite)
+                .skip(before.curves)
+                .all(|(_, c)| c.is_finite())
+            && self
+                .surfaces
+                .iter()
+                .skip(before.surfaces)
+                .all(|(_, s)| s.is_finite())
+            && tolerances.all(f64::is_finite)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One element of each kind that has a number, with `x` for the one numbered `bad`.
+    fn add(m: &mut Model, bad: usize, x: f64) {
+        let at = |k: usize| if k == bad { x } else { 1.0 };
+        m.points.push((1, [0.0, at(0), 0.0]));
+        let ends = [[0.0; 3], [at(1); 3]];
+        m.curves.push((2, Curve::Segment { ends }));
+        let frame = geometry::Axes {
+            origin: [0.0; 3],
+            z: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+        };
+        let diameter = at(2);
+        m.surfaces.push((3, Shape::Sphere { frame, diameter }));
+        m.vertices.push(Marked {
+            id: 4,
+            uuid: None,
+            what: VertexOut {
+                point: 1,
+                tolerance: Some(at(3)),
+            },
+        });
+        m.edges.push(Marked {
+            id: 5,
+            uuid: None,
+            what: EdgeOut {
+                curve: 2,
+                ends: [4, 4],
+                tolerance: Some(at(4)),
+            },
+        });
+    }
+
+    /// Only what came after is looked at: with a look at all of it, the work for a part would
+    /// grow with the square of its bodies.
+    #[test]
+    fn only_the_numbers_a_body_brought_are_looked_at() {
+        for bad in 0..5 {
+            let mut m = Model::default();
+            let start = m.values();
+            add(&mut m, bad, f64::NAN);
+            assert!(!m.is_finite_after(&start), "{bad}");
+            let then = m.values();
+            add(&mut m, bad, 2.0);
+            assert!(m.is_finite_after(&then), "{bad}: an earlier body's");
+            add(&mut m, bad, f64::INFINITY);
+            assert!(!m.is_finite_after(&then), "{bad}");
+        }
     }
 }

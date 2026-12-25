@@ -224,9 +224,10 @@ pub fn write(
     let mut provenance = Provenance::default();
     let part_id = ids.next()?;
     for (k, body) in part.bodies.iter().enumerate() {
+        let before = model.values();
         model::add(&mut model, &mut ids, k, body, cx)?;
         provenance.mark_body(body.body);
-        if !model.is_finite() {
+        if !model.is_finite_after(&before) {
             return Err(QifError::Body {
                 body: k,
                 cause: scx_step::write::BodyCause::NotFinite,
