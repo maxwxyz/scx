@@ -41,9 +41,9 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 Run at 3d57a28c87ab21363cf3b18cb82c460225193d0e:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
-- `cargo test -p scx-p21`: STILL RUNNING.
-- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): STILL RUNNING.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 920 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-p21`: 120 passed, 0 failed.
+- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -132,3 +132,5 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - The shape of a whole ply, with no `SHAPE_ASPECT`, was neither read nor taken out of the import. `a_whole_shape_of_a_ply_is_read_and_is_no_parts`
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
+
+final: 3d57a28c87ab21363cf3b18cb82c460225193d0e
