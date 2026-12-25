@@ -36,6 +36,9 @@ use scx_surface::{Definition, Surface};
 
 use super::opening::walk;
 
+/// Edges one after another, each with the face across it and whether it is walked from its start.
+pub(super) type Chain<'b> = Vec<(Edge<'b>, FaceId, bool)>;
+
 /// One side of an opening's section, on the plane `z = 0` of its frame.
 #[derive(Debug, Clone)]
 enum Part {
@@ -239,7 +242,7 @@ impl Section {
     /// from the chain's last point.
     pub(super) fn open(
         body: &Brep,
-        chains: &[(Vec<(Edge<'_>, FaceId, bool)>, Vec3)],
+        chains: &[(Chain<'_>, Vec3)],
         (way, x): (Vec3, Vec3),
         zone: f64,
     ) -> Option<Self> {

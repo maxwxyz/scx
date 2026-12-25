@@ -21,10 +21,7 @@ use scx_surface::Surface;
 
 use super::rims::middle;
 use super::slab::{Across, Hole, inner, passes};
-use super::straight::{self, Section};
-
-/// Edges one after another, each with the face across it and whether it is walked from its start.
-type Chain<'b> = Vec<(Edge<'b>, FaceId, bool)>;
+use super::straight::{self, Chain, Section};
 
 fn ends((e, _, ahead): &(Edge<'_>, FaceId, bool)) -> [VertexId; 2] {
     let (a, b) = (e.start().id(), e.end().id());
@@ -205,7 +202,7 @@ fn channel(
     let by: Vec<FaceId> = sides.iter().copied().collect();
     let mut ways = straight::ways(body, &by);
     // planes along the axis all: the way in them square to it
-    if let Some(Surface::Plane(p)) = body.face(*by.first()?).map(|f| f.surface()) {
+    if let Some(Surface::Plane(p)) = body.face(*by.first()?).map(scx_brep::Face::surface) {
         ways.extend(a.cross(p.frame().z().into()).normalized().map(Vec3::from));
     }
     ways.into_iter().find_map(|way| {

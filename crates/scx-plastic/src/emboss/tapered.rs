@@ -78,14 +78,12 @@ impl Nappe {
             self.wide,
             super::slab::across(self.wide),
         )?;
-        (from >= 0.0 && from < to && to.is_finite()).then(|| {
-            Way::Through(Drill {
-                frame,
-                radii: [self.slope * from, self.slope * to],
-                length: to - from,
-                apex: self.apex,
-            })
-        })
+        (from >= 0.0 && from < to && to.is_finite()).then_some(Way::Through(Drill {
+            frame,
+            radii: [self.slope * from, self.slope * to],
+            length: to - from,
+            apex: self.apex,
+        }))
     }
 }
 
