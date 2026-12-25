@@ -7,7 +7,8 @@ use scx_step::tessellated::MeshKind;
 
 use crate::fixture::{area, near, read_file, volume, whole};
 
-/// Without `SCX_CORPUS_CACHE` (or the file) the test says so and passes.
+/// Without `SCX_CORPUS_CACHE` (or the file) the test says so and passes. A file that is there and
+/// cannot be read fails it.
 #[test]
 fn the_nist_part_reads_as_a_closed_mesh_of_its_faces() {
     let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
@@ -15,9 +16,13 @@ fn the_nist_part_reads_as_a_closed_mesh_of_its_faces() {
         return;
     };
     let path = dir.join("nist-pmi/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e1-tg.stp");
-    let Ok(text) = std::fs::read(&path) else {
-        eprintln!("no {}: not read", path.display());
-        return;
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("no {}: not read", path.display());
+            return;
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
     };
     let got = read_file(&String::from_utf8_lossy(&text));
     let find = |id| got.meshes.iter().find(|m| m.entity == id).unwrap();
