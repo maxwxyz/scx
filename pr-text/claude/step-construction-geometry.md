@@ -81,9 +81,19 @@ All eight apply; they have six causes. Each has a test in `tests/construction.rs
 - **5052347914** (the bound of the walk was said again and again): fixed. The walk ends there and says it once; the test's file gave 29,999 warnings before. Test `the_bound_of_the_walk_is_said_once`.
 - **5052347924** (`closure` looked through a list for each representation): fixed with a set, in the same order. This changes time and no result, so its test, `a_long_chain_of_the_same_shape_is_followed`, checks the order over 30,000 representations and passes on 04627bc9 too.
 
+## Review finding at d0d4dbdc
+
+- **5052562907** (an ordinary relationship whose transformation cannot be read did not count as a way from a part's shape to a sketch, so what is joined to the sketch came in as a body or refused the file): applies, fixed. Every relationship that places no component counts, whether or not its transformation reads. Test `a_relationship_that_does_not_read_leads_to_a_sketch`, which fails without the fix.
+
 ## Checks
 
-At d0d4dbdc, with the NIST files present:
+At a96503a7, the last commit, with the NIST files present:
+
+- The unit tests of `scx-p21` and `scx-step` and the test programs `product`, `construction`, `products` and `unused`: 267 passed, 0 failed.
+- Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+At d0d4dbdc, the commit before it, with the NIST files present:
 
 - The whole tests of `scx-p21`, and those of `scx-step` (library, every test program, documentation) without `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 1005 passed, 0 failed, 7 ignored.
 - The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
@@ -106,4 +116,4 @@ The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 4
 
 Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
 
-final: d0d4dbdc251de0d20fe9d6d4cac45b1e62253b22
+final: a96503a70522f33c56d4e047fb39be2ae5e8aee8
