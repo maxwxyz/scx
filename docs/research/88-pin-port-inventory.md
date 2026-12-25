@@ -166008,3 +166008,24 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9014 as built (2026-12-25): a net is read flat by the products it is made of
+
+A rational net is the quotient of its stored products `w P`, which are rounded. With a weight among the least numbers they keep a few bits, and the
+surface leaves the plane all its points are on: at `2^-1064` a square with every point at `x = 1.0001` stands at `x = 1`.
+
+- **One rule.** `scx_surface::Plane::holds` reads each stored product `N` of weight `w`: `|(N - w o) . n|` within `w` times the zone, both sides
+  enclosed. PF8764's `points::stored_near` was that rule beside it and is gone. The callers are the merge of a flat net with a plane beside it
+  (`build::merge`, PF687), two nets of one plane (`analytic::flat`, PF2277), the shared flat wall (`points::net_in_plane`, PF8764) and a groove
+  wall's plane (`groove_tip::host::wall_plane`). A net without weights is read as before.
+- **The rectangle net read as the plane** (`analytic::flat::Flat::of`) took any equal weights. Its products now stand off its points by the bound
+  of `NurbsSurface::as_polynomial`, the reading `scx_local`'s flat chart has, and that is added to its skew. Where the extent asked runs on past
+  the net's knots, both are taken as much larger as a bilinear map can grow there. For weights under `2^-1024` that bound is infinite unless
+  every product is zero, so such a net is never read as the plane, right or not: the pair goes on to the general method.
+- **What went wrong.** The predicates only, on nets made by hand. A block with such a net for its front, 9 sizes from `2^-3` to `2^-20` of rounding: `finish` or
+  the Boolean refuses it by name before either call is reached, as evaluating it is as rough as its products. No wrong body was found.
+- **Not covered.** `Plane::holds` speaks of the net's own knots. `net_in_plane` also proves that the face stays on them; the merge and the net held to
+  the plane in `analytic::flat` do not.
+- Tests: scx-surface `plane::tests::a_plane_holds_no_patch_whose_products_leave_it`; scx-ssi `curve_kind::squares_whose_products_leave_their_points_are_no_one_plane`
+  and `a_rectangle_net_run_on_past_its_knots_is_no_plane`, each red before; `scx-boolean` `tests/flat_walls.rs` as it was. Through the
+  Boolean, scx-make `flat_nurbs_beside_plane::a_flat_patch_with_weights_is_its_plane`: weights whose products are rounded in their last bit merge as before.

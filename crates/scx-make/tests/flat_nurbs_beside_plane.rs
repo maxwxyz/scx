@@ -373,3 +373,55 @@ fn a_patch_closed_to_a_tip_leaves_no_collapsed_edge() {
         near(volume(&u), 1000.0 + 1000.0 / 3.0, 1e-8);
     }
 }
+
+/// `body` with its face on `y = at` held on a net of degree 2 both ways of its own plane, every
+/// weight `w` but the middle one, half that.
+fn weighed(body: &Brep, at: f64, w: f64) -> Brep {
+    let f = body.faces().find(|f| on_y(*f, at)).unwrap();
+    let uv = f.uv_box().unwrap();
+    let line = |lo: f64, hi: f64| KnotVector::new(2, [[lo; 3], [hi; 3]].concat()).unwrap();
+    let (u, v) = ([uv.x_min(), uv.x_max()], [uv.y_min(), uv.y_max()]);
+    let three = |[lo, hi]: [f64; 2]| [lo, 0.5 * (lo + hi), hi];
+    let points = three(u)
+        .iter()
+        .flat_map(|&u| three(v).map(|v| f.surface().point(p(u, v))))
+        .map(|q| [q.x, q.y, q.z])
+        .collect();
+    let mut weights = vec![w; 9];
+    weights[4] = 0.5 * w;
+    let net = NurbsSurface::new(
+        line(u[0], u[1]),
+        line(v[0], v[1]),
+        Net::new(3, 3, points).unwrap(),
+        Some(Net::new(3, 3, weights).unwrap()),
+    )
+    .unwrap();
+    let id = f.id();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A flat patch with weights, its stored products rounded in their last bit (row PF9014), is one
+/// face with the plane beside it, and one plane with the patch of a block set against it.
+#[test]
+fn a_flat_patch_with_weights_is_its_plane() {
+    let c = 1.1;
+    let (l, r) = (slab([0.0, 10.0], [c, 10.0]), slab([10.0, 20.0], [c, 10.0]));
+    let (low, high) = (slab([0.0, 10.0], [0.0, c]), slab([0.0, 10.0], [c, 10.0]));
+    let high = splined(&high, |f| on_y(f, c));
+    for w in [0.7, 1.0, 3e-9] {
+        let (l, low) = (weighed(&l, c, w), weighed(&low, c, w));
+        for (a, b) in [(&l, &r), (&r, &l)] {
+            let u = run(a, b, BooleanOp::Union);
+            assert_eq!(counts(&u), [6, 12, 8], "beside, weight {w}");
+            assert_eq!(splines(&u), 0, "the plane stays");
+            near(volume(&u), 1780.0, 1e-8);
+        }
+        for (a, b) in [(&low, &high), (&high, &low)] {
+            let u = run(a, b, BooleanOp::Union);
+            assert_eq!(counts(&u), [6, 12, 8], "against, weight {w}");
+            near(volume(&u), 1000.0, 1e-8);
+        }
+    }
+}
