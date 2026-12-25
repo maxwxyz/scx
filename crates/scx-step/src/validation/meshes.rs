@@ -28,10 +28,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use super::assembly::Placed;
 use super::outcome::{Kind, Value, Why};
 use super::{Figure, Judged, Limits, centre, counted, diagonal, judged_box, scalar};
-use crate::products::{ProductTree, World};
-use crate::tessellated::{
-    ImportedMesh, MAX_CORNERS, MAX_PLACED_MESHES, MAX_TRIANGLES, PlacedMesh, TessellatedMesh,
-};
+use crate::products::{LackingShape, ProductTree, World};
+use crate::tessellated::{ImportedMesh, MAX_CORNERS, MAX_TRIANGLES, PlacedMesh, TessellatedMesh};
 
 /// The name every tessellated validation property carries.
 pub(crate) const NAME: &str = "tessellated validation property";
@@ -242,8 +240,10 @@ impl Shapes {
 /// The meshes a caller read, by what a file states values of.
 pub(super) struct Meshes<'a> {
     read: BTreeMap<u64, &'a ImportedMesh>,
-    /// Those of each instance; `None`: the tree has as many as it places, so some may be missing.
-    placed: Option<BTreeMap<usize, Vec<&'a PlacedMesh>>>,
+    /// Those of each instance.
+    placed: BTreeMap<usize, Vec<&'a PlacedMesh>>,
+    /// The shapes of each instance that the tree lacks something of.
+    lacking: BTreeMap<usize, Vec<&'a LackingShape>>,
     /// What each mesh asked for adds up to, as it was read.
     own: BTreeMap<u64, Result<Sizes, Why>>,
     /// What those of each part asked for do.
@@ -255,13 +255,17 @@ pub(super) struct Meshes<'a> {
 impl<'a> Meshes<'a> {
     pub(super) fn new(meshes: &'a [ImportedMesh], tree: Option<&'a ProductTree>) -> Self {
         let mut placed: BTreeMap<usize, Vec<&PlacedMesh>> = BTreeMap::new();
-        let all = tree.map_or(&[][..], |tree| &tree.meshes);
-        for p in all {
+        for p in tree.into_iter().flat_map(|tree| &tree.meshes) {
             placed.entry(p.instance).or_default().push(p);
+        }
+        let mut lacking: BTreeMap<usize, Vec<&LackingShape>> = BTreeMap::new();
+        for shape in tree.into_iter().flat_map(|tree| &tree.lacking) {
+            lacking.entry(shape.instance).or_default().push(shape);
         }
         Self {
             read: meshes.iter().map(|m| (m.entity, m)).collect(),
-            placed: (all.len() < MAX_PLACED_MESHES).then_some(placed),
+            placed,
+            lacking,
             own: BTreeMap::new(),
             parts: BTreeMap::new(),
             left: MAX_MAPPED,
@@ -287,23 +291,39 @@ impl<'a> Meshes<'a> {
 
     /// What the placed mesh `p` adds up to in the frame of its instance, which is at `at`.
     fn moved(&mut self, p: &PlacedMesh, at: &World) -> Result<Sizes, Why> {
-        if p.world == *at {
+        let unread = Why::Mesh { item: p.mesh };
+        let m = *self.read.get(&p.mesh).ok_or(unread)?;
+        // An instance with no place gives none to what is in it, whatever maps it there: only what
+        // its own representation lists, in the units it was read in, is known to be as it was read.
+        let own = p.mapped_by.is_empty() && p.representation == m.representation;
+        if own || (at.placed().is_some() && p.world == *at) {
             return self.own(p.mesh);
         }
-        let unread = Why::Mesh { item: p.mesh };
         let local = at
             .placed()
             .and_then(Affine::inverse)
             .zip(p.world.placed())
             .map(|(back, world)| back * *world)
             .ok_or(unread)?;
-        let m = *self.read.get(&p.mesh).ok_or(unread)?;
         let mesh = m.mesh.as_ref().map_err(|_| unread)?;
         let corners = mesh.curves.iter().map(|c| c.points.len());
         let points = mesh.points.iter().map(|p| p.points.len());
         let size = mesh.triangles.len() + corners.sum::<usize>() + points.sum::<usize>();
         self.left = self.left.checked_sub(size).ok_or(Why::TooMany)?;
         Ok(Sizes::of_mesh(mesh, m.invisible, |p| local.apply(p)))
+    }
+
+    /// Whether a triangle of the part of definition `#definition` was read: its file states their
+    /// values then, also where another of its meshes did not read.
+    pub(super) fn has_facets(&self, placed: &Placed<'a>, definition: u64) -> bool {
+        let Some((instance, false)) = placed.part(definition) else {
+            return false;
+        };
+        let mut meshes = self.placed.get(&instance).into_iter().flatten();
+        meshes.any(|p| {
+            let read = self.read.get(&p.mesh).map(|m| m.mesh.as_ref());
+            matches!(read, Some(Ok(mesh)) if !mesh.triangles.is_empty())
+        })
     }
 
     /// What the tessellated shapes of definition `#definition` add up to, those a value of
@@ -323,19 +343,31 @@ impl<'a> Meshes<'a> {
         }
         let tree = placed.tree();
         let at = tree.instances.get(instance).ok_or(Why::NotRead)?.world;
-        let own = self.placed.as_ref().ok_or(Why::TooMany)?;
-        let own = own.get(&instance).cloned().unwrap_or_default();
+        if tree.meshes_cut.is_some_and(|first| instance >= first) {
+            return Err(Why::TooMany);
+        }
         let mut main = Ok(Sizes::NONE);
-        let mut alternatives: BTreeMap<usize, Result<Sizes, Why>> = BTreeMap::new();
-        for p in own {
-            let one = self.moved(p, &at);
-            let alternative = tree.shapes.get(p.shape).is_some_and(|s| s.alternative);
-            let sum = if alternative {
-                alternatives.entry(p.shape).or_insert(Ok(Sizes::NONE))
-            } else {
-                &mut main
+        // By the representation that is the alternative: one can have several.
+        let mut alternatives: BTreeMap<u64, Result<Sizes, Why>> = BTreeMap::new();
+        for shape in self.lacking.get(&instance).into_iter().flatten() {
+            // The others alone would be a total of less than the file has.
+            let lacks = Err(Why::Mesh { item: shape.item });
+            match shape.alternative {
+                Some(root) => {
+                    alternatives.insert(root, lacks);
+                }
+                None => main = lacks,
+            }
+        }
+        for p in self.placed.get(&instance).cloned().unwrap_or_default() {
+            let shape = tree.shapes.get(p.shape).filter(|s| s.alternative);
+            let sum = match shape {
+                Some(s) => alternatives.entry(s.root).or_insert(Ok(Sizes::NONE)),
+                None => &mut main,
             };
-            *sum = sum.and_then(|sum| Ok(sum.and(&one?)));
+            if let Ok(before) = *sum {
+                *sum = self.moved(p, &at).map(|one| before.and(&one));
+            }
         }
         let shapes = Shapes {
             main,

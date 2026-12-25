@@ -299,7 +299,7 @@ pub enum Why {
     /// The caller gave no meshes ([`Found::meshes`](super::Found::meshes)).
     NoMeshes,
     /// A tessellated item it is of did not read as a mesh, is not one a representation of a
-    /// shape lists, or has no place in the part.
+    /// shape lists, or has no place in the part; or a mapped item that may have one was left out.
     Mesh {
         /// The item (entity id).
         item: u64,
@@ -324,8 +324,9 @@ pub enum Why {
     /// The value is the centre of the surface models' area, and one of them came in as a closed
     /// solid, of which the centre of the volume is measured.
     CentreOfVolume,
-    /// The file's validation properties list more items than it has entities, several times over:
-    /// the rest is not read.
+    /// The file's validation properties list more items than it has entities, several times over,
+    /// or its parts have more representations, items or meshes than are placed or measured: the
+    /// rest is not read.
     TooMany,
 }
 
