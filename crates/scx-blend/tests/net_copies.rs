@@ -220,23 +220,15 @@ fn a_block_beside_a_post_on_another_copy_is_as_far_as_from_the_block() {
     }
 }
 
-/// A box through a corner of the post cuts 0.3 off it whichever copy of the net the sides are on.
-/// The one at the post's start is still refused with the cut half a side before it, and is not asked.
+/// A box through a corner of the post cuts 0.3 off it whichever copy of the net the sides are on,
+/// where their windows end a rounding past a crease of another copy too (row `PF9313`).
 #[test]
 fn a_box_through_a_corner_cuts_a_post_on_another_copy() {
     let corners = [(-2.5, -2.7), (-2.5, 1.4), (1.5, -2.7), (1.5, 1.4)];
     for along_v in [false, true] {
-        for (from, first) in [
-            (0.0, 0),
-            (0.5, 0),
-            (1.0, 0),
-            (-0.5, 1),
-            (4.0, 0),
-            (-8.0, 0),
-            (2.5, 0),
-        ] {
+        for from in [0.0, 0.5, 1.0, -0.5, 4.0, -8.0, 2.5] {
             let b = post(from, along_v);
-            for &(x, y) in &corners[first..] {
+            for (x, y) in corners {
                 let left = cut(&b, &block([x, y, 1.0], [1.0, 1.3, 1.0]));
                 assert!(
                     (vol(&left) - 47.7).abs() < 1e-9,
@@ -245,6 +237,23 @@ fn a_box_through_a_corner_cuts_a_post_on_another_copy() {
                 );
                 assert_eq!((left.faces().count(), left.edges().count()), (10, 24));
             }
+        }
+    }
+}
+
+/// A rod of radius 0.5 through two opposite corners of the post, square to both edges, leaves what
+/// it leaves of the block, `48 - (4 sqrt(2) pi r^2 - 8 r^3 / 3)`, from outside and from the first
+/// edge on, its flat end along the edge (row `PF9313`).
+#[test]
+fn a_rod_through_two_corners_cuts_a_post_on_another_copy() {
+    let r = 0.5_f64;
+    let whole = 4.0 * std::f64::consts::SQRT_2 * std::f64::consts::PI * r * r;
+    let want = 48.0 - (whole - 8.0 * r * r * r / 3.0);
+    for at in [-3.0, -2.0] {
+        let rod = crate::sc::cylinder([at, at, 1.5], [1.0, 1.0, 0.0], r, 9.0);
+        for from in [0.0, 0.5, 1.0, -0.5, 4.0, -8.0, 2.5] {
+            let left = vol(&cut(&post(from, false), &rod));
+            assert!((left - want).abs() < 1e-9, "{at} {from}: {left} for {want}");
         }
     }
 }

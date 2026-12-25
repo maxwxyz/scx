@@ -57,7 +57,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, cut_rounding};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -69,6 +69,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{
     self, Contact, Intersection, IntersectionCurve, Overlap, SharedCrescent, SharedGenerator,
@@ -8021,6 +8022,40 @@ pub(crate) fn read_spindles(
     Ok(traced_spindles(faces, boxes, [&ra, &rb], proofs, res))
 }
 
+/// `over`, the uv box of `f`, without what its rounding passes a corner of a closed net by: a side a
+/// rounding past a knot line the net may turn a corner at, on any copy of it, is put on the line
+/// where every use is proved on the near side ([`scx_brep::UseGeom::stays`]), so nothing of the face
+/// is left out. What lies past the line is on the wall round the corner: a side of a post was
+/// refused against a tool through its corner for what the tool does there (row `PF9313`). The
+/// face's own box stays as it is.
+///
+/// perf: a closed net's knot lines near its sides, and the loops' stored numbers where one is there.
+fn up_to_corners(f: Face<'_>, over: Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = f.surface() else {
+        return over;
+    };
+    let side = |axis: ParamAxis, x: f64, above: bool| {
+        let Some(period) = n.period(axis) else {
+            return x;
+        };
+        let near = cut_rounding(period, x);
+        let (lo, hi) = if above { (x, x + near) } else { (x - near, x) };
+        (n.knot_lines(axis, lo, hi).into_iter().flatten())
+            .find(|l| l.times >= n.degree(axis))
+            .map(|l| l.at)
+            .filter(|&at| f.uses().all(|u| u.geom().stays(axis, at, above)))
+            .unwrap_or(x)
+    };
+    let (u, v) = (ParamAxis::U, ParamAxis::V);
+    Extent2d::from_bounds(
+        side(u, over.x_min(), true),
+        side(v, over.y_min(), true),
+        side(u, over.x_max(), false),
+        side(v, over.y_max(), false),
+    )
+    .unwrap_or(over)
+}
+
 /// How far past a touch on its end a face's window is opened, over the window's height: a choice of
 /// work, far more than the squares that hold the node and far less than the face's other half.
 const PAST: f64 = 0.125;
@@ -8478,7 +8513,8 @@ fn pairs<'o>(
         let [oa, ob] = of;
         let (ua, ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
-        let [va, vb] = spindle_windows([face_a, face_b], [ua, ub], proofs, ops.a.resolution());
+        let windows = [up_to_corners(face_a, ua), up_to_corners(face_b, ub)];
+        let [va, vb] = spindle_windows([face_a, face_b], windows, proofs, ops.a.resolution());
         let (ta, tb) = (
             traced_as(&oa, &va, res, proofs, budget, stop)?,
             traced_as(&ob, &vb, res, proofs, budget, stop)?,

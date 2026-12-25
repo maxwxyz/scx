@@ -166063,3 +166063,13 @@ Measured on main, on a tube with one corner 100 high on the last spans, the othe
 - Not changed: a procedural surface's own period (`off_period`) is still known by its start and length alone; nothing wrong was measured.
 - Tests: scx-surface `period_spans`, scx-brep `seam::read::tests::a_wall_past_a_rounded_period_is_read_where_it_is`, scx-mass `patch::tests::a_place_past_a_rounded_period_is_read_on_its_own_span`, scx-num `domain` (`up_to_cut` far out).
 - sampled: none. retries: none. slow-downs: none; a range on the knots is two comparisons.
+
+### PF9313 as built (12-25)
+
+**A side of a post on a net is cut at its corner, whichever copy of the period it lies on.** A face's box is grown by a rounding past the crease its loops end at. The strip beyond is the wall past the corner, and it was read as a piece of its own.
+
+- **A face's window in the crossing ends at the corner** (scx-boolean `faceface::up_to_corners`): on a closed net, where every use is proved on the near side of the line (`UseGeom::stays`, on the stored numbers), the side is put on it. The window still holds the face. Without the proof it stays grown. The face's stored box is not touched: its rounding is relied on elsewhere (`PF6447`), and cutting it there lost a loft's cut (`loft_cut_rejoined`).
+- Boxes through the corners of the post of PF9189, seven cuts, both axes: 56 of 56 build, 47.7 each. After PF9189 it was 54; the two left had the cut at -0.5 and the box at the post's start.
+- A rod of radius 0.5 through two opposite corners leaves 43.890450395 at all seven cuts, the block's own. After PF9189 the rod from outside was refused at one of them (-0.5), and the one with its flat end along the first edge at all but the one with the cut on that edge.
+- Tests: scx-blend `net_copies::a_box_through_a_corner_cuts_a_post_on_another_copy` (all 56) and `a_rod_through_two_corners_cuts_a_post_on_another_copy`.
+- sampled: none. retries: none. slow-downs: a crossing with a closed net's face looks for a knot line beside each side of its window, and reads its loops' stored numbers where one is there.
