@@ -125,7 +125,8 @@ pub enum OnUnwritable {
     LeaveOut,
     /// Refuse the whole file with the first such record, mesh or identifier, also a record's
     /// check that the edition named does not hold though the record itself does ([`WriteError::Pmi`],
-    /// [`WriteError::Mesh`], [`WriteError::Id`]).
+    /// [`WriteError::Mesh`], [`WriteError::Id`]), and also with a dimensioning standard that has
+    /// no text of its own ([`WriteError::Standard`]).
     Refuse,
 }
 
@@ -933,23 +934,28 @@ fn instances(
     }
     // The records and the edition before the first instance: the second states the protocol's
     // year. A record that does not write is out first, so that it asks for no edition.
-    let refused = |part: usize, held: &pmi::Held<'_>| match held.left.first() {
-        Some((record, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Pmi {
-            part,
-            record: *record,
-            cause: cause.clone(),
-        }),
-        None if opts.unwritable == OnUnwritable::Refuse => match held.modifiers_left_out().next() {
-            Some((record, _, word)) => Err(WriteError::Pmi {
+    let refused = |part: usize, held: &pmi::Held<'_>| {
+        if opts.unwritable != OnUnwritable::Refuse {
+            return Ok(());
+        }
+        let mut unknown = held.modifiers_left_out().map(|(record, _, word)| {
+            let word = word.to_owned();
+            (record, PmiCause::UnknownModifier { word })
+        });
+        if let Some((record, cause)) = held.left.first().cloned().or_else(|| unknown.next()) {
+            return Err(WriteError::Pmi {
                 part,
                 record,
-                cause: PmiCause::UnknownModifier {
-                    word: word.to_owned(),
-                },
+                cause,
+            });
+        }
+        match held.standard_left_out() {
+            Some(standard) => Err(WriteError::Standard {
+                part,
+                standard: standard.clone(),
             }),
             None => Ok(()),
-        },
-        _ => Ok(()),
+        }
     };
     let mut needs = Needs::default();
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();

@@ -115,6 +115,7 @@ impl Out<'_, '_, '_> {
         let no = |c: PmiCause| E::Pmi((rec, c));
         let value = d.value.ok_or_else(|| no(PmiCause::NoValue))?;
         let dimension = self.measured(rec, d, value)?;
+        self.done.entities.push((rec, dimension));
         match self.checks.and_then(|c| c.sizes.get(&k)) {
             // With no figure there is no property for the edition to take, only one to list.
             Some(found) if self.on_records || (found.area, found.length) == (None, None) => {

@@ -171,7 +171,8 @@ pub enum Skip {
     CentreNotOfOneFace,
     /// A feature whose centres of symmetry derive from more items, one counted for each centre,
     /// than the file has entities and 1024 more. Or a record past 64 times that for all features
-    /// and all lists of the datum systems read, which records may share.
+    /// and all lists of the datum systems read, which records may share; or a
+    /// dimension past 4 times that for the modifiers of all dimensions.
     TooManyItems,
     /// A datum feature with no datum letters, or a datum target related to no datum.
     NoLetters,
@@ -198,7 +199,8 @@ pub enum Skip {
     /// or whose frame below was itself skipped (that frame is listed with its cause) or is of
     /// another part.
     ToleranceRelationship,
-    /// A nominal value that is no number, or one in the wrong unit. A dimension without one is
+    /// A nominal value that is no number, or it or a deviation in the wrong unit: an angle for a
+    /// length, or the other way round. A dimension without a nominal value is
     /// read, its [`Dimension::value`] none.
     NoValue,
     /// A tolerance range that is neither a value nor an ISO 286 class.
@@ -726,6 +728,9 @@ impl From<FileLimits<'_>> for Limits {
     }
 }
 
+/// The application of the context a dimensioning standard is applied to (RP 4.1 §4, Figure 1).
+pub(crate) const DIMENSIONING: &str = "geometrical dimensioning and tolerancing representation";
+
 /// A dimensioning standard in the file's own words, which may be long and which many contexts and
 /// parts may share.
 #[derive(Clone, Copy)]
@@ -1011,8 +1016,8 @@ impl<'a> Reader<'a> {
 
     /// The dimensioning standard of each product definition that has one (RP 4.1 §4), with its
     /// document: one applied to a context the product definition is associated with, equivalent
-    /// to a standard's product (ISO) or edition (ASME). One RP 4.1 names comes before another,
-    /// and a standard of presentation (§4, Figure 2) is none. One pass over the file, and one
+    /// to a standard's product (ISO) or edition (ASME). One RP 4.1 names comes before another, which
+    /// counts only in a context of dimensioning; a standard of presentation (§4, Figure 2) is none. One pass over the file, and one
     /// over each kind of link found.
     fn standards<'f>(all: &InIdOrder<'f>) -> BTreeMap<u64, (u64, FileStandard<'f>)> {
         let refs = |p: Option<&Param>| -> Vec<u64> {
@@ -1050,12 +1055,12 @@ impl<'a> Reader<'a> {
             };
             FileStandard::of(product, edition)
         };
-        let presents = |context: u64| {
+        let dimensions = |context: u64| {
             let application = all
                 .get(context)
                 .and_then(|e| e.params().get(1)?.as_ref_id())
                 .and_then(|a| str_at(a, 0));
-            application == Some("model based 3d annotation presentation")
+            application == Some(DIMENSIONING)
         };
         // Each document's standard, then each context's, then each product definition's: the
         // first in id order of several, one RP 4.1 names before another.
@@ -1079,11 +1084,13 @@ impl<'a> Reader<'a> {
         }
         let mut out = BTreeMap::new();
         for (pd, context) in &contexts {
-            let presents = context.iter().any(|&c| presents(c));
-            let found = context.iter().filter_map(|c| of_context.get(c));
-            for &(document, standard) in found {
-                if let Some(&pd) = pd.first()
-                    && (standard.named || !presents)
+            let Some(&pd) = pd.first() else {
+                continue;
+            };
+            for &c in context {
+                // Other documents hang on a part's other contexts: a material's, a drawing's.
+                if let Some(&(document, standard)) = of_context.get(&c)
+                    && (standard.named || dimensions(c))
                 {
                     keep_named(&mut out, pd, (document, standard));
                 }

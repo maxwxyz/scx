@@ -214,11 +214,9 @@ impl Qualifier {
     }
 
     pub(crate) fn of(word: &str) -> Option<Self> {
-        match word {
-            "theoretical" => Some(Self::Theoretical),
-            "auxiliary" => Some(Self::Auxiliary),
-            _ => None,
-        }
+        [Self::Theoretical, Self::Auxiliary]
+            .into_iter()
+            .find(|q| q.word().eq_ignore_ascii_case(word.trim()))
     }
 }
 
@@ -361,22 +359,24 @@ impl<I> Dimension<I> {
         self.measured.is_angle()
     }
 
-    /// The smallest and the largest value it allows, each where it gives one: those of its
-    /// range, or what its deviations or its bound make of the nominal value. An ISO 286 class
+    /// The smallest and the largest value it allows, each where it gives one: that of its
+    /// range, or else what its deviations or its bound make of the nominal value. An ISO 286 class
     /// gives none, as its deviations are not in the record.
     #[must_use]
     pub fn extremes(&self) -> (Option<f64>, Option<f64>) {
-        if let Some(r) = &self.range {
-            return (r.lower.map(|l| l.value), r.upper.map(|l| l.value));
-        }
-        match (&self.limits, self.bound) {
+        let range = self.range.unwrap_or_default();
+        let (lower, upper) = match (&self.limits, self.bound) {
             (Some(Limits::Deviations { upper, lower }), _) => {
                 (self.value.map(|v| v + lower), self.value.map(|v| v + upper))
             }
             (None, Some(Bound::Maximum)) => (None, self.value),
             (None, Some(Bound::Minimum)) => (self.value, None),
             _ => (None, None),
-        }
+        };
+        (
+            range.lower.map(|l| l.value).or(lower),
+            range.upper.map(|l| l.value).or(upper),
+        )
     }
 }
 

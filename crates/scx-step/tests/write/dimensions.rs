@@ -11,17 +11,17 @@ use scx_step::pmi::{
 use scx_step::write::{Omitted, plan};
 
 /// A block with a pin beside it, and the pin's side.
-fn block_and_pin() -> (Vec<Brep>, On) {
+pub(super) fn block_and_pin() -> (Vec<Brep>, On) {
     let bodies = vec![block([0.0; 3], [40.0, 30.0, 10.0]), pin(60.0)];
     let side = on(1, Item::Face(cylinders(&bodies[1])[0].1));
     (bodies, side)
 }
 
-fn size(size: Size, items: Vec<On>, value: f64) -> Dimension<On> {
+pub(super) fn size(size: Size, items: Vec<On>, value: f64) -> Dimension<On> {
     Dimension::new(Measured::Size { size, items }, value)
 }
 
-fn of(dimensions: Vec<Dimension<On>>) -> Pmi<On> {
+pub(super) fn of(dimensions: Vec<Dimension<On>>) -> Pmi<On> {
     Pmi {
         dimensions,
         ..Pmi::default()
@@ -41,14 +41,14 @@ fn there_and_back(bodies: &[Brep], pmi: &Pmi<On>) -> (Exchange, Vec<Dimension<Fi
     (ex, got)
 }
 
-fn inches(before: u8, after: u8) -> Format {
+pub(super) fn inches(before: u8, after: u8) -> Format {
     Format {
         unit: Some(Unit::Inch),
         ..Format::new(before, after)
     }
 }
 
-fn near(got: Option<f64>, want: f64) {
+pub(super) fn near(got: Option<f64>, want: f64) {
     let got = got.unwrap();
     assert!((got - want).abs() <= 1e-12 * want.abs(), "{got} {want}");
 }
@@ -127,7 +127,7 @@ fn a_toleranced_diameter_keeps_its_two_decimals() {
 
 /// A file in inches of two faces with a size (#50) of 10 in, +0.1 and -0.05, shown with two
 /// decimals. #3 is the degree, #7 the inch, #9 a yard.
-const INCHES: &str = "ISO-10303-21;
+pub(super) const INCHES: &str = "ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION((''),'2;1');
 FILE_NAME('','',(''),(''),'','','');
@@ -164,7 +164,7 @@ DATA;
 ";
 
 /// What is read of [`INCHES`] with `old` made `new` and the instances `more`.
-fn inch_file(old: &str, new: &str, more: &str) -> Read {
+pub(super) fn inch_file(old: &str, new: &str, more: &str) -> Read {
     assert!(old.is_empty() || INCHES.contains(old), "{old}");
     let data = if old.is_empty() {
         INCHES.to_owned()
@@ -951,37 +951,40 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#7)REPRESENTATION_ITEM('nominal value'))";
     }
 }
 
+/// A part (#80) with the documents `list`, each a product and its edition, applied to its context
+/// of dimensioning.
+pub(super) fn documents(list: &[(&str, &str)]) -> String {
+    let mut s = String::from(
+        "#80=PRODUCT_DEFINITION('','',$,$);
+#81=APPLICATION_CONTEXT('geometrical dimensioning and tolerancing representation');
+#82=PRODUCT_DEFINITION_CONTEXT('',#81,'design');
+#83=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#80,#82,$);\n",
+    );
+    for (k, (product, edition)) in list.iter().enumerate() {
+        let id = 100 + 10 * k;
+        s.push_str(&format!(
+            "#{id}=PRODUCT('{product}','',$,());
+#{}=PRODUCT_DEFINITION_FORMATION('{edition}',$,#{id});
+#{}=DOCUMENT('','',$,$);
+#{}=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence',$,#{},#{});
+#{}=APPLIED_DOCUMENT_REFERENCE(#{},'',(#82));\n",
+            id + 1,
+            id + 2,
+            id + 3,
+            id + 2,
+            id + 1,
+            id + 4,
+            id + 2
+        ));
+    }
+    s
+}
+
 /// A standard RP 4.1 §4 does not name reads as its text; the writer has no agreed text for it, so
 /// the part is written without one and the write says so. One the practice names comes first,
 /// and a standard of presentation is none.
 #[test]
 fn another_standard_is_text_and_is_not_written() {
-    let documents = |list: &[(&str, &str)]| {
-        let mut s = String::from(
-            "#80=PRODUCT_DEFINITION('','',$,$);
-#81=APPLICATION_CONTEXT('geometrical dimensioning and tolerancing representation');
-#82=PRODUCT_DEFINITION_CONTEXT('',#81,'design');
-#83=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#80,#82,$);\n",
-        );
-        for (k, (product, edition)) in list.iter().enumerate() {
-            let id = 100 + 10 * k;
-            s.push_str(&format!(
-                "#{id}=PRODUCT('{product}','',$,());
-#{}=PRODUCT_DEFINITION_FORMATION('{edition}',$,#{id});
-#{}=DOCUMENT('','',$,$);
-#{}=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence',$,#{},#{});
-#{}=APPLIED_DOCUMENT_REFERENCE(#{},'',(#82));\n",
-                id + 1,
-                id + 2,
-                id + 3,
-                id + 2,
-                id + 1,
-                id + 4,
-                id + 2
-            ));
-        }
-        s
-    };
     let read = |list: &[(&str, &str)]| {
         let shape = "PRODUCT_DEFINITION_SHAPE('','',$)";
         let got = inch_file(
@@ -1005,17 +1008,19 @@ fn another_standard_is_text_and_is_not_written() {
 
     let (bodies, side) = block_and_pin();
     let mut pmi = of(vec![size(Size::Diameter, vec![side.clone()], 10.0)]);
-    let without = export(&bodies, pmi.clone()).unwrap();
-    assert_eq!(without.omitted, vec![]);
-    pmi.standard = Some(other.clone());
-    let part = Part {
+    let part = |pmi| Part {
         name: "Part",
         bodies: vec![Body::new("Block", &bodies[0]), Body::new("Pin", &bodies[1])],
-        pmi: pmi.clone(),
+        pmi,
         ..Part::default()
     };
-    let planned = run(|cx| plan(&[part], 0, &WriteOptions::default(), cx)).unwrap();
-    let w = export(&bodies, pmi).unwrap();
+    let opts = WriteOptions::default().without_validation();
+    let written = |pmi| run(|cx| write(&[part(pmi)], 0, &opts, cx)).unwrap();
+    let without = written(pmi.clone());
+    assert_eq!(without.omitted, vec![]);
+    pmi.standard = Some(other.clone());
+    let planned = run(|cx| plan(&[part(pmi.clone())], 0, &opts, cx)).unwrap();
+    let w = written(pmi);
     assert_eq!(w.omitted, vec![(0, Omitted::Standard(other))]);
     assert_eq!(planned.omitted, w.omitted);
     assert_eq!(w.into_parts().0.text, without.into_parts().0.text);

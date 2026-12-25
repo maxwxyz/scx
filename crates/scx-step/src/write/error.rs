@@ -593,6 +593,15 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
+    /// A part's dimensioning standard is one RP 4.1 §4 has no text for, and the options leave
+    /// nothing out ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no
+    /// file.
+    Standard {
+        /// The part.
+        part: usize,
+        /// The standard.
+        standard: crate::pmi::Standard,
+    },
     /// A persistent identifier does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Id {
@@ -643,6 +652,7 @@ impl WriteError {
             | Self::BadReference { .. }
             | Self::Recursive
             | Self::FileName { .. }
+            | Self::Standard { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
@@ -659,6 +669,7 @@ impl WriteError {
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
+            Self::Standard { .. } => "step_write_standard",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
@@ -737,6 +748,11 @@ impl fmt::Display for WriteError {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
+            Self::Standard { part, standard } => write!(
+                f,
+                "STEP has no agreed text for the dimensioning standard `{}` of part {part}",
+                standard.edition().unwrap_or_else(|| standard.product())
+            ),
             Self::FileName { part } => {
                 match part {
                     Some(part) => write!(f, "the file name of part {part}")?,
@@ -877,6 +893,7 @@ impl scx_brep::Located for WriteError {
             | Self::BadReference { .. }
             | Self::Recursive
             | Self::FileName { .. }
+            | Self::Standard { .. }
             | Self::Exchange(..) => Vec::new(),
             Self::Id { cause, .. } => cause.loci(),
         }

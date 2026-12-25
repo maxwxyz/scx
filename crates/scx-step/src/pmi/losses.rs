@@ -184,6 +184,10 @@ pub(crate) const MAX_TEXT: usize = 200;
 /// same one written with other digits.
 const ROUNDING: f64 = 1e-6;
 
+/// How many notes the dimensions of a read hold, for each loss it may list: a dimension is three
+/// entities or more, and any number of them may share a compound of 64 long ones.
+const NOTES: usize = 4;
+
 /// What a read may still list, and still look at to find it.
 #[derive(Default)]
 pub(super) struct Room {
@@ -196,6 +200,8 @@ pub(super) struct Room {
     pub(super) zones: HeldZones,
     /// What the dimensions' values hold.
     pub(super) values: HeldValues,
+    /// How many notes more the dimensions may hold.
+    pub(super) notes: usize,
 }
 
 impl Room {
@@ -208,6 +214,7 @@ impl Room {
             items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
             values: HeldValues::default(),
+            notes: losses.saturating_mul(NOTES),
         }
     }
 
@@ -756,9 +763,10 @@ impl Reader<'_> {
     /// What the dimension `id` says that its record has no field for, or all but its qualifier
     /// where it is not `read`.
     fn dimension_losses(&self, id: u64, e: &Instance, read: bool, lost: &mut Lost) {
+        let angle = e.has("ANGULAR_SIZE") || e.has("ANGULAR_LOCATION");
         for r in e.records() {
             let n = r.name.as_str();
-            let known = (ENTITIES.contains(&n) && (read || !WITH_PATH.contains(&n)))
+            let known = (ENTITIES.contains(&n) && ((read && !angle) || !WITH_PATH.contains(&n)))
                 || COMPOSITES.contains(&n)
                 || ["SHAPE_ASPECT", "SHAPE_ASPECT_RELATIONSHIP"].contains(&n);
             // A simple instance's one record is its kind, which is read or skipped by name.
@@ -766,8 +774,11 @@ impl Reader<'_> {
                 lost.push(Loss::Entity(clip(n)));
             }
         }
-        for deviation in self.deviation_measures(id).into_iter().flatten() {
-            self.qualifier_losses(deviation, false, lost);
+        let formats = self.deviation_formats(id);
+        for (deviation, format) in self.deviation_measures(id).into_iter().zip(formats) {
+            if let Some(deviation) = deviation {
+                self.qualifier_losses(deviation, false, format, lost);
+            }
         }
         let Some((value, rep)) = self.values.get(&id).and_then(|v| Some((v, self.find(*v)?)))
         else {
@@ -798,15 +809,15 @@ impl Reader<'_> {
                 match self.measure(item) {
                     Ok((v, "nominal value", angle)) => {
                         nominal = Some((v, angle));
-                        self.qualifier_losses(item, read, lost);
+                        self.qualifier_losses(item, read, self.format(item), lost);
                     }
                     Ok((v, "lower limit", angle)) => {
                         lower.push((v, angle));
-                        self.qualifier_losses(item, false, lost);
+                        self.qualifier_losses(item, false, self.format(item), lost);
                     }
                     Ok((v, "upper limit", angle)) => {
                         upper.push((v, angle));
-                        self.qualifier_losses(item, false, lost);
+                        self.qualifier_losses(item, false, self.format(item), lost);
                     }
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
@@ -815,7 +826,6 @@ impl Reader<'_> {
                 return;
             }
         }
-        let angle = e.has("ANGULAR_SIZE") || e.has("ANGULAR_LOCATION");
         let held = if read { self.range(items, angle) } else { None };
         let held = [
             held.and_then(|r| r.lower).map(|l| (l.value, angle)),
@@ -901,12 +911,11 @@ impl Reader<'_> {
     }
 
     /// The qualifiers of the measure `id` that the record does not hold: one that is not the
-    /// `bound` a nominal value may have, a number format of another form or in a unit that is not
-    /// known, and any other kind. How many significant digits it is shown with is no loss of the
-    /// value.
-    fn qualifier_losses(&self, id: u64, bound: bool, lost: &mut Lost) {
+    /// `bound` a nominal value may have, a number format that is not the `format` held (one of
+    /// another form or in a unit that is not known), and any other kind. How many significant
+    /// digits it is shown with is no loss of the value.
+    fn qualifier_losses(&self, id: u64, bound: bool, format: Option<Format>, lost: &mut Lost) {
         let bound = self.bound(id).filter(|_| bound);
-        let format = self.format(id);
         if !lost.visit(self.qualifier_count(id)) {
             return;
         }

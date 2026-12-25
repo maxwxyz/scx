@@ -433,6 +433,7 @@ fn of_part(e: WriteError, pi: usize, ids: Option<&Share>) -> WriteError {
             record,
             cause,
         },
+        WriteError::Standard { standard, .. } => WriteError::Standard { part: pi, standard },
         e => e,
     }
 }

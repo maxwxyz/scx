@@ -105,29 +105,31 @@ impl<'a> Reader<'a> {
             let (letters, entity) = self.letters(id).ok_or(Skip::NoLetters)?;
             (datum, datum_entity) = (Some(letters), Some(entity));
         }
+        let angle = measured.is_angle();
         let mut path = Vec::new();
         for (name, inherited) in [
             ("DIMENSIONAL_SIZE_WITH_PATH", 2),
             ("DIMENSIONAL_LOCATION_WITH_PATH", 4),
         ] {
-            if e.has(name) {
+            // No angle is measured along one: it stays a loss.
+            if e.has(name) && !angle {
                 let aspect = attributes(e, name, inherited)
                     .first()
                     .and_then(Param::as_ref_id);
                 path = self.items(aspect.ok_or(Skip::Broken)?, room)?;
             }
         }
-        let angle = measured.is_angle();
         let value = match self.values.get(&id) {
-            Some(&rep) => {
-                let held = room.values.0.entry((rep, angle));
-                held.or_insert_with(|| self.held_value(rep, angle))
-                    .clone()?
-            }
+            Some(&rep) => self.value_of(rep, angle, room)?,
             None => HeldValue::default(),
         };
-        let limits = self.limits(id)?.map(Limits::from);
-        let [lower, upper] = self.deviation_measures(id);
+        let limits = self.limits(id)?;
+        if let Some(FileLimits::Deviations { upper, lower }) = &limits
+            && (upper.1 != angle || lower.1 != angle)
+        {
+            return Err(Skip::NoValue);
+        }
+        let [lower, upper] = self.deviation_formats(id);
         Ok((
             shape,
             Dimension {
@@ -135,12 +137,12 @@ impl<'a> Reader<'a> {
                 path,
                 value: value.nominal,
                 bound: value.bound,
-                limits,
+                limits: limits.map(Limits::from),
                 range: value.range,
                 formats: Formats {
                     value: value.format,
-                    upper: upper.and_then(|m| self.format(m)),
-                    lower: lower.and_then(|m| self.format(m)),
+                    upper,
+                    lower,
                 },
                 principle: value.principle,
                 qualifier: value.qualifier,
@@ -149,6 +151,23 @@ impl<'a> Reader<'a> {
             },
             datum_entity,
         ))
+    }
+
+    /// [`Reader::held_value`], read once however many dimensions are of `rep`. Each has its notes
+    /// as its own, and values may share compounds of them, so all come out of the read's `room`.
+    fn value_of(&self, rep: u64, angle: bool, room: &mut Room) -> Why<HeldValue> {
+        if let Some(held) = room.values.0.get(&(rep, angle)) {
+            let held = held.as_ref().map_err(Clone::clone)?;
+            room.notes = left_after(room.notes, held.modifiers.len())?;
+            return Ok(held.clone());
+        }
+        // Twice: what is kept, and this dimension's own.
+        let held = self.held_value(rep, angle).and_then(|held| {
+            room.notes = left_after(room.notes, 2 * held.modifiers.len())?;
+            Ok(held)
+        });
+        room.values.0.insert((rep, angle), held.clone());
+        held
     }
 
     /// What the `SHAPE_DIMENSION_REPRESENTATION` `rep` says, of an angle or a length as asked.
@@ -223,15 +242,27 @@ impl<'a> Reader<'a> {
         Ok((shape, Measured::Distance { location, from, to }))
     }
 
-    /// The nominal value of a dimension's value items with its entity, the last one; none where
-    /// no item is named so. One that is no number of the dimension's kind is no value to go by.
+    /// The nominal value of a dimension's value items with its entity, the last one that is a
+    /// number; none where no item is named so. Where one is of the other kind, or none is a
+    /// number, there is no value to go by.
     fn nominal(&self, items: &[Param], angle: bool) -> Why<Option<(u64, f64)>> {
-        let mut nominal = None;
+        let (mut nominal, mut unread) = (None, false);
         for item in items.iter().filter_map(Param::as_ref_id) {
-            if label(self.get(item)?) == "nominal value" {
-                let v = self.number(item, angle).ok_or(Skip::NoValue)?;
-                nominal = Some((item, v));
+            if label(self.get(item)?) != "nominal value" {
+                continue;
             }
+            match self.measure(item) {
+                Ok((v, _, is_angle)) if v.is_finite() => {
+                    if is_angle != angle {
+                        return Err(Skip::NoValue);
+                    }
+                    nominal = Some((item, v));
+                }
+                _ => unread = true,
+            }
+        }
+        if nominal.is_none() && unread {
+            return Err(Skip::NoValue);
         }
         Ok(nominal)
     }
@@ -243,7 +274,9 @@ impl<'a> Reader<'a> {
     }
 
     /// The limits written as values among a dimension's value items (RP 4.1 §5.2.4): the last of
-    /// each end that is a number of the dimension's kind.
+    /// each end that is a number of the dimension's kind. None where they are not in order, or
+    /// beside a basic value, which has no limits: the writer takes neither, and the dimension
+    /// says enough without.
     pub(super) fn range(&self, items: &[Param], angle: bool) -> Option<Range> {
         let mut range = Range::default();
         for item in items.iter().filter_map(Param::as_ref_id) {
@@ -257,7 +290,11 @@ impl<'a> Reader<'a> {
                 *end = Some(Limit { value, format });
             }
         }
-        (range.lower.is_some() || range.upper.is_some()).then_some(range)
+        let held = match (range.lower, range.upper) {
+            (Some(l), Some(u)) => l.value < u.value,
+            (l, u) => l.is_some() || u.is_some(),
+        };
+        (held && self.qualifier(items) != Some(Qualifier::Theoretical)).then_some(range)
     }
 
     /// How the dimension `id` is toleranced: a `TOLERANCE_VALUE` holds deviations from the
@@ -300,6 +337,15 @@ impl<'a> Reader<'a> {
             .filter(|x| x.name() == "TOLERANCE_VALUE")
             .map_or(&[][..], Instance::params);
         [0, 1].map(|k| p.get(k).and_then(Param::as_ref_id))
+    }
+
+    /// The number formats of the lower and the upper deviation. In two units, which no file may
+    /// have (`tolerance_value` WR2) and none is written with, only the lower's.
+    pub(super) fn deviation_formats(&self, id: u64) -> [Option<Format>; 2] {
+        match self.deviation_measures(id).map(|m| self.format(m?)) {
+            [Some(l), Some(u)] if l.unit != u.unit => [Some(l), None],
+            formats => formats,
+        }
     }
 
     /// What qualifies the measure `id` (RP 4.1 §5.2.2, §5.4): the qualifiers of its own record,
@@ -358,9 +404,8 @@ impl<'a> Reader<'a> {
             .first_qualifiers(id)
             .filter(|q| q.name() == "VALUE_FORMAT_TYPE_QUALIFIER")
             .find_map(|q| Format::of(q.params().first()?.as_str()?))?;
-        let (value, unit) = self.measured(id)?;
-        let scale = self.unit_scale(unit, 0)?;
-        let angle = matches!(value, Param::Typed { name, .. } if name == "PLANE_ANGLE_MEASURE");
+        let (_, _, angle) = self.measure(id).ok()?;
+        let scale = self.unit_scale(self.measured(id)?.1, 0)?;
         // A file rounds what a degree is; no two units are this near one another.
         let near = |s: f64| (scale - s).abs() <= 1e-6 * s;
         if !near(1.0) {
@@ -421,6 +466,11 @@ impl<'a> Reader<'a> {
         }
         modifiers
     }
+}
+
+/// What is `left` of a read's room after `n`.
+fn left_after(left: usize, n: usize) -> Why<usize> {
+    left.checked_sub(n).ok_or(Skip::TooManyItems)
 }
 
 /// The modifier the text of a note is; none for one without words or longer than is kept.

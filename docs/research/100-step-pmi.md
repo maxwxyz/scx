@@ -858,9 +858,16 @@ Decisions:
 - **No value.** A dimension without a nominal value is read with its limits. It does not write
   (`step_pmi_no_value`), as the practice always asks for one. A nominal value that is no number of
   the dimension's kind is still `Skip::NoValue`.
-- **Another standard** (ASME Y14.5-2018) reads as its text. The writer has no agreed text for it:
-  the part is written without a standard, as before, and `Omitted::Standard` says so. The two
-  presentation standards of Figure 2 read as none.
+- **Another standard** (ASME Y14.5-2018) reads as its text, from a context of dimensioning only: a
+  document of the part's other contexts, as a material's, is none. The writer has no agreed text for
+  it: the part is written without a standard, as before, and `Omitted::Standard` says so, or the
+  strict option refuses the file (`step_write_standard`). The two presentation standards of
+  Figure 2 read as none.
+- **What contradicts the dimension** stays out of the record and is a loss, so that the dimension
+  still writes: limits as values that are not in order or beside a basic value (`Loss::ValueRange`),
+  the upper deviation's format where the two are in two units (`Loss::NumberFormat`), the path of an
+  angle (`Loss::Entity`). A deviation that is an angle for a length, or the other way round, was read
+  as millimetres; the dimension is skipped (`Skip::NoValue`).
 - **A class in one word** (`'G6','hole',''`, NIST ftc_10) reads as `G` and `6`; before, such a
   record could not be written again.
 - More refusals: `step_pmi_range`, `step_pmi_path_of_an_angle`, `step_pmi_format`,
@@ -874,7 +881,9 @@ Decisions:
   200 bytes. A longer note or standard is not cut short: the note is a `Loss::DimensionNote`, the
   standard's document is named as not used, and the writer refuses such a modifier
   (`step_pmi_dimension_modifier`). A value representation is read once, however many dimensions
-  share it.
+  share it. The dimensions of a read hold 4 notes for each entity and for 1024 more, and a pattern's
+  features are counted in the read's room before they are gathered; a dimension past either is
+  skipped (`Skip::TooManyItems`).
 - `unused.rs` takes a number format and a type qualifier for used where a dimension's value, limit
   or deviation has it. One of a tolerance's value is still named, as no record holds it.
 

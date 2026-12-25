@@ -18,6 +18,8 @@ use scx_step::pmi::{
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
+#[path = "dimension_corners.rs"]
+mod dimension_corners;
 #[path = "dimensions.rs"]
 mod dimensions;
 #[path = "edition.rs"]

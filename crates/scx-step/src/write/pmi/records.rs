@@ -312,11 +312,7 @@ impl<'p> Held<'p> {
                 word: word.to_owned(),
             });
         }
-        if let Some(standard @ Standard::Other { .. }) = &pmi.standard
-            && !self.records.is_empty()
-        {
-            out.push(Omitted::Standard(standard.clone()));
-        }
+        out.extend(self.standard_left_out().cloned().map(Omitted::Standard));
         out
     }
 
@@ -327,5 +323,13 @@ impl<'p> Held<'p> {
             let left = super::tolerance::unwritten(t).into_iter();
             left.map(move |(datum, word)| (Record::Tolerance(k), datum, word))
         })
+    }
+
+    /// The part's dimensioning standard, where RP 4.1 §4 has no text to write it with and the
+    /// file has records it is the standard of.
+    pub fn standard_left_out(&self) -> Option<&'p Standard> {
+        let other = |s: &&Standard| matches!(s, Standard::Other { .. });
+        let standard = self.records.standard.filter(other)?;
+        (!self.records.is_empty()).then_some(standard)
     }
 }

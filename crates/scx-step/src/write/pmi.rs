@@ -399,10 +399,7 @@ impl Out<'_, '_, '_> {
     fn context(&mut self, standard: Option<&Standard>) -> R<()> {
         // The part's own context, so that each part's document applies to its part only; the
         // rest is shared with an equal one written before.
-        let app = self.shared(
-            "APPLICATION_CONTEXT",
-            vec![s("geometrical dimensioning and tolerancing representation")],
-        )?;
+        let app = self.shared("APPLICATION_CONTEXT", vec![s(crate::pmi::DIMENSIONING)])?;
         let gdt = self.add(
             "PRODUCT_DEFINITION_CONTEXT",
             vec![s(""), r(app), s("design")],
