@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_brep::{Face, FaceSide};
 use scx_num::frame::Frame;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
@@ -19,7 +20,9 @@ use scx_step::{ClosedModels, ProductTree, World};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, file, frame, open, open_as, plate, run, sheet};
+use validation_files::{
+    Opened, at, block, cube_with_sheets, file, frame, open, open_as, plate, run, sheet,
+};
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
 /// `frames`: the text of the file.
@@ -847,6 +850,43 @@ fn a_face_written_twice_counts_twice() {
                 opened.compare().answers.iter().map(|a| a.outcome).collect();
             assert_eq!(outcomes, [Outcome::Matches, Outcome::NotChecked { why }]);
         }
+    }
+}
+
+/// A sheet inside a solid has its material on both sides, and the file has it in a surface model
+/// beside the solid: its 16 mm² are the sheets' and none of the solid's 600, by itself and with
+/// another one outside.
+#[test]
+fn a_sheet_inside_a_solid_is_no_face_of_the_solid() {
+    let (inside, outside) = ([5.0, 5.0, 5.0], [5.0, 5.0, 20.0]);
+    for (middles, sheets, centre) in [
+        (&[inside][..], 16.0, inside),
+        (&[inside, outside][..], 32.0, [5.0, 5.0, 12.5]),
+    ] {
+        let body = cube_with_sheets(middles);
+        let buried = |f: &Face<'_>| {
+            let mut sides = FaceSide::BOTH.iter().map(|&side| f.shell(side));
+            sides.all(|s| s.region().is_solid())
+        };
+        assert_eq!(body.faces().filter(buried).count(), 1);
+        let parts = [Part {
+            name: "cube",
+            bodies: vec![Body::new("cube", &body)],
+            ..Part::default()
+        }];
+        let opened = open(&file(&parts, &WriteOptions::default()));
+        let kinds = ["surface area measure", "independent surface area measure"];
+        let [solid, sheet] = kinds.map(|name| measure(&opened.ex, name).unwrap());
+        assert!((solid - 600.0).abs() < 1e-9, "{solid}");
+        assert!((sheet - sheets).abs() < 1e-9, "{sheet}");
+        let stated = points(&opened.ex, "independent surface centroid");
+        assert!(near(stated[0], centre, 1e-9), "{stated:?}");
+        let report = opened.compare();
+        assert_eq!(of_kind(&report, Kind::SheetCentre).len(), 1);
+        assert!(
+            report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+            "{report:#?}"
+        );
     }
 }
 

@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -54,6 +54,24 @@ pub fn block(size: [f64; 3]) -> Brep {
     run(|cx| scx_make::block(&at([0.0; 3]), size.map(Length::from_mm), cx))
         .unwrap()
         .body
+}
+
+/// A cube of 10 mm in one body with sheets of 4 x 4 mm across z, their middles at `middles`. One
+/// inside the cube has its material on both sides.
+pub fn cube_with_sheets(middles: &[[f64; 3]]) -> Brep {
+    let mut all = vec![block([10.0; 3])];
+    for [x, y, z] in middles {
+        all.push(sheet(&at([x - 2.0, y - 2.0, *z]), [4.0, 4.0]));
+    }
+    let all: Vec<&Brep> = all.iter().collect();
+    run(|cx| {
+        let every = |_: Membership, _: Membership| true;
+        let rule = Rule {
+            solid: &|m: Membership| m.bits() & 1 == 1,
+            faces: Faces::Where(&every),
+        };
+        merge(&all, cx).unwrap().select(&rule, cx).unwrap().body
+    })
 }
 
 /// A rectangular sheet of one face, `size` from the origin of `on` along its x and y.
