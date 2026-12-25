@@ -782,3 +782,34 @@ ENDSEC;{end}",
     assert_eq!(built[2], (9001, SolidOrSheet::Sheet));
     assert_eq!(got.read.numbered(2).unwrap().entity, 9001);
 }
+
+/// NIST files (US Government work, fetched by `cargo xtask corpus fetch nist-pmi`, never
+/// committed) give every curve and point of their sets, none left out. Without
+/// `SCX_CORPUS_CACHE` (or a file) the test says so and passes.
+#[test]
+fn the_nist_files_give_their_curves() {
+    let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
+        eprintln!("SCX_CORPUS_CACHE not set: the NIST files are not read");
+        return;
+    };
+    for (name, sets, curves, points) in [
+        ("nist_ctc_01_asme1_ap242-e1.stp", 1, 0, 1),
+        ("nist_ctc_02_asme1_ap242-e2.stp", 1, 115, 84),
+        ("nist_ctc_04_asme1_ap242-e1.stp", 13, 17, 43),
+        ("nist_stc_09_asme1_ap242-e3.stp", 118, 109, 9),
+    ] {
+        let file = dir.join("nist-pmi/NIST-PMI-STEP-Files").join(name);
+        let Ok(bytes) = std::fs::read(&file) else {
+            eprintln!("no {}: not read", file.display());
+            continue;
+        };
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        let got = imported(&ex);
+        let count = |of: &dyn Fn(&CurveSet) -> usize| got.curves.iter().map(of).sum::<usize>();
+        assert_eq!(got.curves.len(), sets, "{name}");
+        assert_eq!(count(&|s| s.curves.len()), curves, "{name}");
+        assert_eq!(count(&|s| s.points.len()), points, "{name}");
+        assert_eq!(count(&|s| s.left_out.len()), 0, "{name}");
+        assert!(got.read.products.curves.iter().all(|c| c.part.is_some()));
+    }
+}

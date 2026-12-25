@@ -85,4 +85,5 @@ it comes from another file or program. The NIST PMI files the test also reads ar
 repository (cargo xtask corpus fetch nist-pmi).
 
 The STEP text in tests/curves.rs is written by hand for that test, record by record, or by this
-crate's own writer and changed there; none of it comes from another file or program.
+crate's own writer and changed there; none of it comes from another file or program. The NIST PMI
+files the test also reads are not in this repository (cargo xtask corpus fetch nist-pmi).
