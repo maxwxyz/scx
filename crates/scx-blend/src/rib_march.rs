@@ -32,7 +32,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
@@ -873,7 +873,8 @@ fn lines_within(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) ->
 /// How far a point of `net` can move across its piece from the knot `from` of `axis` to the
 /// next, the other parameter held anywhere in `(lo, hi)`: from the piece's Bezier points, which
 /// hold where no parameter lies between the two knots. `None` where a point may be outside the
-/// pieces read.
+/// pieces read, on a net with weights by any amount: past its knots a piece's weights are no
+/// mean of its own, and may all but cancel (review 1305G).
 fn moved_over(
     net: &NurbsSurface<3>,
     axis: ParamAxis,
@@ -893,10 +894,15 @@ fn moved_over(
     }
     rows.sort_unstable();
     rows.dedup();
-    if net.period(across).is_none() {
-        // an open net's end piece goes on past its end: no more than rounding may
-        let kv = net.knot_vector(across);
-        let (d0, d1) = kv.ends();
+    let kv = net.knot_vector(across);
+    let (d0, d1) = kv.ends();
+    let past = net.period(across).is_none() && (lo < d0 || hi > d1);
+    if past {
+        // an open net's end piece goes on past its end: no more than rounding may, and there a
+        // point is a sum of the piece's own whose shares' sizes add up to `(1 + 2 NARROW)^q`
+        if net.weights().is_some() {
+            return None;
+        }
         let width = |i: usize| Some(kv.knots().get(i + 1)? - kv.knots().get(i)?);
         let spare = |i: Option<&usize>| Some(NARROW * width(*i?)?);
         if lo < d0 - spare(rows.first())? || hi > d1 + spare(rows.last())? {
@@ -911,36 +917,59 @@ fn moved_over(
         };
         most = most.max(piece_moves(&piece, axis)?);
     }
-    Some(most)
+    Some(if past { most * ROOM } else { most })
 }
 
 /// How far the points of `piece` can be from those at its start along `axis`, the other
-/// parameter held. About one of its points, with the numerator `A` and the weight `w`, a point
-/// moves by `(dA - S dw) / w`, `S` where it starts; each is a mean of the Bezier points' own.
+/// parameter held. About a fixed point, with the numerator `A` and the weight `w`, a point
+/// moves by `(A - S w) / w`, `S` where it starts: a mean over the Bezier points of
+/// `A_ij - S w_ij`. At the start the same mean is nought, so any share `c_i` of the start's
+/// points may be taken off each row's: with the row's own weight as `c_i`, weights that only
+/// scale a row move nothing.
+/// All in enclosures from the points' own error bounds: a weighted point far out is rounded by
+/// more than the piece may move (review 1305G), and then the answer is as large as that
+/// rounding. `None` where a weight may not be positive or the answer is not finite.
 fn piece_moves(piece: &Piece, axis: ParamAxis) -> Option<f64> {
     let (p, q) = piece.degrees;
-    let (&([x, y, z, w], _), xyz) = (piece.net.first()?, |h: &[f64; 4]| {
-        Vec3::new(h[0], h[1], h[2])
-    });
-    let mid = Vec3::new(x, y, z) * (1.0 / w);
+    let (h, _) = piece.net.first()?;
+    // any point does; one of the piece's own keeps the products small
+    let about = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+    // the numerator about it, and the weight
+    let read = |at: usize| -> Option<([Ivl; 3], Ivl)> {
+        let &([x, y, z, w], [ex, ey, ez, ew]) = piece.net.get(at)?;
+        let [x, y, z, w] = [(x, ex), (y, ey), (z, ez), (w, ew)]
+            .map(|(v, e): (f64, f64)| Ivl::from(v) + Ivl::new(-e, e));
+        let [mx, my, mz] = about.map(|m| w.times_point(m));
+        Some(([x - mx, y - my, z - mz], w))
+    };
+    let size = |v: [Ivl; 3]| Ivl::from(norm3_upper(v.map(Ivl::mag)));
     let (mut moved, mut turned, mut wide, mut least) = (0.0_f64, 0.0_f64, 0.0_f64, f64::INFINITY);
+    let (_, first) = read(0)?;
     for i in 0..=p {
         for j in 0..=q {
-            let start = match axis {
-                ParamAxis::U => j,
-                ParamAxis::V => i * (q + 1),
+            // the point at the piece's start beside this one, and the first of this one's row
+            let (start, row) = match axis {
+                ParamAxis::U => (j, i * (q + 1)),
+                ParamAxis::V => (i * (q + 1), j),
             };
-            let (h, _) = piece.net.get(i * (q + 1) + j)?;
-            let (h0, _) = piece.net.get(start)?;
-            let (a, a0) = (xyz(h) - mid * h[3], xyz(h0) - mid * h0[3]);
-            moved = moved.max((a - a0).length());
-            turned = turned.max((h[3] - h0[3]).abs());
-            wide = wide.max(a0.length() / h0[3]);
-            least = least.min(h[3]);
+            let at = i * (q + 1) + j;
+            let ((a, w), (a0, w0)) = (read(at)?, read(start)?);
+            if !(w.is_positive() && w0.is_positive()) {
+                return None;
+            }
+            // a point at the start is there exactly, whatever its error
+            if at != start {
+                let share = read(row)?.1.mid() / first.mid();
+                let [x, y, z] = a0.map(|v| v.times_point(share));
+                moved = moved.max(size([a[0] - x, a[1] - y, a[2] - z]).hi);
+                turned = turned.max((w - w0.times_point(share)).mag());
+            }
+            wide = wide.max((size(a0) / w0).hi);
+            least = least.min(w.lo);
         }
     }
-    let most = (moved + wide * turned) / least;
-    (least > 0.0 && most.is_finite()).then_some(most)
+    let most = (Ivl::from(moved) + Ivl::from(wide) * Ivl::from(turned)) / Ivl::from(least);
+    most.is_finite().then_some(most.hi)
 }
 
 /// The largest length over a span of the difference that is nothing with its slope at both
@@ -5799,8 +5828,9 @@ mod tests {
     }
 
     /// The wall over the profile `y = f(x)`, quartic pieces between the knots `at` with the Bezier
-    /// heights `high` of each, at `x` the knot less `from`.
-    fn a_wall(at: &[f64], high: &[[f64; 5]], from: f64) -> Surface {
+    /// heights `high` of each, at `x` the knot less `from`; the middle Bezier points of the second
+    /// piece weigh `heavy`.
+    fn a_wall(at: &[f64], high: &[[f64; 5]], from: f64, heavy: f64) -> Surface {
         let (l0, l1) = (at[0], at[at.len() - 1]);
         let inner = at[1..at.len() - 1].iter().flat_map(|k| [*k; 4]);
         let knots: Vec<f64> = [l0; 5].into_iter().chain(inner).chain([l1; 5]).collect();
@@ -5813,11 +5843,16 @@ mod tests {
                 points.extend([[x, y, -1.0], [x, y, 1.0]]);
             }
         }
+        let rows = points.len() / 2;
+        let weights = (heavy != 1.0).then(|| {
+            let of = |i| if i / 2 == 6 { heavy } else { 1.0 };
+            Net::new(rows, 2, (0..2 * rows).map(of).collect()).unwrap()
+        });
         let wall = NurbsSurface::new(
             KnotVector::new(4, knots).unwrap(),
             KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
-            Net::new(points.len() / 2, 2, points).unwrap(),
-            None,
+            Net::new(rows, 2, points).unwrap(),
+            weights,
         )
         .unwrap();
         Surface::Nurbs(Arc::new(wall))
@@ -5829,6 +5864,7 @@ mod tests {
         at: &[f64],
         high: &[[f64; 5]],
         from: f64,
+        heavy: f64,
         tol: f64,
         back: bool,
     ) -> Result<Marched, Miss> {
@@ -5844,7 +5880,7 @@ mod tests {
             ends.reverse();
         }
         between(
-            &a_wall(at, high, from),
+            &a_wall(at, high, from, heavy),
             &plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
             [None, None],
             ends,
@@ -5890,7 +5926,7 @@ mod tests {
             };
             for back in [false, true] {
                 let what = format!("{l:e} long, bow {a:e} to {b:e}, back {back}, at {tol:e}");
-                let m = match on_a_wall(&places, &high, 0.0, tol, back) {
+                let m = match on_a_wall(&places, &high, 0.0, 1.0, tol, back) {
                     Ok(m) => m,
                     Err(e) => {
                         assert!(!built, "{what}: {e:?}");
@@ -5956,17 +5992,25 @@ mod tests {
     /// inside it, so a span and a closing chord across it hold only where the piece's own points
     /// say it moves too little to matter. A bow 1e-3 high there is declined both ways along,
     /// wherever `x` starts; one an eighth of what a span may be off (its middle Bezier point 16/6
-    /// as high, counted twice: two thirds of that) and none at all are built.
+    /// as high, counted twice: two thirds of that) and none at all are built, the last with
+    /// weights too.
     #[test]
     fn a_piece_no_reading_gets_inside_counts_by_its_points() {
         let tol = 5e-6;
         for origin in [0.0, 1.0, 1024.0] {
             let a: f64 = origin + 0.625;
             let at = [origin, a, a.next_up(), origin + 1.0];
-            for (bow, built) in [(1e-3, false), (FIT * tol / 8.0, true), (0.0, true)] {
+            let heavy = 1.0 + 1.0 / 16384.0;
+            for (bow, heavy, built) in [
+                (1e-3, 1.0, false),
+                (FIT * tol / 8.0, 1.0, true),
+                (0.0, 1.0, true),
+                (1e-3, heavy, false),
+                (0.0, heavy, true),
+            ] {
                 let mut high = [[0.0; 5]; 3];
                 high[1][2] = 16.0 * bow / 6.0;
-                let wall = a_wall(&at, &high, a);
+                let wall = a_wall(&at, &high, a, heavy);
                 let floor = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
                 let pair = Pair {
                     s: [&wall, &floor],
@@ -5978,8 +6022,9 @@ mod tests {
                     pair.state(uv).unwrap()
                 };
                 for back in [false, true] {
-                    let what = format!("knots from {origin}, bow {bow:e}, back {back}");
-                    match on_a_wall(&at, &high, a, tol, back) {
+                    let what =
+                        format!("knots from {origin}, bow {bow:e}, weight {heavy}, back {back}");
+                    match on_a_wall(&at, &high, a, heavy, tol, back) {
                         Ok(m) => {
                             assert!(built && m.gap >= bow, "{what}: gap {:e}", m.gap);
                             let mid = m.curve.point(m.over.min() + 0.5 * m.over.length());
@@ -5999,6 +6044,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// How far a net moves across a piece no reading gets inside, against its motion by hand
+    /// (review 1305G). Two rows, one quartic piece from 0.625 to the next `f64`, linear across.
+    /// - Weights that turn a point 2^40 out by 2.289e-5, less than its products round to: the
+    ///   bound is no less.
+    /// - Past an open end by 2^-40, where weights 1 and `2^40 - 1` all but cancel: declined, as
+    ///   any net with weights is there. Without weights it is the bow's own.
+    /// - Points that lie still under weights that differ do not move, but for rounding.
+    #[test]
+    fn a_weighted_piece_moves_no_further_than_its_bound() {
+        let (a, d) = (0.625_f64, 1.0 / (1_u64 << 40) as f64);
+        let b = a.next_up();
+        let moved = |rows: &dyn Fn(f64, bool) -> [[f64; 3]; 2], w: [[f64; 2]; 2], v: f64| {
+            let on = (0..5_u8).map(|i| ((b - a) * f64::from(i) / 4.0, i == 2));
+            let points = on.clone().flat_map(|(x, mid)| rows(x, mid)).collect();
+            let weights = on.flat_map(|(_, mid)| w[usize::from(mid)]).collect();
+            let plain = w == [[1.0; 2]; 2];
+            let net = NurbsSurface::new(
+                KnotVector::new(4, [[a; 5], [b; 5]].concat()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(5, 2, points).unwrap(),
+                (!plain).then(|| Net::new(5, 2, weights).unwrap()),
+            )
+            .unwrap();
+            let narrow = lines_within(&net, ParamAxis::U, (0.0, 1.0)).unwrap().narrow;
+            assert_eq!(narrow, [a]);
+            moved_over(&net, ParamAxis::U, a, (v, v))
+        };
+        let turn = 1.0 / 16384.0;
+        let heavy = [[1.0; 2], [1.0 + turn; 2]];
+        let far = (1_u64 << 40) as f64 + 1.0;
+        let level = |y: f64| move |x: f64, _: bool| [[x, y, 0.0], [x, y, 1e-4]];
+        let by_hand = 0.375 * turn / (1.0 + 0.375 * turn);
+        let got = moved(&level(far), heavy, 0.5).unwrap();
+        assert!(got >= by_hand, "{got:e} for {by_hand:e}");
+        let got = moved(&level(1.0), heavy, 0.5).unwrap();
+        assert!(got <= 1e-14, "{got:e} for a point that lies still");
+        assert_eq!(moved(&level(1.0), heavy, -d), None);
+
+        let bow = d / 256.0;
+        let row = |x: f64, mid: bool| {
+            let y = if mid { bow } else { 0.0 };
+            [[x, y, 0.0], [x * d, 0.0, d]]
+        };
+        assert_eq!(moved(&row, [[1.0, 1.0 / d - 1.0]; 2], -d), None);
+        let got = moved(&row, [[1.0; 2]; 2], -d).unwrap();
+        assert!(
+            got >= 0.375 * bow * (1.0 + d) && got <= 1e-14,
+            "{got:e} for {bow:e}"
+        );
     }
 
     /// A net that repeats has its seam and its inner knots in every period; a range over more

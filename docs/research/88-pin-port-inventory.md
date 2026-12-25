@@ -167900,14 +167900,16 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   span; a span that crosses no knot costs one search of the knots more. A step that does not hold is halved, as before.
 - A piece narrower than `2^-36` of the largest parameter on the span has no place to read that is surely inside it (review
   1303G: a bow 1e-3 high between 0.625 and the next `f64`). It counts by twice the most its Bezier points let it move
-  (`moved_over`), so it is taken where it lies still and declined where it bows. A net's lines come from `knot_lines` where
+  (`moved_over`, in enclosures, with the points' own errors: review 1305G), so it is taken where it lies still and declined
+  where it bows, where rounding hides which, and where a net with weights is read past its knots. A net's lines come from `knot_lines` where
   it repeats; more than 256 on one span, or a range whose copies cannot be told, declines the span before any reading.
 - What stays sampled: a wider piece is read at five places, so one whose difference along the span is of a higher degree than
   four can hide a part of it from them.
 - The pin passes over the same bows (docs/12 `surface-march-passes-over-a-short-bow`).
 - Tests: `a_step_does_not_pass_over_a_bow_between_two_knots` (six cuts, both ways along, 4000 places on each against the profile),
   `a_pieces_largest_difference_is_read_with_its_ends`, `a_nets_pieces_meet_at_its_inner_knots`,
-  `a_piece_no_reading_gets_inside_counts_by_its_points`, `a_repeating_nets_lines_are_told_up_to_a_limit`.
+  `a_piece_no_reading_gets_inside_counts_by_its_points`, `a_weighted_piece_moves_no_further_than_its_bound`,
+  `a_repeating_nets_lines_are_told_up_to_a_limit`.
 - No body through the public operations shows it. A round ending on a wall with one bump takes the certified cut, not the
   march; two rounds that meet beside such a bump gave the same volumes under Sample with and without the change, eight
   bumps, and Prove refuses all eight either way.
