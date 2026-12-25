@@ -522,6 +522,57 @@ fn a_listed_curve_counts_with_what_holds_it() {
     }
 }
 
+/// What stands in a representation that is only there to be placed counts with the item that
+/// places it. One a product or another representation has as well is a shape of its own, and
+/// what it lists counts for itself.
+#[test]
+fn what_a_mapped_item_places_counts_with_it() {
+    let mapped = |source: &str| {
+        format!(
+            "#30=POLYLINE('',(#15,#16));
+#31={source}('',(#18,#30),#14);
+#32=REPRESENTATION_MAP(#18,#31);
+#33=MAPPED_ITEM('',#32,#18);
+#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14);"
+        )
+    };
+    let shape = mapped("SHAPE_REPRESENTATION");
+    let sketch = mapped("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
+    let one = ("construction geometry", 1, 33);
+    // Mapped again: the polyline by the map #32, that by #36.
+    let twice = shape.replace("(#33)", "(#37)")
+        + "\n#35=SHAPE_REPRESENTATION('',(#33),#14);
+#36=REPRESENTATION_MAP(#18,#35);
+#37=MAPPED_ITEM('',#36,#18);";
+    // A representation that places itself.
+    let ring = shape.replace("(#18,#30)", "(#18,#30,#33)");
+    for (records, group) in [
+        (&shape, one),
+        (&sketch, one),
+        (&twice, ("construction geometry", 1, 37)),
+        (&ring, one),
+    ] {
+        let got = report(&part("#18", records));
+        assert_eq!(groups(&got), [group], "{records}");
+    }
+
+    // Placed by the part itself: no unused item holds the polyline.
+    let (records, _) = shape.rsplit_once('\n').unwrap();
+    let placed = report(&part("#18,#33", records));
+    assert_eq!(groups(&placed), [("curves", 1, 30)]);
+
+    for link in [
+        "#35=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#31);",
+        "#35=(REPRESENTATION_RELATIONSHIP('','',#31,#20)SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);",
+    ] {
+        let own = report(&part("#18", &format!("{shape}\n{link}")));
+        assert_eq!(groups(&own), [one, ("curves", 1, 30)], "{link}");
+        let own = report(&part("#18", &format!("{sketch}\n{link}")));
+        assert_eq!(groups(&own), [("construction geometry", 2, 30)], "{link}");
+    }
+}
+
 /// Records that name or point at others do not hide them: an identifier its callout, an
 /// unknown kind the view it refers to.
 #[test]

@@ -225,6 +225,9 @@ struct Kinds<'a> {
     table: HashMap<&'static str, Option<usize>, FixedState>,
     /// The records whose place says what they are.
     placed: BTreeMap<u64, Group<'a>>,
+    /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
+    /// to place: what holds the mapped item holds what they list.
+    mapped: BTreeSet<u64>,
     /// The documents the PMI read takes a standard from.
     standards: BTreeSet<u64>,
 }
@@ -240,22 +243,32 @@ impl<'a> Kinds<'a> {
             ex,
             table,
             placed: BTreeMap::new(),
+            mapped: BTreeSet::new(),
             standards: standard_documents(ex),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`], in one pass over the file.
+    /// Fills [`Self::placed`] and [`Self::mapped`], in one pass over the file.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
+        // The representations a product's shape or another representation has as well.
+        let mut own = BTreeSet::new();
         for (_, e) in self.ex.instances() {
-            let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
-            let shape =
-                |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION") || r.name == WIREFRAME_2D;
-            if !construction && !e.records().iter().any(shape) {
+            if let Some(map) = e.record("REPRESENTATION_MAP") {
+                self.mapped.extend(map.get(1).and_then(Param::as_ref_id));
+            }
+            let links = |r: &&Record| {
+                r.name.ends_with("DEFINITION_REPRESENTATION")
+                    || r.name.contains("REPRESENTATION_RELATIONSHIP")
+            };
+            let links = e.records().iter().filter(links);
+            own.extend(links.flat_map(|r| &r.params).filter_map(Param::as_ref_id));
+            if !lists_shape(e) {
                 continue;
             }
+            let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
             let items = representation_params(e)
                 .and_then(|p| p.get(1))
                 .and_then(Param::as_list)
@@ -278,6 +291,8 @@ impl<'a> Kinds<'a> {
                 }
             }
         }
+        let shape = |id: &u64| self.ex.get(*id).is_some_and(lists_shape);
+        self.mapped.retain(|id| !own.contains(id) && shape(id));
     }
 
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
@@ -361,7 +376,9 @@ impl<'a> Kinds<'a> {
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
-                    let holds = |e: &Instance| self.placed.contains_key(&r) || self.holds(e);
+                    let holds = |e: &Instance| {
+                        self.placed.contains_key(&r) || self.mapped.contains(&r) || self.holds(e)
+                    };
                     if !outside.contains(&r)
                         && !held.contains(&r)
                         && self.ex.get(r).is_some_and(holds)
@@ -374,6 +391,15 @@ impl<'a> Kinds<'a> {
         }
         (held, order)
     }
+}
+
+/// Whether `e` is a representation that lists shapes or construction geometry.
+fn lists_shape(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        r.name.ends_with("SHAPE_REPRESENTATION")
+            || r.name == "CONSTRUCTIVE_GEOMETRY_REPRESENTATION"
+            || r.name == WIREFRAME_2D
+    })
 }
 
 /// Whether an item of a constructive geometry representation is construction geometry: not a
