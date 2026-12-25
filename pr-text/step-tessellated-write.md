@@ -40,15 +40,17 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
+| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 267e79bf | 161 + 95 + 19 + 88 passed |
+| `cargo test -p scx-step` with the test files `analytic`, `extras`, `sc_b18_step`, `sc_b20_step`, `synthetic`, `tiny_rounds` and `tp_kernel` | 267e79bf | 286 passed, 2 ignored |
+| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 267e79bf | passed |
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | bc532160 | 962 passed, 7 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | cb1bdb17 | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | cb1bdb17 | 2 passed, 1 ignored |
 | `cargo test -p scx-p21` | bc532160 | 120 passed |
-| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | bc532160 | passed |
-| `cargo clippy --workspace --all-targets -- -D warnings` | bc532160 | passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`) | bc532160 | passed |
 
-The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17 came only the merges of the last review fixes of the pull request below, which change the reading of tessellated items.
+The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17, and after the last whole run at bc532160, came only merges of the last review fixes of the pull request below. They change the reading of tessellated items and what the report says of assumed units.
 
 On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
 
-final: bc532160
+final: 267e79bf

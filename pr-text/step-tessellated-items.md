@@ -75,6 +75,11 @@ At 33c94d1a:
 
 - 5052017718 (whether a set reads is asked in the first representation that lists it, not where it is read): fixed in 6dbb74ad. Beside another set that has it, a set is no mesh there and is read in a later representation. Where it reads only in the units of that one, the items beside it there were meshes too, so they came twice. The sets are gone through from the outside in now, as what an outer one does decides where the inner one is read. Test: `a_set_that_reads_only_where_it_is_a_mesh_has_the_items_beside_it`, where the first representation has no length unit, or one in which every coordinate is past the range. It failed before the fix.
 
+At 6dbb74ad, each with a test that failed before its fix:
+
+- 5052122281 (a set that is a drawn annotation takes the place of the items beside it, and is left out itself): fixed in d274676e. A drawn annotation is no holder now, also where a set of another part has it. Test: `a_face_beside_a_drawn_set_that_has_it_is_a_mesh`.
+- 5052060255, reported on the pull request below (the length assumed for the origin of a `REPRESENTATION_MAP` is not reported): fixed here in f543d422. A representation that a map has its origin in is in `ImportReport::assumed` too where its length unit was assumed, for bodies as for meshes, and an unknown prefix of it is said. `main` does not say it for bodies either. Test: `a_length_assumed_for_the_origin_of_a_map_is_said`.
+
 The faults 5051846359 and 5051846364 are in the pull request below too, for solids and shells and their faces, and are fixed here only.
 
 Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
@@ -90,18 +95,19 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib --test tessellated --test products`, with the NIST files | 6dbb74ad | 154 + 92 + 19 passed |
-| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 6dbb74ad | passed |
+| `cargo test -p scx-step --lib --test tessellated --test products`, with the NIST files | f543d422 | 154 + 94 + 19 passed |
+| `cargo test -p scx-step` with the test files `analytic`, `extras`, `sc_b18_step`, `sc_b20_step`, `synthetic`, `tiny_rounds` and `tp_kernel` | f543d422 | 286 passed, 2 ignored |
+| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | f543d422 | passed |
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 33c94d1a | 925 passed, 7 ignored |
 | `cargo test -p scx-p21` | 33c94d1a | 120 passed |
 | `cargo metadata --locked` (workspace and `crates/scx-lab`) | 33c94d1a | passed |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | 1bddf8cf | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | 1bddf8cf | 2 passed, 1 ignored |
 
-After 33c94d1a came 6dbb74ad alone, which changes which listed tessellated items are meshes of their own. The two `coil_groove_tip` tests take over 15 minutes each and ran before the last three commits, which change the reading of tessellated items only.
+After 33c94d1a, where the last whole run was, came 6dbb74ad and d274676e, which change which listed tessellated items are meshes of their own, and f543d422, which changes what the report says of assumed units and unknown prefixes. The two `coil_groove_tip` tests take over 15 minutes each and ran on 1bddf8cf, before these and the two fixes of 5051846359 and 5051846364.
 
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
 On `main` at f61b022f it has one conflict, in the imports of `crates/scx-step/src/read.rs`: the line has to name both `MissingUnits` and `UnitKind`, `use scx_p21::units::{MissingUnits, UnitKind, Units};`. The same resolution was tested for the pull request below, not for this one.
 
-final: 6dbb74ad
+final: f543d422
