@@ -66,7 +66,7 @@ Run at `03a74c20`, with the NIST files present:
 
 - `scx-step`, PMI tests: 64 passed in the `write` program and 3 unit tests, 0 failed.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
-- All tests of `scx-step` are running at this commit. At `45f209cd` they gave 864 passed, 0 failed, 11 ignored.
+- All tests of `scx-step` are running at this commit. At `45f209cd` they gave 863 passed, 0 failed, 11 ignored.
 
 Not run: the tests of any other crate.
 
