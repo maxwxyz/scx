@@ -2,9 +2,9 @@ scx-step: validation values of single bodies, faces and edges, a part's bounding
 
 Part of #428 (points 4, 7 and 8).
 
-Base: `claude/step-validation-assembly` (`4a6e6dd2`, merged in, with `main` (`f61b022f`)). Head: `claude/step-validation-items`. Third of the stack.
+Base: `claude/step-validation-assembly` (`06b164c6`, merged in, with `main` (`f61b022f`)). Head: `claude/step-validation-items`. Third of the stack.
 
-final: `f398e997aaec889934a6a41420e194074411e3d2`
+final: `e495ed231afa98b24a0143708c274ffb347a637d`
 
 ## What changes and why
 
@@ -60,7 +60,7 @@ One expected value in a test of this pull request changed: `a_body_of_several_so
 
 ## Checks
 
-On `f398e997`:
+On `f398e997`; the head after it brings one changed test of `scx-mass` alone from the base (`tests/faces.rs`), whose four tests passed on `e495ed23`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
 - Tests of `scx-step` with the 33 NIST PMI files: 969 passed, 0 failed, 7 ignored (those the crate marks so), in 48 test programs. Not among them are `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, which passed on `4a6e6dd2`; what is new here does not touch what they test. The crate has no doc tests.

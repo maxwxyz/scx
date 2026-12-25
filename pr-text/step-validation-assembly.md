@@ -4,7 +4,7 @@ Part of #428 (points 2 and 3).
 
 Base: `claude/step-validation-outcomes` (`d9ad128d`, merged in), whose pull request comes first. `main` (`f61b022f`) is merged in too. Head: `claude/step-validation-assembly`.
 
-final: `4a6e6dd20c4475128c14c0ef7127f4ece4f62afb`
+final: `06b164c6957191947416990682b2e30c6c42398d`
 
 ## What changes and why
 
@@ -46,12 +46,13 @@ A centroid is written only where its own error is within the accuracy too, for t
 - A file with assemblies grows by eight entities for each assembly and four for each occurrence.
 - The NIST files have no assemblies, so the assembly cases are files the tests write.
 
+- Very far from the origin, the rounding of a placement is not in any error: at 1e12 mm neighbouring numbers are 0.00012 mm apart, so a right notional centroid under a turned assembly there can be called a difference, and the centroid of an instance is written without its accuracy being checked again (5052445408, 5052445417).
 - A sheet inside a solid that touches none of its walls is not written at all: the export refuses the body (`BodyCause::NoOuterShell`), as on `main`. This is left as it is.
 - The guard in `write.rs` against deep nesting (`reached`, not part of this change) measures the depth at which it first comes to a part, so whether it stops at a deep file depends on the order of the children. It is left as it is; the code added here does not rely on it any more.
 
 ## Review findings
 
-The first five were right on `18d82809`, 5051624604 on `cbf086bc`, 5051697549 (made on the next pull request, on code of this one) on `37a287c8`, and 5052096765 on `f87848f4`. All are fixed by further commits. Each has a test in `tests/validation_assembly.rs` that fails when its fix alone is taken back.
+The first five were right on `18d82809`, 5051624604 on `cbf086bc`, 5051697549 (made on the next pull request, on code of this one) on `37a287c8`, 5052096765 on `f87848f4`, and the last three on `4a6e6dd2`. All but two of those three are fixed by further commits. Each fix of the code has a test in `tests/validation_assembly.rs` that fails when its fix alone is taken back.
 
 - **5051088234 and 5051096547, the number of children in a complex instance.** Fixed. A complex item has its name in the `REPRESENTATION_ITEM`, so its own value is the first of its record. A complex `INTEGER_REPRESENTATION_ITEM` has the number in its `LITERAL_NUMBER`, as the schema has it; a number in the integer record itself is read too. Test: `a_complex_items_number_of_children_is_read`.
 - **5051088239, the solids' area as a difference.** Fixed. It is summed and checked by itself, and nothing is subtracted. Test: `a_small_solids_area_is_not_lost_in_a_sheets`.
@@ -61,6 +62,8 @@ The first five were right on `18d82809`, 5051624604 on `cbf086bc`, 5051697549 (m
 - **5051624604, a sheet inside a solid.** Fixed. `topology::in_surface_model` now says which faces the file has in surface models. The export (`layout`) and the validation properties both ask it, so they cannot differ. Test: `a_sheet_inside_a_solid_is_no_face_of_the_solid`, a cube with a sheet of 4 x 4 mm inside that starts at its wall: 600 and 16 mm², the sheet's centre, and the round trip matches. Before, it stated 616 mm² and no sheet.
 - **5051697549, a volume's centre accepted as a surface's.** Fixed. Where a closed surface was read as a solid, the centre is not compared at all. Test: `a_face_written_twice_counts_twice`, with a file that states the volume's centre: `NotChecked`, and `Differs` where the surfaces are read as surfaces.
 - **5052096765, a sheet's centroid written without a look at its error.** Fixed, and the same for the solids, where `main` has it too. `face_area_moment` returns the moment's error, the sums keep it with their rounding, and `within` checks it. The example named, three sheets at x = 1e16, 1 and -1e16, does lose the middle one: the centroid comes out at x = 0, not 1/3. The error now says so (37 mm), and as that is far below a millionth of the size, 2e16 mm, it is written all the same. Tests: `a_centroid_that_is_not_known_well_enough_is_left_out`, `what_a_sum_loses_is_in_the_centroids_error`, `a_far_parts_centroid_is_known_as_well_as_a_near_ones`, and one of `scx-mass`.
+- **5052385983, the moment's error compared by its length.** Fixed in the test `a_faces_moment_is_its_area_at_its_centre` of `scx-mass`: each axis by itself, for the face and for the body. No bound was too small. The allowance for rounding is gone too, as it was larger than what is off and would have hidden a bound of zero.
+- **5052445408 and 5052445417, placements at 1e12 mm.** Right, and left as a limit (see above): it takes places where the numbers themselves are 0.00012 mm apart.
 
 Reading the whole change again for the same three patterns gave three more, fixed with it:
 
@@ -72,7 +75,7 @@ One expected value in a test of this pull request changed: `a_body_of_solids_and
 
 ## Checks
 
-On `4a6e6dd2`:
+On `4a6e6dd2`; the head after it changes one test of `scx-mass` alone (`tests/faces.rs`), whose four tests passed on `06b164c6`, and Clippy of `scx-mass`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
 - Whole tests of `scx-step` with the 33 NIST PMI files: 953 passed, 0 failed, 9 ignored (those the crate marks so), in 49 test programs. The crate has no doc tests.
