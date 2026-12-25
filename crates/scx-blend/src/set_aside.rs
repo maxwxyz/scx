@@ -199,6 +199,7 @@ fn goes_on(
             continue;
         };
         for at in rest.edges().map(scx_brep::Edge::id) {
+            // an edge collapsed to a point is no piece of one
             let Some(at) = crate::past_opening::edge_middle(rest, at) else {
                 continue;
             };
@@ -220,6 +221,10 @@ fn goes_on(
 /// as a solid with the corners and as many faces it had.
 ///
 /// Read by places, not by ids: a route that cuts a solid out and joins it back makes it anew.
+///
+/// **A last look, no proof.** What keeps a solid is that it is set aside. Not seen here: a solid that
+/// touches another, one of the same faces, corners and box but another curved shape, and which of
+/// two alike stands for which; so also a sheet or a wire beside one with the same box.
 ///
 /// perf: PF9243: every finished blend: its solids counted; of several, the faces and corners of
 /// those with no pick read before, and of all after.
@@ -300,8 +305,7 @@ impl Shape {
     }
 }
 
-/// Whether `out` still has every sheet, wire and lone vertex `body` has in space, each in the box it
-/// had: a Boolean writes them anew, under new ids. Not what hangs together with a `picked` edge: the
+/// Whether `out` has a sheet, wire or lone vertex in the box of each one `body` has in space: a Boolean writes them anew, under new ids. Not what hangs together with a `picked` edge: the
 /// sheet a blend is on is what it changes.
 ///
 /// perf: PF9243: a body with nothing in space is looked through once; another walks its edges and

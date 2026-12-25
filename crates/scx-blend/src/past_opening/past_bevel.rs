@@ -34,7 +34,7 @@
 //! The end face goes with the fill and comes back with the cut: the new face is told as made
 //! of the old one. Nothing here is sampled.
 
-use scx_boolean::BooleanOp;
+use scx_boolean::{BooleanOp, Tool, split};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
@@ -54,7 +54,7 @@ use super::{
 use crate::carry_on::{own, stops};
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::crease::{NarrowEnd, Reach, narrow_ends};
-use crate::insert::{Blended, InsertError};
+use crate::insert::{Blended, InsertError, OverOpeningWhy};
 use crate::overflow::RollWhy;
 use crate::plan::Plan;
 use crate::set_aside::{Apart, apart};
@@ -191,11 +191,17 @@ fn stands(body: &Brep, end: &NarrowEnd, asked: &impl Fn(EdgeId) -> bool, cx: &Cx
 
 /// Whether an arm of `body` stands in one of the crease trim's `tools` past a narrow end of `plan`
 /// (row `PF9243`): in the room the end face leaves empty before the cap, where the tool runs on
-/// beside it. One clear of the tools is no matter to the trim. An end whose room is not made
-/// ([`filling`]) says nothing.
+/// beside it. One clear of the tools is no matter to the trim.
 ///
-/// perf: PF9243: the ends of [`narrow_ends`] read again; at a capped one the room's prism and cuts
-/// and one Boolean with the body, and where something stands in the room, one more a tool.
+/// First what a tool takes past the end face, before the cap ([`ahead`]), is met with the body:
+/// where that is nothing, there is no arm, whatever bounds the end face. Where it is something, it is
+/// an arm or the part going on past the end face's own sides, which the room tells apart
+/// ([`filling`], an end face bounded by lines). **What is not read is not clear**: with no room, or
+/// a Boolean refused, the answer is that something stands there.
+///
+/// perf: PF9243: the ends of [`narrow_ends`] read again; at a capped one two cuts of each tool and a
+/// Boolean with the body, and where something is met, the room's prism and cuts, one Boolean with the
+/// body and one more a tool.
 ///
 /// # Errors
 ///
@@ -227,24 +233,86 @@ fn arm_at(
     cx: &mut Cx<'_>,
 ) -> Step<bool> {
     for end in ends {
-        let Some(room) = filling(body, end, m, cx)? else {
+        let Some(vertex) = body.vertex(end.vertex).map(scx_brep::Vertex::point) else {
+            return Ok(Some(true));
+        };
+        let mut met = Vec::new();
+        for &tool in tools {
+            let clear = match ahead(tool, (end, vertex), m, cx)? {
+                Some(Ahead::Nothing) => true,
+                Some(Ahead::Piece(piece)) => apart_from(body, &piece, m, cx)?,
+                None => false,
+            };
+            if !clear {
+                met.push(tool);
+            }
+        }
+        if met.is_empty() {
             continue;
+        }
+        let Some(room) = filling(body, end, m, cx)? else {
+            return Ok(Some(true));
         };
         let Some(within) = m.op(body, &room, BooleanOp::Intersect, cx)? else {
-            continue;
+            return Ok(Some(true));
         };
         if within.body.faces().next().is_none() {
             continue;
         }
-        for tool in tools {
-            // not told: as one that stands in it
-            let met = m.op(&within.body, tool, BooleanOp::Intersect, cx)?;
-            if met.is_none_or(|met| met.body.faces().next().is_some()) {
+        for tool in met {
+            if !apart_from(&within.body, tool, m, cx)? {
                 return Ok(Some(true));
             }
         }
     }
     Ok(Some(false))
+}
+
+/// Whether `a` and `b` have no material in common; not where the Boolean does not tell.
+fn apart_from(a: &Brep, b: &Brep, m: &mut Meter, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let common = m.op(a, b, BooleanOp::Intersect, cx)?;
+    Ok(common.is_some_and(|c| c.body.faces().next().is_none()))
+}
+
+/// What a tool has past an end face ([`ahead`]).
+enum Ahead {
+    Nothing,
+    Piece(Brep),
+}
+
+/// The part of `tool` past the plane of `end`'s face and before the cap; `None` where a cut is not
+/// made.
+fn ahead(
+    tool: &Brep,
+    (end, vertex): (&NarrowEnd, Point3),
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<Ahead> {
+    let mut piece = tool.clone();
+    for (at, normal) in [(vertex, end.normal), (end.cap.at, end.cap.normal)] {
+        let Some(plane) = frame_square_to(at, normal).map(|f| Surface::Plane(Plane::new(f))) else {
+            return Ok(None);
+        };
+        let sides = m.run(
+            cx,
+            |cx| split(&piece, &Tool::Surface(&plane), cx),
+            |r| r.as_ref().map_or(0, |s| s.done.report.work),
+        )?;
+        let sides = match sides {
+            Ok(sides) => sides,
+            Err(e) => return m.failed(e.kind(), || OverOpeningWhy::Boolean(e), cx),
+        };
+        if sides.front.is_empty() {
+            return Ok(Some(Ahead::Nothing));
+        }
+        if !sides.back.is_empty() {
+            let Ok((front, _)) = sides.done.body.part(&sides.front, cx.doc) else {
+                return Ok(None);
+            };
+            piece = front;
+        }
+    }
+    Ok(Some(Ahead::Piece(piece)))
 }
 
 /// The asks blended past `ends`, the solids the fills reach set aside meanwhile; `Some(None)`

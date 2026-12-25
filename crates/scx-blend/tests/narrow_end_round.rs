@@ -1473,6 +1473,54 @@ fn an_arm_in_the_long_edges_blend_past_the_bevel_is_refused_by_name() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Row `PF9243` (t2's review 1301J): the same arm in the section, with a groove of radius 0.35
+/// along y through the bevel, far above the blend: inside the bevel's face, or across its top edge,
+/// whose outline then has an arc. The arm is refused whatever bounds the bevel elsewhere, and
+/// without it the tab loses what it loses with no groove.
+#[test]
+fn an_arm_past_a_bevel_with_a_curved_edge_is_refused_by_name() {
+    let mut wrong = Vec::new();
+    for h in [19.0, 20.0, 20.2] {
+        let at = Frame::new(Point3::new(-61.8, -13.0, h), Vec3::Y, Vec3::X).unwrap();
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let bar = scx_make::cylinder(&at, mm(0.35), mm(10.0), &mut plain.cx(&doc)).unwrap();
+        let cut = BooleanOp::Subtract;
+        let grooved = boolean(&tab(TAB), &bar.body, cut, &mut plain.cx(&doc)).unwrap();
+        let grooved = grooved.body;
+        let armed = with_block(&grooved, [-62.0, -9.6, 0.5], [-61.5, -6.0, 1.0]);
+        for (stands, body) in [(false, grooved), (true, armed)] {
+            for (form, body) in [
+                ("planes", body.clone()),
+                ("nets", nurbs_twin(&body, &[]).unwrap().body),
+            ] {
+                for ask in [
+                    Ask::Round(4.0),
+                    Ask::Round(6.0),
+                    Ask::Chamfer(4.0, 4.0),
+                    Ask::Chamfer(6.0, 6.0),
+                ] {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let what = format!("{h}, arm {stands}, {form}, {ask:?}, {proofs:?}");
+                        let want = takes_beside(&TAB[..2], ask);
+                        match trimmed(&body, ONE, ask, proofs) {
+                            Err(e) if stands && in_the_way(&e) => {}
+                            Ok(made) => {
+                                let got = vol(&body) - vol(&made.done.body);
+                                if stands || (got - want).abs() > 1e-7 {
+                                    wrong.push(format!("{what}: took {got}, alone {want}"));
+                                }
+                            }
+                            Err(e) => wrong.push(format!("{what}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF9243`: a sheet, a wire or a lone vertex in the body with the long edge blended alone:
 /// it stays where it was, or, with a solid in the blend's section past the bevel to set aside, or a
 /// sheet standing there itself, the blend is refused by name. A vertex there bounds nothing and stays.
