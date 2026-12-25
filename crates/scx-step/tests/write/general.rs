@@ -116,8 +116,8 @@ fn general_tolerances_read_back_as_they_were_written() {
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(imp.built.len(), bodies.len());
-    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
-    assert_eq!((left, back.general), (vec![], pmi.general.clone()));
+    let back = on_bodies(&got, &imp.built).parts.remove(0);
+    assert_eq!((back.left, back.pmi.general), (vec![], pmi.general.clone()));
     let places: Vec<_> = pmi.general.iter().map(General::decimals).collect();
     assert_eq!(places, [None, None, Some(3), None, None, None]);
 
@@ -221,7 +221,8 @@ fn the_faces_without_a_tolerance_are_the_groups() {
         .into_iter()
         .filter(|(_, e)| rid(&e.params()[2]) == group);
     assert_eq!(members.count(), 5);
-    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    let back = on_bodies(&got, &imp.built).parts.remove(0);
+    let (left, back) = (back.left, back.pmi);
     assert_eq!((left, back.unspecified[0].items.len()), (vec![], 5));
     assert!(check_unspecified(&back, &imp.built, &[0])[0].is_right());
     // What came in writes again as it is.
@@ -460,4 +461,75 @@ fn the_nist_tolerances_of_the_whole_part_are_read() {
     assert_eq!((a.as_str(), b.as_str()), ("ftc_07", "ftc_10"));
     assert_eq!([*ka, *kb], [ToleranceKind::SurfaceProfile; 2]);
     assert!((va - 0.06 * 25.4).abs() < 1e-12 && (vb - 1.5).abs() < 1e-12);
+}
+
+/// A face whose own tolerance does not write stays out of the group: a general tolerance in its
+/// place would be another requirement. A general one to a datum that is left out goes with it.
+#[test]
+fn a_face_whose_tolerance_was_left_out_is_not_in_the_group() {
+    let bodies = [block([0.0; 3], [40.0, 30.0, 10.0])];
+    let faces: Vec<On> = bodies[0]
+        .faces()
+        .map(|f| on(0, Item::Face(f.id())))
+        .collect();
+    let bad = tol(
+        ToleranceKind::Flatness,
+        "",
+        -1.0,
+        Zone::Width,
+        None,
+        vec![],
+        vec![faces[0]],
+    );
+    let plain = tol(
+        ToleranceKind::SurfaceProfile,
+        "",
+        0.2,
+        Zone::Width,
+        None,
+        vec![],
+        vec![],
+    );
+    let to_a = Tolerance {
+        datums: vec![one("A", None).into()],
+        ..plain.clone()
+    };
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![],
+        }],
+        tolerances: vec![bad],
+        overall: vec![to_a.clone()],
+        unspecified: vec![plain, to_a],
+        ..Pmi::default()
+    };
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Block", &bodies[0])],
+        pmi,
+        ..Part::default()
+    };
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+    let left: Vec<_> = w
+        .omitted
+        .iter()
+        .map(|(_, o)| match o {
+            Omitted::Pmi { record, cause } => (*record, cause.name()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        left,
+        [
+            (Record::Datum(0), "step_pmi_no_items"),
+            (Record::Tolerance(0), "step_pmi_not_a_length"),
+            (Record::Overall(0), "step_pmi_datum_left_out"),
+            (Record::Unspecified(1), "step_pmi_datum_left_out"),
+        ]
+    );
+    let got = read_pmi(&w.into_parts().0.exchange).parts.remove(0).pmi;
+    assert_eq!((got.overall.len(), got.unspecified.len()), (0, 1));
+    assert_eq!(got.unspecified[0].items.len(), 5);
 }

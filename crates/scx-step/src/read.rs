@@ -4,15 +4,17 @@
 use std::collections::BTreeSet;
 
 use scx_p21::product::{self, ItemKind};
-use scx_p21::units::Units;
+use scx_p21::units::{UnitKind, Units};
 use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
+use crate::external;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated;
 use crate::units::{self, Resolved, UnitsFault};
+use crate::unused;
 
 /// What the caller decides about a read.
 ///
@@ -205,16 +207,14 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let products = product::read_assuming(ex, opts.assume_units)?;
     let mut bodies = Vec::new();
     let mut skipped = Vec::new();
-    let mut warnings: Vec<ImportWarning> = declared
-        .doubt
-        .iter()
-        .cloned()
-        .map(ImportWarning::Protocol)
-        .collect();
+    let early = ex.ends_early.map(ImportWarning::EndsEarly);
+    let doubts = declared.doubt.iter().cloned().map(ImportWarning::Protocol);
+    let mut warnings: Vec<ImportWarning> = early.into_iter().chain(doubts).collect();
     let mut assumed = Vec::new();
     let mut seen = BTreeSet::new();
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
-        let context = units::resolve(ex, ctx, opts.assume_units).map_err(|f| match f {
+        let found = units::resolve_noting(ex, ctx, opts.assume_units);
+        let (context, unreadable) = found.map_err(|f| match f {
             UnitsFault::Missing(missing) => match representation {
                 Some(representation) => StepError::NoUnits {
                     representation,
@@ -242,6 +242,33 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         }
         if context.several_uncertainties {
             warnings.push(ImportWarning::SeveralUncertainties { representation });
+        }
+        for (kind, unit) in unreadable.units {
+            let (size, assumed) = match kind {
+                UnitKind::Angle => (context.units.ang, context.assumed.angle),
+                _ => (context.units.len, context.assumed.length),
+            };
+            warnings.push(if assumed {
+                ImportWarning::UnreadableUnit {
+                    representation,
+                    unit,
+                    kind,
+                    size,
+                }
+            } else {
+                ImportWarning::IgnoredUnit {
+                    representation,
+                    unit,
+                    kind,
+                    size,
+                }
+            });
+        }
+        for measure in unreadable.uncertainties {
+            warnings.push(ImportWarning::IgnoredUncertainty {
+                representation,
+                measure,
+            });
         }
         if let Some(unit) = context.unknown_prefix {
             let prefix = ex
@@ -353,14 +380,24 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             (r.entity, len)
         })
         .collect();
-    let (products, left_out) = products::tree(&products, &lengths)?;
+    let (mut tree, left_out) = products::tree(&products, &lengths)?;
+    warnings.extend(left_out);
+    let (left_out, managed) = external::fill(ex, &products, &mut tree.parts);
     warnings.extend(left_out);
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
     }
+    let taken = bodies.iter().map(|b| b.entity);
+    let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
+    let files = tree.parts.iter().flat_map(|p| &p.external_files);
+    warnings.extend(unused::warnings(
+        ex,
+        &taken,
+        files.map(|f| f.document).chain(managed),
+    ));
     Ok(Imported {
         bodies,
-        products,
+        products: tree,
         skipped,
         report: ImportReport {
             declared,

@@ -1,336 +1,94 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
-//! The general tolerances of a file (CAx-IF recommended practice 4.1 §4.1, Figure 3; ISO/TS
-//! 10303-1052): a property of the part whose representation is named `default tolerances`, with
-//! the class, or is a `DEFAULT_TOLERANCE_TABLE`; the table of the former is the one a `general
-//! tolerance definition` relates to it, and a document applied to the property is the standard.
-//!
-//! One that cannot be read whole is skipped whole, with its cause: half a table would give a
-//! dimension the wrong tolerance.
+//! General tolerances: what a drawing's title block says of every dimension without a tolerance
+//! of its own (ISO 2768, ISO 22081, a table of ± by decimal places).
 
-use std::collections::BTreeMap;
-
-use scx_p21::exchange::{Instance, Param};
-use scx_p21::product::representation_params;
-
-use super::{
-    Allowed, Applies, Cell, FileItem, General, Pmi, Reader, Skip, Skipped, Why, unit_scale,
-};
-
-/// The name of the representation with the class.
-pub(crate) const DEFAULTS: &str = "default tolerances";
-/// The name of the relationship of its table to it.
-pub(crate) const DEFINITION: &str = "general tolerance definition";
-/// The names of the items of the representation and of a cell.
-pub(crate) const CLASS: &str = "tolerance class";
-pub(crate) const DECIMALS: &str = "number of decimal places";
-pub(crate) const DIGITS: &str = "significant number of digits";
-pub(crate) const FROM: &str = "lower limit";
-pub(crate) const TO: &str = "upper limit";
-pub(crate) const PLUS_MINUS: &str = "plus minus tolerance value";
-pub(crate) const LOWER: &str = "lower tolerance value";
-pub(crate) const UPPER: &str = "upper tolerance value";
-pub(crate) const TEXT: &str = "cell description";
-
-/// How often, on average, each entity of a file may be read for its general tolerances, and how
-/// many may be in any case.
-const SHARED: usize = 4;
-const ALWAYS: usize = 1 << 16;
-
-/// What a file relates to its general tolerances, gathered once.
-#[derive(Default)]
-struct Links {
-    /// Each `default tolerances` representation's tables.
-    tables: BTreeMap<u64, Vec<u64>>,
-    /// Each property's documents.
-    applied: BTreeMap<u64, Vec<u64>>,
-    /// Each document's product, or edition of one.
-    products: BTreeMap<u64, u64>,
+/// The general tolerances of a part's dimensions.
+///
+/// General geometric tolerances, on every face without one of its own, are
+/// [`Pmi::overall`](super::part::Pmi::overall).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct General {
+    /// The document that gives the values, such as `ISO 2768-1`; may be empty.
+    pub standard: String,
+    /// The tolerance class that applies, such as `m` or `ISO 2768-mK`; may be empty.
+    pub class: String,
+    /// The values, in the file's order; none where the standard alone has them.
+    pub cells: Vec<Cell>,
 }
 
-fn reference(p: &[Param], at: usize) -> Option<u64> {
-    p.get(at).and_then(Param::as_ref_id)
+/// One value of a table of general tolerances.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    /// The tolerance class it is of; may be empty.
+    pub class: String,
+    /// The dimensions it is for.
+    pub of: Applies,
+    /// The deviations they get. None only with [`Applies::Decimals`]: every value is given to
+    /// that many decimal places, and the cell says nothing of its tolerance.
+    pub limits: Option<Allowed>,
+    /// What else it says; may be empty.
+    pub text: String,
 }
 
-fn text(p: &[Param], at: usize) -> &str {
-    p.get(at).and_then(Param::as_str).unwrap_or("")
+/// The dimensions a general tolerance is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Applies {
+    /// Those of a nominal size in a range, in millimetres. Which end is in it is the standard's.
+    Sizes {
+        /// The lower end.
+        from: f64,
+        /// The upper end.
+        to: f64,
+    },
+    /// Those written with so many decimal places.
+    Decimals(u8),
+    /// Those written with so many significant digits.
+    Digits(u8),
 }
 
-impl Reader<'_> {
-    /// Reads the file's general tolerances onto `parts`, each on its own.
-    pub(super) fn general(
-        &self,
-        parts: &mut BTreeMap<u64, Pmi<FileItem>>,
-        skipped: &mut Vec<Skipped>,
-    ) {
-        let is_general = |rep: u64| {
-            self.ex.get(rep).is_some_and(|e| {
-                e.has("DEFAULT_TOLERANCE_TABLE")
-                    || representation_params(e)
-                        .is_some_and(|p| text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS))
-            })
-        };
-        let found: Vec<(u64, u64)> = self
-            .ex
-            .instances()
-            .filter_map(|(_, e)| {
-                let p = e.record("PROPERTY_DEFINITION_REPRESENTATION")?;
-                let rep = reference(p, 1).filter(|&rep| is_general(rep))?;
-                Some((reference(p, 0)?, rep))
-            })
-            .collect();
-        if found.is_empty() {
-            return;
-        }
-        let mut links = Links::default();
-        for (_, e) in self.ex.instances() {
-            let p = e.params();
-            if let Some(p) = e.record("REPRESENTATION_RELATIONSHIP") {
-                if text(p, 0).trim().eq_ignore_ascii_case(DEFINITION)
-                    && let (Some(table), Some(rep)) = (reference(p, 2), reference(p, 3))
-                {
-                    // Figure 3 does not say which of the two is which; the module's rule WR2
-                    // has the table first.
-                    let (table, rep) = if is_table(self.ex.get(table)) {
-                        (table, rep)
-                    } else {
-                        (rep, table)
-                    };
-                    links.tables.entry(rep).or_default().push(table);
-                }
-            } else if e.name() == "APPLIED_DOCUMENT_REFERENCE" {
-                let items = p.get(2).and_then(Param::as_list).unwrap_or(&[]);
-                if let Some(document) = reference(p, 0) {
-                    for item in items.iter().filter_map(Param::as_ref_id) {
-                        links.applied.entry(item).or_default().push(document);
-                    }
-                }
-            } else if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE"
-                && let (Some(document), Some(product)) = (reference(p, 2), reference(p, 3))
-            {
-                links.products.entry(document).or_insert(product);
-            }
-        }
-        let mut budget = self.ex.len().saturating_mul(SHARED).max(ALWAYS);
-        for (property, rep) in found {
-            let of = self
-                .ex
-                .get(property)
-                .and_then(|e| e.record("PROPERTY_DEFINITION"))
-                .and_then(|p| reference(p, 2));
-            let read = of
-                .filter(|&of| self.is_part_shape(of))
-                .ok_or(Skip::Broken)
-                .and_then(|shape| {
-                    Ok((shape, self.one_general(property, rep, &links, &mut budget)?))
-                });
-            match read {
-                Ok((shape, general)) => parts.entry(shape).or_default().general.push(general),
-                Err(why) => skipped.push(Skipped {
-                    entity: property,
-                    why,
-                }),
-            }
+/// The deviations a general tolerance allows, the upper above the lower.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Allowed {
+    /// Of a length, in millimetres.
+    Length {
+        /// The lower deviation.
+        lower: f64,
+        /// The upper deviation.
+        upper: f64,
+    },
+    /// Of an angle, in radians.
+    Angle {
+        /// The lower deviation.
+        lower: f64,
+        /// The upper deviation.
+        upper: f64,
+    },
+}
+
+impl General {
+    /// The general tolerance named alone: the class `class` of `standard`.
+    #[must_use]
+    pub fn new(standard: &str, class: &str) -> Self {
+        Self {
+            standard: standard.to_owned(),
+            class: class.to_owned(),
+            cells: Vec::new(),
         }
     }
 
-    /// The general tolerance of `property` that its representation `rep` gives.
-    fn one_general(
-        &self,
-        property: u64,
-        rep: u64,
-        links: &Links,
-        budget: &mut usize,
-    ) -> Why<General> {
-        let mut out = General::default();
-        let of_rep = [rep];
-        let its_tables = if is_table(self.ex.get(rep)) {
-            &of_rep[..]
-        } else {
-            for item in self.items_of(rep, budget)? {
-                if let Some(p) = self.get(item)?.record("DESCRIPTIVE_REPRESENTATION_ITEM")
-                    && text(p, 0).trim().eq_ignore_ascii_case(CLASS)
-                {
-                    text(p, 1).clone_into(&mut out.class);
-                }
-            }
-            links.tables.get(&rep).map_or(&[][..], Vec::as_slice)
-        };
-        for &table in its_tables {
-            for cell in self.items_of(table, budget)? {
-                out.cells.push(self.cell(self.get(cell)?, budget)?);
-            }
-        }
-        let document = links.applied.get(&property).and_then(|d| d.first());
-        if let Some(&document) = document {
-            // An edition is named by its own id where it has one, as ASME's are.
-            let e = self.get(*links.products.get(&document).unwrap_or(&document))?;
-            let id = text(e.params(), 0);
-            let id = match (id, reference(e.params(), 2)) {
-                ("", Some(product)) if e.name() == "PRODUCT_DEFINITION_FORMATION" => {
-                    text(self.get(product)?.params(), 0)
-                }
-                _ => id,
-            };
-            id.clone_into(&mut out.standard);
-        }
-        if out.is_empty() {
-            return Err(Skip::NoValue);
-        }
-        Ok(out)
+    /// Whether it says nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.standard.is_empty() && self.class.is_empty() && self.cells.is_empty()
     }
 
-    /// The items of representation `rep`.
-    fn items_of(&self, rep: u64, budget: &mut usize) -> Why<Vec<u64>> {
-        let e = self.get(rep)?;
-        // A simple table is a representation too, by a name `representation_params` has not.
-        let table = (!e.is_complex() && is_table(Some(e))).then(|| e.params());
-        let items = table
-            .or_else(|| representation_params(e))
-            .and_then(|p| p.get(1))
-            .and_then(Param::as_list)
-            .ok_or(Skip::Broken)?;
-        *budget = budget
-            .checked_sub(items.len())
-            .ok_or(Skip::TooManyTolerances)?;
-        items
-            .iter()
-            .map(|i| i.as_ref_id().ok_or(Skip::Broken))
-            .collect()
-    }
-
-    /// The cell `e` is.
-    fn cell(&self, e: &Instance, budget: &mut usize) -> Why<Cell> {
-        // Simple: the name and the items, which are a select's set, so typed.
-        let p = e
-            .record("DEFAULT_TOLERANCE_TABLE_CELL")
-            .filter(|p| p.len() >= 2)
-            .ok_or(Skip::Broken)?;
-        let items = match p.get(1) {
-            Some(Param::Typed { value, .. }) => value.as_list(),
-            Some(p) => p.as_list(),
-            None => None,
-        }
-        .ok_or(Skip::Broken)?;
-        *budget = budget
-            .checked_sub(items.len())
-            .ok_or(Skip::TooManyTolerances)?;
-        let mut out = String::new();
-        let (mut from, mut to) = (None, None);
-        let (mut decimals, mut digits) = (None, None);
-        let (mut lower, mut upper) = (None, None);
-        for item in items {
-            let item = self.get(item.as_ref_id().ok_or(Skip::Broken)?)?;
-            if let Some(p) = item.record("DESCRIPTIVE_REPRESENTATION_ITEM") {
-                text(p, 1).clone_into(&mut out);
-                continue;
-            }
-            let Some((name, value)) = self.value(item) else {
-                return Err(Skip::NoValue);
-            };
-            match name.trim() {
-                FROM => from = Some(value.length()?),
-                TO => to = Some(value.length()?),
-                DECIMALS => decimals = Some(value.count()?),
-                DIGITS => digits = Some(value.count()?),
-                PLUS_MINUS => (lower, upper) = (Some(value.times(-1.0)), Some(value)),
-                LOWER => lower = Some(value),
-                UPPER => upper = Some(value),
-                _ => return Err(Skip::RangeKind),
-            }
-        }
-        let of = match (from, to, decimals, digits) {
-            (Some(from), Some(to), None, None) => Applies::Sizes { from, to },
-            (None, None, Some(n), None) => Applies::Decimals(n),
-            (None, None, None, Some(n)) => Applies::Digits(n),
-            _ => return Err(Skip::RangeKind),
-        };
-        let limits = match (lower, upper) {
-            (None, None) if matches!(of, Applies::Decimals(_)) => None,
-            (Some(Value::Length(lower)), Some(Value::Length(upper))) => {
-                Some(Allowed::Length { lower, upper })
-            }
-            (Some(Value::Angle(lower)), Some(Value::Angle(upper))) => {
-                Some(Allowed::Angle { lower, upper })
-            }
-            _ => return Err(Skip::NoValue),
-        };
-        Ok(Cell {
-            class: text(p, 0).to_owned(),
-            of,
-            limits,
-            text: out,
+    /// The decimal places every value is given to (CAx-IF recommended practice 4.1 §4.1), if it
+    /// says so.
+    #[must_use]
+    pub fn decimals(&self) -> Option<u8> {
+        self.cells.iter().find_map(|c| match (c.of, c.limits) {
+            (Applies::Decimals(n), None) => Some(n),
+            _ => None,
         })
-    }
-
-    /// The name and value of the measure `e`, a finite number.
-    fn value<'e>(&self, e: &'e Instance) -> Option<(&'e str, Value)> {
-        let (name, value, unit) =
-            if let Some([name, value, unit, ..]) = e.record("MEASURE_REPRESENTATION_ITEM") {
-                (name, value, unit)
-            } else {
-                let name = e.record("REPRESENTATION_ITEM")?.first()?;
-                let [value, unit, ..] = e.record("MEASURE_WITH_UNIT")? else {
-                    return None;
-                };
-                (name, value, unit)
-            };
-        let Param::Typed { name: kind, value } = value else {
-            return None;
-        };
-        let v = value.as_f64()?;
-        let scaled = || Some(v * unit_scale(self.ex, unit.as_ref_id()?, 0)?);
-        let value = match kind.as_str() {
-            "COUNT_MEASURE" => Value::Count(v),
-            "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" => {
-                Value::Length(scaled()?)
-            }
-            "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE" => Value::Angle(scaled()?),
-            _ => return None,
-        };
-        value.is_finite().then_some((name.as_str()?, value))
-    }
-}
-
-fn is_table(e: Option<&Instance>) -> bool {
-    e.is_some_and(|e| e.has("DEFAULT_TOLERANCE_TABLE"))
-}
-
-/// A measure's value, in millimetres, radians or as it is.
-#[derive(Clone, Copy)]
-enum Value {
-    Count(f64),
-    Length(f64),
-    Angle(f64),
-}
-
-impl Value {
-    const fn is_finite(self) -> bool {
-        let (Self::Count(v) | Self::Length(v) | Self::Angle(v)) = self;
-        v.is_finite()
-    }
-
-    fn times(self, by: f64) -> Self {
-        match self {
-            Self::Count(v) => Self::Count(v * by),
-            Self::Length(v) => Self::Length(v * by),
-            Self::Angle(v) => Self::Angle(v * by),
-        }
-    }
-
-    fn length(self) -> Why<f64> {
-        match self {
-            Self::Length(v) => Ok(v),
-            _ => Err(Skip::NoValue),
-        }
-    }
-
-    /// A number of digits or places: at most 255, more than any number has.
-    fn count(self) -> Why<u8> {
-        let Self::Count(v) = self else {
-            return Err(Skip::NoValue);
-        };
-        (0..=u8::MAX)
-            .find(|&n| f64::from(n) == v)
-            .ok_or(Skip::NoValue)
     }
 }

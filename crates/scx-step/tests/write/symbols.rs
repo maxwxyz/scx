@@ -5,7 +5,7 @@
 
 use super::pmi::{every_kind, export, named, nist_dir, on, on_file};
 use super::*;
-use scx_pmi_model::symbol::{Designator, Extent, Lay, Process, SurfaceTexture, Weld, Zone};
+use scx_step::pmi::symbol::{Designator, Extent, Lay, Process, SurfaceTexture, Weld, Zone};
 use scx_step::pmi::symbols::{Drawn, Kind, drawn};
 use scx_step::pmi::{
     FileItem, Item, Note, NoteOn, On, Pmi, Record, Symbol, SymbolError, read as read_pmi,

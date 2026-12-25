@@ -14,7 +14,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_p21::product::representation_params;
 
-use super::notes::{Notes, Records};
+use super::notes::Notes;
 use super::{FileItem, Line, NOTE_PROPERTY, Note, NoteOn, Reader, Symbol, push_new};
 
 /// The name of the figure a drawn annotation states its text in.
@@ -91,13 +91,14 @@ pub struct Drawn {
 /// notes) is not given.
 #[must_use]
 pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
+    let all = ex.in_id_order();
     let stated = |p: &'_ [Param]| {
         p.first()
             .and_then(Param::as_str)
             .is_some_and(|n| n.trim().eq_ignore_ascii_case(TEXT))
     };
     // Most files state none, so nothing else is gathered before one is found.
-    let any = ex.instances().any(|(_, e)| {
+    let any = all.iter().any(|(_, e)| {
         e.record("DESCRIPTIVE_REPRESENTATION_ITEM")
             .is_some_and(stated)
     });
@@ -106,7 +107,7 @@ pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
     }
     // Each drawn element to what it is linked to.
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    for (_, e) in ex.instances() {
+    for (_, e) in all.iter() {
         if e.name().starts_with("DRAUGHTING_MODEL_ITEM_ASSOCIATION")
             && let (Some(to), Some(element)) = (reference(e.params(), 2), reference(e.params(), 4))
         {
@@ -114,10 +115,9 @@ pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
         }
     }
     let reader = Reader::new(ex);
-    let none = Records::default();
-    let mut notes = reader.gather_notes(&none);
+    let mut notes = reader.gather_notes(BTreeMap::new());
     let mut out = Vec::new();
-    for (id, e) in ex.instances() {
+    for (id, e) in all.iter() {
         let Some(on) = e
             .record("PROPERTY_DEFINITION")
             .and_then(|p| reference(p, 2))
@@ -225,7 +225,7 @@ impl Reader<'_> {
         &self,
         element: u64,
         links: &BTreeMap<u64, Vec<u64>>,
-        notes: &mut Notes<'_>,
+        notes: &mut Notes,
     ) -> Option<(Option<u64>, NoteOn<FileItem>)> {
         let (mut shape, mut items) = (None, Vec::new());
         for &to in links.get(&element).into_iter().flatten() {

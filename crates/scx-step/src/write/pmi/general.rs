@@ -2,19 +2,15 @@
 //! A part's general tolerances (CAx-IF recommended practice 4.1 §4.1, Figure 3; ISO/TS
 //! 10303-1052; read back by [`crate::pmi::read`]).
 
-use super::{E, Out, Param, PmiCause, R, Record, r, real, refs, s};
-use crate::pmi::general as names;
+use super::{Out, Param, R, r, real, refs, s};
+use crate::pmi::generals as names;
 use crate::pmi::{Allowed, Applies, Cell, General};
 
 impl Out<'_, '_, '_> {
-    /// General tolerance `k`: a property of the part's shape with its class in a `default
+    /// The general tolerance `g`: a property of the part's shape with its class in a `default
     /// tolerances` representation, its cells in a `DEFAULT_TOLERANCE_TABLE` related to that, and
     /// its standard a document applied to the property.
-    pub(super) fn general(&mut self, k: usize, g: &General) -> R<()> {
-        let rec = Record::General(k);
-        if g.is_empty() {
-            return Err(E::Pmi((rec, PmiCause::GeneralEmpty)));
-        }
+    pub(super) fn general(&mut self, g: &General) -> R<()> {
         let context = self.shared("REPRESENTATION_CONTEXT", vec![s(""), s("default setting")])?;
         // Unnamed, as the figure has it: a named property of one text is a user attribute to
         // some readers.
@@ -34,7 +30,7 @@ impl Out<'_, '_, '_> {
         if !g.cells.is_empty() {
             let mut cells = Vec::with_capacity(g.cells.len());
             for cell in &g.cells {
-                cells.push(self.cell(rec, cell)?);
+                cells.push(self.cell(cell)?);
             }
             let table = self.add(
                 "DEFAULT_TOLERANCE_TABLE",
@@ -52,14 +48,10 @@ impl Out<'_, '_, '_> {
         Ok(())
     }
 
-    fn cell(&mut self, rec: Record, c: &Cell) -> R<u64> {
-        let no = || E::Pmi((rec, PmiCause::GeneralCell));
+    fn cell(&mut self, c: &Cell) -> R<u64> {
         let mut items = Vec::new();
         match c.of {
             Applies::Sizes { from, to } => {
-                if !(from.is_finite() && to.is_finite() && 0.0 <= from && from < to) {
-                    return Err(no());
-                }
                 items.push(self.measure_item(from, false, names::FROM)?);
                 items.push(self.measure_item(to, false, names::TO)?);
             }
@@ -67,15 +59,11 @@ impl Out<'_, '_, '_> {
             Applies::Digits(n) => items.push(self.count_item(n, names::DIGITS)?),
         }
         let limits = match c.limits {
-            None if matches!(c.of, Applies::Decimals(_)) => None,
-            None => return Err(no()),
+            None => None,
             Some(Allowed::Length { lower, upper }) => Some((lower, upper, false)),
             Some(Allowed::Angle { lower, upper }) => Some((lower, upper, true)),
         };
         if let Some((lower, upper, angle)) = limits {
-            if !(lower.is_finite() && upper.is_finite() && lower < upper) {
-                return Err(no());
-            }
             if lower == -upper {
                 items.push(self.measure_item(upper, angle, names::PLUS_MINUS)?);
             } else {

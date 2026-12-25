@@ -3,7 +3,7 @@
 
 use super::pmi::{named, on, one, plane, tol};
 use super::*;
-use scx_pmi_model::symbol::{
+use scx_step::pmi::symbol::{
     Designator, Extent, Process, SurfaceTexture, Weld, Zone as SymbolZone,
 };
 use scx_step::pmi::{
@@ -206,8 +206,9 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
 
         // On the imported bodies: every item is on its own.
         let own = imp.built.iter().position(|b| b.entity == entity).unwrap();
-        let (back, left) = on_bodies(&part.pmi, &imp.built);
-        assert_eq!(left, vec![]);
+        let back = on_bodies(&got, &imp.built).parts.remove(k);
+        assert_eq!((back.shape, back.left), (part.shape, vec![]));
+        let back = back.pmi;
         let mut seen = 0;
         let (to_file, _) = back.map(|o: &On| -> Result<Vec<FileItem>, ()> {
             assert_eq!(o.body, own);
