@@ -31,19 +31,23 @@
 //! trims each arc to them. Past a hole it meets that hole nowhere, and the edges between them
 //! vanish. The result is still the ring's: taken away, or added less the holes, which go on
 //! through what is added. The pin asks this only after its general move refused; here it is
-//! chosen by where the holes stand. Every arc of the wall must move: the arcs asked and the
-//! holes' own spans have to make the whole turn.
+//! chosen by where the holes stand. Every arc of the wall must move: at each end the arcs asked and
+//! the holes' own spans, each where it lies, have to cover the whole turn ([`Span::cover`]; holes may
+//! overlap, so their lengths say nothing). Material added is less every hole that goes on through
+//! it, so where holes overlap their own walls must meet no hole or slot that has no edge on the wall.
+
+use core::f64::consts::{PI, TAU};
 
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::Curve;
 use scx_make::Turn;
-use scx_num::fmath::acos;
+use scx_num::fmath::{acos, atan2};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Surface};
@@ -125,9 +129,7 @@ pub fn choose(body: &Brep, face: FaceId, distance: Length) -> Result<Option<Ring
         let Some(period) = c.domain().period() else {
             return Ok(None);
         };
-        let whole =
-            ((interval.max() - interval.min()) / period - 1.0).abs() * core::f64::consts::TAU * r
-                <= tol;
+        let whole = ((interval.max() - interval.min()) / period - 1.0).abs() * TAU * r <= tol;
         let planes = e.fins().all(|fin| {
             fin.face == face
                 || body
@@ -242,10 +244,12 @@ pub fn choose_cut(
     };
     let r_old = cyl.radius().mm();
     let mut boss = None;
-    let mut sweep = 0.0;
-    let mut rims: Vec<(f64, EdgeId)> = Vec::new();
+    let (x, y) = (cyl.frame().x().as_vec(), cyl.frame().y().as_vec());
+    let turn = |v: Vec3| atan2(v.dot(y), v.dot(x));
+    let mut rims: Vec<(f64, EdgeId, Span)> = Vec::new();
     let mut sides: Vec<[f64; 2]> = Vec::new();
     let mut holes: Vec<Cylinder> = Vec::new();
+    let mut hole_walls: Vec<FaceId> = Vec::new();
     for &f in faces {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
         let Surface::Cylinder(c) = face.surface() else {
@@ -287,8 +291,12 @@ pub fn choose_cut(
                     if tilt * r_old > tol {
                         return Ok(None);
                     }
-                    sweep += (interval.max() - interval.min()) / period * core::f64::consts::TAU;
-                    rims.push((0.5 * (ends[0] + ends[1]), e.id()));
+                    let middle = c.point(0.5 * (interval.min() + interval.max()));
+                    let span = Span {
+                        middle: turn(middle - axis.o),
+                        half: (interval.max() - interval.min()) / period * PI,
+                    };
+                    rims.push((0.5 * (ends[0] + ends[1]), e.id(), span));
                 }
                 (Curve::Line(_), Surface::Cylinder(hole)) => {
                     sides.push([ends[0].min(ends[1]), ends[0].max(ends[1])]);
@@ -296,7 +304,7 @@ pub fn choose_cut(
                         continue;
                     }
                     // The hole's own wall: parallel, its material outside it. The bore's own wall
-                    // going on in a face not asked makes the turn short below.
+                    // going on in a face not asked leaves the turn uncovered below.
                     let (Some(there), Some(round)) =
                         (out_side(body, g.id())?, Round::of(g.surface()))
                     else {
@@ -314,6 +322,9 @@ pub fn choose_cut(
                     if !holes.iter().any(same) {
                         holes.push(*hole);
                     }
+                    if !hole_walls.contains(&g.id()) {
+                        hole_walls.push(g.id());
+                    }
                 }
                 _ => return Ok(None),
             }
@@ -327,11 +338,15 @@ pub fn choose_cut(
         return Ok(None);
     }
     let (mut low, mut high) = (Vec::new(), Vec::new());
-    for (h, e) in rims {
+    let mut arcs = [Vec::new(), Vec::new()];
+    for (h, e, span) in rims {
+        let [at_low, at_high] = &mut arcs;
         if (h - lo).abs() <= tol {
             low.push(e);
+            at_low.push(span);
         } else if (h - hi).abs() <= tol {
             high.push(e);
+            at_high.push(span);
         } else {
             return Ok(None);
         }
@@ -345,6 +360,7 @@ pub fn choose_cut(
         return Ok(None);
     }
     let mut passed = false;
+    let mut cuts = Vec::new();
     for hole in &holes {
         let away = hole.frame().origin() - axis.o;
         let c = (away - axis.z * away.dot(axis.z)).length();
@@ -354,14 +370,23 @@ pub fn choose_cut(
         if cosine.is_nan() || cosine.abs() >= 1.0 {
             return Ok(None);
         }
-        sweep += 4.0 * acos(cosine);
+        cuts.push(Span {
+            middle: turn(away),
+            half: acos(cosine),
+        });
         let (near, far) = ((c - r).abs(), c + r);
         if (near - r_new).abs() <= tol || (far - r_new).abs() <= tol {
             return Ok(None);
         }
         passed |= r_new < near || r_new > far;
     }
-    if !passed || (sweep - 2.0 * core::f64::consts::TAU).abs() * r_old > tol {
+    let covered = arcs.iter().all(|a| Span::cover(a, &cuts, tol / r_old));
+    // Of a hole or slot that opens into one hole alone, no part lies in the wall's old round and out
+    // of that hole; where two holes overlap, a third can show past them and reach in between them.
+    let hidden = d > 0.0
+        && Span::any_overlap(&cuts, tol / r_old)
+        && !only_these(body, &hole_walls, faces, &holes, tol);
+    if !passed || !covered || hidden {
         return Ok(None);
     }
     let mut made = ring(
@@ -378,6 +403,97 @@ pub fn choose_cut(
         ring.holes = holes;
     }
     Ok(made)
+}
+
+/// A stretch of a wall's turn: the angle of its middle and half its length, rad.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    middle: f64,
+    half: f64,
+}
+
+impl Span {
+    /// How far apart the middles of the two are round the turn, less half their lengths: below
+    /// zero where they overlap.
+    fn gap(&self, o: &Self) -> f64 {
+        let apart = (self.middle - o.middle).rem_euclid(TAU);
+        apart.min(TAU - apart) - self.half - o.half
+    }
+
+    /// Whether two of `spans` overlap by more than `slack`.
+    fn any_overlap(spans: &[Self], slack: f64) -> bool {
+        let mut rest = spans;
+        while let [a, others @ ..] = rest {
+            if others.iter().any(|b| a.gap(b) < -slack) {
+                return true;
+            }
+            rest = others;
+        }
+        false
+    }
+
+    /// Whether `arcs` and `cuts` cover the whole turn, no gap wider than `slack`, with no arc in a
+    /// cut by more than it.
+    fn cover(arcs: &[Self], cuts: &[Self], slack: f64) -> bool {
+        if !arcs.iter().all(|a| cuts.iter().all(|c| a.gap(c) >= -slack)) {
+            return false;
+        }
+        let mut runs: Vec<_> = arcs
+            .iter()
+            .chain(cuts)
+            .map(|s| ((s.middle - s.half).rem_euclid(TAU), 2.0 * s.half))
+            .collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some(&(from, _)) = runs.first() else {
+            return false;
+        };
+        let mut reach = from;
+        for (start, long) in runs {
+            if start > reach + slack {
+                return false;
+            }
+            reach = reach.max(start + long);
+        }
+        reach >= from + TAU - slack
+    }
+}
+
+/// Whether the walls `walls` of the holes `holes` meet along their length only each other and the
+/// arcs `arcs`: no other hole and no slot that opens into one.
+fn only_these(
+    body: &Brep,
+    walls: &[FaceId],
+    arcs: &[FaceId],
+    holes: &[Cylinder],
+    tol: f64,
+) -> bool {
+    let known = |g: FaceId| {
+        arcs.contains(&g)
+            || body.face(g).is_some_and(|g| match g.surface() {
+                s @ Surface::Cylinder(c) => Round::of(s).is_some_and(|round| {
+                    holes.iter().any(|h| {
+                        (h.radius().mm() - c.radius().mm()).abs() <= tol
+                            && along(h, round, 0.0, tol)
+                    })
+                }),
+                _ => false,
+            })
+    };
+    walls
+        .iter()
+        .filter_map(|&w| body.face(w))
+        .flat_map(scx_brep::Face::uses)
+        .map(scx_brep::Use::edge)
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        })
+        .all(|e| e.fins().all(|fin| known(fin.face)))
 }
 
 /// Whether the axis of `c` runs `off` from the line `axis`, along it.
@@ -470,7 +586,6 @@ pub fn build(body: &Brep, ring: &Ring, cx: &mut Cx<'_>) -> Result<Done<NoItems>,
     let done = joined(body, &tool, op, cx)?;
     // The lineage: the ring's wall at the new radius is the moved face, and its rim at each
     // end the old rim there.
-    let middle = 0.5 * (ring.heights[0] + ring.heights[1]);
     let rim_of = |t: EdgeId| -> Vec<Origin> {
         let Some(e) = tool.edge(t) else {
             return Vec::new();
@@ -479,10 +594,12 @@ pub fn build(body: &Brep, ring: &Ring, cx: &mut Cx<'_>) -> Result<Done<NoItems>,
         if !e.fins().any(on_wall) || e.fins().all(on_wall) {
             return Vec::new();
         }
-        let end = usize::from((e.start().point() - ring.axis.o).dot(ring.axis.z) > middle);
-        ring.rims
-            .get(end)
-            .map_or_else(Vec::new, |r| r.iter().map(|&r| Origin::Edge(r)).collect())
+        // on that end's plane: where a hole still cuts the wall, its side runs from end to end
+        let at = |p: Point3, h: f64| ((p - ring.axis.o).dot(ring.axis.z) - h).abs() <= tol;
+        let rims = ring.heights.iter().zip(&ring.rims);
+        rims.filter(|&(&h, _)| at(e.start().point(), h) && at(e.end().point(), h))
+            .flat_map(|(_, r)| r.iter().map(|&r| Origin::Edge(r)))
+            .collect()
     };
     let mut changes = done.changes;
     let operand = Operand::from_raw(1);

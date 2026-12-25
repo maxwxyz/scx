@@ -180,17 +180,17 @@ fn offset_unsaid(
         && ring.is_none()
         && let Some(&(_, d)) = asks.first()
         && asks.iter().all(|a| a.1 == d && body.face(a.0).is_some())
-    {
-        let faces: Vec<_> = asks.iter().map(|a| a.0).collect();
-        if let Some(cut) =
+        // (a face asked for twice is left to the general move's own refusal)
+        && let faces = asks.iter().map(|a| a.0).collect::<Vec<_>>()
+        && faces.iter().collect::<BTreeSet<_>>().len() == faces.len()
+        && let Some(cut) =
             scx_local::ring::choose_cut(body, &faces, d).map_err(OffsetError::Local)?
-        {
-            let mut done = scx_local::ring::build(body, &cut, cx)
-                .map_err(OffsetError::Local)?
-                .kind();
-            done.settle(cx.scratch, mark);
-            return Ok(done);
-        }
+    {
+        let mut done = scx_local::ring::build(body, &cut, cx)
+            .map_err(OffsetError::Local)?
+            .kind();
+        done.settle(cx.scratch, mark);
+        return Ok(done);
     }
     let ringed = match &ring {
         Some(r) => match scx_local::ring::build(body, r, cx) {
