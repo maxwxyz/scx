@@ -163,7 +163,8 @@ pub enum Unplaced {
         entity: u64,
     },
     /// The length unit of the representation that lists the body is missing or contradictory,
-    /// so the size of its numbers against the body's own is not known.
+    /// so the size of its numbers against the body's own is not known. A missing one is taken
+    /// from the other representations of the same part where they name exactly one.
     Units {
         /// The representation (entity id).
         representation: u64,
@@ -371,8 +372,10 @@ pub(crate) fn tree<'a>(
         walked.filter(|item| seen.insert(item.entity)).collect()
     };
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
+    let Borrowed { units, several } = borrowed(ps, &plain, lengths);
     let walk = Walk {
         ps,
+        borrowed: units,
         apart: shapes::apart(ps, &plain, alternatives),
         plain,
         lengths,
@@ -500,6 +503,11 @@ pub(crate) fn tree<'a>(
     let new = left_out.into_iter();
     let new = new.filter(|w| item(w).is_none_or(|i| !said.contains(&i)));
     reach.warnings.extend(new);
+    let all = placed
+        .iter()
+        .chain(&alternatives)
+        .chain(&placed_construction);
+    reach.warnings.extend(several_units(&several, all));
     Ok((
         ProductTree {
             parts,
@@ -513,6 +521,28 @@ pub(crate) fn tree<'a>(
         },
         reach.warnings,
     ))
+}
+
+/// Says of each shape in `several` that places one of `placed` nowhere that the other
+/// representations of its part name two length units, and which.
+fn several_units<'a>(
+    several: &BTreeMap<u64, [(u64, f64); 2]>,
+    placed: impl Iterator<Item = &'a PlacedBody>,
+) -> Vec<ImportWarning> {
+    let mut bodies: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for p in placed.filter(|_| !several.is_empty()) {
+        if let World::Unplaced(Unplaced::Units { representation, .. }) = p.world {
+            bodies.entry(representation).or_default().insert(p.body);
+        }
+    }
+    let said = bodies.into_iter().filter_map(|(representation, bodies)| {
+        Some(ImportWarning::LengthUnitsDiffer {
+            representation,
+            bodies: bodies.into_iter().collect(),
+            named: *several.get(&representation)?,
+        })
+    });
+    said.collect()
 }
 
 /// The length factor of a representation that lists meshes or mapped items, as the bits of the
@@ -899,6 +929,82 @@ fn placeholder_identifier(n: &str) -> bool {
         || n.eq_ignore_ascii_case("none")
 }
 
+/// What the other representations of a part say of a shape (entity id) whose context names no
+/// length unit ([`borrowed`]).
+#[derive(Default)]
+struct Borrowed {
+    /// The length factor, where they name exactly one.
+    units: BTreeMap<u64, f64>,
+    /// Two of them that name different ones, with their length factors.
+    several: BTreeMap<u64, [(u64, f64); 2]>,
+}
+
+/// The length factor of each shape whose context names no length unit, where the other
+/// representations of the same part, its construction geometry with them, name exactly one: a
+/// body it lists is read in that one. Two different ones say nothing about it. `plain` is
+/// [`Walk::plain`]. Every representation and relationship is looked at once for its part.
+fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> Borrowed {
+    let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
+    let entity = |rep: usize| ps.representations.get(rep).map_or(0, |r| r.entity);
+    let length = |rep: usize| lengths.of(entity(rep));
+    let bare =
+        |rep: usize| !constructs(rep) && matches!(length(rep), Some(Err(UnitsFault::Missing(_))));
+    let mut out = Borrowed::default();
+    if !(0..plain.len()).any(bare) {
+        return out;
+    }
+    // The sketches `plain` leaves out.
+    let mut sketches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, l) in ps.links.iter().enumerate() {
+        if l.construction && l.transformation.is_none() && ps.placing.binary_search(&i).is_err() {
+            for (shape, sketch) in [(l.rep_1, l.rep_2), (l.rep_2, l.rep_1)] {
+                if !constructs(shape) && constructs(sketch) {
+                    sketches.entry(shape).or_default().push(sketch);
+                }
+            }
+        }
+    }
+    let mut done = vec![false; plain.len()];
+    for start in (0..plain.len()).filter(|&r| bare(r)) {
+        if done.get(start).is_none_or(|d| *d) {
+            continue;
+        }
+        // The shapes that are one with `start`, not through a sketch: parts can share one.
+        let mut shapes = vec![start];
+        let (mut unit, mut other): (Option<(u64, f64)>, _) = (None, None);
+        let mut at = 0;
+        while let Some(&rep) = shapes.get(at) {
+            at += 1;
+            if let Some(d) = done.get_mut(rep) {
+                if *d {
+                    continue;
+                }
+                *d = true;
+            }
+            let next = plain.get(rep).into_iter().chain(sketches.get(&rep));
+            for &near in next.flatten().chain([&rep]) {
+                if let Some(Ok(l)) = length(near) {
+                    let named = (entity(near), *l);
+                    let first = *unit.get_or_insert(named);
+                    if other.is_none() && first.1 != named.1 {
+                        other = Some(named);
+                    }
+                }
+                if !constructs(near) && done.get(near) == Some(&false) {
+                    shapes.push(near);
+                }
+            }
+        }
+        let bare = shapes.iter().filter(|&&r| bare(r)).map(|&r| entity(r));
+        match (unit, other) {
+            (Some(first), Some(other)) => out.several.extend(bare.map(|r| (r, [first, other]))),
+            (Some((_, unit)), None) => out.units.extend(bare.map(|r| (r, unit))),
+            _ => {}
+        }
+    }
+    out
+}
+
 pub(crate) struct Walk<'a> {
     pub ps: &'a ProductStructure,
     /// Representations related to each by a relationship without a transformation: the same
@@ -907,6 +1013,8 @@ pub(crate) struct Walk<'a> {
     /// What tells a part's alternatives from its main shape ([`shapes::apart`]).
     apart: Vec<usize>,
     lengths: &'a Lengths,
+    /// The length factor of a shape whose own context names no length unit ([`borrowed`]).
+    borrowed: BTreeMap<u64, f64>,
     /// The representation each body, and each item of construction geometry, is read in: the
     /// first, in id order, that lists it, of the products' own before the others.
     read_in: BTreeMap<u64, u64>,
@@ -1387,7 +1495,8 @@ impl Walk<'_> {
     }
 
     /// `world` for a body, a mesh or an item of construction geometry listed by `rep`, scaled when
-    /// it was read in a representation with another length unit.
+    /// it was read in a representation with another length unit. A shape without one has that of
+    /// its part ([`borrowed`]).
     pub fn sized(&self, id: u64, rep: u64, world: &World) -> World {
         let World::Placed(w) = world else {
             return *world;
@@ -1395,12 +1504,16 @@ impl Walk<'_> {
         let Some(first) = self.read_in(id).filter(|&first| first != rep) else {
             return *world;
         };
-        match (self.lengths.of(rep), self.lengths.of(first)) {
+        let here = match self.lengths.of(rep) {
+            Some(Err(fault)) => Some(self.borrowed.get(&rep).copied().ok_or(*fault)),
+            here => here.copied(),
+        };
+        match (here, self.lengths.of(first)) {
             (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
                 representation: rep,
-                fault: *fault,
+                fault,
             }),
-            (Some(Ok(here)), Some(Ok(there))) if here != there => {
+            (Some(Ok(here)), Some(&Ok(there))) if here != there => {
                 match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
                     Ok(s) => composed(w, &s, rep),
                     Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
@@ -1590,6 +1703,7 @@ REPRESENTATION_CONTEXT('',''));
             plain,
             apart: vec![0; ps.representations.len()],
             lengths: &Lengths::default(),
+            borrowed: BTreeMap::new(),
             read_in: BTreeMap::new(),
             meshes: &BTreeMap::new(),
             items: Vec::new(),

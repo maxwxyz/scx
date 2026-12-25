@@ -14,7 +14,9 @@
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
+use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
+use scx_p21::units::{MissingUnits, UnitsFault};
 use scx_p21::{Exchange, parse};
 use scx_step::pmi::{FileItem, Item, on_bodies, read as read_pmi};
 use scx_step::write::{Body, WriteOptions, write_bodies};
@@ -537,6 +539,65 @@ fn a_part_without_units_is_read_in_a_sketch_that_lists_its_body() {
         assert_eq!(extent(&got.built[0].body)[1][0], 254.0);
         assert_eq!(got.read.construction, []);
     }
+}
+
+/// A part whose own representation names no length unit is placed in the one unit its sketches
+/// name, as the body is read in it; where they name two, the size is not known and the place is
+/// not either. How the sketch is tied, and whether it lists the body, makes no difference.
+#[test]
+fn a_part_without_units_is_placed_in_the_one_unit_its_sketches_name() {
+    let complex = |a: usize, b: usize| {
+        format!(
+            "(CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP()\
+REPRESENTATION_RELATIONSHIP('','',#{a},#{b})SHAPE_REPRESENTATION_RELATIONSHIP())"
+        )
+    };
+    let simple = |a: usize, b: usize| format!("{TIE}('','',#{a},#{b})");
+    let plain = |a: usize, b: usize| format!("{PLAIN}('','',#{a},#{b})");
+    let at = |first: String, second: String, other: &str, other_unit: usize| {
+        let got = imported(&file(&format!(
+            "{}#20={SHAPE}('',(#100),#13);
+#21={SKETCH}('',(#100),#19);
+#22={SKETCH}('',({other}),#{other_unit});
+#33={first};
+#34={second};",
+            square(100, 0.0)
+        )));
+        assert_eq!(numbers(&got.read.bodies), [(100, 0)]);
+        assert_eq!(extent(&got.built[0].body)[1][0], 254.0);
+        let placed = &got.read.products.placed;
+        assert_eq!(placed.len(), 1);
+        assert_eq!((placed[0].body, placed[0].representation), (100, 20));
+        let said = got.read.report.warnings.iter().find_map(|w| match w {
+            ImportWarning::LengthUnitsDiffer { .. } => Some(w.to_string()),
+            _ => None,
+        });
+        (placed[0].world, said)
+    };
+    let here = (World::Placed(Affine::IDENTITY), None);
+    // As in the made files 02571 (tied as the same shape) and 02847 (a complex tie).
+    assert_eq!(at(plain(20, 21), plain(20, 22), "", 13), here);
+    assert_eq!(at(complex(20, 21), complex(20, 22), "#100", 19), here);
+    assert_eq!(at(simple(20, 21), simple(20, 22), "#103", 19), here);
+    // As in 00510: inches in one sketch, millimetres in the other.
+    let unknown = World::Unplaced(Unplaced::Units {
+        representation: 20,
+        fault: UnitsFault::Missing(MissingUnits {
+            length: true,
+            angle: true,
+        }),
+    });
+    // The one that is nearest is named first.
+    let says = |(world, said): (World, Option<String>)| {
+        assert_eq!(world, unknown);
+        let said = said.unwrap();
+        for part in ["#20 ", "#21 has 25.4 mm", "#22 has 1 mm", "#100"] {
+            assert!(said.contains(part), "{said}");
+        }
+    };
+    says(at(plain(20, 21), plain(20, 22), "#100", 14));
+    says(at(complex(20, 21), complex(20, 22), "#100", 14));
+    says(at(simple(20, 21), simple(20, 22), "#103", 14));
 }
 
 /// `#a` and the sketch `#b` tied by a complex instance, which was read as a plain relationship.

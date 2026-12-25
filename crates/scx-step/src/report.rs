@@ -211,6 +211,18 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// A part's own representation names no length unit, and the other representations of the
+    /// part name two different ones: the size of its numbers is not known, and the bodies it
+    /// lists are not placed by it ([`Unplaced::Units`](crate::Unplaced::Units)).
+    LengthUnitsDiffer {
+        /// The representation without a length unit (entity id).
+        representation: u64,
+        /// The bodies it does not place (entity ids, ascending).
+        bodies: Vec<u64>,
+        /// Two representations (entity ids) that name different length units, with the
+        /// millimetres of each.
+        named: [(u64, f64); 2],
+    },
     /// Construction geometry has solids or surface models, or copies of a part's: they were bodies
     /// of the file once, and are none now ([`Imported::construction`](crate::Imported::construction),
     /// [`ProductTree::placed_construction`](crate::ProductTree::placed_construction)).
@@ -405,6 +417,21 @@ impl core::fmt::Display for ImportWarning {
             ),
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
+            }
+            Self::LengthUnitsDiffer {
+                representation,
+                bodies,
+                named: [(first, one), (second, other)],
+            } => {
+                let count = bodies.len();
+                write!(
+                    f,
+                    "representation #{representation} names no length unit, and those of the same part name two: #{first} has {one} mm, #{second} has {other} mm. {count} solid(s) or surface model(s) it lists are not placed"
+                )?;
+                if let Some(body) = bodies.first() {
+                    write!(f, ", the first is #{body}")?;
+                }
+                Ok(())
             }
             Self::ConstructionBodies { bodies } => write!(
                 f,
