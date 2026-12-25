@@ -934,17 +934,28 @@ impl<'a> Reader<'a> {
     /// geometric elements, a group, all around, between), those of its component aspects.
     fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
         let mut out = Vec::new();
-        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
+        self.gather(aspect, &mut out)?;
         if out.is_empty() {
             return Err(Skip::NoItems);
         }
         Ok(out)
     }
 
-    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
-        if !seen.insert(aspect) {
-            return Ok(());
+    /// Goes through `aspect` and its components in file order, each once. They may lead to one
+    /// another to any depth, so there is no recursion.
+    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>) -> Why<()> {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![aspect];
+        while let Some(aspect) = open.pop() {
+            if seen.insert(aspect) {
+                open.extend(self.gather_one(aspect, out)?.into_iter().rev());
+            }
         }
+        Ok(())
+    }
+
+    /// Puts the items `aspect` itself names into `out`, or gives the components it stands for.
+    fn gather_one(&self, aspect: u64, out: &mut Vec<FileItem>) -> Why<Vec<u64>> {
         let e = self.get(aspect)?;
         if e.has("CENTRE_OF_SYMMETRY") {
             let source = self
@@ -954,7 +965,7 @@ impl<'a> Reader<'a> {
             return match self.usages.get(source).map(Vec::as_slice) {
                 Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
                     push_new(out, FileItem::Centre(*face));
-                    Ok(())
+                    Ok(Vec::new())
                 }
                 _ => Err(Skip::CentreNotOfOneFace),
             };
@@ -963,14 +974,11 @@ impl<'a> Reader<'a> {
             for &id in list {
                 push_new(out, self.item(id)?);
             }
-            return Ok(());
+            return Ok(Vec::new());
         }
         let parts = self.components(aspect);
         if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            for m in parts {
-                self.gather(m, out, seen)?;
-            }
-            return Ok(());
+            return Ok(parts);
         }
         // A datum feature with neither: some writers name its items on the `DATUM` it
         // establishes (NIST ctc_02, ftc_06, stc_08).
@@ -985,7 +993,7 @@ impl<'a> Reader<'a> {
                 }
             }
             if !out.is_empty() {
-                return Ok(());
+                return Ok(Vec::new());
             }
         }
         Err(Skip::NoItems)

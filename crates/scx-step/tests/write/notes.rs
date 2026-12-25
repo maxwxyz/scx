@@ -810,3 +810,112 @@ fn a_complex_items_name_and_a_lone_carriage_return_are_the_notes() {
     assert_eq!(texts(r"A\X\0D\X\0AB\X\0D"), ["A", "B\r"]);
     assert_eq!(texts(r"A\X\0DB\X\0AC"), ["A\rB", "C"]);
 }
+
+/// A part's shape written as a complex instance is the part, for a note on it and for one on its
+/// definition.
+#[test]
+fn a_note_on_a_part_whose_shape_is_a_complex_instance_is_the_parts() {
+    let (text, pds, _, _) = plain();
+    let ex = parse(&text).unwrap().exchange;
+    let pd = named(&ex, "PRODUCT_DEFINITION")[0].0;
+    let at = text
+        .find(&format!("#{pds}=PRODUCT_DEFINITION_SHAPE("))
+        .unwrap();
+    let end = at + text[at..].find(';').unwrap();
+    let complex = format!("#{pds}=(PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#{pd}))");
+    let text = format!("{}{complex}{}", &text[..at], &text[end..]);
+    let more = [(90_000, pds), (90_010, pd)].map(|(id, on)| {
+        format!(
+            "#{id}=PROPERTY_DEFINITION('semantic text',$,#{on});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#{});\n\
+             #{}=REPRESENTATION('',(#{}),$);\n\
+             #{}=DESCRIPTIVE_REPRESENTATION_ITEM('','of #{on}');\n",
+            id + 1,
+            id + 2,
+            id + 2,
+            id + 3,
+            id + 3
+        )
+    });
+    let got = read_pmi(&parse(&with(&text, &more.concat())).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+    let [part] = &got.parts[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(part.shape, pds);
+    let notes = [pds, pd].map(|on| Note::new(&format!("of #{on}"), NoteOn::Part));
+    assert_eq!(part.pmi.notes, notes);
+}
+
+/// The relationships of a feature that many notes share count as often as they are gone through,
+/// also those to a `DATUM` without geometry, which give nothing.
+#[test]
+fn notes_on_features_that_share_their_relationships_do_not_multiply_them() {
+    const LONG: usize = 2000;
+    let (text, pds, _, _) = plain();
+    for shared in ["DATUM_FEATURE", "COMPOSITE_SHAPE_ASPECT"] {
+        let mut more = format!(
+            "#90001={shared}('',$,#{pds},.T.);\n\
+             #90002=DATUM('',$,#{pds},.F.,'A');\n\
+             #90003=REPRESENTATION('',(#90004),$);\n\
+             #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n"
+        );
+        for k in 0..LONG {
+            more += &format!(
+                "#{}=SHAPE_ASPECT_RELATIONSHIP('',$,#90001,#90002);\n",
+                100_000 + k
+            );
+        }
+        for k in 0..500 {
+            let id = 91_000 + 4 * k;
+            more += &format!(
+                "#{id}=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+                 #{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{id},#90001);\n\
+                 #{}=PROPERTY_DEFINITION('semantic text',$,#{id});\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#90003);\n",
+                id + 1,
+                id + 2,
+                id + 3,
+                id + 2
+            );
+        }
+        let got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+        let read = got.parts[0].pmi.notes.len();
+        let past = got.skipped.iter().filter(|s| s.why == Skip::TooManyNotes);
+        // 65536 looks in all, 2000 and a few for each.
+        assert!((1..=33).contains(&read), "{shared} {read}");
+        assert_eq!(read + past.count(), 500, "{shared}");
+    }
+}
+
+/// A feature may be nested as deep as a file likes: its items are read without recursion.
+#[test]
+fn a_note_on_a_deeply_nested_feature_is_read() {
+    const DEEP: usize = 50_000;
+    let (text, pds, rep, [face, _]) = plain();
+    let mut more = format!(
+        "#90001=PROPERTY_DEFINITION('semantic text',$,#100000);\n\
+         #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=REPRESENTATION('',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n"
+    );
+    for k in 0..DEEP {
+        let id = 100_000 + 2 * k;
+        more += &format!(
+            "#{id}=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+             #{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{id},#{});\n",
+            id + 1,
+            id + 2
+        );
+    }
+    let last = 100_000 + 2 * DEEP;
+    more += &format!(
+        "#{last}=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #{}=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#{last},#{rep},#{face});\n",
+        last + 1
+    );
+    let got = read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+    let on = NoteOn::Items(vec![FileItem::Face(face)]);
+    assert_eq!(got.parts[0].pmi.notes, [Note::new("x", on)]);
+}
