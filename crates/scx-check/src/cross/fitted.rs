@@ -44,9 +44,21 @@ fn quartic([a, b, c, d, e]: [Ivl; 5], s: Model) -> Model {
     (((s.scale(q4).add_ivl(q3) * s).add_ivl(q2) * s).add_ivl(q1) * s).add_ivl(q0)
 }
 
-// A span with full knot multiplicity at both ends already has
-// Bernstein controls. Read only these five, even on a long curve.
-fn controls(on: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<([[Ivl; 4]; 5], Ivl, Ivl)> {
+/// A knot span with full multiplicity at both ends: the edge's stored control points there
+/// are its Bernstein coefficients.
+struct Span {
+    /// `(w (P - o), w)`, each holding the stored numerators too: a curve is held both as
+    /// `P` and as `w P`, which differ by a rounding.
+    q: [[Ivl; 4]; 5],
+    /// The span's first control point. Both curves are read from it, so a body far from the
+    /// origin loses no digits in the products with the weights.
+    o: [f64; 3],
+    l: Ivl,
+    r: Ivl,
+}
+
+// Reads only the span's five controls, even on a long curve.
+fn controls(on: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<Span> {
     let k = on.knot_vector().span(lo, Approach::Above).ok()?;
     let knots = on.knots();
     let left = *knots.get(k)?;
@@ -54,20 +66,24 @@ fn controls(on: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<([[Ivl; 4]; 5], Ivl,
     if left > lo || right < hi || *knots.get(k - 3)? != left || *knots.get(k + 4)? != right {
         return None;
     }
+    let o = *on.points().get(k - 4)?;
     let q = |index: usize| {
-        let &[x, y, z] = on.points().get(index)?;
-        let &[qx, qy, qz] = on.weighted_points()?.get(index)?;
+        let p = on.points().get(index)?;
+        let h = on.weighted_points()?.get(index)?;
         let w = Ivl::from(*on.weights()?.get(index)?);
-        // With homogeneous input the stored numerator can differ
-        // from the product after division and rounding.
-        let enclose = |p, q| (Ivl::from(p) * w).hull(Ivl::from(q));
-        Some([enclose(x, qx), enclose(y, qy), enclose(z, qz), w])
+        let at = |i: usize| {
+            let o = Ivl::from(*o.get(i)?);
+            let from_point = w * (Ivl::from(*p.get(i)?) - o);
+            Some(from_point.hull(Ivl::from(*h.get(i)?) - w * o))
+        };
+        Some([at(0)?, at(1)?, at(2)?, w])
     };
-    Some((
-        [q(k - 4)?, q(k - 3)?, q(k - 2)?, q(k - 1)?, q(k)?],
-        Ivl::from(left),
-        Ivl::from(right),
-    ))
+    Some(Span {
+        q: [q(k - 4)?, q(k - 3)?, q(k - 2)?, q(k - 1)?, q(k)?],
+        o,
+        l: Ivl::from(left),
+        r: Ivl::from(right),
+    })
 }
 
 // The quadratic through sa, sm and sb stays within its endpoint
@@ -91,6 +107,9 @@ fn parameter(sa: f64, sm: f64, sb: f64, l: Ivl, r: Ivl) -> Option<Model> {
     ))
 }
 
+/// An upper bound on the distance from each point of `c` over `[ta, tb]` to `on` between
+/// `sa` and `sb`; `None` where the curves are not of these kinds, the edge's piece is not
+/// within one such [`Span`], or no bound is found.
 pub(super) fn bound(
     c: &Curve,
     on: &Curve,
@@ -110,11 +129,18 @@ pub(super) fn bound(
     {
         return None;
     }
-    let (q, l, r) = controls(edge, sa.min(sb), sa.max(sb))?;
+    let Span { q, o, l, r } = controls(edge, sa.min(sb), sa.max(sb))?;
     let sm = toward(on, c.point(ta + (tb - ta) * 0.5), sa + (sb - sa) * 0.5);
     let s = parameter(sa, sm, sb, l, r)?;
     let p = trace.bezier_points(ta, tb)?;
     let p: [[Ivl; 3]; 4] = p.try_into().ok()?;
+    let p = p.map(|[x, y, z]| {
+        [
+            x - Ivl::from(o[0]),
+            y - Ivl::from(o[1]),
+            z - Ivl::from(o[2]),
+        ]
+    });
     let w = quartic(q.map(|v| v[3]), s);
     let weight = w.range();
     if !weight.is_finite() || weight.lo <= 0. {
@@ -170,8 +196,8 @@ mod tests {
         // The second coordinate vanishes on division by its weight.
         let edge =
             NurbsCurve::from_homogeneous(k, vec![[1., 1e-250, 0.]; 5], vec![1e100; 5]).unwrap();
-        let (q, _, _) = controls(&edge, 0., 1.).unwrap();
-        for [_, y, _, _] in q {
+        let span = controls(&edge, 0., 1.).unwrap();
+        for [_, y, _, _] in span.q {
             assert!(y.lo <= 0. && y.hi >= 1e-250);
         }
     }
@@ -275,5 +301,90 @@ mod tests {
         );
         assert!(bound(&c, &split, (0., 2.), (1., 4.)).is_none());
         assert!(bound(&c, &split, (0., 2.), (1., 3.)).is_none());
+    }
+
+    /// A quarter of a turn about `z` leant off it, of radius 3, as a quartic whose weights run
+    /// from 1 to `last`; the trace is the cubic through it at `t` = 0, 1/3, 2/3 and 1. `far` is
+    /// where the arc's centre lies, and every weight is `scale` times as large.
+    fn arc(last: f64, scale: f64, far: f64, reverse: bool) -> (Curve, Curve) {
+        let (c, s) = (0.8, 0.6);
+        let place = |x: f64, y: f64| [far + c * x, far + y, s * x - far];
+        // The quadratic arc raised to a quartic, its parameter run by u / (u + m (1 - u)).
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let two = [[3., 0., 1.], [3. * h, 3. * h, h], [0., 3., 1.]];
+        let raise = |a: &[[f64; 3]]| -> Vec<[f64; 3]> {
+            let n = a.len();
+            let part = |i: usize, k: usize| {
+                let f = i as f64 / n as f64;
+                let low = i.checked_sub(1).map_or(0., |j| a[j][k]);
+                f * low + (1. - f) * a.get(i).map_or(0., |v| v[k])
+            };
+            (0..=n)
+                .map(|i| [part(i, 0), part(i, 1), part(i, 2)])
+                .collect()
+        };
+        let mut pts = Vec::new();
+        let mut weights = Vec::new();
+        for (i, [x, y, w]) in raise(&raise(&two)).into_iter().enumerate() {
+            pts.push(place(x / w, y / w));
+            weights.push(w * scale * scx_num::fmath::powf(last, i as f64 / 4.));
+        }
+        if reverse {
+            pts.reverse();
+            weights.reverse();
+        }
+        let k = KnotVector::new(4, vec![2., 2., 2., 2., 2., 4., 4., 4., 4., 4.]).unwrap();
+        let on = Curve::Nurbs(NurbsCurve::new(k, pts, Some(weights)).unwrap().into());
+        // The Hermite cubic of a quarter turn: within 3 * 2.8e-4 of the arc.
+        let a = 3. * 0.552_284_75;
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let pts = [[3., 0.], [3., a], [a, 3.], [0., 3.]].map(|[x, y]| place(x, y));
+        let c = Curve::Nurbs(NurbsCurve::new(k, pts.to_vec(), None).unwrap().into());
+        (c, on)
+    }
+
+    #[test]
+    fn the_bound_is_a_length_at_any_weight_and_place() {
+        // The quarter turn's cubic is 3 * 2.73e-4 off its circle at the most.
+        let off = 8.2e-4;
+        for last in [0.5, 1., 2.] {
+            for reverse in [false, true] {
+                let ends = if reverse { (4., 2.) } else { (2., 4.) };
+                let read = |scale: f64, far: f64| {
+                    let (c, on) = arc(last, scale, far, reverse);
+                    let upper = bound(&c, &on, (0., ends.0), (1., ends.1)).unwrap();
+                    let worst = (0..=64)
+                        .map(|i| {
+                            let p = c.point(f64::from(i) / 64.);
+                            let near = (0..=2048).map(|j| on.point(2. + f64::from(j) / 1024.));
+                            near.map(|q| (p - q).length()).fold(f64::INFINITY, f64::min)
+                        })
+                        .fold(0., f64::max);
+                    assert!(worst > 0.9 * off && worst <= upper, "{worst} {upper}");
+                    upper
+                };
+                let near = read(1., 0.);
+                for scale in [1e-6, 1e6] {
+                    assert!((read(scale, 0.) - near).abs() < 1e-12);
+                }
+                for far in [1e4, 1e6] {
+                    // Only the rounding of the controls there. Read from the origin instead,
+                    // the bound of an uneven piece grows with the distance (77 at 1e4).
+                    let moved = (read(1., far) - near).abs();
+                    assert!(moved < 100. * f64::EPSILON * far, "{far:e} {moved:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bow_near_an_end_is_in_the_bound() {
+        // Leaves the line only beside the start: the middle control of three is on it.
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let pts = vec![[0.; 3], [0.25, 0.01, 0.], [7. / 12., 0., 0.], [1., 0., 0.]];
+        let c = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let upper = bound(&c, &edge(false), (0., 2.), (1., 4.)).unwrap();
+        // 3 t (1 - t)^2 / 100 at its largest, t = 1/3.
+        assert!(upper >= 0.01 * 4. / 9., "{upper}");
     }
 }
