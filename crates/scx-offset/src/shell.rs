@@ -1442,9 +1442,9 @@ pub(crate) fn hollow_choosing(
         let mut dropped = dropped(body, &asks, cx)?;
         // A flat beside an opening that the wall runs backwards goes too, or the shell is refused
         // (the pin's `beside_opening`, solidcraft#37821, row `PF8954`, `crate::strip::opening`).
-        dropped
-            .faces
-            .extend(crate::strip::opening::eliminated(body, &opened, -t)?);
+        dropped.faces.extend(crate::strip::opening::eliminated(
+            body, &opened, -t, cx.stop,
+        )?);
         // A convex round a hair over the wall, its inside round below the smallest round,
         // goes from the cavity's source too: its walls meet sharp there (the pin's
         // `sharpen_inside_rounds`, #33441, `crate::sharpen`).

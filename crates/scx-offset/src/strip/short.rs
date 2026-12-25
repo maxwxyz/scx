@@ -46,6 +46,7 @@
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
+use scx_num::budget::{Stop, Stopped};
 use scx_num::fmath::atan2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -650,7 +651,16 @@ fn comes_back_out(
 /// The round holes of `body` whose walls, grown by `d`, may come back out past the side after the
 /// one they run into (module docs), each named by one of its faces: no edge of the body leads to
 /// that second piece of the wall, so no offset face by face makes it (`crate::skins`).
-pub(crate) fn holes_that_come_back_out(body: &Brep, d: f64, tol: f64) -> Vec<FaceId> {
+///
+/// # Errors
+///
+/// [`Stopped`] where `stop` is set, asked at every face.
+pub(crate) fn holes_that_come_back_out(
+    body: &Brep,
+    d: f64,
+    tol: f64,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, Stopped> {
     let parallel = scx_num::fmath::sin(super::TANGENT_ANGLE);
     let comes = |f: FaceId| {
         let face = body.face(f)?;
@@ -687,10 +697,14 @@ pub(crate) fn holes_that_come_back_out(body: &Brep, d: f64, tol: f64) -> Vec<Fac
             comes_back_out(body, b, (f, hole), &across, (d, tol, parallel, reach)) == Some(true)
         }))
     };
-    body.faces()
-        .map(scx_brep::Face::id)
-        .filter(|&f| comes(f) == Some(true))
-        .collect()
+    let mut out = Vec::new();
+    for f in body.faces() {
+        stop.check()?;
+        if comes(f.id()) == Some(true) {
+            out.push(f.id());
+        }
+    }
+    Ok(out)
 }
 
 /// An end of a wall: an edge along the section's direction, a point of it, the face of the wall
