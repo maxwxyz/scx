@@ -8,7 +8,7 @@ use scx_brep::op::PlainCx;
 use scx_num::math::Affine;
 use scx_p21::part42::geom::Curve;
 use scx_p21::units::Units;
-use scx_step::composite::{Basis, Composites, PlyKind, Shape, UnreadKind, read};
+use scx_step::composite::{Basis, Composites, Fault, PlyKind, Shape, UnreadKind, read};
 use scx_step::{ImportWarning, ImportedBody, PlacedBody, ReadOptions, World, import};
 
 use super::file::{FOUR, File, plate, ply};
@@ -1995,5 +1995,80 @@ fn a_related_representation_that_is_none_is_said() {
         };
         assert_eq!(said.entity, other);
         assert!(matches!(said.what, UnreadKind::Malformed(_)));
+    }
+}
+
+/// An occurrence that names its parent and no child is a layer the file does not say: the table
+/// is a fault, not one with a layer less. One of a ply is a piece that is not said.
+#[test]
+fn an_occurrence_with_no_child_is_a_fault_of_its_table() {
+    let none = |f: &mut File, parent: u64, zone: &str| {
+        f.add(format!(
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('x','','{zone}',#{parent},$,$)"
+        ))
+    };
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let f = &mut p.file;
+    let of_sequence = none(f, p.sequences[1], "");
+    let mut faults = vec![(p.table, of_sequence)];
+    let zone = f.definition("THICKNESS_LAMINATE_TABLE", "", "z", p.formation);
+    f.uses_in(zone, p.plies[0], "z");
+    faults.push((zone, none(f, p.plies[0], "z")));
+    let shares = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+    faults.push((shares, none(f, shares, "")));
+    let whole = f.definition("THICKNESS_LAMINATE_TABLE", "", "w", p.formation);
+    f.uses_in(whole, p.plies[1], "w");
+    let piece = none(f, p.plies[1], "");
+    let c = f.composites();
+    let found: Vec<_> = c.faults.iter().map(|x| (x.table, x.why)).collect();
+    let expected = faults
+        .iter()
+        .map(|&(t, occurrence)| (t, Fault::Missing { occurrence }));
+    assert_eq!(found, expected.collect::<Vec<_>>());
+    let tables: Vec<_> = c.tables.iter().map(|t| (t.entity, t.thickness)).collect();
+    assert_eq!(tables, [(whole, Some(0.125))]);
+    let of_piece = c.unread.iter().find(|u| u.entity == piece);
+    assert!(matches!(
+        of_piece.map(|u| &u.what),
+        Some(UnreadKind::Malformed(_))
+    ));
+}
+
+/// Many bodies of one shell, and a body that lists one shell many times, each have a plan of all
+/// its faces: a shell used again is charged for them before the plan is made.
+#[test]
+fn the_faces_of_a_shared_shell_are_counted() {
+    for one_body in [false, true] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        // The record before a sheet's shell is its face.
+        let face = f.sheet([1.0, 1.0], 0.0) - 2;
+        let faces = vec![format!("#{face}"); 1_500].join(",");
+        let shell = f.add(format!("OPEN_SHELL('',({faces}))"));
+        let models: Vec<String> = if one_body {
+            let shells = vec![format!("#{shell}"); 1_500].join(",");
+            let model = f.add(format!("SHELL_BASED_SURFACE_MODEL('',({shells}))"));
+            vec![format!("#{model}")]
+        } else {
+            (0..1_500)
+                .map(|_| {
+                    let model = f.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+                    format!("#{model}")
+                })
+                .collect()
+        };
+        let rep = f.add(format!(
+            "SHAPE_REPRESENTATION('',({}),#4)",
+            models.join(",")
+        ));
+        f.aspect(p.plies[0], "outer edge", rep);
+        let c = f.composites();
+        let shape = &c.plies[0].shapes[1];
+        let shells = shape.bodies.iter().flat_map(|b| &b.shells);
+        let planned: usize = shells.map(|s| s.faces.len()).sum();
+        assert!(planned <= 1_001_500, "{planned}");
+        assert_eq!(planned == 0, one_body);
+        assert!(!shape.whole);
+        assert!(c.unread.iter().any(|u| u.what == UnreadKind::TooMany));
     }
 }

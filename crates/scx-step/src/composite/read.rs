@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_p21::P21Error;
+use scx_p21::error::EntityCause;
 use scx_p21::exchange::Exchange;
 use scx_p21::part42::geom::{P3, Surface};
 
@@ -194,10 +196,10 @@ impl Reading<'_> {
                     if !self.links.one() {
                         return Err(Fault::TooMany);
                     }
-                    self.role(u.child).ok_or(Fault::Missing {
+                    let child = u.child.filter(|c| self.role(*c).is_some());
+                    entries.push(child.ok_or(Fault::Missing {
                         occurrence: u.entity,
-                    })?;
-                    entries.push(u.child);
+                    })?);
                 }
                 Ok(if entries.is_empty() {
                     Vec::new()
@@ -223,22 +225,21 @@ impl Reading<'_> {
                 if !self.links.one() {
                     return Err(Fault::TooMany);
                 }
-                match self.role(u.child) {
-                    None => {
-                        return Err(Fault::Missing {
-                            occurrence: u.entity,
-                        });
-                    }
-                    Some(Role::Sequence) if next.is_none_or(|(_, n)| n == u.child) => {
-                        next = Some((u.entity, u.child));
+                let child = u.child.filter(|c| self.role(*c).is_some());
+                let child = child.ok_or(Fault::Missing {
+                    occurrence: u.entity,
+                })?;
+                match self.role(child) {
+                    Some(Role::Sequence) if next.is_none_or(|(_, n)| n == child) => {
+                        next = Some((u.entity, child));
                     }
                     Some(Role::Sequence) => return Err(Fault::Branches { at }),
-                    Some(_) if at == id => {
+                    _ if at == id => {
                         return Err(Fault::NoSequence {
                             occurrence: u.entity,
                         });
                     }
-                    Some(_) => entries.push(u.child),
+                    _ => entries.push(child),
                 }
             }
             if at != id {
@@ -289,9 +290,8 @@ impl Reading<'_> {
                 chained.extend(joins);
                 return Ok(layers);
             };
-            if self.role(ply).is_none() {
-                return Err(Fault::Missing { occurrence });
-            }
+            let ply = ply.filter(|p| self.role(*p).is_some());
+            let ply = ply.ok_or(Fault::Missing { occurrence })?;
             if !seen.insert(ply) {
                 return Err(Fault::Loops { occurrence });
             }
@@ -597,7 +597,7 @@ impl Reading<'_> {
         };
         if percentage {
             // Its makeup is a zone's table that it uses (the practice's figure 11).
-            let used = graph.used_by(d).iter().map(|u| u.child);
+            let used = graph.used_by(d).iter().filter_map(|u| u.child);
             tables.extend(used.filter(|&u| is_table(self.role(u))));
         }
         let laminate = is_table(role) || !tables.is_empty();
@@ -826,15 +826,27 @@ impl Reading<'_> {
                     self.unread.say(whole, UnreadKind::TooMany);
                     break;
                 }
-                if chained.contains(&u.entity) || !matches!(self.role(u.child), Some(Role::Plain)) {
+                if chained.contains(&u.entity) {
                     continue;
                 }
-                if !way.insert(u.child) {
+                let child = match u.child.map(|c| (c, self.role(c))) {
+                    Some((child, Some(Role::Plain))) => child,
+                    Some((_, Some(_))) => continue,
+                    _ => {
+                        let index = 4;
+                        let expected = "a piece that is a product definition";
+                        let why = EntityCause::BadParam { index, expected };
+                        let why = P21Error::entity(u.entity, why);
+                        self.unread.say(u.entity, UnreadKind::of(why));
+                        continue;
+                    }
+                };
+                if !way.insert(child) {
                     self.unread.say(u.entity, UnreadKind::PiecesLoop);
                     continue;
                 }
-                found.push(self.ply(u.child, false));
-                next.push((u.child, graph.used_by(u.child).iter()));
+                found.push(self.ply(child, false));
+                next.push((child, graph.used_by(child).iter()));
             }
             if let Some(p) = self.out.plies.get_mut(at) {
                 p.pieces = found;
