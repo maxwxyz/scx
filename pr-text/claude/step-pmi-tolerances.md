@@ -34,9 +34,9 @@ A plain tolerance is still written as the same single instance.
 - The centre of several faces is written only for cylinders about one axis or faces on two parallel planes. Anything else does not write.
 - A record holds at most 64 modifiers, projections and planes, because a file's tolerances share them. The rest is named as lost.
 - Tolerances may share a zone, and its projections a feature of many faces. Each zone is read once, and the faces handed to the tolerances count against the budget the read already had for losses. A tolerance past it has none of its zone's projections and planes; they are named as lost.
-- Edition 4 has `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and `INDIVIDUALLY` on a group of features only, one of them at most. On several items such a group is written in every edition. Two of the three on one tolerance, the last two on a single item, and Ⓐ on several centres or on the whole part fit no edition that has them and do not write.
+- Edition 4 has `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and `INDIVIDUALLY` on a group of features only, one of them at most. On several items such a group is written in every edition. `Tolerance::element_sizes` says how many items each element has, so two slots of two faces stay two elements; it is empty where each item is one. Elements that share an item cannot be told apart in the record and are named (`Loss::Elements`). Two of the three on one tolerance, the last two on a single item, and Ⓐ on several centres or on the whole part fit no edition that has them and do not write.
 - A centre of several faces needs two faces or more, each once, and a zone name or an unknown word has at most 200 bytes. Others would read back as something else, so they do not write.
-- An affected plane on a part without a body leaves its tolerance out; the rest of the file is written.
+- An affected plane on a part without a body, or with bodies that have no face, leaves its tolerance out; the rest of the file is written.
 
 **Limits**
 - `EACH_RADIAL_ELEMENT` on a single item is written on a plain feature, which is right in editions 1 to 3. A file of edition 4 leaves it out and lists it, as that edition's group needs two components.
@@ -47,11 +47,16 @@ A plain tolerance is still written as the same single instance.
 - Neither read nor named: a tolerance's description text.
 - Changed test expectations: the tests that listed these things as lost now expect them in the record, and the NIST read counts went up.
 
-**Checks** at the head 52d893e9
+**Checks** at the head 21a31a13
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static` pass.
+- With the NIST files present, the library tests of `scx-step` and the test programs `write`, `unused`, `validation_outcomes`, `external_join`, `external_files`, `ids` and `products`: 503 passed, 0 failed. The other test programs were not run again at this commit.
+- `the_elements_a_modifier_takes_one_by_one_keep_their_faces` and `an_affected_plane_on_a_part_without_a_body_is_left_out`, which has a body without a face now, fail without their fixes. `elements_that_share_a_face_are_said` is new.
+
+**Checks** at 52d893e9
 - `cargo clippy -p scx-step --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static` pass.
 - `cargo test -p scx-step --lib --test write` with the NIST PMI corpus files: 190 and 155 passed, 0 failed. The new test `what_edition_4_has_a_rule_against_is_left_out_of_it` fails without the fix.
 
-**Checks** at c3405e03, the commit before
+**Checks** at c3405e03
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo xtask` `lint-static`, `layers`, `located` and `headers` pass.
 - The whole tests of `scx-step` and the crates that use it, `cargo test -p scx-step -p scx-iges -p scx-cadir -p scx-rig -p scx-epoch -j 4 --no-fail-fast` with the NIST PMI corpus files: 1383 passed, 0 failed, 9 ignored.
 - Among them: a written file for each modifier and zone name with its edition, the issue's eleven named NIST values, and the test asked for in review, `parts_with_the_same_datum_letters_keep_their_own_datum_systems` in `crates/scx-step/tests/write/tolerances.rs`.

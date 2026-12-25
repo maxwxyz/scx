@@ -2,7 +2,7 @@ scx-step: complete PMI dimensions, read and written
 
 Part of #436. Closes #424.
 
-**Stacked** on #467 (`claude/step-pmi-tolerances`, #423), which lands first. This branch contains it at c3405e03, its fix 52d893e9 for the rules of edition 4, and main at 3d2378fa.
+**Stacked** on #467 (`claude/step-pmi-tolerances`, #423), which lands first. This branch contains it at 21a31a13, and main at 3d2378fa.
 
 A dimension used to keep its value, its deviations and whether it is basic or reference. Everything else a file says of it was dropped on import and could not be exported. Now the record has fields for it, the reader fills them and the writer writes them, following the CAx-IF recommended practice 4.1 (RP).
 
@@ -33,6 +33,8 @@ A dimension used to keep its value, its deviations and whether it is basic or re
 - `Between` is not a modifier (RP 6.4.3). If a file has it as a note, it is kept as text.
 
 - **Every dimension is in edition 1 of AP242.** The entities, enumerations and selects used are in all four long forms with the same attributes. Only the validation property on a size asks for edition 2, as before.
+
+- **Bounds.** Dimensions may share values and compounds of notes, so a record holds at most 64 notes, of each compound those among its first 64 items. A note or a standard of more than 200 bytes is not cut short: the note is named (`Loss::DimensionNote`), the standard's document is reported as not used, and the writer refuses such a modifier (`step_pmi_dimension_modifier`). Each value representation is read once, however many dimensions share it.
 
 ## API changes
 
@@ -77,7 +79,13 @@ Tests in `tests/write/losses.rs` took as their example of a loss something a dim
 
 ## Checks
 
-At c4c5ff3b, with the NIST files present:
+At 6363d891:
+
+- With the NIST files present, the library tests of `scx-step` and the test programs `write`, `unused`, `validation_outcomes`, `external_join`, `external_files`, `ids` and `products`: 526 passed, 0 failed. The other test programs were not run again at this commit.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+- `a_note_too_long_to_keep_is_said_and_not_cut_short`, `a_shared_compound_is_not_gone_through_for_each_dimension` and the new cases on long standards in `another_standard_is_text_and_is_not_written` and `a_document_no_standard_is_read_from_is_reported` fail without the fixes.
+
+At c4c5ff3b, before those fixes, with the NIST files present:
 
 - The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1377 passed, 0 failed, 10 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
