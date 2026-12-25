@@ -862,6 +862,36 @@ mod tests {
         assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Other, 0.45359237)));
     }
 
+    /// A simple unit whose size its attributes do not state has none, and neither has a conversion of
+    /// one. Geometry reads a unit by the records of a complex instance, so it finds no size for an
+    /// inch of simple centimetres and does not take one of them for a millimetre.
+    #[test]
+    fn a_simple_unit_of_no_stated_size_has_none() {
+        for (unit, stated) in [
+            ("SI_UNIT(*,$,.FURLONG.)", None),
+            ("SI_UNIT(*,.KILOO.,.METRE.)", None),
+            ("CONTEXT_DEPENDENT_UNIT(#9,'u')", None),
+            ("SI_UNIT(*,.CENTI.,.METRE.)", Some(1e-2 * 1000.0)),
+        ] {
+            let data = format!(
+                "#1={unit};#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.54),#1);\
+                 #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(#9));\
+                 #4=CONVERSION_BASED_UNIT(#9,'INCH',#2);\
+                 #9=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);"
+            );
+            let ex = parse(&data);
+            assert_eq!(length_mm(&ex, 1), stated, "{unit}");
+            for id in [3, 4] {
+                let inch = stated.map(|mm| 2.54 * mm);
+                assert_eq!(length_mm(&ex, id), inch, "#{id} of {unit}");
+                assert_eq!(unit_factor(&ex, id), None, "#{id} of {unit}");
+            }
+            let c = ctx(&data, "#3", "");
+            assert_eq!(c.length, Unit::Missing, "{unit}");
+            assert_eq!(c.unreadable, [(UnitKind::Length, 3)], "{unit}");
+        }
+    }
+
     #[test]
     fn two_different_units_conflict() {
         let c = ctx(
