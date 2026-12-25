@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 use scx_p21::product::representation_params;
+use scx_p21::units::{UnitKind, unit_factor};
 
 use super::losses::{attributes, members};
 use super::notes::described;
@@ -18,6 +19,7 @@ use super::{
     Allowed, Applies, Cell, FileItem, General, NOWHERE, Pmi, Reader, RecordIds, Skip, Skipped, Why,
     refers,
 };
+use crate::units::scaled;
 
 /// The name of the representation with the class.
 pub(crate) const DEFAULTS: &str = "default tolerances";
@@ -373,13 +375,20 @@ impl Reader<'_> {
             return None;
         };
         let v = value.as_f64()?;
-        let scaled = || Some(v * self.unit_scale(unit.as_ref_id()?, 0)?);
+        // A measure in a unit of another kind, or one its unit takes past a number or to zero, is
+        // no value of the file.
+        let sized = |of: UnitKind| {
+            let (kind, size) = unit_factor(&self.all, unit.as_ref_id()?)?;
+            scaled(v, size).filter(|_| kind == of)
+        };
         let value = match kind.as_str() {
             "COUNT_MEASURE" => Value::Count(v),
             "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" => {
-                Value::Length(scaled()?)
+                Value::Length(sized(UnitKind::Length)?)
             }
-            "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE" => Value::Angle(scaled()?),
+            "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE" => {
+                Value::Angle(sized(UnitKind::Angle)?)
+            }
             _ => return None,
         };
         value.is_finite().then_some((name.as_str()?, value))

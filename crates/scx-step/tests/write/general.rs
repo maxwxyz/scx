@@ -984,6 +984,50 @@ fn a_cell_with_its_limits_the_wrong_way_round_is_skipped() {
     }
 }
 
+/// A deviation is read in its own unit. A zero stays zero. One that the unit takes to zero or past a
+/// number, or whose unit measures something else, is no value, and the tolerance is skipped.
+#[test]
+fn a_deviation_its_unit_does_not_give_is_no_value() {
+    let ex = file_with("");
+    let unit = |name: &str| ex.instances().find(|(_, e)| e.has(name)).unwrap().0;
+    let (mm, rad) = (unit("LENGTH_UNIT"), unit("PLANE_ANGLE_UNIT"));
+    let read = |upper: f64, kind: &str, unit: u64| {
+        read_pmi(&file_with(&format!(
+            "#90001=PROPERTY_DEFINITION('',$,$PDS);\n\
+             #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+             #90003=DEFAULT_TOLERANCE_TABLE('',(#90004),$);\n\
+             #90004=DEFAULT_TOLERANCE_TABLE_CELL('m',SET_REPRESENTATION_ITEM((#90005,#90006,#90007,#90008)));\n\
+             #90005=MEASURE_REPRESENTATION_ITEM('lower limit',LENGTH_MEASURE(0.),#{mm});\n\
+             #90006=MEASURE_REPRESENTATION_ITEM('upper limit',LENGTH_MEASURE(6.),#{mm});\n\
+             #90007=MEASURE_REPRESENTATION_ITEM('lower tolerance value',{kind}(-1.),#{unit});\n\
+             #90008=MEASURE_REPRESENTATION_ITEM('upper tolerance value',{kind}({upper:?}),#{unit});\n\
+             #90009=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.METRE.));\n\
+             #90010=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.FEMTO.,.METRE.));\n"
+        )))
+    };
+    let (length, angle) = ("LENGTH_MEASURE", "PLANE_ANGLE_MEASURE");
+    for (upper, unit, want) in [(0.0, 90_009, 0.0), (0.0, 90_010, 0.0), (2.0, 90_009, 2e6)] {
+        let got = read(upper, length, unit);
+        assert_eq!(got.skipped, vec![], "{upper} in #{unit}");
+        let cell = &got.parts[0].pmi.general[0].cells[0];
+        let Some(Allowed::Length { upper: read, .. }) = cell.limits else {
+            panic!("{cell:?}");
+        };
+        assert_eq!(read, want, "{upper} in #{unit}");
+    }
+    for (what, upper, kind, unit) in [
+        ("lost to zero", 1e-320, length, 90_010),
+        ("past a number", 1e305, length, 90_009),
+        ("a length in radians", 2.0, length, rad),
+        ("an angle in millimetres", 2.0, angle, mm),
+    ] {
+        let got = read(upper, kind, unit);
+        assert!(got.parts.iter().all(|p| p.pmi.general.is_empty()), "{what}");
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(skipped, [(90_001, &Skip::NoValue)], "{what}");
+    }
+}
+
 /// A face that only a frame below a tolerance of the whole part names has a tolerance of its own:
 /// the group of the others that is written does not have it.
 #[test]
