@@ -3199,8 +3199,10 @@ fn corner_stays(
     let Some(speed) = curve.jet::<1>(t, side).d.first().map(|d| d.length()) else {
         return false;
     };
-    let step = 2.0 * way / speed;
-    let (before, after) = (Ivl::new(t - step, t), Ivl::new(t, t + step));
+    let Some((e, step)) = widened(Ivl::from(t), 2.0 * way / speed) else {
+        return false;
+    };
+    let (before, after) = (Ivl::new(e.min(), t), Ivl::new(t, e.max()));
     let (inside, past) = if ends {
         (before, after)
     } else {
@@ -3428,6 +3430,17 @@ fn left_out(
     Some(sum.hi)
 }
 
+/// `p` with `room` more at each end, both ends rounded outward, and the room there really is from
+/// the nearer end of `p`, rounded down. Far from the origin of the parameters `room` can be less
+/// than half the step between two numbers, and an end moved by it in plain rounding stays where it
+/// was: nothing about `p` would be read, and all of `room` be trusted (review 1299S).
+fn widened(p: Ivl, room: f64) -> Option<(Extent1d, f64)> {
+    let e = Extent1d::new((p.lo - room).next_down(), (p.hi + room).next_up())?;
+    let below = Ivl::from(p.lo) - Ivl::from(e.min());
+    let above = Ivl::from(e.max()) - Ivl::from(p.hi);
+    Some((e, below.lo.min(above.lo)))
+}
+
 /// The normal `S_u x S_v` of `s` over a box of its parameters that holds `p` and every way on `s`
 /// of length `way` from there, on `s` run on where the box passes the face's end
 /// ([`run_on_about`]); `read` is a point in `p`. `None` where that is not proved, or what was left
@@ -3443,13 +3456,14 @@ fn normal_about(
     // `w = su du + sv dv` gives `|du| <= |w| |sv| / |su x sv|`: the room for the way by the
     // partials at `at`, doubled, and held to the box's own below
     let room = Vec2::new(sv.length(), su.length()) * (2.0 * way / su.cross(sv).length());
-    let box_ = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?.expanded_vec(room)?;
+    let ((u, u_room), (v, v_room)) = (widened(p.x, room.x)?, widened(p.y, room.y)?);
+    let box_ = Extent2d::from_intervals(u, v);
     let (su, sv) = run_on_about(s, read.own, box_, room)?.partials_over(box_)?;
     let normal = su.cross(sv);
     let holds = |room: f64, other: Vec3<Ivl>| {
         (Ivl::from(room) * normal.norm()).lo >= (Ivl::from(way) * other.norm()).hi
     };
-    if !(holds(room.x, sv) && holds(room.y, su)) {
+    if !(holds(u_room, sv) && holds(v_room, su)) {
         return None;
     }
     let left_out = left_out(s, read, box_, room, (su, sv))?;
@@ -6568,12 +6582,12 @@ mod corner_tests {
 mod edge_tests {
     use super::{Budget, Meet, Stop, corner_stays, edge_stays, wall_normal};
     use scx_brep::UseGeom;
-    use scx_curve::{Curve2, Line2};
+    use scx_curve::{Curve, Curve2, Line2};
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::Surface;
     use std::sync::Arc;
@@ -6841,6 +6855,83 @@ mod edge_tests {
             let up = Vec3::new(0.0, 0.0, 1.0);
             let stays = corner_of(up, [(&wall, None), (&square, None)], at, SHIFT);
             assert_ne!(stays, Some(true), "{turned}");
+        }
+    }
+
+    /// `(x, x - 262144 x^2)` for `x = u - h` in `[-1/8, 1/8]`: it leaves the origin at a slope of 1
+    /// and turns back under 1e-6, so a flat 4e-6 up never meets it.
+    const TURNS_BACK: [(f64, f64); 3] = [(-0.125, -4096.125), (0.0, 4096.0), (0.125, -4095.875)];
+
+    /// 0, 2^40 and 2^44: at the last two, numbers stand 2.4e-4 and 3.9e-3 apart.
+    const FAR: [f64; 3] = [0.0, 1_099_511_627_776.0, 17_592_186_044_416.0];
+
+    fn far_knots(h: f64) -> KnotVector {
+        let (lo, hi) = (h - 0.125, h + 0.125);
+        KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap()
+    }
+
+    /// However far from the origin the parameters stand, what is proved of a wall is of the whole
+    /// way about its corner, though the way is less than half the step between two numbers there.
+    #[test]
+    fn a_wall_at_a_far_parameter_is_read_over_the_whole_way() {
+        for h in FAR {
+            for turned in [false, true] {
+                let l = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let at = |i: usize, j: usize| [TURNS_BACK[i].0, j as f64, TURNS_BACK[i].1];
+                let net = if turned {
+                    let p = (0..6).map(|n| at(n % 3, n / 3)).collect();
+                    NurbsSurface::new(l, far_knots(h), Net::new(2, 3, p).unwrap(), None)
+                } else {
+                    let p = (0..6).map(|n| at(n / 2, n % 2)).collect();
+                    NurbsSurface::new(far_knots(h), l, Net::new(3, 2, p).unwrap(), None)
+                };
+                let wall = Surface::Nurbs(Arc::new(net.unwrap()));
+                let o = if turned {
+                    Point2::new(0.5, h)
+                } else {
+                    Point2::new(h, 0.5)
+                };
+                assert!(wall.point(o).distance(Point3::new(0.0, 0.5, 0.0)) < 1e-9);
+                let square = bilinear([
+                    [-1.0, 0.5, -1.0],
+                    [-1.0, 0.5, 1.0],
+                    [1.0, 0.5, -1.0],
+                    [1.0, 0.5, 1.0],
+                ]);
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                let at = [o, Point2::new(0.5, 0.5)];
+                // both orders in `corner_of`
+                let stays = corner_of(up, [(&wall, None), (&square, None)], at, SHIFT);
+                assert_ne!(stays, Some(true), "{h} {turned}");
+            }
+        }
+    }
+
+    /// The same of the edge two walls share, where they run on in each other.
+    #[test]
+    fn a_shared_edge_at_a_far_parameter_is_read_over_the_whole_way() {
+        let plane = bilinear([
+            [-1.0, 0.0, -1.0],
+            [-1.0, 0.0, 1.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 0.0, 1.0],
+        ]);
+        let wall = ((&plane, None), Point2::new(0.5, 0.5));
+        let n = wall_normal(&wall, [ROUNDING, TOL]).unwrap();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for h in FAR {
+            for ends in [false, true] {
+                let stays = |rows: [(f64, f64); 3]| {
+                    let p = rows.iter().map(|&(x, z)| [x, 0.0, z]).collect();
+                    let c = NurbsCurve::new(far_knots(h), p, None).unwrap();
+                    let c = Curve::Nurbs(Arc::new(c));
+                    let meet = Meet::Edge((&c, h, ends));
+                    corner_stays(up, [&n, &n], meet, [SHIFT, ROUNDING], TOL)
+                };
+                assert!(!stays(TURNS_BACK), "{h} {ends}");
+                let straight = [(-0.125, -0.125), (0.0, 0.0), (0.125, 0.125)];
+                assert!(stays(straight), "{h} {ends}");
+            }
         }
     }
 
