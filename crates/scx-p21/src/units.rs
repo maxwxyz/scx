@@ -374,13 +374,19 @@ fn in_si(ex: &Exchange, id: u64, kind: (&str, &str), depth: usize) -> Option<f64
     size(x).then_some(x)
 }
 
-/// The record of a conversion factor `m` that holds its value and unit: the one named
-/// `...MEASURE_WITH_UNIT` with at least two values, wherever a complex instance lists it.
-fn measure_record(m: &Instance) -> Option<&[Param]> {
-    m.records()
-        .iter()
-        .find(|r| r.name.ends_with("MEASURE_WITH_UNIT") && r.params.len() >= 2)
-        .map(|r| r.params.as_slice())
+/// The value and unit of a conversion factor `m`, and what its record has after them: the record
+/// named `...MEASURE_WITH_UNIT` with at least two values, wherever a complex instance lists it, or
+/// a simple `MEASURE_REPRESENTATION_ITEM` after its name.
+#[must_use]
+pub fn measure_record(m: &Instance) -> Option<&[Param]> {
+    let mut records = m.records().iter();
+    let own = records.find(|r| r.name.ends_with("MEASURE_WITH_UNIT") && r.params.len() >= 2);
+    let item = || {
+        let item = m.record("MEASURE_REPRESENTATION_ITEM");
+        let after = item.filter(|_| !m.is_complex())?.get(1..)?;
+        (after.len() >= 2).then_some(after)
+    };
+    own.map(|r| r.params.as_slice()).or_else(item)
 }
 
 /// [`unit_factor`]; `strict` ([`length_mm`]): `None`, rather than 1, for a unit whose size is not
@@ -961,6 +967,33 @@ mod tests {
         assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, centimetre)));
         assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Other, 1.0)));
         assert_eq!(unit_factor(&ex, 6), None);
+    }
+
+    /// The factor of a conversion as a measure item: a simple one has its name first, a complex one
+    /// its value and unit in a record of their own. Geometry reads neither, as before.
+    #[test]
+    fn a_measure_item_is_a_factor() {
+        let ex = parse(
+            "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\
+             #2=MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.54),#1);\
+             #3=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
+             MEASURE_WITH_UNIT(LENGTH_MEASURE(2.54),#1)REPRESENTATION_ITEM(''));\
+             #4=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.GRAM.));\
+             #5=MEASURE_REPRESENTATION_ITEM('',MASS_MEASURE(28.),#4);\
+             #6=MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.54));\
+             #12=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));\
+             #13=(CONVERSION_BASED_UNIT('INCH',#3)LENGTH_UNIT()NAMED_UNIT(*));\
+             #15=(CONVERSION_BASED_UNIT('OUNCE',#5)MASS_UNIT()NAMED_UNIT(*));\
+             #16=(CONVERSION_BASED_UNIT('INCH',#6)LENGTH_UNIT()NAMED_UNIT(*));",
+        );
+        let inch = 2.54 * (1e-2 * 1000.0);
+        assert_eq!(length_mm(&ex, 12), Some(inch));
+        assert_eq!(length_mm(&ex, 13), Some(inch));
+        assert_eq!(grams(&ex, 15), Some(28.0));
+        assert_eq!(length_mm(&ex, 16), None);
+        for id in [12, 13, 16] {
+            assert_eq!(unit_factor(&ex, id), None, "#{id}");
+        }
     }
 
     /// A length unit whose `SI_UNIT` names the radian (or an angle unit naming the metre) has no

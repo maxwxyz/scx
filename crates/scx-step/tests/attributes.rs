@@ -2199,8 +2199,8 @@ fn a_link_to_a_drawing_names_no_items() {
 }
 
 /// A unit that is a simple instance has the dimensions of every named unit before its own
-/// attributes, and no type that says what it measures. It reads as the complex one all the same,
-/// as a value's own unit and as its context's. The unit says the quantity where the value does not.
+/// attributes, and no type that says what it measures. It reads as the complex one all the same
+/// ([`read_in_unit`]).
 #[test]
 fn a_simple_unit_reads_as_the_complex_one() {
     let shared = "#40=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
@@ -2298,34 +2298,153 @@ fn a_simple_unit_reads_as_the_complex_one() {
     ];
     for (simple, complex, kind, expected) in cases {
         for unit in [simple, complex] {
-            let own = format!("MEASURE_REPRESENTATION_ITEM('',{kind}(2.),#50)");
-            let inherited = format!("VALUE_REPRESENTATION_ITEM('',{kind}(2.))");
-            let entities = shared.to_owned()
-                + &format!(
-                    "#50={unit};\n#51=( GLOBAL_UNIT_ASSIGNED_CONTEXT((#50)) \
-                     REPRESENTATION_CONTEXT('','') );\n"
-                )
-                + &attribute(100, "a", PART, &own)
-                + &attribute(110, "a", PART, &inherited).replace("),#5);", "),#51);");
-            let found: Vec<Value> = whole(&file(MM, &entities))
-                .into_iter()
-                .map(|a| a.value)
-                .collect();
-            assert_eq!(found, [&expected, &expected].map(Clone::clone), "{unit}");
+            read_in_unit(shared, unit, kind, &expected);
+        }
+    }
+}
 
-            // Without a type of its own a number has the unit's quantity, where that is one here.
-            let untyped = own.replace(&format!("{kind}(2.)"), "2.");
-            let entities = format!("{shared}#50={unit};\n") + &attribute(100, "a", PART, &untyped);
-            let read = whole(&file(MM, &entities));
-            let Value::Measure(expected) = &expected else {
-                panic!("{expected:?}")
-            };
-            let quantity = match &expected.quantity {
-                Quantity::Other(_) => Quantity::Number,
-                known => known.clone(),
-            };
-            let (value, unit_of) = (expected.value, expected.unit.clone());
-            assert_eq!(read[0].value, measure(quantity, value, unit_of), "{unit}");
+/// Reads 2 of measure type `kind` in `unit`, after the entities `shared` (up to #49), as `expected`:
+/// in the unit as its own and as its context's. As a number without a type it has the quantity of
+/// the unit, where that is one here.
+#[track_caller]
+fn read_in_unit(shared: &str, unit: &str, kind: &str, expected: &Value) {
+    let own = format!("MEASURE_REPRESENTATION_ITEM('',{kind}(2.),#50)");
+    let inherited = format!("VALUE_REPRESENTATION_ITEM('',{kind}(2.))");
+    let untyped = "MEASURE_REPRESENTATION_ITEM('',2.,#50)";
+    let entities = format!(
+        "{shared}#50={unit};\n\
+         #51=( GLOBAL_UNIT_ASSIGNED_CONTEXT((#50)) REPRESENTATION_CONTEXT('','') );\n"
+    ) + &attribute(100, "a", PART, &own)
+        + &attribute(110, "a", PART, &inherited).replace("),#5);", "),#51);")
+        + &attribute(120, "a", PART, untyped);
+    let mut without = expected.clone();
+    if let Value::Measure(m) = &mut without
+        && matches!(m.quantity, Quantity::Other(_))
+    {
+        m.quantity = Quantity::Number;
+    }
+    let read = whole(&file(MM, &entities));
+    let found: Vec<&Value> = read.iter().map(|a| &a.value).collect();
+    assert_eq!(found, [expected, expected, &without], "{shared}{unit}");
+}
+
+/// A derived unit of lengths is of an area or a volume by its exponents, also where the size of the
+/// lengths is not stated. The value stays as written, in the unit's name.
+#[test]
+fn a_derived_unit_without_a_size_keeps_its_kind() {
+    // A prefix that STEP does not define, simple, complex and in a conversion, and a unit known by
+    // its name alone.
+    let lengths = [
+        ("SI_UNIT(*,.KILOO.,.METRE.)", "kiloometre"),
+        (
+            "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.KILOO.,.METRE.) )",
+            "kiloometre",
+        ),
+        ("CONVERSION_BASED_UNIT(#40,'LEAGUE',#42)", "LEAGUE"),
+        (
+            "( CONTEXT_DEPENDENT_UNIT('block') LENGTH_UNIT() NAMED_UNIT(#40) )",
+            "block",
+        ),
+    ];
+    for (length, name) in lengths {
+        for (exponent, kind, quantity) in
+            [(2, "AREA", Quantity::Area), (3, "VOLUME", Quantity::Volume)]
+        {
+            let shared = format!(
+                "#40=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n#41=SI_UNIT(*,.KILOO.,.METRE.);\n\
+                 #42=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.8),#41);\n#43={length};\n\
+                 #44=DERIVED_UNIT_ELEMENT(#43,{exponent}.);\n"
+            );
+            let named = Unit::Named(format!("{name}^{exponent}").as_str().into());
+            let expected = measure(quantity, 2.0, named);
+            for unit in [
+                "DERIVED_UNIT((#44))".to_owned(),
+                format!("{kind}_UNIT((#44))"),
+                format!("( {kind}_UNIT() DERIVED_UNIT((#44)) )"),
+            ] {
+                read_in_unit(&shared, &unit, &format!("{kind}_MEASURE"), &expected);
+            }
+        }
+    }
+
+    // A length to the power 1, one per second and an angle squared are neither.
+    let shared = "#41=SI_UNIT(*,.KILOO.,.METRE.);\n#42=SI_UNIT(*,$,.SECOND.);\n#43=SI_UNIT(*,.KILOO.,.RADIAN.);\n\
+         #44=DERIVED_UNIT_ELEMENT(#41,1.);\n#45=DERIVED_UNIT_ELEMENT(#41,3.);\n\
+         #46=DERIVED_UNIT_ELEMENT(#42,-1.);\n#47=DERIVED_UNIT_ELEMENT(#43,2.);\n";
+    for list in ["#44", "#45,#46", "#47"] {
+        let entities = format!("{shared}#50=DERIVED_UNIT(({list}));\n")
+            + &attribute(100, "a", PART, "MEASURE_REPRESENTATION_ITEM('',2.,#50)");
+        let read = whole(&file(MM, &entities));
+        let Value::Measure(m) = &read[0].value else {
+            panic!("{read:?}")
+        };
+        assert_eq!((&m.quantity, m.value), (&Quantity::Number, 2.0), "{list}");
+    }
+}
+
+/// The factor of a conversion may be a measure item too: a simple one has its name before the value
+/// and the unit, a complex one has both in its `MEASURE_WITH_UNIT`.
+#[test]
+fn a_conversion_factor_may_be_a_measure_item() {
+    let shared = "#40=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n#41=SI_UNIT(*,.MILLI.,.METRE.);\n\
+         #42=SI_UNIT(*,$,.RADIAN.);\n#43=SI_UNIT(*,.KILO.,.GRAM.);\n#44=SI_UNIT(*,$,.SECOND.);\n\
+         #45=SI_UNIT(*,$,.NEWTON.);\n";
+    let force = Quantity::Other("FORCE_MEASURE".into());
+    // What is measured, the unit's name, its factor, the unit of that, and what 2 of it are.
+    let cases = [
+        (
+            "LENGTH",
+            "INCH",
+            "25.4",
+            "#41",
+            measure(Quantity::Length, 50.8, Unit::Millimetre),
+        ),
+        (
+            "PLANE_ANGLE",
+            "HALF",
+            "0.5",
+            "#42",
+            measure(Quantity::Angle, 1.0, Unit::Radian),
+        ),
+        (
+            "MASS",
+            "STONE",
+            "6.5",
+            "#43",
+            measure(Quantity::Mass, 13_000.0, Unit::Gram),
+        ),
+        (
+            "TIME",
+            "MINUTE",
+            "60.",
+            "#44",
+            measure(Quantity::Time, 120.0, Unit::Second),
+        ),
+        (
+            "FORCE",
+            "lbf",
+            "4.448",
+            "#45",
+            measure(force, 2.0, Unit::Named("lbf".into())),
+        ),
+    ];
+    for (kind, name, factor, of, expected) in cases {
+        let value = format!("{kind}_MEASURE({factor}),{of}");
+        for factor in [
+            format!("{kind}_MEASURE_WITH_UNIT({value})"),
+            format!("MEASURE_REPRESENTATION_ITEM('',{value})"),
+            format!(
+                "( {kind}_MEASURE_WITH_UNIT() MEASURE_REPRESENTATION_ITEM() \
+                 MEASURE_WITH_UNIT({value}) REPRESENTATION_ITEM('') )"
+            ),
+        ] {
+            let shared = format!("{shared}#46={factor};\n");
+            for unit in [
+                format!("CONVERSION_BASED_UNIT(#40,'{name}',#46)"),
+                format!("( CONVERSION_BASED_UNIT('{name}',#46) {kind}_UNIT() NAMED_UNIT(#40) )"),
+            ] {
+                read_in_unit(&shared, &unit, &format!("{kind}_MEASURE"), &expected);
+            }
         }
     }
 }
