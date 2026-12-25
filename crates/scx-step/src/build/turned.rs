@@ -96,6 +96,13 @@ pub(super) fn turned_sides(
     found
 }
 
+/// Whether `finding` is the import's own ([`turned_sides`]), not the check's of the body. The seam
+/// pass settles the side of a face by gaps it always proves, so the body built again with every gap
+/// proved has the same one.
+pub(super) const fn by_import(finding: &Finding) -> bool {
+    matches!(finding, Finding::FaceAndShellTurned { .. })
+}
+
 /// Whether `face` has the material of `built` on the side it looks to: its surface's natural
 /// normal, or the other way.
 fn looks_inwards(built: &Brep, face: FaceId, natural: bool) -> bool {

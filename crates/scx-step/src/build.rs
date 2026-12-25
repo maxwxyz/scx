@@ -124,10 +124,11 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     // pcurves show (`Owed::StepEdgeGap`, rows SD147, PF5824). An edge that stands off its
     // face past the zone is not placed so: the build is refused, or its check finds the edge
     // off. Such a body is built again with every gap proved, as under Prove, so a sampled
-    // build never keeps an edge off its face. A stop is never built again.
+    // build never keeps an edge off its face. A stop is never built again. Nor is a body with no
+    // finding but the import's own, which no gap changes ([`turned::by_import`]).
     let proofs = cx.settings.proofs;
     match made(proofs, cx, work) {
-        (Ok(b), _) if b.findings.list.is_empty() => Ok(b),
+        (Ok(b), _) if b.findings.list.iter().all(turned::by_import) => Ok(b),
         (Err(e), _) if e.kind() == ErrorKind::Cancelled || cx.stop.is_set() => Err(e),
         // perf: a second build, of a refused or faulted spline or procedural body (PF5824)
         // under Defer or Sample only

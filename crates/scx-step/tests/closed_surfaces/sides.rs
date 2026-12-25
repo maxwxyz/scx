@@ -9,7 +9,11 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::fmt::Write as _;
 
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::Finding;
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_step::{Built, Note, ReadOptions, SolidOrSheet, import};
@@ -485,6 +489,23 @@ impl Part {
     fn plane(&mut self, o: Vec3, z: Vec3, x: Vec3) -> u32 {
         let a = self.axes(o, z, x);
         self.add(&format!("PLANE('',#{a})"))
+    }
+
+    /// The paraboloid z = h + k (r² - x² - y²) as a spline surface over the square of side 12.
+    fn paraboloid(&mut self, h: f64, r: f64, k: f64) -> u32 {
+        // Its net: each coordinate and its square.
+        let net = [(-6.0, 36.0), (0.0, -36.0), (6.0, 36.0)];
+        let rows = net.map(|(x, xx)| {
+            let row = net.map(|(y, yy)| {
+                let at = Vec3::new(x, y, h + k * (r * r - xx - yy));
+                format!("#{}", self.point(at))
+            });
+            format!("({})", row.join(","))
+        });
+        self.add(&format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+            rows.join(",")
+        ))
     }
 
     /// A closed shell of the faces so far.
@@ -1245,19 +1266,7 @@ fn cut_by_a_spline((z, x): (Vec3, Vec3), k: f64, outer: bool) -> (String, f64) {
     let sphere = p.sphere(z, x, 5.0);
     let b = p.marked(rim, false, outer);
     p.face(&[b], sphere, true);
-    // The net over the square of side 12: each coordinate and its square.
-    let net = [(-6.0, 36.0), (0.0, -36.0), (6.0, 36.0)];
-    let rows = net.map(|(x, xx)| {
-        let row = net.map(|(y, yy)| {
-            let at = Vec3::new(x, y, 3.0 + k * (16.0 - xx - yy));
-            format!("#{}", p.point(at))
-        });
-        format!("({})", row.join(","))
-    });
-    let spline = p.add(&format!(
-        "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)",
-        rows.join(",")
-    ));
+    let spline = p.paraboloid(3.0, 4.0, k);
     let b = p.marked(rim, true, outer);
     p.face(&[b], spline, true);
     (p.file(1e-5), 448.0 * PI / 3.0 + 128.0 * PI * k)
@@ -1510,10 +1519,17 @@ fn found_turned(what: &str, b: &Built, face: u64, volume: f64) {
     assert!(!b.notes.iter().any(said), "{what}: {:?}", b.notes);
 }
 
+/// The floor of a hole: flat, or a spline surface that bulges into the hole by `k` pi / 2 mm³.
+#[derive(Clone, Copy)]
+enum Floor {
+    Flat,
+    Spline(f64),
+}
+
 /// The ball cut flat at z = 3 with its flat's sense wrong, and a hole of radius 1 and depth 2 in
-/// the flat where `drilled`, its wall and floor right. With it, the ball's face as the file's
-/// entity.
-fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), drilled: bool) -> (String, u64) {
+/// the flat where it has a `floor`, its wall and floor right. With it, the ball's face as the
+/// file's entity.
+fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), floor: Option<Floor>) -> (String, u64) {
     let mut p = Part::new();
     let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
     let sphere = p.sphere(z, x, 5.0);
@@ -1521,14 +1537,17 @@ fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), drilled: bool) -> (String, u64) 
     p.face(&[b], sphere, true);
     let ball = u64::from(p.faces[0]);
     let mut bounds = vec![p.marked(rim, true, true)];
-    if drilled {
+    if let Some(floor) = floor {
         let [mouth, foot] = [3.0, 1.0].map(|h| p.circle(UP * h, UP, ACROSS, 1.0));
         bounds.push(p.bound(mouth, false));
         let a = p.axes(UP, UP, ACROSS);
         let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},1.)"));
         let rims = [p.bound(mouth, true), p.bound(foot, false)];
         p.face(&rims, wall, false);
-        let floor = p.plane(UP, UP, ACROSS);
+        let floor = match floor {
+            Floor::Flat => p.plane(UP, UP, ACROSS),
+            Floor::Spline(k) => p.paraboloid(1.0, 1.0, k),
+        };
         let b = p.marked(foot, true, true);
         p.face(&[b], floor, true);
     }
@@ -1544,7 +1563,7 @@ fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), drilled: bool) -> (String, u64) 
 #[test]
 fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
     for (name, z, x) in [AXES[0], AXES[1]] {
-        let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), true);
+        let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), Some(Floor::Flat));
         for (how, opts) in [
             ("read", ReadOptions::default()),
             ("read and healed", ReadOptions::default().healing()),
@@ -1552,6 +1571,37 @@ fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
             let what = format!("axis {name}, {how}");
             let b = read_with(&what, &text, &opts);
             found_turned(&what, &b, ball, cap(5.0, 2.0) + 2.0 * PI);
+        }
+    }
+}
+
+/// The same with a spline floor in the hole, read with the gaps of its edges sampled. A body with
+/// a spline is built again with them proved where its check finds a fault, but which side the
+/// ball's face is does not hang on them: the finding asks for no second build. So the read
+/// finishes on what one proved build takes. It was refused, out of budget, with the first build
+/// done.
+#[test]
+fn a_ball_turned_with_its_shell_is_not_built_again_for_its_spline_floor() {
+    let k = 0.1;
+    for (name, z, x) in [AXES[0], AXES[1]] {
+        let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), Some(Floor::Spline(k)));
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let read = |settings: Settings| {
+            let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::default());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut imp = import(&ex, &ReadOptions::default(), cx).unwrap();
+            let why = imp.unbuilt.pop().map(|u| u.why);
+            let built = imp.built.pop().ok_or(why);
+            (built, scratch.charged())
+        };
+        let (proved, whole) = read(Settings::new());
+        let volume = cap(5.0, 2.0) + (2.0 - k / 2.0) * PI;
+        found_turned(name, &proved.unwrap(), ball, volume);
+        for proofs in [Proofs::Defer, Proofs::Sample] {
+            let what = format!("axis {name}, {proofs:?}");
+            let (b, charged) = read(Settings::new().with_proofs(proofs).with_budget(whole));
+            let b = b.unwrap_or_else(|why| panic!("{what}: {why:?}, {charged} of {whole}"));
+            found_turned(&what, &b, ball, volume);
         }
     }
 }
