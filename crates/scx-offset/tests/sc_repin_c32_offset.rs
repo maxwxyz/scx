@@ -1249,6 +1249,109 @@ fn a_slot_or_a_third_hole_behind_the_holes_of_a_rim_is_not_filled() {
     table.done();
 }
 
+/// Review 1296Z: the third hole over two that overlap, one of them stored about an origin so far
+/// below the plate that the third's axis, leaning by 4e-6 or more, crosses its axis there, a radius away in
+/// the plate. It is no piece of that hole: nothing is built that fills it, at any scale.
+#[test]
+fn a_hole_whose_axis_crosses_anothers_far_outside_the_plate_is_not_taken_for_it() {
+    for scale in [1.0, 0.1, 0.01] {
+        let q = 16.0 * sin(0.1);
+        let (x, y, lean) = (8.0 * cos(0.1), 0.5 * q, 4e-6);
+        let lean = lean / scale;
+        let far = y / lean - 3.5;
+        let up = [0.0, 0.0, 1.0];
+        let tilted = [0.0, -lean, 1.0];
+        let mut b = block(
+            [-20.0 * scale, -20.0 * scale, 0.0],
+            [40.0 * scale, 40.0 * scale, 7.0 * scale],
+        );
+        for (o, z, r, h) in [
+            ([0.0, 0.0, -1.0], up, 8.0, 9.0),
+            ([x, -y, -1.0], up, q, 9.0),
+            ([x, y, -far], up, q, far + 8.0),
+            ([x, 4.5 * lean, -1.0], tilted, q, 9.0),
+        ] {
+            let on = frame(o.map(|c| c * scale), z, [1.0, 0.0, 0.0]);
+            let tool = with_cx(|cx| scx_make::cylinder(&on, mm(r * scale), mm(h * scale), cx));
+            b = cut(&b, &tool.unwrap().body);
+        }
+        let wall = arcs_of(&b, 8.0 * scale);
+        assert_eq!(wall.len(), 1, "{scale}");
+        let made = moved(&b, &wall, 2.5 * scale);
+        assert!(made.is_err(), "{scale}: {}", vol(&made.unwrap()));
+    }
+}
+
+/// `b` with its face `piece`, on the upright cylinder of radius `r` about `c`, stored about an origin
+/// 1000 below.
+fn stored_from_below(b: &Brep, piece: FaceId, c: [f64; 2], r: f64) -> Brep {
+    let mut draft = b.edit();
+    let x = [-1.0, 0.0, 0.0];
+    let on = frame([c[0], c[1], -1000.0], [0.0, 0.0, 1.0], x);
+    let below = scx_surface::Cylinder::new(on, mm(r), Sense::Forward).unwrap();
+    draft.face_mut(piece).unwrap().surface = Surface::Cylinder(below);
+    draft.write_pcurves(piece, &Document::default()).unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A hole on the rim whose wall is two faces, one of them stored about an origin 1000 below the
+/// plate, is still one hole: alone, where each piece meets the bore, and beside a hole that overlaps
+/// it, where one piece does not.
+#[test]
+fn a_hole_in_two_pieces_is_one_hole() {
+    let q = 16.0 * sin(0.1);
+    let bored = |turns: &[f64]| {
+        let plate = cut(
+            &block([-20.0, -20.0, 0.0], [40.0, 40.0, 7.0]),
+            &cylinder([0.0, 0.0, -1.0], 8.0, 9.0),
+        );
+        turns.iter().fold(plate, |b, t| {
+            // its seam in the bore
+            let on = [8.0 * cos(*t), 8.0 * sin(*t), -1.0];
+            let on = frame(on, [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]);
+            let drill = with_cx(|cx| scx_make::cylinder(&on, mm(q), mm(9.0), cx));
+            cut(&b, &drill.unwrap().body)
+        })
+    };
+    // the wall of the hole at `t` cut along its length, its piece `far` stored anew
+    let halved = |b: &Brep, t: f64, far: usize| {
+        let c = [8.0 * cos(t), 8.0 * sin(t)];
+        let wall = face(b, [c[0] + q * cos(0.4), c[1] + q * sin(0.4), 3.0]);
+        // a whole turn is 2 pi q = 10.04 in u, and the wall is about its middle
+        let lines = scx_local::KnotLines::At { u: &[6.0], v: &[] };
+        let split = with_cx(|cx| scx_local::subdivide_face(b, wall, &lines, cx)).unwrap();
+        assert_eq!(split.faces.len(), 2, "{:?} {t}", split.cut);
+        stored_from_below(&split.done.body, split.faces[far], c, q)
+    };
+    let lens = 2.0 * q * q * acos(0.5) - 0.5 * q * q * 3.0_f64.sqrt();
+    let mut table = Table::default();
+    for (turns, holes) in [
+        (&[0.0][..], PI * q * q),
+        (&[0.1, -0.1][..], 2.0 * PI * q * q - lens),
+    ] {
+        let want = 7.0 * (1600.0 - PI * 5.5 * 5.5 - holes);
+        let whole = bored(turns);
+        for far in [0, 1] {
+            let b = halved(&whole, turns[0], far);
+            assert!((vol(&b) - vol(&whole)).abs() < 1e-6);
+            let made = moved(&b, &arcs_of(&b, 8.0), 2.5);
+            table.case(&format!("{turns:?}, piece {far}"), &made, want, None);
+        }
+    }
+    // a slot out of the hole parts its wall too
+    let slotted = cut(&bored(&[0.0]), &block([8.0, -0.5, -1.0], [3.0, 1.0, 9.0]));
+    let in_hole = 0.5 * (q * q - 0.25).sqrt() + q * q * asin(0.5 / q);
+    let gone = PI * 5.5 * 5.5 + PI * q * q + 3.0 - in_hole;
+    let pieces = [1.0, -1.0].map(|y| face(&slotted, [8.0, y * q, 3.0]));
+    assert_ne!(pieces[0], pieces[1]);
+    for piece in pieces {
+        let b = stored_from_below(&slotted, piece, [8.0, 0.0], q);
+        let made = moved(&b, &arcs_of(&b, 8.0), 2.5);
+        table.case("slotted", &made, 7.0 * (1600.0 - gone), None);
+    }
+    table.done();
+}
+
 /// A bore's wall moved in past a small hole and still cut by a large one: each old rim goes on as
 /// circles at its own height, the new wall's sides along the large hole as none (review 1291R).
 #[test]
