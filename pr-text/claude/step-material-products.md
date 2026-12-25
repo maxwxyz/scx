@@ -13,7 +13,9 @@ Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github
 
 `material::products` lists the products of a file that are materials and no parts.
 
-`write::Child` has a `material`, which is written on that occurrence and read back there. A density that is not a finite number above 0 refuses the file with `WriteError::ChildDensity`, as it does for a body.
+Products, categories, usages and shapes that are complex instances read as the simple ones do.
+
+`write::Child` has a `material`, which is written on that occurrence and read back there. A density that is not a finite number above 0 refuses the file with `WriteError::ChildDensity`, as it does for a body: that is damaged input, not something the format cannot hold.
 
 ## Decisions to look at
 
@@ -22,6 +24,7 @@ Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github
 - **Which product is a material.** `MAKE_FROM_USAGE_OPTION` also says that a part is made from a casting or a blank. A product counts as a material where its category says so (`raw material`, or one of the seven stock materials of the CAx-IF composite materials practice 4.4), or where a part is made from it, a property states its material and it has no shape.
 - **A product's density is taken only with its name.** Where the part states another material itself, the product adds nothing.
 - **The material's product is still one of the import's parts,** an empty one. `material::products` lets a caller leave it out of its tree. `claude/step-composite-plies` does that for files with laminate tables.
+- **A name of more than 4,096 bytes is not taken as a material's name.** Many parts can share one material and each keeps its name, so a small file could otherwise ask for a very large result. The property is then listed by the attribute reader as a text that is too long. A product with such a name goes by its id.
 - **Materials are written as properties, not as products.** That is the form the writer already uses for bodies and parts.
 
 ## Limits
@@ -31,20 +34,10 @@ Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github
 
 ## Tests
 
-`crates/scx-step/src/material_tests.rs`: a material on an occurrence and on its shape, the part keeps its own and the other occurrence has none; a product in each kind of category, with and without a name and a density; a product without a category, with and without a shape; rankings; the part's own material first; usages that name themselves or nothing.
+`crates/scx-step/src/material_tests.rs`: a material on an occurrence and on its shape, the part keeps its own and the other occurrence has none; a product in each kind of category, with and without a name and a density; a product without a category, with and without a shape; rankings; the part's own material first; usages that name themselves or nothing; the same as complex instances; a name at the limit and one past it.
 
 `crates/scx-step/tests/write/attributes.rs`: two occurrences of a steel pin, one of them brass, are written and read back; each density that is none refuses the file.
 
 ## Checks run
 
-All on the head, `286cdd0e`, which has `claude/step-attributes-write` at `fac45ea0`, with `SCX_CORPUS_CACHE` set:
-
-- Whole tests of `scx-step`: 899 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
-- Whole tests of `scx-p21`: 123 passed, 0 failed.
-- `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-difftest --test diff t_step_replay`: 1 passed.
-
-Not run: the other tests of `scx-difftest`, and `scx-bench`.
-
-Still open: `claude/step-export-omitted` has since changed so that what cannot be written is left out and listed by default (decision 4 of the tracker). Both stacked branches take that over next.
+Not final yet. The whole tests, lint and Clippy are running on `f43e50a0`; the results follow here.
