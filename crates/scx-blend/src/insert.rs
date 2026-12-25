@@ -2695,6 +2695,7 @@ pub fn blend_step(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut done = blend_unplaced(body, asks, opts, cx)?;
+    crate::keep_features::no_gap_under(body, asks, opts, &done, cx)?;
     done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
