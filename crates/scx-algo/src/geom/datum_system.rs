@@ -37,9 +37,9 @@
 //!   point alone gives none, and z is then the world's.
 //! - **x** is the next direction in the list that is not along z, its part square to z. Where
 //!   the last turn is about z it is given by place instead: from the origin toward a point, or
-//!   toward where an axis meets the plane z = 0, when that axis is nearer to parallel with z
-//!   than to square to it. An axis that passes through the origin, or was needed to fix the
-//!   origin, has no place of its own and counts by its direction.
+//!   toward where an axis meets the plane z = 0, when that axis is within about 26 degrees of z
+//!   ([`PLACE_COS`]). An axis that passes through the origin, or was needed to fix the origin,
+//!   has no place of its own and counts by its direction.
 //! - **y** is z × x.
 //! - **The origin** is where the references meet, moved only along what the earlier ones left
 //!   free: on the first plane or axis, at the first point. Two axes that miss each other have it
@@ -80,6 +80,12 @@ use super::line::{line_closest_point, line_line_closest_point, line_plane_inters
 
 /// The most references a system takes: primary, secondary and tertiary.
 pub const MAX_REFERENCES: usize = 3;
+
+/// The least cosine between a third axis and z at which it stops the turn about z by its place
+/// and not by its direction: within about 26 degrees, the angle at which
+/// [`sketch_plane`](super::datum::sketch_plane) takes a plane as level. No angle a drawing
+/// commonly asks for is near it, so rounding does not decide.
+pub const PLACE_COS: f64 = 0.9;
 
 /// One reference of a datum system.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -352,9 +358,10 @@ struct Seated {
 ///
 /// [`DatumSystemError::NoReferences`] and [`DatumSystemError::TooManyReferences`] for a list of
 /// none or of more than [`MAX_REFERENCES`]; [`DatumSystemError::Tolerance`] for a tolerance not
-/// finite or negative, or a model's size not above the linear one; [`DatumSystemError::TakesNothing`], naming the reference, for one that
-/// fixes nothing new; [`DatumSystemError::Reference`], naming it too, for one with a coordinate
-/// not finite, or whose place in the system is past the range of `f64`.
+/// finite or negative, or a model's size not above the linear tolerance;
+/// [`DatumSystemError::TakesNothing`], naming the reference, for one that fixes nothing new;
+/// [`DatumSystemError::Reference`], naming it too, for one with a coordinate not finite, or
+/// whose place in the system is past the range of `f64`.
 pub fn datum_system(
     references: &[DatumReference],
     tol: &Tolerances,
@@ -470,10 +477,10 @@ fn on_plane(
                 let origin = foot(&line, plane.origin())?;
                 leaves(moved(&along, origin)?, Free::Shift(Axis::X))
             }
-            at if parallel(*normal, *axis.direction, ext, tol) => {
-                leaves(moved(plane, at?)?, Free::Turn)
+            meet if parallel(*normal, *axis.direction, ext, tol) => {
+                leaves(moved(plane, meet?)?, Free::Turn)
             }
-            at => leaves(plane_new(at?, *normal, *axis.direction)?, Free::Nothing),
+            meet => leaves(plane_new(meet?, *normal, *axis.direction)?, Free::Nothing),
         },
         DatumReference::Point(point) => {
             let foot = point.project_point_to_plane(plane.origin(), *normal);
@@ -499,10 +506,10 @@ fn on_axis(
             Err(DatumError::LineParallelToPlane) => {
                 leaves(plane_new(origin, *z, *plane.z())?, Free::Shift(Axis::Z))
             }
-            at if parallel(*z, *plane.z(), ext, tol) => {
-                leaves(plane_new(at?, *z, *plane.x())?, Free::Turn)
+            meet if parallel(*z, *plane.z(), ext, tol) => {
+                leaves(plane_new(meet?, *z, *plane.x())?, Free::Turn)
             }
-            at => leaves(plane_new(at?, *z, *plane.z())?, Free::Nothing),
+            meet => leaves(plane_new(meet?, *z, *plane.z())?, Free::Nothing),
         },
         DatumReference::Axis(second) if parallel(*z, *second.direction, ext, tol) => {
             match toward(&axis, crossing(second, origin, z)?, tol)? {
@@ -565,8 +572,7 @@ fn stop_turn(
         DatumReference::Point(point) => toward(&axis, *point, tol)?,
         DatumReference::Axis(third) => {
             let d = third.direction;
-            let nearer_along = z.dot(*d).abs() > z.cross(*d).length();
-            let x = if nearer_along {
+            let x = if z.dot(*d).abs() > PLACE_COS {
                 toward(&axis, crossing(third, origin, z)?, tol)?
             } else {
                 None
@@ -619,7 +625,7 @@ fn stop_shift(
 }
 
 /// The point of `line` at the parameter `t`.
-fn at(line: &Line, t: f64) -> DatumResult<Point3> {
+fn point_at(line: &Line, t: f64) -> DatumResult<Point3> {
     let point = line.origin + *line.direction * t;
     check_finite(&[point], &[]).map(|()| point)
 }
@@ -629,14 +635,14 @@ fn at(line: &Line, t: f64) -> DatumResult<Point3> {
 fn crossing(line: &Line, point: Point3, normal: UnitVec3) -> DatumResult<Point3> {
     line_plane_intersect(line.origin, *line.direction, point, *normal)
         .ok_or(DatumError::LineParallelToPlane)
-        .and_then(|t| at(line, t))
+        .and_then(|t| point_at(line, t))
 }
 
 /// The point of `line` nearest `point`.
 fn foot(line: &Line, point: Point3) -> DatumResult<Point3> {
     line_closest_point(line.origin, *line.direction, point)
         .ok_or(DatumError::NotFinite)
-        .and_then(|t| at(line, t))
+        .and_then(|t| point_at(line, t))
 }
 
 /// The point of `line` nearest `other`: the caller has decided from the tolerances that they are
@@ -644,7 +650,7 @@ fn foot(line: &Line, point: Point3) -> DatumResult<Point3> {
 fn nearest(line: &Line, other: &Line) -> DatumResult<Point3> {
     line_line_closest_point(line.origin, *line.direction, other.origin, *other.direction)
         .ok_or(DatumError::ParallelLines)
-        .and_then(|(t, _)| at(line, t))
+        .and_then(|(t, _)| point_at(line, t))
 }
 
 /// The way from `axis` to `point`, square to the axis; `None` for a point on it.
