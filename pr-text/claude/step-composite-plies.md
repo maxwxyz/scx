@@ -39,14 +39,14 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 1acaf10849aea553ed530168a3947728b7b346cf:
+Run at 950a811cae8786cb6f7fc04333e787ca0626b473:
 
-- `cargo test -p scx-step --test composite`: 83 passed, 0 failed. `cargo test -p scx-step --lib`: 158 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 84 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-The other test programs of `scx-step` but the two `coil_groove` ones ran with the commit before this one, 95f5cc25, merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
+The other test programs of `scx-step` but the two `coil_groove` ones ran with an earlier commit, 95f5cc25, merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
 
-Run in full at 3d57a28c, before the last five findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
+Run in full at 3d57a28c, before the last seven findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -73,6 +73,11 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On 1acaf108 (each test failed before its fix):
+
+- **5052243033**, and **5052233687** on #463 (read.rs, a bevelled height below 0): fixed. It is rejected as a stated thickness below 0 is: no height, `UnreadKind::Thickness`, and no other sheet settles it. `a_height_below_zero_is_rejected`
+- **5052243037** (shape.rs, the list of a nested curve): fixed. It is walked where it is, not copied, and each entry is taken from the limit before it is looked at. `a_nested_list_is_charged_entry_by_entry`
 
 On 3d57a28c, by Codex:
 
@@ -148,4 +153,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 1acaf10849aea553ed530168a3947728b7b346cf
+final: 950a811cae8786cb6f7fc04333e787ca0626b473

@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 1acaf108), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 950a811c), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -26,6 +26,7 @@ Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 
 - Volumes, centres, curve lengths and ordered lists of the validation practice are answered as not checked, and are not written.
 - The total ply area is stated only where every ply has a laid or projected sheet that measures within the accuracy asked.
 - A read `Composites` is not converted to the writer's input; the caller builds the sheets and names them. The round-trip test shows how.
+- Layers that are one part are held to one angle over all tables that write by themselves, one among them that is left out later (its part is in no place, or a laminate in it goes). Such a table can take one along that would write. It is listed with `CompositeCause::Angles`, or refused; nothing goes unsaid.
 - The written records were compared with the edition 4 schema at f1c0f1c3, not again since.
 - The file is always in millimetres and radians, whatever the layers were read in.
 
@@ -55,20 +56,27 @@ All seven that concern this PR are right and fixed, each with a test that failed
 
 The grid over all kinds covers three more: a share given for a ply that is no percentage ply was written and never read, and a laminate given with pieces did not come back with the count stated for them. Both are `CompositeCause::Misplaced` now. The material given for a laminate, which is not written, was counted; it no longer is.
 
+On a3c33add:
+
+- **5052233700** (a ply's body that does not write): fixed. A body of neither a solid nor a sheet refuses the file with either setting again. Solids beside sheets still leave the table out. `a_body_of_a_ply_that_does_not_write_refuses_the_file`, which failed before
+- **5052233692** (a part that is its own layer, with several tables): fixed. The loop is told first, also through another part. `a_part_in_itself_is_told_before_its_tables`, which failed before
+- **5052233708** (angles of tables that are left out later): right, and kept as a limit, see above. Which tables write depends on the angles and the other way round, so it needs a decision over all of them together.
+- **5052233687** (a bevelled height below 0): in the reader, fixed in #457.
+
 ## Checks
 
-Run at a3c33add1c77139b5d5ec59eb85cce2a7b7e7325, which has #457 at 1acaf108 merged in:
+Run at 0d61ef21f9337706ee8bb8047be00f634e111f1f, which has #457 at 950a811c merged in:
 
-- `cargo test -p scx-step --test composite`: 105 passed, 0 failed. `cargo test -p scx-step --lib`: 165 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 108 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-At 23d47958, one merge earlier:
+At 23d47958, two merges earlier:
 
 - `cargo test -p scx-step`, 41 of 43 test programs, all but the two `coil_groove` ones: 967 passed, 0 failed, 7 ignored.
 - `cargo xtask lint`: passed.
 
-At 668bcb01, one more merge earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
+At 668bcb01, three merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: a3c33add1c77139b5d5ec59eb85cce2a7b7e7325
+final: 0d61ef21f9337706ee8bb8047be00f634e111f1f
