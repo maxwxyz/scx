@@ -166008,3 +166008,17 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+- `Matched::curvature` is read at the fill's stations and leaves out 15 per cent of the run beside each corner of the hole, where the curvature is free on purpose. Its doc now says so.
+- On the r 5 box corner set back 7 it states 4.195e-4 per mm. Read at 20,000 places an edge over the same stretch: 4.251e-4, for 1.0e-3 allowed. The angle: 0.0341 degrees stated, 0.0348 read, 0.05 allowed.
+- The test helper `seams` swapped an edge's ends where the loop runs it backwards. It took three smooth vertices for corners and read into the free stretch.
+## PF8801 as built (12-25): a set-back corner's patch has one degree at every setback
+
+- **What was wrong.** The patch at a set-back corner of circular rounds took the least polynomial degree, 3 to 9, that is certified to bend one way (solidcore's rule). Which one comes first depends on the setback, and each degree is another shape, so the body jumped as the setback grew: on the box 60 x 40 x 20, rounds 2, down by 0.29 mm3 from 1.23 to 1.24 times the radius (docs/12 `setback-patch-jumps-with-its-degree`).
+- **Now** `graph_fill` (flat faces, a sharp edge included) and `curved_fill` (beside a curved wall) solve once, at degree 9 (Brett, D162). Not certified there, the corner is refused or grown as before; no other degree is tried. Corners of curvature-continuous rounds (`planar_fill.rs`) keep their rule: no one degree keeps all their bodies (PF8897).
+- **Nothing lost.** Built through `blend_with` before and after and given the Full check: the 540 corners between flat faces of the decision's sweep (375 build, 165 refused, in both, with the same size named), and the quarter bars r 12 and 60. No finding on any, and no edge of a patch with a larger angle across it than 6e-11 degrees. The 180 setbacks asked beside a sharp edge (PF8521's sweep): the same 135 bend one way, 27 are hollow and 18 are refused.
+- **One size, one shape.** From radius 0.5 to 20 the volume a box corner loses, over r^3, is the same to 4e-7.
+- **Bodies move.** The figures that moved are in the tests, each with solidcore's beside it. The largest on a body of our tests: 2.98 mm3 on the box with rounds 5 set back 5.94, 0.72 on the D prism.
+- **The lab's `flat_disc_corner`:** its three set-back points are `free` now, with a tangency gate round the corner, since the patch has no one right volume.
+@@COST@@
+- Tests: `scx-blend/tests/even_setback.rs`. Two of its three tests fail with the old rule.

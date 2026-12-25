@@ -793,7 +793,7 @@ pt-762719846daf0ff6#0 built - pin=built -
 pt-763e21b0c0304173#0 built - pin=built -
 pt-763edf2ffb44b053#0 built sampled pin=built owed=EndBallGrown
 pt-76489bd2d7a463aa#0 built - pin=built -
-pt-7661543e6f9b9a1d#0 built - pin=built -
+pt-7661543e6f9b9a1d#0 built - pin=built - differs=1e-5
 pt-76661a159cf2551a#0 refused - pin=refused blend_breaks_through
 pt-7674e898faf30519#0 built - pin=built -
 pt-768fd3e6b8618e8f#0 built - pin=built -
@@ -980,7 +980,7 @@ pt-947b016076118752#0 built - pin=built -
 pt-947bd8a2032c778e#0 failed - pin=refused blend_corner_solve
 pt-9499c0d9305d6c7d#0 refused - pin=refused trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
 pt-949c866614dea371#0 built - pin=built -
-pt-94a3c297748deeab#0 built - pin=built -
+pt-94a3c297748deeab#0 built - pin=built - differs=1e-3
 pt-9506eea6664f3545#0 built - pin=built -
 pt-95094130e2621cb7#0 built - pin=built -
 pt-951f3153815e7322#0 built - pin=built -
