@@ -6055,8 +6055,37 @@ fn character_by(
         Err(TraceError::Stopped) => return Err(PlanError::Stopped),
         Err(cause) => return Err(PlanError::Read { edge: e, cause }),
     };
+    bend_of_sides(body, e, side).map(Character::Sharp)
+}
+
+/// Whether `e` is convex from end to end ([`crate::chain::sides_along`]): `false` for a concave
+/// edge, one that changes from one to the other, and one whose faces are tangent somewhere on it.
+///
+/// # Errors
+///
+/// As [`character`].
+pub(crate) fn convex_along(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    match crate::chain::sides_along(body, e, size, budget, stop) {
+        Ok(Some(side)) => Ok(bend_of_sides(body, e, side)? == Bend::Convex),
+        Ok(None) => Ok(false),
+        Err(cause) => Err(plan_read(e, cause)),
+    }
+}
+
+/// The bend of `e` whose faces have the ball on `side`, in the order of its fins.
+fn bend_of_sides(body: &Brep, e: EdgeId, side: [Side; 2]) -> Result<Bend, PlanError> {
+    let edge = body.edge(e).ok_or(PlanError::Read {
+        edge: e,
+        cause: TraceError::NoEdge { edge: e },
+    })?;
     let mut inside = [false; 2];
-    for ((slot, fin), s) in inside.iter_mut().zip(&fins).zip(side) {
+    for ((slot, fin), s) in inside.iter_mut().zip(edge.fins()).zip(side) {
         let face = body.face(fin.face).ok_or(PlanError::Read {
             edge: e,
             cause: TraceError::NotTwoFaces { edge: e },
@@ -6065,8 +6094,8 @@ fn character_by(
         *slot = (s == Side::Front) == solid_front;
     }
     match inside {
-        [true, true] => Ok(Character::Sharp(Bend::Convex)),
-        [false, false] => Ok(Character::Sharp(Bend::Concave)),
+        [true, true] => Ok(Bend::Convex),
+        [false, false] => Ok(Bend::Concave),
         _ => Err(PlanError::NoBend { edge: e }),
     }
 }

@@ -23,16 +23,30 @@
 //! golden section over the two steps about it. Between the points walked the ball is not
 //! enclosed: a larger one between them is not seen, which can only name a smaller size than
 //! the largest that ends on `E`.
+//!
+//! **A `C` that closes on itself** (row PF9007): the small round a wider blend ends at, whose
+//! whole circle lies on `F` and touches `G` at the vertex. It is known by the curve itself, the
+//! closed form of the two surfaces' crossing over its whole period ([`Walk::closed`]), and walked
+//! one period. `E` then stands round the space over `F` that the blend is in, so a rail that
+//! misses it runs on to the face beyond and ends there: nothing is judged. Before, the walk went
+//! round it again and again, and whether a step happened to land on `G` decided. A crossing with
+//! no closed form (a net) is walked as before.
+
+use core::f64::consts::{PI, TAU};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
-use scx_curve::{CurveError, Inversion};
+use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::EFF_ZERO;
+use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_ssi::analytic::{self, Intersection};
 use scx_surface::blend::Section;
+use scx_surface::{Closed, Surface};
 
 use super::Missed;
 use super::past_side::{HeldPair, Pair, fit_margin, foot_on};
@@ -119,6 +133,81 @@ impl Walk<'_> {
             p = p + nf * ((to_f - c * to_e) / det) + ne * ((to_e - c * to_f) / det);
         }
         Ok(None)
+    }
+
+    /// `C` through `start` where the closed form of `E`'s and `F`'s crossing is a whole circle or
+    /// ellipse, with its parameter at `start`; `None` where it is another curve, has no closed
+    /// form, or is cut by the surfaces' extents: `F`'s own box, and on `E` a whole period and the
+    /// feet of that box's corners.
+    fn closed(
+        &self,
+        start: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Curve, f64)>, Missed> {
+        let Some(on_f) = self.body.face(self.face).and_then(scx_brep::Face::uv_box) else {
+            return Ok(None);
+        };
+        let (x, y) = (on_f.x_interval(), on_f.y_interval());
+        let mut feet = vec![foot_on(self.e, start, budget, stop)?.0];
+        for u in [x.min(), x.max()] {
+            for v in [y.min(), y.max()] {
+                let corner = self.f.point(Point2::new(u, v));
+                feet.push(foot_on(self.e, corner, budget, stop)?.0);
+            }
+        }
+        let Some(on_e) = Extent2d::hull(feet) else {
+            return Ok(None);
+        };
+        let whole = |period: Option<f64>, over: Extent1d| match period {
+            Some(p) => Extent1d::new(over.mid() - 0.5 * p, over.mid() + 0.5 * p),
+            None => Some(over),
+        };
+        let domain = self.e.domain();
+        let (Some(u), Some(v)) = (
+            whole(domain.u.period(), on_e.x_interval()),
+            whole(domain.v.period(), on_e.y_interval()),
+        ) else {
+            return Ok(None);
+        };
+        let (Some(on_e), Some(on_f)) = (
+            Extent2d::from_bounds(u.min(), v.min() - 1.0, u.max(), v.max() + 1.0),
+            crate::geom::padded(&on_f),
+        ) else {
+            return Ok(None);
+        };
+        let res = self.body.resolution();
+        let met = analytic::intersect(self.e, &on_e, self.f, &on_f, [Accuracy::ZERO; 2], res);
+        let Closed::Solved(Intersection::Pieces { curves, .. }) = met else {
+            return Ok(None);
+        };
+        for c in curves {
+            // the stored span of a whole conic is its period, to the rounding of the ends
+            if matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_))
+                && c.span.length() >= TAU - 4.0 * TAU * f64::EPSILON
+                && let Some(at) = self.along(&c.curve, start, budget, stop)?
+            {
+                return Ok(Some((c.curve, at)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The parameter of `q` on the closed curve `c`, `None` where it is off it by more than the
+    /// zone.
+    fn along(
+        &self,
+        c: &Curve,
+        q: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Missed> {
+        match c.invert_within(q, None, budget, stop) {
+            Ok(Inversion::Inside(foot)) => Ok((foot.distance <= self.zone).then_some(foot.at)),
+            Err(CurveError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(Missed::Stopped),
+            Ok(_) | Err(_) => Ok(None),
+        }
     }
 
     /// Whether `p` lies within the zone of an edge of shape `shape`, its foot over the edge's
@@ -274,6 +363,33 @@ fn ends_on(
     Ok((p - q).length() <= body.resolution().approx().mm())
 }
 
+/// Whether the blend of `run` takes material away: its edge is convex from end to
+/// end ([`crate::plan::convex_along`]), read at the size of the section at spine parameter `t`. An
+/// edge that is not read, or changes, or is tangent somewhere, is not said to.
+///
+/// # Errors
+///
+/// [`Missed::Exhausted`] and [`Missed::Stopped`].
+pub(crate) fn takes_away(
+    body: &Brep,
+    run: &Run,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let [a, b] = run
+        .blend()
+        .supports()
+        .each_ref()
+        .map(|s| s.surface().point(s.rail().point(t)));
+    match crate::plan::convex_along(body, run.sole(), (a - b).length(), budget, stop) {
+        Ok(convex) => Ok(convex),
+        Err(crate::PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(crate::PlanError::Stopped) => Err(Missed::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
 /// The pin's `largest_ball_ending_on_end_face` for rail `k` of `run`, which ran out at vertex
 /// `v` (spine parameter `tv`) of blended edge `e` without crossing end face `f`'s surface:
 /// the largest round whose rail still ends on `f`, less the fit margin (`margin_tol` the
@@ -399,6 +515,9 @@ pub(crate) fn fit(
     }
     let mut walked = vec![(p, 0.0_f64)];
     let (mut reached, mut ended) = (false, false);
+    // `C` where it closes on itself, how far round it the walk has come, and where it stands
+    let whole = walk.closed(start, budget, stop)?;
+    let (mut round, mut at_c) = (0.0_f64, whole.as_ref().map(|(_, at)| *at));
     // the step that left F, or that no point of C was solved at
     let mut left: Option<Point3> = None;
     for _ in 0..WALK_STEPS {
@@ -410,6 +529,17 @@ pub(crate) fn fit(
         if walk.on_face(q, budget, stop)?.is_none() {
             left = Some(q);
             break;
+        }
+        if let (Some((c, _)), Some(at)) = (&whole, at_c.as_mut()) {
+            let Some(to) = walk.along(c, q, budget, stop)? else {
+                break;
+            };
+            let turn = to - *at;
+            round += turn - TAU * (turn / TAU).round();
+            *at = to;
+            if round.abs() >= TAU {
+                return Ok(None);
+            }
         }
         match walk.ball(q, budget, stop)? {
             AtC::Reaches => {
@@ -432,7 +562,8 @@ pub(crate) fn fit(
         p = q;
         d = u;
     }
-    if reached {
+    // a step that lands on `G` at the vertex as `C` comes round to it is its whole period too
+    if reached || (ended && round.abs() > PI) {
         return Ok(None);
     }
     // the last point of C on F before the step past it: C ends there only on F's rim

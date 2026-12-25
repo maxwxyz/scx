@@ -13112,8 +13112,18 @@ fn stopped_past(
             // the pin's vertices failing: the rail misses the end face's surface, so the
             // End is judged as one that failed (row PF1990): where a ball whose rail still
             // ends on the face is below the blend's, it passes over the face and is refused
-            // so, a chamfer as a round; otherwise the stop is read as before
+            // so, a chamfer as a round; otherwise the stop is read as before. Asked of a blend
+            // that adds material only: its fill would hang past the end face. One that takes
+            // material away passes over a narrow end face and is cut by the faces beyond it
+            // (row PF9007: a chamfer wider than the small round it ends at), and is judged only
+            // if it fails to build ([`passes_over`], as the pin asks it)
             Err(crate::runout::Missed::NoCrossing) => {
+                if crate::runout::takes_away(body, run, t_v, budget, stop).map_err(|m| {
+                    let edge = run.lead();
+                    fit_missed(m, GeomError::RunOut { edge, face: f })
+                })? {
+                    continue;
+                }
                 // Boundary brackets are ordered along the march. The rail ends
                 // at b. Stopping the surface test at the midpoint can miss a
                 // crossing in the last half of the bracket.
