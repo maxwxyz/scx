@@ -60,9 +60,10 @@
 //!
 //! These are the decisions of [`super::datum`], made with [`Tolerances`]: a tilt is read over
 //! the [`extent`] of the given points of the references up to the one being seated, and there is
-//! no fixed angle. The model's size must be above the linear tolerance: at or below it every tilt
-//! would count as parallel. An axis that leans off square by more than that is not square: it takes the
-//! turn about the normal too, and leaves nothing.
+//! no fixed angle. An axis that leans off square to a plane by more than the tolerance over that
+//! extent is not square to it: the two leave nothing free, not the turn about the normal. The
+//! model's size must be above the linear tolerance: at or below it every tilt would count as
+//! parallel.
 
 use core::fmt;
 
