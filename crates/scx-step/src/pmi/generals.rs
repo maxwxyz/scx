@@ -254,7 +254,8 @@ impl Reader<'_> {
             .and_then(|p| p.get(1))
             .and_then(Param::as_list)
             .ok_or(Skip::Broken)?;
-        budget.take(items.len())?;
+        // One for the representation: many may share empty ones.
+        budget.take(items.len().saturating_add(1))?;
         items
             .iter()
             .map(|i| i.as_ref_id().ok_or(Skip::Broken))

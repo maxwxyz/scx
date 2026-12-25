@@ -626,3 +626,47 @@ fn general_tolerances_that_share_a_text_do_not_multiply_it() {
         assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyTolerances));
     }
 }
+
+/// Tables without a cell count too, as often as the properties that share them go through them.
+#[test]
+fn general_tolerances_that_share_empty_tables_do_not_multiply_them() {
+    let mut more = String::from(
+        "#90003=REPRESENTATION('default tolerances',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','m');\n\
+         #90005=DEFAULT_TOLERANCE_TABLE('',(),$);\n",
+    );
+    for id in 100_000..102_000 {
+        more += &format!(
+            "#{id}=REPRESENTATION_RELATIONSHIP('general tolerance definition',$,#90005,#90003);\n"
+        );
+    }
+    for id in (0..500).map(|n| 91_000 + 2 * n) {
+        more += &format!(
+            "#{id}=PROPERTY_DEFINITION('',$,$PDS);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90003);\n",
+            id + 1
+        );
+    }
+    let got = read_pmi(&file_with(&more));
+    let read = got.parts[0].pmi.general.len();
+    // 65536 looks in all, 2000 and a few for each.
+    assert!((1..=33).contains(&read), "{read}");
+    assert_eq!(read + got.skipped.len(), 500);
+    assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyTolerances));
+}
+
+/// A part's shape written as a complex instance is the part's, for its general tolerances too.
+#[test]
+fn a_general_tolerance_of_a_complex_part_shape_is_read() {
+    let got = read_pmi(&file_with(
+        "#90001=PROPERTY_DEFINITION('',$,#90010);\n\
+         #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=REPRESENTATION('default tolerances',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','ISO 2768-mK');\n\
+         #90010=(PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#90011));\n\
+         #90011=PRODUCT_DEFINITION('','',$,$);\n",
+    ));
+    assert_eq!(got.skipped, vec![]);
+    let part = got.parts.iter().find(|p| p.shape == 90_010).unwrap();
+    assert_eq!(part.pmi.general, [General::new("", "ISO 2768-mK")]);
+}
