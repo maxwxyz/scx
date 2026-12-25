@@ -66,10 +66,10 @@ impl Cut {
     /// The caps of the unit sphere it takes: the middle of each and its angular radius.
     fn caps(self, ball: f64) -> Vec<(V, f64)> {
         match self {
-            Self::Flat { way, at } => vec![(way, (at / ball).acos())],
-            Self::Bore { way, r, .. } => vec![(way, (r / ball).asin())],
+            Self::Flat { way, at } => vec![(way, fmath::acos(at / ball))],
+            Self::Bore { way, r, .. } => vec![(way, fmath::asin(r / ball))],
             Self::Through { way, r } => [way, way.map(|c| -c)]
-                .map(|w| (w, (r / ball).asin()))
+                .map(|w| (w, fmath::asin(r / ball)))
                 .to_vec(),
         }
     }
@@ -116,10 +116,10 @@ fn placements() -> Vec<(V, V)> {
 /// Whether a cap lies on the seam of the sphere with axis `z` and seam towards `x`, and none on a
 /// pole: said from the caps alone.
 fn across_the_seam(z: V, x: V, caps: &[(V, f64)]) -> bool {
-    let to_pole = |w: V| dot(w, z).abs().min(1.0).acos();
+    let to_pole = |w: V| fmath::acos(dot(w, z).abs().min(1.0));
     let to_seam = |w: V| {
         if dot(w, x) > 0.0 {
-            dot(w, cross(z, x)).abs().asin()
+            fmath::asin(dot(w, cross(z, x)).abs())
         } else {
             to_pole(w)
         }
@@ -470,8 +470,8 @@ fn a_ball_with_holes_nearly_touching_has_a_way_between_them() {
             .map(|i| {
                 let turn = 0.4 + TAU * f64::from(i) / f64::from(n);
                 Cut::Flat {
-                    way: [turn.cos(), turn.sin(), 0.0],
-                    at: r * half.cos(),
+                    way: [fmath::cos(turn), fmath::sin(turn), 0.0],
+                    at: r * fmath::cos(half),
                 }
             })
             .collect();
@@ -505,9 +505,9 @@ fn a_rim_beside_a_pole_has_the_seam_written() {
     ] {
         let tilt = wide + off / r;
         let way = [
-            tilt.sin() * f64::cos(turn),
-            tilt.sin() * f64::sin(turn),
-            tilt.cos(),
+            fmath::sin(tilt) * fmath::cos(turn),
+            fmath::sin(tilt) * fmath::sin(turn),
+            fmath::cos(tilt),
         ];
         let what = format!("pole {off} mm outside the rim, {turn} from the seam");
         let (body, volume, area) = cut_ball(
@@ -516,7 +516,7 @@ fn a_rim_beside_a_pole_has_the_seam_written() {
             r,
             &[Cut::Flat {
                 way,
-                at: r * wide.cos(),
+                at: r * fmath::cos(wide),
             }],
         );
         let text = written(&body, "Ball").into_parts().0.text;
