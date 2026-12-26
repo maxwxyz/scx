@@ -167584,8 +167584,11 @@ call with `MixedChamfers::Flat`. Built to `d` 3.3333, refused from 3.33334 on (`
   - Arms 10 and 20 both ways, both outside edges; arms at 80 and 100 degrees (to 9.5; past 9.848 the default's corner); the wall
     turned 60 to 120 degrees (to 5 at 30 and 150, refused past it by the default too); the cut at both ends of the upright, on one arm or one each; a slot's end; the nets' twin with promotion on:
     volumes to 1e-6 of the closed form.
-  - solidcore (0b976da3bc) builds the flat face at the same sizes with the same volumes, up to and at 10, and refuses past it. At 10 exactly
-    scx refuses, with `Flat` and by default.
+  - solidcore (0b976da3bc) builds the flat face at the same sizes with the same volumes, up to and at 10, and refuses past it. At 10 and
+    above scx refuses, with `Flat` and by default, where the two edges are two separate asks of the call, as in this table.
+  - **Both edges in one ask** (SolidCraft's way for equal sizes): 10, 10.5, 11 and 12 build, on the base too, with the corner cut through the
+    fill (10666.666667, 10771.583333, 10886, 11141.333333). Of 2,196 rows asked so, with `Mitre` and `Facet` corners, 860 refusals with `Flat`
+    build, no default answer and no built body changed. Why one ask and two part from 10 on is a row of its own; unequal sizes were not asked.
 - Promotion off: nets keep the default's corner with `SharpEdgeBends`, as before.
 - sampled: none new. retries: none. perf: where a rail so leaves, the routes and the flat corners are read twice; cost not measured.
 - Tests: `chamfer_pair_corner`, five new, one with the cut along an arc, whose rail is a circle.
