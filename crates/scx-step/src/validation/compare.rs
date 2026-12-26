@@ -14,13 +14,13 @@ use super::assembly::{self, Placed};
 use super::attributes::{self, AttributeCount, Attributes};
 use super::items::{self, Aspects, Group};
 use super::meshes::{self, Meshes};
+use super::numbers::Says;
 use super::outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 use super::pmi::{self, Records};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Sum,
     Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, is_occurrence, judged,
-    judged_box, judged_of_part, named, properties, properties_that, scalar, shape_of, solid,
-    totals,
+    judged_box, judged_of_part, properties, properties_that, scalar, shape_of, solid, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -587,8 +587,8 @@ impl<'a> Comparison<'a> {
     }
 
     /// The answers for how many attributes the file says each of its groups has, where that is
-    /// stated of the group's own definition. One that has no attribute the reader finds is a group
-    /// by that number alone.
+    /// stated of the group's own definition. Which items are such numbers is
+    /// [`Numbers::says`](super::Numbers::says)'s to tell, as it is for the attribute reader.
     fn groups(&mut self, walk: &mut Walk) {
         let kind = Kind::Attributes(AttributeCount::InGroup);
         // Anything else there is a value of the group, and none of its attributes'.
@@ -608,10 +608,8 @@ impl<'a> Comparison<'a> {
         }
         // Most representations have none: each is looked through once.
         let mut lists: BTreeMap<Option<u64>, Vec<u64>> = BTreeMap::new();
-        let heads = self.attributes.heads();
-        let of_groups = properties_that(self.ex, |id, p| {
-            heads.contains(&id) || !named(p.first(), attributes::NAME)
-        });
+        let known = self.attributes.numbers();
+        let of_groups = properties_that(self.ex, |id, _| known.is_group(id) || !known.is_check(id));
         let mut seen = BTreeSet::new();
         for property in &of_groups {
             let list = lists.entry(property.representation).or_insert_with(|| {
@@ -627,7 +625,18 @@ impl<'a> Comparison<'a> {
                     continue;
                 }
                 let on = On::Group(property.id);
-                let outcome: Said = match self.attributes(on, item) {
+                let numbers = self.attributes.numbers();
+                let says = numbers.says(self.ex, property.id, item);
+                let entity = numbers.association(property.id);
+                let read = self.found.attributes.is_some();
+                let judged = match (says, entity) {
+                    (Says::Value, _) => continue,
+                    (Says::Open, Some(entity)) if read => self
+                        .attributes(on, item)
+                        .map(|(kind, _)| (kind, Judged::Skipped(Why::Attribute { entity }))),
+                    _ => self.attributes(on, item),
+                };
+                let outcome: Said = match judged {
                     Ok((_, judged)) => judged.into(),
                     Err(_) => Outcome::NotChecked {
                         why: Why::Unreadable { entity: item },

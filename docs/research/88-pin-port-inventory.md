@@ -167577,11 +167577,15 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   for each such attribute and no more. The part has at least the groups that are there whichever ones are meant, and at most all that can be come
   to (`validation/group_range.rs`); a number outside of that differs, and so does a short one where an attribute was lost for certain. The least
   is a bound: of attributes that may share groups one is counted. A file made to have more ways than four times its entities gets `Why::TooMany`.
-- A group that states how many attributes it has and has none that is read is answered too.
+- One rule tells the file's own numbers from the user's values, for `attributes::read` and for the comparison
+  (`validation/numbers.rs`), so that no item is both. `group user attributes` is a group's number where a `decomposition` makes its property
+  (or that one's general property) a group, or where no association makes the property an attribute; a group with no member read is answered
+  too. With an association and no `decomposition` the file does not tell: the reader gives the value, as before, and the group's number and
+  those of the part that it may be in are `Why::Attribute`, also where they are the ones found. An attribute that is itself called
+  `group user attributes` is one. The numbers in an `attribute validation property` are no attributes where that has an association either
+  (`Reason::Validation`); its other values are.
 - Numbers of PMI are answered for each entity they are stated of, also where a part's definition and its shapes share one representation. One
   stated of an occurrence is `Why::NotOfAPart`.
-- The number a file states of a group (`group user attributes`) is no attribute: where the group has a general property too, `attributes::read`
-  gave it as a whole number of the group's name. The group's other values are read as before.
 - Groups in each other are followed for as many steps as the file has entities. The order of the entities in the file changes no answer.
 - The numbers are validation properties: with `WriteOptions::validation` off none is written.
 - Ours on top of the PR: which attributes may make up for which number, what the reader lost, attributes given twice or in several groups, the

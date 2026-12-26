@@ -19,9 +19,12 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
 use super::group_range::{Member, Range};
+use super::numbers::{Numbers, Says, decomposition};
 use super::outcome::{Kind, On, Why};
 use super::{Judged, Unread, count, counted, is_definition, is_occurrence, item_name, shape_of};
-use crate::attributes::{Attribute, Item, LeftOut, On as Place, Read, Reason, Value, filled};
+use crate::attributes::{
+    Attribute, Item, LeftOut, MAX_KNOWN_NAME, On as Place, Read, Reason, Value, filled,
+};
 
 /// The name every attribute validation property carries.
 pub(super) const NAME: &str = "attribute validation property";
@@ -120,7 +123,11 @@ impl AttributeCount {
     }
 
     /// The one an item named `name` states, whatever its case and the spaces around it.
+    /// A long one is none, not to be looked through for each property that has the item.
     pub(super) fn of(name: &str) -> Option<Self> {
+        if name.len() > MAX_KNOWN_NAME {
+            return None;
+        }
         let name = name.trim();
         Self::ALL
             .into_iter()
@@ -282,36 +289,29 @@ pub(super) struct Groups {
     on_element: BTreeMap<(u64, u64), u64>,
     /// And on each part, by its definition or its shape.
     on_part: BTreeMap<(u64, u64), u64>,
-    /// The definitions of the groups.
-    heads: BTreeSet<u64>,
 }
 
 impl Groups {
     fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
+        // Any association of a property can make it the definition of a group.
+        let mut links = BTreeSet::new();
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         for (_, e) in ex.in_id_order().iter() {
             if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
                 if let (Some(general), Some(own)) = (at(p, 2), at(p, 3)) {
                     out.general.entry(own).or_insert(general);
+                    links.insert((own, general));
                 }
-            } else if let Some(p) = e
-                .record("GENERAL_PROPERTY_RELATIONSHIP")
-                .or_else(|| e.record("PROPERTY_DEFINITION_RELATIONSHIP"))
-                && p.first()
-                    .and_then(Param::as_str)
-                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("decomposition"))
-                && let (Some(group), Some(member)) = (at(p, 2), at(p, 3))
-            {
+            } else if let Some((group, member)) = decomposition(e) {
                 out.above.entry(member).or_default().push(group);
             }
         }
         let groups: BTreeSet<u64> = out.above.values().flatten().copied().collect();
-        for (&own, &general) in &out.general {
+        for (own, general) in links {
             if !groups.contains(&general) {
                 continue;
             }
-            out.heads.insert(own);
             if let Some(element) = element_of(ex, own) {
                 out.on_element.entry((general, element)).or_insert(own);
                 if let Some(On::Part(part)) = on(ex, element) {
@@ -319,7 +319,6 @@ impl Groups {
                 }
             }
         }
-        out.heads.extend(groups);
         out
     }
 
@@ -413,6 +412,9 @@ pub(super) struct Attributes {
     /// Those counted in a number that the file may not count there: read as real numbers and whole
     /// ones to the file, or in a group and to the file in another.
     fewer: BTreeMap<(u64, AttributeCount), Loose>,
+    /// Those of [`Self::more`] that may be the file's own number of a group and no attribute
+    /// ([`Says::Open`]): of what they may be in nothing is known, so nothing matches either.
+    open: BTreeMap<(u64, AttributeCount), Loose>,
     /// How many attributes the reader lost of each number for certain.
     lost: BTreeMap<(u64, AttributeCount), u64>,
     /// How many groups each part may have for which the file leaves that open; `None`: more than
@@ -423,14 +425,13 @@ pub(super) struct Attributes {
     cut: bool,
     /// Whether not all the groups an attribute may be in were gone through.
     cut_members: bool,
-    /// The definitions of the file's groups.
-    heads: BTreeSet<u64>,
+    /// Which items are the file's numbers of its attributes.
+    numbers: Numbers,
 }
 
 impl Attributes {
-    /// Without `read` only the groups are known.
+    /// Without `read` only the file's own numbers are known.
     pub(super) fn new(ex: &Exchange, read: Option<&Read>) -> Self {
-        let mut groups = Groups::new(ex);
         let mut out = Self {
             counts: BTreeMap::new(),
             more: BTreeMap::new(),
@@ -440,14 +441,33 @@ impl Attributes {
             ranges: BTreeMap::new(),
             cut: false,
             cut_members: false,
-            heads: core::mem::take(&mut groups.heads),
+            open: BTreeMap::new(),
+            numbers: Numbers::new(ex),
         };
         let Some(read) = read else { return out };
+        let groups = Groups::new(ex);
         let mut seen = Seen::default();
         // Those of parts the file does not say last: a group of theirs can be known by another.
         let mut unsure = Vec::new();
+        let mut open = Vec::new();
         for a in &read.attributes {
-            unsure.extend(out.add(ex, a, &groups, &mut seen));
+            if out.is_open(ex, a) {
+                open.push(a);
+            } else {
+                unsure.extend(out.add(ex, a, true, &groups, &mut seen));
+            }
+        }
+        // After the others: of an attribute that has a value for certain only the number is open.
+        let more = core::mem::take(&mut out.more);
+        for a in open {
+            unsure.extend(out.add(ex, a, false, &groups, &mut seen));
+        }
+        out.open = core::mem::replace(&mut out.more, more);
+        for (&of, loose) in &out.open {
+            let more = out.more.entry(of).or_default();
+            if let Some(first) = loose.first {
+                more.add(first, loose.values);
+            }
         }
         for of in unsure {
             out.group(ex, of, None, Counted::Perhaps, &groups, &mut seen);
@@ -497,11 +517,19 @@ impl Attributes {
         *n = n.saturating_add(1);
     }
 
-    /// Counts a value read. Gives what [`Self::group`] needs where the file does not say its part.
+    /// Whether value `a` may be the file's own number of a group.
+    fn is_open(&self, ex: &Exchange, a: &Attribute) -> bool {
+        let own = associated(ex, a.entity).map(|(own, _)| own);
+        own.is_some_and(|own| self.numbers.says(ex, own, a.item) == Says::Open)
+    }
+
+    /// Counts a value read, for certain only if it is `sure` that it is one. Gives what
+    /// [`Self::group`] needs where the file does not say its part.
     fn add(
         &mut self,
         ex: &Exchange,
         a: &Attribute,
+        sure: bool,
         groups: &Groups,
         seen: &mut Seen,
     ) -> Option<Association> {
@@ -511,7 +539,7 @@ impl Attributes {
         let (part, kinds) = place(ex, &a.on, seen);
         // A second association of the same property gives its values again. The file may count them
         // twice or once.
-        let first = seen.values.insert((own, a.item));
+        let first = seen.values.insert((own, a.item)) && sure;
         let whole = may_be_whole(ex, a);
         for &count in AttributeCount::of_value(&a.value) {
             match part {
@@ -541,7 +569,12 @@ impl Attributes {
         if part.is_none() {
             return Some(of);
         }
-        self.group(ex, of, part, Counted::Read, groups, seen);
+        let sure = if sure {
+            Counted::Read
+        } else {
+            Counted::Perhaps
+        };
+        self.group(ex, of, part, sure, groups, seen);
         None
     }
 
@@ -695,7 +728,7 @@ impl Attributes {
                         Counted::Perhaps => {}
                     }
                 }
-                of.options.append(&mut options);
+                of.options.extend(options);
                 of
             }
         };
@@ -731,9 +764,9 @@ impl Attributes {
         out
     }
 
-    /// The groups' definitions.
-    pub(super) const fn heads(&self) -> &BTreeSet<u64> {
-        &self.heads
+    /// Which items are the file's numbers of its attributes.
+    pub(super) const fn numbers(&self) -> &Numbers {
+        &self.numbers
     }
 
     /// The outcome for `stated` attributes of `count`, of part or group `#of`. A number that is not
@@ -746,7 +779,8 @@ impl Attributes {
         let found = self.counts.get(&(of, count)).copied().unwrap_or(0);
         let differs = counted(stated, found);
         if stated == found {
-            return differs;
+            let open = self.open.get(&(of, count)).and_then(|loose| loose.first);
+            return open.map_or(differs, |entity| Judged::Skipped(Why::Attribute { entity }));
         }
         if count == AttributeCount::InGroup && self.cut_members {
             return Judged::Skipped(Why::TooMany);

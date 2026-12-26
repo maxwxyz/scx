@@ -1362,3 +1362,167 @@ fn a_group_without_an_attribute_that_is_read_is_answered() {
         ]
     );
 }
+
+/// The general property `#id` named `name`, and the association `#id+1` that gives it `#property`.
+fn associated(id: u64, name: &str, property: u64) -> String {
+    let a = id + 1;
+    format!(
+        "#{id}=GENERAL_PROPERTY('','{name}',$);\n\
+         #{a}=GENERAL_PROPERTY_ASSOCIATION('','',#{id},#{property});\n"
+    )
+}
+
+/// The numbers of attributes on the part itself and of whole ones, both `n`.
+fn both(n: u64) -> String {
+    let n = format!("{n}.");
+    stated(
+        PART,
+        &[
+            ("part user attributes", &n),
+            ("integer user attributes", &n),
+        ],
+    )
+}
+
+/// The answers for the numbers of [`both`], and for that of a group.
+fn three(entities: &str) -> [Outcome; 3] {
+    let said = said(&report(&exchange(entities)));
+    let of = |kind| {
+        let mut of = said.iter().filter(|a| a.1 == kind);
+        let one = of.next().unwrap().2;
+        assert!(of.next().is_none(), "{said:?}");
+        one
+    };
+    [Of::Part, Of::Integer, Of::InGroup].map(of)
+}
+
+/// The item and the value of each attribute read.
+fn values(entities: &str) -> Vec<(u64, Said)> {
+    let read = attributes::read(&exchange(entities), &Limits::default());
+    let all = read.attributes.into_iter();
+    all.map(|a| (a.item, a.value)).collect()
+}
+
+fn whole(id: u64, name: &str, item: &str) -> String {
+    let item = format!("INTEGER_REPRESENTATION_ITEM('{item}',7)");
+    attribute(id, name, PART, &item)
+}
+
+/// The number a file states of a group is no attribute, and an attribute is no such number: one
+/// item never answers for both. With no `decomposition` a property that has the item and is an
+/// attribute by its association can be either, so nothing that depends on it matches or differs.
+#[test]
+fn the_number_of_a_group_is_no_attribute_too() {
+    let compared = |n, found| {
+        if n == found {
+            Outcome::Matches
+        } else {
+            off(n, found)
+        }
+    };
+    let may = not(Why::Attribute { entity: 401 });
+    let linked = associated(400, "g", 200);
+    for n in 0..=2 {
+        let alone = group(200, n);
+        let either = alone.clone() + &linked;
+        // With a member: #101, by the group's property and by its general one.
+        let member = either.clone() + &text(100, PART);
+        let by_own = member.clone() + &decomposes(240, 200, 101);
+        let by_general =
+            member + "#240=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#400,#100);\n";
+        // A second association, of the group's general property, tells for both.
+        let twice = by_general.clone() + &associated(410, "h", 200);
+        let twice_back =
+            by_general.replace("#400", "#420").replace("#401", "#421") + &associated(410, "h", 200);
+        assert_eq!(values(&alone), []);
+        let n_read = i64::try_from(n).unwrap();
+        assert_eq!(values(&either), [(210, Said::Integer(n_read))]);
+        for k in 0..=2 {
+            let k_of = |found| compared(k, found);
+            assert_eq!(
+                three(&(alone.clone() + &both(k))),
+                [k_of(0), k_of(0), compared(n, 0)]
+            );
+            let open = if k < 2 { may } else { off(2, 0) };
+            assert_eq!(three(&(either.clone() + &both(k))), [open, open, may]);
+            for entities in [&by_own, &by_general, &twice, &twice_back] {
+                assert_eq!(values(entities), [(103, Said::Text("x".into()))]);
+                assert_eq!(
+                    three(&(entities.clone() + &both(k))),
+                    [k_of(1), k_of(0), compared(n, 1)]
+                );
+            }
+        }
+    }
+}
+
+/// The other values of a group's property are attributes as before, and count for certain also
+/// where its number may be one; so does an attribute that has nothing to do with it.
+#[test]
+fn the_other_values_beside_the_number_of_a_group_count() {
+    let may = not(Why::Attribute { entity: 401 });
+    let counts = [("group user attributes", "1."), ("rank", "7.")];
+    let either = property(200, "g", PART, &counts) + &associated(400, "g", 200);
+    let rank = (211, Said::Integer(7));
+    assert_eq!(values(&either), [(210, Said::Integer(1)), rank.clone()]);
+    // Its member is on an occurrence, so in none of the part's numbers.
+    let grouped = either.clone() + &text(100, 44) + &decomposes(240, 200, 101);
+    let text_of_member = (103, Said::Text("x".into()));
+    assert_eq!(values(&grouped), [text_of_member, rank]);
+    let unrelated = group(200, 1) + &associated(400, "g", 200) + &whole(300, "n", "");
+    for (k, open, sure) in [
+        (0, off(0, 1), off(0, 1)),
+        (1, may, Outcome::Matches),
+        (2, may, off(2, 1)),
+        (3, off(3, 1), off(3, 1)),
+    ] {
+        for entities in [&either, &unrelated] {
+            let answers = three(&(entities.clone() + &both(k)));
+            assert_eq!(answers, [open, open, may]);
+        }
+        let answers = three(&(grouped.clone() + &both(k)));
+        assert_eq!(answers, [sure, sure, Outcome::Matches]);
+        let apart = group(200, 0) + &whole(300, "n", "") + &both(k);
+        assert_eq!(three(&apart), [sure, sure, Outcome::Matches]);
+    }
+}
+
+/// An attribute the user calls `group user attributes`, whose value has its name as many systems
+/// write it, is an attribute and no group.
+#[test]
+fn an_attribute_with_the_name_of_a_groups_number_is_one() {
+    let name = "group user attributes";
+    let entities = whole(300, name, name) + &both(1);
+    assert_eq!(values(&entities), [(303, Said::Integer(7))]);
+    let said = said(&report(&exchange(&entities)));
+    let on = On::Part(PART);
+    let right = Outcome::Matches;
+    assert_eq!(said, [(on, Of::Part, right), (on, Of::Integer, right)]);
+}
+
+/// The numbers stated of a part are no attributes of it where an association names their property
+/// too. What else is in it, or does not read as a number, is not lost.
+#[test]
+fn the_numbers_of_a_part_are_no_attributes_too() {
+    let link = associated(400, "attribute validation property", 900);
+    let entities = both(1) + &link;
+    let read = attributes::read(&exchange(&entities), &Limits::default());
+    assert_eq!(read.attributes, []);
+    let [left] = &*read.left_out else {
+        panic!("{read:?}")
+    };
+    assert_eq!(
+        (left.entity, left.reason),
+        (401, attributes::Reason::Validation)
+    );
+    let on = On::Part(PART);
+    assert_eq!(
+        said(&report(&exchange(&entities))),
+        [(on, Of::Part, off(1, 0)), (on, Of::Integer, off(1, 0))]
+    );
+    let number = "INTEGER_REPRESENTATION_ITEM('integer user attributes',1.)";
+    let blue = "DESCRIPTIVE_REPRESENTATION_ITEM('integer user attributes','blue')";
+    assert!(entities.contains(number));
+    let entities = entities.replace(number, blue);
+    assert_eq!(values(&entities), [(911, Said::Text("blue".into()))]);
+}
