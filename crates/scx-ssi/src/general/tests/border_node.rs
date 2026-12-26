@@ -68,6 +68,7 @@ fn count([a, b]: &[Side; 2], uv: [Point2; 2], point: Point3) -> usize {
         crossed: 0,
         owes: false,
         bend: None,
+        along: None,
     };
     let arms = arms_of([&a.0, &b.0], [&a.1, &b.1], &t, 1e-5).unwrap();
     assert_eq!(arms.len(), 4);

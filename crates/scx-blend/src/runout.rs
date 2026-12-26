@@ -3884,6 +3884,7 @@ mod tests {
             slight: false,
             owed: None,
             contact,
+            beside: None,
         };
         assert!(far.shown_short(&leave(Some(v[0]), None)));
         assert!(!far.shown_short(&leave(Some(v[1]), None)));

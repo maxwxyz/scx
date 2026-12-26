@@ -161,7 +161,8 @@ fn ring_sheet(
         tolerance,
         budget,
         cx.stop,
-        proofs,
+        // no round of a closed ring ends at a wall
+        proofs.into(),
         cx.promotes(),
     ) {
         Ok(p) => p,
@@ -200,6 +201,7 @@ fn ring_sheet(
             turned: &turned,
             balls: &[],
             proofs,
+            small_turns: crate::SmallTurns::Bend,
         };
         let (faces, of) = match crate::geom::chain_faces(
             body, &plan, chain, tolerance, fit, nets, budget, cx.stop,

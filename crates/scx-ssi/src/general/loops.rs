@@ -4456,6 +4456,7 @@ mod tests {
             crossed: 0,
             owes: false,
             bend: None,
+            along: None,
         }
     }
 

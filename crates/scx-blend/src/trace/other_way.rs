@@ -34,6 +34,7 @@ impl Leave {
             slight,
             owed,
             contact,
+            beside,
         } = *self;
         Self {
             rail: 1 - rail,
@@ -51,6 +52,7 @@ impl Leave {
             slight,
             owed,
             contact,
+            beside,
         }
     }
 }

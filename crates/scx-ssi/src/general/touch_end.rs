@@ -1561,6 +1561,7 @@ mod tests {
             crossed: 0,
             owes: false,
             bend: None,
+            along: None,
         };
         let alone = |r: f64| alone([&net, &flat], &t, r, RES).is_some();
         assert!(alone(1e-3) && alone(0.1));
@@ -1609,6 +1610,7 @@ mod tests {
             crossed: 0,
             owes: false,
             bend: None,
+            along: None,
         }
     }
 

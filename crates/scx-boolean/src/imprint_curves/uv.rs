@@ -1,4 +1,3 @@
-
 // Written for solidcorex. Apache-2.0.
 //! The uv route of [`imprint_curves`](super::imprint_curves) (`PF105`; the pin's
 //! `split_face_by_curves` through `merge_curves_on_surface`, which classifies each curve
