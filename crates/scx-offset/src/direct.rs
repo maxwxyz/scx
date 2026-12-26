@@ -837,17 +837,31 @@ pub struct Prepared<'a> {
     body: &'a Brep,
     faces: Vec<FaceId>,
     chamfers: Vec<FaceId>,
-    /// A refusal is kept only for a pick a motion may still build as a run of rounds
-    /// ([`with_round`]), and given where it does not.
+    /// A refusal is kept only where it [`waits`], for a pick a motion may still build as a run
+    /// of rounds ([`with_round`]), and given where it does not.
     turn: Result<Option<crate::blends::Turn>, OffsetError>,
     corner: Vec<FaceId>,
 }
 
-/// Read the selected faces and heal their recognised blends once.
+/// Whether [`prepare`] may leave `e` to the motion: a refusal of the geometry, or a case the
+/// ordinary route does not take. A stop, a spent allowance and a defect are answers of their own.
+const fn waits(e: &OffsetError) -> bool {
+    use scx_num::error::ErrorKind;
+    matches!(
+        e,
+        OffsetError::Local(_) | OffsetError::Reblend(_) | OffsetError::Unsupported(_)
+    ) && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+}
+
+/// Read the selected faces and heal their recognised blends once. Flats picked with a cylinder
+/// may be a flat and its round out of a run, which each motion takes off again by its own route;
+/// where that route does not take the pick, the heal made here is used.
 ///
 /// # Errors
 ///
-/// Fails on an invalid selection or a blend that cannot be taken off.
+/// Fails on an invalid selection, a stop, a spent allowance or a defect, and on a blend that
+/// cannot be taken off. For flats picked with a cylinder that last refusal is given by
+/// [`Prepared::apply`], where the motion cannot be built as such a run either.
 pub fn prepare<'a>(
     body: &'a Brep,
     faces: &[FaceId],
@@ -880,7 +894,17 @@ pub fn prepare_with_chamfers<'a>(
     } else {
         (Vec::new(), faces.to_vec())
     };
+    let before = cx.scratch.overruns();
     let turn = crate::blends::prepare_turn(body, &faces, chamfers, cx);
+    // A rail whose proof ran out of work reads as undecided, so its round as none, or as one a
+    // hair off tangent: neither is an answer about the body.
+    if cx.scratch.overruns() > before {
+        let spent = |e: &OffsetError| {
+            use scx_num::error::ErrorKind;
+            matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+        };
+        return Err(turn.err().filter(spent).unwrap_or(OffsetError::Exhausted));
+    }
     if let Some(&patch) = corner.first()
         && matches!(turn, Ok(None))
     {
@@ -890,13 +914,13 @@ pub fn prepare_with_chamfers<'a>(
     if let Err(e) = &turn
         && (!corner.is_empty()
             || !chamfers.is_empty()
-            || !matches!(
-                e,
-                OffsetError::Local(_) | OffsetError::Reblend(_) | OffsetError::Unsupported(_)
-            )
+            || !waits(e)
             || with_round(body, &faces, still).is_none())
     {
         return Err(e.clone());
+    }
+    if turn.is_err() && cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
     }
     Ok(Prepared {
         body,
@@ -908,11 +932,13 @@ pub fn prepare_with_chamfers<'a>(
 }
 
 impl Prepared<'_> {
-    /// Move the original selection, reusing the analysis and healed body.
+    /// Move the original selection, reusing the analysis and healed body where the pick is not
+    /// taken as a flat and its round out of a run.
     ///
     /// # Errors
     ///
-    /// As for [`move_faces`]. A failure leaves this preparation usable.
+    /// As for [`move_faces`], a refusal [`prepare`] left to the motion among them. A failure
+    /// leaves this preparation usable.
     pub fn apply(&self, by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
         if cx.stop.is_set() {
             return Err(OffsetError::Stopped);
@@ -1493,6 +1519,34 @@ fn writing_one_chart_and_finishing_the_draft_cost_two_steps() {
             assert!(matches!(result, Err(OffsetError::Exhausted)));
         }
     }
+}
+
+/// Behind a frame that is a refusal by its name, a stop, a spent allowance and a defect are still
+/// what they are: a preparation gives them, and leaves only a refusal to the motion.
+#[test]
+fn a_preparation_leaves_only_a_refusal_to_the_motion() {
+    use scx_blend::InsertError;
+    use scx_local::{LocalDefect, LocalError};
+    use scx_num::error::ErrorKind;
+
+    let face = FaceId::from_raw(0);
+    let edge = scx_brep::EdgeId::from_raw(0);
+    for (cause, kind) in [
+        (LocalError::Stopped, ErrorKind::Cancelled),
+        (LocalError::SeamProofExhausted(edge), ErrorKind::Exhausted),
+        (LocalError::Defect(LocalDefect::Boundary), ErrorKind::Defect),
+        (LocalRefusal::NoFaces.into(), ErrorKind::Refused),
+    ] {
+        let nested = InsertError::RimRemoval {
+            face,
+            cause: cause.clone(),
+        };
+        for e in [OffsetError::Local(cause), OffsetError::Reblend(nested)] {
+            assert_eq!(e.kind(), kind, "{e:?}");
+            assert_eq!(waits(&e), kind == ErrorKind::Refused, "{e:?}");
+        }
+    }
+    assert!(!waits(&OffsetError::Stopped) && !waits(&OffsetError::Exhausted));
 }
 
 /// The faces read up to the first sphere, and nothing more where there is none. Then one

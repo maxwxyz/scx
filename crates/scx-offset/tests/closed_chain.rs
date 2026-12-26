@@ -632,3 +632,38 @@ fn a_round_asked_from_a_far_origin_is_measured_where_it_lies() {
         }
     }
 }
+
+/// The lid is prepared for a drag with each round beside it, under a set stop and under every
+/// allowance short of the work: the preparation is stopped or out of work, never a refusal kept
+/// for the motion nor a pick read without its rounds. With the work it needs, the lid rises.
+#[test]
+fn a_drag_is_not_prepared_past_a_stop_or_a_spent_allowance() {
+    use scx_num::error::ErrorKind;
+    let doc = Document::default();
+    let b = three_sides(0., 4., &mut PlainCx::new().cx(&doc));
+    let lid = moved_with_round(&b, V::Z, 4., V::ZERO)[0].0;
+    let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    for id in b.faces().filter(round).map(scx_brep::Face::id) {
+        let pick = [lid, id];
+        let kind = |cx: &mut Cx<'_>| {
+            let made = scx_offset::direct::prepare(&b, &pick, cx);
+            made.err().map(|e| e.kind())
+        };
+        let mut free = PlainCx::new();
+        let ready = scx_offset::direct::prepare(&b, &pick, &mut free.cx(&doc)).unwrap();
+        let work = free.charged();
+        assert!(work > 0);
+        for limit in 0..work {
+            let got = kind(&mut PlainCx::with_budget(limit).cx(&doc));
+            assert_eq!(got, Some(ErrorKind::Exhausted), "{limit} of {work}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = kind(&mut PlainCx::new().cx_stopping(&doc, &stop));
+        assert_eq!(got, Some(ErrorKind::Cancelled));
+        let up = scx_local::Motion::Translate(V::Z * 0.2);
+        let done = ready.apply(up, &mut free.cx(&doc)).unwrap();
+        let more = volume(&done.body) - volume(&b);
+        assert!((more - 80.).abs() < 1e-6, "{more}");
+    }
+}
