@@ -69,10 +69,11 @@ fn half(b: &Brep, sign: f64) -> Vec<EdgeId> {
 }
 
 /// The layouts: both seams at the inner half's middle (they end together there), at the
-/// tangent points, and apart inside the halves (one inside the inner half, one inside the
-/// outer); and the pin's revolved tubes (PF2276), each a rectangle turned about its axis, their
+/// tangent points, apart inside the inner half, and one inside each half (B's inside the outer: a
+/// chamfer of both halves takes the outer first, which moves both seams, row `PF9400`); and the
+/// pin's revolved tubes (PF2276), each a rectangle turned about its axis, their
 /// seams in the rectangles' planes at the tangent points as the pin's test turns them.
-const LAYOUTS: [(&str, (Tube, [f64; 2])); 4] = [
+const LAYOUTS: [(&str, (Tube, [f64; 2])); 5] = [
     ("seams together", (Tube::Made, [0.0, 0.0])),
     (
         "seams at the tangent points",
@@ -80,6 +81,7 @@ const LAYOUTS: [(&str, (Tube, [f64; 2])); 4] = [
     ),
     ("seams apart", (Tube::Made, [0.5, -1.1])),
     ("revolved tubes", (Tube::Revolved, [FRAC_PI_2, -FRAC_PI_2])),
+    ("a seam in each half", (Tube::Made, [0.5, 2.0])),
 ];
 
 /// The halves asked: inner (concave), outer (convex), both in one ask; as `truth_halves`
@@ -386,6 +388,17 @@ fn rounds_and_deletes(layout: usize) {
             assert!((v - t).abs() < 1e-7, "{at}: volume {v} against {t}");
         }
     }
+}
+
+/// Row `PF9400`: refused before, the outer half's chamfer having joined the inner's two pieces.
+#[test]
+fn a_half_chamfers_as_one_face_with_a_seam_in_each_half() {
+    chamfers_as_one_face(4);
+}
+
+#[test]
+fn a_half_rounds_as_one_face_and_deletes_with_a_seam_in_each_half() {
+    rounds_and_deletes(4);
 }
 
 #[test]

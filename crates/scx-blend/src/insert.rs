@@ -6299,7 +6299,7 @@ fn full_round_in_turns(
         .flat_map(|(_, edges)| edges.iter().copied())
         .filter(|e| !caps.contains(e))
         .collect();
-    let mut rules = turn_rules(&asked_again, None, opts);
+    let mut rules = turn_rules(&asked_again, body, None, opts);
     if !opts.edge_turns.is_empty() {
         let (turn, group) = rules
             .iter()
@@ -6555,7 +6555,7 @@ fn intersect_turns(
     for turn in &passes.turns {
         let edges: Vec<EdgeId> = turn.iter().flat_map(|a| a.edges.clone()).collect();
         let own = BlendOptions {
-            edge_turns: turn_rules(&edges, None, opts),
+            edge_turns: turn_rules(&edges, body, None, opts),
             ..opts.clone()
         };
         let mut pass = cx.metered(budget, |cx| {
@@ -6612,11 +6612,14 @@ fn intersect_turns(
 
 /// The edges the edits `before` left of `e` in place of it: its pieces where it is split, or
 /// the edges made again, shortened, from it alone where it is taken out (a chamfer of an
-/// earlier turn passing over its end: pin #3184's top chamfers at 3); none where it is kept,
-/// or gone.
-fn pieces_of(e: EdgeId, before: &Changes) -> Vec<EdgeId> {
+/// earlier turn passing over its end: pin #3184's top chamfers at 3), or the edge it is one of
+/// with others of `asked` ([`joined`]); none where it is kept, or gone.
+fn pieces_of(e: EdgeId, asked: &[EdgeId], before: &Changes) -> Vec<EdgeId> {
     if let Some(s) = before.edges.split_of(e) {
         return s.pieces.clone();
+    }
+    if let Some(one) = joined(e, asked, before) {
+        return vec![one];
     }
     if !before.edges.removed.contains(&e) {
         return Vec::new();
@@ -6627,20 +6630,36 @@ fn pieces_of(e: EdgeId, before: &Changes) -> Vec<EdgeId> {
         .collect()
 }
 
+/// The one edge the edits `before` made of `e` and others, where every one of them is in `asked`
+/// (row `PF9400`): an earlier turn moves a face's seam off the vertex two asked edges meet at, and
+/// joins them. `None` where one of them was not asked, for the later turn to refuse `e` by name
+/// rather than blend an edge nobody asked, and where the joined edge is split again.
+fn joined(e: EdgeId, asked: &[EdgeId], before: &Changes) -> Option<EdgeId> {
+    let edges = &before.edges;
+    let m = (edges.merged.iter())
+        .find(|m| !m.absorbed.is_empty() && (m.survivor == e || m.absorbed.contains(&e)))?;
+    let all = asked.contains(&m.survivor) && m.absorbed.iter().all(|x| asked.contains(x));
+    (all && edges.split_of(m.survivor).is_none()).then_some(m.survivor)
+}
+
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
 /// edge kept is itself, an edge split is its pieces, an edge taken out and made again from it
-/// alone is the edges made, and a chamfer's first face is, for each
+/// alone is the edges made, asked edges joined are the one edge they are, asked once
+/// ([`joined`]), and a chamfer's first face is, for each
 /// edge, the piece of it that edge bounds, so `ask` is one ask for each such piece. An edge or
 /// a first face that is gone is asked as it was, for the blend to refuse by name.
 fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
     let mut out: Vec<BlendAsk> = Vec::new();
     let mut pieces: Vec<EdgeId> = Vec::new();
     for &e in &ask.edges {
-        let now = pieces_of(e, before);
+        let mut now = pieces_of(e, &ask.edges, before);
         if now.is_empty() {
-            pieces.push(e);
-        } else {
-            pieces.extend(now);
+            now.push(e);
+        }
+        for x in now {
+            if !pieces.contains(&x) {
+                pieces.push(x);
+            }
         }
     }
     for &edge in &pieces {
@@ -7290,10 +7309,15 @@ fn in_turns(
             {
                 return Ok(None);
             }
-            rules.extend(turn_rules(&a.edges, changes.as_ref(), opts));
+            rules.extend(turn_rules(
+                &a.edges,
+                body,
+                changes.as_ref().map(|c| (c, &at)),
+                opts,
+            ));
             if let Some(before) = &changes {
                 for &e in &a.edges {
-                    of.extend(pieces_of(e, before).into_iter().map(|x| (x, e)));
+                    of.extend(pieces_of(e, &a.edges, before).into_iter().map(|x| (x, e)));
                 }
             }
             places.extend(now.iter().map(|_| place(a)));
@@ -7378,7 +7402,7 @@ fn in_turns(
 /// edits `before`.
 fn as_asked(w: &mut Warning, body: &Brep, before: &Changes) {
     let of = |x: EdgeId| {
-        let first = |b: &scx_brep::Edge| pieces_of(b.id(), before).contains(&x);
+        let first = |b: &scx_brep::Edge| pieces_of(b.id(), &[], before).contains(&x);
         if body.edge(x).is_some() {
             return x;
         }
@@ -7453,16 +7477,37 @@ fn ends_now(
 
 /// The turn rules ([`EdgeTurn`]) `opts` asks of `edges`, each on the edges the edits `before`
 /// made of its edge: the edge itself where it is kept, each of its pieces where it is split
-/// (the pin carries its `Picked` tag, and the rule with it, to every piece). A rule of an edge
+/// (the pin carries its `Picked` tag, and the rule with it, to every piece), the joined edge where it
+/// is joined with others, there only at an end the two share, as [`crate::seam_pieces`] carries a
+/// rule through its own joins. `before` comes with the body it left of `body`. A rule of an edge
 /// none of `edges` is dropped: a turn takes only its own edges' rules (the pin's
 /// `turns_for_at`).
-fn turn_rules(edges: &[EdgeId], before: Option<&Changes>, opts: &BlendOptions) -> Vec<EdgeTurn> {
+fn turn_rules(
+    edges: &[EdgeId],
+    body: &Brep,
+    before: Option<(&Changes, &Brep)>,
+    opts: &BlendOptions,
+) -> Vec<EdgeTurn> {
     let mut rules = Vec::new();
     for &e in edges {
+        let asked = opts.edge_turns.iter().filter(|t| t.edge == e);
+        let one = before.and_then(|(b, at)| Some((b, at.edge(joined(e, edges, b)?)?)));
+        if let (Some((b, now)), Some(was)) = (one, body.edge(e)) {
+            for t in asked {
+                let ends = (was.ends().into_iter()).filter(|&v| t.vertex.is_none_or(|x| x == v));
+                for v in ends.flat_map(|v| b.vertices.kept(v)) {
+                    if now.ends().contains(&v) {
+                        let (edge, vertex) = (now.id(), Some(v));
+                        rules.push(EdgeTurn { edge, vertex, ..*t });
+                    }
+                }
+            }
+            continue;
+        }
         let pieces = before
-            .and_then(|b| b.edges.split_of(e))
+            .and_then(|(b, _)| b.edges.split_of(e))
             .map_or_else(|| core::slice::from_ref(&e), |s| s.pieces.as_slice());
-        for t in opts.edge_turns.iter().filter(|t| t.edge == e) {
+        for t in asked {
             rules.extend(pieces.iter().map(|&edge| EdgeTurn { edge, ..*t }));
         }
     }

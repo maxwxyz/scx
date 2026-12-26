@@ -14,8 +14,10 @@
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, Size, TurnChoice, blend_with};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeTurn, Size, TurnChoice, blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
@@ -171,4 +173,70 @@ fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face_up_to_where_it_narro
     }
     assert!(seen > 10, "{seen} points on the rail on A");
     assert!(far > 2.45, "the rail's farthest point {far} from the joint");
+}
+
+/// What a chamfer held along both tubes adds on the capture's inner half and takes off its outer
+/// one: size, inner, outer. Each station's region between the two sections and the chord (area `A`
+/// and first moment `M` about the joint, the sections stepped by fourth-order Runge-Kutta along
+/// their length), swept along the joint by Pappus-Guldin, `int |P'| (A - kappa N . M) dphi` by
+/// Gauss-Legendre on either side of where the inner half starts to narrow (1.561957607,
+/// 1.526616539 and 1.464929181 of the joint's angle from its middle); the inner half's foot is
+/// limited to the tube's ruling at `y = +-40` past there, the outer's nowhere. 400 and 800 steps,
+/// extrapolated (they differ by 1.4e-7 of the value at most).
+const HALVES: [(f64, f64, f64); 3] = [
+    (0.5, 13.313_134_433, 13.353_258_734),
+    (2.5, 330.838_043_108, 335.657_651_860),
+    (6.0, 1_886.230_609_860, 1_948.089_279_240),
+];
+
+/// Row `PF9400`: one chamfer of all four of the joint's edges, both halves, is what each half's
+/// alone adds and takes off, proved and sampled, with a turn rule on each edge or none. Tube A's seam
+/// ends inside the inner half and B's inside the outer. The outer half goes first and moves both, so
+/// the inner half's two edges are one by its turn: its ask named the one that was gone, and
+/// was refused.
+#[test]
+fn both_halves_of_solidcrafts_elbow_chamfer_in_one_ask() {
+    let doc = Document::default();
+    let elbow = body();
+    let edges: Vec<_> = [14, 20, 19, 16].map(EdgeId::from_raw).to_vec();
+    let ruled = |&edge| EdgeTurn::new(edge, TurnChoice::Auto, 0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        for (d, adds, takes) in HALVES {
+            // the rules once: they change nothing here but how they are carried
+            let mut rules = vec![Vec::new()];
+            if d == 2.5 && proofs == Proofs::Sample {
+                rules.push(edges.iter().map(ruled).collect());
+            }
+            for edge_turns in rules {
+                let what = format!("{proofs:?}, {d}, {} rules", edge_turns.len());
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+                    section: Section::Chord,
+                };
+                let opts = BlendOptions {
+                    edge_turns,
+                    ..BlendOptions::default()
+                };
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = blend_with(&elbow, &[ask], &opts, &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let report = scx_check::check(&done.done.body, &mut cx, Scope::Full).unwrap();
+                assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+                assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+                let v = volume(&done.done.body) - volume(&elbow);
+                assert!(
+                    (v - (adds - takes)).abs() < TAPER_REL * (adds + takes),
+                    "{what}: added {v} against {adds} - {takes}"
+                );
+                // each made face is of an edge that was asked
+                assert!(
+                    done.made.iter().all(|m| edges.contains(&m.edge())),
+                    "{what}"
+                );
+            }
+        }
+    }
 }
