@@ -78,8 +78,8 @@ fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
     };
     let mut sum = 0.0;
     for (r, side) in [(balls[0], 1.0), (balls[1], -1.0)] {
-        let x = ((a + r).powi(2) - (b + r).powi(2) + d * d) / (2.0 * d);
-        let y = ((a + r).powi(2) - x * x).sqrt();
+        let x = (fmath::powi(a + r, 2) - fmath::powi(b + r, 2) + d * d) / (2.0 * d);
+        let y = (fmath::powi(a + r, 2) - x * x).sqrt();
         // the triangle, from the first centre out
         sum += twice(&|u, v| f(u * (d + v * (x - d)), side * u * v * y) * u * d * y);
         // the sectors, each from the one side of the triangle to the other
@@ -471,7 +471,7 @@ fn seams_anywhere() {
 /// The height of the ball of radius `r` about `at` over `(x, y)`: its upper half or its lower.
 fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
     move |x, y| {
-        let h = (r * r - (x - at[0]).powi(2) - (y - at[1]).powi(2)).sqrt();
+        let h = (r * r - fmath::powi(x - at[0], 2) - fmath::powi(y - at[1], 2)).sqrt();
         at[2] + if upper { h } else { -h }
     }
 }
