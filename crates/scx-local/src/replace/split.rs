@@ -222,6 +222,22 @@ impl Work<'_, '_> {
         if n == 6 {
             return self.coplanar_corner(v, old, &faces, &edges, &round);
         }
+        // An end that leaves its corner to stop on the face behind it: no split of the corner
+        // uncovers that face (row PF9536).
+        for (&f, to) in &self.new {
+            if let (Some(face), Surface::Plane(to)) = (body.face(f), to)
+                && faces.contains(&f)
+                && crate::corner_stop::uncovers_the_next(
+                    body,
+                    face,
+                    to,
+                    |w| self.new.contains_key(&w),
+                    self.tol,
+                )
+            {
+                return Ok(None);
+            }
+        }
         let at = |i: usize| faces.get(i % 4).copied().ok_or_else(|| absent(v.into()));
         let edge = |i: usize| edges.get(i % 4).copied().ok_or_else(|| absent(v.into()));
         // Each face's new surface.

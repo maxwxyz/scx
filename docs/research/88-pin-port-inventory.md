@@ -167888,3 +167888,20 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9536 as built (12-26): the end of a blend moved off its flat stops on the bar
+
+- A round bar with a flat, an arc of its end chamfered up to the flat: the chamfer ends there in a small plane on a radius. Moved along the bevel, away from it, that plane leaves the corner where the flat ends. The flat and the
+  cone were run on to meet it past the barrel: a corner at radius 11.087 on a bar of 11 at 0.5, Full clean, no warning. A round at the mouth of a hole with a flat did the same; the other blends were refused.
+- **The rule**: the wall stops at the corner, as it does over all the rest of the bar's length. Past it there is only the cylinder, so the end stops on the cylinder and a strip of it shows, down to the cap. Nothing else fits: every other face keeps its
+  surface and no face is made. The same holds for a round, at a boss's foot (the end goes into the fill) and at a hole's mouth, and where the end is not on a radius.
+- **How** (`direct/blend_end.rs`): the end has three neighbours, a cone or torus, a cap square to its axis and a wall along it; at the corner the wall goes on beside a cylinder of that axis; both rails of the blend go on past the new place, over a seam too. What lies between the two
+  places of the end is one straight prism (two planes, two circles), joined or cut like the bevel strip of `step_bevel.rs`. `move_faces`, `replace_faces` and `offset_faces` share it.
+- **What cannot be built is refused** (`corner_stop.rs`): where a plane face leaves a corner past which another face than its wall stands behind it, neither the swept space nor the split of the corner runs the wall on. A wall that moves too is left alone (a shell of a pad cut by a slot), and so is a round one that bulges on past the corner. So the strict local move, spline faces, and a hole
+  in the way are refused by name.
+- The strip's test for faces in the way read a curved face as in the way always. It reads its range along the strip's own directions now, so a part that is turned or has other curved faces is built. The older bevel strip gains by it too.
+- Measured against main's code, the same moves on both, each built body checked in full and against an integral of our own (bars of 3, 11 and 40, cuts of 0.1 to 1, moves of 1e-6 to 2.5, three blends, bar, foot and hole, six places, 100 times larger, ends off the radius, by `move_faces`, `offset_faces`,
+  `replace_faces` and the local move): 743 that were wrong without a word and 2 that were not clean are right, 899 that were refused are built, and all 116 that were right are. The volumes agree within 3e-10. 31 wrong ones are refused by name (spline faces, the local move). Still refused: a move past the axis of a bar of 3.
+- **A notch in a block has the same fault**: a plane notch whose slanted end stands at the block's corner, moved out along the block, ran the wall on past the block (184 of 192 moves wrong on main, direct and local). All are refused by name now. Built is still open, and so is the offset of such an end so far in that it is used up (12 wrong, as on main).
+- **The way back** from the strip to the corner is refused in most cases (`EdgeVanishes`), as it was from the lip.
+- Tests: scx-offset `direct/blend_end.rs`, three. sampled: none. retries: none. slow-downs: one look at a single picked face with three edges before a face offset, and a walk round such an end in a direct move; not measured.

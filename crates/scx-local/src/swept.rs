@@ -328,6 +328,10 @@ fn space(
     if least * most <= 0.0 || least.abs().min(most.abs()) <= zone {
         return Ok(None);
     }
+    // Its side beside the wall at a corner would run that wall on past the part (row PF9536).
+    if crate::corner_stop::uncovers_the_next(body, face, q, |_| false, zone) {
+        return Ok(None);
+    }
     // The cap goes on the plane asked for (or landed on); only a plane that is the extrusion's
     // own end to rounding is left as made.
     let level = same_way(p.frame().z().as_vec(), q.frame().z().as_vec())
