@@ -163,8 +163,8 @@ fn between_arcs() -> (Brep, EdgeId, f64) {
 }
 
 /// Where the ball was read at sections, the body and the report say so in both modes; on the
-/// prism's own faces the arc is proved cleared, and nothing is owed. What a failed trial swallowed
-/// is owed beside that, by itself.
+/// prism's own faces the arc is proved cleared, and no section is owed. That the ball on the two
+/// faces asked was not solved, so that the faces beyond were tried, is owed by itself.
 #[test]
 fn a_roll_read_at_sections_is_owed_and_a_proved_one_is_not() {
     let prism = prism();
@@ -193,13 +193,14 @@ fn a_roll_read_at_sections_is_owed_and_a_proved_one_is_not() {
                     "{what}: {noted:?}"
                 );
                 assert_eq!(warned(Owed::RollSections), sampled, "{what}");
-                let retried = noted.contains(&Owed::PinRetry);
-                assert!(name == "two arcs" || !retried, "{what}: {noted:?}");
-                // a trial on one side alone was not solved, and left the choice to the two
-                assert!(
-                    name != "two arcs" || r > 5.0 || retried,
+                // at 4.5 the ball on the two faces asked is not solved, at 8 there is none
+                let unsolved = r < 5.0;
+                assert_eq!(
+                    noted.contains(&Owed::PinRetry),
+                    unsolved,
                     "{what}: {noted:?}"
                 );
+                assert_eq!(warned(Owed::PinRetry), unsolved, "{what}");
             }
         }
     }

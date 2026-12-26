@@ -167045,7 +167045,8 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   a turn, from a plane tangent to it to the asked edge on another plane, the axis along both lines and in both planes. Every other
   roll owes `Owed::RollSections`, and the body and the report say so. Before, the plan dropped that mark for every roll-over read at
   sections; one corpus row says it now (`pt-a424ae5842aa9378#0`, the pin's volume to 1e-12). What a trial's reads swallowed is owed
-  apart (`Owed::PinRetry`), a failed trial's too.
+  apart (`Owed::PinRetry`), a failed trial's too, and so is a middle on the two faces asked that was not solved (r 4.5 here; at 8 it
+  is decided that no ball touches both, and nothing is owed for it).
   A far edge that ends on the asked edge is left out: the sections do not cross the face to reach it. (The rim of a corner round, the
   round as large as the corner: the ball stands still there, and rolling it lost eight corpus builds under Sample.)
 - **The size named.** A size named has been built, but `TooLarge` said "it builds up to" it and `IntoThePart` "the largest size that

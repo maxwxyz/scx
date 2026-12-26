@@ -246,6 +246,11 @@ pub(crate) fn decide(
             )?;
             if let Some(u) = past.owing(&mut out.retried) {
                 u.taken(&mut out);
+                // the faces beyond were tried because the pair asked was not solved, which the
+                // ball found there does not settle
+                if unsolved {
+                    out.retried = Some(Owed::PinRetry);
+                }
                 return Ok(out);
             }
             if !unsolved {
