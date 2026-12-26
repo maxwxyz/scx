@@ -10455,7 +10455,8 @@ fn chamfer_bands_meet(
 ///   trim decides: run out where it refuses that leave at its rounds or end cuts
 ///   ([`crate::crease::beyond_refused`]: an end cut with a gap at an uneven turn, or one that
 ///   would run on past the end face);
-/// - on the routed path with no setback corner, the roll's refusal is that leave's: run out.
+/// - on the routed path, the roll's refusal is that leave's, also beside a setback corner elsewhere
+///   (row `PF8811`): run out.
 ///
 /// `false` everywhere else, where `once` decides as before: a round off its face rolled
 /// first, an unsupported corner, a corner refusal, a closed round at a tangent cliff.
@@ -10522,18 +10523,23 @@ fn runs_out_first(
     if !plane {
         return Ok(false);
     }
-    // the routed path: its setback corners' fills come first, and a refusal at a plane turn is
-    // named by the corner. An end on two end faces (`two`) always takes this path, whose roll
-    // refuses the leave all the same, so it runs out there too, whichever chain that end is of
-    // (row PF6638: a wall's foot rounded with a rib's, the rib's notch such an end)
+    // the routed path: a refusal at a plane turn is named by the corner. An end on two end faces
+    // (`two`) always takes this path, whose roll refuses the leave all the same, so it runs out
+    // there too, whichever chain that end is of (row PF6638: a wall's foot rounded with a rib's, the rib's notch such an end)
     let plane = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
         *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
             && crate::turn::plane_turn(body, plan, c)
     });
-    Ok(!plane
-        && !routes
-            .iter()
-            .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. })))
+    Ok(!plane)
+}
+
+/// Whether `o` is a leave past its planar end face that the analytic roll does not pass over
+/// ([`runs_out_first`]).
+fn refused_beyond(body: &Brep, plan: &Plan, asks: &[BlendAsk], o: &Overflow) -> bool {
+    matches!(*o, Overflow::Leaves { chain, run, leave }
+        if plan.beyond(chain, run, &leave)
+            && !crate::overflow::past_cap(body, plan, chain, run, &leave)
+            && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave))
 }
 
 /// Whether `e` is the crease's refusal of a chamfer off its face whose links are not lines
@@ -12152,6 +12158,30 @@ fn blend_metered(
         && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
     {
         return Ok(done);
+    }
+    // a blend wider than the bevel its edge ends on, beside a corner the crease trim does not
+    // cut (row PF8811): the part filled out to the bevel's foot, all of it blended there, the
+    // fill cut away again; decided from the plan, its corners and the sections
+    // perf: PF8811: on a plan with such a corner or a concave chain, the read of PF8133 at its
+    // ends; where an end is capped, at least three Booleans an end and a second plan
+    let noted = cx.scratch.charged();
+    let past = if earlier.faces.is_empty() && earlier.ends.is_empty() {
+        crate::past_opening::past_bevel::carried(body, &plan, asks, &routes, opts, cx, budget)
+    } else {
+        // a later pass's plan reads the faces of the one before, which the filled part's would not
+        Ok(crate::past_opening::past_bevel::Past::Not)
+    };
+    *in_scratch += cx.scratch.charged().saturating_sub(noted);
+    match past? {
+        crate::past_opening::past_bevel::Past::Not => {}
+        crate::past_opening::past_bevel::Past::Nets { edge, face } => {
+            if let Some(on_planes) = crate::flat::run_out_flats(body, edge, face, budget, cx)?
+                && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
+            {
+                return Ok(done);
+            }
+        }
+        crate::past_opening::past_bevel::Past::Made(done) => return Ok(*done),
     }
     // the corner Roll-over at a cusp (row PF22, pin #23442) or a ledge (row PF901, pin #10876):
     // a convex and a concave round the routed path refuses at their corner, built in two
@@ -14682,12 +14712,29 @@ fn passes(
         // perf: the decision reads the leave's rounds and end cuts once more, and a plan that
         // runs out is made twice (PF1204)
         let ran_out = if runs_out_first(body, plan, asks, routes, opts, budget, cx)? {
+            let these: Vec<Overflow>;
+            // beside a setback corner only the leaves the roll refuses, as it refused the first
+            // (row PF8811): one it passes over ends as it did
+            let ends = if routes
+                .iter()
+                .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. }))
+            {
+                these = plan
+                    .overflows()
+                    .iter()
+                    .filter(|o| refused_beyond(body, plan, asks, o))
+                    .copied()
+                    .collect();
+                crate::plan::RunOut::These(&these)
+            } else {
+                crate::plan::RunOut::Every
+            };
             let plan = crate::plan::plan_run_out(
                 body,
                 asks,
                 tolerance,
                 plan,
-                crate::plan::RunOut::Every,
+                ends,
                 budget,
                 cx.stop,
                 opts.reads(cx.settings.proofs),
