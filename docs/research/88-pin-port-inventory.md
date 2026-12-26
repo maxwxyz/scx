@@ -168357,3 +168357,19 @@ A rational curve's control hulls (`scx-curve` `hull.rs`: the point's box, the fi
 - **What it reached.** On a rational curve moved by repeated scaling: every bound built on an interval jet of it. Read, not shown by a case: curve against curve distances and extremes (`pair.rs`), the gap searches, shape checks and property searches, blend spines, stations and rails, crossings of a curve with a net, and the jets and boxes of walls swept from it. A curve built once was covered in all that was searched.
 - **Not cured, listed.** The area of a rational curve (`area.rs`) allows for the rounding of its moved points and not for the stored ones'. `NurbsCurve::derivs` in `f64` reads the control points.
 - `controls_stored`, the inversion's own reader of the stored numerators, is the same function now and is gone.
+## PF9237 as built (2026-12-25): two reads of a net's own seam that PF7311 and PF7559 made wrong
+
+A closed net that records no period has a seam since those rows. Two form twins of rounds were lost by it, each for a reason of its own.
+
+- **A loop that starts on the net's seam.** `room::swallowed` asks whether a loop the blend does not bound still lies in the face. With the
+  seam's edges passed over it asks the rim's first point, `u = -2e-14` where the net begins at 0. A point before a bounded domain's start
+  lies in no region of the face, so the rim was "left outside" and the round refused `Consumed`. The point is now held in the wall's
+  domain (`UvDomain::held`, which the drop trace had as its own): a face's loops leave it by rounding alone.
+- **A seam beside an edge, on the other side of it.** `trace::seam_beside` unrolls a net where its seam comes within the round's setback
+  of the edge, so that the rail can cross it. A pocket's opening parts a wall's seam too: the piece left ends beside the opening's upright
+  edge, on the opening's side, and the rail lies on the other. The wall unrolled for it no longer stood for the cylinder it is, and a pair
+  of faces stayed undecided. A part of the seam past an end of the edge and on the side away from the face (`trace::off_ends`) is now left out.
+- The seam PF7311 is about, a ball's across a corner's rail, lies on the face's side and is unrolled as before (`sphere_box_seam_exit`).
+- The pin builds both; it turns a cylinder's seam out of the band (`turn_seam`) where scx unrolls the net.
+- The pin's swept-cut test at two placements with the seam in the window ("0, 0" and "0, 5") still refuses `PastFace` at 0.25 on the net, as before PF7311.
+- sampled: none. retries: none. slow-downs: beside such a seam, its curve is enclosed up to 41 times against the two ends' planes; not measured.

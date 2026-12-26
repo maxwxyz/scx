@@ -6646,7 +6646,7 @@ fn run<R: Reach>(
         });
     let seam_face = seam_cut.map(|c| c.0);
     let seam_near = match seam_face {
-        None => seam_beside(body, e, reading.faces, d_hi, stop)?,
+        None => seam_beside(body, e, reading.faces, [d_hi, tol], stop)?,
         Some(_) => None,
     };
     // the edge's ends its run goes on past (row PF1602)
@@ -13183,16 +13183,21 @@ fn seam_at_joint(
 /// `e` there may meet the cut, where a net not unrolled ends: the rail stopped at it, and no seam
 /// crossed it. A seam at an end of `e` is read by [`seam_at_joint`] and [`seam_at_turn`].
 ///
+/// The seam's part past an end of `e` on the side away from the face is left out ([`off_ends`], row
+/// `PF9237`): the rail, and its run past the end, lie on the face's side. It is the pocket's own
+/// opening that parts the seam there, and `e`'s wall unrolled for it no longer stood for the
+/// cylinder it is, so its round was not known to touch the wall along its rail.
+///
 /// # Errors
 ///
 /// [`TraceError::Stopped`].
-// perf: only on such a net with a seam elsewhere in the edge's loop: one search that the two
-// curves stay apart
+// perf: only on such a net with a seam elsewhere in the edge's loop: the seam read against the
+// planes of the edge's two ends, and a search for each part left that the two curves stay apart
 fn seam_beside(
     body: &Brep,
     e: &LinkEdge<'_>,
     faces: [FaceId; 2],
-    far: f64,
+    [far, tol]: [f64; 2],
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     let own = e.ends(body)?;
@@ -13218,9 +13223,16 @@ fn seam_beside(
         };
         for lp in face.loops() {
             let of = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count();
-            if e.edges().iter().all(|&x| of(x) == 0) {
+            let Some(u) = lp.uses().find(|u| e.covers(u.record().edge)) else {
                 continue;
-            }
+            };
+            // an edge parted at the support's seam ends on two uses: its seam is kept whole
+            let [first, last] = e.edges();
+            let past = if first == last {
+                past_ends(face.surface(), &u, (curve, interval))
+            } else {
+                Vec::new()
+            };
             for x in lp.uses().map(|u| u.record().edge) {
                 let Some(seam) = body.edge(x).filter(|s| {
                     !e.covers(x) && of(x) == 2 && !s.ends().iter().any(|v| own.contains(v))
@@ -13234,9 +13246,12 @@ fn seam_beside(
                 else {
                     continue;
                 };
-                let apart = curve
-                    .proved_apart(interval, cut, *run, Length::from_mm(far), stop)
-                    .map_err(|_| TraceError::Stopped)?;
+                let mut apart = true;
+                for part in off_ends(&past, (cut, *run), tol) {
+                    apart &= curve
+                        .proved_apart(interval, cut, part, Length::from_mm(far), stop)
+                        .map_err(|_| TraceError::Stopped)?;
+                }
                 // a crease at the cut is an edge of the body: no rail runs on across it
                 if !apart && unroll::one_plane_at_cut(n, axis) {
                     return Ok(Some(f));
@@ -13245,6 +13260,82 @@ fn seam_beside(
         }
     }
     Ok(None)
+}
+
+/// Each end of `e`, used by the face of `surface` as `u`, that is a vertex of its own: its point,
+/// the edge's direction on past it, and the direction into the face there, square to it.
+fn past_ends(
+    surface: &Surface,
+    u: &scx_brep::Use<'_>,
+    (curve, on): (&Curve, Extent1d),
+) -> Vec<[Vec3; 3]> {
+    let scx_brep::UseGeom::Pcurve {
+        curve: pc,
+        interval,
+    } = &u.record().geom
+    else {
+        return Vec::new();
+    };
+    if u.start().id() == u.end().id() {
+        return Vec::new();
+    }
+    // the loop's way along the edge, the face on its left
+    let run = u.record().sense.sign();
+    [
+        (on.min(), interval.min(), Approach::Above, -1.0),
+        (on.max(), interval.max(), Approach::Below, 1.0),
+    ]
+    .into_iter()
+    .filter_map(|(t, s, side, way)| {
+        let jet = curve.jet::<1>(t, side);
+        let along = Vec3::from(jet.d[0].normalized()?);
+        let n = surface.normal(pc.point(s), [Approach::Above; 2])?.as_vec();
+        let into = n.cross(along * run);
+        Some([jet.point - Point3::ORIGIN, along * way, into])
+    })
+    .collect()
+}
+
+/// The halvings of a seam read against the planes of an edge's ends ([`off_ends`]): to a
+/// millionth of it.
+const SEAM_HALVINGS: u32 = 20;
+
+/// The parts of the curve `cut` not proved to lie past one of an edge's `ends` ([`past_ends`], to
+/// the tolerance `tol` along the edge) on the side of it away from the face. A part not told after
+/// [`SEAM_HALVINGS`] halvings is left in.
+fn off_ends(ends: &[[Vec3; 3]], (cut, over): (&Curve, Extent1d), tol: f64) -> Vec<Extent1d> {
+    let off = |(a, b): (f64, f64)| {
+        let q = cut.enclose_over(a, b);
+        ends.iter().any(|[p, out, into]| {
+            let along = |d: &Vec3| {
+                (q.x - Ivl::from(p.x)) * Ivl::from(d.x)
+                    + (q.y - Ivl::from(p.y)) * Ivl::from(d.y)
+                    + (q.z - Ivl::from(p.z)) * Ivl::from(d.z)
+            };
+            along(out).lo > -tol && along(into).hi < 0.0
+        })
+    };
+    let point_off = |t: f64| {
+        let q = cut.point(t) - Point3::ORIGIN;
+        ends.iter()
+            .any(|[p, out, into]| (q - *p).dot(*out) > -tol && (q - *p).dot(*into) < 0.0)
+    };
+    let mut open = vec![(over.min(), over.max(), 0_u32)];
+    let mut left: Vec<Extent1d> = Vec::new();
+    while let Some((a, b, depth)) = open.pop() {
+        if off((a, b)) {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        // a part whose ends and middle are all to be kept is kept whole
+        if [a, m, b].iter().all(|&t| !point_off(t)) || depth == SEAM_HALVINGS || !(a < m && m < b) {
+            left.extend(Extent1d::new(a, b));
+            continue;
+        }
+        open.push((m, b, depth + 1));
+        open.push((a, m, depth + 1));
+    }
+    left
 }
 
 /// The axis the closed edge `e` runs once round face `f`'s net along: the one its pcurve's ends
