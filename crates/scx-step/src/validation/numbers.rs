@@ -8,7 +8,8 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
 use super::attributes::{AttributeCount, NAME};
-use super::{count, item_name, named};
+use super::outcome::Kind;
+use super::{Unread, count, item_name, named};
 use crate::attributes::filled;
 
 /// What an item of a property is.
@@ -26,6 +27,9 @@ pub(crate) enum Says {
 /// The names and links of a file's properties that tell its numbers of attributes from values.
 #[derive(Default)]
 pub(crate) struct Numbers {
+    /// The entities with the name of a number of attributes (`REPRESENTATION_ITEM.name`), and which
+    /// it is. Each name is looked through once, however long it is and however many share it.
+    named: BTreeMap<u64, AttributeCount>,
     /// The properties, general or of an element, that decompose into others; and with them the
     /// properties an association gives such a general one.
     groups: BTreeSet<u64>,
@@ -64,6 +68,9 @@ pub(crate) fn decomposition(e: &Instance) -> Option<(u64, u64)> {
 impl Gathered {
     /// Takes in entity `#id`.
     pub(crate) fn add(&mut self, id: u64, e: &Instance) {
+        if let Some(of) = AttributeCount::of(item_name(e)) {
+            self.out.named.insert(id, of);
+        }
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         let name = if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
             if let Some(own) = at(p, 3) {
@@ -152,6 +159,31 @@ impl Numbers {
         self.associated.get(&id).copied()
     }
 
+    /// The number of attributes that item `#item` has the name of.
+    pub(super) fn count_of(&self, item: u64) -> Option<AttributeCount> {
+        self.named.get(&item).copied()
+    }
+
+    /// The items with the name of number `of`.
+    pub(super) fn items_of(&self, of: AttributeCount) -> impl Iterator<Item = u64> {
+        let named = self.named.iter();
+        named.filter(move |(_, is)| **is == of).map(|(&id, _)| id)
+    }
+
+    /// The number of attributes item `#item` states.
+    pub(super) fn stated<'e>(
+        &self,
+        ex: &'e Exchange,
+        item: u64,
+    ) -> Result<(AttributeCount, u64), Unread<'e>> {
+        let e = ex.get(item).ok_or(Unread::Value(Kind::Other))?;
+        let of = self
+            .count_of(item)
+            .ok_or_else(|| Unread::Name(item_name(e)))?;
+        let n = count(e).ok_or(Unread::Value(Kind::Attributes(of)))?;
+        Ok((of, n))
+    }
+
     /// What item `#item`, one of the values of property `#property`, is (section 8).
     ///
     /// It states a number of attributes if it has the practice's name for one, reads as one and
@@ -161,11 +193,8 @@ impl Numbers {
     /// association and no `decomposition` it may be an attribute or an empty group, unless the
     /// attribute itself is called `group user attributes`, whose value then repeats its name.
     pub(crate) fn says(&self, ex: &Exchange, property: u64, item: u64) -> Says {
-        let Some(e) = ex.get(item) else {
-            return Says::Value;
-        };
         let check = self.is_check(property);
-        match AttributeCount::of(item_name(e)) {
+        match self.count_of(item) {
             Some(of) if check || of == AttributeCount::InGroup => {}
             _ => return Says::Value,
         }
@@ -174,7 +203,7 @@ impl Numbers {
             return Says::Value;
         }
         // The comparison goes by a property's own representations, not its general one's.
-        let reads = self.represented.contains(&property) && count(e).is_some();
+        let reads = self.represented.contains(&property) && self.stated(ex, item).is_ok();
         if reads && (placed || self.association(property).is_none()) {
             Says::Number
         } else {

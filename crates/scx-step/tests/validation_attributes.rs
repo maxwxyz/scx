@@ -1526,3 +1526,67 @@ fn the_numbers_of_a_part_are_no_attributes_too() {
     let entities = entities.replace(number, blue);
     assert_eq!(values(&entities), [(911, Said::Text("blue".into()))]);
 }
+
+/// The spaces around the name of a number change nothing, however many there are: the number of a
+/// group is no attribute that stands in for the one the part lacks, and neither are the part's own.
+#[test]
+fn a_padded_name_of_a_number_is_that_name() {
+    let off = off(1, 0);
+    let group_right = [off, off, Outcome::Matches];
+    let member = (103, Said::Text("x".into()));
+    let check = "attribute validation property";
+    let on = On::Part(PART);
+    for k in [0, 107, 108, 5000] {
+        for before in [0, k] {
+            let pad = |name: &str| format!("{}{name}{}", " ".repeat(before), " ".repeat(k));
+            let name = pad("group user attributes");
+            let of_group = property(200, "g", PART, &[(&name, "1.")]) + &associated(400, "g", 200);
+            let entities =
+                of_group.clone() + &text(100, 44) + &decomposes(240, 200, 101) + &both(1);
+            assert_eq!(values(&entities), std::slice::from_ref(&member), "{k}");
+            assert_eq!(three(&entities), group_right, "{k}");
+            let may = not(Why::Attribute { entity: 401 });
+            assert_eq!(three(&(of_group + &both(1))), [may; 3], "{k}");
+
+            let (part, whole) = (pad("part user attributes"), pad("integer user attributes"));
+            let counts = [(&*part, "1."), (&*whole, "1.")];
+            let entities = property(900, check, PART, &counts) + &associated(400, check, 900);
+            assert_eq!(values(&entities), [], "{k}");
+            assert_eq!(
+                said(&report(&exchange(&entities))),
+                [(on, Of::Part, off), (on, Of::Integer, off)],
+                "{k}"
+            );
+        }
+    }
+}
+
+/// One item with a name of 200,000 bytes is the number of 4,000 groups: each is answered, and the
+/// name is looked through once..
+#[test]
+fn many_groups_may_share_a_long_name_of_a_number() {
+    let groups = 4000;
+    let name = format!("{}group user attributes", " ".repeat(200_000));
+    let mut entities = text(100, PART)
+        + &format!(
+            "#90=INTEGER_REPRESENTATION_ITEM('{name}',1.);\n#91=REPRESENTATION('',(#90),#5);\n"
+        );
+    for k in 0..groups {
+        let id = 1000 + 10 * k;
+        writeln!(
+            entities,
+            "#{id}=PROPERTY_DEFINITION('g','',#12);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#91);",
+            id + 1
+        )
+        .unwrap();
+        entities += &associated(id + 2, "g", id);
+        entities += &decomposes(id + 4, id, 101);
+    }
+    let ex = exchange(&entities);
+    let read = attributes::read(&ex, &Limits::default());
+    assert_eq!(read.attributes.len(), 1);
+    let answers = said(&report(&ex));
+    let of_groups = answers.iter().filter(|a| a.1 == Of::InGroup).count();
+    assert_eq!(u64::try_from(of_groups).unwrap(), groups);
+}

@@ -20,11 +20,9 @@ use scx_p21::exchange::{Instance, Param};
 
 use super::group_range::{Member, Range};
 use super::numbers::{Numbers, Says, decomposition};
-use super::outcome::{Kind, On, Why};
-use super::{Judged, Unread, count, counted, is_definition, is_occurrence, item_name, shape_of};
-use crate::attributes::{
-    Attribute, Item, LeftOut, MAX_KNOWN_NAME, On as Place, Read, Reason, Value, filled,
-};
+use super::outcome::{On, Why};
+use super::{Judged, counted, is_definition, is_occurrence, shape_of};
+use crate::attributes::{Attribute, Item, LeftOut, On as Place, Read, Reason, Value, filled};
 
 /// The name every attribute validation property carries.
 pub(super) const NAME: &str = "attribute validation property";
@@ -123,11 +121,7 @@ impl AttributeCount {
     }
 
     /// The one an item named `name` states, whatever its case and the spaces around it.
-    /// A long one is none, not to be looked through for each property that has the item.
     pub(super) fn of(name: &str) -> Option<Self> {
-        if name.len() > MAX_KNOWN_NAME {
-            return None;
-        }
         let name = name.trim();
         Self::ALL
             .into_iter()
@@ -887,15 +881,6 @@ fn holder(ex: &Exchange, id: u64) -> Option<u64> {
         .get(3)
         .and_then(Param::as_ref_id)
         .filter(|&of| is_definition(ex, of))
-}
-
-/// The number of attributes item `#id` states.
-pub(super) fn stated(ex: &Exchange, id: u64) -> Result<(AttributeCount, u64), Unread<'_>> {
-    let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
-    let name = item_name(e);
-    let of = AttributeCount::of(name).ok_or(Unread::Name(name))?;
-    let n = count(e).ok_or(Unread::Value(Kind::Attributes(of)))?;
-    Ok((of, n))
 }
 
 /// The name of group `#id`.

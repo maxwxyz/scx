@@ -52,7 +52,7 @@ pub(crate) use value::{MAX_ELEMENTS, MAX_EXPONENT};
 pub use value::{Measure, Quantity, Unit, Value};
 
 /// The most bytes of a property's name that is compared with the names read elsewhere.
-pub(crate) const MAX_KNOWN_NAME: usize = 128;
+const MAX_KNOWN_NAME: usize = 128;
 
 /// The names of the validation properties that [`crate::validation`] and [`crate::pmi`] read.
 const VALIDATION: [&str; 2] = ["geometric validation property", "pmi validation property"];

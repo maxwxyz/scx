@@ -559,7 +559,7 @@ impl<'a> Comparison<'a> {
 
     /// What item `#item` says of the number of user attributes of `on`.
     fn attributes(&self, on: On, item: u64) -> Result<(Kind, Judged), Unread<'a>> {
-        let (count, n) = attributes::stated(self.ex, item)?;
+        let (count, n) = self.attributes.numbers().stated(self.ex, item)?;
         let of = match (on, count) {
             (On::Group(id), AttributeCount::InGroup) => Some(id),
             (_, AttributeCount::InGroup) => None,
@@ -592,23 +592,13 @@ impl<'a> Comparison<'a> {
     fn groups(&mut self, walk: &mut Walk) {
         let kind = Kind::Attributes(AttributeCount::InGroup);
         // Anything else there is a value of the group, and none of its attributes'.
-        let of_group = |ex, item| match attributes::stated(ex, item) {
-            Ok((AttributeCount::InGroup, _)) => true,
-            Err(Unread::Value(k)) => k == kind,
-            _ => false,
-        };
-        let numbers: BTreeSet<u64> = self
-            .ex
-            .instances()
-            .map(|(id, _)| id)
-            .filter(|&id| of_group(self.ex, id))
-            .collect();
+        let known = self.attributes.numbers();
+        let numbers: BTreeSet<u64> = known.items_of(AttributeCount::InGroup).collect();
         if numbers.is_empty() {
             return;
         }
         // Most representations have none: each is looked through once.
         let mut lists: BTreeMap<Option<u64>, Vec<u64>> = BTreeMap::new();
-        let known = self.attributes.numbers();
         let of_groups = properties_that(self.ex, |id, _| known.is_group(id) || !known.is_check(id));
         let mut seen = BTreeSet::new();
         for property in &of_groups {

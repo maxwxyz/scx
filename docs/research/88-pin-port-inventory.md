@@ -167583,7 +167583,8 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   too. With an association and no `decomposition` the file does not tell: the reader gives the value, as before, and the group's number and
   those of the part that it may be in are `Why::Attribute`, also where they are the ones found. An attribute that is itself called
   `group user attributes` is one. The numbers in an `attribute validation property` are no attributes where that has an association either
-  (`Reason::Validation`); its other values are.
+  (`Reason::Validation`); its other values are. Each item's name is looked through once, without the spaces around it,
+  however long it is and however many properties share it.
 - Numbers of PMI are answered for each entity they are stated of, also where a part's definition and its shapes share one representation. One
   stated of an occurrence is `Why::NotOfAPart`.
 - Groups in each other are followed for as many steps as the file has entities. The order of the entities in the file changes no answer.
