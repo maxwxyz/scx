@@ -815,9 +815,9 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
 /// no enclosure, as [`definition_along`] says).
 fn slopes_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     if let Definition::DraftWall(_) = p.definition()
-        && let Periods::Over(n) = over_periods(p.domain(), uv, |e| slopes_normal(p, e), vec_hull)
+        && let Some(at) = off_period(p.domain(), uv)
     {
-        return n;
+        return over_parts(at, |e| slopes_normal(p, e), vec_hull);
     }
     over_slopes(p, uv, |su, sv| finite_vec(su.cross(sv)), vec_hull)
 }
@@ -1666,10 +1666,9 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
     // A wall that closes is read on its own turn, each side of its seam apart: the
     // definition's partials below are the generator's as it is stored there (row PF8949).
     if let Definition::DraftWall(_) = p.definition()
-        && let Periods::Over(a) =
-            over_periods(p.domain(), uv, |e| procedural_along(p, d, e), Along::hull)
+        && let Some(at) = off_period(p.domain(), uv)
     {
-        return a;
+        return over_parts(at, |e| procedural_along(p, d, e), Along::hull);
     }
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);
