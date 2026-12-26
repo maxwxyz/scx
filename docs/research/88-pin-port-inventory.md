@@ -167589,3 +167589,32 @@ call with `MixedChamfers::Flat`. Built to `d` 3.3333, refused from 3.33334 on (`
 - Promotion off: nets keep the default's corner with `SharpEdgeBends`, as before.
 - sampled: none new. retries: none. perf: where a rail so leaves, the routes and the flat corners are read twice; cost not measured.
 - Tests: `chamfer_pair_corner`, five new, one with the cut along an arc, whose rail is a circle.
+## PF9336 as built (12-26, area-lab-gap-cost-1): the gap between two nets comes down to their distance, and a unit pays for a block's work
+
+Since PF7584 a comparison of two nets could use up its budget where it had been proved before, and one budget unit could cost many times what it did, the more the higher the degrees.
+
+- **A bound that stopped short.** Every block's bound was widened by `T`'s pace over what counts as on a knot line (`Walk::near`), for a `phi` that is past the line. That is about a 2,000th of the allowance and did not shrink with the cell, so a pair whose
+  distance is just below the allowance was cut until the budget ran out. The widening is now by how far `phi` is past the line, none where it is in the knot cell, and never more than before: a corner farther past belongs to points another block holds.
+- **One unit whatever the degrees.** A block is now charged one unit and one for each 2^15 multiplications its degrees ask for past that. Up to two bicubic nets it stays at one. A block that fails is charged as well, and so are those tried before it in the cell (review of 12-26: the cell's whole bill was dropped); a cell cut before any block is tried costs none.
+- **The same polynomials, once.** A knot cell's Bernstein forms are found once for each net and kept (`gap/sheet/patch.rs`), where each block took them through the knots again. Where the lines of `to` run along the cell's, the same way or turned a
+  quarter, `T(phi)` is a part of `T`'s own polynomial and nothing is composed; the difference is then raised to the degrees it has across any other cell, so its hull is as close. `phi` may be any map, so feet within `Walk::near` of straight are taken as straight.
+- **Products by plain convolution** (`gap/sheet/form.rs`), the binomials kept in the coefficients as `gap/compose.rs` does for curves.
+- Instructions, two nets of one surface cut at other knots, limit 2^17, allowance 1e-5, before and after (degrees `from` over `to`; the units stay within a hundredth down to the 6 by 6 row, and grow by the charge below it):
+
+| pair | equal | 1e-9 apart | 1e-6 apart | 1e-4 apart |
+|---|---|---|---|---|
+| arcs, 2 by 1 | 103M to 62M | 103M to 62M | 107M to 65M | 0.9M to 1.0M |
+| wavy, 3 by 3 | 29M to 24M | 30M to 25M | 112M to 57M | 2.3M to 2.3M |
+| 4 by 4 over 2 by 2 | 7.3G to 2.4G | 7.2G to 2.4G | 7.8G to 2.6G | 0.12M to 0.12M |
+| 6 by 6 over 3 by 3 | 22.1G to 4.5G | 22.1G to 4.5G | 22.2G to 4.4G | 0.18M to 0.18M |
+| 10 by 10 over 5 by 5 | 109G to 11.3G | 109G to 11.3G | 110G to 10.6G | 0.40M to 0.39M |
+| 14 by 14 over 7 by 7 | 345G to 23.9G | 345G to 23.9G | 348G to 20.9G | 0.78M to 0.77M |
+
+- Every answer in the table stays (within; at 1e-4, exceeds). The one loss is the last row the other way round, 7 by 7 over 14 by 14, equal and 1e-9 apart: it was proved in 30,083 units and 593G instructions, and is undecided at 2^17 units, after 43G. That is the charge; at 326,500 units and 108G it is proved again.
+- **Room for the slide.** With the widening gone, a cell whose points slide one way alone was looked at in a box of no room the other way, and the rounding of the partials lost it: two nets of one cylinder took twice the units. The box now has at least a
+  thousandth of the one side for the other. It is verified as before.
+- Left: a cell that crosses a line of `to` keeps the whole widening on both of its blocks until it is cut at the line, so a pair within a thousandth of the allowance whose lines cross the cells can still run out (arcs 9.99e-6 apart, undecided at
+  2^17 before and after). Ending each block at the line proves them, in 30,816 units, and was tried: a point past the allowance was then found much later in some comparisons. The order in which corners are looked at has to be settled with it.
+- Still not charged: the knot cells a cell's feet cover where the partials are enclosed (pairs too high in degree to compose, and formula surfaces), as before PF7584.
+- Tests: `scx-surface` `gap::sheet::difference` `a_gap_just_below_the_allowance_is_proved`, `a_straight_cell_is_composed_as_any_other`, `a_block_costs_units_by_its_degrees`, `the_blocks_tried_before_a_cut_are_charged`, `a_cell_cut_before_any_block_is_tried_costs_none`; `gap::sheet::form` `a_form_is_the_polynomial_it_was_made_of`.
+- pin: none, it samples. sampled: none. retries: none. slow-downs: none measured.
