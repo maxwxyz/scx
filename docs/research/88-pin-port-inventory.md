@@ -167198,7 +167198,7 @@ Not a port: scx's own, by maxwxyz, on PF8559.
   a `CHARACTERIZED_LOCATION_OBJECT`, and a `HYBRID_BREP_SHAPE_REPRESENTATION` with its assignments, whose other surfaces nothing reads and which main names.
 - `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it (PF9412 moves it to `KNOWN`).
 - Silent on purpose and worth knowing: a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts, a property without a `GENERAL_PROPERTY`, points and placements a shape representation lists.
-- Cost: linear. 100,000 records in a chain, a ring or a star take up to twice main's instructions for the whole read (1,639M for 868M at worst), as grouped records are walked and unknown ones were not; under half a second.
+- Cost: linear. 100,000 records in a chain, a ring or a star take up to about twice main's instructions for the whole read (1,680M for 829M at worst, the ring), as grouped records are walked and unknown ones were not.
 - The entity names stand here too now, besides `short_names.rs` (D154).
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-step` `unused` and the tests in `unused/kinds.rs`.
