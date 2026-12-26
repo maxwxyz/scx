@@ -1521,6 +1521,13 @@ pub enum InsertError {
     Foot(crate::Unread),
     /// A new face runs through the cavity behind a wall (row `BL40`).
     BreaksThrough(Box<crate::room::BreaksThrough>),
+    /// Something no pick is on stands in what the blend takes or adds, and would not be left as it
+    /// is (row `PF9243`): an arm of the part past the edge's end, another solid, a sheet, a wire or
+    /// a lone vertex ([`crate::set_aside`]).
+    InTheWay {
+        /// The blended edge.
+        edge: EdgeId,
+    },
     /// Two rounds at a turn so near straight that their mitre's place is not certified
     /// within the model's reach (row `BL39`): the corner, the sine of the turn and the bound
     /// on the mitre's drift along the rounds, in mm.
@@ -1595,6 +1602,7 @@ impl InsertError {
             | Self::PastPartedEdge { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
+            | Self::InTheWay { .. }
             | Self::BandsCross { .. }
             | Self::FaceClosesToPoint { .. }
             | Self::NearStraight { .. }
@@ -1828,6 +1836,7 @@ impl InsertError {
             Self::Stopped => "blend_stopped",
             Self::Foot(_) => "blend_foot",
             Self::BreaksThrough(_) => "blend_breaks_through",
+            Self::InTheWay { .. } => "blend_in_the_way",
             Self::NearStraight { .. } => "blend_near_straight",
             Self::TooLarge { .. } => "blend_too_large",
             Self::TooSmall { .. } => "blend_too_small",
@@ -2330,6 +2339,11 @@ impl fmt::Display for InsertError {
             Self::Stopped => write!(f, "the blend was stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
             Self::BreaksThrough(b) => write!(f, "{} breaks through the wall behind it", b.by()),
+            Self::InTheWay { .. } => write!(
+                f,
+                "something no pick is on stands in what the blend takes or adds: an arm of the \
+                 part, another solid, or a sheet, a wire or a loose vertex (row PF9243)"
+            ),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the size asked along the edge is too large; it builds up to {fits} mm \
@@ -2695,6 +2709,13 @@ pub fn blend_step(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut done = blend_unplaced(body, asks, opts, cx)?;
+    // what no pick is on is as it was, whatever route built the blend (row `PF9243`)
+    let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    if let Some(edge) = asks.iter().flat_map(|a| &a.edges).copied().next()
+        && !crate::set_aside::others_stay(body, &picked, &done.done.body)
+    {
+        return Err(InsertError::InTheWay { edge });
+    }
     done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
@@ -37746,7 +37767,8 @@ impl scx_brep::Located for InsertError {
             | Self::RunOutDefect { edge, .. }
             | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
-            | Self::TooSmall { edge, .. } => edge.loci(),
+            | Self::TooSmall { edge, .. }
+            | Self::InTheWay { edge } => edge.loci(),
             Self::RimRemoval { face, cause }
             | Self::FlatCorner { face, cause }
             | Self::CornerFace { face, cause } => [face.loci(), cause.loci()].concat(),
@@ -37791,6 +37813,7 @@ impl InsertError {
             Self::Overflow(c0) => overflow_own(c0),
             Self::Unrolled { overflow, why } => [overflow_own(overflow), roll_own(why)].concat(),
             Self::NoRoom { edge, .. }
+            | Self::InTheWay { edge }
             | Self::ClosedTurn { edge, .. }
             | Self::RimCone { edge, .. }
             | Self::Swallowed { edge, .. }

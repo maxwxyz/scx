@@ -229,9 +229,10 @@ pub(crate) fn crease_trim(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
+    let Ok(done) = crate::set_aside::cut(body, first.sole(), &w, cx) else {
         return Ok(None);
     };
+    let done = done.ok_or_else(|| InsertError::InTheWay { edge: first.sole() })?;
     let (changes, rounds) = own(done.changes, &[(round, first.sole())]);
     let made_faces: Vec<FaceId> = changes
         .faces

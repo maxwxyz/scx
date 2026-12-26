@@ -205,6 +205,7 @@ use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
 use crate::room::touched;
+use crate::set_aside::Way;
 use crate::swath::{Rim, Swath, Trace};
 use crate::trace::in_cusp;
 use crate::{
@@ -3326,9 +3327,51 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
     facts.into_iter().collect()
 }
 
+/// [`taken`] on the solids the asks are on: another that stands in a region is set aside meanwhile
+/// and put back as it was ([`crate::set_aside`], row `PF9243`). Refused by name, before any
+/// Boolean on the body, where it cannot be, where a concave round's region would run into it, and
+/// where an arm of the blended solid itself stands in a region past the edge's end
+/// ([`crate::past_opening::past_bevel::arm`]).
+fn take(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    ready: Ready,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    let first = ready.rounds.first().map(|r| (r.edge, r.chain));
+    let Some((edge, chain)) = first else {
+        return taken(body, plan, asks, ready, budget, cx);
+    };
+    let blocked = InsertError::InTheWay { edge };
+    let tools: Vec<&Brep> = ready.tools.iter().map(|t| &t.body).collect();
+    let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let failed = |e| InsertError::Crease {
+        chain,
+        cause: CreaseError::Boolean(e),
+    };
+    let way = crate::set_aside::in_the_way(body, &picked, &tools, cx).map_err(failed)?;
+    let parts = match way {
+        Way::Clear => None,
+        Way::Aside(_) if ready.fill => return Err(blocked),
+        Way::Aside(parts) => Some(parts),
+        Way::Held => return Err(blocked),
+    };
+    let part = parts.as_ref().map_or(body, |p| &p.part);
+    if !ready.fill && crate::past_opening::past_bevel::arm(part, plan, asks, &tools, budget, cx)? {
+        return Err(blocked);
+    }
+    let (mut out, mut changes, made, fills) = taken(part, plan, asks, ready, budget, cx)?;
+    if let Some(parts) = parts {
+        out = parts.put_back(&out, &mut changes, cx)?;
+    }
+    Ok((out, changes, made, fills))
+}
+
 /// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
 /// of what they changed.
-fn take(
+fn taken(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],

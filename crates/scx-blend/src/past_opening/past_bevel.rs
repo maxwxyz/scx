@@ -34,6 +34,7 @@
 //! The end face goes with the fill and comes back with the cut: the new face is told as made
 //! of the old one. Nothing here is sampled.
 
+use scx_boolean::{BooleanOp, Tool, split};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
@@ -54,7 +55,7 @@ use super::{
 use crate::carry_on::{own, stops};
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::crease::{NarrowEnd, Reach, narrow_ends};
-use crate::insert::{Blended, InsertError};
+use crate::insert::{Blended, InsertError, OverOpeningWhy};
 use crate::overflow::RollWhy;
 use crate::plan::Plan;
 use crate::set_aside::{Apart, apart};
@@ -132,12 +133,16 @@ pub(crate) fn carried(
     };
     let work = meter.used();
     let warnings = settle(&mut done.done.body, cx.scratch, mark);
-    let Blended { done, made, fills } = done;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = done;
     let report = Report::new(warnings, Vec::new(), Vec::new(), work);
     Ok(Past::Made(Box::new(Blended::new(
         Done::new(done.body, done.changes, report),
         made,
-        fills,
+        corners,
     ))))
 }
 
@@ -183,6 +188,132 @@ fn stands(body: &Brep, end: &NarrowEnd, asked: &impl Fn(EdgeId) -> bool, cx: &Cx
                     .is_some_and(|x| x.edges().all(|e| e.id() == end.edge || !asked(e.id())))
             })
         })
+}
+
+/// Whether an arm of `body` stands in one of the crease trim's `tools` past a narrow end of `plan`
+/// (row `PF9243`): in the room the end face leaves empty before the cap, where the tool runs on
+/// beside it. One clear of the tools is no matter to the trim.
+///
+/// First what a tool takes past the end face, before the cap ([`ahead`]), is met with the body:
+/// where that is nothing, there is no arm, whatever bounds the end face. Where it is something, it is
+/// an arm or the part going on past the end face's own sides, which the room tells apart
+/// ([`filling`], an end face bounded by lines). **What is not read is not clear**: with no room, or
+/// a Boolean refused, the answer is that something stands there.
+///
+/// perf: PF9243: the ends of [`narrow_ends`] read again; at a capped one two cuts of each tool and a
+/// Boolean with the body, and where something is met, the room's prism and cuts, one Boolean with the
+/// body and one more a tool.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn arm(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    tools: &[&Brep],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+    if ends.is_empty() {
+        return Ok(false);
+    }
+    let mut meter = Meter::new(cx, budget.used(), false, None)?;
+    let found = arm_at(body, &ends, tools, &mut meter, cx);
+    budget.record(meter.used().saturating_sub(budget.used()));
+    Ok(found? == Some(true))
+}
+
+/// [`arm`] at `ends`.
+fn arm_at(
+    body: &Brep,
+    ends: &[NarrowEnd],
+    tools: &[&Brep],
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<bool> {
+    for end in ends {
+        let Some(vertex) = body.vertex(end.vertex).map(scx_brep::Vertex::point) else {
+            return Ok(Some(true));
+        };
+        let mut met = Vec::new();
+        for &tool in tools {
+            let clear = match ahead(tool, (end, vertex), m, cx)? {
+                Some(Ahead::Nothing) => true,
+                Some(Ahead::Piece(piece)) => apart_from(body, &piece, m, cx)?,
+                None => false,
+            };
+            if !clear {
+                met.push(tool);
+            }
+        }
+        if met.is_empty() {
+            continue;
+        }
+        let Some(room) = filling(body, end, m, cx)? else {
+            return Ok(Some(true));
+        };
+        let Some(within) = m.op(body, &room, BooleanOp::Intersect, cx)? else {
+            return Ok(Some(true));
+        };
+        if within.body.faces().next().is_none() {
+            continue;
+        }
+        for tool in met {
+            if !apart_from(&within.body, tool, m, cx)? {
+                return Ok(Some(true));
+            }
+        }
+    }
+    Ok(Some(false))
+}
+
+/// Whether `a` and `b` have no material in common; not where the Boolean does not tell.
+fn apart_from(a: &Brep, b: &Brep, m: &mut Meter, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let common = m.op(a, b, BooleanOp::Intersect, cx)?;
+    Ok(common.is_some_and(|c| c.body.faces().next().is_none()))
+}
+
+/// What a tool has past an end face ([`ahead`]).
+enum Ahead {
+    Nothing,
+    Piece(Brep),
+}
+
+/// The part of `tool` past the plane of `end`'s face and before the cap; `None` where a cut is not
+/// made.
+fn ahead(
+    tool: &Brep,
+    (end, vertex): (&NarrowEnd, Point3),
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<Ahead> {
+    let mut piece = tool.clone();
+    for (at, normal) in [(vertex, end.normal), (end.cap.at, end.cap.normal)] {
+        let Some(plane) = frame_square_to(at, normal).map(|f| Surface::Plane(Plane::new(f))) else {
+            return Ok(None);
+        };
+        let sides = m.run(
+            cx,
+            |cx| split(&piece, &Tool::Surface(&plane), cx),
+            |r| r.as_ref().map_or(0, |s| s.done.report.work),
+        )?;
+        let sides = match sides {
+            Ok(sides) => sides,
+            Err(e) => return m.failed(e.kind(), || OverOpeningWhy::Boolean(e), cx),
+        };
+        if sides.front.is_empty() {
+            return Ok(Some(Ahead::Nothing));
+        }
+        if !sides.back.is_empty() {
+            let Ok((front, _)) = sides.done.body.part(&sides.front, cx.doc) else {
+                return Ok(None);
+            };
+            piece = front;
+        }
+    }
+    Ok(Some(Ahead::Piece(piece)))
 }
 
 /// The asks blended past `ends`, the solids the fills reach set aside meanwhile; `Some(None)`
@@ -416,7 +547,7 @@ fn built(
     let Blended {
         done,
         mut made,
-        fills: mut corners,
+        mut corners,
     } = match blended {
         Ok(done) => done,
         // a stop, the budget's end or a defect is the answer
