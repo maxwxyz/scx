@@ -168482,3 +168482,17 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
 - **Checked** against one integral of the side's area over the depth: sizes 0.1 to 18, turned, mirrored, the far side, a pocket's floor, two arcs both ways, Sample and Prove, each to the ninth figure and Full clean. Nothing the base builds is lost or changed. Chamfers built before and are the same.
 - **Left.** Two sizes in one ask (2 and 3) are refused as before, 1 and 5 build and are right. Edges that cross 5e-6 deep, or stop 5e-6 short, are refused as before.
 - solidcore refuses all of it on purpose (docs/12, `rounds-on-edges-that-touch`). Tests: `touching_edges`.
+## PF9670 as built (12-26): a lens two net rods share across a knot line is found under Sample
+
+- **What was wrong.** Two rods stored as nets that cross share a small closed lens. Where its deepest place lies on a knot line of the walls (a quarter line of a rod), the section
+  crosses knot lines alone. The Sample seeding (`Seeding::Sampled`) solves the edges on the walls' rims, the ray from each surveyed deepest place to the edge of its piece, and the pin's
+  local solve from the pieces' middles. The ray ended at the piece's edge at once and no local solve landed: no section, so the common part was empty and the difference the whole rod,
+  clean, with nothing recorded; the union was two solids with a `FacesCross`.
+- **Now** (`Survey::plan`): where a loop may surround a deepest place and its ray meets nothing in the pair, a loop about it leaves the pair and crosses an edge of a piece, so the pair's
+  inner edges are solved too, proved, as the Prove arm does for every pair. Chosen from the survey, before the march. Prove is unchanged.
+- **Measured** in Sample, twelve pairs of net rods (5 to 90 degrees, radii 1 to 125), 1.01e-5 to 0.1 mm deep, four places, both orders, all operations: 1224 of 2880 rows were wrong,
+  822 of them silent; none is now. Equal rods of 12.5 crossing square were lost to 0.1 mm deep, a lens 3 mm across; at 1 mm it was found. Disabling geometry promotion changes nothing.
+- **Cost:** eight ordinary cuts of nets (tee, cross, lean, graze, ball and rod, two balls, torus and rod, block and ball), instructions of the operation alone: within 0.05% of before.
+- **Not cured:** a net ball of 5 on a net cylinder of 12.5 or a net ball of 12.5, the contact on an inner knot line, 1.5e-5 to 1e-4 mm deep: 66 of 3888 rows over nine pairs of shapes
+  still lose the lens, 44 of them silent (114 and 76 before). On the ball and cylinder no deepest place reaches the survey's plans, so there is no ray to ask. Prove is right at 1e-4 there.
+- Truth: `pi d^2 sqrt(r_a r_b) / sin t` for the lens `d` deep, and an integral of the lens for the deep ones. Tests: scx-boolean `net_lenses.rs`. sampled: none new. retries: none.
