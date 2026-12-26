@@ -167459,3 +167459,44 @@ as the edge pair finds the meeting; a cut of a horn torus is refused by name (`h
 - pin (d917cbe37f, both surfaces as its nets, `intersect_curve_surface`): it keeps the hyperboloid's crossing and the horn's touch on the side and up to its fixed 0.001 past it. scx keeps its rule that a hit truly past the side is none.
 - Left: a spline lying along a torus's tube side is still asked at its middle, by the last bit.
 - Tests: scx-surface `angle_sides.rs` (nine). sampled: none. retries: none. forgone: none. splits: none.
+## PF6070 as built (12-25)
+
+A sampled mitre's trace (`scx_ssi::two_point`) left its branch where the two rounds touch. Fitted
+nets miss each other at such a node by a little, so their crossing is a hyperbola there: it comes in
+along one branch and turns off along the other just short of the node. The trace followed it.
+
+- **The end.** `Pair::node_ahead`: an end that is a node is stepped onto from within a step of it,
+  along the branch the trace is on, where that span holds.
+  Before, a step landed only once it had passed the end. The pin lands the same way
+  (`TestPoint`, `surface_intersector/p4.rs`), so this goes beyond it.
+- **Inside.** `Pair::onward`: a step moved to a parallel point (the pin's step 7) goes on along the
+  branch it came in on. The pin takes `n0 x n1` there, which is rounding. The two sides may be
+  `2 tol` apart at the node, the point midway within `tol` of each; every span is still held to `tol`
+  by its samples. Where the shapes settle no branch the point is not moved.
+- **Which branch.** Told by a bound, not by the trace's directions (`two_point/arcs.rs`): a branch may
+  bend away and come back, and point along the other one at any station, or at two that agree. Over
+  the common tangent plane the sides' height difference begins with a form that is zero along the
+  two branches, one half branch to a quadrant. Where the enclosed second partials over the piece
+  between the station and the node keep that form's signs, and outweigh the sides' miss at the node,
+  the crossing in the station's quadrant is one arc: that half branch. Where they do not, an end is
+  asked again from half as far, and a node inside the trace is not moved onto.
+- **Creases.** The second partials say how the first go on only where those are continuous. A net's
+  inner knot as many times over as its degree, and a closed net's cut, may hide a jump, and the
+  crossing may pass through another node there. So no such line may cross the piece, read by the
+  knots' multiplicities before the piece is cut at the extents, its limits rounded outward past the
+  node (at a large parameter they round back onto it): the question is asked from nearer,
+  and where the node is itself on one it is not answered. An open net's own end is none, its last
+  span going on past it. Rounds' nets do have nodes on inner knots of that kind whose partials agree
+  to rounding; those nodes are declined too, and the trace ends there on its last tangent, as before.
+- **The line the sides cross in.** PF8590 holds a span to that line, but not beside a touch the trace
+  ends on. At a node the trace runs over every span is held to it too, let off at each station only by
+  what the sides' recorded miss at the node moves it, the miss over the sine of their angle
+  (`Station::miss`): the crossing turns off, or back, beside the node, and the branch is not on it.
+  Asked for the line alone there, a trace over sheets `1.5e-6` apart at the node (`tol` `1e-6`) was
+  refused, and with the other sign it went off along the other branch.
+
+The row's own case, `sphere_box/face_near_corner_nurbs`, is no longer traced: the march reaches its
+corner, and the point held before this change too. The fault stood on the flat nut's groove
+(`flat_nut_groove_rounds`), Sample: the mitres bent 7.58 degrees at r 3.5 and 24.96 at r 4 in their
+last 0.02 mm, now 2.74 and 2.39, the turn of the rib itself. Both bodies were clean before and after,
+at the pin's volume.
