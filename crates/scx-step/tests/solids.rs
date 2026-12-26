@@ -18,6 +18,8 @@ mod faults;
 mod files;
 #[path = "solids/numbers.rs"]
 mod numbers;
+#[path = "solids/operations.rs"]
+mod operations;
 #[path = "solids/primitives.rs"]
 mod primitives;
 #[path = "solids/swept.rs"]

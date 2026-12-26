@@ -9,9 +9,11 @@ them.
 - Solids and sheets on planes, cylinders, cones, spheres, tori, B-spline, revolved and extruded
   surfaces. A spline surface that is proved to be an analytic one is built as that.
 - Solids a file gives only by their construction: blocks, cylinders, cones, spheres, tori and
-  wedges, by themselves or as the whole tree of a `CSG_SOLID`, and plane areas or faces extruded or
-  revolved. Trees with Boolean operations, half spaces and swept discs are not read yet; the report
-  names them.
+  wedges, plane areas or faces extruded or revolved, and the trees of a `CSG_SOLID`: the union, the
+  intersection and the difference of any of these and of solids given by their faces. A tree has at
+  most `MAX_TREE_NODES` nodes, and at most `MAX_TREE_DEPTH` operations each done on what the one
+  before gives, which do at most `MAX_TREE_WORK` together. Half spaces and swept discs are not read
+  yet; the report names them.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Tessellated shapes, kept as meshes beside the bodies.

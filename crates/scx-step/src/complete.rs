@@ -49,6 +49,10 @@ pub(crate) const fn turn(kind: BodyKind) -> u8 {
     }
 }
 
+/// The turn of the solids of trees with an operation, by which the bodies alone are numbered: those
+/// of the turn of their kind ([`turn`]) were read before them. A place was numbered for either.
+pub(crate) const WITH_OPERATION: u8 = 4;
+
 /// Whether a body of `kind` was not read from the start.
 pub(crate) const fn is_new(kind: BodyKind) -> bool {
     turn(kind) > 0

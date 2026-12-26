@@ -558,6 +558,27 @@ pub enum Solid {
         /// read, or a `BOOLEAN_RESULT`.
         root: u64,
     },
+    /// `BOOLEAN_RESULT`: what two operands (entity ids) give, each a solid of any kind, another
+    /// `BOOLEAN_RESULT` or a half space.
+    Boolean {
+        /// `operator`.
+        operator: SolidOperator,
+        /// `first_operand`.
+        first: u64,
+        /// `second_operand`.
+        second: u64,
+    },
+}
+
+/// The `boolean_operator` of a `BOOLEAN_RESULT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidOperator {
+    /// `.UNION.`: what is in either operand.
+    Union,
+    /// `.INTERSECTION.`: what is in both.
+    Intersection,
+    /// `.DIFFERENCE.`: what is in the first and not in the second.
+    Difference,
 }
 
 /// What a solid is swept from (entity ids).

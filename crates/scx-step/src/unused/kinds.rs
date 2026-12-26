@@ -243,7 +243,6 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
         "constructed solids",
         &[
             "AREA_WITH_OUTER_BOUNDARY",
-            "BOOLEAN_RESULT",
             "BOOLEAN_RESULT_2D",
             "BOXED_HALF_SPACE",
             "BOX_DOMAIN",
@@ -2431,6 +2430,7 @@ pub(super) const HELPERS: &[&str] = &[
     "BOOLEAN_EXPRESSION",
     "BOOLEAN_LITERAL",
     "BOOLEAN_REPRESENTATION_ITEM",
+    "BOOLEAN_RESULT",
     "BYTES_REPRESENTATION_ITEM",
     "CAMERA_IMAGE_2D_WITH_SCALE",
     "CAPACITANCE_MEASURE_WITH_UNIT",
