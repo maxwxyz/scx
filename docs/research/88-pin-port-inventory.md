@@ -168286,3 +168286,13 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 - Found beside it, on main and not cured here: the pocket's wall on its net, the pole in the mouth, promotion off, moved 0.002 to 0.02 along X or 0.01 along -Y, comes back as the ball's other part: 7837.545885 for 7589.364512 at 0.01, Full clean.
 - Tests: `direct::round::a_ball_moves_across_the_seam_of_its_chamfer` (the author's) and `a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie`; `replace/closure_tests.rs`: a pinched loop, a short way out and back and one with no double on it (zones 1e-9 and 1e-5, knots from 0 and from 2^52), ends that evaluate the same but stand either side of the distance, a single pass on the same knots, a rational loop, and the search's bounds.
 - sampled: none new. retries: none. slow-downs: none on a case that built.
+### PF9545 as built, the ends with no speed (12-26)
+
+**A round along an edge whose curve stands still at an end is no longer refused by rounding.** At such an end the leg can go no farther, and the rail's last foot is on the edge of its face, at the vertex.
+
+- That foot was read in or out of the face by rounding alone. Read out, the rail had an exit there, and the round was refused (`RunOut`). It is no exit now: only the foot at the limit reads off, nothing joins there, and the spine stands still (`Tracer::stops_still`).
+- The step is sized by the box test's contraction over a probe of 1/1024 about the knot. Within half of that of the end the probe reached past it, where the spine's direction is no enclosure of its lead's. The rate then went as `0.5 / |t - t0|`, and the march took 0.3 of the way left at each step, down to a stall at 3e-15. The probe now stops at the end.
+- Sizes, against main: a quarter pie of radius 10, its arc still at one end, 160 radii from 0.03 to 4.8, both ends: 97 of 320 refused before, two of them by the stall; none now, each within 1e-6 of the closed volume. Rounds along an edge that moves at its ends are untouched: 312 beside a kinked wall give the same volumes, warnings and findings to the last digit printed.
+- Tests: `zero_speed_spine::a_still_ended_arc_rounds_at_every_size`, ten radii that main refuses at one end or the other, two of them by the stall, against the closed form.
+- Still owed on this row: a march's knot beside the end of an edge that does not stand still, where the wall's formula changes.
+- sampled: none. retries: none. slow-downs: none by design; not measured.
