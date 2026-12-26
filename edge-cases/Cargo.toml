@@ -1,0 +1,35 @@
+# Edge cases for scx: small bodies built from numbers, each with an expected result worked out
+# without scx. Its own workspace, so the repository's lock file and lints stay as they are.
+[package]
+name = "scx-edge-cases"
+description = "Edge cases run through scx's public API, each in its own process with a time limit"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
+publish = false
+
+[features]
+# Runs the cases of issue 610 on the prototype of pull request 620 (`scx_blend::blend_between`).
+# Only builds on a tree that has that pull request merged; see index.md.
+between = []
+
+[dependencies]
+scx-num = { path = "../crates/scx-num" }
+scx-planar = { path = "../crates/scx-planar" }
+scx-curve = { path = "../crates/scx-curve" }
+scx-surface = { path = "../crates/scx-surface" }
+scx-brep = { path = "../crates/scx-brep" }
+scx-make = { path = "../crates/scx-make" }
+scx-boolean = { path = "../crates/scx-boolean" }
+scx-blend = { path = "../crates/scx-blend" }
+scx-offset = { path = "../crates/scx-offset" }
+scx-local = { path = "../crates/scx-local" }
+scx-taper = { path = "../crates/scx-taper" }
+scx-paths = { path = "../crates/scx-paths" }
+scx-bodyq = { path = "../crates/scx-bodyq" }
+scx-mass = { path = "../crates/scx-mass" }
+scx-check = { path = "../crates/scx-check" }
+scx-tess = { path = "../crates/scx-tess" }
+
+[workspace]
