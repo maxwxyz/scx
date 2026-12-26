@@ -399,6 +399,7 @@ pub(crate) fn sample_edge_for(
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
     let mut pin_len = f64::INFINITY;
+    let mut section = false;
     let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     // A plane sets no length limit (face_need), has no curved display
@@ -474,6 +475,8 @@ pub(crate) fn sample_edge_for(
                 }
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
+                    section |= matches!(curve, scx_curve::Curve2::Line(l) if l.direction().x == 0.0)
+                        && crate::curved::positive_round(u.face().surface());
                     let refused = || {
                         TessError::Unsupported(TessUnsupported::FaceKind {
                             face: face_index(u.face().id()),
@@ -544,6 +547,17 @@ pub(crate) fn sample_edge_for(
         over: [lo, hi],
         zone: need.zone,
     };
+    if section
+        && start != end
+        && edges == Proofs::Prove
+        && need.floor == 0.0
+        && let Some(angle) = need.angle
+        && let Some(gap) = section_end_gap(curve, &ends, &out, angle)
+    {
+        // Only the two endpoints move, from curve ends to vertices.
+        out.chord = Length::from_mm(round_up(out.chord.mm() + gap));
+        return Ok(out);
+    }
     if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
         Ok(out)
     } else {
@@ -717,6 +731,31 @@ fn insert(
     asked
         .iter()
         .all(|&(t, p)| find(&out.params, &out.points, t, p).is_some())
+}
+
+/// A small end section of a varying round can turn past the requested angle inside
+/// the vertex zone (#701). Return the endpoint gap to charge when keeping its proved
+/// subdivision on both faces. The tangent test only asks to keep points. It never
+/// certifies a larger step. Leave samples within the endpoint gap to `clear_ends`.
+fn section_end_gap(curve: &Curve, ends: &Ends, samples: &EdgeSamples, angle: f64) -> Option<f64> {
+    let ([a, b], [lo, hi]) = (ends.at, ends.over);
+    let (front, back) = (curve.point(lo).distance(a), curve.point(hi).distance(b));
+    if samples.points.first()?.distance(a) <= front || samples.points.last()?.distance(b) <= back {
+        return None;
+    }
+    let near = |p: Point3, v: Point3| p.distance(v) <= ends.zone;
+    let points = samples.points.iter().zip(&samples.params);
+    let turns = |t, side, at: Option<(&Point3, &f64)>| {
+        at.is_some_and(|(_, &u)| {
+            let [d] = curve.jet::<1>(t, side).d;
+            let [e] = curve.jet::<1>(u, side).d;
+            d.angle_between(e).is_ok_and(|x| x > angle)
+        })
+    };
+    let head = points.clone().take_while(|&(&p, _)| near(p, a)).last();
+    let tail = points.rev().take_while(|&(&p, _)| near(p, b)).last();
+    (turns(lo, Approach::Above, head) || turns(hi, Approach::Below, tail))
+        .then_some(front.max(back))
 }
 
 /// An edge's ends, for [`clear_ends`].
