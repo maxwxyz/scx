@@ -299,9 +299,8 @@ impl<'p> Seen<'_, 'p> {
             return Err(PmiCause::Contradiction(c));
         }
         let on = match bare {
-            Bare::Nothing => Toleranced::Feature,
             Bare::Part if t.items.is_empty() => Toleranced::Part,
-            Bare::Part => Toleranced::Feature,
+            Bare::Nothing | Bare::Part => Toleranced::Feature,
             Bare::Rest(rest) => Toleranced::Group(t.items_or(rest)),
         };
         super::tolerance::modifiers_fit(t, on)?;
