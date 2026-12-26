@@ -197,6 +197,22 @@ pub enum ImportWarning {
         /// Whether some of them are components of one another.
         looping: bool,
     },
+    /// These usages are for another amount of their part than one piece ("four screws here", half
+    /// a kilogram of glue), or for one that cannot be read. The file gives each one place, so the
+    /// tree has the part there once: where the others are it does not say.
+    /// [`Use::quantity`](crate::Use::quantity) has the amount.
+    OtherAmounts {
+        /// The usages (entity ids), in id order; at least one.
+        usages: Vec<u64>,
+    },
+    /// These records name one placement of a part several levels down
+    /// (`SPECIFIED_HIGHER_USAGE_OCCURRENCE`) and give it a place of its own. The part stands where
+    /// the usages on the way to it put it; whether that is the same place is not compared. Where
+    /// they put it nowhere, the record's own place is used and it is not named here.
+    OwnPlacesNotUsed {
+        /// The records (entity ids), in id order; at least one.
+        usages: Vec<u64>,
+    },
     /// Part of the assembly was not walked and is left out, the rest read (the pin's kernel
     /// walk, which warns and goes on): a use of a part that cycles back to itself
     /// (`EntityCause::Cycle`) or nests past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), on the
@@ -397,6 +413,18 @@ impl core::fmt::Display for ImportWarning {
                     ""
                 },
                 definitions.first().copied().unwrap_or_default(),
+            ),
+            Self::OtherAmounts { usages } => write!(
+                f,
+                "{} usage(s) are for another amount of their part than one piece, or one that cannot be read (first #{}): the part is placed once for each",
+                usages.len(),
+                usages.first().copied().unwrap_or_default(),
+            ),
+            Self::OwnPlacesNotUsed { usages } => write!(
+                f,
+                "{} record(s) give one placement of a part several levels down a place of its own (first #{}): it is placed by its assemblies instead",
+                usages.len(),
+                usages.first().copied().unwrap_or_default(),
             ),
             Self::AssemblyLeftOut(e) => {
                 write!(f, "assembly: some components were left out: {e}")

@@ -341,7 +341,7 @@ pub enum OccurrenceKind {
     /// one ([`Occurrence::quantity`]).
     AssemblyComponentUsage,
     /// `SPECIFIED_HIGHER_USAGE_OCCURRENCE`: names one placement of a component more than one level
-    /// down ([`Occurrence::higher`]) and is none of its own.
+    /// down ([`Occurrence::higher`]) and is none of its own ([`Occurrence::is_placement`]).
     SpecifiedHigherUsage,
 }
 
@@ -365,6 +365,9 @@ pub struct Occurrence {
     /// Its `reference_designator`, when it has one.
     pub reference_designator: Option<String>,
     /// The two usages it combines, of an [`OccurrenceKind::SpecifiedHigherUsage`] and only of one.
+    /// `None` of one whose usages are no path to its component, which is kept only where nothing
+    /// else brings the component into the tree: it is then a usage like the others, and
+    /// [`ProductStructure::left_out`] says what is wrong with it.
     pub higher: Option<HigherUsage>,
     /// How much of the child it is for, when it says so: it is one node of the tree all the same.
     pub quantity: Option<UsageQuantity>,
@@ -1384,8 +1387,10 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         }
     }
     let higher = usage::higher(ex, &usages, &mut faults);
+    let sole = usage::sole(&usages, &higher, &mut used);
     usages.retain(|id, of| {
-        of.kind != OccurrenceKind::SpecifiedHigherUsage || higher.contains_key(id)
+        let kept = || higher.contains_key(id) || sole.contains(id);
+        of.kind != OccurrenceKind::SpecifiedHigherUsage || kept()
     });
     let occurrences: BTreeMap<u64, usize> = usages.keys().copied().zip(0..).collect();
     for (id, of) in usages {
@@ -1406,7 +1411,9 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 Some(HigherUsage { upper, next })
             }),
             // One that cannot be read leaves the component where it is, and is named.
-            quantity: faults.keep(id, usage::quantity(ex, id, e)).flatten(),
+            quantity: faults
+                .keep(id, usage::quantity(ex, id, e))
+                .unwrap_or(Some(UsageQuantity::UNREAD)),
             placements: Vec::new(),
         });
     }

@@ -3,7 +3,7 @@
 //! and its subtypes): their attributes, the two usages a higher usage combines, and how much of
 //! its component a usage is for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Faults, Occurrence, OccurrenceKind, Result, bad, entity, not_a, occurrence_kind, reference,
@@ -38,10 +38,12 @@ pub struct HigherUsage {
 /// `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UsageQuantity {
-    /// How much, as the file writes it, in its unit: finite and above zero.
-    pub value: f64,
-    /// Whether it is a number of pieces (a `COUNT_MEASURE`), and not a mass, a length or another
-    /// measure.
+    /// How much, as the file writes it, in its unit: finite and above zero. `None` when it cannot
+    /// be read, which [`ProductStructure::left_out`](super::ProductStructure::left_out) says of
+    /// the usage: it is not known to be one.
+    pub value: Option<f64>,
+    /// Whether it is a number of pieces, and not a mass, a length or another measure: a
+    /// `COUNT_MEASURE` whose unit has no factor (a `CONVERSION_BASED_UNIT` has one: a dozen).
     pub count: bool,
     /// The unit (entity id), as the file gives it: [`units::grams`] and [`units::length_mm`] read
     /// the size of one of a mass or a length. `None` when `$`.
@@ -52,8 +54,15 @@ impl UsageQuantity {
     /// Whether it is one piece, as a usage without a quantity is.
     #[must_use]
     pub fn is_one(&self) -> bool {
-        self.count && self.value == 1.0
+        self.count && self.value == Some(1.0)
     }
+
+    /// Of a usage that says a quantity which cannot be read.
+    pub(super) const UNREAD: Self = Self {
+        value: None,
+        count: false,
+        unit: None,
+    };
 }
 
 /// The kind of assembly occurrence `e` is, if it is one [`read`](super::read) takes. An instance
@@ -133,8 +142,11 @@ pub(super) fn quantity(ex: &Exchange, id: u64, e: &Instance) -> Result<Option<Us
         }
     };
     Ok(Some(UsageQuantity {
-        value,
-        count: matches!(written, Some(Param::Typed { name, .. }) if name == "COUNT_MEASURE"),
+        value: Some(value),
+        count: matches!(written, Some(Param::Typed { name, .. }) if name == "COUNT_MEASURE")
+            && !unit
+                .and_then(|unit| ex.get(unit))
+                .is_some_and(|unit| unit.has("CONVERSION_BASED_UNIT")),
         unit,
     }))
 }
@@ -226,11 +238,92 @@ pub(super) fn higher(
     out
 }
 
+/// The higher usages among `usages` that place their component themselves: of those that are no
+/// path (not in `paths`), the ones whose component no other usage brings into the tree. Its
+/// assembly is in the tree and says it has the component, which would be lost, or stand beside the
+/// assembly as a root. `used` tells the definitions some usage places; those placed here are added.
+///
+/// Each definition is walked once, whatever stands on what.
+pub(super) fn sole(
+    usages: &BTreeMap<u64, Ends>,
+    paths: &BTreeMap<u64, [u64; 2]>,
+    used: &mut [bool],
+) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    let (mut below, mut broken) = (vec![Vec::new(); used.len()], vec![Vec::new(); used.len()]);
+    let mut only = vec![false; used.len()];
+    for (&id, of) in usages {
+        if of.kind != OccurrenceKind::SpecifiedHigherUsage {
+            if let Some(b) = below.get_mut(of.parent) {
+                b.push(of.child);
+            }
+        } else if !paths.contains_key(&id)
+            && let Some(b) = broken.get_mut(of.parent)
+        {
+            b.push((id, of.child));
+            if let (Some(o), Some(false)) = (only.get_mut(of.child), used.get(of.child)) {
+                *o = true;
+            }
+        }
+    }
+    if broken.iter().all(Vec::is_empty) {
+        return out;
+    }
+    let children = |d: usize| below.get(d).map_or(&[][..], Vec::as_slice);
+    // What the usages place from the roots, those last that a broken one names.
+    let mut reached = vec![false; used.len()];
+    let reach = |from: usize, reached: &mut Vec<bool>| {
+        let (mut todo, mut met) = (vec![from], Vec::new());
+        while let Some(d) = todo.pop() {
+            if let Some(r) = reached.get_mut(d)
+                && !core::mem::replace(r, true)
+            {
+                met.push(d);
+                todo.extend(children(d));
+            }
+        }
+        met
+    };
+    let roots = |last: bool| {
+        let of = used.iter().zip(&only).enumerate();
+        of.filter(move |(_, (used, only))| !**used && **only == last)
+            .map(|(d, _)| d)
+    };
+    let mut assemblies = Vec::new();
+    for root in roots(false) {
+        assemblies.extend(reach(root, &mut reached));
+    }
+    let mut placed = vec![false; used.len()];
+    let mut last = roots(true).collect::<Vec<_>>().into_iter();
+    loop {
+        while let Some(d) = assemblies.pop() {
+            for &(id, child) in broken.get(d).map_or(&[][..], Vec::as_slice) {
+                let Some(here) = placed.get_mut(child) else {
+                    continue;
+                };
+                // Of several that name it each says a place of its own.
+                if *here || reached.get(child) == Some(&false) {
+                    *here = true;
+                    out.insert(id);
+                    assemblies.extend(reach(child, &mut reached));
+                }
+            }
+        }
+        // One whose assembly is nowhere, or below itself, is a root all the same.
+        let Some(root) = last.next() else { break };
+        assemblies.extend(reach(root, &mut reached));
+    }
+    for (u, placed) in used.iter_mut().zip(placed) {
+        *u |= placed;
+    }
+    out
+}
+
 impl Occurrence {
     /// Whether it places a component of its own. A higher usage does not: it names a placement
-    /// that two others make.
+    /// that two others make. One that names none ([`Occurrence::higher`] is `None`) does.
     #[must_use]
     pub fn is_placement(&self) -> bool {
-        self.kind != OccurrenceKind::SpecifiedHigherUsage
+        self.kind != OccurrenceKind::SpecifiedHigherUsage || self.higher.is_none()
     }
 }

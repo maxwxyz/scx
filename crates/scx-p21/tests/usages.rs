@@ -256,16 +256,71 @@ fn a_higher_usage_that_is_no_path_is_left_out() {
     }
 }
 
-/// A part that only a higher usage names, one that cannot be read or one whose own usages cannot, is
-/// a root: nothing places it, and it must not be lost.
+/// A part that nothing but a broken higher usage brings into the tree is where that says, in its
+/// assembly: it must be neither lost nor stand beside it. What is wrong is said all the same.
 #[test]
-fn a_part_that_only_a_broken_higher_usage_names_is_a_root() {
-    let s = structure(
-        &["Top", "Sub", "Plate"],
-        &(usage(100, "Sub:1", 10, 20) + &higher(120, 10, 30, (100, 110))),
-    );
-    assert_eq!(s.left_out, [at(110, EntityCause::Missing).within(120)]);
-    assert_eq!(tree(&s), ["Top", "Top/Sub:1", "Plate"]);
+fn a_part_that_only_a_broken_higher_usage_names_is_in_its_assembly() {
+    let parts = ["Top", "Sub", "Plate"];
+    let missing = |id: u64| at(id, EntityCause::Missing);
+    let sub = usage(100, "Sub:1", 10, 20);
+    // The usage of the plate is not in the file; or it is in an assembly that is not.
+    let gone = structure(&parts, &(sub.clone() + &higher(120, 10, 30, (100, 110))));
+    assert_eq!(gone.left_out, [missing(110).within(120)]);
+    let next = usage(110, "Plate:1", 99, 30);
+    let lost = structure(&parts, &(sub + &next + &higher(120, 10, 30, (100, 110))));
+    assert_eq!(lost.left_out.len(), 2);
+    // So is the sub-assembly, whose plate is read, and the plate is in that.
+    let below = usage(100, "Sub:1", 99, 20) + &usage(110, "Plate:1", 20, 30);
+    let above = structure(&parts, &(below.clone() + &higher(120, 10, 30, (100, 110))));
+    assert_eq!(above.left_out.len(), 2);
+    for s in [&gone, &lost, &above] {
+        assert_eq!(s.roots, [0]);
+        let o = s.occurrences.iter().find(|o| o.entity == 120).unwrap();
+        assert!(o.is_placement() && o.higher.is_none());
+        let nodes = s.instances().nodes;
+        let plates = nodes.iter().filter(|n| n.definition == 2);
+        assert_eq!(plates.count(), 1);
+    }
+    // Two of them say two places. One that names the sub-assembly brings the plate with it.
+    let two = below + &higher(120, 10, 30, (100, 110)) + &higher(121, 10, 30, (100, 110));
+    let s = structure(&parts, &two);
+    assert_eq!(tree(&s), ["Top", "Top/", "Top/"]);
+    let data = usage(110, "Plate:1", 20, 30)
+        + &higher(119, 10, 20, (100, 101))
+        + &higher(120, 10, 30, (100, 110));
+    let s = structure(&parts, &data);
+    assert_eq!(tree(&s), ["Top", "Top/", "Top//Plate:1"]);
+}
+
+/// A broken higher usage takes no part out of the tree: not one it puts into itself or into what
+/// is below it, nor one whose assembly is nowhere.
+#[test]
+fn a_broken_higher_usage_loses_no_root() {
+    let s = structure(&["Top", "Sub"], &higher(120, 10, 10, (100, 110)));
+    assert_eq!(tree(&s), ["Top", "Sub"]);
+    let data = usage(100, "Sub:1", 10, 20) + &higher(120, 20, 10, (98, 99));
+    let s = structure(&["Top", "Sub"], &data);
+    assert_eq!(tree(&s), ["Top", "Top/Sub:1"]);
+    let data = higher(120, 10, 20, (98, 99)) + &higher(121, 20, 10, (98, 99));
+    let s = structure(&["Top", "Sub"], &data);
+    assert_eq!(tree(&s), ["Top", "Top/"]);
+    let data = usage(100, "Top:1", 99, 10) + &higher(120, 10, 20, (100, 110));
+    let s = structure(&["Top", "Sub"], &data);
+    assert_eq!(tree(&s), ["Sub"]);
+}
+
+/// Thousands of them, one below the other, end.
+#[test]
+fn a_chain_of_broken_higher_usages_is_walked_once() {
+    let n = 5000;
+    let names: Vec<String> = (0..n).map(|i| format!("P{i}")).collect();
+    let parts: Vec<&str> = names.iter().map(String::as_str).collect();
+    let data: String = (1..n)
+        .map(|i| higher(1_000_000 + i, 10 * i, 10 * i + 10, (1, 2)))
+        .collect();
+    let s = structure(&parts, &data);
+    assert_eq!((s.roots.len(), s.occurrences.len()), (1, parts.len() - 1));
+    assert_eq!(s.left_out.len(), parts.len() - 1);
 }
 
 /// Higher usages that stand on one another in a circle, which only an assembly that goes round in
@@ -344,14 +399,14 @@ fn a_usage_with_a_quantity_is_one_node_that_keeps_it() {
     assert_eq!(texts, ["Screw:1", "Screw:1", "M6"]);
     assert_eq!(o.reference_designator.as_deref(), Some("X1"));
     let four = UsageQuantity {
-        value: 4.0,
+        value: Some(4.0),
         count: true,
         unit: Some(81),
     };
     assert_eq!(o.quantity, Some(four));
     assert!(!four.is_one());
     let one = |value, count| {
-        let unit = None;
+        let (value, unit) = (Some(value), None);
         UsageQuantity { value, count, unit }.is_one()
     };
     assert_eq!([one(1.0, true), one(1.0, false)], [true, false]);
@@ -384,15 +439,39 @@ fn a_quantity_keeps_its_unit() {
             assert_eq!(o.kind, OccurrenceKind::AssemblyComponentUsage);
             assert_eq!(o.reference_designator, None);
             let quantity = o.quantity.unwrap();
-            assert_eq!((quantity.value, quantity.count), (0.5, false), "{measure}");
+            assert_eq!(
+                (quantity.value, quantity.count),
+                (Some(0.5), false),
+                "{measure}"
+            );
             assert_eq!(units::grams(&ex, quantity.unit.unwrap()), Some(1000.0));
         }
     }
 }
 
-/// A quantity that cannot be read is named, and the part stays where it is.
+/// One dozen is not one piece: a unit with a factor counts something else than pieces. One of a unit
+/// that has none is, and so is one without a unit.
 #[test]
-fn a_usage_whose_quantity_cannot_be_read_is_kept_without() {
+fn a_count_in_a_unit_with_a_factor_is_no_number_of_pieces() {
+    let dozen = "#82=MEASURE_WITH_UNIT(COUNT_MEASURE(12.),#81);\
+                 #83=(CONVERSION_BASED_UNIT('dozen',#82)NAMED_UNIT(#80));";
+    for (unit, one) in [("#83", false), ("#81", true), ("$", true)] {
+        let data = format!(
+            "{EACH}{dozen}#90=MEASURE_WITH_UNIT(COUNT_MEASURE(1.),{unit});\
+             #100=QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('1','Screw:1','',#10,#20,$,#90);"
+        );
+        let s = structure(&["Assembly", "Screw"], &data);
+        assert_eq!(s.left_out, []);
+        let quantity = s.occurrences[0].quantity.unwrap();
+        assert_eq!(quantity.value, Some(1.0));
+        assert_eq!((quantity.count, quantity.is_one()), (one, one), "{unit}");
+    }
+}
+
+/// A quantity that cannot be read is named, and the part stays where it is: how much of it there
+/// is is not known, which is not to be taken for one piece.
+#[test]
+fn a_usage_whose_quantity_cannot_be_read_is_kept() {
     let above_zero = "a finite number above zero";
     let wrong = |id, expected, found: &str| {
         let found = found.to_owned();
@@ -436,7 +515,8 @@ fn a_usage_whose_quantity_cannot_be_read_is_kept_without() {
         let s = structure(&["Assembly", "Screw"], &data);
         assert_eq!(s.left_out, [fault.within(100)], "{measure}");
         assert_eq!(tree(&s), ["Assembly", "Assembly/Screw:1"], "{measure}");
-        assert_eq!(s.occurrences[0].quantity, None);
+        let quantity = s.occurrences[0].quantity.unwrap();
+        assert_eq!((quantity.value, quantity.is_one()), (None, false));
     }
     // A unit the file leaves out is none, and the number is read.
     let data = "#90=MEASURE_WITH_UNIT(COUNT_MEASURE(4),$);\
@@ -444,7 +524,7 @@ fn a_usage_whose_quantity_cannot_be_read_is_kept_without() {
     let s = structure(&["Assembly", "Screw"], data);
     assert_eq!(s.left_out, []);
     let quantity = s.occurrences[0].quantity.unwrap();
-    assert_eq!((quantity.value, quantity.unit), (4.0, None));
+    assert_eq!((quantity.value, quantity.unit), (Some(4.0), None));
 }
 
 /// A usage is of the most specific of its types, in whatever order the file lists them, and is read

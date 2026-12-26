@@ -69,6 +69,98 @@ fn a_higher_usage_adds_no_part() {
     );
 }
 
+/// The higher usage of [`HIGHER`] with a place of its own, `place` (an axis placement of Top's) for
+/// the plate's.
+fn with_own_place(place: u64) -> String {
+    let own = format!(
+        "#211=SPECIFIED_HIGHER_USAGE_OCCURRENCE('Sub:1/Plate:1','','',#12,#34,$,#197,#206);\n\
+         #900=CARTESIAN_POINT('',(7.,0.,0.));#901=AXIS2_PLACEMENT_3D('',#900,$,$);\n\
+         #902=PRODUCT_DEFINITION_SHAPE('','',#211);\n\
+         #903=ITEM_DEFINED_TRANSFORMATION('','',#40,#{place});\n\
+         #904=(REPRESENTATION_RELATIONSHIP('','',#191,#19)\
+         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#903)SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+         #905=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#904,#902);\n"
+    );
+    let record =
+        "#211=SPECIFIED_HIGHER_USAGE_OCCURRENCE('Sub:1/Plate:1','','',#12,#34,$,#197,#206);\n";
+    replaced(HIGHER, record, &own)
+}
+
+/// `text` without the line of record `id`.
+fn drop_line(text: &str, id: &str) -> String {
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with(id)).count(),
+        1,
+        "{id}"
+    );
+    let lines = text.lines().filter(|l| !l.starts_with(id));
+    lines.flat_map(|l| [l, "\n"]).collect()
+}
+
+/// A place that the higher usage gives the plate itself is used where the usages on the way give
+/// none, and named where they do.
+#[test]
+fn a_place_of_a_higher_usage_is_used_where_there_is_no_other() {
+    let text = with_own_place(901);
+    let both = read_text(&text);
+    assert_eq!(tree(&both), tree(&read_text(HIGHER)));
+    let not_used = ImportWarning::OwnPlacesNotUsed { usages: vec![211] };
+    assert_eq!(both.report.warnings, [not_used]);
+    // Neither the plate in Sub nor Sub in Top has one: the plate is at 7 mm in Top.
+    for without in [vec!["#210="], vec!["#201="], vec!["#210=", "#201="]] {
+        let text = without.iter().fold(text.clone(), |t, id| drop_line(&t, id));
+        let got = read_text(&text);
+        assert_eq!(got.report.warnings, [], "{without:?}");
+        let plate = &got.products.instances[2];
+        assert_eq!(
+            plate.world.placed(),
+            Some(&shifted(7.0, 0.0)),
+            "{without:?}"
+        );
+        assert_eq!(got.products.placed.len(), 1);
+        assert_eq!(got.products.placed[0].world, plate.world);
+    }
+    // One that has neither is where main had it: in the tree and nowhere.
+    let nowhere = read_text(&drop_line(HIGHER, "#210="));
+    assert_eq!(nowhere.products.instances[2].world.placed(), None);
+    // The usage of the plate is not there: the higher one, which is no path then, places it.
+    let lost = read_text(&drop_line(&drop_line(&text, "#206="), "#207="));
+    assert_eq!(lost.products.instances.len(), 3);
+    let plate = &lost.products.instances[2];
+    assert_eq!(
+        (plate.parent, plate.world.placed()),
+        (Some(0), Some(&shifted(7.0, 0.0)))
+    );
+}
+
+/// The layers of a laminate are taken out of the assembly, and the higher usage that stands after
+/// theirs still names the two usages it names.
+#[test]
+fn a_higher_usage_behind_a_laminate_keeps_its_two() {
+    // The laminate's two usages are before the assembly's, which are given later ids.
+    let laminate = "#950=PLY_LAMINATE_TABLE('','',#33,$);\n\
+         #951=PLY_LAMINATE_SEQUENCE_DEFINITION('','',#33,$);\n\
+         #952=PRODUCT('ply','ply','',());\n#953=PRODUCT_DEFINITION_FORMATION('','',#952);\n\
+         #954=PRODUCT_DEFINITION('ply','',#953,#9);\n\
+         #955=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#950,#951,$);\n\
+         #956=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#951,#954,$);\n\
+         #957=MAKE_FROM_USAGE_OPTION('3','','',#34,#950,1,'',$);\n#900=";
+    let mut text = replaced(&drop_line(&with_own_place(901), "#210="), "#900=", laminate);
+    for id in ["#197", "#206", "#211"] {
+        text = text.replace(id, &id.replace('#', "#1"));
+    }
+    let got = read_text(&text);
+    let layers = |w: &ImportWarning| matches!(w, ImportWarning::PliesNotParts { .. });
+    assert!(
+        got.report.warnings.iter().any(layers),
+        "{:?}",
+        got.report.warnings
+    );
+    let of = |i: &&scx_step::Instance| i.by.as_ref().is_some_and(|by| by.entity == 1206);
+    let plate = got.products.instances.iter().find(of).unwrap();
+    assert_eq!(plate.world.placed(), Some(&shifted(7.0, 0.0)));
+}
+
 /// Four screws at x = 50 mm: one instance there, of the quantity 4, below the assembly.
 #[test]
 fn a_usage_of_four_screws_is_one_place_of_four() {
@@ -83,24 +175,28 @@ fn a_usage_of_four_screws_is_one_place_of_four() {
     );
     let quantity = |got: &Imported| got.products.instances[1].by.as_ref().unwrap().quantity;
     let four = UsageQuantity {
-        value: 4.0,
+        value: Some(4.0),
         count: true,
         unit: Some(183),
     };
     assert_eq!(quantity(&got), Some(four));
     assert_eq!(unit_name(&ex, 183), Some("each"));
     assert_eq!(got.products.placed.len(), 1);
-    assert_eq!(got.report.warnings, []);
+    // One screw has a place, so it is said that there are others.
+    let others = ImportWarning::OtherAmounts { usages: vec![189] };
+    assert_eq!(got.report.warnings, std::slice::from_ref(&others));
+    let one = read_text(&replaced(QUANTIFIED, "(4.)", "(1.)"));
+    assert_eq!(one.report.warnings, []);
     // Half a unit of a count is odd, and the file's to say; none is no quantity.
     let half = read_text(&replaced(QUANTIFIED, "(4.)", "(0.5)"));
-    assert_eq!(quantity(&half).map(|q| q.value), Some(0.5));
+    assert_eq!(quantity(&half).unwrap().value, Some(0.5));
     let none = read_text(&replaced(QUANTIFIED, "(4.)", "(0.)"));
     assert_eq!(tree(&none), tree(&got));
-    assert_eq!(quantity(&none), None);
-    assert!(matches!(
-        none.report.warnings[..],
-        [ImportWarning::RecordLeftOut(_)]
-    ));
+    assert_eq!(quantity(&none).unwrap().value, None);
+    let [ImportWarning::RecordLeftOut(_), amount] = &none.report.warnings[..] else {
+        panic!("{:?}", none.report.warnings)
+    };
+    assert_eq!(*amount, others);
 }
 
 /// An assembly that is a `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` has its two plates.

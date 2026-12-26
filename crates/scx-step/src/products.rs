@@ -34,7 +34,7 @@ use scx_p21::P21Error;
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
+    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Node, Occurrence,
     Operator, ProductStructure, Transformation, UsageQuantity,
 };
 use scx_p21::units::UnitsFault;
@@ -92,7 +92,8 @@ pub struct Use {
     /// Its reference designator, when it has one.
     pub reference_designator: Option<String>,
     /// How much of the part it is for, when it says so (four screws, half a kilogram of glue). It
-    /// is one [`Instance`] all the same: the file gives it one place.
+    /// is one [`Instance`] all the same, as the file gives it one place;
+    /// [`ImportWarning::OtherAmounts`] names those that are not for one piece.
     pub quantity: Option<UsageQuantity>,
 }
 
@@ -453,6 +454,8 @@ fn tree_within<'a>(
         .map(|d| part(ps, d))
         .collect::<Vec<_>>();
     let mut instances: Vec<Instance> = Vec::with_capacity(nodes.len());
+    let mut own_places = OwnPlaces::of(ps);
+    let mut amounts = BTreeSet::new();
     let (mut placed, mut others) = (Vec::new(), Vec::new());
     for node in &nodes {
         let definition = ps
@@ -478,6 +481,15 @@ fn tree_within<'a>(
             (Some(o), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
+        let world = match &mut own_places {
+            Some(own) => own.place(&walk, &instances, node, definition, world),
+            None => world,
+        };
+        if let Some(o) = used
+            && o.quantity.is_some_and(|q| !q.is_one())
+        {
+            amounts.insert(o.entity);
+        }
         let instance = instances.len();
         reach.again = 0;
         let all = shapes::given(ps, definition, plain, alternatives);
@@ -527,6 +539,16 @@ fn tree_within<'a>(
             placed: others.len(),
         });
     }
+    if !amounts.is_empty() {
+        reach.say(ImportWarning::OtherAmounts {
+            usages: amounts.into_iter().collect(),
+        });
+    }
+    if let Some(own) = own_places.filter(|own| !own.not_used.is_empty()) {
+        reach.say(ImportWarning::OwnPlacesNotUsed {
+            usages: own.not_used.into_iter().collect(),
+        });
+    }
     Ok((
         ProductTree {
             parts,
@@ -544,6 +566,86 @@ fn tree_within<'a>(
         },
         reach.warnings,
     ))
+}
+
+/// The places that higher usages ([`Occurrence::higher`]) give the instances they name: the map
+/// from such an instance to the assembly the usage starts in. The usages on the way say where it
+/// is; where they do not, this does.
+struct OwnPlaces {
+    /// The higher usage (index into [`ProductStructure::occurrences`]) of each upper and next
+    /// one. Of several with the same two, the first that has a place, else the first.
+    by: BTreeMap<(usize, usize), usize>,
+    /// By instance, the higher usages that name it, each with the instance it starts in. No more
+    /// than the levels above it.
+    names: Vec<Vec<(usize, usize)>>,
+    /// By instance, the usage that places it and the instance it is in.
+    of_instance: Vec<Option<(usize, usize)>>,
+    /// Those whose place was not needed (entity ids).
+    not_used: BTreeSet<u64>,
+}
+
+impl OwnPlaces {
+    /// `None` where no higher usage has a place.
+    fn of(ps: &ProductStructure) -> Option<Self> {
+        let higher = || {
+            let of = ps.occurrences.iter().enumerate();
+            of.filter_map(|(i, o)| Some((i, o, o.higher?)))
+        };
+        if higher().all(|(_, o, _)| o.placements.is_empty()) {
+            return None;
+        }
+        let mut by = BTreeMap::new();
+        for placed in [true, false] {
+            for (i, _, h) in higher().filter(|(_, o, _)| o.placements.is_empty() != placed) {
+                by.entry((h.upper, h.next)).or_insert(i);
+            }
+        }
+        Some(Self {
+            by,
+            names: Vec::new(),
+            of_instance: Vec::new(),
+            not_used: BTreeSet::new(),
+        })
+    }
+
+    /// Where the instance of `node`, the next after `instances`, is: `world` unless that is not
+    /// known and a higher usage says it.
+    fn place(
+        &mut self,
+        walk: &Walk<'_>,
+        instances: &[Instance],
+        node: &Node,
+        definition: &Definition,
+        mut world: World,
+    ) -> World {
+        let mut names = Vec::new();
+        if let (Some(next), Some(above)) = (node.occurrence, node.parent) {
+            let direct = self.of_instance.get(above).copied().flatten();
+            let up = self.names.get(above).into_iter().flatten().copied();
+            for (upper, from) in direct.into_iter().chain(up) {
+                names.extend(self.by.get(&(upper, next)).map(|&s| (s, from)));
+            }
+        }
+        for &(s, from) in &names {
+            let Some(o) = walk.ps.occurrences.get(s) else {
+                continue;
+            };
+            if o.placements.is_empty() {
+                continue;
+            }
+            if world.placed().is_some() {
+                self.not_used.insert(o.entity);
+            } else if let Some(World::Placed(from)) = instances.get(from).map(|i| i.world)
+                && let Ok(local) = walk.occurrence(o, definition)
+                && let placed @ World::Placed(_) = composed(&from, &local, o.entity)
+            {
+                world = placed;
+            }
+        }
+        self.names.push(names);
+        self.of_instance.push(node.occurrence.zip(node.parent));
+        world
+    }
 }
 
 /// The length factor of a representation that lists meshes or mapped items, as the bits of the
