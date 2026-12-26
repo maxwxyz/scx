@@ -156534,6 +156534,12 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
   about 10.014 on, where the ball passes the edge by the tolerance. Asked to roll past, nothing changes.
   - pin (solidcore 0.68, in SolidCraft): 218.865662 at 10.1, 254.961634 at 11, 291.126814 at 12, the same kept bodies; it refuses 10.00002 and 10.001.
   - Tests: scx-blend `kept_far_edge::a_kept_round_ends_square_beside_a_straight_side_turned_in`, and beside an arc; `net_walls_sized` held 393.05 beside a side turned in as right.
+- Nor does a curved edge in the outline of the face kept have the round roll past (row PF9623, 12-26): a round of 11 on a wall 10 high under a top that runs on in an arc, or has a hole clear of the line the
+  ball rests on, keeps the wall's far edge, 254.961634; it rolled past with nothing said, 382.721667 beside the arc in line. Where an edge of that face crosses the line, slanted or curved, and where
+  both faces are too narrow (10 by 10), no ball is kept: the round rolls past as before and now says so, as a chamfer does.
+  - pin (code): `contact_on_face` takes only a face whose every other edge is a line, and rolls past otherwise.
+  - So a plate with rounded corners keeps its bottom edge by default: the pin's #10843 plate, its front side rounded 1.2 at 1.1 thick, takes 13.389036871, where the pin rolls past (14.732229049, rows PF1854, PF1855); that body is built as before when asked to roll past.
+  - Tests: scx-blend `kept_far_edge::a_round_kept_on_a_face_with_curved_edges_keeps_the_walls_far_edge`, `a_round_says_it_rolls_past_where_the_kept_faces_outline_crosses_its_line`, `a_round_wider_than_both_its_faces_says_it_rolls_past`.
   - sampled: none new. retries: none. slow-downs: none (it reads less).
 
 

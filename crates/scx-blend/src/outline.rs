@@ -124,7 +124,10 @@
 //!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a law, offsets,
 //! a NURBS face about an axis, a NURBS rim, an open circular edge other than above, an end vertex of more
-//! than three edges. But a lone round along a straight edge, wider than a face beside it that is a
+//! than three edges. A lone round that passes a far edge and keeps none says so
+//! ([`NotHonoured::EdgeRolledPast`], row `PF9623`) where both its faces are too narrow for a ball that keeps
+//! one, and where a slanted or a curved edge of the face kept crosses the ball's contact line. An edge clear
+//! of the line is no bar, straight or curved. But a lone round along a straight edge, wider than a face beside it that is a
 //! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
 //! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
 //! curved face, and the one rolled past is not what was asked. Beside a side that is one curve moved
@@ -390,6 +393,18 @@ fn decide(
         [one] => Some(*one),
         _ => None,
     }
+}
+
+/// The first face a ball's rail runs past the rim of, and that rim in the section ([`sides_at`]).
+fn first_passed(
+    lines: [Line2; 2],
+    c2: Point2,
+    rims: [&[Point2]; 2],
+    tol: f64,
+) -> Option<(usize, Point2)> {
+    let (_, sides, passed) = sides_at(lines, c2, rims, tol)?;
+    let k = passed.iter().position(|p| *p)?;
+    Some((k, sides.get(k)?.rim?.0))
 }
 
 /// The faces at vertex `v`, each once.
@@ -1818,21 +1833,30 @@ pub(crate) fn with_room(
 /// Whether the line through `contact` along the unit `dir` stays on the planar `face` over the
 /// span `[lo, hi]` of the straight edge along it (the pin's `contact_on_face`): no other edge of
 /// the face crosses that stretch at a slant inside its ends (an edge that meets it only at an
-/// end, or that crosses it square, a notch's or an opening's side, does not count). Every
-/// other edge of the face must be a line; any other edge, or a slanted edge crossing the
-/// stretch (the face narrowing across the round, as a wedge's top does), gives `false`. A
+/// end, or that crosses it square, a notch's or an opening's side, does not count). A slanted edge crossing the
+/// stretch (the face narrowing across the round, as a wedge's top does) gives [`Beside::Crossed`]. A
+/// curved edge is told by [`curved_beside`] (the pin takes no face with one, row `PF9623`). A
 /// line past the whole of the face passes ([`stretch_in_face`]). So does one along an edge of the
 /// face where `ends_there` allows it: a chamfer that uses its kept side up exactly.
+#[allow(clippy::too_many_arguments)]
 fn contact_on_face(
     body: &Brep,
     face: FaceId,
-    e: EdgeId,
-    contact: Point3,
-    dir: Vec3,
+    (e, r): (EdgeId, f64),
+    (contact, dir): (Point3, Vec3),
     [lo, hi]: [f64; 2],
     ends_there: bool,
     tol: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Beside, InsertError> {
+    // from the line back to the picked edge, square to it
+    let Some(back) = body.edge(e).map(|x| {
+        let back = x.start().point() - contact;
+        back - dir * back.dot(dir)
+    }) else {
+        return Ok(Beside::Left);
+    };
     let along = |p: Point3| (p - contact).dot(dir);
     let across = |v: Vec3| v - dir * v.dot(dir);
     for x in face_edges(body, face) {
@@ -1840,7 +1864,19 @@ fn contact_on_face(
             continue;
         }
         let Some((l, [p, q])) = line_edge_within(body, x, tol) else {
-            return false;
+            // (a curved edge: row PF9623)
+            match curved_beside(
+                body,
+                (x, r),
+                (contact, dir),
+                (back, [lo, hi]),
+                tol,
+                budget,
+                stop,
+            )? {
+                Beside::Clear => continue,
+                found => return Ok(found),
+            }
         };
         // an edge square to the line only cuts the round where the face does: the round is
         // trimmed there by the faces beyond it, as at its ends
@@ -1863,10 +1899,115 @@ fn contact_on_face(
             false
         };
         if meets {
-            return false;
+            return Ok(Beside::Crossed);
         }
     }
-    true
+    Ok(Beside::Clear)
+}
+
+/// How the edges of the kept face stand to the contact line of a round kept along a straight edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// None crosses it inside its ends.
+    Clear,
+    /// A straight edge crosses it at a slant, or a curved one is not shown clear of it.
+    Crossed,
+    /// A curved edge that does not turn away from the material (a boss's foot) stands in the band between
+    /// it and the picked edge: not this round's to keep.
+    Left,
+}
+
+/// How deep [`within_strip`] halves a curve.
+const STRIP_HALVINGS: u32 = 24;
+
+/// How the curved edge `x` of the kept face stands to the contact line through `contact` along the unit
+/// `dir` over `[lo, hi]`, `back` from it to the picked edge (row `PF9623`): clear of the line, and where
+/// the outline does not turn away from the material there, clear of the whole band.
+#[allow(clippy::too_many_arguments)]
+fn curved_beside(
+    body: &Brep,
+    (x, r): (EdgeId, f64),
+    line: (Point3, Vec3),
+    (back, span): (Vec3, [f64; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Beside, InsertError> {
+    let width = back.length();
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(Beside::Crossed);
+    };
+    if width.is_nan() || width <= tol {
+        return Ok(Beside::Crossed);
+    }
+    let across = back * (1.0 / width);
+    let over = [interval.min(), interval.max()];
+    budget.charge(1)?;
+    if within_strip(
+        curve,
+        over,
+        (line, across),
+        (span, [0.0, 0.0]),
+        tol,
+        STRIP_HALVINGS,
+    ) {
+        return Ok(Beside::Crossed);
+    }
+    if within_strip(
+        curve,
+        over,
+        (line, across),
+        (span, [0.0, width]),
+        tol,
+        STRIP_HALVINGS,
+    ) && !crate::plan::convex(body, x, r, budget, stop).map_err(InsertError::Plan)?
+    {
+        return Ok(Beside::Left);
+    }
+    Ok(Beside::Clear)
+}
+
+/// Whether some of `curve` over `[a, b]` is not shown to keep off the strip `lo` to `hi` along the unit
+/// `dir` from `at`, less `tol` at each end, and `near` to `far` along the unit `across`, with `tol` more on
+/// each side. By enclosures, halved where one does not tell; a piece still not told is on it.
+fn within_strip(
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    ((at, dir), across): ((Point3, Vec3), Vec3),
+    ([lo, hi], [near, far]): ([f64; 2], [f64; 2]),
+    tol: f64,
+    halvings: u32,
+) -> bool {
+    let strip = (((at, dir), across), ([lo, hi], [near, far]));
+    let x = curve.enclose_over(a, b);
+    let along = |d: Vec3| {
+        (x.x - Ivl::from(at.x)) * Ivl::from(d.x)
+            + (x.y - Ivl::from(at.y)) * Ivl::from(d.y)
+            + (x.z - Ivl::from(at.z)) * Ivl::from(d.z)
+    };
+    let (u, v) = (along(dir), along(across));
+    if u.hi <= lo + tol || u.lo >= hi - tol || v.hi < near - tol || v.lo > far + tol {
+        return false;
+    }
+    let m = 0.5 * (a + b);
+    if halvings == 0 || !(a < m && m < b) {
+        return true;
+    }
+    // a point of it well inside tells at once
+    let p = curve.point(m) - at;
+    let (pu, pv) = (p.dot(dir), p.dot(across));
+    if pu > lo + 2.0 * tol && pu < hi - 2.0 * tol && pv >= near && pv <= far {
+        return true;
+    }
+    within_strip(curve, [a, m], strip.0, strip.1, tol, halvings - 1)
+        || within_strip(curve, [m, b], strip.0, strip.1, tol, halvings - 1)
+}
+
+/// Whether every edge of `face` is a line within `tol`.
+fn outline_straight(body: &Brep, face: FaceId, tol: f64) -> bool {
+    face_edges(body, face)
+        .into_iter()
+        .all(|x| line_edge_within(body, x, tol).is_some())
 }
 
 /// Whether some of the stretch `[lo, hi]` of the line through `contact` along the unit `dir` lies in
@@ -3665,7 +3806,10 @@ fn touch(
         Cut::Ball(_) => {
             // however little past the side: a foot and an outer edge are kept alike (row PF8630)
             let Some(outline) = decide(lines, c2, r, [r0, r1], tol) else {
-                return Ok(None);
+                // no one ball keeps an edge and fits the other face: rolled past, and said
+                return Ok(first_passed(lines, c2, [r0, r1], tol)
+                    .and_then(|(k, q)| far_of(body, *rd.faces.get(k)?, q, &sect, spine, tol))
+                    .map(|far| Taken::Past { edge: e, far }));
             };
             let (kk, q) = match outline.touches {
                 [Some(q), None] => (1, q),
@@ -3703,6 +3847,8 @@ fn touch(
     };
     // the contact along a straight edge: a point of it, its direction and the edge's span
     let mut line = None;
+    // an edge of the kept face that crosses it
+    let mut crossed = false;
     match spine {
         // along a straight edge, the ball's contact line on the kept face stays on that face
         // over the whole edge
@@ -3712,8 +3858,20 @@ fn touch(
             let contact = sect.lift(f);
             let c0 = along(contact);
             let span = [a0.min(a1) - c0, a0.max(a1) - c0];
-            if !contact_on_face(body, kept, e, contact, du, span, !ball, tol) {
-                return Ok(None);
+            match contact_on_face(
+                body,
+                kept,
+                (e, r),
+                (contact, du),
+                span,
+                !ball,
+                tol,
+                budget,
+                stop,
+            )? {
+                Beside::Clear => {}
+                Beside::Left => return Ok(None),
+                Beside::Crossed => crossed = true,
             }
             line = Some((contact, du, span));
         }
@@ -3788,6 +3946,14 @@ fn touch(
     }
     if foot_only && !foot {
         return Ok(None);
+    }
+    // past a foot the blend rolls, and says so ([`feet_passed`])
+    if foot && line.is_some() && (crossed || !outline_straight(body, kept, tol)) {
+        return Ok(None);
+    }
+    // no ball is kept over the whole edge: rolled past, and said (row PF9623)
+    if crossed {
+        return Ok(Some(Taken::Past { edge: e, far }));
     }
     // no region is cut at an end on a curved face with no plane there: past an outer edge the
     // round rolls, and says so as beside a net's end
