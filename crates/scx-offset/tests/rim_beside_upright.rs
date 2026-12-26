@@ -1,0 +1,137 @@
+// Written for solidcorex. Apache-2.0.
+//! A side of a block moved alone keeps the corner its rounds make (row PF9431). One upright edge
+//! is rounded, then the two straight top edges beside it and not the arc between them: the two
+//! rim rounds stop at the upright one, and nothing rounds the corner.
+#![allow(clippy::unwrap_used)]
+use scx_blend::{BlendAsk, Size};
+use scx_brep::{
+    Brep, EdgeId,
+    op::{Cx, PlainCx},
+};
+use scx_local::Motion;
+use scx_num::{
+    budget::{Budget, Stop},
+    fmath,
+    frame::Frame,
+    units::Length,
+    vector3d::{Point3 as P, Vec3 as V},
+};
+use scx_surface::{Surface, blend::Section};
+
+const PI: f64 = core::f64::consts::PI;
+
+fn simpson(f: impl Fn(f64) -> f64) -> f64 {
+    let n = 4000_u32;
+    let h = PI / 2. / f64::from(n);
+    let at = |i: u32| {
+        let w = match i {
+            0 => 1.,
+            i if i == n => 1.,
+            i if i % 2 == 1 => 4.,
+            _ => 2.,
+        };
+        w * f(h * f64::from(i))
+    };
+    (0..=n).map(at).sum::<f64>() * h / 3.
+}
+
+/// What the corner of a level loses, both sides set in by `s`: the square of side `big - s`
+/// outside the upright round's circle, about the square's far corner. No rim follows the arc.
+fn corner(big: f64, s: f64) -> f64 {
+    let a = big - s;
+    if a * a * 2. <= big * big {
+        return 0.;
+    }
+    let x0 = (big * big - a * a).sqrt();
+    let under = |x: f64| {
+        0.5 * (x * (big * big - x * x).max(0.).sqrt() + big * big * fmath::asin((x / big).min(1.)))
+    };
+    a * (a - x0) - (under(a) - under(x0))
+}
+
+/// The volume of the block `wx` by `wy` by 20: its levels integrated over the height.
+fn volume(big: f64, r: f64, wx: f64, wy: f64) -> f64 {
+    let level = |s: f64| (wx - s) * (wy - s) - corner(big, s);
+    level(0.) * (20. - r) + simpson(|t| level(r - r * fmath::sin(t)) * r * fmath::sin(t))
+}
+
+fn edge_at(b: &Brep, middle: P) -> EdgeId {
+    b.edges()
+        .find(|e| {
+            let m = e.start().point() + (e.end().point() - e.start().point()) * 0.5;
+            (m - middle).length() < 1e-6
+        })
+        .unwrap()
+        .id()
+}
+
+fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, cx: &mut Cx<'_>) -> Brep {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let made = scx_blend::blend(b, &[ask], cx).unwrap();
+    made.done.body.compact().0
+}
+
+fn block(big: f64, r: f64, cx: &mut Cx<'_>) -> Brep {
+    let at = Frame::new(P::new(-10., -10., -10.), V::Z, V::X).unwrap();
+    let b = scx_make::block(&at, [Length::from_mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let upright = edge_at(&b, P::new(-10., -10., 0.));
+    let b = rounded(&b, vec![upright], big, cx);
+    let rims = vec![
+        edge_at(&b, P::new(big / 2., -10., 10.)),
+        edge_at(&b, P::new(-10., big / 2., 10.)),
+    ];
+    rounded(&b, rims, r, cx)
+}
+
+fn holds(b: &Brep, want: f64, what: &str, cx: &mut Cx<'_>) {
+    let full = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        full.is_clean() && full.class == scx_check::Class::Solid,
+        "{what}: {full:?}"
+    );
+    let v = scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - want).abs() < 1e-5, "{what}: {v}, not {want}");
+    assert_eq!(b.faces().count(), 9, "{what}: a face nobody asked for");
+}
+
+/// Each size has the rim rounds meet inside the upright one (`r` over `big (1 - 1/sqrt 2)`): there
+/// the side moved alone came back with a tenth face, a torus round the corner.
+#[test]
+fn a_side_moved_alone_adds_no_round_at_the_corner() {
+    for (big, r) in [(2., 1.25), (3., 1.25), (3., 2.), (5., 2.)] {
+        for d in [-1., 0.3] {
+            let mut plain = PlainCx::new();
+            let doc = scx_brep::Document::default();
+            let cx = &mut plain.cx(&doc);
+            let b = block(big, r, cx);
+            let what = format!("upright {big}, rim {r}, out {d}");
+            holds(&b, volume(big, r, 20., 20.), &what, cx);
+            let side = b
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p)
+                        if p.frame().z().as_vec().dot(V::Y) < -0.5)
+                        && f.bounding_box().is_some_and(|x| x.max().y < 0.)
+                })
+                .unwrap()
+                .id();
+            let by = Motion::Translate(V::Y * -d);
+            let out = scx_offset::direct::move_faces(&b, &[side], by, cx).unwrap();
+            holds(&out.body, volume(big, r, 20., 20. + d), &what, cx);
+        }
+    }
+}

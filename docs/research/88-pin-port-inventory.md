@@ -167190,3 +167190,6 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 
 ## PF9432 as built (2026-12-26)
 A face replacement whose round is asked off its support by less than the tolerance is built again. PF8112 (3417bc1c6a) made a touch line give way to the crossing beside it unless the faces' extents hold the whole strip; `scx_local` passes its work box as the extent, so the edge got the crossing, which its ends do not lie on (`GapDoesNotClose`, `NoCurve`). `section_over` now asks for the touch line (`Beyond::untold`) where the two faces touched along the edge before the edit; PF8112's rule stands everywhere else. No retry.
+
+## PF9431 as built (2026-12-26)
+Two rim rounds that stop at a wider upright round, with the arc between them never picked, meet inside it and leave no round at the corner. Moving a side alone took the upright round and its rim round off together and put them back in one blend, which made a corner round nobody asked for. `turn::stop::layers` now puts the rim round in the layer above the upright one (`stops_at`), so it is taken off first and put back last, where all three edges of the corner are rounded and the corner itself is not; rounds mitred beside a sharp third edge go together as before. perf: one more removal and one more blend for such an edit. The pin refuses the edit (`ReachUncertified`).

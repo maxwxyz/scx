@@ -162,6 +162,7 @@ mod repin_c29;
 mod repin_c6_offset;
 mod repin_shells;
 mod rib_in_a_hole;
+mod rim_beside_upright;
 mod rim_tangent_chamfer;
 mod rim_through_holes;
 mod round_corner_pinch;
