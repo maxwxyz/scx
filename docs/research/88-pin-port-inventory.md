@@ -168192,3 +168192,76 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
+### PF9428 as built (12-26, from PR #571)
+
+**A wall beside a moved round meets it on the round's own side.** A block of 20 with an edge rounded 4: the round moved out 0.1 along both walls, the walls leaned to stand 0.01 and 0.1 inside it at the ends. Main answered 7976.107412,
+clean at Full; the section's area summed along the round gives 7975.053546, and so does the pin. A wall that cuts the round crosses each end arc twice, either side of the axis. The vertex took the crossing nearer its old place, which
+after a move along the wall can be the one off the round: the arc then ran on past the wall, and the body had a lip it should not have.
+
+- The side is one rule now (`replace/beside.rs`, `Work::round_sides`), for a cylinder or a cone and a plane that touched along a ruling, whichever of the two moves and however the wall leans: along the wall, square to the round's axis as
+  it is now, into the round's face. It chooses a vertex's crossing and, where the wall runs along the axis, the ruling. It was read from the old ruling before, for a wall moved parallel to itself beside a round that stays (rows PF7800, PF8594) only.
+  PR #571 brought the reading from the new axis, for a round moved with a wall that leans.
+- The tangency is read at the edge of the two faces, not off their kinds, so a net wall or a net round counts. Its new surfaces must be a plane and a cylinder (a cone only from a cone).
+- The loop proof (`loops::band_apart`, PR #571) takes a part turn with four sides, one of them a level rim: the other end level or cut by an oblique plane, and flanks that are plane sections or, ours, rulings. (With no level rim: PF9519 below.) It proves the periodic copies apart, opposite sides apart, and
+  neighbours meeting at their joint only. What it can't decide goes to the general check. Ours too: two hits within the zone of a joint are one only while the cut stays within the zone of the rim between them.
+- **Table** (8488 requests: four shapes, a block, a notch, a drop and a hole; six moves; depths 0 to 3 at either end; one wall or both; oblique caps; twisted walls; 100 to 10,000 mm out; nets), truth by quadrature, or by Booleans where a
+  cap or a wall is oblique:
+  | requests | | main: right / wrong / refused | now |
+  |---|---|---|---|
+  | both walls, the round moved or not | 4816 | 595 / 1045 / 3176 | 4144 / 0 / 672 |
+  | one wall, the other left alone | 1152 | 336 / 429 / 387 | 1108 / 0 / 44 |
+  | at the touch and just past it | 384 | 0 / 44 / 340 | 196 / 0 / 188 |
+  | oblique caps | 1584 | 179 / 373 / 1032 | 892 / 0 / 692 |
+  | twisted walls | 280 | 18 / 111 / 151 | 248 / 0 / 32 |
+  | far out | 192 | 0 / 24 / 168 | 168 / 0 / 24 |
+  | nets, promotion on and off | 80 | 0 / 12 / 68 | 32 / 0 / 48 |
+
+  Every wrong body was clean at Full. No right body is lost, every body built is clean at Full, and Sample answers as Prove does in every row. Main was the base 0e7e87b547.
+- Still refused by name: walls that no longer reach the round, a round used up at an end, two walls touching at opposite ends where the round is used up between, a touch at one end on nets, and a depth below about 1e-5.
+- pin (0b976da3bc, every fix on), the block, both walls, nine requests: right wherever both walls cut the round; refused, `Status(1001)`, wherever they touch it at one end. docs/12 `a-moved-round-touched-at-one-end-refused`.
+- Tests: scx-offset `rail::leaning_walls_cut_the_moved_round_on_its_own_side` (PR #571), `moved_round.rs` (three, volumes by quadrature); scx-local `loops`, three.
+- sampled: none. retries: none. slow-downs: faces with a level rim or a ruling were not measured.
+
+### PF9483 as built (12-26, from PR #580)
+
+**A round moved past a wall that stands still.** The block above, the round moved 0.1 out and 0.1 up with the top, the side left alone: main answered 7980.515500, clean at Full; the section gives 7978.139325. PF9428's one rule covers it where the
+standing wall is a plane; PR #580's test is taken over. A standing wall held as a net was still read wrong, with geometry promotion on or off, since the rule asked for the wall's plane.
+
+- Beside a wall that is not a plane the side is read crossing by crossing from the wall's own normal there (`replace/beside.rs`, `Side::past`): the round's axis crossed with it, signed as at the ruling. No net is recognised as anything. Past a net's
+  border the border's normal counts only as far as the crossing lies within twice the zone of the tangent plane at that border. A crossing where the wall still touches the round (the two offset
+  together) lies on neither side and stands beside those on the round's; the nearest of these is taken. Two crossings or more are all asked, and where some pass only those are kept.
+  Where none passes, crossings that stand apart refuse the vertex (`ReplaceUnsupported::Undecided`), and crossings within twice the zone of the first are all kept, as they are beside plane walls only. One crossing alone is taken without asking. Of
+  sections joined through a crossing node the one along the old edge is chosen among all of them.
+  A set stop, a spent budget or a defect while a side is read, or while the nearest section is looked for (`nearest_piece` too), ends the replacement with that error. Before, it counted as a side the crossing is off, or left the section out.
+- **Table** (1320 requests: the four shapes, moves to 5 mm either way, mirrored, both orders, oblique caps, far out; all plain, all on nets, or one wall a net): plain walls, 196 wrong bodies are right and 42 refused; nets, 177 wrong ones are right and 228 refused.
+  No right body is lost. 5 stay wrong, as on main: the round, on nets, moved 5 out clear past the side, its end arc run backwards.
+  Walls at a slant to each other and walls bent to a radius of 10 or 30, beside the round moved alone: beside a plain or a net bent wall no wrong body was met.
+- Refused by name for now: a net wall whose cut lies past its border by more than the net is continued (tangent neighbours add nothing to that margin, `replace/reach.rs`). The commonest such request is the example above on nets.
+- Not covered: a round that itself stands as a net.
+- Tests: scx-offset `rail::an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge` (PR #580), `moved_round::a_standing_net_wall_meets_a_moved_round_on_the_same_side`; scx-local `replace::beside`, a net that bends just before its border.
+- sampled: none. retries: none. slow-downs: one inversion a crossing, only beside a wall that is not a plane.
+
+### PF9497, PF9498 and PF9519 as built (12-26, from PR #584 and PR #586, on PF9428)
+
+**A round wall held by four oblique cuts is left to the general check.** PF9428 let the shortcut `loops::band_apart` read it, and two pull requests found claims in that part which were not proved:
+
+- PR #584: `waves_join`, two cuts that turn back at their joint, looked for a second crossing and not for a return to within the zone.
+- PR #586: `advancing_joint`, two cuts that run on the same way, left out that their ends may overlap by up to the zone. On a steep cut the crossing can then lie many zones from the joint in height.
+- Both were cured as the author wrote them. Review then found that a gap in height is no proof at all: on a steep cut two points zones apart in height can stand within the zone across. Four cuts on a cylinder of radius 1.56e-5 pass
+  every joint test, opposite boxes included, and two of them come back to 9.15e-6 (zone 1e-5). The general check finds it, `NearItself`.
+
+So the part for four oblique cuts is gone, `waves_join` with it (row PF9519). What stays of the shortcut: a wall with its seam, and a part turn with a level rim, whose flanks may still run on into an oblique end, so `advancing_joint` stays.
+
+- **Why it could go.** It cost more than it saved: 286,000 instructions with the shortcut first (302,000 with both cures), 233,000 for the general check alone (one face of four oblique cuts, mean of 200, radius 1 to 1000, assertions on). And no body needs it:
+  | requests | | with it | without |
+  |---|---|---|---|
+  | a sector, both walls and both ends leaned, radius 0.01 to 1000, cuts to a slope of about 1000 | 6000 | 3605 built | the same, one by one |
+  | PF9428's shapes, the round moved, both ends tilted | 1056 | 572 right, 420 refused | the same rows |
+  | the same, a wall 0 to 0.01 past the touch at a tilted end | 768 | 320 right, 375 refused | the same rows |
+
+  The other rows of the last two could not be set up (112), have no truth (16), or stand 4e-5 mm³ off a truth from Booleans (9, bodies of 955 to 9138 mm³; which of the two is off is not settled). They too are the same with and without.
+- **What is given up**, on loops made by hand only: two cuts that part very flatly at their joint. Heights 2 cos t and cos t + cos e, parting at t = e, pass from e = 0.01 on and are refused from 0.003 down, as they stand within the zone of each other for long. The shortcut passed them.
+- Open: the general check takes a joint that overlaps by up to the zone as unbroken (`along`, `one_way`), so it passes 436 hand-made faces whose cuts cross past the joint's zone in height. That is main's, row PF9509. No body is known that shows it; our own operations put the ends on the joint.
+- 52 of the 6000 requests end in a defect, not in a refusal by name: 44 `Orientation(Inward)`, 8 `Pcurves(Winds)`. The same with and without the shortcut; not looked into.
+- Tests, scx-local `loops`: PR #586's; PR #584's and `two_oblique_cuts_must_not_cross_again_after_the_joint` (PR #571), both asked of the general check now; ours, `two_oblique_cuts_stay_apart_for_most_of_a_turn` and `cuts_far_apart_in_height_can_stand_within_the_zone`. scx-offset `leaned_sector.rs` (nine bodies, volumes by quadrature).
+- sampled: none. retries: none.
