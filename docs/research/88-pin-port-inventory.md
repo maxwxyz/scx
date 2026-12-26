@@ -167888,3 +167888,17 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9670 as built (12-26): a lens two net rods share across a knot line is found under Sample
+
+- **What was wrong.** Two rods stored as nets that cross share a small closed lens. Where its deepest place lies on a knot line of the walls (a quarter line of a rod), the section
+  crosses knot lines alone. The Sample seeding (`Seeding::Sampled`) solves the edges on the walls' rims, the ray from each surveyed deepest place to the edge of its piece, and the pin's
+  local solve from the pieces' middles. The ray ended at the piece's edge at once and no local solve landed: no section, so the common part was empty and the difference the whole rod,
+  clean, with nothing recorded; the union was two solids with a `FacesCross`.
+- **Now** (`Survey::plan`): where a loop may surround a deepest place and its ray meets nothing in the pair, a loop about it leaves the pair and crosses an edge of a piece, so the pair's
+  inner edges are solved too, proved, as the Prove arm does for every pair. Chosen from the survey, before the march. Prove is unchanged.
+- **Measured** in Sample, twelve pairs of net rods (5 to 90 degrees, radii 1 to 125), 1.01e-5 to 0.1 mm deep, four places, both orders, all operations: 1224 of 2880 rows were wrong,
+  822 of them silent; none is now. Equal rods of 12.5 crossing square were lost to 0.1 mm deep, a lens 3 mm across; at 1 mm it was found. Disabling geometry promotion changes nothing.
+- **Cost:** eight ordinary cuts of nets (tee, cross, lean, graze, ball and rod, two balls, torus and rod, block and ball), instructions of the operation alone: within 0.05% of before.
+- **Not shown:** a loop larger than its pieces whose deepest place lies in no pair of pieces the survey keeps is still found only where a local solve lands (`Owed::InteriorStart`).
+- Truth: `pi d^2 sqrt(r_a r_b) / sin t` for the lens `d` deep, and an integral of the lens for the deep ones. Tests: scx-boolean `net_lenses.rs`. sampled: none new. retries: none.
