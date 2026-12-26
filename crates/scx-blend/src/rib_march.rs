@@ -738,25 +738,40 @@ impl Pair<'_> {
     /// the next, in shares of the run, increasing. `None` where a net's lines cannot be told there
     /// or are too many ([`lines_within`]), or the run enters a piece too narrow to read.
     ///
-    /// A run that moves along an axis by no more than its places are found to
-    /// ([`Pair::crossing`]) crosses no line of that axis: a cut that runs along a knot line, as a
-    /// mitre does along the line two nets share, stands to either side of it by its rounding.
-    fn lines_between(&self, a: [Point2; 2], b: [Point2; 2]) -> Option<Vec<f64>> {
+    /// One line alone of an axis may count for nothing, by how far the run moves off it along that
+    /// axis: the parameter's way from the line times the most the surface moves at over the box of
+    /// the run, enclosed on every piece it meets ([`Patch::jet1_over_pieces`]). It does where both
+    /// ends of the run are no farther off it than a place is found to ([`Pair::crossing`]): a cut
+    /// that runs along a knot line, as a mitre does along the line two nets share, stands to
+    /// either side of it by its rounding. And it does where `b` is within `own` of it: the line is
+    /// `b`'s own place. Two lines or more, or a motion not enclosed, always count.
+    fn lines_between(&self, a: [Point2; 2], b: [Point2; 2], own: f64) -> Option<Vec<f64>> {
         let mut at = Vec::new();
-        for (k, ((s, a), b)) in self.s.iter().zip(a).zip(b).enumerate() {
+        for ((s, a), b) in self.s.iter().zip(a).zip(b) {
             let Some(net) = net_of(s) else { continue };
-            let (from, to) = (self.eval(k, a)?, self.eval(k, b)?);
-            let speed = |x: Vec3, y: Vec3| x.length().max(y.length());
-            for (axis, a, b, speed) in [
-                (ParamAxis::U, a.x, b.x, speed(from.su, to.su)),
-                (ParamAxis::V, a.y, b.y, speed(from.sv, to.sv)),
-            ] {
-                if (b - a).abs() * speed <= 1e-2 * self.tol {
-                    continue;
-                }
+            let over = [(a.x, b.x), (a.y, b.y)].map(|(a, b)| Ivl::new(a.min(b), a.max(b)));
+            let rate = |axis| {
+                let mut pieces = Budget::new(MOST_LINES as u64);
+                let [u, v] = over;
+                let jet = Patch::jet1_over_pieces(s, u, v, &mut pieces).ok()??;
+                let along = match axis {
+                    ParamAxis::U => jet.su,
+                    ParamAxis::V => jet.sv,
+                };
+                Some(norm3_upper([along.x, along.y, along.z].map(Ivl::mag)))
+            };
+            for (axis, a, b) in [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)] {
                 let lines = lines_within(net, axis, (a.min(b), a.max(b)))?;
                 if !lines.narrow.is_empty() {
                     return None;
+                }
+                if let [line] = lines.crossed[..]
+                    && let Some(rate) = rate(axis)
+                {
+                    let off = |x: f64| ((Ivl::from(x) - Ivl::from(line)) * Ivl::from(rate)).mag();
+                    if off(a).max(off(b)) <= 1e-2 * self.tol || off(b) <= own {
+                        continue;
+                    }
                 }
                 at.extend(lines.crossed.into_iter().map(|line| (line - a) / (b - a)));
             }
@@ -773,8 +788,8 @@ impl Pair<'_> {
     /// bent over the step before, the first, an eighth, along the tangent alone: where two
     /// branches close in on the end on either side of one line, as `y = x^2` and `y = -x^2`, the
     /// tangent alone comes down midway between them. A step across a net's knots must find the cut
-    /// on each piece between them too, at its middle: it may end on one side of a knot line and
-    /// another start on the other.
+    /// on each piece between them too, at its middle, and at each line: it may end on one side of
+    /// a knot line and another start on the other.
     ///
     /// Where the surfaces no longer resolve a direction before that, its last three places are
     /// asked, by how far their tangents pass the end. A cut that ends there in contact of any order
@@ -842,17 +857,31 @@ impl Pair<'_> {
             let Some(next) = next else {
                 break;
             };
-            let Some(lines) = self.lines_between(uv, next.0) else {
+            let Some(lines) = self.lines_between(uv, next.0, 0.0) else {
                 return false;
             };
-            // the middle of each piece between them, the first's and the last's too
+            // the middle of each piece between them, the first's and the last's too, and the lines
             let starts = [0.0].into_iter().chain(lines.iter().copied());
             let middles = starts.zip(lines.iter().copied().chain([1.0]));
-            let on_each = middles.filter(|_| !lines.is_empty()).all(|(a, b)| {
-                let f = 0.5 * (a + b);
-                let guess = [uv[0].lerp(next.0[0], f), uv[1].lerp(next.0[1], f)];
-                self.crossing(guess, p.lerp(next.1, f), t, shift).is_some()
-            });
+            let middles: Vec<f64> = middles.map(|(a, b)| 0.5 * (a + b)).collect();
+            let guess = |f: f64| [uv[0].lerp(next.0[0], f), uv[1].lerp(next.0[1], f)];
+            // whether the cut is found by the share `f`, on the piece of one of `on`: at a line it
+            // may be on either side
+            let found = |f: f64, on: &[f64]| {
+                self.crossing(guess(f), p.lerp(next.1, f), t, shift)
+                    .is_some_and(|(feet, ..)| {
+                        on.iter().any(|m| {
+                            self.lines_between(guess(*m), feet, 1e-2 * self.tol)
+                                .is_some_and(|l| l.is_empty())
+                        })
+                    })
+            };
+            let on_each = lines.is_empty()
+                || middles.iter().all(|m| found(*m, &[*m]))
+                    && lines
+                        .iter()
+                        .zip(middles.windows(2))
+                        .all(|(l, on)| found(*l, on));
             if !on_each {
                 return false;
             }
@@ -872,11 +901,10 @@ impl Pair<'_> {
                 .zip(foot(1, end.uv[1]))
                 .map(<[_; 2]>::from)
         };
-        // a line no farther from the end than its feet are found to is the end's own
-        let short = |share: f64| (1.0 - share) * (to - p).length() > 1e-4 * self.tol;
+        // a line no farther from the end than its feet are found to ([`Pair::nearest`]) is its own
         let one_piece = feet
-            .and_then(|feet| self.lines_between(uv, feet))
-            .is_some_and(|lines| !lines.into_iter().any(short));
+            .and_then(|feet| self.lines_between(uv, feet, 1e-4 * self.tol))
+            .is_some_and(|lines| lines.is_empty());
         if !one_piece {
             return false;
         }
@@ -6576,7 +6604,11 @@ mod tests {
         };
         for (off, lines) in [(1e-9, vec![]), (1e-6, vec![0.5])] {
             let run = [Point2::new(-off, 0.5), Point2::new(off, 0.1)].map(|q| [q; 2]);
-            assert_eq!(pair.lines_between(run[0], run[1]), Some(lines), "{off}");
+            assert_eq!(
+                pair.lines_between(run[0], run[1], 0.0),
+                Some(lines),
+                "{off}"
+            );
         }
     }
 
@@ -6597,6 +6629,57 @@ mod tests {
             for got in over_rows(rows) {
                 assert_eq!(got.err(), Some(Miss::Declined), "{h}");
             }
+        }
+    }
+
+    /// Review 1313F: one row of the net stands `1e-8` over the plane, and the cut is found at the
+    /// middle of the pieces on both sides of it. It is asked for at the row too.
+    #[test]
+    fn a_close_does_not_step_over_one_raised_row() {
+        let (h, low, on) = (1e-4, [0.0, 1e-4], [0.0, 0.002]);
+        for (row, joined) in [([1e-8, 0.0], false), (on, true)] {
+            let rows = [
+                (0.0, low),
+                (h, row),
+                (1.2 * h, on),
+                (1.3 * h, on),
+                (0.1, on),
+            ];
+            for got in over_rows(rows) {
+                assert_eq!(got.is_ok(), joined, "{row:?}: {got:?}");
+            }
+        }
+    }
+
+    /// Review 1313F: a run over `2e-4` and three lines, on a net that stands nearly still beside
+    /// both its ends: they count, whatever the net moves at there.
+    #[test]
+    fn a_run_over_lines_counts_them_where_its_ends_stand_still() {
+        let v = [0.0, 1e-4, 2e-4, 3e-4, 4e-4];
+        let y = [0.0, 1e-9, 1e-4, 2e-4, 2e-4 + 1e-9];
+        let points = [-1.0, 1.0]
+            .iter()
+            .flat_map(|x| {
+                [0, 1, 2, 3, 4].map(|i| [*x, y[i], if i == 2 { 1e-8 } else { 0.002 * x }])
+            })
+            .collect();
+        let ku = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, [&v[..1], &v[..], &v[4..]].concat()).unwrap();
+        let sheet = NurbsSurface::new(ku, kv, Net::new(2, 5, points).unwrap(), None).unwrap();
+        let (sheet, flat) = (
+            Surface::Nurbs(Arc::new(sheet)),
+            plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+        );
+        let pair = Pair {
+            s: [&sheet, &flat],
+            dom: [None, None],
+            tol: 5e-6,
+            fin: None,
+        };
+        let run = [0.0, 4e-4].map(|v| [Point2::new(0.0, v); 2]);
+        for (from, to) in [(run[0], run[1]), (run[1], run[0])] {
+            let lines = pair.lines_between(from, to, 1e-4 * pair.tol).unwrap();
+            assert_eq!(lines.len(), 3, "{lines:?}");
         }
     }
 

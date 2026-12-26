@@ -167946,11 +167946,16 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
     line along the fin, or to the end. A net's round lands its fit over the kink's slope past the fin (3e-5 on a G2 round at a
     kink of 1e-5), so the far end alone lost right bodies there. An estimate, at the slope the fin starts with; the fin may
     also stop at the span read, before the cut is back.
-- A step across a net's knots must find the cut on each piece between them, at its middle: a strip narrower than the step is not
-  passed over.
+- A step across a net's knots must find the cut on each piece between them, at its middle, and at each line, its feet on the
+  piece meant: a strip narrower than the step, or one raised row (review 1313F), is not passed over. These are samples, no proof
+  that the cut is one between them.
+- A knot line counts for nothing only where it is the one line met along its axis and the run stands off it, by the most the
+  surface moves along that axis over the pieces met (enclosed), by no more than a place is found to (a hundredth of the tolerance)
+  at both ends, or a ten thousandth at the end itself.
 - Tests (`rib_march`): `a_close_does_not_join_two_branches` (a crossing on another line, and a touch on two others,
   `z = 200 x (x - 1e-4) y`; both ways along), `a_close_joins_its_own_branch`,
   `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_along_it`,
-  `a_close_is_not_foretold_across_a_knot`, `a_run_along_a_knot_line_does_not_cross_it`, `a_close_does_not_step_over_a_strip_the_cut_ends_at`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
+  `a_close_is_not_foretold_across_a_knot`, `a_run_along_a_knot_line_does_not_cross_it`,
+  `a_close_does_not_step_over_one_raised_row`, `a_run_over_lines_counts_them_where_its_ends_stand_still`, `a_close_does_not_step_over_a_strip_the_cut_ends_at`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
 - The pin joins two branches too (docs/12 `surface-march-joins-two-branches`).
 - sampled: no new site; the rib stays owed what it was. retries: none. splits: none.
