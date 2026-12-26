@@ -545,13 +545,14 @@ fn is_construction(item: &Instance) -> bool {
 
 /// The entity ids a parameter refers to, at any depth.
 pub(crate) fn refs(p: &Param) -> impl Iterator<Item = u64> {
-    let mut open = vec![p];
+    let mut first = Some(p);
+    let mut open = Vec::new();
     core::iter::from_fn(move || {
-        while let Some(p) = open.pop() {
+        while let Some(p) = first.take().or_else(|| open.pop()) {
             match p {
                 Param::Ref(id) => return Some(*id),
                 Param::List(l) => open.extend(l.iter().rev()),
-                Param::Typed { value, .. } => open.push(value),
+                Param::Typed { value, .. } => open.push(&**value),
                 _ => {}
             }
         }
