@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::Finding;
 use scx_make::{Span, extrude};
@@ -89,12 +89,16 @@ fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
 }
 
 /// [`builds`], in as many lumps as `lumps`, which touch each other at `touches` corners: the check
-/// says each, and nothing else.
+/// says each, and nothing else, and the result warns of each (row PF9027).
 fn parts(b: &Brep, asks: &[(FaceId, f64)], volume: f64, lumps: usize, touches: usize) {
     let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         run(proofs, |cx| {
-            let made = offset_faces(b, &to, Join::Extend, cx).unwrap().body;
+            let done = offset_faces(b, &to, Join::Extend, cx).unwrap();
+            let pinched = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
+            let warned = done.report.warnings.iter().filter(pinched).count();
+            assert_eq!(warned, touches, "{asks:?}");
+            let made = done.body;
             let check = scx_check::check(&made, cx, scx_check::Scope::Full).unwrap();
             let touch = |f: &Finding| matches!(f, Finding::VertexNotManifold { pieces: 2, .. });
             assert!(

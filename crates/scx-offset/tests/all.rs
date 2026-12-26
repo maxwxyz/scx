@@ -45,6 +45,7 @@ mod draft_shelled_walls;
 mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
+mod edges_meet;
 mod error_kinds;
 mod flat_through;
 mod fold_past_face;
