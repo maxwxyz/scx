@@ -1165,7 +1165,7 @@ pub(crate) fn rib_on_net(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rib, CornerError> {
-    let (net, _) = net_of(f)?;
+    let (net, _) = queried(f)?;
     let (on_blend, stands) = held_on_net(&net, curve, over, res, budget, stop)?;
     Ok(Rib {
         grown: None,
@@ -2157,11 +2157,7 @@ pub(crate) fn net_side_turn(
         None if large_on_edge || !runs_on => (large_end, large_side.curve.point(large_end)),
         None => return Err(apart),
     };
-    let large_surface = if large_face.exact.is_some() {
-        large_face.surface.clone()
-    } else {
-        net_of(large_face)?.0
-    };
+    let (large_surface, _) = queried(large_face)?;
     // the cut between its given ends: the march, each end solved onto both surfaces within
     // `reach`; under Sample, where the march declines, the pin's two-point trace from point to
     // point (row PF4526), each end kept as given
@@ -6660,13 +6656,17 @@ fn curved_split_end_support(
 }
 
 /// The surface face `f` is queried on, with its domain: its own where analytic, its net where
-/// not (as [`march_rounds`] reads it).
+/// not (as [`march_rounds`] reads it). A net the face has a part of ([`own_part`]) is cut to that
+/// part, on the same parameters (row `PF9453`): a joined round that runs past a whole turn of its
+/// rim lies over itself at the corner, and the nearest point of the whole net to the side point was
+/// found on the copy a turn away, outside the box the march keeps to, so the march declined.
 pub(crate) fn queried(f: &BlendFace) -> Result<(Surface, Option<Extent2d>), CornerError> {
     Ok(if f.exact.is_some() {
         (f.surface.clone(), face_box(f))
     } else {
         let (net, d) = net_of(f)?;
-        (net, Some(d))
+        let own = net.restrict(d).map_err(|_| CornerError::Shape)?;
+        (own, Some(d))
     })
 }
 
