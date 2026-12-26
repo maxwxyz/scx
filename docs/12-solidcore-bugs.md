@@ -8806,3 +8806,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+### `rim-round-ending-on-a-net-refused`
+
+**A bore's rim round that ends on a curved wall is refused where that wall is stored as NURBS.**
+
+- Input: the lab case `angled_corner_block`, cut chamfer 6, hole round 1, side none, nurbs on: the bore breaks out through the block's rounded corner, and the round's foot runs past the narrow chamfer it lies on.
+- Truth: the same solid as on the analytic faces, 71291.397419; the round removes 0.132555, integrated without a kernel.
+- solidcore (d917cbe37f, run): 71291.397419 on the analytic faces, TooLarge on the nets. By reading, `cut_fillet_at_open_end` takes an end face that is flat or that `continues_as_itself` (a cylinder, cone, sphere or torus) and refuses any other (`CliffEndFaceNotPlanar`).
+- scx: the same solid on both, and on a corner drawn as a free-form curve.
+- Row: PF9218. Evidence: crates/scx-lab/tests/angled_corner_block.rs.

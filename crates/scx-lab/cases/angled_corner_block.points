@@ -1247,8 +1247,8 @@ point cut_chamfer_6_rim_round_1
   expect match
 
 point cut_chamfer_6_rim_round_1_nurbs
-  note NURBS twin of cut_chamfer_6_rim_round_1: The bore's rim lies on the cut's narrow chamfer, and its round's foot runs past the chamfer's edges near the rim's two ends: the leaning planes cut the round there. It removes 0.132556 by an integral without a kernel (tests/angled_corner_block.rs).
-  row PF9048
+  note NURBS twin of cut_chamfer_6_rim_round_1: the bore breaks out through the block's rounded corner, a net here, which cuts the rim's round as the net it is; the round removes 0.132556 as on the analytic faces (tests/angled_corner_block.rs). The pin refuses (TooLarge).
+  row PF9218
   mode sample
   param corner round
   param corner_size 15.0
@@ -1267,9 +1267,7 @@ point cut_chamfer_6_rim_round_1_nurbs
   param top none
   param top_size 8.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF9218 verdict right=analytic
+  expect ahead
   twin pin PF9218 verdict right=analytic
   equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
 
