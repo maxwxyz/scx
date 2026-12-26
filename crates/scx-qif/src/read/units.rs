@@ -12,9 +12,10 @@
 //! A name of [`LENGTHS`] or [`ANGLES`] with a conversion is that unit too, exactly, if the factor
 //! is the name's as somebody may have written it ([`agrees`]): rounded to the digits it has, or
 //! the double beside it. So 0.017453293 is a degree and 0.0010005 no millimetre. Where the two
-//! disagree, or an unusual name has no conversion, the document does not say how large the unit
-//! is, and a value in it is not read. An unusual name with a conversion is what the conversion
-//! says and nothing else, however near that comes to a unit with a name.
+//! disagree, where an angle's unit has a length's name or a length's an angle's, or where an
+//! unusual name has no conversion, the document does not say how large the unit is, and a value
+//! in it is not read. A name of neither table with a conversion is what the conversion says and
+//! nothing else, however near that comes to a unit with a name.
 
 use std::collections::BTreeMap;
 
@@ -30,8 +31,11 @@ pub enum Quantity {
     Angle,
 }
 
-/// The names of lengths and what one of each is in metres. Case does not count.
-const LENGTHS: [(&[&str], &str); 9] = [
+/// The names of a unit and what one of it is in the SI unit. Case does not count.
+type Name = (&'static [&'static str], &'static str);
+
+/// The names of lengths and what one of each is in metres.
+const LENGTHS: [Name; 9] = [
     (
         &[
             "mm",
@@ -74,7 +78,7 @@ const LENGTHS: [(&[&str], &str); 9] = [
 
 /// The names of angles and what one of each is in radians: what no decimal is, to more digits
 /// than a double has.
-const ANGLES: [(&[&str], &str); 3] = [
+const ANGLES: [Name; 3] = [
     (&["rad", "radian", "radians"], "1"),
     (
         &["deg", "degree", "degrees"],
@@ -210,9 +214,9 @@ impl Units {
 fn unit<'t>(u: At<'t, '_>, quantity: Quantity) -> Result<(&'t str, Size), Wrong> {
     let wrong = || u.wrong(Malformed::Unit);
     let name = u.only("UnitName")?.map_or("", At::text);
-    let (si, table): (_, &[(&[&str], &str)]) = match quantity {
-        Quantity::Length => ("meter", &LENGTHS),
-        Quantity::Angle => ("radian", &ANGLES),
+    let (si, own_names, other_names): (_, &[Name], &[Name]) = match quantity {
+        Quantity::Length => ("meter", &LENGTHS, &ANGLES),
+        Quantity::Angle => ("radian", &ANGLES, &LENGTHS),
     };
     if name.is_empty()
         || u.only("SIUnitName")?
@@ -221,10 +225,7 @@ fn unit<'t>(u: At<'t, '_>, quantity: Quantity) -> Result<(&'t str, Size), Wrong>
     {
         return Err(wrong());
     }
-    let known = table
-        .iter()
-        .find(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
-        .map(|u| u.1);
+    let known = named(own_names, name);
     let Some(c) = u.only("UnitConversion")? else {
         let size = known.and_then(|k| Factor::of(k, quantity));
         return Ok((name, size.map_or(Size::Unsaid, Size::Of)));
@@ -238,11 +239,21 @@ fn unit<'t>(u: At<'t, '_>, quantity: Quantity) -> Result<(&'t str, Size), Wrong>
     let stated = c.only("Factor")?.ok_or_else(wrong)?.text();
     let own = Factor::of(stated, quantity).ok_or_else(wrong)?;
     let size = match known {
+        // The name of a unit of the other quantity, which no factor makes one of this.
+        None if named(other_names, name).is_some() => Size::Unsaid,
         None => Size::Of(own),
         Some(k) if agrees(stated, k) => Factor::of(k, quantity).map_or(Size::Unsaid, Size::Of),
         Some(_) => Size::Unsaid,
     };
     Ok((name, size))
+}
+
+/// What the unit `name` of `table` is in the SI unit.
+fn named(table: &[Name], name: &str) -> Option<&'static str> {
+    table
+        .iter()
+        .find(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        .map(|u| u.1)
 }
 
 /// Whether the factor `written` may be `truth`, written down: `truth` to the last digit that

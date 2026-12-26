@@ -1213,6 +1213,51 @@ fn a_unit_with_an_unknown_name_is_only_its_factor() {
     assert_eq!(one(&r)[1].value, Some(f64::from_bits(1)));
 }
 
+/// An angle's unit with a length's name, or a length's with an angle's, has no size, whatever its
+/// factor and whatever units the caller would assume.
+#[test]
+fn a_unit_with_a_name_of_the_other_quantity_is_not_read() {
+    let list = [
+        measured(
+            "AngleBetween",
+            204,
+            "PASS",
+            &item(104),
+            "<Value>180</Value>",
+        ),
+        measured("Diameter", 201, "PASS", &item(101), "<Value>8</Value>"),
+    ];
+    let read = |angle: &str, length: &str, factor: &str| {
+        let units = format!(
+            "<PrimaryUnits><AngularUnit><UnitName>{angle}</UnitName>{factor}</AngularUnit>\
+             <LinearUnit><UnitName>{length}</UnitName>{factor}</LinearUnit></PrimaryUnits>"
+        );
+        let t = text(&units, STANDARD, &characteristics(), &all(&list));
+        let mut assumed = ReadOptions::default();
+        assumed.assume_units = Some(Units { len: 1.0, ang: 1.0 });
+        [ReadOptions::default(), assumed].map(|o| scx_qif::read::results(t.as_bytes(), &o).unwrap())
+    };
+    let unread = |id| Skipped::Measurement {
+        set: 900,
+        id: Some(id),
+        why: Unreadable::Unit,
+    };
+    let one_to_one = "<UnitConversion><Factor>1</Factor></UnitConversion>";
+    for (angle, length) in [("mm", "degree"), ("Inches", "RAD"), ("m", "revolution")] {
+        for factor in [one_to_one, ""] {
+            for r in read(angle, length, factor) {
+                assert_eq!(r.skipped, [unread(204), unread(201)], "{angle} {length}");
+            }
+        }
+    }
+    // One spelling of neither table is a unit of each.
+    for r in read("custom", "custom", one_to_one) {
+        assert_eq!(r.skipped, []);
+        assert_eq!(one(&r)[0].value, Some(180.0));
+        assert_eq!(one(&r)[1].value, Some(8000.0));
+    }
+}
+
 /// In mm the number read is the double nearest to the one written; from inches it is within the
 /// bound that is stated. A number that is not 0 is not read as 0.
 #[test]

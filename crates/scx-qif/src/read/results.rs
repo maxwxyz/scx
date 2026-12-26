@@ -92,8 +92,9 @@ pub struct Measurement {
     /// its factor only has to agree: to half of one in the last digit written, or as the double
     /// beside the right one. So a `degree` is one also with the schemas' own 0.017453293, which
     /// no decimal is exactly. A factor that says another unit than the name, as 0.0010005 does
-    /// for `mm` or a survey foot's for `ft`, is [`Unreadable::Unit`]. Under any other name the
-    /// factor holds as it is written.
+    /// for `mm` or a survey foot's for `ft`, is [`Unreadable::Unit`], and so is a unit of
+    /// angles called `mm` or one of lengths called `degree`, whatever its factor. Under any other
+    /// name the factor holds as it is written.
     pub quantity: Quantity,
     /// The verdict.
     pub status: Status,
@@ -252,7 +253,8 @@ pub enum Unreadable {
     Kind(String),
     /// Its unit, or the primary one where it names none, is not stated, or the document does
     /// not say what it is: a name that is no usual one without a conversion, a conversion to
-    /// another unit than the name says, or two of one name.
+    /// another unit than the name says, a length's name on an angle's unit or the reverse, or
+    /// two of one name.
     Unit,
     /// A value that is no finite number, one that is not 0 and too small or too large for a
     /// double, or an uncertainty below 0.
