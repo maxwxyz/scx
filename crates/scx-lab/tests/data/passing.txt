@@ -39,13 +39,6 @@ pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin post_pushed_back under_7_push_nurbs
 pin slanted_cut past_base_rim_round_2_nurbs
-pin spline_plate arch_r1_nurbs
-pin spline_plate arch_r2_nurbs
-pin spline_plate arch_r3_nurbs
-pin spline_plate s_both_nurbs
-pin spline_plate s_chord_nurbs
-pin spline_plate s_r2_nurbs
-pin spline_plate s_r3_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
 pin two_cylinders seam_beside_corner_15
@@ -439,6 +432,8 @@ scx spindles valleys_all
 scx spindles valleys_all_nurbs
 scx spindles valleys_opposite
 scx spindles valleys_opposite_nurbs
+scx spline_plate arch_curvature_nurbs
+scx spline_plate s_curvature_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
 scx three_cylinders one_linear_02_01

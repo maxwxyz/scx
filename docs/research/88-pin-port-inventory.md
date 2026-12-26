@@ -168464,3 +168464,36 @@ nothing folds. `Offset::fold_proof` refuses at a factor proved zero or below at 
 inside the face, and splits on otherwise. The box asked is the face's whole cover
 (`Face::uv_cover`, past a closed net's cut too); a face with no box, or one that runs out of the
 definition's domain, owes the proof.
+## PF7546 as built (2026-12-25): flat nets of two operands that run on in each other are one face
+
+- **Was.** After a Boolean, a flat NURBS face of one operand beside a flat NURBS face of the other stayed a face of its own, with a line across the wall
+  (row PF2291: the merged face would have been written on the first one's net, which ends before the other's loops). Two planes, or a plane and a net in it (PF687), merge.
+  The case lab's `spline_plate` as NURBS had 11 faces for 8, and 12 for 10 with both sides rounded.
+- **The pin's route.** `is_topological_without_growth` takes two surfaces that are analytic or planar, and `cover_other_coincident_face` extends the covering one over the other's face.
+- **Now.** `build::net_over`: the survivor's net is run on over every face of the group (`Surface::continued_facing`, PF6007's proof, which now also takes a face turned the other way, as a
+  subtraction's tool leaves one). Each face's own net, over its whole uv box, is proved within the zone of it, the reach PF687 has for a net beside a plane, and
+  the loops are written on it before the faces are joined; else they stay two. No plane is read off a net and the merged face stays a net, so the answer is the same with geometry promotion off (PF6194).
+- **One span.** A bilinear net that grew is written as one bilinear net again, and every face is proved on that one, so with promotion on the merged wall is still written as a plane (PF4669), as its two pieces were.
+- **A corner stays.** A face that moves onto the net at all is asked at each edge with a face outside the
+  group: its move over the sine of the angle between the two is within the zone, as PF7886 holds two planes. The sine is not read at one point: it is bounded over boxes of the other face's
+  parameters that hold the whole edge, both ends, and as far as the corner may go, on that surface run on where the box passes its end (`build::edge_stays`); where that is not proved the faces stay two. A wall `(10s, t, (0.1 + 0.8s)t)` passes at its middle for a move of 4e-6 and moves its corner by 4.02e-5 at `s = 0`.
+  Two walls that each stand steep can meet in a line almost along the net, and their corner goes along that line: at each vertex the projection of the net's normal on the line of every two walls
+  outside the group is bounded the same way (`build::corner_stays`). `z = 0.1x + y` and `z = 0.1x - y` move their corner by 4.02e-5 for 4e-6, each edge by 5.6e-6.
+  A wedge 3.5e-6 beside a plate's wall whose next side leaves it at 9 degrees stays on its own net (2.2e-5 at the corner).
+  Both are asked for a shift within the rounding too: a wall at a sine of 5e-10 moves its edge by 2e-4 for 1e-13, and such a sine is no sign of a tangent join. Two walls without a line of their own (one wall's seam) are held
+  along the edge they share; two that share none and stand on the two sides of one corner of the merged face are not proved.
+- **A wall is read from its own side** (`build::read_inside`). A face that ends at a crease of its net ends an ulp or two past the knot, and that sliver of the next span, run on as the wall, encloses nothing. It is left out only
+  where the way over the whole of it, on the wall and on the wall run on in its place, both directions together and as wide as the box asked about, is bounded within the rounding (`build::left_out`); that length is held at the corner and at
+  the edge. A drafted wall's partials come from its definition and a blend's from the net it is exactly (`Surface::partials_over`, new). A face whose box passes the cut of a closed net is not proved, and stays apart.
+- **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
+- **Open: a face with a circle in its loops.** `pt-1c163c6a4a8a2e36`, a cylinder of radius 27.5 joined to a block with both floors on one plane, still has 8 faces for 7 as NURBS. The floors are found and
+  proved, and the disc's arc has no exact pcurve on the grown net (`takes_boundary` says no), so they stay two. The survivor's own pcurves stand on the net run on, and the other face's can be fitted
+  as `analytics::add` fits them; the splice would then have to keep records of faces of two operands on one net.
+- **Not taken.** Curved nets that run on in each other stay apart, as in the pin. A net with a side that is a point stays apart from another net.
+- Points: nine of `spline_plate`'s twins, seven now a match and the two on the curvature round ahead of the pin, which refuses them.
+  Eleven more twins now have the plain body's faces and lose their `twin scx` line: nine of `two_ovals` (PF4787), `sphere_box` `seam_in_turn_round_nurbs` and `six_edge_vertex` `unblended_nurbs` (PF6548).
+- Tests: scx-boolean `flat_nets_that_run_on_in_each_other_are_one_face` (joined and cut, the same 8 faces and volume from planes and from nets); scx-surface `cover::along::tests`;
+  `build::edge_tests` (the twisted wall, curved walls steep all along or only at both ends, the shallow line of two steep walls, a wall that ends at a crease, a short last span that slows at its end, a wall almost in the flat),
+  `a_corner_that_two_leaning_walls_move_past_the_zone_stays_on_its_own_net` and `a_flat_net_a_few_microns_beside_another_is_one_face_with_it` (a real shift, through a whole Boolean).
+
+sampled: none. retries: none. slow-downs: a pair of flat nets in line at an edge costs one proof, two for a bilinear net that grew, and one more writing of their loops; no other merge pays for it.

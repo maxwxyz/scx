@@ -2129,7 +2129,7 @@ fn turned_inside(
 /// numerators over the weights, which differ by the rounding of the quotient, so each is asked:
 /// a numerator `a` with the weight `w` stands `(a - w o) . m / w` off the plane. The distances
 /// are enclosed (`m` is a unit vector only to rounding, so its length is too).
-fn flat_within(n: &scx_nurbs_surface::NurbsSurface<3>, m: Vec3, within: f64) -> bool {
+pub(crate) fn flat_within(n: &scx_nurbs_surface::NurbsSurface<3>, m: Vec3, within: f64) -> bool {
     let Some(&o) = n.points().points().first() else {
         return false;
     };
