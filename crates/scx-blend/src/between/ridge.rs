@@ -606,7 +606,7 @@ fn root_line(join: f64, aim: f64) -> Option<Curve2> {
     let mut at = piece([0.0, 1.875 / start, -2.5 / (start * a)], (0.0, a));
     while a < 1.0 {
         // the piece's error is at most `6.4e-4 a (h / a)^6`
-        let step = (aim / (6.4e-4 * a)).cbrt().sqrt().min(1.0);
+        let step = fmath::cbrt(aim / (6.4e-4 * a)).sqrt().min(1.0);
         let b = if a * (1.0 + 1.5 * step) >= 1.0 {
             1.0
         } else {

@@ -720,7 +720,9 @@ fn rounds(
     // A ball that would touch a cone past its tip is refused here too: over the gap the path turns
     // no wider than the ball that touches the tip itself.
     if meet.is_some() || front.saddle_turn() - front.size <= least {
-        return Err(ridge(meet.unwrap_or([over.centre.x, front.saddle_floor()])));
+        return Err(ridge(
+            meet.unwrap_or_else(|| [over.centre.x, front.saddle_floor()]),
+        ));
     }
     if (front.saddle_floor() - high).abs() <= least {
         return Err(BetweenError::Grazes {
