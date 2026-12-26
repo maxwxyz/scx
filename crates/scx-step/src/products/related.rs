@@ -68,6 +68,12 @@ impl Related {
         self.group.get(rep).copied().unwrap_or(rep)
     }
 
+    /// [`Self::group`] without going on through construction geometry, each of which is a group of
+    /// its own.
+    pub(crate) fn own_group(&self, rep: usize) -> usize {
+        self.own.group(rep)
+    }
+
     /// The representations a relationship relates to `rep`.
     pub(crate) fn links(&self, rep: usize) -> &[usize] {
         self.links.get(rep).map_or(&[][..], Vec::as_slice)

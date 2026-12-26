@@ -19,9 +19,11 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_step::validation::{self, Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
+use scx_step::validation::{
+    self, Found, Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, needed,
+};
 use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
-use scx_step::{ClosedModels, ProductTree, Unplaced, World};
+use scx_step::{ClosedModels, ProductTree, Unplaced, UseFault, World};
 use scx_testkit::bodies::Kind as Shape;
 
 mod validation_files;
@@ -488,6 +490,31 @@ fn a_file_in_inches_may_mean_either_ten() {
     };
     assert_eq!(stated, Value::Point([12.0 * 25.4, 254.0, 254.0]));
     assert!((stated.distance(found).unwrap() - 25.4).abs() < 1e-9);
+}
+
+/// Each reading of the ten has the limit for its own distance from the origin. Two parts at the
+/// origin have the centroid (10, 10, 10) mm or (10, 10, 10) in, and the file states 100 mm on each
+/// axis: that is nearer to the first, but 0.7 of the distance reaches it from the second alone.
+/// Where neither does, the nearer is the one said.
+#[test]
+fn each_reading_of_the_ten_has_its_own_limit() {
+    let at = 100.0 / 25.4;
+    let item = format!("CARTESIAN_POINT('centre point',({at:?},{at:?},{at:?}))");
+    let o = open(&pair(INCH, "0.", &stating(ASSEMBLY, 13, &item)));
+    let outcome = |of_size: f64| {
+        let mut limits = Limits::default();
+        limits.notional = Near::new(0.0, of_size);
+        let report = validation::compare(&o.ex, &o.found().within(limits));
+        let [(_, outcome)] = of_kind(&report, Kind::NotionalCentre)[..] else {
+            panic!("{report:?}")
+        };
+        outcome
+    };
+    assert_eq!(outcome(0.7), Outcome::Matches);
+    let Outcome::Differs { found, .. } = outcome(0.5) else {
+        panic!()
+    };
+    assert!(found.distance(Value::Point([10.0; 3])).unwrap() < 1e-9);
 }
 
 /// What keeps a value of an assembly or of a placed part from being checked is said.
@@ -1645,10 +1672,10 @@ fn a_part_is_counted_where_it_is_whole_and_placed_only_there() {
 }
 
 /// An assembly cut for its depth wherever it stands has fewer children than the file says, which is
-/// what was imported. Of nothing else that is cut a difference is said: not of where the children
-/// stand, nor of the centre of what holds them.
+/// right. No difference is said of it: not of their number, nor of where they stand, nor of the
+/// centre of what holds them.
 #[test]
-fn of_an_assembly_that_was_cut_only_the_count_differs() {
+fn of_an_assembly_that_was_cut_nothing_differs() {
     let cube = block([20.0; 3]);
     let mut parts = vec![Part {
         name: "cube",
@@ -1667,18 +1694,23 @@ fn of_an_assembly_that_was_cut_only_the_count_differs() {
         });
     }
     let report = open(&file(&parts, &WriteOptions::default())).compare();
-    let (mut differs, mut incomplete) = (0, 0);
+    let mut cut = [0; 3];
     for a in &report.answers {
-        match a.outcome {
-            Outcome::Differs { .. } => {
-                assert_eq!(a.kind, Kind::Children, "{a}");
-                differs += 1;
-            }
+        assert!(!matches!(a.outcome, Outcome::Differs { .. }), "{a}");
+        let too_deep = matches!(
+            a.outcome,
             Outcome::NotChecked {
-                why: Why::Incomplete { .. },
-            } => incomplete += 1,
-            _ => {}
+                why: Why::UseLeftOut {
+                    why: UseFault::TooDeep,
+                    ..
+                }
+            }
+        );
+        let kinds = [Kind::Children, Kind::NotionalCentre, Kind::Centre];
+        for (cut, _) in (cut.iter_mut().zip(kinds)).filter(|(_, kind)| too_deep && *kind == a.kind)
+        {
+            *cut += 1;
         }
     }
-    assert!(differs > 0 && incomplete > 0, "{differs} {incomplete}");
+    assert!(cut.iter().all(|&n| n > 0), "{cut:?}");
 }

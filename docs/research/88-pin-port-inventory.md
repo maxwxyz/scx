@@ -1122,8 +1122,11 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Cubic Bézier faces and edges of tessellated items (`CUBIC_BEZIER_TRIANGULATED_FACE` and its
   kin), and a `TESSELLATED_EDGE` or `TESSELLATED_VERTEX` that a representation lists by itself:
   these two are read in a `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`, and in a solid or
-  shell they repeat points of its faces and are passed over. Every other tessellated kind of
-  AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
+  shell they repeat points of its faces and are passed over. The drawn annotations (a
+  `TESSELLATED_ANNOTATION_OCCURRENCE`, and any item that is a
+  `STYLED_TESSELLATED_ITEM_WITH_COLOURS` as well) are no shape of a part and are passed over too.
+  Every other tessellated kind of AP242 is read (issue #419), and the meshes are in
+  `Import::meshes` and `ProductTree::meshes`.
   Meshes are written as tessellated solids and shells where `WriteOptions::meshes` has them;
   curves, points and sets are not written.
 - `scx-p21` refuses a text of fewer than four bytes for each parameter, so a mesh of short
@@ -165595,6 +165598,21 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - A cycle of conversions ends with no size: `scx_p21` follows four, the PMI reader five.
 - Not covered: tessellated items look up their unit themselves and name none.
 - docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
+
+## PF9411 as built (2026-12-26): a value of a part or an assembly that is not all there is not checked (PR #539)
+
+- `validation::compare` with the product tree (`Found::placed_by`) compares a total only where all it is of was read. `src/complete.rs` works out once for the file which representations have a solid or a surface model, themselves or by what their mapped items copy; solids and surface models are told apart, and only what can change the value counts.
+- **A mapped item left out** that may copy a body (`LackingShape::{solid, sheet}`): the totals of that kind, and the box, are `Why::LeftOut`, whether they match or not. A match says nothing there: the copy is known to be missing. One that copies a placement, a point or a mesh changes nothing, and a difference beside it shows now. An item whose map is not in the file may copy anything. This replaces PF8970's rule, by which a match stayed and any left out item hid a difference.
+- **A use of a part left out**, cyclic, more than 32 deep or past 100,000 instances (`ProductTree::lacking_uses`): the number of children, the notional centroid and the centre of what is placed are `Why::UseLeftOut { occurrence, why }`; the centre only where the use brings a body of its kind, by the main shape of its part. The number of children is not checked only where every instance of the assembly lacks a use; before, it was said to differ there.
+- **An occurrence that did not read** is not in the tree and not in `lacking_uses`. The tree lacks more uses than it says there (`LackingUses::number`), so centres over it are `Why::Incomplete`; the number of children still differs, as a child was lost.
+- **A limit on bodies** (`ProductTree::bodies_cut`): the totals of the part are `Why::TooMany`.
+- **An item that is not in the file** (`ProductTree::dangling`) may have been a body or a placement. A value that is that of the bodies read still matches, any other is `Why::Dangling`.
+- What an alternative of a part lacks is not held against its main shape, nor what only an alternative has against a use left out.
+- **Beside it:** two triangles back to back alone are `MeshRefusal::Empty` and no closed mesh; the box of tessellated shapes goes to the one alternative where the file hides all of the main shape; `tests/validation_meshes.rs` fails where the NIST file is there and does not read.
+- **Not taken from the PR**, as main has its own: that each reading of the notional ten has its own limit (its test is taken), and the rules for distances and sizes past every number (`Why::TooLarge`, where the PR says that they differ).
+- **Limits.** Without the product tree, and in `check`, nothing is known to be missing. A solid of a kind that is not read (a CSG solid) does not make its part incomplete. Where a limit ends the walk within a part, a body another representation placed already may count as missing.
+- The pin compares none of these.
+- Tests: `scx-step` `tests/validation_incomplete.rs`, `validation_assembly.rs`, `validation_meshes.rs`, `tessellated/items.rs`, `write/mesh.rs`. sampled: none. retries: none. pin-shape: none.
 
 ## PF9211 as built (12-25): in an assembly of several files each part's file has its own meshes
 
