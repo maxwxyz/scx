@@ -346,6 +346,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
 - [`curved-end-cap-own-face`](#curved-end-cap-own-face): a blend's end cap on a curved end face is a face of its own on the same surface.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
+- [`shell-thin-lip-under-an-opening-refused`](#shell-thin-lip-under-an-opening-refused): a shell wall thicker than a lip under an open side is refused, where scx keeps the lip and says how thin the wall beside it is.
 - [`extrude-curved-wall-numbering-follows-rounding`](#extrude-curved-wall-numbering-follows-rounding): the pin numbers an extrusion of a profile with arcs or circles by rounding residue in its stitch, so equal holes and the two ends of one slot come out numbered differently.
 - [`zero-offset-refused`](#zero-offset-refused): an offset of zero is an error in solidcore and does nothing in scx.
 - [`resolution-sized-features`](#resolution-sized-features): what happens below the resolution `c`.
@@ -3368,6 +3369,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 ## Differences by choice
 
 Neither answer is wrong, or the two were not asked the same thing.
+
+### `shell-thin-lip-under-an-opening-refused`
+
+**A shell wall thicker than a lip under an open side is refused; scx keeps the lip and warns that the side wall is thinner there.** Filed as a difference by choice: the whole wall would close the opening, so what is asked does not exist, and one keeps the opening where the other keeps the wall.
+
+- Input: a bar 3 x 5 x 20 between two end blocks 3 x 8 x 4, a lip 0.25 wide and 2.4 high along its foot, the side above the lip leaning by the slope `s`; that side open, wall 0.4.
+- Truth: the wall's inset meets the opening at the height 2.4 + 0.15 / s, and the cavity ends at 4.6. So for `s` under 0.15 / 2.2 = 0.0682, none and the other way included, a whole wall leaves no opening. With the lip kept, the side wall is 0.25 - 0.4 s thick at its thinnest (0.25 where `s` is not above 0), and the volume is 177.32 - 18.928 s, by hand.
+- solidcore (pin 0b976da3bc, run at 0.001, 0.05 and 0.066): `FaceCloses`, the largest wall 0.25 / (1 + s). Its rule (#37840) reads the same at no lean, which was not run; an older pin gave 177.32 there.
+- scx: the volumes above, with `ThinBesideOpening` naming the lip's top, the thinnest wall and the largest that is whole. From 0.0682 to about 0.104 both refuse, from there on both end the wall on the opening.
+- Evidence: `crates/scx-offset/tests/lip_under_lean.rs`; research 88, "PF9220 as built".
+- Seen: pin 0b976da3bc.
 
 ### `extrude-curved-wall-numbering-follows-rounding`
 
