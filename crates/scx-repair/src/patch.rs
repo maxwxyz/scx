@@ -27,7 +27,8 @@
 //! nested one way there, the group fails as one item, [`PatchCause::Nesting`].
 //!
 //! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
-//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
+//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex, each turned by the
+//! sides' own tangents too, and each side is one piece (`takes_coons`); any other loop that
 //! stands as a height field over its plane by that field, the matched fill at G0
 //! ([`Fill::Matched`], the pin's `fill::fill_loop`, which the pin's `patch_edges` takes for
 //! every loop off a plane; row PF3248: the n-sided patch about its middles' mean folds over
@@ -180,7 +181,7 @@ use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
     MatchedStation, Neighbour, PatchError, PatchSide, RingBreak, RingEdge, Tangency, coons,
-    dome_loop, fill_matched, iso_fill, n_sided, n_sided_tangent, ring_breaks,
+    dome_loop, fill_matched_held, iso_fill, n_sided, n_sided_tangent, ring_breaks,
     stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
@@ -1348,7 +1349,7 @@ fn place(
         .collect();
     let four = <&[PatchSide; 4]>::try_from(patch.as_slice())
         .ok()
-        .filter(|_| plain && convex_corners(&sides));
+        .filter(|_| plain && convex_corners(&sides) && takes_coons(&sides));
     // Any other plain G0 loop (no points, no crown: both taken above) that stands as a height
     // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248); the
     // n-sided patch below only where it does not, decided before any fill.
@@ -1971,16 +1972,33 @@ fn place_matched(
         points,
         crown,
     };
-    let fill = fill_matched(n, &mut stations, &spec, budget, stop)
-        .map_err(|e| failed(e, edges.clone()))?;
-    let field = Field {
-        surface: fill.surface,
+    // A grid is taken where each edge's certified gap on it is within the tolerance: its
+    // stations alone miss what the field does between them (a slot across a hollow top met
+    // 1.09e-5 at each and stood 1.12e-5 off between two), and the next grid holds it.
+    // perf: a fill is certified once per grid that meets its stations, one in most loops.
+    let field_of = |fill: &scx_make::MatchedFill| Field {
+        surface: fill.surface.clone(),
         origin: fill.origin,
         along: fill.axes[0],
         normal: fill.normal,
         counter_clockwise: fill.counter_clockwise,
     };
-    let (face, raised) = held_to_runs(body, t, runs, field, face_sides, tol, doc, budget, stop)?;
+    let mut on: Option<Result<OnRuns, Fail>> = None;
+    let mut held = |fill: &scx_make::MatchedFill, budget: &mut Budget, stop: &Stop| {
+        let got = gaps_on(body, runs, field_of(fill), tol, doc, budget, stop);
+        let off = matches!(got, Err(Fail::Item(PatchCause::OffFill { .. })));
+        on = Some(got);
+        Ok(!off)
+    };
+    let fill = fill_matched_held(n, &mut stations, &spec, &mut held, budget, stop);
+    let (fill, on) = match (fill, on) {
+        (Ok(fill), Some(Ok(on))) => (fill, on),
+        // Its own failure, or the last grid's gap where every grid past it fell short too.
+        (Ok(_) | Err(PatchError::Unsupported(_)), Some(Err(e))) => return Err(e),
+        (Err(e), _) => return Err(failed(e, edges)),
+        (Ok(_), None) => return Err(defect()),
+    };
+    let (face, raised) = held_to_runs(t, runs, on, face_sides, doc, budget, stop)?;
     Ok(Some(Placed {
         fill: Fill::Matched,
         faces: vec![face],
@@ -2197,7 +2215,8 @@ fn place_dome(
         normal: made.normal,
         counter_clockwise: made.counter_clockwise,
     };
-    let (face, raised) = held_to_runs(body, t, runs, field, face_sides, tol, doc, budget, stop)?;
+    let on = gaps_on(body, runs, field, tol, doc, budget, stop)?;
+    let (face, raised) = held_to_runs(t, runs, on, face_sides, doc, budget, stop)?;
     Ok(Placed {
         fill: Fill::Dome,
         faces: vec![face],
@@ -2232,21 +2251,25 @@ struct Field {
     counter_clockwise: bool,
 }
 
-/// `field` as a face of `t` on the edges of `runs`: each edge's pcurve is its projection onto the
-/// field's plane, its gap on the field certified, at most `tol`, and the edge raised to it where
-/// it is past the edge's reach. Returns the face and the raises.
-#[allow(clippy::too_many_arguments)]
-fn held_to_runs(
+/// A field's surface as the face of a loop has it, and each run's use of it ([`gaps_on`]).
+struct OnRuns {
+    surface: Surface,
+    given: Vec<Given>,
+    /// Each run's certified gap on the surface.
+    gaps: Vec<f64>,
+}
+
+/// `field` against the edges of `runs`: each edge's pcurve is its projection onto the field's
+/// plane, its gap on the field certified. A gap past `tol` is [`PatchCause::OffFill`].
+fn gaps_on(
     body: &Brep,
-    t: &mut Draft,
     runs: &[Run],
     field: Field,
-    face_sides: [scx_brep::ShellId; 2],
     tol: f64,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(FaceId, Vec<Raise>), Fail> {
+) -> Result<OnRuns, Fail> {
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let zone = doc.resolution().zone();
     // The loop runs counter-clockwise about the face's front where it runs so about the
@@ -2272,7 +2295,7 @@ fn held_to_runs(
         .and_then(|f| Chart::new(f, Sense::Forward, ChartKind::Plane).ok())
         .ok_or_else(defect)?;
     let mut given = Vec::with_capacity(runs.len());
-    let mut raised = Vec::new();
+    let mut gaps = Vec::with_capacity(runs.len());
     for r in runs {
         let edge = body.edge(r.edge).ok_or_else(defect)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -2317,6 +2340,34 @@ fn held_to_runs(
             interval: *interval,
             bound: certified_gap(need),
         });
+        gaps.push(need);
+    }
+    Ok(OnRuns {
+        surface,
+        given,
+        gaps,
+    })
+}
+
+/// The surface of `on` as a face of `t` on the edges of `runs`, each edge raised to its gap
+/// where that is past the edge's reach. Returns the face and the raises.
+fn held_to_runs(
+    t: &mut Draft,
+    runs: &[Run],
+    on: OnRuns,
+    face_sides: [scx_brep::ShellId; 2],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceId, Vec<Raise>), Fail> {
+    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    let OnRuns {
+        surface,
+        given,
+        gaps,
+    } = on;
+    let mut raised = Vec::new();
+    for (r, need) in runs.iter().zip(gaps) {
         raise_to(t, Entity::Edge(r.edge), need, doc.resolution(), &mut raised)?;
     }
     let seq = vec![runs.iter().map(|r| (r.edge, r.sense)).collect::<Vec<_>>()];
@@ -2819,6 +2870,72 @@ fn join_in(
         inner,
         raised,
     })
+}
+
+/// Whether a Coons patch may fill the loop of four sides whose corners are convex
+/// ([`convex_corners`]): it takes its shape from the sides' own derivatives, where the height
+/// field reads their points alone.
+///
+/// - At a corner its two partials are the two sides' tangents. Where a side runs on into the
+///   next (a slot's half circle into its straight side) they lie on one line, and the patch
+///   has no normal there; where the loop turns back the other way (an end wider than the
+///   slot) it folds across its rim. The points round such a corner still bound one height
+///   field, so the loop needs no corner to be filled. Every corner must turn the loop's way,
+///   seen on its plane, by more than [`CORNER_TURN_DEG`]. A cusp, where the loop turns
+///   straight back, stays a Coons corner, refused by name ([`PatchCause::FlatCorner`]).
+/// - Its net holds the knots of both sides of a pair. Two traced intersection curves facing
+///   each other (the rims a slot's two ends cut in a hollow top) carry the same divisions a
+///   rounding apart, so the net had spans `7e-16` wide, a crease to the check at each. The
+///   field has no knot of theirs. Every side must be one piece ([`one_piece`]).
+///
+/// Elsewhere the loop is the pin's height field, as the pin fills every loop off a plane.
+fn takes_coons(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
+    let run = |&(c, i, sense): &(&Curve, Extent1d, Sense), end: bool| {
+        let (s, from) = if end == (sense == Sense::Forward) {
+            (i.max(), Approach::Below)
+        } else {
+            (i.min(), Approach::Above)
+        };
+        (c.point(s), c.jet::<1>(s, from).d[0] * sense.sign())
+    };
+    let n = sides.len();
+    let at = |k: usize| sides.get(k % n).map(|s| run(s, false).0);
+    let mut normal = Vec3::new(0.0, 0.0, 0.0);
+    for k in 0..n {
+        let (Some(a), Some(b)) = (at(k), at(k + 1)) else {
+            return false;
+        };
+        normal += Vec3::from(a.to_array()).cross(Vec3::from(b.to_array()));
+    }
+    let Some(normal) = normal.normalized().map(UnitVec3::as_vec) else {
+        return false;
+    };
+    let least = scx_num::fmath::sin(CORNER_TURN_DEG.to_radians());
+    let turns = (0..n).all(|k| {
+        let (Some(a), Some(b)) = (sides.get((k + n - 1) % n), sides.get(k)) else {
+            return false;
+        };
+        let on = |d: Vec3| (d - normal * d.dot(normal)).normalized();
+        let (Some(arrive), Some(leave)) = (on(run(a, true).1), on(run(b, false).1)) else {
+            return false;
+        };
+        let (arrive, leave) = (arrive.as_vec(), leave.as_vec());
+        let turn = arrive.cross(leave).dot(normal);
+        turn > least || (turn >= -least && arrive.dot(leave) < 0.0)
+    });
+    turns && sides.iter().all(|(c, i, _)| one_piece(c, *i))
+}
+
+/// Whether `curve` is one piece over `within`: a NURBS curve with no knot inside it, or any
+/// other curve.
+fn one_piece(curve: &Curve, within: Extent1d) -> bool {
+    match curve {
+        Curve::Nurbs(c) => !c
+            .knots()
+            .iter()
+            .any(|&x| x > within.min() && x < within.max()),
+        _ => true,
+    }
 }
 
 /// Whether the loop's corners (each side's start, run in its sense) turn one way about their

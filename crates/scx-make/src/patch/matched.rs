@@ -231,6 +231,30 @@ pub fn fill_matched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<MatchedFill, PatchError> {
+    fill_matched_held(sides, stations, spec, &mut |_, _, _| Ok(true), budget, stop)
+}
+
+/// Whether a grid's fill, within the tolerances at every station, is taken
+/// ([`fill_matched_held`]).
+pub type HeldFn<'a> = dyn FnMut(&MatchedFill, &mut Budget, &Stop) -> Result<bool, PatchError> + 'a;
+
+/// [`fill_matched`], a grid taken only where `held` takes its fill too. The stations say
+/// nothing of the loop between them, where a grid within the tolerance at every one may be
+/// past it: a caller that bounds the whole loop's distance passes that bound here, and a grid
+/// it turns away is refined as one that misses at a station.
+///
+/// # Errors
+///
+/// As [`fill_matched`], and what `held` returns; [`PatchUnsupported::MatchShort`] too where
+/// `held` took none of the grids.
+pub fn fill_matched_held(
+    sides: usize,
+    stations: &mut StationsFn<'_>,
+    spec: &MatchedSpec<'_>,
+    held: &mut HeldFn<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<MatchedFill, PatchError> {
     count_sides(sides)?;
     let positive = |x: f64| x.is_finite() && x > 0.0;
     // The curvature tolerance may be infinite: a G1 fill asks no curvature.
@@ -259,7 +283,7 @@ pub fn fill_matched(
     loop {
         let check = sample(sides, stations, &checked_at(per))?;
         let all = in_order(&fit, &check);
-        match fit_round(&all, spec, level, budget, stop)? {
+        match fit_round(&all, spec, level, held, budget, stop)? {
             Round::Done(fill) => return Ok(*fill),
             Round::Denser(s, at) => {
                 best = best.min(s);
@@ -280,7 +304,9 @@ pub fn fill_matched(
             .collect();
         per *= 2;
     }
-    let rest_met = best.deviation <= spec.tol
+    // Every tolerance met at the stations, points included, is a grid `held` turned away.
+    let rest_met = best.points > spec.tol
+        && best.deviation <= spec.tol
         && best.angle <= spec.angle_tol
         && best.curvature <= spec.curvature_tol;
     Err(PatchError::Unsupported(if rest_met {
@@ -1137,6 +1163,7 @@ fn fit_round(
     all: &[(Station, bool)],
     spec: &MatchedSpec<'_>,
     level: usize,
+    held: &mut HeldFn<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Round, PatchError> {
@@ -1258,7 +1285,7 @@ fn fit_round(
         if dev <= spec.tol && off <= spec.tol && ang <= spec.angle_tol && curved && holds {
             let surface = grid.surface(&heights, &frame)?;
             let (surface, crowned) = crown_fill(surface, &uv, spec.crown, frame.n)?;
-            return Ok(Round::Done(Box::new(MatchedFill {
+            let fill = MatchedFill {
                 surface,
                 origin: frame.o,
                 axes: [frame.x, frame.y],
@@ -1273,7 +1300,10 @@ fn fit_round(
                 spans,
                 stations: all.len(),
                 crowned,
-            })));
+            };
+            if held(&fill, budget, stop)? {
+                return Ok(Round::Done(Box::new(fill)));
+            }
         }
         if !holds {
             return Ok(Round::Denser(best, level));

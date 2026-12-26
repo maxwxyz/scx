@@ -1024,7 +1024,7 @@ pub use iso::{
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, MAX_FILL_POINTS, MAX_MATCHED_SPANS, MatchedFill,
     MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,
-    stands_as_height_field,
+    fill_matched_held, stands_as_height_field,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 pub use ring::{RingBreak, RingEdge, ring_breaks};

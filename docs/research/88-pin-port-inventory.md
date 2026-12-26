@@ -167560,3 +167560,20 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+## PF9354 as built (12-26): a patch over a slot in a hollow top
+
+- SolidCraft #38617: `patch_edges` over a slot whose top a cylinder cut hollow was refused `FlatCorner`. The slot's half circles run on into its sides, so the rim has no corner there. scx filled any four sides whose chords make a convex polygon by a Coons
+  patch, whose two partials at a corner are the two sides' tangents: on one line here, no normal.
+- **The rule** (`scx-repair` `patch.rs::takes_coons`): a height field over the rim's plane reads the rim's points, not its corners, so it fills the rim whether it turns or not, for a slot of any length and at any angle to the cylinder. A Coons patch is taken
+  only where every corner turns the loop's way by more than a degree (the pin's `CORNER_TURN_DEG`) by the sides' own tangents, and every side is one piece. Any other loop is the height field, as the pin's `fill_loop` fills every loop off a plane. A cusp, where
+  the loop turns straight back, is still refused by name.
+- **One piece**: the two rims a slot's ends cut are traced curves with the same knots a rounding apart. The Coons net held both, spans 7e-16 wide, and the check found a crease at each. So slots with real corners were built with findings before, and across the
+  cylinder their patch stood up to 0.9 mm over it (the field 0.07). `coons` itself still makes such a net from two such curves.
+- **The field between its stations**: the pin takes the first grid within its tolerance at the stations. Across the cylinder that grid's certified gap was 1.1e-5 to 1.9e-5 against 1.0e-5 to 1.1e-5, and scx refused it (`OffFill`). `fill_matched_held` takes a grid
+  only where the caller's certified gap holds too, and goes on to the next grid otherwise. No tolerance was raised. This serves every matched fill.
+- **What the patch is not**: the cylinder. At G0 nothing but the rim is asked, and the least-bending surface on it stands over the cylinder by up to 0.35 mm on the three slots, on the pin as on scx.
+- **Table**: five slots (SolidCraft's three, a near circle, a long one), at 0, 30 and 90 degrees to the cylinder, the ends 20 degrees past tangent to 45 short of it: 210 of 210 Full-clean in Sample, one face each, the volume the cut slot's and the patch's
+  height integrated. The pin (0b976da3bc) builds the 210. Where the pin's first grid holds the rim the two agree; where scx goes one grid on, they differ by up to 0.03 mm inside.
+- Tests: scx-surfacing `slot_fill`.
+- sampled: none new (`Owed::HeightFieldRoute`, `Owed::MatchedFill` as before). retries: none; the next grid is the fill's own refinement, now by a certified bound. slow-downs: a grid that meets its stations and not its certified gap costs one more grid; it was refused before.
