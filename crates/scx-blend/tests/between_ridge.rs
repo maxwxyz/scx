@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_blend::{BetweenError, BlendedBetween, MadeBetween, MadeBlend};
 use scx_bodyq::{PointClass, Tangency, classify_point, tangent_all_along};
 use scx_brep::op::{Outcome, Settings};
-use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
+use scx_brep::{Brep, EdgeShape, FaceId, Located, RegionId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -178,7 +178,11 @@ fn seams_anywhere_and_no_plate() {
     let want = pair.volume([8.0; 2], [0.0, 30.0]);
     let plate = block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0]);
     // in the plane the ridge lies in, under a rail, and away from the gap
-    for (seams, on_plate) in [([0.0, 0.5], true), ([0.1, 0.45], true), ([0.5, 0.25], false)] {
+    for (seams, on_plate) in [
+        ([0.0, 0.5], true),
+        ([0.1, 0.45], true),
+        ([0.5, 0.25], false),
+    ] {
         let what = format!("{seams:?}");
         let [one, two] = [0, 1].map(|i| {
             let x = [0.0, 40.0][i];
@@ -273,7 +277,8 @@ fn a_later_round_runs_along_the_foot() {
 }
 
 /// Balls of two sizes leave no edge in one plane and are refused by name. A crest that is not one
-/// falling line from each wall is refused with its lowest point, never built wrong.
+/// falling line from each wall, or that has only just come up and is nearly flat, is refused with
+/// its lowest point, never built wrong.
 #[test]
 fn what_is_not_built_is_named() {
     let pair = issue();
@@ -281,15 +286,18 @@ fn what_is_not_built_is_named() {
     let sides = pair.sides(&b);
     let e = refused(&b, &both(&pair, &sides, [8.0, 8.5]));
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
-    for (radius, fall, high, r) in [
-        ([5.81, 17.20], [-0.058, 0.639], 21.05, 19.43),
-        ([12.03, 13.90], [0.0, 0.752], 16.28, 25.60),
-        ([18.75, 4.75], [0.522, 0.102], 21.52, 29.43),
+    for (radius, fall, apart, high, r) in [
+        ([5.81, 17.20], [-0.058, 0.639], 40.0, 21.05, 19.43),
+        ([12.03, 13.90], [0.0, 0.752], 40.0, 16.28, 25.60),
+        ([18.75, 4.75], [0.522, 0.102], 40.0, 21.52, 29.43),
+        // the ridge begins at a ball of 15
+        ([25.0; 2], [0.5; 2], 60.0, 30.0, 15.1),
+        ([25.0; 2], [0.5; 2], 60.0, 30.0, 15.5),
     ] {
         let pair = Pair {
             radius,
             fall,
-            apart: 40.0,
+            apart,
         };
         let b = pair.body([high; 2], true);
         let e = refused(&b, &[ask(&pair.sides(&b), r)]);

@@ -24,7 +24,7 @@ use scx_blend::{
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, Located};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;

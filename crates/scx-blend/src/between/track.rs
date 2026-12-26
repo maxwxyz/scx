@@ -97,6 +97,12 @@ impl Station {
             + self.side * (self.size * fmath::sin(turn))
     }
 
+    /// The unit direction of the arc at `s`, towards the contact with A.
+    pub(super) fn arc_dir(&self, s: f64) -> Vec3 {
+        let turn = self.half * s;
+        self.side * fmath::cos(turn) - self.mid * fmath::sin(turn)
+    }
+
     /// Where on the arc the direction `d` from the centre lies, `None` off the arc.
     fn along_arc(&self, d: Vec3) -> Option<f64> {
         let s = fmath::atan2(d.dot(self.side), d.dot(self.mid)) / self.half;
