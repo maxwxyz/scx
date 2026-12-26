@@ -169,6 +169,7 @@ mod error_kinds;
 mod even_setback;
 mod extrusion_round;
 mod face_used_up;
+mod far_bore_rim;
 mod far_box;
 mod far_crown;
 mod far_notch_volume;
