@@ -42,6 +42,8 @@ pub enum BetweenError {
         /// The face.
         face: FaceId,
     },
+    /// The sides' faces bound two solids that do not touch: the round joins faces of one.
+    TwoSolids,
     /// The size is not finite and above zero, or is below the smallest a round builds, eight
     /// of the body's zones.
     Size {
@@ -186,6 +188,7 @@ impl BetweenError {
             | Self::BothSides { .. }
             | Self::SharedEdge { .. }
             | Self::NotSolid { .. }
+            | Self::TwoSolids
             | Self::Size { .. }
             | Self::Near
             | Self::NearBoth { .. }
@@ -248,6 +251,7 @@ impl fmt::Display for BetweenError {
             Self::NotSolid { .. } => {
                 write!(f, "a face of the round's sides does not bound one solid")
             }
+            Self::TwoSolids => write!(f, "the two sides are on solids that do not touch"),
             Self::Size { size } => write!(
                 f,
                 "a radius of {} mm is not finite, not above zero or too small to build",
@@ -352,6 +356,7 @@ impl scx_brep::Located for BetweenError {
             Self::OtherDocument
             | Self::NoAsks
             | Self::NoFaces
+            | Self::TwoSolids
             | Self::Size { .. }
             | Self::Near
             | Self::AskedTwice { .. }

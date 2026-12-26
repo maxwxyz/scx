@@ -28,9 +28,9 @@
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own flat ends,
 //! whose plane it carries on. Each end must be a plane square to the axes.
 //!
-//! **What is in the way.** The filling is united with the body, and what the union changed
-//! decides: it may touch the two sides and the flat faces at its two ends. A change to any other
-//! face is a refusal naming the face ([`BetweenError::InTheWay`]), and so is a filling that
+//! **What is in the way.** The filling is united with the body, and what the union did decides:
+//! it may touch the two sides and the flat faces at its two ends. Any other face it swallows,
+//! cuts or lies flush with is a refusal naming the face ([`BetweenError::InTheWay`]), and so is a filling that
 //! stands past the end of the face under it ([`BetweenError::NoFloor`]). As in
 //! [`blend`](crate::blend), only the space the round fills is asked to be free, not the space
 //! the ball rolls in.
@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Outcome, Warning};
-use scx_brep::{Brep, Changes, Entity, FaceId, Origin};
+use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin};
 use scx_curve::{Curve, Line};
 use scx_make::{ExtrudeFaces, MakeError, Span, extrude};
 use scx_num::budget::{Budget, Exhausted};
@@ -64,7 +64,7 @@ mod wall;
 
 pub use error::BetweenError;
 use section::{Ball, Pair, waist};
-use wall::{End, Reach, Seat, Strip, Wall};
+use wall::{End, Level, Reach, Seat, Strip, Wall};
 
 /// The least size built, in zones, of a radius, of the material between two rounds and of
 /// the height they run over: [`crate::radius_supported`]'s.
@@ -205,10 +205,9 @@ fn filled_all(
                 kept.into_iter().collect()
             }
         });
-        let filled = fill(&at, &here, &gap.asks, asks, budget, cx).map_err(|e| {
-            changes
-                .as_ref()
-                .map_or(e.clone(), |c| in_asked(e, body, c, &made, gap))
+        let filled = fill(&at, &here, &gap.asks, asks, budget, cx).map_err(|e| match &changes {
+            None => e,
+            Some(c) => in_asked(e, body, c, &made, gap),
         })?;
         let source = |f: FaceId| changes.as_ref().and_then(|c| asked_face(body, c, f));
         made.extend(filled.made.into_iter().map(|m| MadeBetween {
@@ -346,8 +345,7 @@ fn rounds_asked(
             Err(BetweenError::AskedTwice { asks: [a, b] })
         }
     };
-    let mut named: [Option<usize>; 2] = [None; 2];
-    let mut both: Option<usize> = None;
+    let (mut front, mut behind, mut both) = (None, None, None);
     for &(ask, near) in gap {
         let slot = match near {
             None => &mut both,
@@ -356,7 +354,11 @@ fn rounds_asked(
                 if across.abs() <= zone {
                     return Err(BetweenError::NearBoth { at });
                 }
-                &mut named[usize::from(across < 0.0)]
+                if across > 0.0 {
+                    &mut front
+                } else {
+                    &mut behind
+                }
             }
         };
         match *slot {
@@ -364,9 +366,9 @@ fn rounds_asked(
             Some(before) => same(before, ask)?,
         }
     }
-    match named.map(|n| n.or(both)) {
-        [Some(front), Some(behind)] => Ok([front, behind]),
-        [front, behind] => Err(BetweenError::OtherSideOpen {
+    match (front.or(both), behind.or(both)) {
+        (Some(front), Some(behind)) => Ok([front, behind]),
+        (front, behind) => Err(BetweenError::OtherSideOpen {
             ask: front.or(behind).unwrap_or(0),
         }),
     }
@@ -390,33 +392,26 @@ fn fill(
 ) -> Result<Filled, BetweenError> {
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
-    let walls = [Wall::read(body, a)?, Wall::read(body, b)?];
+    let (wall_a, wall_b) = (Wall::read(body, a)?, Wall::read(body, b)?);
     if let Some(edge) = shared_edge(body, a, b) {
         return Err(BetweenError::SharedEdge { edge });
     }
-    let (seat, apart) = wall::seat(body, [&walls[0], &walls[1]])?;
+    if wall_a.solid != wall_b.solid {
+        return Err(BetweenError::TwoSolids);
+    }
+    let (seat, apart) = wall::seat(body, [&wall_a, &wall_b])?;
     let asked = rounds_asked(&seat, gap, asks, zone)?;
-    let pair = Pair {
-        radii: [
-            walls[0].cylinder.radius().mm(),
-            walls[1].cylinder.radius().mm(),
-        ],
-        apart,
-    };
-    let balls = balls(&pair, asked, asks, zone)?;
-    let strips = [0, 1].map(|k| Strip {
-        centre: Point2::new(if k == 0 { 0.0 } else { apart }, 0.0),
-        radius: pair.radii[k],
-        contacts: balls.map(|ball| ball.feet[k]),
-        toward: if k == 0 { 1.0 } else { -1.0 },
-    });
+    let radii = [&wall_a, &wall_b].map(|w| w.cylinder.radius().mm());
+    let balls = balls(&Pair { radii, apart }, asked, asks, zone)?;
+    let [strip_a, strip_b] = strips(radii, apart, &balls);
     let before = budget.used();
-    let read = |k: usize, budget: &mut _| walls[k].over(body, &seat, &strips[k], budget, cx.stop);
-    let reads = [read(0, budget)?, read(1, budget)?];
+    let read_a = wall_a.over(body, &seat, &strip_a, budget, cx.stop)?;
+    let read_b = wall_b.over(body, &seat, &strip_b, budget, cx.stop)?;
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
-    let reach = wall::reach(body, &seat, [&reads[0], &reads[1]], zone)?;
-    let filling = filling(&seat, apart, &balls, reach.heights, budget, cx)?;
+    let reach = wall::reach(body, &seat, [&read_a, &read_b], zone)?;
+    let heights = [reach.lower.height, reach.upper.height];
+    let filling = filling(&seat, apart, &balls, heights, budget, cx)?;
     let united = united(body, &filling.body, budget, cx)?;
     let faces = placed(
         [body, &united.body],
@@ -427,19 +422,19 @@ fn fill(
         &reach,
     )?;
     let mut made = Vec::with_capacity(2);
-    for (i, ((ball, ask), face)) in balls.iter().zip(asked).zip(faces).enumerate() {
-        let between = [0, 1].map(|k| {
-            let from = (strips[k].contacts[i], reach.heights[0]);
-            walls[k].face_at(&reads[k], &strips[k], from, zone)
-        });
+    for ((ball, ask), face) in balls.iter().zip(asked).zip(faces) {
+        let [foot_a, foot_b] = ball.feet;
+        let between = [
+            wall_a.face_at(&read_a, &strip_a, (foot_a, reach.lower.height), zone),
+            wall_b.face_at(&read_b, &strip_b, (foot_b, reach.lower.height), zone),
+        ];
+        let blend =
+            definition(body, &seat, ball, between, heights, cx).ok_or(BetweenError::Definition)?;
         made.push(MadeBetween {
             face,
             between,
             ask,
-            blend: MadeBlend::Rolled(
-                definition(body, &seat, ball, between, reach.heights, cx)
-                    .ok_or(BetweenError::Definition)?,
-            ),
+            blend: MadeBlend::Rolled(blend),
         });
     }
     Ok(Filled {
@@ -448,6 +443,25 @@ fn fill(
         changes: operand_origins(united.changes, |_| vec![Origin::Free]),
         made,
     })
+}
+
+/// The part of each wall between its contacts with the balls in front and behind.
+fn strips([a, b]: [f64; 2], apart: f64, balls: &[Ball; 2]) -> [Strip; 2] {
+    let [[front_a, front_b], [behind_a, behind_b]] = balls.map(|ball| ball.feet);
+    [
+        Strip {
+            centre: Point2::new(0.0, 0.0),
+            radius: a,
+            contacts: [front_a, behind_a],
+            toward: 1.0,
+        },
+        Strip {
+            centre: Point2::new(apart, 0.0),
+            radius: b,
+            contacts: [front_b, behind_b],
+            toward: -1.0,
+        },
+    ]
 }
 
 /// `body` united with `filling` on what `budget` has left, charging it the work the Boolean
@@ -479,7 +493,7 @@ fn united(
 }
 
 /// The first edge a face of `a` and one of `b` share.
-fn shared_edge(body: &Brep, a: &[FaceId], b: &[FaceId]) -> Option<scx_brep::EdgeId> {
+fn shared_edge(body: &Brep, a: &[FaceId], b: &[FaceId]) -> Option<EdgeId> {
     a.iter()
         .filter_map(|&f| body.face(f))
         .flat_map(scx_brep::Face::uses)
@@ -492,7 +506,7 @@ fn shared_edge(body: &Brep, a: &[FaceId], b: &[FaceId]) -> Option<scx_brep::Edge
 /// The balls in front and behind, or why they close no filling.
 fn balls(
     pair: &Pair,
-    asked: [usize; 2],
+    [front, behind]: [usize; 2],
     asks: &[BetweenAsk],
     zone: f64,
 ) -> Result<[Ball; 2], BetweenError> {
@@ -504,14 +518,13 @@ fn balls(
         return Err(BetweenError::WallsCross);
     }
     let above = Length::from_mm(pair.bridging());
-    let ball = |behind: bool| {
-        let ask = asked[usize::from(behind)];
+    let ball = |ask: usize, behind: bool| {
         let r = radius(asks, ask);
         // the feet are placed within a few roundings of the radius
         if r * f64::EPSILON * 64.0 > zone {
             return Err(BetweenError::TooLarge { ask });
         }
-        let ball = pair.ball(r, behind).ok_or(BetweenError::TooSmall {
+        let ball = pair.ball(r, behind).ok_or_else(|| BetweenError::TooSmall {
             ask,
             gap: Length::from_mm(gap),
             above,
@@ -522,20 +535,19 @@ fn balls(
         }
         Ok(ball)
     };
-    let balls = [ball(false)?, ball(true)?];
-    if waist(&balls[0], &balls[1]) <= LEAST_ZONES * zone {
-        return Err(BetweenError::RollsThrough { asks: asked, above });
+    let (f, b) = (ball(front, false)?, ball(behind, true)?);
+    if waist(&f, &b) <= LEAST_ZONES * zone {
+        return Err(BetweenError::RollsThrough {
+            asks: [front, behind],
+            above,
+        });
     }
     // two large balls meet again beyond the smaller wall
-    let [f, b] = [&balls[0], &balls[1]];
-    if f.feet
-        .iter()
-        .zip(&b.feet)
-        .any(|(p, q)| (*p - *q).length() <= LEAST_ZONES * zone)
-    {
-        return Err(BetweenError::TooLarge { ask: asked[0] });
+    let mut feet = f.feet.iter().zip(&b.feet);
+    if feet.any(|(p, q)| (*p - *q).length() <= LEAST_ZONES * zone) {
+        return Err(BetweenError::TooLarge { ask: front });
     }
-    Ok(balls)
+    Ok([f, b])
 }
 
 /// The filling as a body of its own.
@@ -582,9 +594,9 @@ fn filling(
         .map_err(make)?;
     // an arc's radius is read back from its ends: each round takes the ball's own
     let mut draft = made.body.into_draft();
-    let walls = made.faces.walls.first().ok_or(BetweenError::Definition)?;
+    let walls = made.faces.walls.first();
     for (at, ball) in [(FRONT, front), (BEHIND, back)] {
-        let restated = walls.get(at).and_then(|&f| {
+        let restated = walls.and_then(|w| w.get(at)).and_then(|&f| {
             draft.edit_face(f, |rec| {
                 let Surface::Cylinder(c) = &rec.surface else {
                     return None;
@@ -634,7 +646,21 @@ fn placed(
         out.dedup();
         out
     };
-    let changed: BTreeSet<FaceId> = faces
+    let of_filling = |o: &Origin| matches!(*o, Origin::Operand(op, _) if op.raw() == 1);
+    let filling_faces: BTreeSet<FaceId> = faces
+        .created
+        .iter()
+        .filter(|(_, os)| os.iter().any(of_filling))
+        .map(|(f, _)| *f)
+        .chain(
+            faces
+                .merged
+                .iter()
+                .filter(|m| m.taken.iter().any(of_filling))
+                .map(|m| m.survivor),
+        )
+        .collect();
+    let touched: BTreeSet<FaceId> = faces
         .replaced
         .iter()
         .map(|(f, _)| *f)
@@ -643,70 +669,74 @@ fn placed(
         .chain(faces.merged.iter().flat_map(|m| m.absorbed.iter().copied()))
         .chain(faces.merged.iter().map(|m| m.survivor))
         .chain(faces.coincident.iter().map(|c| c.onto))
-        .filter(|f| body.face(*f).is_some() && !stands_as_it_did([body, after], *f))
+        .filter(|&f| {
+            body.face(f)
+                .is_some_and(|was| is_touched(was, after, &faces.kept(f), &filling_faces))
+        })
         .collect();
     let zone = body.resolution().zone().mm();
-    // the end of the filling a flat face lies at, facing as that end's plane does
-    let end_of = |f: FaceId| -> Option<usize> {
-        let up = wall::level_face(body, f, seat)?;
-        let p = body.face(f)?.uses().next()?.edge().start().point();
-        let h = seat.height(p);
-        (0..2).find(|&k| {
-            (h - reach.heights[k]).abs() <= zone && up == ((k == 1) == (reach.ends[k] == End::Cap))
+    // whether a flat face lies at an end of the filling, facing as that end's plane does
+    let lies_at = |f: FaceId, level: &Level| {
+        let start = body.face(f).and_then(|f| f.uses().next());
+        start.is_some_and(|u| {
+            let h = seat.height(u.edge().start().point());
+            (h - level.height).abs() <= zone
+                && wall::level_face(body, f, seat) == Some(level.faces_up())
         })
     };
-    let ends = [filling.start, filling.end];
-    for (k, end) in ends.into_iter().enumerate() {
-        if reach.ends[k] == End::Floor && !from(end).is_empty() {
-            let face = changed
-                .iter()
-                .copied()
-                .find(|&f| end_of(f) == Some(k))
-                .ok_or(BetweenError::NotPlaced)?;
-            return Err(BetweenError::NoFloor { face });
+    for (level, end) in [(&reach.lower, filling.start), (&reach.upper, filling.end)] {
+        if level.end == End::Floor && !from(end).is_empty() {
+            let face = touched.iter().copied().find(|&f| lies_at(f, level));
+            return Err(
+                face.map_or(BetweenError::NotPlaced, |face| BetweenError::NoFloor {
+                    face,
+                }),
+            );
         }
     }
-    if let Some(&face) = changed
-        .iter()
-        .find(|&&f| sides.iter().all(|s| s.binary_search(&f).is_err()) && end_of(f).is_none())
-    {
+    if let Some(&face) = touched.iter().find(|&&f| {
+        sides.iter().all(|s| s.binary_search(&f).is_err())
+            && !lies_at(f, &reach.lower)
+            && !lies_at(f, &reach.upper)
+    }) {
         return Err(BetweenError::InTheWay { face });
     }
     let walls = filling.walls.first().ok_or(BetweenError::NotPlaced)?;
-    let mut rounds = [None; 2];
+    let (mut front, mut behind) = (None, None);
     for (i, &wall) in walls.iter().enumerate() {
         match (i, &from(wall)[..]) {
-            (FRONT, &[face]) => rounds[0] = Some(face),
-            (BEHIND, &[face]) => rounds[1] = Some(face),
+            (FRONT, &[face]) => front = Some(face),
+            (BEHIND, &[face]) => behind = Some(face),
             (FRONT | BEHIND, _) | (_, &[_, ..]) => return Err(BetweenError::NotPlaced),
             _ => {}
         }
     }
-    match rounds {
-        [Some(front), Some(behind)] => Ok([front, behind]),
+    match (front, behind) {
+        (Some(front), Some(behind)) => Ok([front, behind]),
         _ => Err(BetweenError::NotPlaced),
     }
 }
 
-/// Whether the face `f` has the same surface and the same edges in both bodies: a union that
-/// joins two solids changes every face's shell, and nothing else about most of them.
-fn stands_as_it_did(bodies: [&Brep; 2], f: FaceId) -> bool {
-    let [Some(was), Some(is)] = bodies.map(|b| b.face(f)) else {
-        return false;
+/// Whether the filling reached the face `was` of the body asked, which `kept` are of `after`:
+/// it swallowed the face, lies flush with it, or cut it along a new edge. A face the union
+/// changed otherwise is one it only tidied: a wall that is no longer a whole ring loses its
+/// seam, and the edges on either side of the seam become one.
+fn is_touched(
+    was: scx_brep::Face<'_>,
+    after: &Brep,
+    kept: &[FaceId],
+    filling: &BTreeSet<FaceId>,
+) -> bool {
+    let had: BTreeSet<EdgeId> = was.uses().map(|u| u.edge().id()).collect();
+    let cut = |f: scx_brep::Face<'_>| {
+        f.uses()
+            .map(scx_brep::Use::edge)
+            .any(|e| !had.contains(&e.id()) && e.fins().any(|x| filling.contains(&x.face)))
     };
-    let edges = |face: scx_brep::Face<'_>| {
-        let mut out: Vec<_> = face.uses().map(|u| u.edge().id()).collect();
-        out.sort_unstable();
-        out
-    };
-    was.surface() == is.surface()
-        && edges(was) == edges(is)
-        && was.uses().all(|u| {
-            let e = u.edge();
-            bodies[1]
-                .edge(e.id())
-                .is_some_and(|now| now.shape() == e.shape())
-        })
+    kept.is_empty()
+        || kept
+            .iter()
+            .any(|f| filling.contains(f) || after.face(*f).is_some_and(cut))
 }
 
 /// The definition of `ball`'s round between the faces `between`: its spine the line of the
@@ -725,8 +755,8 @@ fn definition(
             .ok()
             .map(Curve::Line)
     };
-    let support = |k: usize| {
-        let surface = body.face(between[k])?.surface();
+    let support = |face: FaceId, foot: Point2| {
+        let surface = body.face(face)?.surface();
         let Surface::Cylinder(c) = surface else {
             return None;
         };
@@ -735,11 +765,12 @@ fn definition(
         } else {
             Side::Back
         };
-        let rail = pcurve_of(&line(ball.feet[k])?, surface, over, cx.doc.resolution()).ok()?;
+        let rail = pcurve_of(&line(foot)?, surface, over, cx.doc.resolution()).ok()?;
         Some(Support::new(Arc::new(surface.clone()), side, rail))
     };
+    let ([face_a, face_b], [foot_a, foot_b]) = (between, ball.feet);
     Blend::new(
-        [support(0)?, support(1)?],
+        [support(face_a, foot_a)?, support(face_b, foot_b)?],
         line(ball.centre)?,
         scx_surface::blend::Size::Constant(Length::from_mm(ball.radius)),
         Section::Circle,

@@ -24,6 +24,7 @@ use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -33,16 +34,16 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::b3::{
-    blend, block, chain, close, cut, cylinder, extrude_on, faces, full_clean, mm, op, p2, p3,
-    plane_xy, round_ask, shells, union, vol, with_cx,
+    blend, block, chain, close, cut, cylinder, extrude_on, faces, full_clean, mm, p2, p3, plane_xy,
+    round_ask, shells, union, vol, with_cx,
 };
 
 /// Radii of the walls, distance of their axes, ball in front and behind, and the volume the
 /// rounds add at height 30 mm.
 const KNOWN: [([f64; 2], f64, [f64; 2], f64); 3] = [
-    ([15.0, 15.0], 40.0, [10.0, 10.0], 3748.963_723),
-    ([15.0, 15.0], 40.0, [10.0, 8.0], 3178.667_999),
-    ([15.0, 10.0], 35.0, [10.0, 10.0], 3043.741_623),
+    ([15.0, 15.0], 40.0, [10.0, 10.0], 3_748.963_723),
+    ([15.0, 15.0], 40.0, [10.0, 8.0], 3_178.667_999),
+    ([15.0, 10.0], 35.0, [10.0, 10.0], 3_043.741_623),
 ];
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -50,8 +51,8 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 /// The centre of the ball of radius `r` in front, the first wall's axis at the origin and the
 /// second's at `(d, 0)`.
 fn centre([a, b]: [f64; 2], d: f64, r: f64) -> [f64; 2] {
-    let x = ((a + r).powi(2) - (b + r).powi(2) + d * d) / (2.0 * d);
-    [x, ((a + r).powi(2) - x * x).sqrt()]
+    let x = ((a + r) * (a + r) - (b + r) * (b + r) + d * d) / (2.0 * d);
+    [x, ((a + r) * (a + r) - x * x).sqrt()]
 }
 
 /// The area of the filling square to the axes: on each side the triangle of the three centres
@@ -61,7 +62,7 @@ fn section_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
         .iter()
         .map(|&r| {
             let [x, y] = centre([a, b], d, r);
-            let (at_a, at_b) = (y.atan2(x), y.atan2(d - x));
+            let (at_a, at_b) = (fmath::atan2(y, x), fmath::atan2(y, d - x));
             let at_ball = PI - at_a - at_b;
             d * y / 2.0 - (a * a * at_a + b * b * at_b + r * r * at_ball) / 2.0
         })
@@ -87,7 +88,7 @@ fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
                 return false;
             };
             let off = c.frame().origin() - p3(x, y, 0.0);
-            off.x.hypot(off.y) < 1e-9 && (c.radius().mm() - r).abs() < 1e-9
+            fmath::hypot(off.x, off.y) < 1e-9 && (c.radius().mm() - r).abs() < 1e-9
         })
         .map(scx_brep::Face::id)
         .collect()
@@ -208,7 +209,7 @@ fn a_point_sets_one_round_and_the_rest_keeps_the_other_size() {
         ask_near(sides, back, p3(20.0, -3.0, 50.0)),
     ];
     let out = run(&b, &asks).unwrap();
-    assert!((vol(out.body()) - vol(&b) - 3178.667_999).abs() < 1e-6);
+    assert!((vol(out.body()) - vol(&b) - 3_178.667_999).abs() < 1e-6);
     assert_eq!(
         out.made.iter().map(MadeBetween::ask).collect::<Vec<_>>(),
         [0, 1]
@@ -325,7 +326,7 @@ fn a_later_round_runs_along_the_new_edges() {
     let out = run(&b, &[ask(sides, 10.0)]).unwrap();
     let [x, y] = centre(r, d, 10.0);
     // each wall turns 2 (pi - alpha), each round pi - 2 alpha
-    let alpha = y.atan2(x);
+    let alpha = fmath::atan2(y, x);
     let rim = 4.0 * 15.0 * (PI - alpha) + 2.0 * 10.0 * (PI - 2.0 * alpha);
     for (z, foot) in [(30.0, false), (0.0, true)] {
         let edges = chain(out.body(), &[p3(x, y - 10.0, z)]);
@@ -400,17 +401,13 @@ fn every_size_is_built_or_refused_by_name() {
     for r in [[15.0, 15.0], [15.0, 10.0], [3.0, 25.0], [1.0, 1.0]] {
         for gap in [0.5, 7.0, 30.0] {
             let d = r[0] + r[1] + gap;
-            let b = union(
-                &cylinder([0.0; 3], UP, r[0], 5.0),
-                &cylinder([d, 0.0, 0.0], UP, r[1], 6.0),
-            );
+            let b = bosses(r, d, [5.0, 6.0]);
             let sides = [walls(&b, [0.0, 0.0], r[0]), walls(&b, [d, 0.0], r[1])];
             for ball in [0.3, 2.0, 11.0, 40.0, 1000.0] {
                 let what = format!("{r:?} gap {gap} ball {ball}");
                 match run(&b, &[ask(sides.clone(), ball)]) {
                     Ok(out) => {
                         full_clean(out.body(), &what);
-                        assert_eq!(shells(out.body()), 1, "{what}: one solid");
                         close(
                             vol(out.body()) - vol(&b),
                             5.0 * section_area(r, d, [ball, ball]),
@@ -442,11 +439,7 @@ fn faces_no_such_ball_touches_are_refused() {
     assert_eq!(e.loci(), one[0].loci());
 
     // one above the other
-    let above = cylinder([35.0, 0.0, 30.0], UP, 10.0, 5.0);
-    let apart = union(
-        &union(&plate(), &cylinder([0.0; 3], UP, 15.0, 30.0)),
-        &above,
-    );
+    let apart = linked([15.0, 10.0], 35.0, [[0.0, 15.0], [15.0, 30.0]]);
     let sides = [
         walls(&apart, [0.0, 0.0], 15.0),
         walls(&apart, [35.0, 0.0], 10.0),
@@ -491,7 +484,7 @@ fn faces_no_such_ball_touches_are_refused() {
     let BetweenError::AxesLean { angle } = e else {
         panic!("{e:?}");
     };
-    assert!((angle.tan() - 0.1).abs() < 1e-9, "{angle}");
+    assert!((fmath::tan(angle) - 0.1).abs() < 1e-9, "{angle}");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
 
     // bosses that meet: the edge between them is what to round
@@ -565,7 +558,54 @@ fn a_face_in_the_way_is_named() {
     ];
     let out = run(&clear, &[ask(sides, 10.0)]).unwrap();
     full_clean(out.body(), "beside a post");
-    assert!((vol(out.body()) - vol(&clear) - 3748.963_723).abs() < 1e-6);
+    assert!((vol(out.body()) - vol(&clear) - 3_748.963_723).abs() < 1e-6);
+}
+
+/// A post on a grid over the gap and round it: refused as in the way exactly where it and the
+/// filling share material, and elsewhere the whole filling is added.
+#[test]
+fn a_post_is_in_the_way_exactly_where_it_meets_the_filling() {
+    let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
+    let arc = |c, s, e| Segment::arc(c, s, e, Sense::Reversed);
+    let outline = vec![
+        arc(p2(20.0, -15.0), p2(12.0, -9.0), p2(28.0, -9.0)),
+        arc(p2(40.0, 0.0), p2(28.0, -9.0), p2(28.0, 9.0)),
+        arc(p2(20.0, 15.0), p2(28.0, 9.0), p2(12.0, 9.0)),
+        arc(p2(0.0, 0.0), p2(12.0, 9.0), p2(12.0, -9.0)),
+    ];
+    let filling = extrude_on(&plane_xy(), outline, Vec::new(), 0.0, 30.0);
+    let (mut met, mut clear) = (0, 0);
+    for x in [16.4, 20.0, 22.7] {
+        for y in [-13.1, -7.7, -6.6, -4.0, 0.3, 5.2, 7.1, 11.0] {
+            for top in [12.0, 41.0] {
+                let what = format!("a post at {x} {y} up to {top}");
+                let with = union(&b, &cylinder([x, y, 0.0], UP, 1.3, top));
+                let room = vol(&with) + vol(&filling) - vol(&union(&with, &filling));
+                let sides = [
+                    walls(&with, [0.0, 0.0], 15.0),
+                    walls(&with, [40.0, 0.0], 15.0),
+                ];
+                match run(&with, &[ask(sides.clone(), 10.0)]) {
+                    Ok(out) => {
+                        full_clean(out.body(), &what);
+                        assert!(room.abs() < 1e-7, "{what}: {room} shared");
+                        let added = vol(out.body()) - vol(&with);
+                        assert!((added - 3_748.963_723).abs() < 1e-6, "{what}: {added}");
+                        clear += 1;
+                    }
+                    Err(
+                        BetweenError::InTheWay { face } | BetweenError::EndNotSquare { face, .. },
+                    ) => {
+                        assert!(room > 1e-7, "{what}: {room} shared");
+                        assert!(sides.iter().all(|s| !s.contains(&face)), "{what}");
+                        met += 1;
+                    }
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+            }
+        }
+    }
+    assert!(met >= 20 && clear >= 8, "{met} met, {clear} clear");
 }
 
 /// The filling stands on the plate: a hole, a slot or the plate's end under it is refused, and
@@ -609,8 +649,8 @@ fn a_filling_without_a_floor_is_refused() {
     }
 }
 
-/// Other bodies with two such walls: pillars between two plates, tubes, two pins that touch
-/// nothing (the filling makes them one solid), and bosses under a plate.
+/// Other bodies with two such walls: pillars between two plates, tubes, and bosses under a
+/// plate.
 #[test]
 fn walls_that_end_otherwise_are_filled_too() {
     let (r, d) = ([15.0, 10.0], 35.0);
@@ -623,14 +663,6 @@ fn walls_that_end_otherwise_are_filled_too() {
             union(&pair, &block([-60.0, -60.0, 30.0], [100.0, 60.0, 40.0])),
         ),
         ("tubes", cut(&cut(&pair, &bore(0.0, 14.0)), &bore(d, 9.5))),
-        (
-            "pins",
-            op(
-                &cylinder([0.0; 3], UP, 15.0, 30.0),
-                &cylinder([d, 0.0, -10.0], UP, 10.0, 100.0),
-                scx_boolean::BooleanOp::Union,
-            ),
-        ),
         (
             "under a plate",
             moved(
@@ -652,6 +684,116 @@ fn walls_that_end_otherwise_are_filled_too() {
     }
 }
 
+/// Two posts over the heights `spans` with no plate: a bow joins them round their far sides,
+/// between the heights 12 and 18.
+fn linked(r: [f64; 2], d: f64, spans: [[f64; 2]; 2]) -> Brep {
+    let post = |x: f64, r: f64, [lo, hi]: [f64; 2]| cylinder([x, 0.0, lo], UP, r, hi - lo);
+    let (left, right) = (-r[0], d + r[1]);
+    let bar = |x: [f64; 2], y: [f64; 2]| block([x[0], y[0], 12.0], [x[1], y[1], 18.0]);
+    [
+        post(d, r[1], spans[1]),
+        bar([left - 10.0, left + 3.0], [-3.0, 3.0]),
+        bar([left - 10.0, left - 4.0], [-60.0, 3.0]),
+        bar([left - 10.0, right + 10.0], [-60.0, -54.0]),
+        bar([right + 4.0, right + 10.0], [-60.0, 3.0]),
+        bar([right - 3.0, right + 10.0], [-3.0, 3.0]),
+    ]
+    .iter()
+    .fold(post(0.0, r[0], spans[0]), |b, part| union(&b, part))
+}
+
+/// The heights of the level faces of `b` that stand across the gap's middle, `(x, 0)`.
+fn levels(b: &Brep, x: f64) -> Vec<f64> {
+    let mut out: Vec<f64> = b
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Plane(p) if p.frame().z().z.abs() > 0.5 => {
+                Some((f.id(), p.frame().origin().z))
+            }
+            _ => None,
+        })
+        .filter(|&(f, z)| {
+            let near = scx_bodyq::closest_to_point(
+                b,
+                &[f],
+                &[],
+                p3(x, 0.0, z),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            near.unwrap().unwrap().distance.mm() < 1e-9
+        })
+        .map(|(_, z)| z)
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// No plate (issue 610, "Without a plate"): the rounds run over the heights both walls have,
+/// and are closed flat in the plane of the rim that comes first at each end.
+#[test]
+fn without_a_plate_the_rounds_end_flat_at_the_first_rims() {
+    let (r, d) = ([15.0, 15.0], 40.0);
+    for (spans, ends, added, more) in [
+        // both ends: one flat face across both posts and the filling
+        ([[0.0, 30.0], [0.0, 30.0]], [0.0, 30.0], 3_748.963_723, 0),
+        // each end carries on the flat end of one post and meets the other's wall
+        ([[0.0, 30.0], [10.0, 40.0]], [10.0, 30.0], 2_499.309_149, 2),
+        ([[10.0, 40.0], [0.0, 30.0]], [10.0, 30.0], 2_499.309_149, 2),
+        // one post within the other's heights
+        ([[0.0, 40.0], [10.0, 30.0]], [10.0, 30.0], 2_499.309_149, 2),
+    ] {
+        let what = format!("{spans:?}");
+        let b = linked(r, d, spans);
+        full_clean(&b, &what);
+        assert_eq!(shells(&b), 1, "{what}");
+        let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [d, 0.0], 15.0)];
+        let out = run(&b, &[ask(sides, 10.0)]).unwrap();
+        full_clean(out.body(), &what);
+        let got = vol(out.body()) - vol(&b);
+        assert!((got - added).abs() < 1e-6, "{what}: {got}");
+        assert_eq!(faces(out.body()), faces(&b) + more, "{what}");
+        assert_eq!(levels(out.body(), d / 2.0), ends, "{what}");
+        for m in &out.made {
+            tangent_to_both(out.body(), m, 10.0, &what);
+        }
+    }
+}
+
+/// Two solids that touch nowhere are not joined, and a wall that ends on a slanting or a
+/// curved face across the gap is refused with that face.
+#[test]
+fn two_solids_and_ends_that_are_not_flat_are_refused() {
+    let loose = union(
+        &cylinder([0.0; 3], UP, 15.0, 30.0),
+        &cylinder([40.0, 0.0, 0.0], UP, 15.0, 30.0),
+    );
+    assert_eq!(shells(&loose), 2);
+    let sides = |b: &Brep| [walls(b, [0.0, 0.0], 15.0), walls(b, [40.0, 0.0], 15.0)];
+    let e = refused(&loose, &[ask(sides(&loose), 10.0)]);
+    assert_eq!(e, BetweenError::TwoSolids);
+    assert_eq!(e.kind(), ErrorKind::Refused);
+
+    let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
+    let slant = Affine::rotation(p3(0.0, 0.0, 25.0), Vec3::new(1.0, 0.0, 0.0), 0.1).unwrap();
+    let slab = moved(&block([-20.0, -40.0, 25.0], [20.0, 40.0, 60.0]), &slant);
+    let dome = cylinder([0.0, -60.0, 0.0], [0.0, 1.0, 0.0], 25.0, 120.0);
+    let block_less_dome = cut(&block([-20.0, -40.0, 5.0], [20.0, 40.0, 60.0]), &dome);
+    for (what, tool) in [("slanting", slab), ("curved", block_less_dome)] {
+        let b = cut(&b, &tool);
+        full_clean(&b, what);
+        let e = refused(&b, &[ask(sides(&b), 10.0)]);
+        let BetweenError::EndNotSquare { edge, face } = e else {
+            panic!("{what}: {e:?}");
+        };
+        assert!(
+            b.edge(edge).unwrap().fins().any(|f| f.face == face),
+            "{what}"
+        );
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
+    }
+}
+
 /// A wall made of several faces is one side when all of them are named that the filling
 /// touches; a face left out is a refusal that names it.
 #[test]
@@ -666,12 +808,12 @@ fn a_wall_of_several_faces_is_one_side() {
         ];
         extrude_on(&plane_xy(), arcs, Vec::new(), 0.0, 30.0)
     };
-    let b = union(&halves(0.0, 15.0), &halves(40.0, 15.0));
+    let b = union(&union(&plate(), &halves(0.0, 15.0)), &halves(40.0, 15.0));
     let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
     assert_eq!(sides.each_ref().map(Vec::len), [2, 2]);
     let out = run(&b, &[ask(sides.clone(), 10.0)]).unwrap();
     full_clean(out.body(), "halves");
-    assert!((vol(out.body()) - vol(&b) - 3748.963_723).abs() < 1e-6);
+    assert!((vol(out.body()) - vol(&b) - 3_748.963_723).abs() < 1e-6);
     // in front the round meets the faces in front
     let front = |f: FaceId| {
         let b = b.face(f).unwrap();

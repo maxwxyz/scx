@@ -6,7 +6,7 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -27,6 +27,8 @@ pub(super) struct Wall<'a> {
     pub(super) faces: &'a [FaceId],
     /// The first face's cylinder.
     pub(super) cylinder: Cylinder,
+    /// The solid it bounds.
+    pub(super) solid: RegionId,
 }
 
 /// The plane both walls are read in: its origin on the first wall's axis, `x` towards the
@@ -90,9 +92,21 @@ pub(super) struct Rim {
 #[derive(Debug, Clone, Copy)]
 struct Cut {
     edge: EdgeId,
-    /// The face across it where that goes on along the wall's own cylinder.
-    runs_on: Option<FaceId>,
+    /// The face across it.
+    across: Option<FaceId>,
+    kind: CutKind,
     span: [f64; 2],
+}
+
+/// What a [`Cut`] is to the wall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutKind {
+    /// The wall goes on past it, along its own cylinder.
+    Join,
+    /// It runs along the axis: something stands on the wall, or is cut into it.
+    Along,
+    /// The wall ends there otherwise.
+    End,
 }
 
 /// A wall over its strip: its rims there, lowest first, and what else reaches into it.
@@ -102,11 +116,28 @@ pub(super) struct Read {
     cuts: Vec<Cut>,
 }
 
-/// The heights a round runs over, and what closes the gap at each end.
+/// One end of the filling along the axes.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Level {
+    pub(super) height: f64,
+    /// Whether it is the upper end.
+    upper: bool,
+    /// What closes the gap there.
+    pub(super) end: End,
+}
+
+impl Level {
+    /// Whether a flat face the filling ends on, or whose plane its end carries on, faces up.
+    pub(super) fn faces_up(&self) -> bool {
+        self.upper == (self.end == End::Cap)
+    }
+}
+
+/// The ends of the filling along the axes.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Reach {
-    pub(super) heights: [f64; 2],
-    pub(super) ends: [End; 2],
+    pub(super) lower: Level,
+    pub(super) upper: Level,
 }
 
 /// Whether `cylinder`'s own normal points away from its axis.
@@ -115,14 +146,14 @@ pub(super) fn turned_out(cylinder: &Cylinder) -> bool {
     Vec3::from(cylinder.normal(at)).dot(cylinder.point(at) - cylinder.frame().origin()) > 0.0
 }
 
-/// Whether `face`'s material is on its surface's front, or `None` where it bounds no solid
-/// or has solids on both sides.
-fn front_solid(body: &Brep, face: FaceId) -> Option<bool> {
+/// Whether `face`'s material is on its surface's front, and the solid it is, or `None` where
+/// it bounds no solid or has solids on both sides.
+fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     let f = body.face(face)?;
-    let solid = |side| f.shell(side).region().is_solid();
-    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (true, false) => Some(true),
-        (false, true) => Some(false),
+    let [front, back] = [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).region());
+    match (front.is_solid(), back.is_solid()) {
+        (true, false) => Some((true, front.id())),
+        (false, true) => Some((false, back.id())),
         _ => None,
     }
 }
@@ -130,27 +161,31 @@ fn front_solid(body: &Brep, face: FaceId) -> Option<bool> {
 impl<'a> Wall<'a> {
     /// The wall `faces` (ascending, at least one, in `body`) are.
     pub(super) fn read(body: &Brep, faces: &'a [FaceId]) -> Result<Self, BetweenError> {
-        let mut first: Option<Cylinder> = None;
+        let mut first: Option<(Cylinder, RegionId)> = None;
         for &face in faces {
             let f = body.face(face).ok_or(BetweenError::NoFace { face })?;
             let Surface::Cylinder(cylinder) = f.surface() else {
                 return Err(BetweenError::Wall { face });
             };
-            let front = front_solid(body, face).ok_or(BetweenError::NotSolid { face })?;
+            let (front, solid) = material(body, face).ok_or(BetweenError::NotSolid { face })?;
             if front == turned_out(cylinder) {
                 return Err(BetweenError::Wall { face });
             }
             match &first {
-                None => first = Some(*cylinder),
-                Some(wall) => {
-                    if !same_cylinder(body, face, wall, cylinder) {
-                        return Err(BetweenError::SeveralWalls { face });
-                    }
+                None => first = Some((*cylinder, solid)),
+                Some((wall, _)) if !same_cylinder(body, face, wall, cylinder) => {
+                    return Err(BetweenError::SeveralWalls { face });
                 }
+                Some((_, one)) if *one != solid => return Err(BetweenError::TwoSolids),
+                Some(_) => {}
             }
         }
         first
-            .map(|cylinder| Self { faces, cylinder })
+            .map(|(cylinder, solid)| Self {
+                faces,
+                cylinder,
+                solid,
+            })
             .ok_or(BetweenError::NoFaces)
     }
 
@@ -219,24 +254,32 @@ impl<'a> Wall<'a> {
                 let ends = curve
                     .ends_along_within(lo, hi, n3, budget, stop)
                     .map_err(BetweenError::curve)?
-                    .ok_or(BetweenError::WallCut { edge: edge.id() })?;
+                    .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?;
                 if ends.iter().all(|p| (*p - centre).dot(n3) < chord - zone) {
                     continue;
                 }
                 let along = curve
                     .ends_along_within(lo, hi, seat.z, budget, stop)
                     .map_err(BetweenError::curve)?
-                    .ok_or(BetweenError::WallCut { edge: edge.id() })?
+                    .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?
                     .map(|p| seat.height(p));
-                let runs_on = other.filter(|g| {
-                    body.face(*g).is_some_and(|g| match g.surface() {
-                        Surface::Cylinder(c) => same_cylinder(body, g.id(), &self.cylinder, c),
+                let own = |g: FaceId| {
+                    body.face(g).is_some_and(|f| match f.surface() {
+                        Surface::Cylinder(c) => same_cylinder(body, g, &self.cylinder, c),
                         _ => false,
                     })
-                });
+                };
+                let kind = if other.is_some_and(own) {
+                    CutKind::Join
+                } else if matches!(curve, Curve::Line(_)) {
+                    CutKind::Along
+                } else {
+                    CutKind::End
+                };
                 out.cuts.push(Cut {
                     edge: edge.id(),
-                    runs_on,
+                    across: other,
+                    kind,
                     span: [along[0].min(along[1]), along[0].max(along[1])],
                 });
             }
@@ -418,7 +461,7 @@ impl Read {
                 heights.push(r.height);
             }
         }
-        heights.chunks_exact(2).map(|p| [p[0], p[1]]).collect()
+        heights.as_chunks::<2>().0.to_vec()
     }
 
     /// The first edge that reaches into the strip over `heights`, as the refusal it is.
@@ -427,9 +470,11 @@ impl Read {
             .iter()
             .filter(|c| c.span[1] >= heights[0] - zone && c.span[0] <= heights[1] + zone)
             .min_by_key(|c| c.edge)
-            .map(|c| match c.runs_on {
-                Some(face) => BetweenError::RunsOn { edge: c.edge, face },
-                None => BetweenError::WallCut { edge: c.edge },
+            .map(|c| match (c.across, c.kind) {
+                (Some(face), CutKind::Join) => BetweenError::RunsOn { edge: c.edge, face },
+                (Some(face), CutKind::Along) => BetweenError::InTheWay { face },
+                (Some(face), CutKind::End) => BetweenError::EndNotSquare { edge: c.edge, face },
+                (None, _) => BetweenError::WallCut { edge: c.edge },
             })
     }
 
@@ -487,7 +532,7 @@ pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool>
         return None;
     }
     let up = n.dot(seat.z) > 0.0;
-    Some(up != front_solid(body, face)?)
+    Some(up != material(body, face)?.0)
 }
 
 /// The heights both walls stand over, and what closes each end.
@@ -529,13 +574,18 @@ pub(super) fn reach(
             .map(|r| r.edge);
         return Err(edge.map_or(BetweenError::Apart, |edge| BetweenError::WallCut { edge }));
     }
-    let mut ends = [End::Cap; 2];
-    for (k, end) in ends.iter_mut().enumerate() {
+    let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+        let mut end = End::Cap;
         for r in reads {
-            if r.end(body, seat, (heights[k], k == 1), zone)? == Some(End::Floor) {
-                *end = End::Floor;
+            if r.end(body, seat, (height, upper), zone)? == Some(End::Floor) {
+                end = End::Floor;
             }
         }
-    }
-    Ok(Reach { heights, ends })
+        Ok(Level { height, upper, end })
+    };
+    let [lower, upper] = heights;
+    Ok(Reach {
+        lower: level(lower, false)?,
+        upper: level(upper, true)?,
+    })
 }
