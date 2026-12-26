@@ -167259,3 +167259,42 @@ So the part for four oblique cuts is gone, `waves_join` with it (row PF9519). Wh
 - 52 of the 6000 requests end in a defect, not in a refusal by name: 44 `Orientation(Inward)`, 8 `Pcurves(Winds)`. The same with and without the shortcut; not looked into.
 - Tests, scx-local `loops`: PR #586's; PR #584's and `two_oblique_cuts_must_not_cross_again_after_the_joint` (PR #571), both asked of the general check now; ours, `two_oblique_cuts_stay_apart_for_most_of_a_turn` and `cuts_far_apart_in_height_can_stand_within_the_zone`. scx-offset `leaned_sector.rs` (nine bodies, volumes by quadrature).
 - sampled: none. retries: none.
+
+### PF9488, PF9489, PF9503 as built (12-26, from PRs #581, #582, #587)
+
+**The side of a small round's cut far from the origin, and the joint at a level rim read once.** A bar 20 long with two walls 5 wide and a round of 0.4 between them, the round moved out by 0.04 along its bisector, the walls leaned to stand 0.008 and 0.04 inside it at the
+ends: main answered 570.747545, clean at Full; the section's area summed along the round gives 570.654872.
+
+- PR #581 read the side from the axis and the wall's normal, for the end parameter of a small arc carries the rounding of its place divided by the radius. PF9428's one rule (`replace/beside.rs`) reads it so already, at the middle of the
+  ruling and never at the arc's end. Only the regression is taken over.
+- PR #582: a shallow cut crosses the rim just inside the joint's zone, past the first halving. The proof goes on over a stretch proved to lie in the joint's zone in both coordinates, up to the zone's edge.
+- PR #587: the first stretch must lie in it too, so a cut that climbs out in height and comes back is no part of the joint. PF9428's own test of that (`beside`, `turns`) is gone: this one covers it. With that test left in, #582 passes all the tests here without #587: it changes no answer, it reads the stretch once instead of twice. On a cylinder the case needs a wave
+  over 1e6 high; no body is known to have reached it.
+- **What the shortcut (`loops::band_apart`) accepts on a part turn**, one loop of four sides joined within the zone, and why each is right:
+  - a side with itself: levels and plane sections advance strictly in `u`, rulings in `v`;
+  - copies a period away: the sides' span leaves more than the zone of the period;
+  - opposite sides: flanks apart in `u` by more than the zone, read at their ends, for they are monotone; the rims level at different heights, or their boxes apart;
+  - a level rim and a cut (`cut_ends_at`): the rim is taken as its whole line. From the joint to a parameter `t` the cut lies in the joint's zone, both ways. Over `[t, far]` its height does not reach the rim's; it moves strictly away
+    until it is more than the zone off, and stays off to its far end. So every hit lies in the joint;
+  - a ruling and any side (`leaves_ruling`): the side is monotone in `u`, so it meets the ruling's whole line once at most, and what lies before that keeps within the zone of its end in height;
+  - two waves that advance together: `advancing_joint` (PR #586). Two that turn back, and four waves, go to the general check (PF9519).
+
+  Checked against exact roots on 599,000 random faces with a level rim, flanks that are waves or rulings, radius 0.01 to 1000, slopes to 100, joints exact or pushed apart by up to 0.9 of the zone, second hits placed within three zones of
+  the joint: 151,000 accepted, none with a hit or a return outside its joint. `cut_ends_at` alone on 397,000 random waves: 110,000 accepted, none with a hit past the zone as the chart measures it.
+- **Table** (6,780 requests: arcs of 1 to 359 degrees, radius 0.05 to 20, up to 630,000 mm out along x, five attitudes, made by a round or drawn, the round moved or named where it stands, depths from 1e-7 of the radius, nets with
+  promotion on and off), truth by quadrature of the closed section:
+  | | right | wrong | under the resolution | refused |
+  |---|---|---|---|---|
+  | main (c1155d612a) | 2559 | 1460 | 4 | 2757 |
+  | with PRs #571, #580, #584, #586 | 5871 | 0 | 6 | 903 |
+  | now | 5959 | 0 | 6 | 815 |
+
+  Every wrong body was clean at Full. No right body is lost, to main or to the PRs as their author wrote them. Sample answers as Prove in all of them. "Under the resolution": radius 20, depths of 2e-6 to 4e-6 mm, off by
+  2e-5 to 9e-5 of 213,646 mm³, with a warning.
+- Still refused: a round used up at an end (510; `EndsPassed`), a corner that vanishes on an arc of 344 degrees or more (168; `EdgeVanishes`), nets touched at one end (56), a depth under 1e-5 (some, and there `Pcurves(NeedsFit)`
+  in 2 of them, a defect main has as well), and at 100,000 mm and more some by the loop check.
+- pin (0b976da3bc, every fix on), the round of 0.4 on a block of 20 near the origin and 1000 and 100,000 out, of 0.05 and 4 at 1000, 15 requests: right wherever both walls cut the round (8012.398201 for the one above, at each place);
+  refused, `Status(1001)`, wherever they touch it at one end. docs/12 `a-moved-round-touched-at-one-end-refused`.
+- Tests: scx-offset `rail::a_small_round_leaned_at_a_distance` (PR #581); scx-local `loops::a_level_rim_can_touch_the_cut_but_not_meet_it_again` (extended, PR #582), `a_short_excursion_past_the_rim_is_not_part_of_the_joint` (PR #587),
+  `a_second_hit_past_the_zone_of_the_joint_is_not_one_with_it` (ours).
+- sampled: none. retries: none. slow-downs: none known; not measured.
