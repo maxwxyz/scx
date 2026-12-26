@@ -752,6 +752,9 @@ fn without_a_plate_the_rounds_end_flat_at_the_first_rims() {
         full_clean(out.body(), &what);
         let got = vol(out.body()) - vol(&b);
         assert!((got - added).abs() < 1e-6, "{what}: {got}");
+        let [lower, upper] = ends;
+        let formed = (upper - lower) * section_area(r, d, [10.0, 10.0]);
+        close(got, formed, 1e-10, &what);
         assert_eq!(faces(out.body()), faces(&b) + more, "{what}");
         assert_eq!(levels(out.body(), d / 2.0), ends, "{what}");
         for m in &out.made {
