@@ -167198,6 +167198,8 @@ refused (`BadParam`) and its part became a root. The pin has both faults. Read b
 - `Use::quantity`: the number, whether it counts pieces, the unit. A quantity that cannot be read has no number, and is not taken for one piece. `ImportWarning::OtherAmounts` names the usages that are not for one piece, as the tree has the part once for each.
   A count in a unit with a factor (a dozen) is no number of pieces. Volume, area and centroid of an assembly above one are `NotChecked` (`Why::Incomplete`).
 - A laminate's layers taken out of the assembly renumber the usages a higher one names (`composite::parts`).
+- **Old body numbers** (`PlacedBody::number`, PF9229) stay: `products::once_read` gives the structure as it was read before, a higher usage one more child and the part of a usage of several types a root, and the old list is walked on that.
+  Not for a higher usage that is left out because its part is elsewhere in the tree. perf: a second walk of the bodies for a file with these records.
 - The writer writes neither record. A file read and written again has the tree and the places, not the quantities and the names.
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-p21/tests/usages.rs`, `scx-step/tests/usages.rs`, `validation_assembly::of_a_usage_of_several_pieces_no_centre_is_compared`.

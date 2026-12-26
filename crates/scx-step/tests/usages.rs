@@ -10,7 +10,7 @@ use scx_num::vector3d::Vec3;
 use scx_p21::parse;
 use scx_p21::product::UsageQuantity;
 use scx_step::validation::unit_name;
-use scx_step::{ImportWarning, Imported, ReadOptions, read};
+use scx_step::{ImportWarning, Imported, OldPlaces, ReadOptions, read};
 
 const DOCUMENTS: &str = include_str!("data/usage_root_with_documents.step");
 const HIGHER: &str = include_str!("data/usage_specified_higher.step");
@@ -159,6 +159,34 @@ fn a_higher_usage_behind_a_laminate_keeps_its_two() {
     let of = |i: &&scx_step::Instance| i.by.as_ref().is_some_and(|by| by.entity == 1206);
     let plate = got.products.instances.iter().find(of).unwrap();
     assert_eq!(plate.world.placed(), Some(&shifted(7.0, 0.0)));
+}
+
+/// A program that saved a body's place in the list of all finds it by the same number, though the
+/// higher usage was a place in that list, and the part of a usage of several types a root.
+#[test]
+fn the_other_bodies_keep_their_old_numbers() {
+    let numbers = |got: &Imported| -> Vec<(Option<u64>, usize)> {
+        let by = |i: usize| got.products.instances[i].by.as_ref().map(|by| by.entity);
+        let placed = got.products.placed.iter();
+        placed.map(|p| (by(p.instance), p.number)).collect()
+    };
+    let second = replaced(
+        HIGHER,
+        "#211=",
+        "#950=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Plate:2','','',#12,#34,$);\n#211=",
+    );
+    let got = read_text(&second);
+    assert_eq!(numbers(&got), [(Some(206), 0), (Some(950), 2)]);
+    assert_eq!(got.products.old_places, OldPlaces::Counted(3));
+    // The screw's body was the root's. A second usage of it had none.
+    let second = replaced(
+        QUANTIFIED,
+        "#189=",
+        "#950=QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('Screw:2','','',#12,#23,$,#184);\n#189=",
+    );
+    let got = read_text(&second);
+    assert_eq!(numbers(&got), [(Some(189), 0), (Some(950), 1)]);
+    assert_eq!(got.products.old_places, OldPlaces::Counted(1));
 }
 
 /// Four screws at x = 50 mm: one instance there, of the quantity 4, below the assembly.

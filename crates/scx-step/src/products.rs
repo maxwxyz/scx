@@ -30,14 +30,14 @@ use std::rc::Rc;
 
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_p21::P21Error;
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
     BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Node, Occurrence,
-    Operator, ProductStructure, Transformation, UsageQuantity,
+    Operator, ProductStructure, Transformation, UsageQuantity, occurrence_kind,
 };
 use scx_p21::units::UnitsFault;
+use scx_p21::{Exchange, P21Error, Param};
 
 use crate::error::StepError;
 use crate::external::ExternalFile;
@@ -713,15 +713,53 @@ pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
     plain
 }
 
+/// `ps` as it was once read, and the usages (entity ids) that were not: a higher usage was one more
+/// child, and an instance of several types was read by its first, which seldom has the parts, so its
+/// part was a root. `None` where nothing of `ps` was read otherwise. A higher usage that is left out
+/// for what it names, its part being elsewhere in the tree, was a child too and is not in `ps`: the
+/// numbers after it are smaller than they were.
+pub(crate) fn once_read(
+    ex: &Exchange,
+    ps: &ProductStructure,
+) -> Option<(ProductStructure, BTreeSet<u64>)> {
+    let read = |o: &Occurrence| {
+        ex.get(o.entity).is_some_and(|e| {
+            let part = |at: usize| e.params().get(at).and_then(Param::as_ref_id).is_some();
+            e.name() != "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE"
+                && occurrence_kind(e.name()).is_some()
+                && part(3)
+                && part(4)
+        })
+    };
+    if ps.occurrences.iter().all(|o| o.higher.is_none() && read(o)) {
+        return None;
+    }
+    let mut then = ps.clone();
+    let (kept, not_read): (Vec<_>, Vec<_>) = then.occurrences.into_iter().partition(read);
+    let used: BTreeSet<usize> = kept.iter().map(|o| o.child).collect();
+    let loose = not_read.iter().map(|o| o.child);
+    then.roots.extend(loose.filter(|c| !used.contains(c)));
+    then.roots.sort_unstable();
+    then.roots.dedup();
+    then.occurrences = kept;
+    for o in &mut then.occurrences {
+        o.higher = None;
+    }
+    Some((then, not_read.iter().map(|o| o.entity).collect()))
+}
+
 /// Numbers the bodies `tree` places by their places in `whole` ([`PlacedBody::number`]), and adds
 /// those only `whole` places in one of its instances. `whole` is what [`old_tree`] gives of the
 /// file with the layers of its composite parts for parts. `lengths` is what both were made with;
 /// `alternative` says whether a representation is of an alternative of a definition (entity ids).
+/// `not_read` has the usages that `whole` has not ([`once_read`]): the part of the first of them was
+/// the root it has.
 pub(crate) fn number_as(
     tree: &mut ProductTree,
     whole: ProductTree,
     lengths: &Lengths,
     alternative: impl Fn(u64, u64) -> bool,
+    not_read: &BTreeSet<u64>,
 ) {
     let definition = |t: &ProductTree, part: usize| t.parts.get(part).map(|p| p.definition);
     // Each instance of `whole` by its part, the occurrence that places it and its parent.
@@ -740,7 +778,11 @@ pub(crate) fn number_as(
             Some(parent) => of.get(&(parent, by, definition(tree, i.part))),
             None => of.get(&(None, by, definition(tree, i.part))),
         }
-        .copied();
+        .copied()
+        .or_else(|| {
+            let root = of.get(&(None, None, definition(tree, i.part))).copied();
+            root.filter(|r| by.is_some_and(|by| not_read.contains(&by)) && !now.contains_key(r))
+        });
         if let Some(same) = same {
             now.insert(same, at);
         }
@@ -1640,13 +1682,19 @@ mod tests {
         assert_eq!(numbers(&cut), [(10, 0)]);
         // The count cut short, for a tree that is not.
         let mut tree = all.clone();
-        number_as(&mut tree, cut.clone(), &lengths, |_, _| false);
+        number_as(
+            &mut tree,
+            cut.clone(),
+            &lengths,
+            |_, _| false,
+            &BTreeSet::new(),
+        );
         assert_eq!(tree.old_places, OldPlaces::Unknown);
         let past = [(10, 0), (11, MAX_PLACED), (12, MAX_PLACED + 1)];
         assert_eq!(numbers(&tree), past);
         // And the other way round: what the tree left out has its place beside it.
         let mut tree = cut;
-        number_as(&mut tree, all, &lengths, |_, _| false);
+        number_as(&mut tree, all, &lengths, |_, _| false, &BTreeSet::new());
         assert_eq!(tree.old_places, OldPlaces::Counted(3));
         let left: Vec<_> = tree
             .placed_layers
