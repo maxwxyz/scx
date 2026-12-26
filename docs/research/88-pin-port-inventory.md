@@ -167929,7 +167929,9 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   The same whether the angles pass the turn or fall short of it: two parts with a gap of 1e-6 gave rims up to 4e-5 short
   of a turn before, and with an overlap of 1e-6 kept a vertex more.
 - `circles_run_on` moved the outer end by the gap at the shared vertex, up to the coincidence, and a chain would add
-  those gaps up. Each outer end stays where its own piece has it now, so the closing reads its own vertex alone.
+  those gaps up. Each outer end stays where its own piece has it now, so the closing reads its own vertex alone. Both ends
+  are read as directions on the kept circle, the second frame's turn never added to an angle (review 1318Y: 2^34 turns on
+  it was lost, and the end came out 4.2e-5 off), and the end stored is held to its vertex or the pieces stay apart.
 - Tables, base 1fd30f20f3 against the two rows together; 1920 unions each, 16 places, 3 frames, 4 bores, 5 seams, both
   orders; every body clean in a Full check, before and after:
 
@@ -167941,7 +167943,8 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   | two, overlapping by 1e-6 | 0 | 12 | 0 |
   | two, 1e-6 apart | 12 | 12 | 0 |
 
-- Not changed: two trims of one circle with a real gap over the rounding stay apart, while two copies of it in two frames
-  join up to the coincidence. Ellipses and other curves are not widened.
+- Two limits: two trims of one circle with a real gap over the rounding stay apart, while two copies of it in two frames
+  join up to the coincidence. So what one pick on a rim takes depends on how the circle was written, where the parts lap or
+  stand apart by less than the resolution. Ellipses and other curves are not widened.
 - Tests: scx-boolean `build::circle_join_tests::the_last_two_trims_of_a_far_rim_are_one_turn`,
   `pieces_of_two_frames_close_a_rim_and_keep_their_ends`, `joins::a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding`.
