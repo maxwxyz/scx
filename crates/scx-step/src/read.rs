@@ -10,7 +10,7 @@ use scx_p21::product::{self, ItemKind};
 use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
-use crate::complete::is_new;
+use crate::complete::{is_new, turn};
 use crate::composite;
 use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
@@ -458,7 +458,7 @@ pub(crate) fn read_with(
         }
     }
     let mut seen = BTreeSet::new();
-    let mut new_bodies = BTreeSet::new();
+    let mut turns = BTreeMap::new();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(k) => !is_new(*k),
@@ -475,7 +475,7 @@ pub(crate) fn read_with(
             .collect();
         for (item, kind) in listed {
             if is_new(kind) {
-                new_bodies.insert(item.entity);
+                turns.insert(item.entity, turn(kind));
             }
             let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
             let (r, of) = match (own, layer) {
@@ -573,7 +573,7 @@ pub(crate) fn read_with(
             }
         }
     }
-    number_last([&mut bodies, &mut layers, &mut construction], &new_bodies);
+    number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     let mut contexts = Contexts::new(ex, opts);
@@ -811,14 +811,15 @@ pub(crate) fn read_with(
     })
 }
 
-/// Numbers the bodies of the entities `last` after all others, in all of `lists`, and puts each list
-/// in the order of the numbers: these were not read once, and the others keep their numbers.
-fn number_last(mut lists: [&mut Vec<ImportedBody>; 3], last: &BTreeSet<u64>) {
-    if last.is_empty() {
+/// Numbers the bodies in all of `lists` by the turn in which their kind came to be read ([`turn`]),
+/// and puts each list in the order of the numbers, so that those of earlier turns keep theirs.
+/// `turns` has the entities whose turn is not the first.
+fn number_by_turn(mut lists: [&mut Vec<ImportedBody>; 3], turns: &BTreeMap<u64, u8>) {
+    if turns.is_empty() {
         return;
     }
     let mut all: Vec<&mut ImportedBody> = lists.iter_mut().flat_map(|l| l.iter_mut()).collect();
-    all.sort_by_key(|b| (last.contains(&b.entity), b.number));
+    all.sort_by_key(|b| (turns.get(&b.entity).copied().unwrap_or_default(), b.number));
     for (number, b) in all.into_iter().enumerate() {
         b.number = number;
     }

@@ -3,6 +3,7 @@
 //! lost for it.
 
 use scx_p21::P21Error;
+use scx_p21::error::{Counted, Limit};
 use scx_step::{BuildError, SkipReason};
 
 use super::*;
@@ -341,4 +342,90 @@ fn an_area_of_very_many_loops() {
     let text = swept(EXTRUDED, ("(#52)", &format!("({ids})")));
     let text = text.replace("#40=", &format!("{more}#40="));
     assert_eq!(unbuilt(&text), "too_many_items");
+}
+
+/// A face whose bounds share one long loop would be read with many more edges than the file has:
+/// it is refused before they are listed.
+#[test]
+fn an_area_of_very_many_edges() {
+    let refs = |ids: std::ops::Range<u64>| ids.map(|i| format!("#{i}")).collect::<Vec<_>>();
+    let mut records =
+        String::from("#70=VERTEX_POINT('',#56);\n#71=EDGE_CURVE('',#70,#70,#54,.T.);\n");
+    for id in 1_000..2_001 {
+        records += &format!("#{id}=ORIENTED_EDGE('',*,*,#71,.T.);\n");
+        records += &format!("#{}=FACE_BOUND('',#72,.T.);\n", id + 2_000);
+    }
+    records += &format!("#72=EDGE_LOOP('',({}));\n", refs(1_000..2_001).join(","));
+    let bounds = refs(3_000..4_001).join(",");
+    let record = format!(
+        "EXTRUDED_FACE_SOLID('',#41,#55,30.);\n{records}#41=FACE_SURFACE('',({bounds}),#51,.T.)"
+    );
+    let mut why = fault(&swept(&record, AS_IT_IS));
+    while let P21Error::Within { source, .. } = why {
+        why = *source;
+    }
+    let P21Error::Exhausted(Limit::TooManyItems { what, count, .. }) = why else {
+        panic!("{why:?}");
+    };
+    assert_eq!((what, count), (Counted::Uses, 1_000 * 1_001));
+}
+
+/// A long spline that many edges of a face run against counts for each of them: turning it makes
+/// all its points anew.
+#[test]
+fn a_long_spline_turned_very_often() {
+    const POINTS: u64 = 20_000;
+    const TIMES: u64 = 210;
+    let refs =
+        |ids: std::ops::Range<u64>| ids.map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
+    let mut records = String::new();
+    for k in 0..POINTS {
+        let at = [k as f64 * 1e-3, (k % 2) as f64, 0.0];
+        records += &format!("#{}=CARTESIAN_POINT('',{});\n", 10_000 + k, list(at));
+    }
+    for k in 0..TIMES {
+        records += &format!("#{}=ORIENTED_EDGE('',*,*,#73,.F.);\n", 1_000 + k);
+    }
+    let last = 10_000 + POINTS - 1;
+    let inner = refs(10_000..10_000 + POINTS);
+    let (ones, knots) = (
+        vec!["1"; POINTS as usize - 2].join(","),
+        (1..POINTS - 1)
+            .map(|k| format!("{k}."))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    records += &format!(
+        "#70=VERTEX_POINT('',#10000);\n#71=VERTEX_POINT('',#{last});
+#72=B_SPLINE_CURVE_WITH_KNOTS('',1,({inner}),.UNSPECIFIED.,.F.,.F.,(2,{ones},2),(0.,{knots},{}.),.UNSPECIFIED.);
+#73=EDGE_CURVE('',#70,#71,#72,.T.);
+#74=EDGE_LOOP('',({}));
+#75=FACE_OUTER_BOUND('',#74,.T.);
+",
+        POINTS - 1,
+        refs(1_000..1_000 + TIMES)
+    );
+    let record = format!(
+        "EXTRUDED_FACE_SOLID('',#41,#55,30.);\n{records}#41=FACE_SURFACE('',(#75),#51,.T.)"
+    );
+    assert_eq!(unbuilt(&swept(&record, AS_IT_IS)), "too_many_items");
+}
+
+/// An axis that leans out of the plane by a rounded direction is one of it for a small area, and
+/// for one so large that its far end would be off by more than an end of a curve may be, none.
+#[test]
+fn an_axis_that_leans_too_far_for_its_area() {
+    let axis = "#61=AXIS1_PLACEMENT('',#32,#62);\n#62=DIRECTION('',(0.,1.,5.E-7))";
+    let leaning = ("#61=AXIS1_PLACEMENT('',#32,#60);", "");
+    let long = |to: &str| {
+        let text = swept(&format!("{REVOLVED};\n{axis}"), leaning);
+        text.replace("(15.,20.,0.)", &format!("(15.,{to},0.)"))
+            .replace("(5.,20.,0.)", &format!("(5.,{to},0.)"))
+    };
+    let got = read(&long("1500."));
+    assert_eq!(got.built.len(), 2, "{:?}", got.unbuilt);
+    assert_eq!(unbuilt(&long("2500.")), "solid_axis");
+    // A file that states a greater uncertainty allows as much.
+    let rough = long("2500.").replace("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(0.01)");
+    assert_eq!(read(&rough).built.len(), 2);
 }
