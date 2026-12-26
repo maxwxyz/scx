@@ -130,6 +130,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
 - [`thin-lens-of-parallel-cylinders-on-a-seam`](#thin-lens-of-parallel-cylinders-on-a-seam): the common part of two parallel cylinders 2e-5 deep in each other is refused or invalid where a seam stands in the lens.
+- [`bar-end-tilted-through-the-other-refused`](#bar-end-tilted-through-the-other-refused): the end of a round bar tilted until it cuts the other end is refused, and so is the way back from such a bar.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
@@ -8621,3 +8622,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): (a) `TooLarge`, fits 19.99, `CornersTakeWholeEdge`; (b) `TooLarge`, fits 9.99, `FaceConsumed`; (c) `BlendFailed`, `trim_leaks`. The same on blocks with sides 20, 30 and 40. A thousandth below, all three build and are right. All twelve edges at 10 build (its `ball_filled`).
 - scx (PF8803, PF8908; (c) before them): builds all three, Full clean.
 - Row: none (scx right). Evidence: crates/scx-blend/tests/ball_ends.rs.
+### `bar-end-tilted-through-the-other-refused`
+
+**solidcore refuses to tilt the flat end of a round bar until it cuts the other end, and to tilt it back on a bar cut that way.**
+- Input: the bar of radius 10 from z = -3 to 3. (a) Its top turned about the line y = 0, z = 3 to a slope of 0.78, -0.9 or 1.5 (`local_operation_simple`). (b) The bar already cut by that plane (a Boolean), its top turned back level, at z = 3 and at z = 4.
+- Truth: over the disk the height between two planes is linear. (a) 1899.627843, 1926.908784 and 2179.224254, the Boolean's own volumes. (b) 600 pi = 1884.955592 and 700 pi = 2199.114858.
+- solidcore (pin 0b976da3bc, every fix on, run): (a) `Status(1027)`, (b) `Status(1001)`, at each slope. At slope 0.6, where the ends touch in one point, it builds both ways and is right.
+- scx: builds all of them, Full clean (the way back since PF9374).
+- Evidence: crates/scx-offset/tests/direct/parted.rs, `ends_that_met_come_apart_in_any_place`; crates/scx-offset/tests/direct.rs, `a_clipped_bar_regains_both_complete_rims`. Row: PF9374.

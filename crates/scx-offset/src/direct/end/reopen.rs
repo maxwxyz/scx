@@ -4,7 +4,10 @@
 //! Neither belongs to two separated end loops after the edit.
 
 use super::{Brep, Cx, Done, FaceId, FaceSide, Moved, OffsetError, Origin, Report, Surface};
-use scx_brep::EdgeId;
+use scx_brep::{
+    EdgeId, Entity,
+    op::{NotHonoured, Warning, WarningKind},
+};
 use scx_num::{frame::Sense, interval::Ivl};
 use scx_surface::{Cylinder, Plane};
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,6 +133,7 @@ fn restore(
     body: &Brep,
     ends: &Ends<'_>,
     bar: &scx_make::Made<scx_make::CylinderFaces>,
+    work: u64,
     cx: &Cx<'_>,
 ) -> Option<Done<Moved>> {
     let mut draft = body.edit();
@@ -210,7 +214,7 @@ fn restore(
         draft.remove_vertex(v.id())?;
     }
     let (full, changes) = draft.finish(cx.doc).ok()?;
-    Some(Done::new(full, changes, Report::empty(0)))
+    Some(Done::new(full, changes, Report::empty(work)))
 }
 
 pub(super) fn part(
@@ -234,8 +238,8 @@ pub(super) fn part(
             scx_make::cylinder(c.frame(), c.radius(), c.radius(), cx)
         })
         .map_err(|e| super::super::feature::construction(&e))?;
-    let mut full = restore(body, &plan, &bar, cx).ok_or_else(|| super::super::topology(&[id]))?;
-    full.report.work = budget.used();
+    let full = restore(body, &plan, &bar, budget.used(), cx)
+        .ok_or_else(|| super::super::topology(&[id]))?;
     let with = [plan.bottom, plan.top].map(|(f, p)| (f, Surface::Plane(*p)));
     let moved = super::super::stage(
         cx,
@@ -249,6 +253,26 @@ pub(super) fn part(
     )?;
     cx.metered(&mut budget, |cx| crate::join::gate_moved(&moved.body, cx))?;
     let mut done = full.then(moved);
-    done.report.work = budget.used();
+    // The replacement read both ends against the stand-in cylinder's. An end
+    // asked onto the plane it has is read against the body given.
+    let unchanged = WarningKind::PickNotHonoured {
+        why: NotHonoured::SurfaceUnchanged,
+    };
+    let warnings = &mut done.report.warnings;
+    warnings.retain(|w| w.kind != unchanged);
+    let asked = [Some((id, target)), other.map(|(f, s)| (*f, s))];
+    for (f, s) in asked.into_iter().flatten() {
+        if body.face(f).is_some_and(|x| x.surface() == s) {
+            warnings.push(Warning {
+                entity: Entity::Face(f),
+                kind: unchanged,
+            });
+        }
+    }
+    warnings.sort();
+    done.report = Report {
+        work: budget.used(),
+        ..done.report
+    };
     Ok(Some(done))
 }
