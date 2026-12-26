@@ -167640,3 +167640,48 @@ A face replacement whose round is asked off its support by less than the toleran
 
 ## PF9431 as built (2026-12-26)
 Two rim rounds that stop at a wider upright round, with the arc between them never picked, meet inside it and leave no round at the corner. Moving a side alone took the upright round and its rim round off together and put them back in one blend, which made a corner round nobody asked for. `turn::stop::layers` now puts the rim round in the layer above the upright one (`stops_at`), so it is taken off first and put back last, where all three edges of the corner are rounded and the corner itself is not; rounds mitred beside a sharp third edge go together as before. perf: one more removal and one more blend for such an edit. The pin refuses the edit (`ReachUncertified`).
+## PF7700 and PF8021 as built (2026-12-25)
+
+- **One cause.** The local edit keeps the faces it is given. Two flats of a round bar that meet in an edge run on
+  to their common line when it leaves the wall, and the wall that should stand between them again is not there.
+  A flat alone, both flats, and a flat with an end all do it. solidcore gives the same wrong figures
+  (docs/12 `offset-flats-that-part-keep-their-edge-outside-the-bar`), so there is no pin route to port.
+- **Route** (`direct/end/corner.rs`), chosen from the input before anything is built: where the edit takes such an edge
+  out of the wall, one of the two flats is taken off, the rest of the edit is made, and the flat is cut again at its
+  plane. A flat past the wall is gone. Where neither flat can be taken off, the edit is refused and names both.
+  It is read ahead of the used-up faces (`vanish`), which healed a middle flat over to a corner outside the bar.
+- **Where the wall comes back.** Where it goes more than half way round at the height of the edge that leaves. This
+  is a convention, above half a turn as well as up to it: no body says whether it was cut from a bar. A plate's bulged
+  end goes half way round at most and its corners must stay square, so up to half a turn they stay square here, and
+  a bar cut that deep comes out larger than the bar would be (known, as before and as solidcore).
+- **How the turn is read.** In the section square to the axis through the middle of that edge, along the contour that
+  holds the two flats: from the edge, face by face, back to it. The wall's stretches on that contour are summed,
+  other flats and split patches included; a foot at another height or a cap beside the flats on the same foot is
+  another contour and lends nothing. A straight edge that vertices only part in pieces is read as one. Where the
+  contour cannot be followed (it runs along an edge, through a vertex where edges branch or a conic is parted, or
+  passes an edge that is neither straight nor a conic) the edit is refused and names the two flats, unless all the
+  wall at that height goes no more than half way round: there the corner stays square as before. The sum is a lower bound:
+  where the contour leaves the wall it loses what that pass can be off by, read at both ends of the resolution in
+  height and with what the edge and its images on the faces may be off by; where such an image is further off than the
+  resolution and can come to the section, the contour is not read; between two patches it loses nothing. Only a bound over half a turn brings the wall back: flats 60 degrees
+  apart at half the radius leave exactly half, and give the square corner whichever way the bar is turned.
+- **How far the wall goes where the contour is not read** (`most`). The chart boxes of its patches at that height, laid
+  over each other. A round foot right under the wall is one face with it, and its box goes all the way round. So where
+  the boxes come to more than half a turn, a patch counts instead for what it holds in a thin slab about the section
+  (`held`): the arcs of its edges there, the seam and both sides of a level cut included, and what lies between two
+  of them where a point says the patch has it. That point is placed by the patch's pcurves, so an edge is near also where
+  its use's bound, or its own accuracy, reaches the slab. The box stands where an edge near is neither a line nor a level
+  circle or either figure is past the resolution, where a point cannot be placed, and where no edge is near.
+- **Order in `construct`.** The flats that part are read first, then the join of a tip (`tip`), then the deletion. The
+  tip is what the neighbours' planes leave over the face, which is wrong where the wall comes back between two of them;
+  a search that finds no such corner builds nothing. All three pay from the one allowance.
+- **Nets are left out.** Rims on a circle prove neither what lies between them nor the side the material is on. A bar
+  whose wall is written as nets keeps the local edit, and so the fault where that builds.
+- **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
+  same counts in both: of 553 wrong bodies 328 are right and 16 refused; 376 refusals build; none of the 1,061 right
+  bodies is lost. The other 209 are one stock, flats at 8 and 7 square to each other, whose wall goes 176 degrees,
+  read as a bar.
+- **Still refused**: three flats in a row beside a tilted end (`Ambiguous`, from the deletion); flats over a
+  chamfered rim.
+- **Cost** (instructions, optimised test build): a plain block's end under 0.01%, a bar's flat short of parting
+  1.7% (3.30 M to 3.36 M), an edit that parts them 12.0 M.
