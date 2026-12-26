@@ -209,9 +209,17 @@ fn once_round(t0: f64, t1: f64, period: f64, closed: bool) -> f64 {
 
 /// The curve and the interval the reader has of an edge written on `curve` from `ends[0]` to
 /// `ends[1]` (`closed`: one vertex), the curve's own way ([`Assembler::add_edge`]): a spline that is
-/// a circle is that circle, and the interval is from foot to foot. `None` for an edge that is not
-/// plainly one run of its curve (a piece over the closing point of a closed spline, a loop that
-/// starts off it), and where a foot is not found.
+/// a circle is that circle, and the interval is from foot to foot. It is the same for every reader
+/// whose allowance is `tol` or more.
+///
+/// `None` where that is not plain, whether or not two readers would differ:
+/// - one vertex on a spline whose ends are not within `tol` of it and of each other: a finer reader
+///   takes the loop between two passes through the vertex, a coarser one the whole curve;
+/// - a piece of a spline that runs over its closing point, or that is no longer than
+///   [`SAME_FOOT`] of it: a coarser reader may take the spline's line instead;
+/// - a control polygon that turns back on itself: a coarser reader may take that out;
+/// - both vertices far off the curve: it may be read as the segment between them;
+/// - a foot that is not found.
 pub(crate) fn edge_as_read(
     curve: &scx_p21::part42::geom::Curve,
     ends: [Point3; 2],
@@ -227,8 +235,12 @@ pub(crate) fn edge_as_read(
     let (t0, t1) = (foot(ends[0])?, foot(ends[1])?);
     let over = match curve.domain() {
         ParamDomain::Bounded(whole) if closed => {
-            let near = |t: f64| (curve.point(t) - ends[0]).length() <= tol;
-            (near(whole.min()) && near(whole.max())).then_some(whole)?
+            let [a, z] = [whole.min(), whole.max()].map(|t| curve.point(t));
+            let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+            (near(a, ends[0]) && near(z, ends[0]) && near(a, z)).then_some(whole)?
+        }
+        ParamDomain::Bounded(whole) => {
+            Extent1d::new(t0, t1).filter(|_| t1 - t0 > SAME_FOOT * whole.length())?
         }
         domain => {
             let t1 = domain
@@ -237,7 +249,26 @@ pub(crate) fn edge_as_read(
             Extent1d::new(t0, t1).filter(|_| t0 < t1)?
         }
     };
+    if matches!(&curve, Curve::Nurbs(n) if crate::geom::unfold::turns_back(n))
+        || (!closed && far_off(&curve, [(over.min(), ends[0]), (over.max(), ends[1])]))
+    {
+        return None;
+    }
     Some((curve, over))
+}
+
+/// The part of a spline's domain its two vertices' feet may be apart and still be one: where both
+/// lie past one end of a straight spline, its line tells them apart ([`Assembler::add_edge`]).
+const SAME_FOOT: f64 = 1e-9;
+
+/// Whether both of an edge's `ends`, each a parameter of `curve` and its vertex, are far off it
+/// ([`VERTEX_GAP_MARGIN`]).
+fn far_off(curve: &Curve, ends: [(f64, Point3); 2]) -> bool {
+    ends.into_iter().all(|(u, p)| {
+        (VERTEX_GAP_MARGIN * (curve.point(u) - p).length())
+            .partial_cmp(&1.0)
+            .is_none_or(core::cmp::Ordering::is_gt)
+    })
 }
 
 /// The pin's `VERTEX_GAP_MARGIN` (`assembly.rs`): a vertex whose gap to its straight edge
@@ -840,7 +871,7 @@ impl<'a> Assembler<'a> {
         if s.0 != t.0
             && let Curve::Nurbs(n) = &curve
             && let ParamDomain::Bounded(whole) = curve.domain()
-            && (t1 - t0).abs() <= 1e-9 * whole.length()
+            && (t1 - t0).abs() <= SAME_FOOT * whole.length()
             && (curve.point(whole.max()) - curve.point(whole.min())).length() > self.allowance()
             && let Some(line) = straight_spline(n, self.allowance())
         {
@@ -1012,11 +1043,7 @@ impl<'a> Assembler<'a> {
         // is the one written off (`tp_step`'s
         // `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused`, which the pin refuses).
         if s.0 != t.0 && s.1 != t.1 {
-            let far = [(t0, s.1), (t1, t.1)].into_iter().all(|(u, p)| {
-                (VERTEX_GAP_MARGIN * (curve.point(u) - p).length())
-                    .partial_cmp(&1.0)
-                    .is_none_or(core::cmp::Ordering::is_gt)
-            });
+            let far = far_off(&curve, [(t0, s.1), (t1, t.1)]);
             let straight = || match &curve {
                 Curve::Line(_) => true,
                 Curve::Nurbs(n) => straight_spline(n, self.allowance()).is_some(),
