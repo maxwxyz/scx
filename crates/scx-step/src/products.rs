@@ -995,7 +995,7 @@ struct OwnPlaces {
     /// Those that name one placement, by the index here of what the upper one names, or the upper
     /// one itself, and by the next one (indices into [`ProductStructure::occurrences`]).
     by: BTreeMap<(Upper, usize), usize>,
-    named: Vec<Named>,
+    named: Vec<NamedPlacement>,
     /// Whether any has a place.
     any: bool,
     /// By instance, the entries of `named` that are of it, each with the instance it starts in. No
@@ -1026,7 +1026,7 @@ enum OwnPlace {
 
 /// One placement that higher usages name: one of them, by ISO 10303-44 (`UR1`).
 #[derive(Default)]
-struct Named {
+struct NamedPlacement {
     /// All that name it.
     usages: Vec<usize>,
     /// The place they give it.
@@ -1056,7 +1056,7 @@ impl OwnPlaces {
                 let new = out.named.len();
                 let at = *out.by.entry((upper, h.next)).or_insert(new);
                 if at == new {
-                    out.named.push(Named::default());
+                    out.named.push(NamedPlacement::default());
                 }
                 if let Some(named) = out.named.get_mut(at) {
                     named.usages.push(i);
@@ -1114,7 +1114,7 @@ impl OwnPlaces {
 
     /// What is to be said: the places not used, and the usages that name one placement together.
     fn warnings(&self, ps: &ProductStructure) -> Vec<ImportWarning> {
-        let entities = |of: &dyn Fn(&Named, &Occurrence) -> bool| {
+        let entities = |of: &dyn Fn(&NamedPlacement, &Occurrence) -> bool| {
             let mut out = Vec::new();
             for named in &self.named {
                 let usages = named.usages.iter().filter_map(|&o| ps.occurrences.get(o));
@@ -1133,7 +1133,7 @@ impl OwnPlaces {
     }
 }
 
-impl Named {
+impl NamedPlacement {
     /// The place its usages give the instance of definition `child`: none where one of theirs cannot be
     /// formed or two are not the same to the bit, as nothing says which is meant.
     fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<Affine> {
