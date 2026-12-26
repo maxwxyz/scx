@@ -167048,5 +167048,7 @@ was refused (`CornerSolve`, or `NearStraight` at a flat corner), because the clo
 - Between 1e-7 and 3e-6 a corner within a degree or so of flat stays `NearStraight`, as on main.
 - `crossing/tests.rs`: the pair that must stay general moved from (1.5e-5, 1.5e-5) to (1.5e-5, 1.4e-5). The first lies on the tee and was left general by rounding only; the second is off it, still past two tolerances.
 - **Rods that touch from inside,** 4 and 4 − d, on a 1e-13 lean and none: main refused d = 1e-3, 3.05e-5 and 1e-5 without lean (`Defect(Trace)`); they build, right to 2e-11.
-- slow-downs: with the lean main traced these in 0.3 to 1 s; the closed form takes 2.4 s at 1e-3 and 7.4 s at 1e-4. Where main used the closed form already it is faster: 4.2 s to 1.8 s at 1/256.
-- Tests: the author's; `a_torus_with_a_small_hole_keeps_the_two_lobes`, `the_mitre_is_right_on_both_sides_of_the_ellipses_reach`. sampled: none. retries: none. pin: not asked.
+- **Ours, the bound:** a lobe returned backwards is made anew from its other end, and states that lobe's rounding, no longer the forward one's (6.7e-11 less where the two differ).
+- slow-downs (row PF9424): with the lean main traced these. The Boolean at d = 1e-3 takes 1.25 s for 0.11 s, at 1e-4 3.7 s for 0.13 s (one core, release). The section is 0.06 ms of it; the imprint is the rest, 1.2 and 3.7 s for 16 ms.
+  The Full check of the body goes the other way: 1.1 s for 28.9 s, and 3.4 s for 17.6 s. Where main used the closed form already the Boolean is faster: 2.0 s to 0.85 s at 1/256.
+- Tests: the author's; `a_torus_with_a_small_hole_keeps_the_two_lobes`, `the_mitre_is_right_on_both_sides_of_the_ellipses_reach`, `a_near_tees_curves_state_their_own_rounding`. sampled: none. retries: none. pin: not asked.
