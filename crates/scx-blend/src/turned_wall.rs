@@ -407,7 +407,7 @@ pub(crate) fn noted(
     {
         // a chamfer ends on a curved wall carried on, and a round where it is asked to or said to
         // (`EndFollowsFace`)
-        let follows = extension == SurfaceExtension::Follow
+        let follows = extension.follows()
             || ask.section == Section::Chord
             || made.done.report.warnings.iter().any(|w| {
                 let on_face = matches!(

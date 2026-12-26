@@ -2992,9 +2992,9 @@ impl Plan {
         crate::corner::planned_of(self, e).is_some_and(|c| self.chamfers.contains(&c.ask()))
     }
 
-    /// Whether the round of `e` was asked to end on the face carried on.
+    /// Whether the round of `e` was asked to end on the face carried on, one level at the wall or not.
     pub(crate) fn follows(&self, e: EdgeId) -> bool {
-        self.extension == SurfaceExtension::Follow && !self.chamfered(e)
+        self.extension.follows() && !self.chamfered(e)
     }
 
     /// What the ends of this plan's rounds carry on ([`crate::BlendOptions::surface_extension`]).

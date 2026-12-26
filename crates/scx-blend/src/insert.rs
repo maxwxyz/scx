@@ -2704,7 +2704,7 @@ pub fn blend_step(
     // (row PF6136)
     match opts.surface_extension {
         crate::SurfaceExtension::Tangent => crate::end_notes::said(body, asks, done, cx),
-        crate::SurfaceExtension::Follow => Ok(done),
+        crate::SurfaceExtension::Follow | crate::SurfaceExtension::FollowUnlessLevel => Ok(done),
     }
 }
 
