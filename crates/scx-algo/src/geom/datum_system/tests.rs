@@ -835,3 +835,100 @@ fn a_way_of_any_size_counts_exactly() {
         assert_eq!(datum_system(&list, &exact()), Err(refused), "{size}");
     }
 }
+
+/// Too small for its square in `f64`, and for the square of that by far.
+const SMALL: f64 = 1e-200;
+
+/// Lists with a linear tolerance of 0, and the x each gives where it leaves nothing.
+fn assert_fixed(list: &[DatumReference], x: Vec3) {
+    let got = datum_system(list, &exact()).expect("a datum system");
+    assert_eq!(got.left, Motions::NONE, "{list:?}");
+    assert_near(*got.frame.x(), x, 1e-15);
+}
+
+/// A plane and an axis whose cosine is 1e-400: 0 in `f64`, but the axis crosses the plane in one
+/// point. Only a cosine of exactly 0 leaves the shift.
+#[test]
+fn a_cosine_too_small_for_f64_is_not_square() {
+    let pair = |s: f64| {
+        [
+            plane(Point3::ORIGIN, v(1.0, s, 0.0)),
+            axis(Point3::ORIGIN, v(0.0, s, 1.0)),
+        ]
+    };
+    for s in [1e-150, SMALL, 1e-300] {
+        let [a, b] = pair(s);
+        assert_fixed(&[a, b], Z);
+        assert_fixed(&[b, a], X);
+        // the shift along the line of two planes, (s, -1, 0), against a third plane's normal
+        let third = plane(Point3::ORIGIN, v(s, 0.0, 1.0));
+        assert_fixed(&[a, plane(Point3::ORIGIN, Z), third], Z);
+        // ordinary tolerances take all of them as square
+        assert_eq!(system(&[a, b]).left, Motions::of(&[Motion::Shift(Axis::X)]));
+        assert_eq!(system(&[b, a]).left, Motions::of(&[Motion::Shift(Axis::Z)]));
+    }
+    let [a, b] = pair(0.0);
+    let left = |list: &[DatumReference]| datum_system(list, &exact()).expect("a system").left;
+    assert_eq!(left(&[a, b]), Motions::of(&[Motion::Shift(Axis::X)]));
+    assert_eq!(left(&[b, a]), Motions::of(&[Motion::Shift(Axis::Z)]));
+}
+
+/// Two directions whose sine is too small for `f64` are not parallel with a linear tolerance of 0,
+/// in either order of the list.
+#[test]
+fn a_sine_too_small_for_f64_is_not_parallel() {
+    let start = point(0.0, 0.0, 0.0);
+    let far = point(1e200, SMALL, 0.0);
+    for along in [axis(Point3::ORIGIN, X), plane(Point3::ORIGIN, X)] {
+        assert_fixed(&[start, far, along], -Y);
+        assert_fixed(&[start, along, far], Y);
+        assert_fixed(&[along, start, far], Y);
+    }
+    // two axes and two planes that a sine of 1e-200 parts
+    let (own, lean) = (v(1.0, 0.0, 0.0), v(1.0, SMALL, 0.0));
+    assert_fixed(&[axis(Point3::ORIGIN, own), axis(Point3::ORIGIN, lean)], Y);
+    assert_fixed(&[axis(Point3::ORIGIN, lean), axis(Point3::ORIGIN, own)], -Y);
+    let planes = [plane(Point3::ORIGIN, own), plane(Point3::ORIGIN, lean)];
+    let got = datum_system(&planes, &exact()).expect("two planes that meet");
+    assert_eq!(got.left, Motions::of(&[Motion::Shift(Axis::Y)]));
+    assert_near(*got.frame.x(), Y, 1e-15);
+}
+
+/// An offset too small for `f64` has a direction, and one over a negative divisor is not turned
+/// round.
+#[test]
+fn an_offset_too_small_for_f64_gives_x() {
+    let start = point(0.0, 0.0, 0.0);
+    let (lean, near) = (point(1.0, SMALL, 0.0), point(SMALL, 0.0, 0.0));
+    assert_fixed(&[start, lean, near], -Y);
+    assert_fixed(&[start, near, lean], Y);
+    for direction in [Z, -Z] {
+        let third = axis(p(1.0, 0.0, 0.0), direction);
+        assert_fixed(&[start, point(0.0, 0.0, 1.0), third], X);
+        assert_fixed(&[start, axis(Point3::ORIGIN, Z), third], X);
+        assert_fixed(&[start, third], X);
+        assert_eq!(
+            system(&[start, point(0.0, 0.0, 1.0), third]).frame.x(),
+            UnitVec3::X
+        );
+    }
+}
+
+/// The distance to a point 1e200 away is in the range of `f64`, though its square is not: a tilt
+/// of 1e-10 mm over it is within an ordinary tolerance, and one of 1 mm is only rounding.
+#[test]
+fn a_tilt_is_read_over_an_extent_whose_square_is_out_of_range() {
+    let start = point(0.0, 0.0, 0.0);
+    let refused = DatumSystemError::TakesNothing { reference: 2 };
+    let lost = DatumSystemError::Reference {
+        reference: 2,
+        cause: DatumError::PlaceLost,
+    };
+    for along in [axis(Point3::ORIGIN, X), plane(Point3::ORIGIN, X)] {
+        let near = point(1e200, 1e-10, 0.0);
+        assert_eq!(refusal(&[start, near, along]), refused);
+        assert_eq!(refusal(&[start, along, near]), refused);
+        assert_eq!(refusal(&[along, start, near]), refused);
+        assert_eq!(refusal(&[start, point(1e200, 1.0, 0.0), along]), lost);
+    }
+}

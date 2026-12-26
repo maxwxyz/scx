@@ -115,7 +115,7 @@ use super::datum::{
     DatumError, Line, Result as DatumResult, Tolerances, check_finite, extent, frame, moved,
     plane_from_axes, plane_from_normal, tilt_within,
 };
-use place::{Place, TILT_ROUNDING, Way};
+use place::{Offset, Place, TILT_ROUNDING, Way};
 
 /// The most references a system takes: primary, secondary and tertiary.
 pub const MAX_REFERENCES: usize = 3;
@@ -534,7 +534,17 @@ fn widest(points: &[Point3], tol: &Tolerances) -> f64 {
         .iter()
         .zip(1..)
         .flat_map(|(a, next)| points.iter().skip(next).map(move |b| [*a, *b]));
-    pairs.map(|pair| extent(&pair, tol)).fold(0.0, f64::max)
+    pairs.map(|pair| reach_of(pair, tol)).fold(0.0, f64::max)
+}
+
+/// The [`extent`] of two points, also where the squares of their distance are past the range of
+/// `f64`; not finite only where the distance is.
+fn reach_of([a, b]: [Point3; 2], tol: &Tolerances) -> f64 {
+    let over = extent(&[a, b], tol);
+    match (b - a).length_and_unit() {
+        Some((apart, _)) if !over.is_finite() => apart.max(tol.linear.mm()) + tol.reach.mm(),
+        _ => over,
+    }
 }
 
 /// What a tilt is decided with: the extent it is read over and the tolerances.
@@ -544,13 +554,18 @@ struct Over<'a> {
 }
 
 impl Over<'_> {
-    /// Whether a tilt of this sine is none by the tolerance. One past it that is no more than the
-    /// rounding of the two directions is not known: the points are given too far apart.
+    /// Whether a tilt of this sine, one that is not exactly 0, is none by the tolerance: with a
+    /// linear tolerance of 0 it never is. One past the tolerance that is no more than the rounding
+    /// of the two directions is not known: the points are given too far apart.
     fn is_none(&self, sine: f64) -> DatumResult<bool> {
-        // none at all is none over any extent, also one past the range of `f64`
-        if sine == 0.0 || tilt_within(sine, self.extent, self.tol) {
+        if self.tol.linear.mm() == 0.0 {
+            return Ok(false);
+        }
+        // one too small for `f64` is at most its least number
+        let sine = sine.abs().max(f64::from_bits(1));
+        if tilt_within(sine, self.extent, self.tol) {
             Ok(true)
-        } else if self.tol.linear.mm() > 0.0 && sine.abs() <= TILT_ROUNDING {
+        } else if sine <= TILT_ROUNDING {
             Err(DatumError::PlaceLost)
         } else {
             Ok(false)
@@ -559,12 +574,12 @@ impl Over<'_> {
 
     /// Whether `v` is parallel to `way`.
     fn parallel(&self, way: &Way, v: UnitVec3) -> DatumResult<bool> {
-        self.is_none(way.sine(v))
+        Ok(way.is_parallel(v) || self.is_none(way.sine(v))?)
     }
 
     /// Whether `v` is square to `way`.
     fn square(&self, way: &Way, v: UnitVec3) -> DatumResult<bool> {
-        self.is_none(way.cosine(v))
+        Ok(way.is_square(v) || self.is_none(way.cosine(v))?)
     }
 }
 
@@ -748,9 +763,7 @@ fn on_point(origin: &Place, reference: &Given, over: &Over<'_>) -> DatumResult<O
             }
         }
         DatumReference::Point(_) => {
-            let off = at.from(origin);
-            check_finite(&[], &[off])?;
-            let Some(z) = past(off, over.tol) else {
+            let Some(z) = past(&at.from(origin), over.tol)? else {
                 return Ok(None);
             };
             // the unit direction is for the frame alone: rounded, it would pass beside a third
@@ -877,16 +890,14 @@ fn beside(
 /// The way from the line through `on` along `way` to `point`, square to the line; `None` for a
 /// point on it.
 fn toward(point: &Place, on: &Place, way: &Way, tol: &Tolerances) -> DatumResult<Option<UnitVec3>> {
-    let off = point.off(on, way);
-    check_finite(&[], &[off])?;
-    Ok(past(off, tol))
+    past(&point.off(on, way), tol)
 }
 
-/// The unit direction of a finite `off` that is longer than the linear tolerance: with one of 0,
-/// of any that is not 0, however small its squares.
-fn past(off: Vec3, tol: &Tolerances) -> Option<UnitVec3> {
-    let (length, unit) = off.length_and_unit()?;
-    (length > tol.linear.mm()).then_some(unit)
+/// The unit direction of `off` where it is longer than the linear tolerance ([`Offset::past`]);
+/// refused where it is past the range of `f64`.
+fn past(off: &Offset, tol: &Tolerances) -> DatumResult<Option<UnitVec3>> {
+    check_finite(&[], &[off.converted()])?;
+    Ok(off.past(tol.linear.mm()))
 }
 
 mod place;

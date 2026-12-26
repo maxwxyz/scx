@@ -75,13 +75,24 @@ impl Way {
         Some(unit)
     }
 
-    /// The cosine of its angle to `v`: 0 where they are exactly square.
+    /// Whether it is exactly square to `v`: read before anything is converted, as a cosine that
+    /// is not 0 can be too small for `f64`.
+    pub(super) fn is_square(&self, v: UnitVec3) -> bool {
+        self.dot(&Self::of(*v)).sign() == 0
+    }
+
+    /// Whether it is exactly parallel to `v`, read in the same way.
+    pub(super) fn is_parallel(&self, v: UnitVec3) -> bool {
+        self.cross(&Self::of(*v)).0.iter().all(|x| x.sign() == 0)
+    }
+
+    /// The cosine of its angle to `v`, converted once: not for its sign or whether it is 0.
     pub(super) fn cosine(&self, v: UnitVec3) -> f64 {
         let size = self.size();
         self.dot(&Self::of(*v)).quotient(&size) / length(self.over(&size))
     }
 
-    /// The sine of its angle to `v`: 0 where they are exactly parallel.
+    /// The sine of its angle to `v`, converted once: not for whether it is 0.
     pub(super) fn sine(&self, v: UnitVec3) -> f64 {
         let size = self.size();
         length(self.cross(&Self::of(*v)).over(&size)) / length(self.over(&size))
@@ -93,9 +104,32 @@ impl Way {
     }
 }
 
-/// The length of `v`, however small its squares.
+/// The length of a finite `v`, whatever the size of its squares.
 fn length(v: Vec3) -> f64 {
     v.length_and_unit().map_or(0.0, |(length, _)| length)
+}
+
+/// The way between two places, exactly: `way / over`.
+pub(super) struct Offset {
+    way: Way,
+    over: Expansion,
+}
+
+impl Offset {
+    /// Itself, converted once.
+    pub(super) fn converted(&self) -> Vec3 {
+        self.way.over(&self.over)
+    }
+
+    /// The unit direction of one longer than `linear`, a length from 0: with 0, of any that is not
+    /// exactly 0. Taken from the exact way, and turned round where the divisor is negative.
+    pub(super) fn past(&self, linear: f64) -> Option<UnitVec3> {
+        let unit = self.way.unit()?;
+        if linear > 0.0 && length(self.converted()) <= linear {
+            return None;
+        }
+        Some(if self.over.sign() < 0 { -unit } else { unit })
+    }
 }
 
 /// A point, exactly: `from / over` from the system's base.
@@ -133,9 +167,12 @@ impl Place {
             .sub(&other.from.scaled(&self.over))
     }
 
-    /// The way here from `other`, converted once.
-    pub(super) fn from(&self, other: &Self) -> Vec3 {
-        self.way_from(other).over(&self.over.mul(&other.over))
+    /// The way here from `other`.
+    pub(super) fn from(&self, other: &Self) -> Offset {
+        Offset {
+            way: self.way_from(other),
+            over: self.over.mul(&other.over),
+        }
     }
 
     /// Where the line through here along `way` crosses the plane through `at` square to `normal`;
@@ -158,17 +195,19 @@ impl Place {
         self.crossing(way, at, way)
     }
 
-    /// The way here from the line through `on` along `way`, square to it, converted once.
-    pub(super) fn off(&self, on: &Self, way: &Way) -> Vec3 {
-        let square = self.way_from(on).square_to(way);
-        square.over(&self.over.mul(&on.over).mul(&way.dot(way)))
+    /// The way here from the line through `on` along `way`, square to it.
+    pub(super) fn off(&self, on: &Self, way: &Way) -> Offset {
+        Offset {
+            way: self.way_from(on).square_to(way),
+            over: self.over.mul(&on.over).mul(&way.dot(way)),
+        }
     }
 
     /// How far here a line given by `at` along `direction` may be off by the rounding of its
     /// direction, and with `is_normal` a plane square to it. A part of 0 or 1 is exact: a plane
     /// or an axis square to the world stays where it is however far away it is given.
     pub(super) fn unsure(&self, at: &Self, direction: UnitVec3, is_normal: bool) -> f64 {
-        let way = self.from(at).to_array();
+        let way = self.from(at).converted().to_array();
         way.into_iter()
             .zip(direction.to_array())
             .filter(|(_, d)| *d != 0.0 && d.abs() != 1.0)
