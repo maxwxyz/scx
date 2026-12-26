@@ -11,7 +11,8 @@
 //! of the cut, and its pcurves of it ([`Pair::span`]). The rib is the C1 cubic through the
 //! states ([`cubic_rib`]); a tangent end is closed on by a chord ([`close`]): within the
 //! tolerance of it the two surfaces stand closer than the tolerance, so the cut is not
-//! resolved there and no branch of it leads in (a hair's standoff moves the cut off the end).
+//! resolved there and may not lead in (a hair's standoff moves it off the end), and the march's
+//! branch must be shown to be the one meant ([`Pair::leads_to`]).
 //! The pin's rib here is a cubic too (its two-point intersection fits one at its tolerance);
 //! the spans are scx's, fitted to corrected states and their rates. It answers only
 //! where the certified cut (closed form, then [`scx_ssi::general::intersect`]) does not,
@@ -3501,7 +3502,8 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
 /// chord must leave `cur` within [`CLOSE_TURN`] of the march's tangent `t`. It is cut into
 /// `pieces` equal pieces, checked once ([`close_in`]). A piece is a step of the march (each
 /// adds one state to the rib), so the pieces are bounded by the march's steps left, not by a
-/// count of their own.
+/// count of their own. A chord that holds is taken only where the cut leads to the end
+/// ([`Pair::leads_to`]).
 /// Returns the states after `cur` to the end, each with its largest distance.
 fn close(
     pair: &Pair<'_>,
@@ -3786,7 +3788,8 @@ enum Land {
     /// the end the surfaces stand within the tolerance of each other (they part as the square
     /// of the distance), so the cut there is not resolved: a standoff below the tolerance
     /// (`hair_off_end`) moves the exact cut off the end by up to that distance, and no branch
-    /// of it need reach the end. The chord within the tolerance on both surfaces is the cut.
+    /// of it need reach the end. So the close is a chord within the tolerance of both surfaces,
+    /// taken where the cut is shown to lead to the end ([`Pair::leads_to`]).
     Close,
 }
 
