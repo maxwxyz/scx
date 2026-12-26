@@ -55,6 +55,7 @@ impl<'a> Reads<'a> {
             styles,
             layers,
             invisible,
+            ..
         } = presentation(ex);
         let mut on: BTreeMap<u64, Vec<Arc<str>>> = BTreeMap::new();
         for layer in layers {

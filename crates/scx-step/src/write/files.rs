@@ -441,6 +441,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 unwritable: opts.unwritable,
                 item_validation: opts.item_validation,
                 face_names: opts.face_names.clone(),
+                occurrence_styles: opts.occurrence_styles.clone(),
                 meshes: Vec::new(),
                 ids: Ids::default(),
                 drawn: opts.drawn.clone(),
@@ -489,6 +490,8 @@ impl<'a, 'b> Split<'a, 'b> {
             ..p.clone()
         });
         let mut own = self.options(name, &self.held(Some(pi)));
+        // Only the structure has paths. A target in another file is reported there.
+        own.occurrence_styles.clear();
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;

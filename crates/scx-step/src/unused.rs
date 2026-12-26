@@ -385,9 +385,16 @@ impl<'a> Kinds<'a> {
         let mut listed: HashMap<(u64, bool), Option<Group<'a>>, FixedState> =
             HashMap::with_hasher(FixedState);
         let mut properties = false;
+        let mut looks = false;
         let ex = self.ex;
         for (id, e) in ex.instances() {
             properties |= e.has("GENERAL_PROPERTY");
+            looks |= matches!(
+                e.name(),
+                "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM"
+                    | "CONTEXT_DEPENDENT_INVISIBILITY"
+                    | "PRESENTATION_STYLE_BY_CONTEXT"
+            );
             if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
                 let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
                 let note = at(3).and_then(|n| self.ex.get(n)).is_some_and(is_note);
@@ -441,6 +448,9 @@ impl<'a> Kinds<'a> {
         }
         let shape = |id: &u64| self.ex.get(*id).is_some_and(lists_shape);
         self.mapped.retain(|id| !own.contains(id) && shape(id));
+        if looks {
+            self.read.extend(crate::presentation::taken(self.ex));
+        }
         if properties {
             self.read.extend(attributes::taken(self.ex));
         }

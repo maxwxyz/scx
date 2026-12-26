@@ -8,7 +8,9 @@
 //!   file gives one) or a `DRAUGHTING_PRE_DEFINED_COLOUR` (its name, the eight basic
 //!   colours, white otherwise). A curve, point, symbol, text or null style, and a surface
 //!   style's boundary, silhouette, segmentation, control-grid or parameter lines, are not
-//!   the surface's colour and are not followed. The first styled item of an item wins.
+//!   the surface's colour and are not followed. The first definition style of an item wins.
+//!   A context-dependent override belongs to one path through the assembly, even where
+//!   several placements share the very same styled item. See [`Presentation::occurrences`].
 //!   `SURFACE_STYLE_TRANSPARENT` gives its opacity (`1 - transparency`).
 //! - **Layers.** Each `PRESENTATION_LAYER_ASSIGNMENT`: its name, description and the items
 //!   assigned to it (a styled item stands for its item).
@@ -18,10 +20,14 @@
 //!
 //! Each search through a style list is bounded (the pin's 64 entities, 4 levels of nesting).
 
+mod occurrence;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_p21::product::representation_params;
 use scx_p21::{Exchange, Param};
+
+pub use occurrence::OccurrenceStyle;
 
 /// Most entities one style search visits.
 const MAX_STYLE_ENTITIES: usize = 64;
@@ -61,15 +67,61 @@ pub struct Layer {
 pub struct Presentation {
     /// Each styled item's surface look, by item.
     pub styles: BTreeMap<u64, Style>,
+    /// Overrides by occurrence path (outermost [`crate::Use::entity`] first), then by
+    /// target item. Removing an entry restores the definition's look.
+    pub occurrences: BTreeMap<Vec<u64>, BTreeMap<u64, OccurrenceStyle>>,
+    /// A placement look not applied, by styled item or invisibility record. Its value
+    /// is the original context path, including any unresolved relationship ids.
+    pub unresolved: BTreeMap<u64, Vec<u64>>,
     /// The layers, by entity id.
     pub layers: Vec<Layer>,
     /// The items the file marks invisible.
     pub invisible: BTreeSet<u64>,
 }
 
+impl Presentation {
+    /// The surface style on this occurrence, falling back to the shared item's.
+    #[must_use]
+    pub fn style_at(&self, path: &[u64], item: u64) -> Option<&Style> {
+        self.occurrences
+            .get(path)
+            .and_then(|items| items.get(&item))
+            .and_then(|a| a.style.as_ref())
+            .or_else(|| self.styles.get(&item))
+    }
+
+    /// The invisibility stated for this occurrence, independent of surface opacity.
+    #[must_use]
+    pub fn hidden_at(&self, path: &[u64], item: u64) -> bool {
+        self.occurrences
+            .get(path)
+            .and_then(|items| items.get(&item))
+            .map_or_else(|| self.invisible.contains(&item), |a| a.hidden)
+    }
+}
+
 /// The file's styles, layers and invisible items.
 #[must_use]
 pub fn presentation(ex: &Exchange) -> Presentation {
+    read(ex).0
+}
+
+/// The context-dependent records used, for the import report and unused nets.
+pub(crate) fn taken(ex: &Exchange) -> BTreeSet<u64> {
+    read(ex).1
+}
+
+fn surface(ex: &Exchange, long: &mut Long, styles: Option<&Param>) -> Option<Style> {
+    let (colour, name) = colour(ex, long, styles)?;
+    Some(Style {
+        colour,
+        name,
+        opacity: transparency(ex, long, styles).map(|t| 1.0 - t),
+    })
+}
+
+fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
+    let mut scoped = occurrence::Pending::default();
     let mut styled: BTreeMap<u64, u64> = BTreeMap::new();
     let mut styles: BTreeMap<u64, Style> = BTreeMap::new();
     let mut long = Long::default();
@@ -83,23 +135,19 @@ pub fn presentation(ex: &Exchange) -> Presentation {
         let rf = |i: usize| p.get(i).and_then(Param::as_ref_id);
         let name = e.name();
         match name {
-            "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" if !e.is_complex() => {
-                let Some(item) = rf(2) else { continue };
-                styled.insert(id, item);
-                if styles.contains_key(&item) {
+            "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" | occurrence::OVERRIDE if !e.is_complex() => {
+                if scoped.collect(ex, id, e) {
                     continue;
                 }
-                if let Some((colour, cname)) = colour(ex, &mut long, p.get(1)) {
-                    styles.insert(
-                        item,
-                        Style {
-                            colour,
-                            name: cname,
-                            opacity: transparency(ex, &mut long, p.get(1)).map(|t| 1.0 - t),
-                        },
-                    );
+                let Some(item) = rf(2) else { continue };
+                styled.insert(id, item);
+                if let std::collections::btree_map::Entry::Vacant(slot) = styles.entry(item)
+                    && let Some(style) = surface(ex, &mut long, p.get(1))
+                {
+                    slot.insert(style);
                 }
             }
+            "CONTEXT_DEPENDENT_INVISIBILITY" => scoped.visibility.push(id),
             "PRESENTATION_LAYER_ASSIGNMENT" => layers.push((id, p.to_vec())),
             "INVISIBILITY" => {
                 if let Some(items) = p.first().and_then(Param::as_list) {
@@ -162,11 +210,14 @@ pub fn presentation(ex: &Exchange) -> Presentation {
             invisible.insert(t);
         }
     }
-    Presentation {
+    let mut out = Presentation {
         styles,
         layers,
         invisible,
-    }
+        ..Presentation::default()
+    };
+    let used = scoped.apply(ex, &mut long, &mut out);
+    (out, used)
 }
 
 /// The look of each item a `STYLED_ITEM` gives a curve style or a point style, by item: the
@@ -182,7 +233,7 @@ pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
         let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
             continue;
         };
-        if out.contains_key(&item) {
+        if out.contains_key(&item) || occurrence::by_context(ex, p.get(1)).next().is_some() {
             continue;
         }
         // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
@@ -325,7 +376,14 @@ fn search_from<'a, T>(
         if let Some(t) = hit(e) {
             return Some(t);
         }
-        long.refs(id, e, &mut queue);
+        // The second argument is a placement, never a source of colour or opacity.
+        if e.name() == "PRESENTATION_STYLE_BY_CONTEXT" {
+            if let Some(styles) = e.params().first() {
+                refs(styles, &mut queue, 0);
+            }
+        } else {
+            long.refs(id, e, &mut queue);
+        }
     }
     None
 }
