@@ -160,6 +160,55 @@ fn ridges(
     Ok(Some(grazed))
 }
 
+/// Whether the new ball would cut a solid nobody picked: the recess is
+/// moved off its own and into another. The stock in the ball is one piece
+/// that holds the centre, or there is none ([`walls`]), so the solid the
+/// centre lies in is the only one the ball can cut. Out in the open the
+/// recess is healed and no solid is cut.
+///
+/// perf: one point is placed against the stock, and only in a body of
+/// more than one solid.
+fn elsewhere(
+    body: &Brep,
+    id: FaceId,
+    stock: &Brep,
+    new: &Sphere,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    use super::super::shoulder::lump;
+    use scx_bodyq::{BodyqError, PointClass, classify_point_under};
+
+    if stock.lumps().take(2).count() < 2 {
+        return Ok(false);
+    }
+    // The walls of the old recess keep their ids and their solid.
+    let own = body
+        .face(id)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| u.edge().fins())
+        .filter(|f| f.face != id)
+        .find_map(|f| stock.face(f.face).and_then(lump))
+        .ok_or_else(|| topology(&[id]))?;
+    cx.rest_on_nets(stock);
+    let before = budget.used();
+    let at = classify_point_under(
+        stock,
+        new.frame().origin(),
+        cx.settings.proofs,
+        budget,
+        cx.stop,
+    );
+    cx.scratch.note_charged(budget.used() - before);
+    match at {
+        Ok(PointClass::In(r)) => Ok(r != own && stock.lumps().any(|l| l == r)),
+        Err(BodyqError::Exhausted { .. }) => Err(OffsetError::Exhausted),
+        Err(BodyqError::Cancelled) => Err(OffsetError::Stopped),
+        _ => Err(topology(&[id])),
+    }
+}
+
 /// The start, direction and length of a straight edge.
 fn segment(edge: scx_brep::Edge<'_>) -> Option<(Point3, Vec3, f64)> {
     let EdgeShape::Curve {
@@ -229,7 +278,7 @@ pub(in crate::direct) fn recut(
     };
     // A ball that only touches a wall or a ridge leaves a rim or a
     // neck below the resolution.
-    if grazed || met {
+    if grazed || met || elsewhere(body, *id, &base.body, &new, cx, budget)? {
         return Err(topology(ids));
     }
     let tool = cx
@@ -252,11 +301,83 @@ pub(in crate::direct) fn recut(
         return Ok(None);
     };
     super::super::end::scan(cx, budget, |pay| {
+        carry_walls(body, &mut made, pay)?;
         carry_ridges(body, &mut made, pay)?;
         carry_windows(body, *id, &mut made, pay)
     })?
     .ok_or_else(|| topology(ids))?;
     Ok(Some(own(made)))
+}
+
+/// A wall the old ball had parted is one face of the stock for a while.
+/// Where the new ball parts it again, each piece comes from the old piece
+/// it shares a corner with: the corners of the stock are out of reach of
+/// both balls and keep their ids, and each piece of a parted wall has one.
+/// Where the wall's id went to another piece than the one it was on, or a
+/// piece shares no corner, the record stays as it is and names them all.
+fn carry_walls(
+    body: &Brep,
+    made: &mut Done<Moved>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    let faces = &mut made.changes.faces;
+    for mut merge in std::mem::take(&mut faces.merged) {
+        pay()?;
+        let wall = merge.survivor;
+        let Some(split) = faces.split_of(wall) else {
+            faces.merged.push(merge);
+            continue;
+        };
+        let mut corners = BTreeMap::new();
+        for &old in merge.absorbed.iter().chain([&wall]) {
+            for u in body.face(old)?.uses() {
+                pay()?;
+                corners.insert(u.start().id(), old);
+            }
+        }
+        let mut from = BTreeMap::new();
+        for &piece in &split.pieces {
+            let mut olds = BTreeSet::new();
+            for u in made.body.face(piece)?.uses() {
+                pay()?;
+                olds.extend(corners.get(&u.start().id()).copied());
+            }
+            from.insert(piece, olds);
+        }
+        if from.values().any(BTreeSet::is_empty) || !from.get(&wall)?.contains(&wall) {
+            faces.merged.push(merge);
+            continue;
+        }
+        for (&piece, olds) in &from {
+            if piece == wall {
+                continue;
+            }
+            let i = faces.created.binary_search_by_key(&piece, |x| x.0).ok()?;
+            let (_, sources) = faces.created.get_mut(i)?;
+            let others = sources.iter().copied().filter(|&o| o != Origin::Face(wall));
+            *sources = Origins::new(
+                others
+                    .chain(olds.iter().map(|&f| Origin::Face(f)))
+                    .collect(),
+            );
+        }
+        let i = faces.split.binary_search_by_key(&wall, |x| x.from).ok()?;
+        let pieces = &mut faces.split.get_mut(i)?.pieces;
+        pieces.retain(|p| from.get(p).is_some_and(|olds| olds.contains(&wall)));
+        if pieces.len() < 2 {
+            faces.split.remove(i);
+        }
+        let stays = from.get(&wall)?;
+        let (kept, gone) = merge.absorbed.iter().partition(|&f| stays.contains(f));
+        merge.absorbed = kept;
+        let gone: Vec<FaceId> = gone;
+        faces.removed.extend(gone);
+        if !(merge.absorbed.is_empty() && merge.taken.is_empty()) {
+            faces.merged.push(merge);
+        }
+    }
+    faces.removed.sort_unstable();
+    Some(())
 }
 
 /// An interrupted ridge may stay interrupted while another one

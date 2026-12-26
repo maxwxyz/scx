@@ -3030,3 +3030,219 @@ fn a_recess_with_a_bore_in_it_is_not_filled_across_a_ridge() {
         assert!(out.is_err(), "{from} -> {to}");
     }
 }
+
+/// The first block with its recess (centre (0, 7, 6), radius 5.5) and a plain block 20 beside it,
+/// joined in either order.
+fn recess_beside_a_block(swapped: bool, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    use scx_boolean::{
+        BooleanOp::{Subtract, Union},
+        boolean,
+    };
+    let first = cube(cx);
+    let ball = scx_make::sphere(&frame(0., 7., 6.), mm(5.5), cx)
+        .unwrap()
+        .body;
+    let first = boolean(&first, &ball, Subtract, cx).unwrap().body;
+    let second = scx_make::block(&frame(30., -10., -10.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let (a, b) = if swapped {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    let body = boolean(a, b, Union, cx).unwrap().body;
+    assert_eq!(body.lumps().count(), 2);
+    let id = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    (body, id)
+}
+
+/// Only the solid the recess is in may be cut. Moved into the other block it is refused, moved
+/// along its own it leaves that block as it was, and moved out into the open it is healed.
+#[test]
+fn a_recess_is_not_moved_into_another_solid() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let pi = std::f64::consts::PI;
+    for swapped in [false, true] {
+        let (body, id) = recess_beside_a_block(swapped, cx);
+        let far: Vec<_> = body
+            .faces()
+            .filter(|f| f.uses().all(|u| u.start().point().x > 20.))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(far.len(), 6);
+        // Across the first wall of the other block's ridge, and wholly inside that block.
+        for v in [Vec3::new(40., -4., 0.), Vec3::new(40., -7., -6.)] {
+            let out = direct::move_faces(&body, &[id], Motion::Translate(v), cx);
+            assert!(
+                matches!(
+                    out,
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                ),
+                "{swapped} {v:?}: {out:?}"
+            );
+        }
+        for (v, sphere) in [
+            (Vec3::new(0., -4., 0.), true),
+            (Vec3::new(20., -4., 0.), false),
+        ] {
+            let out = direct::move_faces(&body, &[id], Motion::Translate(v), cx).unwrap();
+            // Centre (0, 3, 6): one cap 1.5 high stands out over z = 10.
+            let gone = if sphere {
+                4. / 3. * pi * 166.375 - pi * 2.25 * 15. / 3.
+            } else {
+                0.
+            };
+            let got = valid(&out.body, cx);
+            assert!(
+                (got - (16000. - gone)).abs() < 1e-6,
+                "{swapped} {v:?}: {got}"
+            );
+            assert_eq!(out.body.lumps().count(), 2);
+            assert_eq!(out.changes.faces.kept(id).len(), usize::from(sphere));
+            for f in &far {
+                assert_eq!(out.changes.faces.kept(*f), [*f]);
+                assert_eq!(
+                    out.body.face(*f).unwrap().uses().count(),
+                    body.face(*f).unwrap().uses().count()
+                );
+            }
+            no_tool(&out.changes);
+        }
+    }
+}
+
+/// A ball through the three ridges of a corner and short of the corner itself cuts its tip loose.
+/// Both solids stay. The volume is the block less the ball and its three caps, with the parts
+/// beyond two walls added back (a sum along each ridge).
+#[test]
+fn a_recess_that_cuts_a_corner_loose_keeps_the_tip() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let block = scx_make::block(&frame(0., 0., 0.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(4., 6., 5.), mm(7.5), cx)
+        .unwrap()
+        .body;
+    let body = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    assert_eq!(body.lumps().count(), 1);
+    let id = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let out = direct::move_faces(&body, &[id], Motion::Offset(mm(-0.5)), cx).unwrap();
+    let got = valid(&out.body, cx);
+    assert!((got - 6465.074730).abs() < 1e-6, "{got}");
+    assert_eq!(out.body.lumps().count(), 2);
+    let solid = |f: FaceId| {
+        let f = out.body.face(f).unwrap();
+        [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back]
+            .map(|s| f.shell(s).region())
+            .into_iter()
+            .find(|r| r.is_solid())
+            .unwrap()
+            .id()
+    };
+    // The ball had parted the wall x = 0 already: the tip keeps the piece at the corner, the
+    // rest the other. The ball and the two other walls there part now.
+    for f in body.faces() {
+        let kept = out.changes.faces.kept(f.id());
+        let on: std::collections::BTreeSet<_> = kept.iter().map(|&k| solid(k)).collect();
+        let at_corner = f
+            .uses()
+            .any(|u| u.start().point().distance(Point3::ORIGIN) < 1e-9);
+        let on_x = f.uses().all(|u| u.start().point().x.abs() < 1e-9);
+        let want = if f.id() == id || (at_corner && !on_x) {
+            2
+        } else {
+            1
+        };
+        assert_eq!((kept.len(), on.len()), (want, want), "{:?}", f.id());
+        if on_x {
+            let g = out.body.face(kept[0]).unwrap();
+            let still = g
+                .uses()
+                .any(|u| u.start().point().distance(Point3::ORIGIN) < 1e-9);
+            assert_eq!(still, at_corner);
+        }
+    }
+    no_tool(&out.changes);
+}
+
+/// A groove leaves an arc in the same outer loop of the wall y = 10 as the ball's notch, which
+/// stays while the ridge x, z opens and closes. Each arc is carried to itself.
+#[test]
+fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
+    use scx_boolean::{BooleanOp::Subtract, boolean};
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let along_y = Frame::new(Point3::new(-10., -15., 0.), Vec3::Y, Vec3::X).unwrap();
+    let groove = scx_make::cylinder(&along_y, mm(2.), mm(30.), cx)
+        .unwrap()
+        .body;
+    let block = cube(cx);
+    let grooved = boolean(&block, &groove, Subtract, cx).unwrap().body;
+    let cut = |r: f64, cx: &mut Cx<'_>| {
+        let ball = scx_make::sphere(&frame(7., 6., 5.5), mm(r), cx)
+            .unwrap()
+            .body;
+        boolean(&grooved, &ball, Subtract, cx).unwrap().body
+    };
+    // The arcs on y = 10: the groove's, and the ball's.
+    let arcs = |b: &Brep| {
+        let (mut far, mut near) = (Vec::new(), Vec::new());
+        for e in b.edges() {
+            let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            let o = c.frame().origin();
+            if (o.y - 10.).abs() < 1e-8 {
+                if o.x < 0. { &mut far } else { &mut near }.push(e.id());
+            }
+        }
+        (far, near)
+    };
+    let mut body = cut(5.2, cx);
+    for (dr, r) in [(-0.4, 5.6), (0.4, 5.2)] {
+        let sphere = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let (far, near) = arcs(&body);
+        assert_eq!((far.len(), near.len()), (1, 1));
+        let shared = body.faces().any(|f| {
+            f.loops().next().is_some_and(|l| {
+                let on: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
+                on.contains(&far[0]) && on.contains(&near[0])
+            })
+        });
+        assert!(shared);
+        let done = direct::move_faces(&body, &[sphere], Motion::Offset(mm(dr)), cx).unwrap();
+        let (far_after, near_after) = arcs(&done.body);
+        assert_eq!(done.changes.edges.kept(far[0]), far_after);
+        assert_eq!(done.changes.edges.kept(near[0]), near_after);
+        let want = cut(r, cx);
+        let gap = valid(&done.body, cx) - valid(&want, cx);
+        assert!(gap.abs() < 1e-6, "{r}: {gap}");
+        body = done.body;
+    }
+}
