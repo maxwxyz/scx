@@ -844,7 +844,7 @@ fn each_ask_may_name_the_sides_in_its_own_order() {
 }
 
 /// The first wall runs on below the second and is parted into three faces: the rounds start on
-/// the middle one, at the second wall's lower end.
+/// the middle one, at the second wall's lower end, also where it ends four zones above that.
 #[test]
 fn a_wall_parted_across_names_the_face_the_round_starts_on() {
     let pair = unlike();
@@ -877,34 +877,38 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
             .map(scx_brep::Face::id)
             .collect()
     };
-    let b = [-2.0, 1.0].iter().fold(whole, |b, &z| {
-        let up = Vec3::new(0.0, 0.0, 1.0);
-        let frame = Frame::new(p3(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-        let plane = Surface::Plane(scx_surface::Plane::new(frame));
-        with_cx(|cx| split_faces(&b, &walls(&b, 0.0), &[Tool::Surface(&plane)], cx))
-            .unwrap()
-            .body
-    });
-    full_clean(&b, "parted, before");
-    let sides = [walls(&b, 0.0), walls(&b, 60.0)];
-    assert_eq!(sides.each_ref().map(Vec::len), [3, 1]);
-    let out = run(&b, &both(&pair, &sides, [15.0, 16.0])).unwrap();
-    full_clean(out.body(), "parted");
-    close(
-        vol(out.body()) - vol(&b),
-        pair.volume([15.0, 16.0], [0.0, 3.0]),
-        2e-6,
-        "parted",
-    );
-    assert_eq!(out.made.len(), 2);
-    for m in &out.made {
-        let on = b.face(m.between()[0]).unwrap();
-        let heights: Vec<f64> = on.uses().map(|u| u.edge().start().point().z).collect();
-        let [lo, hi] = [f64::min, f64::max].map(|f| heights.iter().copied().reduce(f).unwrap());
-        assert!(
-            (lo + 2.0).abs() < 1e-9 && (hi - 1.0).abs() < 1e-9,
-            "{lo} {hi}"
+    let zone = whole.resolution().zone().mm();
+    for top in [1.0, 4.0 * zone] {
+        let what = format!("parted at {top}");
+        let b = [-2.0, top].iter().fold(whole.clone(), |b, &z| {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let frame = Frame::new(p3(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            with_cx(|cx| split_faces(&b, &walls(&b, 0.0), &[Tool::Surface(&plane)], cx))
+                .unwrap()
+                .body
+        });
+        full_clean(&b, &format!("{what}, before"));
+        let sides = [walls(&b, 0.0), walls(&b, 60.0)];
+        assert_eq!(sides.each_ref().map(Vec::len), [3, 1], "{what}");
+        let out = run(&b, &both(&pair, &sides, [15.0, 16.0])).unwrap();
+        full_clean(out.body(), &what);
+        close(
+            vol(out.body()) - vol(&b),
+            pair.volume([15.0, 16.0], [0.0, 3.0]),
+            2e-6,
+            &what,
         );
+        assert_eq!(out.made.len(), 2, "{what}");
+        for m in &out.made {
+            let on = b.face(m.between()[0]).unwrap();
+            let heights: Vec<f64> = on.uses().map(|u| u.edge().start().point().z).collect();
+            let [lo, hi] = [f64::min, f64::max].map(|f| heights.iter().copied().reduce(f).unwrap());
+            assert!(
+                (lo + 2.0).abs() < 1e-9 && (hi - top).abs() < 1e-9,
+                "{what}: {lo} {hi}"
+            );
+        }
     }
 }
 
