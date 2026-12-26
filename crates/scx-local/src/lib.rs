@@ -25,6 +25,8 @@
 //!   [`separate`] takes one off and gives its own body as well.
 //! - [`blend::identify`] and [`blend::remove`] (LO6): the chain of analytic rounds through a
 //!   face read by exact predicates, and chains deleted with the gap closed by their supports.
+//!   [`blend::smooth_run`] (PF9356): the rounds that carry on smoothly from one, for a caller
+//!   that wants to select them all.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
 //! - [`extend_sheet`] (LO8): a sheet grown past line and arc boundary edges on planes and
 //!   cylinders, the neighbours carried along.
@@ -46,6 +48,7 @@
 
 mod beyond;
 pub mod blend;
+mod corner_stop;
 mod crevice;
 mod crossing;
 mod cut_open;
@@ -72,6 +75,7 @@ pub mod passes;
 mod plug;
 mod project_trim;
 mod reach;
+pub mod read_nets;
 mod remove;
 mod replace;
 pub mod ring;
@@ -99,7 +103,7 @@ pub use cvs::{
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
-    delete_faces_within,
+    delete_faces_within, stands_in_reach,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
