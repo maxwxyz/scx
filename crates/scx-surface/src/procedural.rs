@@ -1468,6 +1468,18 @@ impl Revolution {
         let (c, s) = TURN.cos_sin(u, TURN.piece(near_u, Approach::Above));
         self.at(c, s, g)
     }
+
+    /// `S_u . d` over the box `(u, v)`, on the arc of the turn and the span of the generator that hold
+    /// `near`. `S_u = r c' + (Z x r) s'` ([`Self::at`]) and `r = w - Z (w . Z)`, `w = G - O`, so it is
+    /// `c' (w . (d - Z (Z . d))) + s' (w . (d x Z))`, whatever the length of `Z` as it is stored. Both
+    /// vectors are small where `d` is near the axis, and with them all of it, on a box of any width.
+    pub(crate) fn turn_along(&self, (u, v): (Ivl, Ivl), near: Point2, d: Vec3) -> Ivl {
+        let arc = TURN.piece(near.x, Approach::Above);
+        let (c, s) = TURN.cos_sin(dual::D1::u(u), arc);
+        let w = self.profile.point(v, near.y) - self.origin.map(Ivl::from);
+        let [z, d] = [self.axis.as_vec(), d].map(|x| x.map(Ivl::from));
+        c.du * w.dot(d - z * z.dot(d)) + s.du * w.dot(d.cross(z))
+    }
 }
 
 impl Extrusion {

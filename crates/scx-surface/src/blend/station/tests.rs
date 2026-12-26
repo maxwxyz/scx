@@ -3032,6 +3032,111 @@ fn a_section_along_a_crease_reads_alike_from_both_sides() {
     }
 }
 
+/// Row PF8946: a section along a knot line whose plane is off it, and turned from it, by rounding
+/// alone passes from one side of the line to the other by an ulp of its parameter, and the plane
+/// meets the line itself elsewhere or nowhere. It is read as on one span. The line is `v = 128.5`,
+/// where an ulp is coarse, as on a cylinder's net by its length (the wrapped slot's floor, whose seam
+/// is at 137).
+#[test]
+fn a_section_a_rounding_off_a_knot_line_reads_as_on_one_span() {
+    let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![128.0, 128.0, 129.0, 129.0]).unwrap();
+    let net = [[0.0, 0.0], [0.5, 0.5], [1.0, 0.0]];
+    let net = net.iter().flat_map(|&[x, z]| [[x, -1.0, z], [x, 1.0, z]]);
+    let net = Net::new(3, 2, net.collect()).unwrap();
+    let one = NurbsSurface::new(us, vs, net, None).unwrap();
+    let two = one.insert_knot(ParamAxis::V, 128.5, 1).unwrap();
+    let [one, two] = [one, two].map(|n| Surface::Nurbs(Arc::new(n)));
+    for off in [-2e-14, 0.0, 2e-14] {
+        for turn in [-2e-14, -1e-14, 1e-14, 2e-14] {
+            let (c, d) = (Vec3::new(0.0, off, 0.0), Vec3::new(-turn, 1.0, 0.0));
+            let to = Point2::new(1.0, 128.5 + 0.5 * (off + turn));
+            let read = |s| super::alone(|w| super::section_arc(s, c, d, c, to, w));
+            let whole = read(&one).unwrap();
+            let len = read(&two).unwrap_or_else(|| panic!("off {off}, turned {turn}: not read"));
+            assert!(
+                (len - whole).abs() < 1e-12,
+                "{off} {turn}: {len} for {whole}"
+            );
+        }
+    }
+}
+
+/// t2 1290G: a section across spans a rounding wide in the parameter, their lines nearer its plane than
+/// a node may stand off it, is as long as on wide ones. The surface climbs almost along the plane
+/// there: its rows stand `2^-32` apart along `y`, and what bends is `z`. Straight across the lines, over
+/// one bend and over a narrow rib, and in over a line and out again.
+#[test]
+fn a_section_across_spans_narrow_in_the_parameter_has_its_own_length() {
+    let m = scx_num::fmath::powi(2.0, -32);
+    let narrow = scx_num::fmath::powi(2.0, -43);
+    // rows `(y / m, z)` at the knots `at h`; along `x` straight, or `y` falling by a parabola to `-m / 2`
+    let read = |rows: &[(f64, f64, f64)], bent: bool, (d, foot): (Vec3, f64), h: f64| {
+        let (degree, columns) = if bent {
+            (2, vec![(0.0, 0.0), (0.5, -m), (1.0, 0.0)])
+        } else {
+            (1, vec![(0.0, 0.0), (1.0, 0.0)])
+        };
+        let us = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+        let mut vs = vec![0.0];
+        vs.extend(rows.iter().map(|(at, _, _)| at * h));
+        vs.push(h);
+        let net = columns
+            .iter()
+            .flat_map(|&(x, by)| rows.iter().map(move |&(_, y, z)| [x, y * m + by, z]))
+            .collect();
+        let net = Net::new(columns.len(), rows.len(), net).unwrap();
+        let us = KnotVector::new(degree, us).unwrap();
+        let s = NurbsSurface::new(us, KnotVector::new(1, vs).unwrap(), net, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(s));
+        let (o, to) = (Vec3::ZERO, Point2::new(1.0, foot * h));
+        super::alone(|w| super::section_arc(&s, o, d, o, to, w))
+    };
+    let hypot = scx_num::fmath::hypot;
+    let bend = [(0.0, 0.0, 0.0), (0.25, 0.25, 0.125), (1.0, 1.0, 0.0)];
+    let rib = [
+        (0.0, 0.0, 0.0),
+        (0.25, 0.25, 0.0),
+        (0.375, 0.375, 0.25),
+        (0.5, 0.5, 0.0),
+        (1.0, 1.0, 0.0),
+    ];
+    let slant = (Vec3::new(-m, 1.0, 0.0), 1.0);
+    // in the plane `y = 0` the row at `x` is `2 x (1 - x)`: over the bend's line at 1/4 and back
+    let level = (Vec3::Y, 0.0);
+    let turn = 0.5 - 0.125_f64.sqrt();
+    // the integral of `(1 + (k (1 - 2 x))^2)^(1/2)` from `x` to 1/2
+    let arc = |k: f64, x: f64| {
+        let w = k * (1.0 - 2.0 * x);
+        (w * hypot(w, 1.0) + scx_num::fmath::ln(w + hypot(w, 1.0))) / (4.0 * k)
+    };
+    let third = 1.0 / 3.0;
+    let over_and_back = 2.0 * (arc(1.0, 0.0) - arc(1.0, turn) + arc(third, turn));
+    let cases = [
+        (
+            "bend",
+            &bend[..],
+            false,
+            slant,
+            hypot(0.25, 0.125) + hypot(0.75, 0.125),
+        ),
+        (
+            "rib",
+            &rib[..],
+            false,
+            slant,
+            0.75 + 2.0 * hypot(0.125, 0.25),
+        ),
+        ("over and back", &bend[..], true, level, over_and_back),
+    ];
+    for (name, rows, bent, at, want) in cases {
+        for h in [1.0, narrow] {
+            let len = read(rows, bent, at, h).unwrap_or_else(|| panic!("{name}, {h:e}: not read"));
+            assert!((len - want).abs() < 1e-7, "{name}, {h:e}: {len} for {want}");
+        }
+    }
+}
+
 /// t2 1245C: a point's distance is read at a station the chamfer has. Along the `x` axis over
 /// `[0, 1]` the point `(100, 1, 0)` of the plane stands 1 from the axis, at `t = 100`: no distance of
 /// this chamfer's, as it is over a span that holds that station, or its end.
