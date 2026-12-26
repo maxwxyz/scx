@@ -52,7 +52,19 @@ inversion when the box's lower distance strictly exceeds the witness
 upper bound plus the coincidence zone. Each box already includes the
 trimmed face and its accuracy-expanded rim. This cannot dismiss the
 witness's own face. Ties and missing boxes take the existing checks.
-The second pass charges a unit per face even when it avoids inversion.
+When this larger radius fits the final tree cutoff, verification reuses
+the first pass's candidates in face ID order. Otherwise it scans the full
+list. It charges one unit per face visited even when it avoids inversion.
+
+The kernel builds its face and body boxes over each face's UV box.
+For a spline, registration requires `Face::net_reach` to prove that
+the entire trim fits that box. A missing proof or a possible continuation
+past a clipped end returns `Error::Unsupported` before exposing any
+spatial bounds. An outward rounding at a knot is harmless when the
+stored trim data prove that the face stops at the knot.
+Even [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
+can miss the nearest point on a continuation and report a farther wall
+as exact.
 
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 

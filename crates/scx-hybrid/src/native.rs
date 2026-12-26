@@ -65,7 +65,8 @@ impl BrepSolid {
     }
 
     /// Accept a validated closed solid, including one read by `scx-step`.
-    /// Reject unbounded solids, sheets, wires and standalone points. Recheck
+    /// Reject unbounded solids, sheets, wires, standalone points and spline
+    /// trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
     ///
@@ -91,6 +92,19 @@ impl BrepSolid {
             .into_draft()
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
+        // A spline can continue past a cut in the UV box used for
+        // Face::bounding_box. Both the kernel's closest-point logic and
+        // the snapshot's spatial bounds rely on that same enclosure.
+        // Disabling only the tree would still leave those reads exposed.
+        if body.faces().any(|f| {
+            matches!(f.surface(), scx_surface::Surface::Nurbs(_))
+                && !f
+                    .net_reach()
+                    .zip(f.uv_box())
+                    .is_some_and(|(reach, uv)| reach.is_contained_by(&uv, 0.))
+        }) {
+            return Err(Error::Unsupported);
+        }
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
@@ -141,7 +155,8 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<Witness, Error> {
         point(p.to_array())?;
-        let hit = self.nearest(p, budget, stop)?;
+        let search = self.nearest(p, budget, stop)?;
+        let hit = search.hit;
         let distance = finite(hit.distance.mm())?;
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
@@ -154,7 +169,7 @@ impl BrepSolid {
                 || self.primitive.as_ref().is_some_and(|shape| {
                     shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
                 })
-                || self.boundary_minima_checked(p, &hit, budget, stop)?,
+                || self.boundary_minima_checked(p, &search, budget, stop)?,
         })
     }
 
@@ -166,23 +181,35 @@ impl BrepSolid {
     fn boundary_minima_checked(
         &self,
         p: Point3,
-        hit: &scx_bodyq::Nearest,
+        search: &index::Search,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Error> {
+        let hit = &search.hit;
         let zone = self.body.resolution().zone().mm();
-        for (i, face) in self.body.faces().enumerate() {
+        let limit = support::upper(p, hit, zone, 0.);
+        let shortlist = search.verification_faces(limit);
+        for (i, &id) in shortlist.unwrap_or(&self.faces).iter().enumerate() {
             scx_field::charge(budget, stop, 1)?;
-            let id = face.id();
             // The box includes the trimmed surface, its edges, their end
             // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
-                && let Some(b) = self.boxes.as_ref().and_then(|boxes| boxes.get(i))
-                && support::farther(Ivl::from(b.separation_lower(p)), p, hit, zone, 0.)
+                && let (Some(boxes), Some(limit)) = (&self.boxes, limit)
             {
-                continue;
+                // Boxes are dense in live face order. Face IDs can have
+                // gaps after edits, so never use a raw ID as a position.
+                let pos = if shortlist.is_some() {
+                    self.faces.binary_search(&id).map_err(|_| Error::Defect)?
+                } else {
+                    i
+                };
+                let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
+                if gap.is_finite() && gap > limit {
+                    continue;
+                }
             }
+            let face = self.body.face(id).ok_or(Error::Defect)?;
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
             if foot.side == Some(UvSide::Inside) {
                 continue;
