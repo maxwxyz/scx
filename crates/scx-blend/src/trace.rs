@@ -6509,13 +6509,14 @@ fn run<R: Reach>(
                     .iter()
                     .all(|f| matches!(rims.rolled_link(e, *f), Ok(None))) =>
         {
-            let stand_in = |f: FaceId| rims.analytic(f).map(scx_surface::StandIn::surface);
+            let stand_in = |f: FaceId| rims.analytic(f);
             crate::chamfer_section::held_constant(
                 body,
                 e.single()?,
                 &reading,
                 asked,
                 stand_in,
+                tol,
                 budget,
                 stop,
             )?

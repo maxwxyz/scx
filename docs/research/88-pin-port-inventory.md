@@ -168285,3 +168285,22 @@ The new pin was run on every body of the first part: right on all of them but tw
 - PF9309: the point of a used-up wall's notice lies on the finished body also where the wall ends at a round that goes with it.
 - Right already (`crates/scx-surfacing/tests/sc_repin_c32_sheets.rs`): the hollow top of a slot as a sheet (#38617), a steep bump (#37507), a top on a flat net (#37929), a plate's top with a cubic side as a sheet (#38647), 36 chamfers moved at once (#38657). A top moved past the floor is refused, without naming the edge that closes, which the pin does (#35392).
 - Open: the end stopped inside an open round with a pier behind it (`PassesEnd`), and the face offset of a body on nets short of the round's foot (`TopologyChanges`), which the direct move builds; `patch_edges` refuses a cover over a slot in a hollow top (`FlatCorner` at the half circles), so #38617's own patches were not reached. #38101 (speed) not asked.
+### PF9050 as built (12-25)
+
+**A chamfer of distances beside nets that bend across its straight edge is built.** It was refused (`blend_unrolled`) in both modes wherever a rail leaves its face there.
+
+- `crease::section` hands a straight edge beside a net to `cone_wall`, which traces the chamfer's sheet on the nets continued and closes a region. `cone_wall::keeps_distances` then asked for a proof that each foot stands its distance along its
+  wall, which only walls flat to the tolerance pass.
+- What that check caught (row PF6003): the trace then took one ball's offsets at the edge's middle, and on a wall of radius 20 a chamfer 3 took 46 mm3 too little. Since PF1992 the trace holds every chamfer of distances along both faces
+  (`Size::held_law`): station by station, owing `ChamferAlong`, or at constant offsets where the sections are proved lines or circles. The feet the check was for are no longer made, so it is gone, with its enclosures of a wall's lean. A chord
+  of another size (an angle, offsets) is refused as before, now before its trace.
+- The upright edge between a bulging and a hollow wall of r 10 under a falling top, on nets, chamfer 1: 304.143133 in both modes, as integrated without a kernel. solidcore leaves 304.059027 (docs/12 `pin-chamfer-on-nurbs-faces-cuts-short`, its
+  cause traced).
+- Tests: scx-blend `chamfer_between_net_walls`; `net_slit_chamfer::a_chamfer_whose_net_wall_bends_across_the_rim_keeps_its_distances` replaces the test that stated the refusal, at the 10697.329009 PF6003 worked out for it. The check's own
+  unit tests went with it. Lab points `side_chamfer_1_corner_20` and its twin.
+- A net that stands for a quadric keeps the constant feet read on the quadric only where they are proved to stand the asked distances along the net (`chamfer_section::all_run_as`), promotion on or off. `StandIn::follows` proves the net over its
+  face and the foot within `delta` of the quadric in place and `theta` in the direction of its normals. A section that leans from its arc by at most `theta` is between `(rho - delta) phi` and `(rho + delta) phi / cos theta` long, however often
+  it rises and falls; what `delta`, `theta`, the edge's place and the bend there move the blend's centre and the feet by is held, all told, to 1e-7 of the distance and half the tolerance. Every length is read in the section, so where the body
+  stands does not enter. The edge itself is proved that close to both quadrics all along (`curve_surface_gap`), so one reading holds at every station. Else each foot is solved station by station on the net (`ChamferAlong`), as it is beside an offset of a net or a surface of revolution, whose normals at the foot are not bounded.
+- The claim the plan reads holds within the body's tolerance, which bounds no bend: a net 1e-7 off a cylinder of r 10 bent 0.09986 for 0.1 at the edge, and a chamfer of 1 stood at 0.999923711 and 0.999879354 with nothing said (row PF9166).
+- A distance and angle beside such a net is refused `AngleNotHeld` (0.999958 built for 1).
