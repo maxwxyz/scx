@@ -167500,3 +167500,28 @@ corner, and the point held before this change too. The fault stood on the flat n
 (`flat_nut_groove_rounds`), Sample: the mitres bent 7.58 degrees at r 3.5 and 24.96 at r 4 in their
 last 0.02 mm, now 2.74 and 2.39, the turn of the rib itself. Both bodies were clean before and after,
 at the pin's volume.
+## PF7501 as built (12-24): a closed ring of rounds on a net, trimmed where it leaves the net's rim
+
+- Case: `wedge_dimple_notch` with nurbs on, the dimple of 9.2 rounded 1.5 and 2. All four edges between the dimple and the notch are rounded, and the two wide
+  rounds' rails leave the dimple across its rim between their ends. Refused before (`NotPlane`): the closed forms' cutter is a section turned about the ball's centre.
+- The pin: `fillet_executive::session::trim_at_creases` makes the rounds and their corners in the session on the supports continued past their faces, sections that sheet by the
+  body's faces and sews in the pieces in the material.
+- Now: `crease_sheet::net_ring` takes the plan before anything is built, from the topology and the shared face's kind as written: one-link convex chains, all of one constant radius (a ring of two radii is refused as before), every one
+  bordering one net, each end a turn of two, all one closed ring of any length, some edge no line, every overflow a rail leaving that net. Every other plan keeps its route.
+- `crease_sheet::ring_trim`: the rounds planned with the shared net continued (`plan_continuing`), their corners by the insert's `corner::mitre`, and all of them written as one
+  lamina. Where the two rounds at a turn reach the sharp edge between their walls apart, the piece of the wall between them (the pin's `bevel_gap_patch`) is a face of the lamina on
+  the wall's own surface continued. The wall takes that surface before the trim and the piece is merged into it after; each piece is followed by its id from the stitch and must end in one face with its own wall, else the trim is refused. The
+  rail cut there is joined again to one edge.
+- `scx_boolean::imprint_curves`, `uv::touch`: a round's section by the slope is tangent to the rim where its rail leaves (gap about 1e-11, sine about 1e-9), so the meet of the two was undecided. A
+  curve that ends touching another is now proved to meet it there alone from the sign of the difference of their second derivatives as graphs over the tangent, where the surface's
+  certified box over every point the two can share stands within the coincidence of the end, in space, and neither has a corner (a C0 knot) in the range. Else the search goes on: a crossing
+  farther off is a meet of its own.
+  Each round's net is its exact section where a rail crosses an edge of its face (`Run::stations`, as in `crease_ring`): a sampled net 2e-6 mm off moved that end 2e-3 mm along the rim.
+- Built: 17 faces, 2880.108427502 at 1.5 and 2863.735053 at 2: the pin's, and an integral of the turned region written for this row (to 1e-8). 49 edges, as scx's own
+  analytic body; the pin's has 51.
+- In Prove the Full check leaves one pair undecided, the dimple's net with a round tangent to it (row PF6007's rest); none in Sample. The lab
+  counts an undecided pair as a failure, so `wide_round_2_prove_nurbs` stays a known point, on PF6007.
+- Still refused: one of the two wide edges alone on nets (`NotPlane`), which is no ring. The pin builds each: 11 faces, 2893.766628 at 1.5.
+- Tests: scx-blend `dimple_wide.rs` (both radii, turned, 2000 out, a ring of three, a ring of two radii), scx-boolean `a_curve_that_ends_tangent_on_another_meets_it_once`, `a_crossing_past_the_coincidence_is_no_touch`, `a_touch_is_measured_in_space`, `a_corner_is_no_smooth_touch`; the lab's three twins, two of them now matching.
+- sampled: none new; the mitres' edges owe `RibTangentEnd` and their cuts `SideFaceTurn` as in the insert. retries: none new; a mitre closed by the march owes `ScxRetry` in Prove, as in the insert.
+  slow-downs: the ring is planned a second time. splits: none.

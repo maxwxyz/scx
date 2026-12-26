@@ -374,6 +374,13 @@ pub enum RollWhy {
         /// The wall's foot.
         edge: EdgeId,
     },
+    /// The rounds of a closed ring of edges about `face`, a net, leave it across its rim (row
+    /// `PF7501`): the crease trim of their sheet, its corners made on the net traced past the
+    /// rim (`crease_sheet`'s ring), is not built.
+    NetRing {
+        /// The face the edges ring.
+        face: FaceId,
+    },
     /// The rails of a closed chain leave `face`, a face of every link (a hole's wall under
     /// a rim chamfered past the wall's foot), partway round the chain at `at` onto `onto`,
     /// or off it from the start (`None` for both, [`Overflow::Off`]) (row `PF5366`): the
@@ -626,6 +633,12 @@ impl fmt::Display for RollWhy {
             }
             Self::TracedWall { .. } => {
                 write!(f, "the round on the wall along the edge is not built")
+            }
+            Self::NetRing { .. } => {
+                write!(
+                    f,
+                    "the rounds round the face leave it across its rim, and the trim there is not built"
+                )
             }
             Self::RunsOff { at: Some(at), .. } => write!(
                 f,
@@ -3088,6 +3101,7 @@ impl scx_brep::Located for RollWhy {
                 held: SeamsHeld::Meets { face, .. } | SeamsHeld::Off { face },
             }
             | Self::TracedWall { face }
+            | Self::NetRing { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
             | Self::Level { face }
