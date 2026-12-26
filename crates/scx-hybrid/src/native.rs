@@ -219,6 +219,8 @@ impl BrepSolid {
                 {
                     continue;
                 }
+                // perf: up to 8192 cells of the face, each charged, where
+                // the query was undecided at once before.
                 let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
                 if exterior
                     && let Some(upper) = support::upper(p, hit, zone, rim)
