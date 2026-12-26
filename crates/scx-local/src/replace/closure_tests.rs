@@ -413,3 +413,29 @@ fn a_trace_all_near_or_all_far_has_no_visit_and_the_search_is_bounded() {
     stop.set();
     assert!(matches!(search(1000, &stop), Err(LocalError::Stopped)));
 }
+
+/// Two ends that evaluate to the same doubles but stand, as stored, either side of two zones
+/// from the vertex: the trace comes within them by a hair at its start and again round its third
+/// point, and is refused, run backwards too. Where the two ends are exactly one point, whatever
+/// their weights, the closure is one crossing and the trace passes once.
+#[test]
+fn ends_apart_by_less_than_a_double_are_not_one_crossing() {
+    let z = 1e-5;
+    let end = [2.0 * z, 0.0, 0.0];
+    let points = vec![end, [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [0.0; 3], end];
+    for (weights, once) in [([1.1, 1.5], false), ([1.0, 2.0], true), ([1.5, 1.5], true)] {
+        let mut points = points.clone();
+        let mut w = vec![weights[0], 1.0, 1.0, 1.0, weights[1]];
+        for t in [3.0, 1.0] {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let c = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, points.clone(), Some(w.clone())).unwrap(),
+            ));
+            assert_eq!(c.point(0.0), c.point(4.0));
+            let again = again_at(&c, t, Point3::ORIGIN, z);
+            assert_eq!(again.is_some(), once, "{weights:?} {t}");
+            points.reverse();
+            w.reverse();
+        }
+    }
+}

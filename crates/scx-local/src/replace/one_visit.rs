@@ -15,9 +15,15 @@
 //! and one way out. A joint whose sign is not proved is passed only between an end in and an end
 //! out, where it is on the crossing itself; anywhere else the curve may just reach the distance
 //! there, and the answer is no.
+//!
+//! Two pieces that meet inside the curve read one value at their joint. The curve's two ends do
+//! not: they may evaluate to the same doubles and stand, as stored, on different sides of the
+//! distance. So a sign not proved there is taken for one only where the two ends are exactly one
+//! point ([`shut_exactly`]); otherwise both must be proved, and the same.
 
 use scx_curve::{CurveError, bezier_controls};
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft::two_prod;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
@@ -99,17 +105,21 @@ pub(super) fn comes_by_once(
             todo.push((low, halved + 1));
         }
     }
-    // the closure is a joint as the others are
+    // the closure is one joint, where its two readings are of one point or both are proved
     let Some(last) = joints.pop() else {
         return Ok(false);
     };
     let Some(first) = joints.first_mut() else {
         return Ok(false);
     };
-    let Some(shut) = same_place(last, *first) else {
+    if shut_exactly(n) {
+        let Some(shut) = same_place(last, *first) else {
+            return Ok(false);
+        };
+        *first = shut;
+    } else if last != *first || last == Side::Unproved {
         return Ok(false);
-    };
-    *first = shut;
+    }
     Ok(one_run(&joints))
 }
 
@@ -186,6 +196,31 @@ fn halves(mut piece: Piece) -> (Piece, Piece) {
     }
     high.reverse();
     (low, high)
+}
+
+/// Whether the first and the last point of `n` are exactly one point: clamped, and the stored
+/// numerators over their weights the same number, `H w' = H' w` compared exactly.
+fn shut_exactly(n: &NurbsCurve<3>) -> bool {
+    if !n.knot_vector().is_clamped() {
+        return false;
+    }
+    match (n.weighted_points(), n.weights()) {
+        (Some([h, .., k]), Some([w, .., v])) => {
+            h.iter().zip(k).all(|(&a, &b)| same_product(a, *v, b, *w))
+        }
+        (None, None) => matches!(n.points(), [h, .., k] if h == k),
+        _ => false,
+    }
+}
+
+/// Whether `a v` and `b w` are shown to be the same number. A product and its rounding are
+/// exact only clear of underflow and overflow, so past those only two zeros are shown the same.
+fn same_product(a: f64, v: f64, b: f64, w: f64) -> bool {
+    if a == 0.0 || b == 0.0 {
+        return a == b;
+    }
+    let (left, right) = (two_prod(a, v), two_prod(b, w));
+    left == right && left.0.abs() > 1e-250 && left.0.is_finite()
 }
 
 /// Two readings of one place; `None` where they contradict each other.
