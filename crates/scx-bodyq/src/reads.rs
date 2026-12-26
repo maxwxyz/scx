@@ -186,7 +186,8 @@ fn edge_nearest(
 /// # Errors
 ///
 /// Refused for an edge the body does not have or a `p` that is not finite; Unsupported for a
-/// NURBS curve the inversion does not take; Exhausted or Cancelled.
+/// NURBS curve the inversion does not take or if the open-conic solver cannot resolve the
+/// retained arc of a parabola or hyperbola; Exhausted or Cancelled.
 pub fn edge_distance(
     body: &Brep,
     edge: EdgeId,

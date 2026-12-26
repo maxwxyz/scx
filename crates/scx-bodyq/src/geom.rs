@@ -173,8 +173,10 @@ pub(crate) fn edge_foot(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
-    let unread = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-        at: Entity::Edge(edge.id()),
+    let at = Entity::Edge(edge.id());
+    let unread = BodyqError::Unsupported(match curve {
+        Curve::Parabola(_) | Curve::Hyperbola(_) => BodyqUnsupported::EdgeFoot { at },
+        _ => BodyqUnsupported::Nurbs { at },
     });
     curve_foot(curve, interval, p, unread, budget, stop)
 }

@@ -240,12 +240,14 @@ impl Ellipse {
         };
         let (sn, cs) = sin_cos(s);
         let (major, minor) = (cs.copysign(u), -sn.copysign(v));
-        let angle = if swap {
-            atan2(major, minor)
-        } else {
-            atan2(minor, major)
-        };
-        let at = domain.min() + (angle - domain.min()).rem_euclid(TWO_PI);
+        let (cos, sin) = if swap { (minor, major) } else { (major, minor) };
+        // The turn from the arc's start to the foot, from their sines and cosines: only this
+        // small angle is wrapped, so an arc many turns out keeps the foot's phase. One
+        // rounding is left, of the sum. It is monotone, so a foot before the arc's end is
+        // not put past it, and one rounded onto an end is that end, which the caller has.
+        let (sin0, cos0) = sin_cos(domain.min());
+        let on = atan2(cos0 * sin - sin0 * cos, cos0 * cos + sin0 * sin);
+        let at = domain.min() + if on < 0.0 { on + TWO_PI } else { on };
         (domain.min() < at && at < domain.max()).then(|| foot3(p, at, self.point(at)))
     }
 }
@@ -490,6 +492,11 @@ impl Curve {
     /// ends, unless an ellipse's second local minimum on the arc is nearer.
     /// This gives the nearest point for lines, circles and ellipses. On an open
     /// conic an end gives only an upper bound (row `PF1492`).
+    ///
+    /// Nearest is to rounding, and the parameter is rounded too: the point and the distance
+    /// are the curve's at the `f64` returned. An arc `2^k` turns out has steps of about
+    /// `2^(k - 50)` radians, so its foot can be off by half a step along the curve, and the
+    /// distance is that of the point there, not the least over the real numbers between.
     ///
     /// The extra ellipse projection has a fixed iteration bound. This
     /// unmetered entry point neither charges work nor polls a stop flag.
@@ -1433,6 +1440,69 @@ mod tests {
             }
         }
         assert!(second > 500, "{second}");
+    }
+
+    #[test]
+    fn the_other_ellipse_minimum_keeps_its_phase_on_a_remote_turn() {
+        // No parameter beside the answer, up to eight steps either way and on the arc, may be
+        // nearer by the curve's own evaluation. The arcs start 2^k turns out; then they start
+        // or end within a few steps of the foot itself.
+        for (a, b, x, y, room) in [(75., 15., -30., -1., 1e-13), (1e6, 0.1, -4e5, -0.001, 1e-9)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let (a_mm, b_mm) = (Length::from_mm(a), Length::from_mm(b));
+                let e = Ellipse::new(Frame::WORLD, a_mm, b_mm, sense).unwrap();
+                let curve = Curve::Ellipse(e);
+                let p = Point3::new(x, y * sense.sign(), 0.);
+                let ask = |lo: f64, hi: f64| {
+                    let over = Extent1d::new(lo, hi).unwrap();
+                    let inv = e.invert(p, Some(&over));
+                    assert!(!inv.is_inside());
+                    let f = curve.foot_within(&over, p, inv);
+                    assert!(lo <= f.at && f.at <= hi, "{f:?} {over:?}");
+                    assert_eq!(f.point, e.point(f.at));
+                    let (mut up, mut down) = (f.at, f.at);
+                    for _ in 0..8 {
+                        (up, down) = (up.next_up(), down.next_down());
+                        for t in [up, down] {
+                            if lo <= t && t <= hi {
+                                let d = e.point(t).distance(p);
+                                assert!(f.distance <= d + room, "{f:?} {t} {d} {over:?}");
+                            }
+                        }
+                    }
+                    f
+                };
+                for k in 8..=48 {
+                    let turn = fmath::exp2(f64::from(k)) * TWO_PI;
+                    let (lo, hi) = (turn + 1.57, turn + 2.3);
+                    let f = ask(lo, hi);
+                    let mut near = f.at;
+                    for _ in 0..3 {
+                        near = near.next_down();
+                    }
+                    for _ in 0..7 {
+                        if lo < near && near < hi {
+                            ask(near, hi);
+                            ask(lo, near);
+                        }
+                        near = near.next_up();
+                    }
+                }
+            }
+        }
+        // the two arcs on which the foot was a step off
+        for (a, b, x, y, k, least) in [
+            (75., 15., -30., -1., 43, 14.690916466),
+            (1e6, 0.1, -4e5, -0.001, 22, 0.092654904),
+        ] {
+            let (a, b) = (Length::from_mm(a), Length::from_mm(b));
+            let e = Ellipse::new(Frame::WORLD, a, b, Sense::Forward).unwrap();
+            let turn = fmath::exp2(f64::from(k)) * TWO_PI;
+            let over = Extent1d::new(turn + 1.57, turn + 2.3).unwrap();
+            let p = Point3::new(x, y, 0.);
+            let f = Curve::Ellipse(e).foot_within(&over, p, e.invert(p, Some(&over)));
+            assert!(f.distance < least + 1e-8, "{f:?}");
+        }
     }
 
     #[test]
