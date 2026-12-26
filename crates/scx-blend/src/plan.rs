@@ -7253,7 +7253,14 @@ pub(crate) fn run_on_fin(
     } else {
         r.span
     };
-    Ok(Some(Fin { depth, length }))
+    // `o` over the run's tangent, to the third order: where it comes back to `e` continued
+    let [o1, o2, o3] = r.o;
+    let across = r.along * length + r.d * (length * (o1 + length * (o2 + length * o3)));
+    Ok(Some(Fin {
+        depth,
+        length,
+        across,
+    }))
 }
 
 /// Each fin a blend of `asks` takes off `body` where a round runs on past an end of its edge
@@ -7330,6 +7337,8 @@ pub(crate) struct Fin {
     pub(crate) depth: f64,
     /// How far past the vertex it runs, along `e`'s tangent, in mm.
     pub(crate) length: f64,
+    /// From the vertex to its far end, on `o`.
+    pub(crate) across: Vec3,
 }
 
 /// The highest order [`run_on_leaves`] reads an edge's height to: a G4 round's edge, the

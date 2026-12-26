@@ -54,6 +54,10 @@ const TURN: f64 = 0.015_707_963_267_948_967;
 /// asked for [`TURN`], PF2117).
 const CLOSE_TURN: f64 = 0.1;
 
+/// The most steps the cut is followed past a close ([`Pair::runs_into`]): each about halves the
+/// way left, so 64 take any length to the last bit.
+const FOLLOWED: u32 = 64;
+
 /// How many chords long the march may run before it is taken to be on another piece.
 const LONG: f64 = 8.0;
 
@@ -317,6 +321,10 @@ struct Pair<'a> {
     /// Bounded domains the march stays inside, with `slack` in parameter.
     dom: [Option<Extent2d>; 2],
     tol: f64,
+    /// Where the cut comes back to the rail line past the tangent end, from that end, where the
+    /// caller has ruled the material between the two one place with the round's support
+    /// ([`between_past_fin`]).
+    fin: Option<Vec3>,
 }
 
 impl Pair<'_> {
@@ -419,6 +427,7 @@ impl Pair<'_> {
             s: self.s,
             dom,
             tol: self.tol,
+            fin: self.fin,
         }
     }
 
@@ -645,6 +654,125 @@ impl Pair<'_> {
         knots.sort_by(f64::total_cmp);
         knots.dedup();
         Some(Crossed { knots, unread })
+    }
+
+    /// The cut's point in the plane through `q` across the unit `dir`, the second surface moved by
+    /// `shift`, by steps to where that plane meets both surfaces' tangent planes, to a hundredth
+    /// of the tolerance. [`Pair::correct`] weighs the partials against each other as they come and
+    /// settles to a ten thousandth, which a net whose parameters run at unlike speeds, or one far
+    /// from the origin, does not reach at a small angle.
+    fn crossing(
+        &self,
+        guess: [Point2; 2],
+        q: Point3,
+        dir: Vec3,
+        shift: Vec3,
+    ) -> Option<([Point2; 2], Point3, Vec3)> {
+        let mut uv = guess;
+        let mut before: Option<Point3> = None;
+        for _ in 0..24 {
+            let (a, mut b) = (self.eval(0, uv[0])?, self.eval(1, uv[1])?);
+            b.p += shift;
+            let (na, nb) = (unit(a.su.cross(a.sv))?, unit(b.su.cross(b.sv))?);
+            let along = na.cross(nb);
+            // from `q`, in its plane
+            let x = q
+                + (nb.cross(dir) * (a.p - q).dot(na) + dir.cross(na) * (b.p - q).dot(nb))
+                    * (1.0 / along.dot(dir));
+            if !x.is_finite() {
+                return None;
+            }
+            // the steps settle, not the surfaces' distances: at a small angle these are small far off
+            let settled = |p: Point3| (p - x).length() <= 1e-2 * self.tol;
+            if before.replace(x).is_some_and(settled) && settled(a.p) && settled(b.p) {
+                return (0..2)
+                    .all(|k| uv.get(k).is_some_and(|at| self.inside(k, *at)))
+                    .then_some((uv, x, along));
+            }
+            for (at, e) in uv.iter_mut().zip([a, b]) {
+                let r = e.rates(x - e.p)?;
+                *at = Point2::new(at.x + r.x, at.y + r.y);
+            }
+        }
+        None
+    }
+
+    /// Whether the cut the march follows at `cur`, along its unit tangent `t`, is the one that
+    /// ends at the tangent end `end` (row `PF9032`): where the surfaces cross at a small angle a
+    /// chord to an end on another branch can lie within the tolerance of both all along.
+    ///
+    /// The surfaces may stand apart at the end by up to the tolerance (a hair's standoff,
+    /// [`Land::Close`]), and at a small angle that moves the cut far off it. So the cut followed is
+    /// the one with the second surface moved by what they stand apart there: it has the end on
+    /// it, and every point of it is within that distance of both surfaces.
+    ///
+    /// Over a fin ([`Pair::fin`]) the cut does not go to the end at all: it comes back to the
+    /// rail line at the fin's far end, and the fin between the two goes with the run-on. There it
+    /// is asked whether the cut leads to that place.
+    fn leads_to(&self, cur: &State, end: &State, t: Vec3) -> bool {
+        let [a, b] = end.at;
+        self.runs_into(cur, t, end.p, a.p - b.p)
+            || self
+                .fin
+                .is_some_and(|fin| self.runs_into(cur, t, end.p + fin, Vec3::new(0.0, 0.0, 0.0)))
+    }
+
+    /// Whether the cut from `cur` along `t`, the second surface moved by `shift`, passes within
+    /// the tolerance of `to`. It is followed by steps of half the way left along its own tangent,
+    /// until it is there or abreast of `to`. Where the surfaces no longer resolve a direction
+    /// before that, its last three places tell: the parabola through them, over the way left,
+    /// must meet `to` within the tolerance (a line does not do: two surfaces in contact of the
+    /// third order close in as the square of the way left). Where fewer than two places past the
+    /// start are found nothing is shown, and the answer is no.
+    fn runs_into(&self, cur: &State, t: Vec3, to: Point3, shift: Vec3) -> bool {
+        let Some((mut uv, mut p, _)) = self.crossing(cur.uv, cur.p, t, shift) else {
+            return false;
+        };
+        let mut t = t;
+        let mut last = [None, None, Some(p)];
+        for _ in 0..FOLLOWED {
+            let w = to - p;
+            let ahead = w.dot(t);
+            if w.length() <= self.tol {
+                return true;
+            }
+            if ahead <= self.tol {
+                // abreast of it, or past it
+                return ahead >= -self.tol && (w - t * ahead).length() <= self.tol;
+            }
+            let h = 0.5 * ahead;
+            let next = (|| {
+                let mut guess = uv;
+                for ((k, at), from) in guess.iter_mut().enumerate().zip(uv) {
+                    let r = self.eval(k, from)?.rates(t)?;
+                    *at = Point2::new(from.x + r.x * h, from.y + r.y * h);
+                }
+                let (uv, x, along) = self.crossing(guess, p + t * h, t, shift)?;
+                let size = along.length();
+                (size > EFF_ZERO_SQRT).then(|| {
+                    let on = along * (1.0 / size);
+                    (uv, x, if on.dot(t) < 0.0 { on * -1.0 } else { on })
+                })
+            })();
+            let Some(next) = next else {
+                break;
+            };
+            (uv, p, t) = next;
+            last = [last[1], last[2], Some(p)];
+        }
+        let [Some(p1), Some(p2), Some(p3)] = last else {
+            return false;
+        };
+        // over the way left along the last tangent, `x`, the offsets across it, at `x = 0`
+        let at = [p1, p2, p3].map(|p| {
+            let w = to - p;
+            let x = w.dot(t);
+            (x, w - t * x)
+        });
+        let [(x1, w1), (x2, w2), (x3, w3)] = at;
+        let share = |a: f64, b: f64, c: f64| b * c / ((b - a) * (c - a));
+        let miss = w1 * share(x1, x2, x3) + w2 * share(x2, x1, x3) + w3 * share(x3, x1, x2);
+        x1 > x2 && x2 > x3 && x3 > 0.0 && miss.length() <= self.tol
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
@@ -1075,10 +1203,36 @@ pub(crate) fn between(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
+    between_past_fin(a, b, dom, ends, tol, reach, round, None, budget, stop)
+}
+
+/// [`between`], its tangent end an end the round runs on past over material it takes off, no
+/// deeper than half the accuracy (row `PF4046`, [`crate::plan::run_on_fin`]). `fin` is how far
+/// from that end, along the rail line, the end surface comes back to it: the cut runs to there,
+/// not to the end, and the rib closes across the material. It is the caller's reason to take a
+/// close the cut itself does not lead to ([`Pair::leads_to`]). `None`: no such material.
+///
+/// # Errors
+///
+/// As [`between`]'s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn between_past_fin(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    round: Option<&Extent2d>,
+    fin: Option<Vec3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
     let pair = Pair {
         s: [a, b],
         dom,
         tol,
+        fin,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -1175,6 +1329,7 @@ pub(crate) fn chord_between(
         s: [a, b],
         dom,
         tol,
+        fin: None,
     };
     let [first, last] = near_tangent_ends(&pair, ends, reach).ok_or(Miss::Declined)?;
     budget.charge(1)?;
@@ -1927,6 +2082,7 @@ pub(crate) fn between_touching(
         s: [a, b],
         dom,
         tol,
+        fin: None,
     };
     let start = pair.state(ends[0].1).ok_or(Miss::Declined)?;
     let fin = pair.state(ends[1].1).ok_or(Miss::Declined)?;
@@ -2428,6 +2584,7 @@ pub(crate) fn tangent_end(
         s: [a, b],
         dom,
         tol,
+        fin: None,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -2517,6 +2674,7 @@ fn from_tangent_end_at(
         s: [a, b],
         dom,
         tol,
+        fin: None,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -3391,10 +3549,10 @@ fn close(
             Pieces::Bound { left } => u64::try_from(bent.max(n)).is_ok_and(|k| k <= left),
         };
         if room && let Some(run) = close_in(pair, cur, &end, bent.max(n), Some(t)) {
-            return Some(run);
+            return pair.leads_to(cur, &end, t).then_some(run);
         }
     }
-    straight
+    straight.filter(|_| pair.leads_to(cur, &end, t))
 }
 
 /// The angle between the march's tangent `t` at `cur` and the chord from `cur` to `last`.
@@ -3561,6 +3719,7 @@ pub(crate) fn onward(
         s: [a, b],
         dom,
         tol,
+        fin: None,
     };
     let mut h = len / 32.0;
     let Some(at) = pair.state(from.1) else {
@@ -4009,6 +4168,7 @@ mod tests {
             s: [&ball, &flat],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         let guess = feet(&flat, &flat, Point3::new(8.0, 2.5, 5.0)).1[0];
         let at = section_point(&pair, 0, 0.3, 0.6, guess, None).unwrap();
@@ -4346,6 +4506,7 @@ mod tests {
             s: [&a, &b],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         let rib = |z: f64| {
             let x = 1.0 + (1.0 - z * z).sqrt();
@@ -4590,6 +4751,7 @@ mod tests {
             s: [&a, &b],
             dom: [None, None],
             tol: 5e-6,
+            fin: None,
         };
         let on = |side: f64, y: f64| {
             let x = (9.0 - y * y).sqrt();
@@ -4929,6 +5091,7 @@ mod tests {
             s: [&round, &end],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         let (f0, e0) = (start.1[0], start.1[1]);
         let (f1, _) = (far.1[0], far.1[1]);
@@ -4997,6 +5160,7 @@ mod tests {
             s: [&chamfer, &end],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         let (f0, e0, f1) = (ends[0].1[0], ends[0].1[1], ends[1].1[0]);
         let ts = transverse_start(&pair, 0, 1, f0, e0, f1.x - f0.x, f1.y - f0.y).unwrap();
@@ -5053,6 +5217,7 @@ mod tests {
             s: [&round, &end],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         let (_, [f0, e0]) = feet(&round, &end, Point3::new(10.0, 0.0, 0.0));
         assert!(transverse_start(&pair, 0, 2, f0, e0, 1.2, 0.5).is_none());
@@ -5325,6 +5490,7 @@ mod tests {
             s: [&round, &end],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         assert!(
             zero_speed_ends(&pair, 0, 1.0, Point2::new(0.0, 0.0), Point2::new(0.0, 0.5)).is_none()
@@ -5335,6 +5501,7 @@ mod tests {
             s: [&round, &flat],
             dom: [None, None],
             tol: TOL,
+            fin: None,
         };
         let (x2, on, uv) = zero_speed_ends(
             &pair,
@@ -6016,6 +6183,7 @@ mod tests {
                     s: [&wall, &floor],
                     dom: [None, None],
                     tol,
+                    fin: None,
                 };
                 let state = |u: f64| {
                     let uv = [Point2::new(u, 0.0), Point2::new(u - a, 0.0)];
@@ -6123,6 +6291,112 @@ mod tests {
         assert_eq!(lines(0.0, 3e15), None);
         assert_eq!(lines(0.0, f64::INFINITY), None);
         assert_eq!(lines(f64::NAN, 1.0), None);
+    }
+
+    /// The rib over the plane `z = 0` of `z = f(x) y`, `f` by its Bezier heights over `x` from -1
+    /// to 1, between two places of the plane.
+    fn over_flat(f: &[f64], ends: [Point3; 2]) -> Result<Marched, Miss> {
+        over_flat_at(f, 0.0, ends, None)
+    }
+
+    /// [`over_flat`] over the plane `z = high`, its tangent end over the fin `fin`.
+    fn over_flat_at(
+        f: &[f64],
+        high: f64,
+        ends: [Point3; 2],
+        fin: Option<Vec3>,
+    ) -> Result<Marched, Miss> {
+        let flat = plane(Point3::new(0.0, 0.0, high), Vec3::new(0.0, 0.0, 1.0));
+        let last = (f.len() - 1) as f64;
+        let rows = f.iter().enumerate().flat_map(|(i, c)| {
+            let x = 2.0 * i as f64 / last - 1.0;
+            [[x, -1.0, -c], [x, 1.0, *c]]
+        });
+        let sheet = net(f.len(), 2, rows.collect(), None);
+        between_past_fin(
+            &sheet,
+            &flat,
+            [None, None],
+            ends.map(|q| feet(&sheet, &flat, q)),
+            5e-6,
+            1e-6,
+            None,
+            fin,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+    }
+
+    /// Row `PF9032`: a march from a readable crossing closes on an end under the march's
+    /// thousandth of a radian only where its own branch of the cut ends there. The chord to
+    /// another branch lies within the tolerance of both surfaces, and ten times it from either
+    /// branch. On `z = c x y` the end `(1e-4, 0)` is a crossing on the other line `y = 0`; on
+    /// `z = c x (x - 1e-4) y` it is a touch, where the lines `x = 1e-4` and `y = 0` meet.
+    /// The pin joins two there (`bug:surface-march-joins-two-branches`).
+    #[test]
+    fn a_close_does_not_join_two_branches() {
+        let p = Point3::new;
+        let (from, a) = (p(0.0, 0.1, 0.0), 1e-4);
+        for f in [
+            &[-0.02, 0.02][..],
+            &[200.0 * (1.0 + a), -200.0, 200.0 * (1.0 - a)],
+        ] {
+            for ends in [[from, p(a, 0.0, 0.0)], [p(a, 0.0, 0.0), from]] {
+                let got = over_flat(f, ends);
+                assert_eq!(got.err(), Some(Miss::Declined), "{f:?} {ends:?}");
+            }
+        }
+    }
+
+    /// The same march to an end of its own branch, the line `x = 0`: the touch where the two lines
+    /// cross, and crossings on the way to it too shallow for the march to land on.
+    #[test]
+    fn a_close_joins_its_own_branch() {
+        let p = Point3::new;
+        let from = p(0.0, 0.1, 0.0);
+        for y in [0.0, 1e-4, 0.04] {
+            for ends in [[from, p(0.0, y, 0.0)], [p(0.0, y, 0.0), from]] {
+                let m = over_flat(&[-0.02, 0.02], ends).unwrap_or_else(|e| panic!("{y}: {e:?}"));
+                assert!(m.tangent_end && m.gap < 1e-8, "{y}: {m:?}");
+                for i in 0..=8 {
+                    let f = f64::from(i) / 8.0;
+                    let x = m.curve.point(m.over.min() + m.over.length() * f);
+                    assert!((x - ends[0].lerp(ends[1], f)).length() < 1e-9, "{y}: {x:?}");
+                }
+            }
+        }
+    }
+
+    /// A plane `1e-7` over the touch of `z = 0.02 x y`: the cut `x y = 5e-6` turns off before the
+    /// touch and passes it by `sqrt(2 * 5e-6) = 3.2e-3`, but the plane moved by what stands between
+    /// them there leaves the line `x = 0`, which has the touch on it. The end `(1e-4, 0)` of the
+    /// other line has the same standoff, and is not joined.
+    #[test]
+    fn a_close_over_a_standoff_asks_the_cut_without_it() {
+        let p = Point3::new;
+        let (f, high) = ([-0.02, 0.02], 1e-7);
+        let from = p(high / (0.02 * 0.1), 0.1, high);
+        for (x, joined) in [(0.0, true), (1e-4, false)] {
+            let end = p(x, 0.0, 0.5 * high);
+            for ends in [[from, end], [end, from]] {
+                let got = over_flat_at(&f, high, ends, None);
+                assert_eq!(got.is_ok(), joined, "{x} {ends:?}: {got:?}");
+            }
+        }
+    }
+
+    /// Over a fin the cut is asked for the fin's far end, not for the rib's: on `z = 0.02 x y` the
+    /// cut along `x = 0` comes to the origin, so an end at `(1e-4, 0)` is joined over a fin that
+    /// reaches from it to there, and over none that ends elsewhere.
+    #[test]
+    fn a_close_over_a_fin_comes_ashore_at_its_far_end() {
+        let p = Point3::new;
+        let ends = [p(0.0, 0.1, 0.0), p(1e-4, 0.0, 0.0)];
+        for (to, joined) in [(-1e-4, true), (-2e-4, false), (1e-4, false)] {
+            let fin = Some(Vec3::new(to, 0.0, 0.0));
+            let got = over_flat_at(&[-0.02, 0.02], 0.0, ends, fin);
+            assert_eq!(got.is_ok(), joined, "{to}: {got:?}");
+        }
     }
 
     /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`
