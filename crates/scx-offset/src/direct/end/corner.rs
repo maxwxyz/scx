@@ -16,7 +16,7 @@
 
 use super::flat::support::Wall;
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
-use super::{capped, edge_top, flat, scan, section, without};
+use super::{capped, edge_top, flat, heights, scan, section, without};
 use crate::breakthrough::Read;
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
@@ -25,9 +25,12 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, RegionId, Use, UvSide, V
 use scx_curve::Curve;
 use scx_local::{Motion, TANGENT_ANGLE};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Cylinder;
 
 use std::f64::consts::{PI, TAU};
@@ -75,9 +78,15 @@ fn edges<'a>(b: &'a Brep, lumps: &'a BTreeSet<RegionId>) -> impl Iterator<Item =
         .flat_map(|f| f.uses().map(Use::edge))
 }
 
+/// Whether `curve` is straight, also one written as a net.
+fn straight(curve: &Curve) -> bool {
+    curve.as_line().is_some()
+}
+
 /// The cylinder that every circle on the rim of the net `f` is of, or where it
-/// has none every ellipse, where the net is an outer wall about it. None for any
-/// other net, one that tapers too.
+/// has none every ellipse, or where its rims are written as nets too the net by
+/// its points, where the net is an outer wall about it. None for any other net,
+/// one that tapers too.
 fn rims(b: &Brep, f: Face<'_>, zone: f64) -> Option<(Frame, f64)> {
     let mut round: Vec<(Frame, f64)> = Vec::new();
     let mut oblique = Vec::new();
@@ -92,12 +101,14 @@ fn rims(b: &Brep, f: Face<'_>, zone: f64) -> Option<(Frame, f64)> {
                 curve: Curve::Ellipse(k),
                 ..
             } => oblique.push(k),
-            EdgeShape::Curve {
-                curve: Curve::Line(l),
-                ..
-            } => along = Some(l.direction()),
-            _ => {}
+            EdgeShape::Curve { curve, .. } => {
+                along = curve.as_line().map(|l| l.direction()).or(along);
+            }
+            EdgeShape::Collapsed => {}
         }
+    }
+    if round.is_empty() && (oblique.is_empty() || along.is_none()) {
+        round.push(by_points(f, zone)?);
     }
     if round.is_empty() {
         // An ellipse lies on two cylinders, leaning each way from it along its
@@ -133,6 +144,119 @@ fn rims(b: &Brep, f: Face<'_>, zone: f64) -> Option<(Frame, f64)> {
     let out = f.surface().point(uv) - at.origin();
     let out = out - z * out.dot(z);
     (beside(n, z) && n.dot(out) > 0.).then_some((at, r))
+}
+
+/// The cylinder that a few points and normals of the net `f` are of. It proves
+/// nothing of the net between them: a wall read so is refused or left as it is,
+/// unless `flat::net` proves it to be that cylinder.
+fn by_points(f: Face<'_>, zone: f64) -> Option<(Frame, f64)> {
+    const AT: [f64; 4] = [0.03, 0.31, 0.64, 0.97];
+    let uv = f.uv_box()?;
+    let (low, size) = (uv.min(), uv.max() - uv.min());
+    let mut seen = Vec::new();
+    for i in AT {
+        for j in AT {
+            let at = Point2::new(low.x + i * size.x, low.y + j * size.y);
+            let n = f.surface().normal(at, [Approach::Above; 2])?.as_vec();
+            seen.push((f.surface().point(at), n));
+        }
+    }
+    // The two that turn the most from each other tell the axis best.
+    let mut most = (0., None);
+    for (i, a) in seen.iter().enumerate() {
+        for c in seen.iter().take(i) {
+            let turned = a.1.cross(c.1).length();
+            if turned > most.0 {
+                most = (turned, Some((*a, *c)));
+            }
+        }
+    }
+    let ((p, n), (q, m)) = most.1?;
+    if most.0 <= TANGENT_ANGLE {
+        return None;
+    }
+    // Both normals pass the axis at one distance, the same way.
+    let (z, apart) = (n.cross(m), n - m);
+    let r = (p - q).dot(apart) / apart.dot(apart);
+    let at = Frame::new(p - n * r, z, n)?;
+    let (o, z, r) = (at.origin(), at.z().as_vec(), r.abs());
+    seen.iter()
+        .all(|(p, _)| (z.cross(*p - o).length() - r).abs() <= zone)
+        .then_some((at, r))
+}
+
+/// How far a rim goes about the axis of a wall.
+struct Rim {
+    /// Where the arc that holds all of it starts, and how long that arc is.
+    arc: (f64, f64),
+    /// How far apart its two ends are, the way it goes.
+    turn: f64,
+}
+
+/// The rim `curve` of a patch of `round` over `interval`; None where it is no
+/// rim of it, or how it goes about the axis cannot be told.
+fn rim(curve: &Curve, interval: Extent1d, round: &Round, zone: f64) -> Option<Rim> {
+    let (o, z) = (round.at.origin(), round.at.z().as_vec());
+    let [x, y] = [round.at.x(), round.at.y()].map(scx_num::math::UnitVec3::as_vec);
+    let (n, sense) = match curve {
+        Curve::Nurbs(n) => return net_rim(n, interval, round),
+        _ if !on_rim(curve, round, zone) => return None,
+        Curve::Circle(k) => (k.frame().z(), k.sense()),
+        Curve::Ellipse(k) => (k.frame().z(), k.sense()),
+        _ => return None,
+    };
+    let ahead = n.as_vec().dot(z) * sense.sign() > 0.;
+    let from = curve.point(if ahead {
+        interval.min()
+    } else {
+        interval.max()
+    }) - o;
+    let from = scx_num::fmath::atan2(from.dot(y), from.dot(x));
+    let turn = interval.length();
+    Some(Rim {
+        arc: (from, turn),
+        turn,
+    })
+}
+
+/// `rim` of a NURBS curve, from its control points. Each Bezier span lies among
+/// its own: where those stand on one side of the axis it cannot go round it, so
+/// the angles of the spans follow each other. How far the rim is from the
+/// axis is not asked.
+fn net_rim(n: &NurbsCurve<3>, interval: Extent1d, round: &Round) -> Option<Rim> {
+    let o = round.at.origin();
+    let [x, y] = [round.at.x(), round.at.y()].map(scx_num::math::UnitVec3::as_vec);
+    let mut ends: Option<(f64, f64)> = None;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for span in scx_nurbs::bezier::bezier_spans(&n.trimmed(interval).ok()?)? {
+        let mut points = Vec::new();
+        for (p, w) in span {
+            if w <= 0. {
+                return None;
+            }
+            let v = Point3::new(p[0] / w, p[1] / w, p[2] / w) - o;
+            points.push(scx_num::fmath::atan2(v.dot(y), v.dot(x)));
+        }
+        let (&first, &last) = (points.first()?, points.last()?);
+        // Angles from the middle of the two ends, the short way.
+        let short = |t: f64| (t + PI).rem_euclid(TAU) - PI;
+        let mid = first + 0.5 * short(last - first);
+        let from = ends.map_or(first, |e| e.1);
+        let base = from - short(first - mid);
+        for t in points {
+            let t = short(t - mid);
+            if t.abs() >= 0.5 * PI {
+                return None;
+            }
+            (low, high) = (low.min(base + t), high.max(base + t));
+        }
+        ends = Some((ends.map_or(from, |e| e.0), base + short(last - mid)));
+    }
+    let (from, to) = ends?;
+    Some(Rim {
+        arc: (low, high - low),
+        turn: (to - from).abs(),
+    })
 }
 
 /// Whether the arc `curve` is a rim of `round`: a circle or an ellipse of its
@@ -252,11 +376,11 @@ fn run<'a>(b: &Brep, e: Edge<'a>, tick: &mut dyn FnMut() -> Option<()>) -> Optio
         id: e.id(),
         ends: [e.start(), e.end()],
     };
-    let EdgeShape::Curve {
-        curve: Curve::Line(line),
-        ..
-    } = e.shape()
-    else {
+    let line = match e.shape() {
+        EdgeShape::Curve { curve, .. } => curve.as_line(),
+        EdgeShape::Collapsed => None,
+    };
+    let Some(line) = line else {
         return Some(out);
     };
     let zone = b.resolution().zone().mm();
@@ -285,10 +409,7 @@ fn run<'a>(b: &Brep, e: Edge<'a>, tick: &mut dyn FnMut() -> Option<()>) -> Optio
             };
             let on_line = matches!(
                 next.shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
+                EdgeShape::Curve { curve, .. } if straight(curve)
             ) && along.cross(far.point() - o).length() <= zone * along.length()
                 && (far.point() - at.point()).dot(at.point() - from.point()) > 0.;
             if !on_line || between(next) != faces {
@@ -347,8 +468,6 @@ fn by_rims(
         _ => {}
     }
     let zone = b.resolution().zone().mm();
-    let (o, z) = (round.at.origin(), round.at.z().as_vec());
-    let [x, y] = [round.at.x(), round.at.y()].map(scx_num::math::UnitVec3::as_vec);
     let mut arcs = Vec::new();
     for &id in &round.patches {
         for u in b.face(id)?.uses() {
@@ -356,22 +475,12 @@ fn by_rims(
             let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
                 return None;
             };
-            let (n, sense) = match curve {
-                Curve::Line(_) => continue,
-                _ if !on_rim(curve, round, zone) => return None,
-                Curve::Circle(k) => (k.frame().z(), k.sense()),
-                Curve::Ellipse(k) => (k.frame().z(), k.sense()),
-                _ => return None,
-            };
-            let ahead = n.as_vec().dot(z) * sense.sign() > 0.;
-            let from = curve.point(if ahead {
-                interval.min()
-            } else {
-                interval.max()
-            }) - o;
+            if straight(curve) {
+                continue;
+            }
+            let Rim { arc, .. } = rim(curve, *interval, round, zone)?;
             let pad = about(4. * zone, round.r);
-            let from = scx_num::fmath::atan2(from.dot(y), from.dot(x)) - pad;
-            arcs.push((from, interval.length() + 2. * pad));
+            arcs.push((arc.0 - pad, arc.1 + 2. * pad));
         }
     }
     (union(arcs) <= PI).then_some(false)
@@ -411,10 +520,7 @@ fn on_the_end(
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return None;
             };
-            if !on_rim(curve, round, zone) {
-                return None;
-            }
-            sum += interval.length();
+            sum += rim(curve, *interval, round, zone)?.turn;
         } else {
             let (_, n) = outward_plane(b.face(other)?)?;
             if !beside(n, round.at.z().as_vec()) {
@@ -551,7 +657,7 @@ fn held(
         let on_wall = |d: f64| (d - r).abs() <= 4. * zone;
         let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
         let (from, long, off) = match curve {
-            Curve::Line(_) if [p, q].iter().all(|&p| on_wall(z.cross(p - o).length())) => {
+            _ if straight(curve) && [p, q].iter().all(|&p| on_wall(z.cross(p - o).length())) => {
                 let on = (angle(q) - angle(p) + PI).rem_euclid(TAU) - PI;
                 (if on < 0. { q } else { p }, on.abs(), 0.)
             }
@@ -602,7 +708,7 @@ fn near(e: Edge<'_>, reach: f64, r: f64, (s, z): (Point3, Vec3), zone: f64) -> O
     let (lo, hi) = if let Some(range) = range {
         range
     } else {
-        let [lo, hi] = e.curve_box()?.span_along(s, z);
+        let [lo, hi] = heights(e, s, z)?;
         (lo, hi)
     };
     Some(lo <= slab && hi >= -slab)
@@ -750,10 +856,7 @@ fn stretches(
         tick()?;
         // A straight one is read between the vertices, wherever they are.
         let far = match e.shape() {
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            } => run
+            EdgeShape::Curve { curve, .. } if straight(curve) => run
                 .ends
                 .map(|v| v.accuracy().map_or(0., |a| a.acc.length().mm())),
             _ => [0.; 2],
@@ -847,7 +950,7 @@ fn passes_of(
     };
     let up = |p: Point3| (p - s).dot(z);
     match curve {
-        Curve::Line(_) => {
+        _ if straight(curve) => {
             let (h, k) = (up(a), up(b));
             if h.min(k) > zone || h.max(k) < -zone {
                 return Some(Vec::new());
@@ -892,7 +995,7 @@ fn passes_of(
             Some(out)
         }
         _ => {
-            let [lo, hi] = e.curve_box()?.span_along(s, z);
+            let [lo, hi] = heights(e, s, z)?;
             (lo > zone || hi < -zone).then(Vec::new)
         }
     }
@@ -1421,7 +1524,7 @@ mod tests {
                 .unwrap()
                 .id();
             let line = scx_curve::Line::new(foot, Vec3::Z).unwrap();
-            let ivl = scx_num::extent1d::Extent1d::new(-9., 9.).unwrap();
+            let ivl = Extent1d::new(-9., 9.).unwrap();
             let cut = scx_boolean::Cut::over(Curve::Line(line), ivl);
             let split = scx_boolean::imprint_curves(&b, wall, &[cut], cx).unwrap();
             let split = split.done.body;
@@ -1730,7 +1833,7 @@ mod tests {
         knots.extend((0..=512).map(at));
         knots.push(at(512));
         let line = scx_nurbs::KnotVector::new(1, knots).unwrap();
-        let image = scx_nurbs::NurbsCurve::new(line, points, None).unwrap();
+        let image = NurbsCurve::new(line, points, None).unwrap();
         rim.geom = scx_brep::UseGeom::Pcurve {
             curve: scx_curve::Curve2::Nurbs(std::sync::Arc::new(image)),
             interval,

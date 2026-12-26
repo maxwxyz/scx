@@ -167707,5 +167707,39 @@ One fault: the reading of flats that part took bodies of one lump only, and any 
   proof a single flat on nets already asks), written as one, and the edit is the analytic one.
 - **With promotion off, or where that proof fails**, the edit is refused and names the two flats. No net is read as a
   cylinder. Flats that still meet inside the rims, and a plate's corners, keep the local edit.
-- **Not read**: a net whose rims are written as nets too, and one that tapers. These
-  keep the local edit.
+- **Not read**: a net that tapers. It keeps the local edit. A net whose rims are nets too: PF9375 below.
+
+## PF9375 as built (2026-12-26)
+
+A wall written as nets whose rims are NURBS curves too, as in a body that is all nets: no circle or ellipse says which
+cylinder it is, so the local edit was kept, silently.
+- **Which cylinder**: taken from sixteen points and normals of the net (`by_points`). That is a guess: with promotion on
+  the net is proved to be it before anything is built on it (`flat::net::read`), and otherwise the edit is refused.
+- **How far a rim goes** about the axis is read from its control points (`net_rim`): the points of each Bezier span are
+  within an open half-plane about the axis, so the angles of its ends follow each other. None where they are not.
+- **Straight edges** written as nets of degree 1 are read as the lines they are.
+- **Height of a net edge** over a plane is enclosed by itself (`end::net_heights`): its stored points, weighted, are put
+  on the height and rounded outward before they are cut to the edge, since they may stand far from it. Its box in the
+  axes of space is far higher where the bar is turned, and the edit was refused there.
+- solidcore, the bar turned to nets by its own `turn_to_nurbs`: the wrong 6340.199726 at 0.7, as on the analytic bar.
+- **Not read**: flats written as nets. Such a body keeps the local edit, silently.
+
+## PF9376 as built (2026-12-26)
+
+Replace Face runs a kept net on past its face. Round an axis each side went half of the turn left open, so the two sides
+met, about 2e-5 mm from each other: the record at fault was that net, not the face, whose volume was right. The Full
+check names it `SidesOverlap`. `scx_surface::extend_short_of_itself` now holds each side back from half way by an angle: the
+length the check tells two sides apart by and the net's own distance off its surface, over the greatest distance from
+the axis of the net's corners on the face. It is no least length: the gap shrinks with the distance from the axis, toward a cone's
+narrow end below that length.
+solidcore refuses both edits on the bar turned to nets (`ReachUncertified`).
+
+## PF9495 as built (2026-12-26)
+
+A block on a log of radius 20, every face a net: Offset Face of the end by +2 or of the side by -2 or -4 gave the right
+volume and a body the Full check named `SidesOverlap`. The kept net, 304.48 degrees on the face, had been run on to
+360.00004 degrees. PF9376's angle cures it (359.9998), with no change of its own; PF9495 adds the tests. The narrow end of
+a cone's net, where the sides come nearer than the check's length, is not named by it: only a run along both sides is,
+over 1,152 nets with the parameters either way round and with a knot line near that end (472 were named before).
+Of 3,538 moves beside logs, cones, a ring and a ball on nets, 372 unclean bodies are clean, no right one is lost and 428
+stay refused. solidcore builds the log's 24 offsets right, on solids and on nets.
