@@ -414,7 +414,7 @@ fn the_links_of_the_nist_files_find_their_records() {
                     matches!(
                         (l.to, record),
                         (LinkTo::Dimension, Record::Dimension(_))
-                            | (LinkTo::Tolerance, Record::Tolerance(_))
+                            | (LinkTo::Tolerance, Record::Tolerance(_) | Record::Overall(_))
                             | (LinkTo::Datum, Record::Datum(_))
                             | (LinkTo::DatumTarget, Record::Target(_))
                     ),
