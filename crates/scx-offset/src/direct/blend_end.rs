@@ -46,6 +46,19 @@ fn circle(e: Edge<'_>) -> Option<(&Circle, f64)> {
     }
 }
 
+/// Whether a cylinder's face has the material within the cylinder, as a
+/// bar has, or round it, as a bore. Neither the way its chart runs nor
+/// which side is its front matters. `None` for another surface, and where
+/// not just one side is solid.
+fn holds(f: Face<'_>) -> Option<bool> {
+    let Surface::Cylinder(c) = f.surface() else {
+        return None;
+    };
+    let solid = |side| f.shell(side).region().is_solid();
+    let back = solid(FaceSide::Back);
+    (back != solid(FaceSide::Front)).then_some(back == (c.sense() == Sense::Forward))
+}
+
 /// The arc between `host` and the blend that leaves `from`, not back
 /// along `last`, and the blend's face there.
 fn rail<'a>(
@@ -232,13 +245,12 @@ pub(super) fn plan(
     }
     // Another face of the cylinder with the material on the same side, as
     // the bar's far side, is a limit of the strip and never cuts into it.
-    let inside = |g: Face<'_>| g.shell(FaceSide::Back).region().is_solid();
+    let held = holds(post)?;
     let mut local = vec![f.id(), cap.id(), wall.id()];
     let bx = b.bounding_box()?;
     for g in b.faces() {
         visit()?;
-        if matches!(g.surface(), Surface::Cylinder(_))
-            && inside(g) == inside(post)
+        if holds(g) == Some(held)
             && scx_surface::same_surface(g.surface(), post.surface(), &bx, b.resolution())
         {
             local.push(g.id());
@@ -291,4 +303,86 @@ pub(super) fn plan(
         ],
         local,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_brep::{Document, op::PlainCx};
+    use scx_nurbs_surface::ParamAxis;
+
+    /// `b` with the face `f` recorded the other way round: its chart
+    /// reversed, its sides swapped.
+    fn turned_over(b: &Brep, f: FaceId, doc: Document) -> Brep {
+        let mut d = b.edit();
+        d.edit_face(f, |r| {
+            r.surface = r.surface.reversed(ParamAxis::V).0;
+            r.sides.swap(0, 1);
+            for l in &mut r.loops {
+                l.uses.reverse();
+                for u in &mut l.uses {
+                    u.sense = match u.sense {
+                        Sense::Forward => Sense::Reversed,
+                        Sense::Reversed => Sense::Forward,
+                    };
+                }
+            }
+        })
+        .unwrap();
+        d.write_pcurves(f, &doc).unwrap();
+        d.finish_checking_all(&doc).unwrap().0
+    }
+
+    /// Which side is solid and the chart's sense name the side of the
+    /// material together, neither one alone.
+    #[test]
+    fn a_cylinders_material_side_is_read_whatever_its_record() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mm = Length::from_mm;
+        let on = Frame::new(Point3::new(0., 0., -1.), Vec3::Z, Vec3::X).unwrap();
+        let bar = scx_make::cylinder(&on, mm(2.), mm(9.), cx).unwrap().body;
+        let corner = Frame::new(Point3::new(-5., -5., 0.), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&corner, [mm(10.), mm(10.), mm(3.)], cx)
+            .unwrap()
+            .body;
+        let bored = scx_boolean::boolean(&block, &bar, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let round = |b: &Brep| {
+            let mut faces = b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+            faces.next().unwrap().id()
+        };
+        let record = |b: &Brep| {
+            let f = b.face(round(b)).unwrap();
+            let Surface::Cylinder(c) = f.surface() else {
+                unreachable!()
+            };
+            (c.sense(), f.shell(FaceSide::Back).region().is_solid())
+        };
+        let mut seen = Vec::new();
+        for (b, within) in [(&bar, true), (&bored, false)] {
+            let other = turned_over(b, round(b), doc);
+            for b in [b, &other] {
+                assert_eq!(holds(b.face(round(b)).unwrap()), Some(within));
+                seen.push(record(b));
+            }
+        }
+        // All four records occur: with the back solid in both, the bar's
+        // sense and the bore's differ.
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for back in [false, true] {
+                assert!(seen.contains(&(sense, back)), "{seen:?}");
+            }
+        }
+        let flat = bar
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap();
+        assert_eq!(holds(flat), None);
+    }
 }
