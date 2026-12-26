@@ -34,6 +34,11 @@ impl Flank {
         self.radius - self.fall * h
     }
 
+    /// The sine of the wall's lean to its axis.
+    pub(super) fn sine(&self) -> f64 {
+        self.lean()[1]
+    }
+
     /// The cosine and the sine of the wall's lean to its axis.
     fn lean(&self) -> [f64; 2] {
         let cos = 1.0 / (1.0 + self.fall * self.fall).sqrt();
@@ -150,7 +155,7 @@ impl Track {
 
     /// The sine of the lean of side `i`'s wall.
     fn sine(&self, i: usize) -> f64 {
-        self.flanks.get(i).map_or(f64::NAN, |f| f.lean()[1])
+        self.flanks.get(i).map_or(f64::NAN, Flank::sine)
     }
 
     /// The radius the path turns with at the saddle, in the plane its centre moves in there.

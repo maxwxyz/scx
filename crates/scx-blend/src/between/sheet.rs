@@ -26,8 +26,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{Blend, NetError, NetFit, Section, Side, Size, Support};
 use scx_surface::{
-    BlendSurface, Cone, Cylinder, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface,
-    fit_pcurve,
+    BlendSurface, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
 };
 
 use super::BetweenError;
@@ -118,6 +117,9 @@ pub(super) struct Filling {
 /// What a filling is made in.
 pub(super) struct Shop<'a> {
     pub(super) seat: &'a Seat,
+    /// The two walls' surfaces, each with its normal away from its axis and its seam away from
+    /// the gap: the body's own but for the seam, so that the union reads them as the same.
+    pub(super) walls: &'a [Surface; 2],
     pub(super) doc: Document,
     pub(super) budget: &'a mut Budget,
     pub(super) stop: &'a Stop,
@@ -273,7 +275,11 @@ pub(super) fn filling(
                 let p = rounds.level_point(half, 1.0 - 2.0 * t, levels[l])?;
                 Some(shop.at(p))
             };
-            let curve = through(&across, unit, shop.fine())?;
+            let [Some(a), Some(b)] = [0, 1].map(|i| along_wall(shop, rounds, (half, i), levels[l]))
+            else {
+                return Err(lost());
+            };
+            let curve = through(&across, unit, shop.fine(), [a, b])?;
             let ends = [corner(l, half, 0)?, corner(l, half, 1)?];
             out.push((parts.edge(curve, unit, ends), half));
         }
@@ -291,7 +297,12 @@ pub(super) fn filling(
                 };
                 Some(shop.at(track.station(Run::Over, p)?.on_arc(s)))
             };
-            let curve = through(&along, over, shop.fine())?;
+            let [Some(a), Some(b)] =
+                [1, 0].map(|half| along_wall(shop, rounds, (half, i), levels[1]))
+            else {
+                return Err(lost());
+            };
+            let curve = through(&along, over, shop.fine(), [a, b])?;
             let ends = [corner(1, 1, i)?, corner(1, 0, i)?];
             high.push((parts.edge(curve, over, ends), i));
         }
@@ -323,7 +334,7 @@ pub(super) fn filling(
     }
     // the walls: the filling is outside them
     for i in 0..2 {
-        let surface = wall(shop.seat, rounds, i, levels[0]).ok_or_else(lost)?;
+        let surface = shop.walls[i].clone();
         let mut edges = vec![arc(0, i)?];
         edges.extend(all(&rails[i]));
         if rounds.cut(i) {
@@ -501,24 +512,21 @@ fn row(v: f64) -> Option<Curve2> {
         .map(Curve2::Line)
 }
 
-/// The wall of side `i` as a surface of the filling: seated in the seat, its normal away from
-/// the axis, its seam on the side away from the gap and its `v` from the height `z`.
-fn wall(seat: &Seat, rounds: &Rounds, i: usize, z: f64) -> Option<Surface> {
-    let (track, _) = rounds.of(0);
-    let flank = track.flanks.get(i)?;
-    let (x, away) = if i == 0 {
-        (0.0, -seat.x)
-    } else {
-        (track.apart, seat.x)
+/// Where `p` lies on a cylinder or cone, its `u` within the first turn.
+fn on_wall(surface: &Surface, p: Point3) -> Option<[f64; 2]> {
+    let (frame, per_radian) = match surface {
+        Surface::Cylinder(c) => (c.frame(), c.radius().mm()),
+        Surface::Cone(c) => (c.frame(), 1.0 / core::f64::consts::TAU),
+        _ => return None,
     };
-    let frame = Frame::new(seat.at(Point2::new(x, 0.0), z), seat.z, away)?;
-    let radius = Length::from_mm(flank.at(z));
-    Some(if flank.fall == 0.0 {
-        Surface::Cylinder(Cylinder::new(frame, radius, Sense::Forward).ok()?)
+    let d = p - frame.origin();
+    let t = fmath::atan2(d.dot(frame.y().into()), d.dot(frame.x().into()));
+    let t = if t < 0.0 {
+        t + core::f64::consts::TAU
     } else {
-        let lean = -fmath::atan(flank.fall);
-        Surface::Cone(Cone::new(frame, radius, lean, Sense::Forward).ok()?)
-    })
+        t
+    };
+    Some([t * per_radian, d.dot(frame.z().into())])
 }
 
 /// The circle of side `i`'s wall at the height `z`, and the part of it between the contacts in
@@ -559,15 +567,41 @@ fn circle(
     Some((Curve::Circle(circle), Extent1d::new(turn(from), turn(to))?))
 }
 
-/// The curve through `f` over `over`, refined until it is within `aim` of `f` between the
-/// places it is fitted at.
+/// The direction along the circle of side `i`'s wall at the height `z`, where the round of
+/// `half` leaves it: the round touches the wall, so its own curve at that height starts so.
+fn along_wall(shop: &Shop<'_>, rounds: &Rounds, (half, i): (usize, usize), z: f64) -> Option<Vec3> {
+    let foot = rounds.level_point(half, END[i], z)?;
+    let apart = rounds.of(half).0.apart;
+    let out = Vec2::new(foot.x - if i == 0 { 0.0 } else { apart }, foot.y).normalized()?;
+    Some(shop.seat.y * out.x - shop.seat.x * out.y)
+}
+
+/// The curve through `f` over `over`, along the lines `ends` at its ends, refined until it is
+/// within `aim` of `f` between the places it is fitted at.
+///
+/// Its ends are where it touches a circle of a wall. Off by an angle `a` there, it would cross
+/// that circle a second time about `2 a` radii farther on, which a Boolean reads as a corner of
+/// its own.
 fn through(
     f: &dyn Fn(f64) -> Option<Point3>,
     over: Extent1d,
     aim: f64,
+    ends: [Vec3; 2],
 ) -> Result<Curve, BetweenError> {
+    let step = (over.max() - over.min()) / 1024.0;
+    // the derivative from five places on the inside, kept to the line
+    let slope = |at: f64, step: f64, line: Vec3| {
+        let from = f(at)?;
+        let mut d = 0.0;
+        for (k, weight) in [48.0, -36.0, 16.0, -3.0].iter().enumerate() {
+            d += weight * (f(at + step * (k as f64 + 1.0))? - from).dot(line);
+        }
+        Some((line * (d / (12.0 * step))).to_array())
+    };
+    let slopes = slope(over.min(), step, ends[0]).zip(slope(over.max(), -step, ends[1]));
     let g = |t: f64| f(t).map(|p| p.to_vec().to_array());
-    fitted(&g, over, aim, None)
+    slopes
+        .and_then(|(a, b)| fitted(&g, over, aim, Some([a, b])))
         .map(|c| Curve::Nurbs(Arc::new(c)))
         .ok_or(BetweenError::Definition)
 }
@@ -640,17 +674,8 @@ fn sheet(
     let spine = fitted(&centre, over, shop.fine(), Some(ends)).ok_or_else(lost)?;
     let mut supports = Vec::with_capacity(2);
     for i in 0..2 {
-        let surface = wall(&seat, rounds, i, levels[0]).ok_or_else(lost)?;
-        let (axis, sign) = if i == 0 {
-            (0.0, -1.0)
-        } else {
-            (track.apart, 1.0)
-        };
-        let contact = |p: f64| {
-            let foot = stations(p)?.feet[i];
-            let t = fmath::atan2(foot.y * sign, (foot.x - axis) * sign) / core::f64::consts::TAU;
-            Some([if t < 0.0 { t + 1.0 } else { t }, foot.z - levels[0]])
-        };
+        let surface = shop.walls[i].clone();
+        let contact = |p: f64| on_wall(&surface, shop.at(stations(p)?.feet[i]));
         let rail = fitted(&contact, over, shop.fine(), None).ok_or_else(lost)?;
         let rail = Curve2::Nurbs(Arc::new(rail));
         supports.push(Support::new(Arc::new(surface), Side::Front, rail));
@@ -675,7 +700,9 @@ fn sheet(
         .map_err(|e| match e {
             NetError::Stopped => BetweenError::Stopped,
             e => BetweenError::Net(Box::new(e)),
-        })?;
+        })?
+        // its certificate asks for far shorter spans than the shape does
+        .coarsened(0.0);
     let Some(bound) = net.bound() else {
         shop.spent()?;
         return Err(lost());

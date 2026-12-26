@@ -84,28 +84,27 @@ pub enum BetweenError {
         ask: usize,
         /// The distance the ball must reach across.
         gap: Length,
-        /// The radius above which rounds on both sides leave material between them.
-        above: Length,
+        /// A radius for this ask that fills the gap, everything else as asked: it was tried in
+        /// this body. `None` where none was found: no size stands clear of the other round,
+        /// something is in the way, or the budget ran out first.
+        fits: Option<Length>,
     },
     /// The ball touches both sides and rolls straight through the gap between them: the round
     /// in front and the one behind cross, and no material stays between them.
     RollsThrough {
         /// The asks of the round in front and of the one behind.
         asks: [usize; 2],
-        /// The radius above which rounds on both sides leave material between them.
-        above: Length,
+        /// The ask of the smaller ball, or of both.
+        ask: usize,
+        /// A radius for that ask that fills the gap, everything else as asked, as
+        /// [`Self::TooSmall`] names one.
+        fits: Option<Length>,
     },
     /// The ball is too large for these walls at the body's resolution: its round is flat to
     /// the zone, or the rounds in front and behind meet again beyond the smaller wall.
     TooLarge {
         /// The ask.
         ask: usize,
-    },
-    /// Two sizes are asked, and the rounds in front and behind run into one round over the
-    /// filling: the walls draw apart upwards, and the ball rolls over from one to the other.
-    OneRound {
-        /// The asks of the round in front and of the one behind.
-        asks: [usize; 2],
     },
     /// The rounds in front and behind cross over the filling and leave a sharp ridge there,
     /// which is not built.
@@ -114,10 +113,10 @@ pub enum BetweenError {
         ask: usize,
         /// The lowest point of the ridge.
         at: Point3,
-        /// The radius up to which the two run into one smooth round, where there is one.
-        smooth: Option<Length>,
-        /// The radius above which they stay apart over the walls' height, where there is one.
-        apart: Option<Length>,
+        /// A radius for this ask that fills the gap without one, everything else as asked, as
+        /// [`Self::TooSmall`] names one: a smaller ball's rounds run smoothly into one, a larger
+        /// one's stay apart.
+        fits: Option<Length>,
     },
     /// The round only just reaches the plane at the filling's upper end, or only just passes it:
     /// what would stay between them is thinner than eight of the body's zones.
@@ -134,7 +133,9 @@ pub enum BetweenError {
         /// The tip.
         at: Point3,
     },
-    /// An edge of a wall reaches into the part of it the filling covers.
+    /// An edge of a wall reaches into the part of it the filling covers, or parts the walls so
+    /// that both stand over more than one stretch of height, as a groove round a boss does:
+    /// the edge that ends the first stretch.
     WallCut {
         /// The edge.
         edge: EdgeId,
@@ -242,7 +243,6 @@ impl BetweenError {
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
             | Self::TooLarge { .. }
-            | Self::OneRound { .. }
             | Self::Grazes { .. }
             | Self::PastTip { .. }
             | Self::RunsOn { .. }
@@ -275,6 +275,17 @@ impl BetweenError {
             CurveError::Stopped => Self::Stopped,
             e => Self::Curve(e),
         }
+    }
+
+    /// A refusal that names a radius, with `size` as the one that fits.
+    pub(super) fn with_fit(mut self, size: Option<Length>) -> Self {
+        if let Self::TooSmall { fits, .. }
+        | Self::RollsThrough { fits, .. }
+        | Self::Ridge { fits, .. } = &mut self
+        {
+            *fits = size;
+        }
+        self
     }
 }
 
@@ -320,43 +331,35 @@ impl fmt::Display for BetweenError {
             ),
             Self::NoBall => write!(f, "no ball of any size touches both sides"),
             Self::Apart => write!(f, "the two sides stand over no common height"),
-            Self::TooSmall { gap, above, .. } => write!(
-                f,
-                "the ball does not reach across the gap of {} mm: the radius must be above {} mm",
-                gap.mm(),
-                above.mm()
-            ),
-            Self::RollsThrough { above, .. } => write!(
-                f,
-                "the ball rolls through the gap and leaves no material in it: the radius must \
-                 be above {} mm",
-                above.mm()
-            ),
+            Self::TooSmall { gap, fits, .. } => {
+                let gap = gap.mm();
+                write!(f, "the ball does not reach across the gap of {gap} mm")?;
+                fits.map_or(Ok(()), |r| write!(f, "; a radius of {} mm builds", r.mm()))
+            }
+            Self::RollsThrough { asks, ask, fits } => {
+                write!(
+                    f,
+                    "the ball rolls through the gap and leaves no material in it"
+                )?;
+                match fits {
+                    None => Ok(()),
+                    Some(r) if asks[0] == asks[1] => {
+                        write!(f, "; a radius of {} mm builds", r.mm())
+                    }
+                    Some(r) => write!(f, "; ask {ask} builds at a radius of {} mm", r.mm()),
+                }
+            }
             Self::TooLarge { .. } => write!(
                 f,
                 "the ball is too large for these sides at the body's resolution"
             ),
-            Self::OneRound { .. } => write!(
-                f,
-                "the rounds in front and behind are one round here: ask it at one size"
-            ),
-            Self::Ridge { smooth, apart, .. } => {
+            Self::Ridge { fits, .. } => {
                 write!(
                     f,
                     "the rounds in front and behind cross and leave a sharp ridge, which is not \
                      built"
                 )?;
-                if let Some(r) = smooth {
-                    write!(
-                        f,
-                        "; up to a radius of {} mm they are one smooth round",
-                        r.mm()
-                    )?;
-                }
-                if let Some(r) = apart {
-                    write!(f, "; above a radius of {} mm they stay apart", r.mm())?;
-                }
-                Ok(())
+                fits.map_or(Ok(()), |r| write!(f, "; a radius of {} mm builds", r.mm()))
             }
             Self::Grazes { .. } => write!(
                 f,
@@ -453,7 +456,6 @@ impl scx_brep::Located for BetweenError {
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
             | Self::TooLarge { .. }
-            | Self::OneRound { .. }
             | Self::FillsMeet { .. }
             | Self::AxesLean { .. }
             | Self::WallsCross

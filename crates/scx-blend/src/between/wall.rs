@@ -548,16 +548,19 @@ pub(super) fn reach(
     zone: f64,
 ) -> Result<Reach, BetweenError> {
     let [a, b] = reads.map(|r| r.stretches(zone));
+    // every stretch counts, one too low to fill as well: none is passed over
     let mut common = Vec::new();
     for s in &a {
         for t in &b {
             let both = [s[0].max(t[0]), s[1].min(t[1])];
-            if both[1] - both[0] > crate::between::LEAST_ZONES * zone {
+            if both[1] - both[0] > zone {
                 common.push(both);
             }
         }
     }
-    let Some(&heights) = common.first() else {
+    let least = crate::between::LEAST_ZONES * zone;
+    let fills = |[lo, hi]: &&[f64; 2]| common.len() > 1 || hi - lo > least;
+    let Some(&heights) = common.first().filter(fills) else {
         // an edge that parts a wall is named before the walls are called apart
         let all = [f64::NEG_INFINITY, f64::INFINITY];
         return Err(reads
