@@ -77,7 +77,8 @@
 //!
 //! These are the decisions of [`super::datum`], made with [`Tolerances`], and there is no fixed
 //! angle: what the tolerance takes as not parallel is not refused as parallel later. A tilt is
-//! read over the [`extent`] of the given points of the references up to the one being seated: of
+//! read from the directions as they are given, or from the exact way between two points, never from
+//! an axis of the frame, and over the [`extent`] of the given points of the references up to the one being seated: of
 //! the two of them that are farthest apart, so that turning the whole list changes no decision
 //! but by rounding. The box round three points would change with the turn. [`three_planes`] keeps
 //! that box, whose diagonal is at most √3 times as long, so right at the tolerance it can find a
@@ -112,7 +113,7 @@ use scx_num::vector3d::{Axis, UnitVec3, Vec3};
 
 use super::datum::{
     DatumError, Line, Result as DatumResult, Tolerances, check_finite, extent, frame, moved,
-    plane_from_axes, plane_from_normal, plane_new, tilt_within, unit_or_no_direction,
+    plane_from_axes, plane_from_normal, tilt_within,
 };
 use place::{Place, TILT_ROUNDING, Way};
 
@@ -420,8 +421,8 @@ struct Seated {
     /// The line the origin may still move along or turn about, as the references give it and not
     /// as the frame's unit axis rounds it: z, or the shift that is left.
     way: Way,
-    /// z as a unit direction, for the tilts: a reference's own to the bit, or the rounded way
-    /// between two points.
+    /// z as a unit direction, for the frame's axes: a reference's own to the bit, or the rounded
+    /// way between two points. No tilt is read from it.
     z: UnitVec3,
     /// Whether z is the way between two points, which no rounding of a direction leaves unsure.
     by_points: bool,
@@ -546,7 +547,8 @@ impl Over<'_> {
     /// Whether a tilt of this sine is none by the tolerance. One past it that is no more than the
     /// rounding of the two directions is not known: the points are given too far apart.
     fn is_none(&self, sine: f64) -> DatumResult<bool> {
-        if tilt_within(sine, self.extent, self.tol) {
+        // none at all is none over any extent, also one past the range of `f64`
+        if sine == 0.0 || tilt_within(sine, self.extent, self.tol) {
             Ok(true)
         } else if self.tol.linear.mm() > 0.0 && sine.abs() <= TILT_ROUNDING {
             Err(DatumError::PlaceLost)
@@ -555,8 +557,9 @@ impl Over<'_> {
         }
     }
 
-    fn parallel(&self, u: UnitVec3, v: UnitVec3) -> DatumResult<bool> {
-        self.is_none(u.cross(*v).length())
+    /// Whether `v` is parallel to `way`.
+    fn parallel(&self, way: &Way, v: UnitVec3) -> DatumResult<bool> {
+        self.is_none(way.sine(v))
     }
 
     /// Whether `v` is square to `way`.
@@ -625,9 +628,11 @@ fn slides(axes: Frame, origin: Place, along: Axis, way: Way) -> DatumResult<Opti
     Ok(Some(Seated { way, ..seated }))
 }
 
-/// Axes with `z` and x along the part of `x` square to it.
-fn axes_toward(z: UnitVec3, x: UnitVec3) -> DatumResult<Frame> {
-    plane_new(Point3::ORIGIN, *z, *x)
+/// Axes with `z`, the unit direction of `way`, and x along the part of `x` square to that way:
+/// taken from the way, since of two directions a rounding apart the unit ones may be the same.
+fn axes_toward(z: UnitVec3, way: &Way, x: UnitVec3) -> DatumResult<Frame> {
+    let x = Way::of(*x).square_to(way).unit();
+    axes_along(z, x.ok_or(DatumError::NoDirection)?)
 }
 
 /// Axes with `z` and `x`, square to each other within rounding.
@@ -640,17 +645,17 @@ fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<O
     let (normal, at) = (first.z, &reference.at);
     match &reference.reference {
         DatumReference::Plane(second) => {
-            if over.parallel(normal, second.z())? {
+            if over.parallel(&first.way, second.z())? {
                 return Ok(None);
             }
-            // y along the line where they meet, so x is the second normal's part in the first plane
-            let y = unit_or_no_direction(normal.cross(*second.z()))?;
-            let x = unit_or_no_direction(y.cross(*normal))?;
+            // x is the second normal's part in the first plane, so y runs along the line where
+            // they meet
+            let axes = axes_toward(normal, &first.way, second.z())?;
             let second = Way::of(*second.z());
             let line = first.way.cross(&second);
             // the way in the first plane straight to that line
             let origin = met(first.origin.crossing(&line.cross(&first.way), at, &second))?;
-            slides(axes_along(normal, x)?, origin, Axis::Y, line)
+            slides(axes, origin, Axis::Y, line)
         }
         DatumReference::Axis(axis) => {
             let way = Way::of(*axis.direction);
@@ -658,14 +663,14 @@ fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<O
                 let on = met(at.crossing(&first.way, &first.origin, &first.way))?;
                 let line = way.square_to(&first.way);
                 let origin = met(on.foot(&line, &first.origin))?;
-                let axes = axes_toward(normal, axis.direction)?;
+                let axes = axes_toward(normal, &first.way, axis.direction)?;
                 return slides(axes, origin, Axis::X, line);
             }
             let origin = met(at.crossing(&way, &first.origin, &first.way))?;
-            if over.parallel(normal, axis.direction)? {
+            if over.parallel(&first.way, axis.direction)? {
                 turns(first.axes, normal, origin)
             } else {
-                fixes(axes_toward(normal, axis.direction)?, origin)
+                fixes(axes_toward(normal, &first.way, axis.direction)?, origin)
             }
         }
         DatumReference::Point(_) => {
@@ -682,22 +687,22 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
         DatumReference::Plane(plane) => {
             let normal = plane.z();
             if over.square(&first.way, normal)? {
-                let axes = axes_toward(z, normal)?;
+                let axes = axes_toward(z, &first.way, normal)?;
                 let origin = first.origin.clone();
                 return slides(axes, origin, Axis::Z, first.way.clone());
             }
             let origin = met(first.origin.crossing(&first.way, at, &Way::of(*normal)))?;
-            if over.parallel(z, normal)? {
-                turns(axes_toward(z, plane.x())?, z, origin)
+            if over.parallel(&first.way, normal)? {
+                turns(axes_toward(z, &first.way, plane.x())?, z, origin)
             } else {
-                fixes(axes_toward(z, normal)?, origin)
+                fixes(axes_toward(z, &first.way, normal)?, origin)
             }
         }
         DatumReference::Axis(second) => {
             let direction = second.direction;
-            if !over.parallel(z, direction)? {
+            if !over.parallel(&first.way, direction)? {
                 let origin = nearest(first, reference, direction)?;
-                return fixes(axes_toward(z, direction)?, origin);
+                return fixes(axes_toward(z, &first.way, direction)?, origin);
             }
             if is_lost(reference.unsure(&first.origin), over.tol) {
                 return Err(DatumError::PlaceLost);
@@ -744,12 +749,12 @@ fn on_point(origin: &Place, reference: &Given, over: &Over<'_>) -> DatumResult<O
         }
         DatumReference::Point(_) => {
             let off = at.from(origin);
-            if off.length() <= over.tol.linear.mm() {
+            check_finite(&[], &[off])?;
+            let Some(z) = past(off, over.tol) else {
                 return Ok(None);
-            }
-            // the unit direction is for the frame and the tilts alone: rounded, it would pass
-            // beside a third point on the line of these two
-            let z = unit_or_no_direction(off)?;
+            };
+            // the unit direction is for the frame alone: rounded, it would pass beside a third
+            // point on the line of these two
             let seated = seat(plane_from_normal(here, *z)?, z, origin.clone(), Free::Turn)?;
             Ok(Some(Seated {
                 way: at.way_from(origin),
@@ -765,9 +770,10 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
     let (origin, z) = (&second.origin, second.z);
     let given = &reference.reference;
     // x along the part of `direction` square to z
-    let by_direction = |direction: UnitVec3| fixes(axes_toward(z, direction)?, origin.clone());
+    let by_direction =
+        |direction: UnitVec3| fixes(axes_toward(z, &second.way, direction)?, origin.clone());
     let x = match given {
-        DatumReference::Plane(plane) if over.parallel(z, plane.z())? => None,
+        DatumReference::Plane(plane) if over.parallel(&second.way, plane.z())? => None,
         DatumReference::Plane(plane) => return by_direction(plane.z()),
         DatumReference::Point(_) => {
             // what is off by z's own rounding at that height
@@ -779,8 +785,8 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
         }
         DatumReference::Axis(third) => {
             let direction = third.direction;
-            let along = over.parallel(z, direction)?;
-            let x = if along || z.dot(*direction).abs() > PLACE_COS {
+            let along = over.parallel(&second.way, direction)?;
+            let x = if along || second.way.cosine(direction).abs() > PLACE_COS {
                 if is_lost(reference.unsure(origin), over.tol) {
                     return Err(DatumError::PlaceLost);
                 }
@@ -814,7 +820,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResul
                 .crossing(&second.way, at, &Way::of(*plane.z())))?
         }
         DatumReference::Axis(axis) => {
-            if over.is_none(second.way.sine(axis.direction))? {
+            if over.parallel(&second.way, axis.direction)? {
                 return Ok(None);
             }
             nearest(second, reference, axis.direction)?
@@ -833,7 +839,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResul
     };
     let axes = match beside(second, place, *direction, &origin, &half)? {
         Some(x) => axes_along(axes.z(), x)?,
-        None => axes_toward(axes.z(), *direction)?,
+        None => axes_toward(axes.z(), &second.way, *direction)?,
     };
     fixes(axes, origin)
 }
@@ -873,10 +879,14 @@ fn beside(
 fn toward(point: &Place, on: &Place, way: &Way, tol: &Tolerances) -> DatumResult<Option<UnitVec3>> {
     let off = point.off(on, way);
     check_finite(&[], &[off])?;
-    if off.length() <= tol.linear.mm() {
-        return Ok(None);
-    }
-    unit_or_no_direction(off).map(Some)
+    Ok(past(off, tol))
+}
+
+/// The unit direction of a finite `off` that is longer than the linear tolerance: with one of 0,
+/// of any that is not 0, however small its squares.
+fn past(off: Vec3, tol: &Tolerances) -> Option<UnitVec3> {
+    let (length, unit) = off.length_and_unit()?;
+    (length > tol.linear.mm()).then_some(unit)
 }
 
 mod place;

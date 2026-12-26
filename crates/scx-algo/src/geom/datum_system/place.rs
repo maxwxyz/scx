@@ -58,22 +58,44 @@ impl Way {
         Vec3::from_array([0, 1, 2].map(|i| self.part(i).quotient(by)))
     }
 
-    /// The cosine of its angle to `v`: 0 only where they are exactly square.
-    pub(super) fn cosine(&self, v: UnitVec3) -> f64 {
-        let one = Expansion::of(1.0);
-        self.dot(&Self::of(*v)).quotient(&one) / self.over(&one).length()
+    /// The sum of its parts' magnitudes: a measure to read it by whatever its size.
+    fn size(&self) -> Expansion {
+        self.0.iter().fold(Expansion::of(0.0), |sum, part| {
+            if part.sign() < 0 {
+                sum.sub(part)
+            } else {
+                sum.add(part)
+            }
+        })
     }
 
-    /// The sine of its angle to `v`: 0 only where they are exactly parallel.
+    /// Its unit direction, for the frame's axes; `None` for one of length 0.
+    pub(super) fn unit(&self) -> Option<UnitVec3> {
+        let (_, unit) = self.over(&self.size()).length_and_unit()?;
+        Some(unit)
+    }
+
+    /// The cosine of its angle to `v`: 0 where they are exactly square.
+    pub(super) fn cosine(&self, v: UnitVec3) -> f64 {
+        let size = self.size();
+        self.dot(&Self::of(*v)).quotient(&size) / length(self.over(&size))
+    }
+
+    /// The sine of its angle to `v`: 0 where they are exactly parallel.
     pub(super) fn sine(&self, v: UnitVec3) -> f64 {
-        let one = Expansion::of(1.0);
-        self.cross(&Self::of(*v)).over(&one).length() / self.over(&one).length()
+        let size = self.size();
+        length(self.cross(&Self::of(*v)).over(&size)) / length(self.over(&size))
     }
 
     #[allow(clippy::indexing_slicing)] // three parts, and every caller counts to three
     fn part(&self, i: usize) -> &Expansion {
         &self.0[i]
     }
+}
+
+/// The length of `v`, however small its squares.
+fn length(v: Vec3) -> f64 {
+    v.length_and_unit().map_or(0.0, |(length, _)| length)
 }
 
 /// A point, exactly: `from / over` from the system's base.

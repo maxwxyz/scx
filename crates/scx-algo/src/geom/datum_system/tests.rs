@@ -4,7 +4,7 @@
 //! counts against the exact rank of the equations are in `tests/datum_system_truth.rs`.
 
 use super::*;
-use crate::geom::datum::three_planes;
+use crate::geom::datum::{plane_new, three_planes, unit_or_no_direction};
 use scx_num::fmath;
 use scx_num::tol::MODEL_SIZE_ESTIMATE;
 use scx_num::{Length, Resolution};
@@ -751,4 +751,87 @@ fn a_third_plane_along_the_line_of_two_fixes_nothing_exactly() {
         }
     }
     assert_eq!(count, 124 * 2);
+}
+
+/// The nonzero triples of whole numbers from 0 to 8.
+fn triples() -> impl Iterator<Item = Vec3> {
+    (0..729)
+        .skip(1)
+        .map(|i| Vec3::from_array([i % 9, i / 9 % 9, i / 81].map(f64::from)))
+}
+
+/// Two points a given unit direction apart, and an axis or a plane with that direction: the same
+/// numbers, so exactly parallel, though z is made unit once more for the frame. A parallel axis
+/// off the line gives x by its place.
+#[test]
+fn a_direction_given_as_a_point_is_parallel_to_itself() {
+    let refused = Err(DatumSystemError::TakesNothing { reference: 2 });
+    for way in triples() {
+        let line = Line::new(Point3::ORIGIN, way).expect("an axis");
+        let d = line.direction;
+        let two = [point(0.0, 0.0, 0.0), DatumReference::Point(d.to_point())];
+        let get = |third| datum_system(&[two[0], two[1], third], &exact());
+        assert_eq!(get(DatumReference::Axis(line)), refused, "{way:?}");
+
+        let frame = plane_from_normal(Point3::ORIGIN, way).expect("a plane");
+        let to = DatumReference::Point(frame.z().to_point());
+        let list = [two[0], to, DatumReference::Plane(frame)];
+        assert_eq!(datum_system(&list, &exact()), refused, "{way:?}");
+
+        let side = way.any_perp();
+        let beside = Line {
+            origin: (*side * 5.0).to_point(),
+            direction: d,
+        };
+        let got = get(DatumReference::Axis(beside)).expect("an axis off the line");
+        assert_eq!(got.left, Motions::NONE, "{way:?}");
+        assert_near(*got.frame.x(), *side, 1e-14);
+    }
+}
+
+/// The unit direction of (1, 2, 6) is a rounding off the way to that point 2^40 times as far:
+/// 3.877e-17, which is 2.7e-4 mm there. That is past the tolerance and no more than rounding, so
+/// it is lost; taken as exact it stops the turn. The unit direction of (1, 2, 7) is not off.
+#[test]
+fn a_rounding_off_a_far_point_is_not_parallel() {
+    let lost = DatumSystemError::Reference {
+        reference: 2,
+        cause: DatumError::PlaceLost,
+    };
+    let refused = DatumSystemError::TakesNothing { reference: 2 };
+    for (way, is_parallel) in [(v(1.0, 2.0, 6.0), false), (v(1.0, 2.0, 7.0), true)] {
+        let far = DatumReference::Point((way * POW_40).to_point());
+        for third in [axis(Point3::ORIGIN, way), plane(Point3::ORIGIN, way)] {
+            let list = [point(0.0, 0.0, 0.0), far, third];
+            if is_parallel {
+                assert_eq!(refusal(&list), refused);
+                assert_eq!(datum_system(&list, &exact()), Err(refused));
+                continue;
+            }
+            assert_eq!(refusal(&list), lost);
+            let got = datum_system(&list, &exact()).expect("the turn is stopped");
+            assert_eq!(got.left, Motions::NONE);
+            assert_eq!(got.taken[2], Motions::of(&[Motion::Turn(Axis::Z)]));
+            assert_near(got.frame.x().dot(way) * X, Vec3::ZERO, 1e-14);
+        }
+    }
+}
+
+/// With a linear tolerance of 0 a way counts however small or large it is, squares and all.
+#[test]
+fn a_way_of_any_size_counts_exactly() {
+    for size in [1e-200, 1e200] {
+        let list = [
+            point(0.0, 0.0, 0.0),
+            point(size, 0.0, 0.0),
+            point(0.0, size, 0.0),
+        ];
+        let got = datum_system(&list, &exact()).expect("three points off one line");
+        assert_eq!(got.left, Motions::NONE, "{size}");
+        assert_near(*got.frame.z(), X, 1e-15);
+        assert_near(*got.frame.x(), Y, 1e-15);
+        let list = [list[0], list[1], axis(Point3::ORIGIN, X)];
+        let refused = DatumSystemError::TakesNothing { reference: 2 };
+        assert_eq!(datum_system(&list, &exact()), Err(refused), "{size}");
+    }
 }
