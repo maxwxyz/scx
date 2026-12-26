@@ -19,6 +19,16 @@ use crate::error::{BodyqDefect, BodyqError, BodyqUnsupported};
 /// The pieces an analytic normal is read from: every analytic kind's is the same on both.
 pub(crate) const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
+/// How far `uv` is to be taken for a place on `face`, to rank the places of one hit
+/// ([`Turns::hits`](scx_surface::Turns::hits)): inside its loops, not settled or on one, outside.
+pub(crate) fn uv_rank(face: Face<'_>, uv: Point2) -> u8 {
+    match face.contains_uv(uv) {
+        Some(UvSide::Inside) => 2,
+        Some(UvSide::Outside) => 0,
+        _ => 1,
+    }
+}
+
 /// The coincidence distance of an entity with accuracy `acc` on `body`, in mm.
 pub(crate) fn coincidence(body: &Brep, acc: Option<Accuracy>) -> f64 {
     coincident(

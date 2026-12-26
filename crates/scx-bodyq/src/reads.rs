@@ -46,7 +46,7 @@ use scx_surface::{Contact, CurveSurfaceHit, Surface, Turns, intersect_curve, rea
 
 use crate::classify::PointClass;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
-use crate::geom::{ABOVE, coincidence, edge_foot, face_foot, recorded, surface_foot};
+use crate::geom::{ABOVE, coincidence, edge_foot, face_foot, recorded, surface_foot, uv_rank};
 use crate::reach::{Near, finite, finite_point, unit3};
 
 fn face_of(body: &Brep, id: FaceId) -> Result<Face<'_>, BodyqError> {
@@ -894,7 +894,7 @@ pub fn face_line_hits(
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face))?;
     let mut out = Vec::new();
-    for h in turns.hits(found) {
+    for h in turns.hits(found, |uv| uv_rank(f, uv)) {
         if let CurveSurfaceHit::Point {
             t,
             uv,

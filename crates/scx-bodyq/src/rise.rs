@@ -58,7 +58,7 @@ use scx_surface::{CurveSurfaceHit, SurfaceJets, Turns, intersect_curve, read_as}
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
-use crate::geom::{ABOVE, coincidence};
+use crate::geom::{ABOVE, coincidence, uv_rank};
 use crate::pick::pick;
 use crate::reach::{finite, finite_point, positive, unit3};
 use crate::reads::face_contains;
@@ -683,7 +683,7 @@ fn ray_rise(
         )
         .map_err(|e| BodyqError::of_surface(e, f.id()))?;
         let mut h = 0.0_f64;
-        for hit in turns.hits(found) {
+        for hit in turns.hits(found, |uv| uv_rank(f, uv)) {
             if let CurveSurfaceHit::Point { t, uv, .. } = hit
                 && t > 0.0
                 && t.is_finite()

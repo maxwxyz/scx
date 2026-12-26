@@ -92,7 +92,9 @@ use scx_surface::{
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::geom::{coincidence, face_foot, offset_distance, recorded, segment_distance, slab};
+use crate::geom::{
+    coincidence, face_foot, offset_distance, recorded, segment_distance, slab, uv_rank,
+};
 use crate::reach::{finite_point, unit3};
 
 mod least;
@@ -662,7 +664,7 @@ fn ray_meets(
     let se = turns.window();
     let (target, _gap) = through_net(body, face, se, budget, stop)?;
     intersect_curve(&curve, &ce, &target, se, body.resolution(), budget, stop)
-        .map(|found| turns.hits(found))
+        .map(|found| turns.hits(found, |uv| uv_rank(face, uv)))
         .map_err(|e| face_error(e, face))
 }
 

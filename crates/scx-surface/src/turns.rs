@@ -79,46 +79,55 @@ impl Turns {
         Point2::new(self.u.to_home(uv.x), self.v.to_home(uv.y))
     }
 
-    /// The hits of a search over [`Turns::window`] as hits of the box asked: each point at its
-    /// turn there (at each, in a box of more than a period), and those of the window outside
-    /// the box left out. An overlap has no uv and is kept as it is, though the box may hold less
-    /// of it.
+    /// The hits of a search over [`Turns::window`] as hits of the box asked, those outside it
+    /// left out. A point the box holds at two turns or more (the ends of a box of about a
+    /// period, a longer box) is one meeting still, given at the place `rank` puts highest, the
+    /// first of equals: a caller that trims the box ranks a place on the face above one off it.
+    /// An overlap has no uv and is kept as it is, though the box may hold less of it.
     #[must_use]
-    pub fn hits(&self, found: Vec<CurveSurfaceHit>) -> Vec<CurveSurfaceHit> {
+    pub fn hits(
+        &self,
+        found: Vec<CurveSurfaceHit>,
+        rank: impl Fn(Point2) -> u8,
+    ) -> Vec<CurveSurfaceHit> {
         if self.u.turned.is_none() && self.v.turned.is_none() {
             return found;
         }
-        let mut out = Vec::with_capacity(found.len());
-        for hit in found {
-            let CurveSurfaceHit::Point {
-                t,
-                uv,
-                point,
-                contact,
-            } = hit
-            else {
-                out.push(hit);
-                continue;
-            };
-            for u in self.u.places(uv.x) {
-                out.extend(self.v.places(uv.y).map(|v| CurveSurfaceHit::Point {
+        found
+            .into_iter()
+            .filter_map(|hit| {
+                let CurveSurfaceHit::Point {
                     t,
-                    uv: Point2::new(u, v),
+                    uv,
                     point,
                     contact,
-                }));
-            }
-        }
-        out
+                } = hit
+                else {
+                    return Some(hit);
+                };
+                let places = self
+                    .u
+                    .places(uv.x)
+                    .flat_map(|u| self.v.places(uv.y).map(move |v| Point2::new(u, v)));
+                let uv = places.min_by_key(|&at| core::cmp::Reverse(rank(at)))?;
+                Some(CurveSurfaceHit::Point {
+                    t,
+                    uv,
+                    point,
+                    contact,
+                })
+            })
+            .collect()
     }
 }
 
 /// How the range `x` is read on a direction `d`; `None` where it cannot be covered.
 ///
-/// An end past the seam by no more than its own rounding ([`slack`], as
-/// [`one_period`](crate::one_period) takes it) is cut there. Nothing is lost by it: the end is
-/// the reach of the face's boundary, so a place of the face past the seam has the boundary
-/// within that rounding of it, and the seam's own places are read.
+/// A box that runs past the seam by anything at all is read over the whole period: the stretch
+/// past it, however short in the parameter, is at the period's other end, and how long it is in
+/// space is not known here. Rounding only ever widens what is read.
+// perf: a face that ends on the seam, its box rounded an ulp past it, is read over the whole
+// period where a part would do.
 fn axis(d: ParamDomain, x: Extent1d) -> Option<Axis> {
     let ParamDomain::Periodic { period, base, .. } = d else {
         return Some(Axis {
@@ -136,14 +145,13 @@ fn axis(d: ParamDomain, x: Extent1d) -> Option<Axis> {
     if x.length() > MOST * period || far * f64::EPSILON * 1e6 > period {
         return None;
     }
-    // In one turn the same stretch at home will do, else the whole period.
+    // In one turn, clear of the seam by more than moving it rounds, the same stretch at home will
+    // do, read that much wider; else the whole period.
     let slack = slack(x, period);
-    let turn = ((x.min() + slack - base) / period).floor() * period;
-    let (lo, hi) = (x.min() - turn, x.max() - turn);
-    let home = if hi <= base + period + slack {
-        // Moved ends are rounded: the stretch is read that much wider.
-        let wide = if turn == 0.0 { 0.0 } else { slack };
-        Extent1d::new((lo - wide).max(base), (hi + wide).min(base + period))?
+    let turn = ((x.min() - base) / period).floor() * period;
+    let (lo, hi) = (x.min() - turn - slack, x.max() - turn + slack);
+    let home = if lo >= base && hi <= base + period {
+        Extent1d::new(lo, hi)?
     } else {
         Extent1d::new(base, base + period)?
     };
@@ -159,11 +167,11 @@ fn slack(x: Extent1d, period: f64) -> f64 {
 }
 
 impl Axis {
-    /// The places in the box asked of the place `at` read at home. In a box of a period or less
-    /// one at most: where both ends are the seam, a place on it is given once.
+    /// Every place in the box asked of the place `at` read at home. One within rounding of an end
+    /// is taken for the end.
     fn places(&self, at: f64) -> impl Iterator<Item = f64> {
-        let (first, last, step, ends, once) = match self.turned {
-            None => (0.0, 0.0, 0.0, None, true),
+        let (first, last, step, ends) = match self.turned {
+            None => (0.0, 0.0, 0.0, None),
             Some((x, period)) => {
                 let s = slack(x, period);
                 (
@@ -171,11 +179,9 @@ impl Axis {
                     ((x.max() + s - at) / period).floor(),
                     period,
                     Some(x),
-                    x.length() <= period + 2.0 * s,
                 )
             }
         };
-        let last = if once { last.min(first) } else { last };
         core::iter::successors(Some(first), |k| Some(k + 1.0))
             .take_while(move |k| *k <= last)
             .map(move |k| {
@@ -196,9 +202,12 @@ impl Axis {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
+
+    use scx_num::vector3d::Point3;
 
     use super::*;
+    use crate::intersect::Contact;
 
     fn at(lo: f64, hi: f64) -> Option<Axis> {
         axis(
@@ -207,44 +216,79 @@ mod tests {
         )
     }
 
-    /// Every place of a box that runs across the seam is read, by however little it does.
+    /// Every place of a box that runs across the seam is read, by however little it does: its
+    /// place at home is in the window, and is moved back to it.
     #[test]
     fn a_box_across_the_seam_is_read_whole() {
+        // 2^-48, 2^31 and 2^-17
+        let (tiny, high, step) = (
+            3.552_713_678_800_501e-15,
+            2_147_483_648.0,
+            7.629_394_531_25e-6,
+        );
         for (lo, hi) in [
             (-0.88, 1e-10),
             (-1e-10, 0.88),
             (-1e-13, 0.5),
             (0.5, 1.0 + 1e-13),
+            (-tiny, 0.5),
+            (0.5, 1.0 + tiny),
+            (-tiny, 1.0),
+            (0.0, 1.0 + tiny),
+            (-1e-16, 0.5),
+            (high - step, high + 0.5),
+            (high - 0.5, high + step),
             (0.5, 1.5),
             (-0.25, 2.5),
         ] {
             let a = at(lo, hi).unwrap();
             assert_eq!((a.home.min(), a.home.max()), (0.0, 1.0), "{lo} {hi}");
-            for k in 0..=100 {
-                let x = lo + (hi - lo) * f64::from(k) / 100.0;
+            let s = slack(Extent1d::new(lo, hi).unwrap(), 1.0);
+            let ends = [lo * 0.5, lo + step * 0.5, hi - step * 0.5, hi - tiny * 0.5];
+            let across = (0..=100).map(|k| lo + (hi - lo) * f64::from(k) / 100.0);
+            for x in across.chain(ends).filter(|x| (lo..=hi).contains(x)) {
                 let home = a.to_home(x);
                 assert!((0.0..=1.0).contains(&home), "{lo} {hi}: {x} at {home}");
-                let near = |y: f64| {
-                    let d = (y - x).abs();
-                    // a place on the seam is given once, at either end
-                    d < 1e-12 || (hi - lo <= 1.0 + 1e-12 && (d - 1.0).abs() < 1e-12)
-                };
-                assert!(a.places(home).any(near), "{lo} {hi}: {x}");
+                // The same place of the surface, not the window's nearer end.
+                let off = (x - home).rem_euclid(1.0);
+                assert!(off.min(1.0 - off) <= s, "{lo} {hi}: {x} at {home}");
+                assert!(a.places(home).any(|y| (y - x).abs() <= s), "{lo} {hi}: {x}");
             }
         }
     }
 
-    /// An end the box's rounding puts past the seam does not make it a whole period.
+    /// A stretch past the seam shorter than the rounding is at the period's other end, not at
+    /// the end of the box; and a hit held at both ends of a box is one hit, at the place the
+    /// caller ranks highest.
     #[test]
-    fn a_box_rounded_past_the_seam_is_cut_there() {
-        for (lo, hi, want) in [
-            (-1e-16, 0.5, (0.0, 0.5)),
-            (0.5, 1.0 + 4e-16, (0.5, 1.0)),
-            (-2e-300, 1.0 + 4e-16, (0.0, 1.0)),
-        ] {
-            let a = at(lo, hi).unwrap();
-            assert_eq!((a.home.min(), a.home.max()), want);
-            assert_eq!(a.places(a.home.min()).count(), 1);
+    fn a_hit_at_both_ends_of_a_box_is_given_where_it_is_wanted() {
+        let half = 1.776_356_839_400_250_5e-15; // 2^-49
+        let a = at(-2.0 * half, 0.5).unwrap();
+        assert_eq!(a.to_home(-half), 1.0 - half);
+        assert_eq!(a.places(1.0 - half).collect::<Vec<_>>(), [-half]);
+        let u = at(-2.0 * half, 1.0).unwrap();
+        assert_eq!(
+            u.places(1.0 - half).collect::<Vec<_>>(),
+            [-half, 1.0 - half]
+        );
+        let v = at(0.0, 1.0).unwrap();
+        let turns = Turns {
+            window: Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            u,
+            v,
+        };
+        let hit = CurveSurfaceHit::Point {
+            t: 0.0,
+            uv: Point2::new(1.0 - half, 0.5),
+            point: Point3::ORIGIN,
+            contact: Contact::Crossing,
+        };
+        for low in [true, false] {
+            let hits = turns.hits(vec![hit], |uv| u8::from((uv.x < 0.0) == low));
+            let [CurveSurfaceHit::Point { uv, .. }] = hits.as_slice() else {
+                panic!("{hits:?}");
+            };
+            assert_eq!(uv.x < 0.0, low);
         }
     }
 

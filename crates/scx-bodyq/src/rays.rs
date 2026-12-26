@@ -21,7 +21,9 @@ use scx_surface::{
 };
 
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::{ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab};
+use crate::geom::{
+    ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab, uv_rank,
+};
 
 /// The ray directions, tried in this order (72 §12.4 row 2).
 ///
@@ -233,7 +235,7 @@ fn cast_read(
             Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
             Err(e) => return Err(BodyqError::of_surface(e, face.id())),
         };
-        for h in turns.hits(found) {
+        for h in turns.hits(found, |uv| uv_rank(*face, uv)) {
             let hit = match h {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => {
                     let side = face.contains_uv(uv);
