@@ -168242,11 +168242,12 @@ there since PF7705. The solid was right. Three causes, one after the other:
   wall's seam is sampled (`TraceAtSeam`), so its line in the count file and in the approved Sample file is `sampled`. A proof is lost there; row PF9568 is to win it back. No other call of the
   `_progress` suites lost its line, under Prove or Sample.
 - **The end cut on a net.** The joined round of the trough's hole was then refused under Defer from 0.5 to 0.9, and under Sample at 0.9 (`geom_rib_needs_general`). Its rail end stood 8.4e-7 off the flat. The round
-  is tangent to the wall the flat ends on, so its cut grazes that side: the rail crosses the flat 1.4e-7 past its net's side, and the cut left by that side 3.3e-4 short of the rail. `Ctx::rails_meet` reads where each
-  rail, run on along its tangent, meets a net or procedural end surface, and `Ctx::end_box` carries the surface on where that lies past it. One rule for every mode; no second try.
+  is tangent to the wall the flat ends on, so its cut grazes that side: the rail crosses the flat 1.4e-7 past its net's side, and the cut left by that side 3.3e-4 short of the rail. `Ctx::rails_meet` estimates where each
+  rail meets a net or procedural end surface, by its tangent line and the surface's tangent plane at the foot, and `Ctx::end_box` carries the surface on where that lies past it. On a curved end the estimate shows no
+  crossing: it only sizes the search, and the cut must still pass both rail ends. One rule for every mode; no second try.
 - Table on nets (post and hole cut by a trough, seven seam places, ten sizes 0.1 to 1.0, round and held chamfer, three modes; 420 blends, against the base): the 12 refused rounds build, nothing else changes to 1e-8 mm3, none is
   lost, no body has a Full finding (six leave one pair undecided, the same six as on the base), and the three modes give the same faces and refusals throughout.
-- perf, not measured: two feet and two derivatives for each rail end on a net or procedural end surface.
+- perf, not measured: up to four inversions for each rib on a net or procedural end surface, and two more where an estimate is not the rail end.
 - Tests: `split_seam::a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one` (the net round in three modes),
   `trace::joined_run::tests::a_run_already_on_its_next_edge_is_joined_on_the_spine_it_has`.
 ## PF7022 as built (2026-12-24): two chamfers at one level, in a thin lens

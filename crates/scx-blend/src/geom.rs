@@ -11038,15 +11038,19 @@ impl Ctx<'_> {
         Err(general)
     }
 
-    /// Where the rails of the round `surface` (over `re`) that end at `p` meet the bounded end surface
-    /// `fs`, each run on along its own tangent: a rail end stands off `fs` by what its trace is held
-    /// to, and the net's cut by `fs` leaves the net at the rail there, not at `p`. The round is tangent
-    /// to the wall `fs` ends on, so its cut grazes that side, and one that leaves by it short of the
-    /// rail's crossing stops short by the root of the step (row `PF9123`: a rail end 8.4e-7 off a flat
-    /// crosses it 1.4e-7 past its side, and the cut stopped 3.3e-4 short). `p` itself for an
-    /// unbounded `fs`, whose cut runs on, and for a rail that crosses it further off than the rib's reach.
+    /// An estimate of where the rails of the round `surface` (over `re`) that end at `p` meet the bounded
+    /// end surface `fs`: each run on along its own tangent to the tangent plane of `fs` at its foot. On a
+    /// curved `fs` it does not show that the rail crosses the surface there, or at all, so it only sizes
+    /// the box the cut is looked for in, and the cut must still pass both rail ends. A rail end stands off
+    /// `fs` by what its trace is held to, and the net's cut by `fs` leaves the net at the rail there, not
+    /// at `p`. The round is tangent to the wall `fs` ends on, so its cut grazes that side, and one that
+    /// leaves by it short of the rail's crossing stops short by the root of the step (row `PF9123`: a rail
+    /// end 8.4e-7 off a flat crosses it 1.4e-7 past its side, and the cut stopped 3.3e-4 short). `p` itself
+    /// for an unbounded `fs`, whose cut runs on, and for a rail that crosses it further off than the rib's
+    /// reach.
     ///
-    /// perf: PF9123: two feet and two derivatives for each rail end on a net or procedural end surface
+    /// perf: PF9123: up to four inversions for each rib on a net or procedural end surface, and two more in
+    /// [`Self::end_box`] where an estimate is not the rail end
     fn rails_meet(
         &self,
         surface: &Surface,
@@ -11105,7 +11109,7 @@ impl Ctx<'_> {
     /// carried on once, as far as that foot ([`walked`], rows PF8900 and PF9053). Where no such walk is shown,
     /// the foot on the net stands.
     ///
-    /// `met`: where the rails meet the surface itself ([`Self::rails_meet`]). One past the box takes
+    /// `met`: where the rails are estimated to meet the surface ([`Self::rails_meet`]). One past the box takes
     /// the cut there too, with both rail ends in it.
     #[allow(clippy::too_many_arguments)]
     fn end_box(
