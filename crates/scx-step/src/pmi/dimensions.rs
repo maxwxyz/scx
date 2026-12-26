@@ -427,11 +427,11 @@ impl<'a> Reader<'a> {
 
     /// The notes among a dimension's value items, those a `COMPOUND_REPRESENTATION_ITEM` groups
     /// in its place (RP 4.1 §5.3).
-    pub(super) fn notes<'s>(&'s self, items: &'s [Param]) -> impl Iterator<Item = &'s str> {
+    pub(super) fn noted<'s>(&'s self, items: &'s [Param]) -> impl Iterator<Item = &'s str> {
         self.notes_within(items, usize::MAX)
     }
 
-    /// [`Reader::notes`], of each compound those among its first `most` items.
+    /// [`Reader::noted`], of each compound those among its first `most` items.
     fn notes_within<'s>(
         &'s self,
         items: &'s [Param],

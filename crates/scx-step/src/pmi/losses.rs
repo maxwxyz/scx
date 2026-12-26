@@ -856,7 +856,7 @@ impl Reader<'_> {
         } else {
             Vec::new()
         };
-        for note in self.notes(items) {
+        for note in self.noted(items) {
             let kept = match Qualifier::of(note) {
                 Some(q) => held == Some(q),
                 None => kept_text(note).is_some_and(|m| modifiers.contains(&m)),

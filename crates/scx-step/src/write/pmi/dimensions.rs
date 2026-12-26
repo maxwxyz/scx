@@ -320,13 +320,13 @@ impl Out<'_, '_, '_> {
             }
         }
         if let Some(q) = d.qualifier {
-            items.push(self.note(q.word())?);
+            items.push(self.dimensional_note(q.word())?);
         }
         let (modifiers, _) = written_modifiers(d);
         if !modifiers.is_empty() {
             let mut notes = Vec::with_capacity(modifiers.len());
             for m in modifiers {
-                notes.push(self.note(m.words())?);
+                notes.push(self.dimensional_note(m.words())?);
             }
             let notes = Param::typed("LIST_REPRESENTATION_ITEM", refs(&notes));
             items.push(self.add("COMPOUND_REPRESENTATION_ITEM", vec![s("modifiers"), notes])?);
@@ -344,7 +344,7 @@ impl Out<'_, '_, '_> {
         Ok(())
     }
 
-    fn note(&mut self, words: &str) -> R<u64> {
+    fn dimensional_note(&mut self, words: &str) -> R<u64> {
         self.add(
             "DESCRIPTIVE_REPRESENTATION_ITEM",
             vec![s("dimensional note"), s(words)],
