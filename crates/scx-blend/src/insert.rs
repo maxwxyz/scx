@@ -6461,7 +6461,7 @@ fn full_round_in_turns(
         .flat_map(|(_, edges)| edges.iter().copied())
         .filter(|e| !caps.contains(e))
         .collect();
-    let mut rules = turn_rules(&asked_again, None, opts);
+    let mut rules = turn_rules(&asked_again, body, None, opts);
     if !opts.edge_turns.is_empty() {
         let (turn, group) = rules
             .iter()
@@ -6717,7 +6717,7 @@ fn intersect_turns(
     for turn in &passes.turns {
         let edges: Vec<EdgeId> = turn.iter().flat_map(|a| a.edges.clone()).collect();
         let own = BlendOptions {
-            edge_turns: turn_rules(&edges, None, opts),
+            edge_turns: turn_rules(&edges, body, None, opts),
             ..opts.clone()
         };
         let mut pass = cx.metered(budget, |cx| {
@@ -6789,20 +6789,90 @@ pub(crate) fn pieces_of(e: EdgeId, before: &Changes) -> Vec<EdgeId> {
         .collect()
 }
 
+/// What the edits `before` joined the asked edge `e` with (row `PF9400`): an earlier turn moves a
+/// face's seam off the vertex two edges meet at, and makes them one.
+enum Join {
+    /// Nothing.
+    Apart,
+    /// Edges that are all the ask's own to blend: the one edge they are.
+    Whole(EdgeId),
+    /// An edge the ask has no claim on too.
+    Partly,
+}
+
+/// The [`Join`] of `e`, `owned` the edges its ask blends ([`owned_by`]). Read alike whichever of the
+/// joined edges kept its id: the id says nothing of what was asked.
+fn join_of(e: EdgeId, owned: &[EdgeId], before: &Changes) -> Join {
+    let of = |m: &&scx_brep::Merge<EdgeId>| {
+        !m.absorbed.is_empty() && (m.survivor == e || m.absorbed.contains(&e))
+    };
+    match before.edges.merged.iter().find(of) {
+        None => Join::Apart,
+        Some(m) if owned.contains(&m.survivor) && m.absorbed.iter().all(|x| owned.contains(x)) => {
+            Join::Whole(m.survivor)
+        }
+        Some(_) => Join::Partly,
+    }
+}
+
+/// The edges the turn's ask `a`, a part of `asks`, blends on `body` before any turn: its own, and those
+/// the usual rule runs its ask on into across seams' vertices there ([`runs_on_across_seams`]).
+/// That rule takes no edge another ask names, and runs no law on.
+fn owned_by(body: &Brep, asks: &[BlendAsk], a: &BlendAsk) -> Result<Vec<EdgeId>, InsertError> {
+    let mut owned = a.edges.clone();
+    let named = |x: &BlendAsk| a.edges.first().is_some_and(|e| x.edges.contains(e));
+    if let Some(i) = asks.iter().position(named)
+        && let Some(more) = runs_on_across_seams(body, asks)?
+        && let (Some(was), Some(now)) = (asks.get(i), more.get(i))
+    {
+        owned.extend(now.edges.iter().filter(|e| !was.edges.contains(e)));
+    }
+    Ok(owned)
+}
+
+/// The edges the asked edge `e` is after the edits `before`: itself where it is kept, or gone (for the
+/// blend to refuse by name), its pieces ([`pieces_of`]), or the edge it was joined into ([`join_of`]).
+///
+/// # Errors
+///
+/// Where it was joined with an edge its ask does not blend, `e` as an edge that is no more: the
+/// whole would blend what nobody asked, whether or not `e`'s id is the one that was kept.
+fn now_of(e: EdgeId, owned: &[EdgeId], before: &Changes) -> Result<Vec<EdgeId>, InsertError> {
+    let of = match join_of(e, owned, before) {
+        Join::Apart => e,
+        Join::Whole(one) => one,
+        Join::Partly => {
+            let cause = crate::TraceError::NoEdge { edge: e };
+            return Err(InsertError::Plan(PlanError::Trace { ask: 0, cause }));
+        }
+    };
+    let pieces = pieces_of(of, before);
+    Ok(if pieces.is_empty() { vec![of] } else { pieces })
+}
+
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
 /// edge kept is itself, an edge split is its pieces, an edge taken out and made again from it
-/// alone is the edges made, and a chamfer's first face is, for each
+/// alone is the edges made, edges joined are the one edge they are, asked once
+/// ([`now_of`], `owned` the edges `ask` blends), and a chamfer's first face is, for each
 /// edge, the piece of it that edge bounds, so `ask` is one ask for each such piece. An edge or
 /// a first face that is gone is asked as it was, for the blend to refuse by name.
-fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
+///
+/// # Errors
+///
+/// As [`now_of`].
+fn carried(
+    ask: &BlendAsk,
+    owned: &[EdgeId],
+    before: &Changes,
+    at: &Brep,
+) -> Result<Vec<BlendAsk>, InsertError> {
     let mut out: Vec<BlendAsk> = Vec::new();
     let mut pieces: Vec<EdgeId> = Vec::new();
     for &e in &ask.edges {
-        let now = pieces_of(e, before);
-        if now.is_empty() {
-            pieces.push(e);
-        } else {
-            pieces.extend(now);
+        for x in now_of(e, owned, before)? {
+            if !pieces.contains(&x) {
+                pieces.push(x);
+            }
         }
     }
     for &edge in &pieces {
@@ -6827,7 +6897,7 @@ fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
             }),
         }
     }
-    out
+    Ok(out)
 }
 
 /// Row `PF3120`: the rails' meetings ([`crate::touch::meetings`]), searched before the insert
@@ -7468,20 +7538,37 @@ fn in_turns(
         // each blended edge that is not the asked one, with the asked one it is of
         let mut of: Vec<(EdgeId, EdgeId)> = Vec::new();
         for a in turn {
-            let now = match &changes {
-                None => vec![a.clone()],
-                Some(before) => carried(a, before, &at),
-            };
             if matches!(later, Later::Whole)
                 && let Some(before) = &changes
                 && !a.edges.iter().all(|&e| kept_whole(body, e, before, &at))
             {
                 return Ok(None);
             }
-            rules.extend(turn_rules(&a.edges, changes.as_ref(), opts));
+            // perf: PF9400: the walk across seams' vertices once more, only where a turn joined edges
+            let owned = match &changes {
+                Some(before) if !before.edges.merged.is_empty() => owned_by(body, asks, a)?,
+                _ => a.edges.clone(),
+            };
+            let named = |e| match e {
+                InsertError::Plan(PlanError::Trace { cause, .. }) => {
+                    let ask = place(a).unwrap_or(0);
+                    InsertError::Plan(PlanError::Trace { ask, cause })
+                }
+                e => e,
+            };
+            let now = match &changes {
+                None => vec![a.clone()],
+                Some(before) => carried(a, &owned, before, &at).map_err(named)?,
+            };
+            rules.extend(turn_rules(
+                &a.edges,
+                body,
+                changes.as_ref().map(|c| (c, &at, owned.as_slice())),
+                opts,
+            ));
             if let Some(before) = &changes {
                 for &e in &a.edges {
-                    of.extend(pieces_of(e, before).into_iter().map(|x| (x, e)));
+                    of.extend(now_of(e, &owned, before)?.into_iter().map(|x| (x, e)));
                 }
             }
             places.extend(now.iter().map(|_| place(a)));
@@ -7641,16 +7728,41 @@ fn ends_now(
 
 /// The turn rules ([`EdgeTurn`]) `opts` asks of `edges`, each on the edges the edits `before`
 /// made of its edge: the edge itself where it is kept, each of its pieces where it is split
-/// (the pin carries its `Picked` tag, and the rule with it, to every piece). A rule of an edge
+/// (the pin carries its `Picked` tag, and the rule with it, to every piece), the joined edge where it
+/// is joined with others, there only at an end the two share, as [`crate::seam_pieces`] carries a
+/// rule through its own joins. `before` comes with the body it left of `body` and the edges the ask blends
+/// ([`owned_by`]). A rule of an edge
 /// none of `edges` is dropped: a turn takes only its own edges' rules (the pin's
 /// `turns_for_at`).
-fn turn_rules(edges: &[EdgeId], before: Option<&Changes>, opts: &BlendOptions) -> Vec<EdgeTurn> {
+fn turn_rules(
+    edges: &[EdgeId],
+    body: &Brep,
+    before: Option<(&Changes, &Brep, &[EdgeId])>,
+    opts: &BlendOptions,
+) -> Vec<EdgeTurn> {
     let mut rules = Vec::new();
     for &e in edges {
+        let asked = opts.edge_turns.iter().filter(|t| t.edge == e);
+        let one = before.and_then(|(b, at, owned)| match join_of(e, owned, b) {
+            Join::Whole(x) if b.edges.split_of(x).is_none() => Some((b, at.edge(x)?)),
+            _ => None,
+        });
+        if let (Some((b, now)), Some(was)) = (one, body.edge(e)) {
+            for t in asked {
+                let ends = (was.ends().into_iter()).filter(|&v| t.vertex.is_none_or(|x| x == v));
+                for v in ends.flat_map(|v| b.vertices.kept(v)) {
+                    if now.ends().contains(&v) {
+                        let (edge, vertex) = (now.id(), Some(v));
+                        rules.push(EdgeTurn { edge, vertex, ..*t });
+                    }
+                }
+            }
+            continue;
+        }
         let pieces = before
-            .and_then(|b| b.edges.split_of(e))
+            .and_then(|(b, ..)| b.edges.split_of(e))
             .map_or_else(|| core::slice::from_ref(&e), |s| s.pieces.as_slice());
-        for t in opts.edge_turns.iter().filter(|t| t.edge == e) {
+        for t in asked {
             rules.extend(pieces.iter().map(|&edge| EdgeTurn { edge, ..*t }));
         }
     }
@@ -41623,7 +41735,7 @@ mod tests {
         };
         let asked = ask(vec![first], one);
         assert_eq!(
-            carried(&asked, &Changes::default(), &at),
+            carried(&asked, &asked.edges, &Changes::default(), &at).unwrap(),
             core::slice::from_ref(&asked)
         );
 
@@ -41637,7 +41749,7 @@ mod tests {
             pieces: vec![one, two],
         });
         assert_eq!(
-            carried(&asked, &cut, &at),
+            carried(&asked, &asked.edges, &cut, &at).unwrap(),
             [ask(vec![first], one), ask(vec![second], two)]
         );
         // an equal chamfer names no face: one ask of both pieces
@@ -41646,7 +41758,7 @@ mod tests {
             ..ask(edges, one)
         };
         assert_eq!(
-            carried(&equal(vec![first]), &cut, &at),
+            carried(&equal(vec![first]), &[first], &cut, &at).unwrap(),
             [equal(vec![first, second])]
         );
     }

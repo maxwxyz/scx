@@ -946,6 +946,28 @@ impl Blend {
         self
     }
 
+    /// The step into the run from `t`, where an end this blend narrows into
+    /// ([`Blend::narrowing_to`]) is nearer to `t` than `step`: signed, away from the nearer such
+    /// end, at most `step`, and at most 0.4 of the way to the other end, so that `t` moved by it once
+    /// and twice is inside the run, short of that end too. `None` where no such end is near, where `t` is not strictly inside
+    /// the run, or where the edge's own range is not known ([`Blend::opening`] gives it; one of no
+    /// width is none).
+    fn step_off_narrow_end(&self, t: f64, step: f64) -> Option<f64> {
+        let [lo, hi] = self.opens.over;
+        if !(lo < t && t < hi) {
+            return None;
+        }
+        let near = |e: f64, narrows: bool| narrows && (t - e).abs() < step;
+        let up = match (near(lo, self.narrows[0]), near(hi, self.narrows[1])) {
+            (true, true) => t - lo <= hi - t,
+            (true, false) => true,
+            (false, true) => false,
+            (false, false) => return None,
+        };
+        let far = if up { hi } else { lo };
+        Some((0.4 * (far - t)).clamp(-step, step))
+    }
+
     /// The way each section runs into its face at the spine's parameter `t`
     /// ([`Blend::opening`]).
     fn opens_at(&self, t: f64) -> [Option<bool>; 2] {
