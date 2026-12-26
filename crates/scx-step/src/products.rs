@@ -500,7 +500,6 @@ fn tree_within<'a>(
         again: 0,
         ended: None,
         no_bodies: [false; 2],
-        face_based: false,
         no_meshes: meshes.is_empty(),
         left_out: BTreeMap::new(),
         meshes: Vec::new(),
@@ -1046,8 +1045,6 @@ struct Reach<'a> {
     /// Whether no more bodies of the main shapes and of the alternatives can be placed: the
     /// file has none, or [`MAX_PLACED`] are.
     no_bodies: [bool; 2],
-    /// Whether the face-based models are walked, after all that was read before they were.
-    face_based: bool,
     /// The same of its meshes ([`tessellated::MAX_PLACED_MESHES`]).
     no_meshes: bool,
     /// What was left out, in the order met, each said once.
@@ -1110,7 +1107,8 @@ impl Reach<'_> {
         shape: Shape,
         reps: impl Iterator<Item = (usize, bool)>,
     ) -> Had {
-        if self.holders.is_empty() || self.face_based {
+        // Only a mesh gives way to what has it.
+        if self.holders.is_empty() || self.no_meshes {
             return Had::default();
         }
         if let Some(known) = self.known.get(&shape) {
@@ -1257,7 +1255,6 @@ impl Reach<'_> {
 
     /// Turns to the face-based models, with nothing spent; what was said is not said again.
     fn start_face_based(&mut self, no_others: bool) {
-        self.face_based = true;
         self.visits = 0;
         self.looked_at = 0;
         self.full = false;
