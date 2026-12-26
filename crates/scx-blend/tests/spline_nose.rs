@@ -917,6 +917,20 @@ fn chamfer_edge(
     d: f64,
     surface_extension: SurfaceExtension,
 ) -> Result<Brep, InsertError> {
+    chamfer_said(settings, b, e, d, surface_extension).map(|(out, said)| {
+        assert!(said.is_empty(), "{said:?}");
+        out
+    })
+}
+
+/// The chamfer, and what it warns of.
+fn chamfer_said(
+    settings: &Settings,
+    b: &Brep,
+    e: EdgeId,
+    d: f64,
+    surface_extension: SurfaceExtension,
+) -> Result<(Brep, Vec<WarningKind>), InsertError> {
     let ask = BlendAsk {
         edges: vec![e],
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
@@ -937,9 +951,9 @@ fn chamfer_edge(
                 WarningKind::Decided { .. } | WarningKind::Sampled { .. }
             )
         };
-        let warnings: Vec<_> = m.done.report.warnings.iter().filter(|w| said(w)).collect();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        m.done.body
+        let warnings = m.done.report.warnings.iter().filter(|w| said(w));
+        let kinds = warnings.map(|w| w.kind).collect();
+        (m.done.body, kinds)
     })
 }
 
@@ -1701,7 +1715,8 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
 /// So they are where the solids are joined first and stored as nets then, the log one net that ends
 /// at the walls (row PF9053): from the log's top on, the side edge ran on by an angle its net does not
 /// go on by, and near the limit the net was carried on too short. There a chamfer closer to the limit
-/// than the net is known to is refused by name.
+/// than the net is known to is refused by name. A net is no cylinder to the rule that tells whether a
+/// blend still reaches both its faces past a wall turned out, so each says it is not told (row PF9124).
 #[test]
 fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
     let p = |y: f64, z: f64| Point2::new(y, z);
@@ -1748,8 +1763,15 @@ fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
                     .sum();
                 for proofs in [Proofs::Prove, Proofs::Sample] {
                     let set = Settings::new().with_proofs(proofs);
-                    let out = chamfer_edge(&set, b, e, d, SurfaceExtension::Follow);
+                    let out = chamfer_said(&set, b, e, d, SurfaceExtension::Follow);
+                    let net = what == "one net";
                     let what = format!("{what}, wall {w}, chamfer {d} {proofs:?}");
+                    // no cylinder ends it there, so what it reaches is not told (row PF9124)
+                    let out = out.map(|(out, said)| {
+                        let want = [WarningKind::BlendContactsUnread];
+                        assert_eq!(said, want[..usize::from(net)], "{what}");
+                        out
+                    });
                     if d > w + 20.0 || what.starts_with("one net") && d > w + 20.0 - 2e-5 {
                         let refused = |k| matches!(k, ErrorKind::Refused | ErrorKind::Unsupported);
                         if !matches!(&out, Err(e) if refused(e.kind())) {
