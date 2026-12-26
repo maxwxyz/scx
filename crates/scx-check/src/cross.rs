@@ -889,7 +889,7 @@ fn enclosed_box(
 
 /// [`asked_box`] of `f` against `other`. Two tubes alike and level ([`level_tubes`]) ask their
 /// charted faces' enclosures: a round that ends on the tube's top has its rims charted there, whose
-/// boxes pass the top (by a third of a turn, issue #636), and past it the tubes have a second
+/// boxes pass the top (by a fifth of a turn, issue #636), and past it the tubes have a second
 /// section, through the corners of the faces.
 // perf: a few products for a pair of tori; the pcurve extents are cached per face.
 fn pair_box(
