@@ -2748,6 +2748,22 @@ pub(super) const HELPERS: &[&str] = &[
     "YEAR_MONTH",
 ];
 
+/// The kinds of these lists that AP242 has in no edition: of other schemas, or of a draft of it.
+pub(super) const NOT_AP242: &[&str] = &[
+    "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM",
+    "COMMON_DATUM_LIST",
+    "COMPOSITE_ASSEMBLY_DEFINITION",
+    "DOCUMENT_WITH_CLASS",
+    "MECHANISM",
+    "PERCENTAGE_LAMINATE_DEFINITION",
+    "PERCENTAGE_PLY_LAMINATE_TABLE",
+    "PLY_LAMINATE_DEFINITION",
+    "REPOSITIONED_TESSELLATED_GEOMETRIC_SET",
+    "RIB",
+    "SURFACE_CURVE_SWEPT_FACE_SOLID",
+    "THICKNESS_LAMINATE_DEFINITION",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2788,6 +2804,12 @@ mod tests {
             .filter(|n| all.binary_search(n).is_err())
             .collect();
         assert!(missing.is_empty(), "{missing:?}");
+        let others: Vec<_> = all
+            .iter()
+            .filter(|n| names.binary_search(n).is_err())
+            .copied()
+            .collect();
+        assert_eq!(others, NOT_AP242);
     }
 
     /// No group's name stands twice, [`POINTERS`] names groups, and [`ABOUT`] kinds of the others.
