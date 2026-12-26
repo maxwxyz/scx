@@ -2667,7 +2667,7 @@ mod tests {
         use scx_brep::op::PlainCx;
         let doc = scx_brep::Document::default();
         let [major, minor] = [3.0, 1.0].map(Length::from_mm);
-        let world = scx_num::frame::Frame::WORLD;
+        let world = Frame::WORLD;
         let ring = scx_make::torus(&world, major, minor, &mut PlainCx::new().cx(&doc));
         let nets = scx_bodyq::nurbs_twin(&ring.unwrap().body, &[])
             .unwrap()
@@ -2864,7 +2864,7 @@ mod tests {
         let (wall, ends) = outline(&[(50.0, big, 0.0), (l, f64::INFINITY, kink)]);
         let v = ends[0];
         let region = scx_planar::Region::new(wall, vec![], doc.resolution()).unwrap();
-        let up = scx_num::frame::Frame::new(
+        let up = Frame::new(
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
             Vec3::new(1.0, 0.0, 0.0),
@@ -2881,7 +2881,7 @@ mod tests {
         // the top's outline in x and z, from one before the plate's start to past its end
         let (top, _) = outline(&[(v.x + 1.0, f64::INFINITY, 0.0), (l + 20.0, big, kink)]);
         let region = scx_planar::Region::new(top, vec![], doc.resolution()).unwrap();
-        let across = scx_num::frame::Frame::new(
+        let across = Frame::new(
             Point3::new(-1.0, 1.0, h),
             Vec3::new(0.0, -1.0, 0.0),
             Vec3::new(1.0, 0.0, 0.0),
