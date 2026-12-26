@@ -266,13 +266,13 @@ fn off_edge_at(body: &Brep, run: &Run, end: usize, tol: f64) -> bool {
 }
 
 /// How a group member's ends are read onto the joined spine ([`balls`]).
-#[derive(Clone, Copy)]
 enum Ends {
     /// Through the joint's map ([`JoinedRun::t`]): a member on its edge, or on its centre curve
     /// where that is the piece joined (row PF7705).
     Joint,
-    /// By its balls' centres, at the ends away from its neighbours ([`centred`]).
-    Balls([Option<Point3>; 2]),
+    /// By its balls' centres, at the ends away from its neighbours ([`centred`]): its own
+    /// parameters there, increasing, each with its ball, none at an end toward a neighbour.
+    Balls(Vec<(f64, Option<Point3>)>),
 }
 
 /// The balls at the ends of the later member `m` (the group's `i`th) that are read onto the
@@ -288,8 +288,10 @@ enum Ends {
 /// solvers meeting at one centre meet on one section, whatever their parameters. So the
 /// member's end away from its neighbours is read at the joined spine's section holding the
 /// ball its own run has there ([`centred`]), the section the link beyond holds (a moved
-/// joint, row PF1006); an end toward a neighbour stays at the joint, where both meet. Its
-/// interior is the joined run's own march.
+/// joint, row PF1006); an end toward a neighbour stays at the joint, where both meet. A rail that
+/// ends short of the other there (an end face not square to the edge) has its own section, read by
+/// its own ball (row PF9123: read between the other's and the joint's, a rail's end stood 0.012 off
+/// the flat it ends on). Its interior is the joined run's own march.
 ///
 /// # Errors
 ///
@@ -297,36 +299,42 @@ enum Ends {
 fn balls(m: &Member, it: &Item<'_>, budget: &mut Budget) -> Result<Option<Ends>, GeomError> {
     let blend = it.run.blend();
     let along = it.ready.along;
-    let mut out = [None, None];
-    for (e, (slot, u)) in out.iter_mut().zip([along.min(), along.max()]).enumerate() {
+    let mut out = Vec::with_capacity(4);
+    for (e, u) in [along.min(), along.max()].into_iter().enumerate() {
         if m.from == Some(e) || m.to == Some(e) {
+            out.push((u, None));
             continue;
         }
-        budget.charge(1).map_err(GeomError::Exhausted)?;
-        let Ok(st) = blend.station_from(u, blend.supports().each_ref().map(|s| s.rail().point(u)))
-        else {
-            return Ok(None);
-        };
-        *slot = Some(st.centre());
+        let rails = it
+            .ready
+            .overs
+            .map(|o| if e == 0 { o.min() } else { o.max() });
+        for u in [u].into_iter().chain(rails) {
+            if out.iter().any(|&(w, _)| w == u) {
+                continue;
+            }
+            budget.charge(1).map_err(GeomError::Exhausted)?;
+            let feet = blend.supports().each_ref().map(|s| s.rail().point(u));
+            let Ok(st) = blend.station_from(u, feet) else {
+                return Ok(None);
+            };
+            out.push((u, Some(st.centre())));
+        }
     }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(Some(Ends::Balls(out)))
 }
 
-/// The map of the group's `i`th member (`along` its span) onto the joined spine of `jr` by its
-/// end `balls` ([`balls`]): two `(own, spine)` parameter pairs, an end with a ball at the
-/// joined spine's section holding it ([`closed::still::through`], on the member's side of its
-/// joint), an end with none at the joint's map. `None` where no such section is found.
-fn centred(
-    jr: &JoinedRun,
-    i: usize,
-    along: Extent1d,
-    balls: [Option<Point3>; 2],
-) -> Option<[(f64, f64); 2]> {
-    let us = [along.min(), along.max()];
-    let e = balls.iter().position(Option::is_none)?;
-    let joint = jr.t(i, *us.get(e)?)?;
-    let mut out = [(0.0, 0.0); 2];
-    for ((slot, &u), ball) in out.iter_mut().zip(&us).zip(balls) {
+/// The map of the group's `i`th member onto the joined spine of `jr` by its `balls` ([`balls`]):
+/// `(own, spine)` parameter pairs, increasing in the first, a ball's at the joined spine's section
+/// holding it ([`closed::still::through`], on the member's side of its joint), an end with none at
+/// the joint's map. `None` where no such section is found, or the sections do not follow one another
+/// as the balls do.
+fn centred(jr: &JoinedRun, i: usize, balls: &[(f64, Option<Point3>)]) -> Option<Vec<(f64, f64)>> {
+    let &(toward, _) = balls.iter().find(|(_, b)| b.is_none())?;
+    let joint = jr.t(i, toward)?;
+    let mut out = Vec::with_capacity(balls.len());
+    for &(u, ball) in balls {
         let lin = jr.t(i, u)?;
         let s = match ball {
             None => lin,
@@ -334,21 +342,31 @@ fn centred(
                 (s - joint) * (lin - joint) > 0.0
             })?,
         };
-        *slot = (u, s);
+        out.push((u, s));
     }
-    Some(out)
+    let rising = out.last()?.1 > out.first()?.1;
+    (out.windows(2))
+        .all(|w| matches!(w, [a, b] if (b.1 > a.1) == rising && a.1 != b.1))
+        .then_some(out)
 }
 
-/// The affine map through the two `(own, spine)` pairs `a`, or `jr`'s joint map of member `i`
-/// where none.
-fn read_on(jr: &JoinedRun, i: usize, a: Option<[(f64, f64); 2]>, u: f64) -> Option<f64> {
-    match a {
-        None => jr.t(i, u),
-        Some([(u0, s0), (u1, s1)]) => {
-            let d = u1 - u0;
-            (d != 0.0).then(|| s0 + (u - u0) * (s1 - s0) / d)
-        }
+/// `u` read through the `(own, spine)` pairs `a`: a pair's own where it is one, else on the line
+/// through the two about it, outside them all through the first and the last; or by `jr`'s joint map
+/// of member `i` where there are none.
+fn read_on(jr: &JoinedRun, i: usize, a: Option<&[(f64, f64)]>, u: f64) -> Option<f64> {
+    let Some(a) = a else {
+        return jr.t(i, u);
+    };
+    if let Some(&(_, s)) = a.iter().find(|p| p.0 == u) {
+        return Some(s);
     }
+    let about = a.windows(2).find_map(|w| match w {
+        [p, q] if p.0 < u && u < q.0 => Some((*p, *q)),
+        _ => None,
+    });
+    let ((u0, s0), (u1, s1)) = about.or_else(|| Some((*a.first()?, *a.last()?)))?;
+    let d = u1 - u0;
+    (d != 0.0).then(|| s0 + (u - u0) * (s1 - s0) / d)
 }
 
 /// A member of a group: its item, and its end toward the member before (none for the first).
@@ -983,6 +1001,15 @@ fn scale_of(size: &BlendSize) -> Option<f64> {
     }
 }
 
+/// Whether a piece that ends at a corner keeps its own trace under Prove: what the joined trace
+/// owes, `joined`, is not what its own does. One change is taken: a chamfer held along its
+/// faces' sections, whose own trace is sampled as well ([`Owed::ChamferAlong`]) and stays
+/// recorded so, takes the sampled trace over a support's seam ([`Owed::TraceAtSeam`]), since a
+/// seam does not split a blend (row `PF9123`).
+fn keeps_its_trace(own: Option<Owed>, joined: Option<Owed>) -> bool {
+    own != joined && (own, joined) != (Some(Owed::ChamferAlong), Some(Owed::TraceAtSeam))
+}
+
 /// `ready` read on the joined spine through `map` (a member's own parameter to the spine's):
 /// its span, rails and ends' parameters mapped, and its ends swapped where the map runs
 /// backwards, so end 0 is the spine's lower, and turned over where `flip` (its supports in the
@@ -1196,14 +1223,15 @@ fn group(
         };
         ends.push(b);
     }
-    let anchors = |jr: &JoinedRun, i: usize, along: Extent1d| -> Option<Option<_>> {
+    let anchors = |jr: &JoinedRun, i: usize| -> Option<Option<Vec<(f64, f64)>>> {
         match ends.get(i)? {
             Ends::Joint => Some(None),
-            Ends::Balls(b) => centred(jr, i, along, *b).map(Some),
+            Ends::Balls(b) => centred(jr, i, b).map(Some),
         }
     };
     let to = |jr: &JoinedRun| {
-        let a = anchors(jr, k, mk.ready.along)?;
+        let a = anchors(jr, k)?;
+        let a = a.as_deref();
         let (far, past) = (read_on(jr, k, a, far_u)?, read_on(jr, k, a, past_u)?);
         // the centres are marched only so far past the last link
         let [lo, hi] = if on_centres {
@@ -1265,15 +1293,14 @@ fn group(
     };
     // a corner is met on the pieces' nets (where two rounds touch, only a certified one carries
     // its march), so where the caller asks for proofs a piece that ends at one is not given a
-    // joined trace that is sampled, over a support's unrolled seam, for its own: neither for a
-    // proved one nor for a held chamfer's, which owes its rails alone. Only the main debt of each
-    // trace is compared: one the first piece's trace has already hides the seam's, and what the
-    // rim or an exit owes is not read
+    // joined trace that owes another debt than its own ([`keeps_its_trace`]). Only the main debt of
+    // each trace is compared: one the first piece's trace has already hides the seam's, and what
+    // the rim or an exit owes is not read
     // perf: the joined march is made before this is read off it
     let owed = jr.run.sampled();
     let at_corner = |m: &Member| {
         items.get(m.item).is_some_and(|it| {
-            it.run.sampled() != owed
+            keeps_its_trace(it.run.sampled(), owed)
                 && it.proofs.proves()
                 && it.ready.ends.iter().any(|e| matches!(e, EndAt::Corner(_)))
         })
@@ -1290,9 +1317,10 @@ fn group(
             return Ok(None);
         };
         let flip = it.run.faces() != m0.run.faces();
-        let Some(a) = anchors(&jr, i, it.ready.along) else {
+        let Some(a) = anchors(&jr, i) else {
             return Ok(None);
         };
+        let a = a.as_deref();
         let Some(r) = mapped(&it.ready, flip, |u| read_on(&jr, i, a, u)) else {
             return Ok(None);
         };
@@ -1450,7 +1478,7 @@ fn group(
 
 #[cfg(test)]
 mod tests {
-    use super::{EndAt, Ready, on_one_section};
+    use super::{EndAt, Owed, Ready, keeps_its_trace, on_one_section};
     use scx_brep::{EdgeShape, VertexId};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
@@ -1458,12 +1486,42 @@ mod tests {
     use scx_num::vector3d::Point3;
     use scx_testkit::bodies::made;
 
+    /// Row `PF9123` (t2 1300S): at a corner under Prove a held chamfer's piece takes the sampled
+    /// trace over a seam, and every other change of the main debt keeps the piece on its own trace,
+    /// whichever of the two owes the other kind.
+    #[test]
+    fn at_a_corner_only_the_seam_s_trace_takes_a_held_chamfer_s_place() {
+        let kinds = [
+            None,
+            Some(Owed::ChamferAlong),
+            Some(Owed::TraceAtSeam),
+            Some(Owed::TraceContraction),
+            Some(Owed::SampledTrace),
+        ];
+        for own in kinds {
+            for joined in kinds {
+                let taken = own == joined
+                    || (own == Some(Owed::ChamferAlong) && joined == Some(Owed::TraceAtSeam));
+                assert_eq!(
+                    keeps_its_trace(own, joined),
+                    !taken,
+                    "{own:?} to {joined:?}"
+                );
+            }
+        }
+        for other in [Owed::TraceContraction, Owed::SampledTrace] {
+            assert!(keeps_its_trace(Some(Owed::ChamferAlong), Some(other)));
+            assert!(keeps_its_trace(Some(other), Some(Owed::TraceAtSeam)));
+        }
+        assert!(keeps_its_trace(None, Some(Owed::TraceAtSeam)));
+    }
+
     /// t2 1245C: a debt is kept where its own rail and end carry it, of its kind and with its gap,
     /// the faces' rails and ends either way round. The same end owing on two pieces is one debt, and
     /// a smaller gap or another kind does not cover it.
     #[test]
     fn a_debt_is_kept_at_its_own_end() {
-        use super::{EndOwes, Owed, owed_at};
+        use super::{EndOwes, owed_at};
         let owes = |rail, end, gap| EndOwes {
             rail,
             end,
