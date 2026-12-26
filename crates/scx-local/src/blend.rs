@@ -329,7 +329,8 @@ impl SmoothRun {
         &self.ends
     }
 
-    /// Whether the run has no end (a ring, or a rim smooth all the way round).
+    /// Whether the run has no end (a ring, or a rim smooth all the way round; not a rim with
+    /// one corner).
     #[must_use]
     pub const fn closed(&self) -> bool {
         self.ends.is_empty()
@@ -355,7 +356,9 @@ pub struct RunEnd {
     pub edge: EdgeId,
     /// The face of the run.
     pub from: FaceId,
-    /// The face across, not in the run.
+    /// The face across. It can be in the run too: a rim that is smooth all the way round but
+    /// for one corner is one run, reached from both sides of that corner, and the corner's
+    /// edge is then an end twice, once from each side.
     pub to: FaceId,
     /// Why the run does not go on into it.
     pub why: RunEnds,
@@ -367,7 +370,7 @@ pub struct RunEnd {
 pub enum RunEnds {
     /// The rails turn by this angle (radians), not less than the one asked for: a mitre.
     Turns {
-        /// The larger of the turns at the edge's two ends.
+        /// The larger of the turns read at the edge's two ends.
         angle: f64,
     },
     /// The round across has another radius.
@@ -387,8 +390,9 @@ pub enum RunEnds {
 /// wants to select them all (to change a radius along the whole of a rim, say). Nothing in
 /// the kernel asks it, and no operation goes past the faces it is given because of it.
 ///
-/// The run goes on across a transverse edge between two rounds of one constant circular
-/// radius (equal within the zone, as in [`identify`]) where their rails continue one another
+/// The run goes on across a transverse edge between two rounds, each of one constant circular
+/// radius and the two equal within the zone (as in [`identify`]; each joint is judged by
+/// itself, so the first and last of a long run may differ by more), where their rails continue one another
 /// by less than `join` radians at both ends of the edge (at one, where a cut takes a rail away
 /// at the other). This is the measure by which
 /// [`tangent_edge_chain`](scx_bodyq::tangent_edge_chain) continues an edge
@@ -405,6 +409,7 @@ pub enum RunEnds {
 ///
 /// As [`identify`], and [`LocalRefusal::JoinAngle`] for a `join` not strictly between 0 and
 /// a right angle. A join that cannot be told (the tangency of a rail across it is undecided,
+/// a rail there has no direction and the other end does not already turn too far,
 /// or neither end of the edge has a rail of both rounds, as where cuts take both away) gives
 /// [`NotAFillet::TangencyUndecided`] naming the edge, not a shorter run.
 pub fn smooth_run(
@@ -1100,20 +1105,24 @@ impl Reader<'_, '_, '_> {
         }
         let ends = self.body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
         let mut most: Option<f64> = None;
+        let mut unread = false;
         for v in ends {
             let (Some(a), Some(b)) = (self.rail_at(f, &round, e, v), self.rail_at(g, &other, e, v))
             else {
                 continue;
             };
             let turn = scx_bodyq::turn_at(self.body, a, b, v).map_err(LocalDefect::Tangency)?;
-            if let Turn::Angle(t) = turn {
-                most = Some(most.map_or(t, |m| m.max(t)));
+            match turn {
+                Turn::Angle(t) => most = Some(most.map_or(t, |m| m.max(t))),
+                // Both rails are there and one has no direction at the joint.
+                _ => unread = true,
             }
         }
         Ok(match most {
-            Some(angle) if angle < join => Ok(()),
-            Some(angle) => Err(RunEnds::Turns { angle }),
-            None => Err(RunEnds::NotAFillet(NotAFillet::TangencyUndecided {
+            // One turn too large ends the run whatever the other is.
+            Some(angle) if angle >= join => Err(RunEnds::Turns { angle }),
+            Some(_) if !unread => Ok(()),
+            _ => Err(RunEnds::NotAFillet(NotAFillet::TangencyUndecided {
                 edge: e,
             })),
         })

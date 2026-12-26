@@ -8,7 +8,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Blended, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
 use scx_local::LocalError;
 use scx_local::blend::{
@@ -668,6 +668,166 @@ fn a_joint_cut_at_both_its_ends_is_undecided() {
                 }
             ));
         }
+    }
+}
+
+/// `body` with its straight edge `e` run by a quadratic of zero speed at the vertex `at`.
+fn stalled(body: &Brep, e: EdgeId, at: scx_brep::VertexId) -> Brep {
+    use scx_curve::{Curve, Curve2};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+    let doc = Document::default();
+    let knots = || KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+    let edge = body.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("{e:?} has no curve")
+    };
+    let first = edge.ends()[0] == at;
+    let ends = [interval.min(), interval.max()];
+    let over = scx_num::extent1d::Extent1d::new(0., 1.).unwrap();
+    let [a, b] = ends.map(|t| {
+        let q = curve.point(t);
+        [q.x, q.y, q.z]
+    });
+    let line = NurbsCurve::<3>::new(knots(), vec![a, if first { a } else { b }, b], None);
+    let mut d = body.edit();
+    d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: Curve::Nurbs(Arc::new(line.unwrap())),
+        interval: over,
+    };
+    for f in body.faces() {
+        for (l, lp) in f.record().loops.iter().enumerate() {
+            for (k, u) in lp.uses.iter().enumerate() {
+                let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                    continue;
+                };
+                if u.edge != e {
+                    continue;
+                }
+                let [a, b] = ends.map(|t| {
+                    let q = curve.point(t);
+                    [q.x, q.y]
+                });
+                let c = vec![a, if first { a } else { b }, b];
+                let c = NurbsCurve::<2>::new(knots(), c, None).unwrap();
+                d.face_mut(f.id()).unwrap().loops[l].uses[k].geom = UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(c)),
+                    interval: over,
+                };
+            }
+        }
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// A rail that is there but has no direction at the joint is not a rail cut away: where the
+/// other end carries on the answer is undecided, and where it turns too far the run ends.
+#[test]
+fn a_rail_without_a_direction_at_the_joint_is_undecided() {
+    for (turn, one) in [(1.0_f64, true), (5.0, false)] {
+        let body = bent(turn, &Frame::WORLD);
+        let (s, c) = fmath::sin_cos(turn.to_radians());
+        let edges = vec![
+            edge_at(&body, p(5., 0., 4.)),
+            edge_at(&body, p(10. + 5. * c, 5. * s, 4.)),
+        ];
+        let got = rounded(&body, edges, 1.0);
+        let rounds = faces_of(&got);
+        // `identify` takes a line alone for an analytic round's rail
+        let out = twin(&got.done.body);
+        let seam = out
+            .edges()
+            .find(|e| rounds.iter().all(|&r| e.fins().any(|f| f.face == r)))
+            .unwrap();
+        let flat = flat_at(&got.done.body, 4.);
+        let top = |v: &scx_brep::VertexId| {
+            let mut at = out.vertex(*v).unwrap().edges();
+            at.any(|e| e.fins().any(|f| f.face == flat))
+        };
+        let v = seam.ends().into_iter().find(top).unwrap();
+        for &r in &rounds {
+            let on = |e: &scx_brep::Edge<'_>, f: FaceId| e.fins().any(|x| x.face == f);
+            let rail = out
+                .vertex(v)
+                .unwrap()
+                .edges()
+                .find(|e| on(e, r) && on(e, flat))
+                .unwrap()
+                .id();
+            let still = stalled(&out, rail, v);
+            for &f in &rounds {
+                if !one {
+                    let run = run_from(&still, f);
+                    assert_eq!(run.faces(), [f]);
+                    let turns =
+                        |e: &scx_local::blend::RunEnd| matches!(e.why, RunEnds::Turns { .. });
+                    assert!(run.ends().iter().any(turns));
+                    continue;
+                }
+                let why = NotAFillet::TangencyUndecided { edge: seam.id() };
+                assert_eq!(
+                    with_cx(|cx| smooth_run(&still, f, JOIN, cx)).unwrap(),
+                    Recognised::NotRecognised { why }
+                );
+            }
+        }
+    }
+}
+
+/// A drop: an arc and its two tangents, which meet in a point. Its rim is one run of three
+/// whichever round is picked, and the point's edge is an end from each side.
+#[test]
+fn a_rim_with_one_corner_is_one_run_that_ends_there_twice() {
+    let k = 1.5 * 3.0_f64.sqrt();
+    let (tip, up, down) = (
+        Point2::new(6., 0.),
+        Point2::new(1.5, k),
+        Point2::new(1.5, -k),
+    );
+    let segs = vec![
+        Segment::line(tip, up),
+        Segment::arc(Point2::new(0., 0.), up, down, Sense::Forward),
+        Segment::line(down, tip),
+    ];
+    let body = prism(segs, &Frame::WORLD, 4.0);
+    let flat = body.face(flat_at(&body, 4.)).unwrap();
+    let rim = flat.uses().map(|u| u.edge().id()).collect();
+    let got = rounded(&body, rim, 0.5);
+    let rounds = faces_of(&got);
+    assert_eq!(rounds.len(), 3);
+    for b in [got.done.body.clone(), twin(&got.done.body)] {
+        let run = assert_run(&b, &rounds);
+        assert!(!run.closed());
+        let [x, y] = run.ends() else {
+            panic!("{:?}", run.ends())
+        };
+        assert_eq!((x.edge, x.from, x.to), (y.edge, y.to, y.from));
+        assert!(rounds.contains(&x.to) && x.why == y.why);
+        assert!(matches!(x.why, RunEnds::Turns { .. }));
+    }
+}
+
+/// Two balls joined are two spherical faces side by side: no fillet from either.
+#[test]
+fn a_sphere_beside_a_sphere_has_no_smooth_run() {
+    let ball = |x: f64| {
+        let at = Frame::new(p(x, 0., 0.), Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.));
+        made::sphere(&at.unwrap(), mm(5.0), &Document::default())
+            .unwrap()
+            .body
+    };
+    let both =
+        with_cx(|cx| scx_boolean::boolean(&ball(0.), &ball(4.), scx_boolean::BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+    assert_eq!(both.faces().len(), 2);
+    for f in both.faces() {
+        assert!(matches!(
+            with_cx(|cx| smooth_run(&both, f.id(), JOIN, cx)).unwrap(),
+            Recognised::NotRecognised {
+                why: NotAFillet::BallOffRound { .. }
+            }
+        ));
     }
 }
 

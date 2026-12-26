@@ -167052,7 +167052,8 @@ on one round still changes that round only (D133, D161), and the application pas
 - As submitted it asked whether the two walls are tangent to 1e-8, on a flat rim with two supports a round and one stored radius. That stopped at a joint
   of a hundredth of a degree the chain goes across, at a round stored in two pieces, and on every NURBS copy, each without saying so.
 - Every end is named: a mitre with its angle, another radius, no one radius, a ball, a face that is no fillet. A join that can't be told gives
-  `TangencyUndecided`, never a shorter run. A run with rounds read at samples carries `Owed::FilletRibs`, as `identify` does.
+  `TangencyUndecided`, never a shorter run: so does a rail that is there but has no direction at the joint, unless the other end turns too far
+  already. A rim with one corner is one run whose corner is an end twice, once from each side. Radii are compared from round to round. A run with rounds read at samples carries `Owed::FilletRibs`, as `identify` does.
 - Limit, `identify`'s and the pin's: a net is a round only where it ends at its rails, within ten zones. One that runs past them is no fillet; as a
   neighbour it is an end named so (`NoRails`).
 - pin: no such question; its application walks edges only.
