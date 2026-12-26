@@ -132,6 +132,10 @@ impl<'p> Records<'p> {
             Record::Dimension(k) => self.dimensions.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::Target(k) => self.targets.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::Tolerance(k) => self.tolerances.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Note(k) => self.notes.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::General(k) => self.general.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Overall(k) => self.overall.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Unspecified(k) => self.unspecified.binary_search_by_key(&k, |r| r.0).is_ok(),
         }
     }
 
