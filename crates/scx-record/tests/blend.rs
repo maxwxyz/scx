@@ -3069,6 +3069,62 @@ fn a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there() {
     }
 }
 
+/// Row `PF9288`: the station a class is read at is one the claim holds at, wherever there is one,
+/// so a face main wrote is read. The sheet `z = 0` stands for its plane over part of a rail on
+/// `[1, 10]`; the other support's rail is shorter. The line's 0 is on neither.
+///
+/// - The other on `[4, 10]`: 5.5, the middle of the first rail, is on both and in the claim, and
+///   the middle of what they share, 7, is not in it.
+/// - On `[6, 10]`, claimed over `[6.2, 7.2]`: neither 5.5 nor the middle, 8, is; a quarter is.
+/// - On `[7, 10]`, claimed over `[4, 6]`: no station of both is in the claim, and 5.5 is.
+#[test]
+fn a_class_is_read_where_its_claim_holds() {
+    let k = || KnotVector::new(1, vec![-12.0, -12.0, 12.0, 12.0]).unwrap();
+    let points = vec![
+        [-12.0, -12.0, 0.0],
+        [-12.0, 12.0, 0.0],
+        [12.0, -12.0, 0.0],
+        [12.0, 12.0, 0.0],
+    ];
+    let sheet = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let sheet = Surface::Nurbs(Arc::new(sheet));
+    let rail = |[a, b]: [f64; 2], v: f64| {
+        let k = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(k, vec![[a, v], [b, v]], None).unwrap(),
+        ))
+    };
+    for (other, claim, face) in [
+        ([4.0, 10.0], [4.0, 6.0], Some([4.5, 5.5])),
+        ([6.0, 10.0], [6.2, 7.2], Some([6.4, 7.1])),
+        ([7.0, 10.0], [4.0, 6.0], None),
+    ] {
+        let over = [claim[0], -1.0, claim[1], 1.0];
+        let b = on_sheet(&sheet, 1.0, over, rail([1.0, 10.0], 0.3));
+        let [s0, s1] = b.supports().clone();
+        let s1 = s1.with_rail(rail(other, -0.3));
+        for supports in [[s0.clone(), s1.clone()], [s1, s0]] {
+            let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section());
+            let b = b.unwrap();
+            assert_eq!(b.stand_ins_hold(None), Ok(()), "{other:?}");
+            assert!(b.exact().is_some(), "{other:?}");
+            assert_eq!(from_bin::<Blend>(&bin(&b)).unwrap(), b, "{other:?}");
+            assert_eq!(from_txt::<Blend>(&txt(&b)).unwrap(), b, "{other:?}");
+            let Some([lo, hi]) = face else { continue };
+            let net = b.to_nurbs(
+                Extent1d::new(lo, hi).unwrap(),
+                1e-6,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let s = face_of(net.unwrap(), &Affine::IDENTITY);
+            assert_eq!(from_bin::<Surface>(&bin(&s)).unwrap(), s, "{other:?}");
+            assert_eq!(from_txt::<Surface>(&txt(&s)).unwrap(), s, "{other:?}");
+        }
+    }
+}
+
 /// Row `PF6347`: a claim made in a coarser model holds in a finer one only where the support is
 /// that close. The bore's net claimed to be the cylinder wider by twice the default model's
 /// approximation tolerance, proved within four times it: read into the coarse model it is

@@ -167049,10 +167049,12 @@ falls from the side's start to its end the side ran past both ends, and the corn
 **A round's class is read where both its rails run.** The station (`blend::exact::seed_param`) was the spine's own middle, or a line's 0, unless a support stood for another surface. Past its ends a rail is its end span continued, so
 with a short end span the point read lay anywhere: no torus between two cones, a cylinder's origin at 1e16 between two planes.
 
-- The station moves to the middle of the run the rails share, whatever the supports. One already inside stays to the bit.
-- Rails that share no run: a support that stands for another surface, or a wall read as a spindle, is read on its own rail's run, as before the PR (rows PF6347, PF7124); the PR alone read it past its claim's box and lost the class.
+- Main's station stays, to the bit, where it lies on both rails and in every claim. Else it moves to the middle of the run the rails share, or, where a stand-in's claim does not hold there, to the first of that run's quarters down to 64ths
+  and its ends where it does. The PR alone took the middle, which could lie outside a claim: a saved blend and its face that main reads were refused (`OffScope`).
+- Where the claims hold at none of these, or the rails share no run, the station is main's, on the stand-in's or the spindle wall's own rail (rows PF6347, PF7124), so every record main reads is read. The scope check itself is as it was, the
+  whole run of the face included. Where they hold nowhere, a net's claims are proved again to hold the station, as before.
 - No form is gained past its tolerance: the class is still decided from the supports' own surfaces, within the rounding at the points read, which are now nearer.
-- Tests: scx-surface `a_round_over_part_of_a_turn_is_read_where_its_rails_run`, `a_round_along_a_line_is_read_where_its_rails_run`, `rails_that_share_no_run_leave_a_stand_in_read_on_its_own`; scx-blend `rim_across_seam`, whose disc moved to `x = 100`.
+- Tests: scx-surface `a_round_over_part_of_a_turn_is_read_where_its_rails_run`, `a_round_along_a_line_is_read_where_its_rails_run`, `rails_that_share_no_run_leave_a_stand_in_read_on_its_own`; scx-record `a_class_is_read_where_its_claim_holds`; scx-blend `rim_across_seam`, whose disc moved to `x = 100`.
 
 ### PF9289 as built (12-25, PR #553)
 

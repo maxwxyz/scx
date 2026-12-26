@@ -915,7 +915,8 @@ fn a_version_22_body_with_a_parallel_start_carry_still_reads() {
 
 /// Row PF9289: a net form's bound stated under what the reader proves. Whatever is stated, the
 /// net is refused, or read with a bound that holds: never under the net's distance at any point,
-/// certified only within the sweep's aim. What was read is written and read again to the bit.
+/// and one that grew on reading is certified only within the sweep's aim (one stated larger than the
+/// aim, and proved within, is kept as stated). What was read is written and read again to the bit.
 #[test]
 fn a_bound_stated_too_small_is_read_true_and_then_stays() {
     use scx_surface::Carry;
@@ -980,6 +981,7 @@ fn a_bound_stated_too_small_is_read_true_and_then_stays() {
             match p.proof() {
                 NetProof::Certified { bound } => {
                     assert_eq!(bound, p.bound(), "{at}");
+                    // the aim limits what a bound grows to; one stated larger is kept as it is
                     assert!(bound <= aim.max(stated), "{at}: {bound:e} past {aim:e}");
                     grew += usize::from(bound > stated);
                 }
