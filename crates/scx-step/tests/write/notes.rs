@@ -617,14 +617,18 @@ fn plain() -> (String, u64, u64, [u64; 2]) {
 }
 
 /// The `GENERAL_PROPERTY` that some systems give a note beside its property is no attribute the
-/// import left behind; one of another name is, and one of that name that no note refers to.
+/// import left behind. One of another name on a note's property is listed by the attribute reader,
+/// and one of that name on another property is an attribute it returns, so neither is lost and
+/// neither is unused; one that no property refers to is.
 #[test]
 fn a_notes_general_property_is_no_unused_attribute() {
     let (text, pds, ..) = plain();
-    let unused = |name: &str, property: &str| {
+    // How many are unused, and those the attribute reader returns and lists.
+    let found = |name: &str, property: &str, joined: bool| {
+        let join = "#90002=GENERAL_PROPERTY_ASSOCIATION('',$,#90001,#90003);\n";
+        let join = if joined { join } else { "" };
         let more = format!(
-            "#90001=GENERAL_PROPERTY('','{name}',$);\n\
-             #90002=GENERAL_PROPERTY_ASSOCIATION('',$,#90001,#90003);\n\
+            "#90001=GENERAL_PROPERTY('','{name}',$);\n{join}\
              #90003=PROPERTY_DEFINITION('{property}',$,#{pds});\n\
              #90004=PROPERTY_DEFINITION_REPRESENTATION(#90003,#90005);\n\
              #90005=REPRESENTATION('',(#90006),$);\n\
@@ -633,11 +637,14 @@ fn a_notes_general_property_is_no_unused_attribute() {
         let ex = parse(&with(&text, &more)).unwrap().exchange;
         let report = read(&ex, &ReadOptions::default()).unwrap().report;
         let of = |w: &ImportWarning| matches!(w, ImportWarning::Unused { .. });
-        report.warnings.iter().filter(|w| of(w)).count()
+        let unused = report.warnings.iter().filter(|w| of(w)).count();
+        let read = scx_step::attributes::read(&ex, &scx_step::attributes::Limits::default());
+        (unused, read.attributes.len(), read.left_out.len())
     };
-    assert_eq!(unused("semantic text", "semantic text"), 0);
-    assert_eq!(unused("Finish", "semantic text"), 1);
-    assert_eq!(unused("semantic text", "Finish"), 1);
+    assert_eq!(found("semantic text", "semantic text", true), (0, 0, 1));
+    assert_eq!(found("Finish", "semantic text", true), (0, 0, 1));
+    assert_eq!(found("semantic text", "Finish", true), (0, 1, 0));
+    assert_eq!(found("Finish", "semantic text", false).0, 1);
 }
 
 /// A note on a feature of which one component names nothing is skipped: on the rest it would be
