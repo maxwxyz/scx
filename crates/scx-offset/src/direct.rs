@@ -58,6 +58,7 @@ use scx_brep::{
 };
 use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{
+    expansion::Expansion,
     math::Affine,
     units::{Length, Resolution},
     vector3d::{Point3, Vec3},
@@ -394,14 +395,52 @@ fn shared_run(body: &Brep, plane: FaceId, round: FaceId) -> bool {
     selected && neighbour && starts + usize::from(first && !previous) <= 1
 }
 
-/// The two points of `cylinder`'s axis that the boundary of `face` lies between along it, read
-/// to the zone and then widened by it. `None` where an edge cannot be read.
+/// `(p - o) n`, exact.
+fn product(p: f64, o: f64, n: f64) -> Expansion {
+    Expansion::difference(p, o).mul(&Expansion::of(n))
+}
+
+/// `(p - o) . n`, its differences and products exact and the sum rounded once: an origin far
+/// off along the plane, whose own rounding is wider than the zone, takes nothing from it.
+fn height_over(p: Point3, o: Point3, n: Vec3) -> f64 {
+    let sum = product(p.x, o.x, n.x)
+        .add(&product(p.y, o.y, n.y))
+        .add(&product(p.z, o.z, n.z));
+    sum.quotient(&Expansion::of(1.))
+}
+
+/// `(p - o) x d`, exact but for one rounding of each component, as [`height_over`]. For a unit
+/// `d` its length is how far `p` stands from the line through `o` along `d`, however far off
+/// `o` lies on it.
+fn across(p: Point3, o: Point3, d: Vec3) -> Vec3 {
+    let less = |a: Expansion, b: Expansion| a.sub(&b).quotient(&Expansion::of(1.));
+    Vec3::new(
+        less(product(p.y, o.y, d.z), product(p.z, o.z, d.y)),
+        less(product(p.z, o.z, d.x), product(p.x, o.x, d.z)),
+        less(product(p.x, o.x, d.y), product(p.y, o.y, d.x)),
+    )
+}
+
+/// How far `p` stands from the axis of `cylinder`, by [`across`].
+fn off_axis(p: Point3, cylinder: &scx_surface::Cylinder) -> f64 {
+    let f = cylinder.frame();
+    across(p, f.origin(), f.z().as_vec()).length()
+}
+
+/// Two points beside `cylinder`'s axis that the boundary of `face` lies between along it, read
+/// to the zone and then widened by it. They are counted from the foot of a point of the face,
+/// not from the axis' own origin, which may lie far off; how far each is from the axis is for
+/// the caller to add ([`off_axis`]). `None` where an edge cannot be read.
 fn axis_ends(
     face: scx_brep::Face<'_>,
     cylinder: &scx_surface::Cylinder,
     zone: f64,
 ) -> Option<[Point3; 2]> {
-    let (o, d) = (cylinder.frame().origin(), cylinder.frame().z());
+    let d = cylinder.frame().z();
+    let p = face.uses().next()?.edge().start().point();
+    let o = p - d
+        .as_vec()
+        .cross(across(p, cylinder.frame().origin(), d.as_vec()));
     let mut heights = scx_curve::AxialRange::new(o, d, zone)?;
     for edge in face.uses().map(scx_brep::Use::edge) {
         match edge.shape() {
@@ -418,6 +457,7 @@ fn axis_ends(
 /// height a point of the face stands off `target` by at most the distance between the axes
 /// there, the difference of the radii, and what the angle between the axes takes from the
 /// radius seen along `target`. The three share one zone, and the first is greatest at an end.
+/// It is read as the distances of one point from both axes, added.
 fn lies_on(face: scx_brep::Face<'_>, target: &scx_surface::Cylinder, res: Resolution) -> bool {
     let Surface::Cylinder(made) = face.surface() else {
         return false;
@@ -426,13 +466,14 @@ fn lies_on(face: scx_brep::Face<'_>, target: &scx_surface::Cylinder, res: Resolu
     let Some(ends) = axis_ends(face, made, zone) else {
         return false;
     };
-    let (o, d) = (target.frame().origin(), target.frame().z().as_vec());
-    let apart = ends.map(|p| (p - o).cross(d).length());
+    let d = target.frame().z().as_vec();
     let sin = made.frame().z().as_vec().cross(d).length();
     let radius = made.radius().mm();
     // 1 - cos is at most sin^2 for axes less than a right angle apart.
-    let seen = radius * sin * sin;
-    apart[0].max(apart[1]) + (radius - target.radius().mm()).abs() + seen <= zone
+    let rest = (radius - target.radius().mm()).abs() + radius * sin * sin;
+    // Each end by itself: a distance that is no number is not within the zone.
+    ends.iter()
+        .all(|&p| off_axis(p, made) + off_axis(p, target) + rest <= zone)
 }
 
 // A cylinder that is explicitly placed off a support is a different
@@ -479,9 +520,9 @@ fn keeps_rails(
     ends.iter().all(|&at| {
         // How much farther than the radius the axis stands from each plane, and the step across
         // it that takes both off.
-        let (a, b) = ((at - o).dot(m), (at - p).dot(n));
+        let (a, b) = (height_over(at, o, m), height_over(at, p, n));
         let (e, f) = (a - radius.copysign(a), b - radius.copysign(b));
-        (n * e - m * f).length() <= zone * sin
+        (n * e - m * f).length() / sin + off_axis(at, cylinder) <= zone
     })
 }
 

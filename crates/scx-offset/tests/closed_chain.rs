@@ -530,3 +530,52 @@ fn a_round_asked_beside_its_contact_and_turned_keeps_to_one_zone() {
         }
     }
 }
+
+/// The cylinder asked for is stored with its origin 2^65 or 2^66 mm away along its axis, on a
+/// loop of rounds and on an open run, in either direction. Turned by 2^-27 the axis passes the
+/// round one zone off or more, which is less than the origin's own rounding, and no body has
+/// that round. With the axis along X the far origin changes nothing.
+#[test]
+fn a_round_asked_from_a_far_origin_is_measured_where_it_lies() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let (r, up) = (4., 0.3);
+    let turn = fmath::powi(2., -27);
+    for omit in [None, Some(V::X)] {
+        let b = rounded(omit, r, cx);
+        let count = if omit.is_some() { 3 } else { 4 };
+        for far in [fmath::powi(2., 65), fmath::powi(2., 66)] {
+            for way in [1., -1.] {
+                for turned in [turn, -turn, 0.] {
+                    let mut with = moved_with_round(&b, V::Z, r, V::Z * up);
+                    let Surface::Cylinder(c) = &with[1].1 else {
+                        panic!()
+                    };
+                    let h = far * way;
+                    let o = P::new(h, -6., h * turned + 6. + up);
+                    let at = Frame::new(o, V::X + V::Z * turned, V::Z).unwrap();
+                    with[1].1 =
+                        Surface::Cylinder(Cylinder::new(at, c.radius(), c.sense()).unwrap());
+                    // The height at which the stored axis passes x = 0, both terms exact.
+                    let passes = o.z - h * turned;
+                    let made = scx_offset::direct::replace_faces(&b, &with, cx);
+                    if turned != 0. {
+                        let miss = (passes - 6. - up).abs();
+                        assert!(miss > 1.2e-5 && miss < 5e-5, "{miss}");
+                        assert!(made.is_err(), "{omit:?} {h:e} {turned:e}: {miss}");
+                        continue;
+                    }
+                    let done = made.unwrap();
+                    check(&done.body, count, cx);
+                    let round = one(done.changes.faces.kept(with[1].0));
+                    for u in done.body.face(round).unwrap().uses() {
+                        let p = u.start().point();
+                        let miss = (p - P::new(p.x, -6., 6. + up)).length() - r;
+                        assert!(miss.abs() < 1e-9, "{miss} at {p:?}");
+                    }
+                }
+            }
+        }
+    }
+}
