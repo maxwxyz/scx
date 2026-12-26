@@ -167186,3 +167186,32 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+### PF9428 as built (12-26, from PR #571)
+
+**A wall beside a moved round meets it on the round's own side.** A block of 20 with an edge rounded 4: the round moved out 0.1 along both walls, the walls leaned to stand 0.01 and 0.1 inside it at the ends. Main answered 7976.107412,
+clean at Full; the section's area summed along the round gives 7975.053546, and so does the pin. A wall that cuts the round crosses each end arc twice, either side of the axis. The vertex took the crossing nearer its old place, which
+after a move along the wall can be the one off the round: the arc then ran on past the wall, and the body had a lip it should not have.
+
+- The side is one rule now (`replace/beside.rs`, `Work::round_sides`), for a cylinder or a cone and a plane that touched along a ruling, whichever of the two moves and however the wall leans: along the wall, square to the round's axis as
+  it is now, into the round's face. It chooses a vertex's crossing and, where the wall runs along the axis, the ruling. It was read from the old ruling before, for a wall moved parallel to itself beside a round that stays (rows PF7800, PF8594) only.
+  PR #571 brought the reading from the new axis, for a round moved with a wall that leans.
+- The tangency is read at the edge of the two faces, not off their kinds, so a net wall or a net round counts. Its new surfaces must be a plane and a cylinder (a cone only from a cone).
+- The loop proof (`loops::band_apart`, PR #571) takes a part turn with four sides: rims level or cut by an oblique plane, and flanks that are plane sections or, ours, rulings. It proves the periodic copies apart, opposite sides apart, and
+  neighbours meeting at their joint only. What it can't decide goes to the general check. Ours too: two hits within the zone of a joint are one only while the cut stays within the zone of the rim between them.
+- **Table** (8488 requests: four shapes, a block, a notch, a drop and a hole; six moves; depths 0 to 3 at either end; one wall or both; oblique caps; twisted walls; 100 to 10,000 mm out; nets), truth by quadrature, or by Booleans where a
+  cap or a wall is oblique:
+  | requests | | main: right / wrong / refused | now |
+  |---|---|---|---|
+  | both walls, the round moved or not | 4816 | 595 / 1045 / 3176 | 4144 / 0 / 672 |
+  | one wall, the other left alone | 1152 | 336 / 429 / 387 | 1108 / 0 / 44 |
+  | at the touch and just past it | 384 | 0 / 44 / 340 | 196 / 0 / 188 |
+  | oblique caps | 1584 | 179 / 373 / 1032 | 892 / 0 / 692 |
+  | twisted walls | 280 | 18 / 111 / 151 | 248 / 0 / 32 |
+  | far out | 192 | 0 / 24 / 168 | 168 / 0 / 24 |
+  | nets, promotion on and off | 80 | 0 / 12 / 68 | 32 / 0 / 48 |
+
+  Every wrong body was clean at Full. No right body is lost, every body built is clean at Full, and Sample answers as Prove does in every row. Main was the base 0e7e87b547.
+- Still refused by name: walls that no longer reach the round, a round used up at an end, two walls touching at opposite ends where the round is used up between, a touch at one end on nets, and a depth below about 1e-5.
+- pin (0b976da3bc, every fix on), the block, both walls, nine requests: right wherever both walls cut the round; refused, `Status(1001)`, wherever they touch it at one end. docs/12 `a-moved-round-touched-at-one-end-refused`.
+- Tests: scx-offset `rail::leaning_walls_cut_the_moved_round_on_its_own_side` (PR #571), `moved_round.rs` (three, volumes by quadrature); scx-local `loops`, three.
+- sampled: none. retries: none. slow-downs: none known; the proof ends before any subdivision where it holds.
