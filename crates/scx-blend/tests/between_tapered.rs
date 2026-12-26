@@ -972,6 +972,39 @@ fn what_is_not_built_is_named() {
 }
 
 #[test]
+fn two_solids_one_round_alone_and_a_ball_past_a_tip() {
+    // two bosses in one body, but of two solids
+    let pair = issue();
+    let loose = union(
+        &frustum([0.0; 3], [25.0, 10.0], 30.0, 0.0),
+        &frustum([60.0, 0.0, 0.0], [25.0, 10.0], 30.0, 0.0),
+    );
+    assert_eq!(shells(&loose), 2);
+    let e = refused(&loose, &[ask(&pair.sides(&loose), 14.0)]);
+    assert_eq!(e, BetweenError::TwoSolids);
+    // one of two rounds, on either side, and a point that is near both
+    let b = unlike().body([3.0; 2], true);
+    let sides = unlike().sides(&b);
+    for y in [5.0, -5.0] {
+        let e = refused(&b, &[ask_near(&sides, 15.0, p3(30.0, y, 1.0))]);
+        assert_eq!(e, BetweenError::OtherSideOpen { ask: 0 });
+    }
+    let e = refused(&b, &[ask_near(&sides, 15.0, p3(30.0, 0.0, 1.0))]);
+    assert!(matches!(e, BetweenError::NearBoth { .. }), "{e:?}");
+    // The ball crosses over 14.0 high and would touch the narrow boss at 5.38. Its tip, were it
+    // not cut off at 4.5, is at 4.75 / 0.9 = 5.28. Such a ball always turns too sharply over the
+    // gap, so it leaves a ridge.
+    let narrow = Pair {
+        radius: [4.75, 25.75],
+        fall: [0.9; 2],
+        apart: 40.0,
+    };
+    let b = narrow.body([4.5, 20.0], true);
+    let e = refused(&b, &[ask(&narrow.sides(&b), 12.9)]);
+    assert!(matches!(e, BetweenError::Ridge { ask: 0, .. }), "{e:?}");
+}
+
+#[test]
 fn a_post_in_the_gap_is_named() {
     let pair = issue();
     let b = pair.body([30.0; 2], true);

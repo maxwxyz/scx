@@ -126,13 +126,6 @@ pub enum BetweenError {
         /// The point of the round there.
         at: Point3,
     },
-    /// The ball rolls past the tip of a side's cone.
-    PastTip {
-        /// The ask.
-        ask: usize,
-        /// The tip.
-        at: Point3,
-    },
     /// An edge of a wall reaches into the part of it the filling covers, or parts the walls so
     /// that both stand over more than one stretch of height, as a groove round a boss does:
     /// the edge that ends the first stretch.
@@ -244,7 +237,6 @@ impl BetweenError {
             | Self::RollsThrough { .. }
             | Self::TooLarge { .. }
             | Self::Grazes { .. }
-            | Self::PastTip { .. }
             | Self::RunsOn { .. }
             | Self::NoFloor { .. }
             | Self::InTheWay { .. }
@@ -365,9 +357,6 @@ impl fmt::Display for BetweenError {
                 f,
                 "the round only just reaches the end of the sides: change the radius a little"
             ),
-            Self::PastTip { .. } => {
-                write!(f, "the ball rolls past the tip of a side's cone")
-            }
             Self::WallCut { .. } => {
                 write!(f, "an edge parts a side where the filling would lie on it")
             }
@@ -436,10 +425,7 @@ impl scx_brep::Located for BetweenError {
             Self::RunsOn { edge, face } | Self::EndNotSquare { edge, face } => {
                 [edge.loci(), face.loci()].concat()
             }
-            Self::NearBoth { at }
-            | Self::Ridge { at, .. }
-            | Self::Grazes { at, .. }
-            | Self::PastTip { at, .. } => at.loci(),
+            Self::NearBoth { at } | Self::Ridge { at, .. } | Self::Grazes { at, .. } => at.loci(),
             Self::Filling(e) => e.loci(),
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),

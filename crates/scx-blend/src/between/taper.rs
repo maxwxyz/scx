@@ -617,6 +617,8 @@ fn rounds(
         return Err(ridge(c.x, c.z));
     }
     let over = front.station(Run::Over, 0.0).ok_or(BetweenError::NoBall)?;
+    // A ball that would touch a cone past its tip is refused here too: over the gap the path turns
+    // no wider than the ball that touches the tip itself.
     if front.saddle_turn() - front.size <= least {
         return Err(ridge(over.centre.x, front.saddle_floor()));
     }
@@ -630,14 +632,6 @@ fn rounds(
             });
         }
         *cut = foot > high;
-        let flank = *one(&gap.flanks, i);
-        if flank.at(foot) <= least {
-            let tip = flank.radius / flank.fall;
-            return Err(BetweenError::PastTip {
-                ask: asks[0],
-                at: gap.middle(gap.axis(i).0.x, tip),
-            });
-        }
     }
     if (front.saddle_floor() - high).abs() <= least {
         return Err(BetweenError::Grazes {
