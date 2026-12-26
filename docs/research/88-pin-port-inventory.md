@@ -167186,3 +167186,20 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+## PF9502 as built (12-26)
+
+`SurfaceExtension` has a third value, `FollowUnlessLevel`: the end every round had before the choice existed (rows
+PF6133, PF6272). A round ends flat where the end face is level, tangent all along a straight side edge to the plane
+across the rounded edge, and on the face carried on anywhere else. `SurfaceExtension::saved(None)` gives it; it was
+`Follow`. `Tangent` stays the default.
+
+- **Where `Follow` and the new value differ.** On a level end alone. A full half-round nose under a notch wall: `Follow`
+  runs on along the nose, the new value ends on the flat ledge. A box 40 x 40 x 20 joined with a cylinder of radius 12
+  about (40, 20), the edge (40, 0..8, 0) rounded by 4: `Follow` takes 27.665242 (up to the cylinder carried on under
+  the side), the new value `r² (1 - pi/4) 8` = 27.469035.
+- **Cause.** PF6136 made a round under `Follow` skip the ledge's class as a whole (`free_cap::ledges`), the level one
+  of PF6133 with it. The new value reads that one class as a chamfer always has (`free_cap::carries_on`), along a
+  straight side edge only: along a curved one (PF7662) rounds followed before the choice, and still do.
+- **A rounded offset** (`Join::Round`) passes `Follow`: the points within the distance of the moved faces reach the
+  face that stays, carried on, also where it is level (`round_on_unmoved_boss.rs`, against the closed form).
