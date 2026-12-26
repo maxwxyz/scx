@@ -5064,61 +5064,6 @@ impl Work<'_, '_> {
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
 
-    /// A replacement cylinder cut by a leaning wall at a fixed end. The wall used
-    /// to touch it along a ruling. Its two crossings now lie on opposite sides
-    /// of that ruling's radial plane. Read the side from the old end arc, but
-    /// measure it from the *new* axis: the axis can move along the wall, too.
-    fn end_arc_side(&self, v: VertexId, touching: &[FaceId]) -> Option<(Point3, Vec3)> {
-        let &[a, b] = touching else { return None };
-        let vx = self.body.vertex(v)?;
-        [(a, b), (b, a)].into_iter().find_map(|(round, wall)| {
-            let (Surface::Cylinder(old), Surface::Cylinder(new)) =
-                (self.body.face(round)?.surface(), self.new.get(&round)?)
-            else {
-                return None;
-            };
-            let (_, before) = flip::plane(self.body.face(wall)?.surface())?;
-            let (_, after) = flip::plane(self.new.get(&wall)?)?;
-            let axis = new.frame().z().as_vec();
-            if axis.cross(old.frame().z().as_vec()).length() > SAME_DIRECTION
-                || axis.dot(after).abs() <= SAME_DIRECTION
-            {
-                return None;
-            }
-            let way = *axis.cross(after).normalized()?;
-            if way.dot(before).abs() > SAME_DIRECTION {
-                return None;
-            }
-            let arc = vx.edges().find(|e| {
-                e.fins().any(|f| f.face == round)
-                    && e.fins().any(|f| !self.new.contains_key(&f.face))
-            })?;
-            let EdgeShape::Curve {
-                curve: c @ (Curve::Circle(_) | Curve::Ellipse(_)),
-                interval,
-            } = arc.shape()
-            else {
-                return None;
-            };
-            let (t, sign) = if arc.start().id() == v {
-                (interval.min(), 1.0)
-            } else {
-                (interval.max(), -1.0)
-            };
-            // A slanted cap cuts an ellipse. Its axial travel does not
-            // change which way the arc runs around the cylinder.
-            let d = c.jet::<1>(t, Approach::Above).d[0];
-            let tangent = *(d - axis * d.dot(axis)).normalized()? * sign;
-            if tangent.cross(way).length() > SAME_DIRECTION {
-                return None;
-            }
-            Some((
-                new.frame().origin(),
-                if tangent.dot(way) > 0.0 { way } else { -way },
-            ))
-        })
-    }
-
     /// The new place of `v`, and the cone faces whose apex it lands on.
     fn vertex(
         &mut self,
@@ -5197,7 +5142,7 @@ impl Work<'_, '_> {
                     // A loose branch is refused where it is picked (row PF2487).
                     // Beside a round a tangent wall moves in from, the section on the round's
                     // side (row PF8594).
-                    let way = into.iter().find(|i| i.edge == id).map(|i| i.way);
+                    let way = into.iter().find(|i| i.edge == id).map(|i| (i.at, i.way));
                     let picked = c.picks().map(|ps| {
                         ps.pick(id, |ps| {
                             let near = nearest_piece_toward(
@@ -5259,8 +5204,7 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
-        let end_side = self.end_arc_side(v, &touching);
-        let ways: Vec<_> = into.iter().map(|i| (old, i.way)).chain(end_side).collect();
+        let ways: Vec<(Point3, Vec3)> = into.iter().map(|i| (i.at, i.way)).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -7242,12 +7186,13 @@ fn nearest_piece(
 
 /// The piece whose curve passes nearest `p`; pieces as near `p` as each other (within `tol`)
 /// told apart by their nearness to each of `prefer` in turn, as [`Work::hit_contact`] tells
-/// hits apart (row PF4827), so the pick never rests on the pieces' order. With `into`, pieces that
-/// pass `p` on that side of it, if any, come before all others.
+/// hits apart (row PF4827), so the pick never rests on the pieces' order. With `into`, a
+/// point and a way, pieces that pass `p` on that side of the point, if any, come before all
+/// others.
 fn nearest_piece_toward(
     ps: &[IntersectionCurve],
     p: Point3,
-    (prefer, into, tol): (&[Point3], Option<Vec3>, f64),
+    (prefer, into, tol): (&[Point3], Option<(Point3, Vec3)>, f64),
     feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
@@ -7264,10 +7209,10 @@ fn nearest_piece_toward(
         .iter()
         .filter_map(|pc| foot(&pc.curve, p).map(|(d, t)| (d, t, &pc.curve)))
         .collect();
-    if let Some(way) = into
+    if let Some((at, way)) = into
         && near.len() > 1
     {
-        let faces = |&(_, t, c): &(f64, f64, &Curve)| (c.point(t) - p).dot(way) > tol;
+        let faces = |&(_, t, c): &(f64, f64, &Curve)| (c.point(t) - at).dot(way) > tol;
         if near.iter().any(faces) {
             near.retain(faces);
         }

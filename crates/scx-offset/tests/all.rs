@@ -58,6 +58,7 @@ mod mid_surface;
 mod moved_face_extend;
 mod moved_foot;
 mod moved_form_shell;
+mod moved_round;
 mod near_records;
 mod net_cap_on_its_ends;
 mod nurbs_revolution_route;

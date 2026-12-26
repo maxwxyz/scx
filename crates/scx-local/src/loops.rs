@@ -1946,6 +1946,17 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
         if (curve.point(t).x - rim.x).abs() * scale > zone {
             continue;
         }
+        // Beside the joint a second hit is one with it only where the cut stays within the
+        // zone of the rim between the two, or does not turn there at all.
+        let (lo, hi) = (t.min(joint), t.max(joint));
+        let beside = curve.enclose_over(lo, hi).y - Ivl::from(rim.y);
+        let turns = || {
+            let jet = Curve2::enclose_jet_over(curve, lo, hi);
+            jet.d.first().is_none_or(|d| d.y.lo <= 0. && d.y.hi >= 0.)
+        };
+        if (beside.lo < -zone || beside.hi > zone) && turns() {
+            return false;
+        }
         let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
         let gap = height(t);
         if gap.lo > zone || gap.hi < -zone {
@@ -1974,6 +1985,36 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
         });
     }
     false
+}
+
+/// Whether a side that advances in `u` from its end at `joint` to `far` meets the ruling `u = at`
+/// at their joint only. The joint is as wide as the zone, so the side may start past the ruling
+/// and cross it: once, for its `u` is strictly monotone, but on a steep side far from the joint
+/// in height. All of it up to where it is proved past the ruling stays within the zone of its end.
+fn leaves_ruling(curve: &Curve2, joint: f64, far: f64, at: f64, zone: f64) -> bool {
+    let up = curve.point(far).x > at;
+    let past = |t: f64| {
+        let u = curve.enclose_over(t, t).x;
+        if up { u.lo > at } else { u.hi < at }
+    };
+    if past(joint) {
+        return true;
+    }
+    if !past(far) {
+        return false;
+    }
+    // The crossing lies between the two; 64 halvings leave nothing of a turn.
+    let (mut near, mut t) = (joint, far);
+    for _ in 0..64 {
+        let m = f64::midpoint(near, t);
+        if past(m) {
+            t = m;
+        } else {
+            near = m;
+        }
+    }
+    let height = curve.enclose_over(joint.min(t), joint.max(t)).y - Ivl::from(curve.point(joint).y);
+    height.lo >= -zone && height.hi <= zone
 }
 
 /// Two oblique plane sections reverse direction at their joint. Their
@@ -2108,7 +2149,7 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
             && apart(b.bx, d.bx)
             && pairs.iter().all(|(p, q)| p.mask & q.mask != 0);
     }
-    // A partial turn cut by four planes. Exclude periodic copies,
+    // A partial turn cut by four planes, one along the axis in a ruling. Exclude periodic copies,
     // opposite sides and neighbours away from their common end.
     let lo = |p: &Side<'_>| p.start.x.min(p.end.x);
     let hi = |p: &Side<'_>| p.start.x.max(p.end.x);
@@ -2118,6 +2159,8 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0)
     };
     let wave = |p: &Side<'_>| matches!(p.curve, Curve2::AngleWave(_));
+    let ruling = |p: &Side<'_>| matches!(p.curve, Curve2::Line(l) if l.direction().x == 0.0);
+    let flank = |p: &Side<'_>| wave(p) || ruling(p);
     let min = lo(a).min(lo(b)).min(lo(c)).min(lo(d));
     let max = hi(a).max(hi(b)).max(hi(c)).max(hi(d));
     if (period - (max - min)) * sc[0] <= zone {
@@ -2142,7 +2185,7 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     } else {
         [d, b, a, c]
     };
-    if !(level(r) && wave(u) && wave(v) && apart_u(u, v)) {
+    if !(level(r) && flank(u) && flank(v) && apart_u(u, v)) {
         return false;
     }
     if level(s) {
@@ -2153,7 +2196,11 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         return false;
     }
     pairs.iter().all(|(p, q)| {
-        if level(p) {
+        if ruling(p) {
+            leaves_ruling(q.curve, q.ts[0], q.ts[1], p.end.x, zone)
+        } else if ruling(q) {
+            leaves_ruling(p.curve, p.ts[1], p.ts[0], q.start.x, zone)
+        } else if level(p) {
             cut_ends_at(q.curve, q.ts[0], q.ts[1], p.end, sc[0], zone)
         } else if level(q) {
             cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
@@ -2528,6 +2575,53 @@ mod tests {
                     let joint = b.point(t * sense.sign());
                     assert!(waves_join(&a, [sign, t], &b, joint, 1., zone));
                     assert!(!waves_join(&a, [-sign, t], &b, joint, 1., zone));
+                }
+            }
+        }
+    }
+
+    /// The side starts 0.4 of the zone past the ruling and crosses it there: 40 zones lower on a
+    /// slope of 100, within the zone on a slope of 1. One that starts at the ruling or short of it
+    /// has nothing to cross.
+    #[test]
+    fn a_steep_side_past_a_ruling_does_not_end_at_their_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for far in [-1., 1.] {
+                let goes = |over: f64, slope: f64| {
+                    let wave = Curve2::AngleWave(
+                        AngleWave2::new(Arcs::turn(TAU), 0., sense, 0., 0., slope).unwrap(),
+                    );
+                    let at = over * zone * far * sense.sign();
+                    leaves_ruling(&wave, 0., far, at, zone)
+                };
+                assert!(!goes(0.4, 100.) && !goes(0.4, -100.));
+                assert!(goes(0.4, 1.) && goes(0.4, -1.));
+                assert!(goes(-0.4, 100.) && goes(0., 100.));
+            }
+        }
+    }
+
+    /// Both hits lie within the zone of the joint, 6e-6 apart. Between them the cut rises
+    /// `amp e^2 / 2` over the rim: one joint while that is within the zone, a lens past it.
+    #[test]
+    fn a_cut_that_turns_beside_its_joint_stays_within_the_zone_of_the_rim() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        let e = 0.3 * zone;
+        for (amp, one) in [(1e3, true), (1e5, true), (3e6, false), (1e9, false)] {
+            for sign in [-1., 1.] {
+                let wave = Curve2::AngleWave(
+                    AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., sign * amp, 0.)
+                        .unwrap(),
+                );
+                for far in [-1., 1.] {
+                    let joint = -e * far;
+                    let read = cut_ends_at(&wave, joint, far, wave.point(joint), 1.1, zone);
+                    assert_eq!(read, one, "amp {amp}, sign {sign}, far {far}");
                 }
             }
         }
