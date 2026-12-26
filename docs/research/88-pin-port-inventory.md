@@ -169337,3 +169337,21 @@ the first two causes below, cured here; one reading is open ("Not settled").
   `a_sections_length_does_not_read_the_knots_across_it`, `a_quarter_circle_is_as_long_wherever_its_axis_starts`,
   `a_section_has_one_length_from_either_end_beside_a_far_control`, `a_rim_off_the_other_face_does_not_refuse_the_pair`.
 - sampled: `ChamferAlong`, pending, as before. retries: none. No pin function was ported (the pin has no such law).
+
+## PF7394 as built (2026-12-26): a chamfer that runs on over a seam is cut at both of its tangent ends
+
+- Before: where a chamfer starts to narrow into a tangent end is read on a trace of its edge alone (`narrow_split::starts`), and that trace ran on
+  past the edge's own end. On the joint of two equal cylinders the ellipse goes on over B's seam to the other tangent point, where no section
+  stands. The trace was refused there, the reading counted as "nowhere", and the corner of the rails stayed inside one face: two `Kink`s, both
+  modes, volume right. Seen with one edge of the branch asked at lean 45 / 0.05, 90 / 0.15, 120 / 0.05 and 120 / 0.2, with both at 120 / 0.05. At
+  lean 45 / 0.2, one edge, the uncut rail met a wall's seam undecided and the chamfer was refused.
+- Now the reading stops at the edge's own ends (`trace::trace_to_ends`). The blend's own trace is as before.
+- 300 calls on five leans and five sizes, one edge or the branch, the joint cut under either mode, both modes, against main: the 18 bodies with a
+  finding have none, 4 refusals build, none is worse, no volume moved by more than 3.2e-8. All that build stand within 1.9e-6 of the integral.
+- Still refused as on main: 0.15 at lean 60 (`x > 0`) and 120 (`x < 0`), and at lean 45 under Prove: a rail's box is not proved beside the place where
+  the chamfer starts to narrow (row PF9409).
+- One edge asked gives one face more than both (9 for 8): the blend is parted at B's seam vertex, as at the sizes main built.
+- sampled: none new (the reading was sampled, `Owed::ChamferAlong`). retries: none. slow-downs: none expected, the trace is shorter; an edge whose
+  trace was refused and now is not pays for the rest of its reading and one more piece. Not measured.
+- Tests: `one_edge_of_a_branch_is_chamfered_to_both_tangent_ends`; `a_bores_mouth_is_chamfered_the_same_wherever_the_posts_seam_runs` (PF7088) now
+  asks Sample too.

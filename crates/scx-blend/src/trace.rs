@@ -1616,17 +1616,19 @@ pub(crate) fn traced_past_to(
     .0
 }
 
-/// [`trace_on_rims`] with each run's march past its open ends stopped at `to` where given, as
-/// [`traced_past_to`]'s is (row `PF9016`).
+/// [`trace`] with each run stopped at `to`, the ends of the chain's one edge: for a reader of
+/// what the run does inside the edge. Its march past an open end can come to where the section is
+/// lost, the end of the same curve past a face's seam where the walls turn tangent, and refuse a
+/// run that is sound up to its edge's end (row `PF7394`), or creep over the next edge up to one
+/// there (row `PF9016`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn trace_to(
+pub(crate) fn trace_to_ends(
     body: &Brep,
     chain: &Chain,
     size: &Size,
     section: Section,
     tolerance: Length,
-    to: [Option<f64>; 2],
-    rims: &closed::Rims<'_>,
+    to: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
@@ -1640,8 +1642,8 @@ pub(crate) fn trace_to(
         None,
         false,
         None,
-        to,
-        rims,
+        to.map(Some),
+        &closed::Rims::new(body),
         budget,
         stop,
     )
