@@ -2012,7 +2012,11 @@ fn may_leave_smoothly(
     if run.past() == [false; 2] {
         return Ok(false);
     }
-    let rim = body.edge(run.sole()).map(scx_brep::Edge::shape);
+    // no sheet is made over a pair a seam parts ([`sheet_of`])
+    let Some(edge) = run.pieces().single() else {
+        return Ok(true);
+    };
+    let rim = body.edge(edge).map(scx_brep::Edge::shape);
     let Some(EdgeShape::Curve {
         curve: rim,
         interval: over,
@@ -2020,7 +2024,7 @@ fn may_leave_smoothly(
     else {
         return Ok(true);
     };
-    let Some(reach) = reach_of_feet(body, run.sole(), these, budget, cx)? else {
+    let Some(reach) = reach_of_feet(body, edge, these, budget, cx)? else {
         return Ok(true);
     };
     let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
@@ -2130,6 +2134,10 @@ pub(crate) fn sheet_of(
     let Some(trace) = planned.trace() else {
         return Ok(None);
     };
+    // each link's one edge, where its sections and end planes are read (row PF7118)
+    if planned.chain().one_edge_each().is_err() {
+        return Ok(None);
+    }
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
     for link in planned.chain().links() {
@@ -2155,7 +2163,7 @@ pub(crate) fn sheet_of(
         let mut these = Vec::with_capacity(pieces.len());
         let zone = cx.doc.resolution().zone().mm();
         let Some(EdgeShape::Curve { curve: spine, .. }) =
-            body.edge(run.sole()).map(scx_brep::Edge::shape)
+            body.edge(run.lead()).map(scx_brep::Edge::shape)
         else {
             return Ok(None);
         };
@@ -2170,7 +2178,7 @@ pub(crate) fn sheet_of(
             if near(b) && near(0.5 * (a + b)) {
                 continue;
             }
-            let Some(one) = place(&p, run.sole(), link.is_forward(), tol, budget, cx)? else {
+            let Some(one) = place(&p, run.lead(), link.is_forward(), tol, budget, cx)? else {
                 return Ok(None);
             };
             these.push(one);
@@ -2222,7 +2230,7 @@ pub(crate) fn sheet_of(
         return Ok(None);
     };
     let end_of = |l: &crate::chain::Link, start: bool| {
-        body.edge(l.sole()).map(|x| {
+        body.edge(l.lead()).map(|x| {
             let [a, b] = x.ends();
             if start == l.is_forward() { a } else { b }
         })
@@ -2232,7 +2240,7 @@ pub(crate) fn sheet_of(
     };
     let mut chain_faces: Vec<FaceId> = Vec::new();
     for l in links {
-        if let Some(x) = body.edge(l.sole()) {
+        if let Some(x) = body.edge(l.lead()) {
             chain_faces.extend(x.fins().map(|f| f.face));
         }
     }
@@ -2254,7 +2262,7 @@ pub(crate) fn sheet_of(
         if let Some(crate::CornerKind::End(crate::EndKind::AtSmooth { .. })) =
             plan.corner(v).map(crate::Corner::kind)
         {
-            let Some(cut) = section_at(body, link.sole(), v, keep) else {
+            let Some(cut) = section_at(body, link.lead(), v, keep) else {
                 return Ok(None);
             };
             sheet.ends.push((EndBy::Section(v), cut));

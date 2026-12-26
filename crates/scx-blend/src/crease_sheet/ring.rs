@@ -66,7 +66,7 @@ pub(crate) fn net_ring(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Fa
         if p.bend() != Bend::Convex || p.chain().is_closed() || !one_radius {
             return None;
         }
-        edges.push(body.edge(link.sole())?);
+        edges.push(body.edge(link.pieces().single()?)?);
     }
     let first = edges.first()?;
     let shared = first
@@ -584,7 +584,7 @@ fn lamina(
         let bound = (f.rails().iter()).fold(0.0_f64, |m, r| m.max(r.bound().unwrap_or(0.0)));
         sheets.push(SheetFace {
             face: FaceId::from_raw(0),
-            edge: f.sole(),
+            edge: f.lead(),
             faces: [on.face(), side.face()],
             over: [on.over().min(), on.over().max()],
             bound,
@@ -654,7 +654,7 @@ fn lamina(
         });
         sheets.push(SheetFace {
             face: FaceId::from_raw(0),
-            edge: wider.sole(),
+            edge: wider.lead(),
             faces: [wall; 2],
             over: [over.min(), over.max()],
             bound: 0.0,

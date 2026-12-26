@@ -867,7 +867,7 @@ pub(crate) fn corner(
     for (slot, s) in fits.sides.iter().enumerate() {
         let mut mine = None;
         for &x in &ends {
-            if face_at(all, x)?.sole() == s.edge {
+            if face_at(all, x)?.covers(s.edge) {
                 mine = Some(x);
             }
         }

@@ -100,11 +100,13 @@ fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<
     let t = run.rails().get(j).copied()?;
     let foot = |t: f64| support.surface().point(support.rail().point(t));
     let [p0, p1] = [foot(t[0]), foot(t[1])];
-    Some(match crate::runout::end_at(body, run.sole(), v) {
-        Some(0) => p0,
-        None if (p0 - at).length() <= (p1 - at).length() => p0,
-        Some(_) | None => p1,
-    })
+    Some(
+        match crate::runout::end_at(body, run.at_vertex(body, v), v) {
+            Some(0) => p0,
+            None if (p0 - at).length() <= (p1 - at).length() => p0,
+            Some(_) | None => p1,
+        },
+    )
 }
 
 /// Whether the turn at `corner` of two chamfers, chords or rounds on curved supports is
@@ -698,7 +700,7 @@ fn beyond_held(d: &Extent2d, k: f64, held: [bool; 2]) -> Option<Extent2d> {
 /// ([`crate::trace::Run::stall`]): any stalled end, whether the plan settled it at a turn of
 /// two rounds (row `PF3781`), through a roll-on (row `PF1602`) or to an End (`Rims::to_ends`).
 fn held_ends(plan: &Plan, f: &BlendFace) -> [bool; 2] {
-    let Some(run) = run_of(plan, f.sole()) else {
+    let Some(run) = run_of(plan, f.lead()) else {
         return [false; 2];
     };
     let ends = [run.stall(0).is_some(), run.stall(1).is_some()];
@@ -1460,7 +1462,7 @@ pub(crate) fn net_mitre(
             radius: one_radius([fa, fb]),
             touching: touches_support(fa) && touches_support(fb),
             v,
-            edges: [fa.sole(), fb.sole()],
+            edges: [fa, fb].map(|f| f.at_vertex(body, v)),
         };
         Retried::owing_none(
             section_mitre(&nets, &sections, from, reach, res, budget, stop)?
@@ -1495,7 +1497,7 @@ pub(crate) fn net_mitre(
             radius: one_radius([fa, fb]),
             touching: touches_support(fa) && touches_support(fb),
             v,
-            edges: [fa.sole(), fb.sole()],
+            edges: [fa, fb].map(|f| f.at_vertex(body, v)),
         };
         // a slight turn just where the shared support bends: the line on both rounds (row
         // PF7802, the pin's `line_on_both_fillets`), chosen by the plan, no trace before it
@@ -1544,7 +1546,7 @@ pub(crate) fn net_mitre(
             .get_mut(at.0)
             .and_then(|f| f.get_mut(at.1))
             .ok_or(CornerError::Faces)?;
-        let edge = f.sole();
+        let edge = f.lead();
         // an analytic face's rails: their pcurves on it rebuilt over the shorter run
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
@@ -1671,7 +1673,7 @@ fn hold_end_joint(
     }) else {
         return Ok(());
     };
-    let stations = run_of(plan, f.sole()).map_or(&[][..], Run::stations);
+    let stations = run_of(plan, f.lead()).map_or(&[][..], Run::stations);
     let held = match net.held_at(t, start, stations, budget, stop) {
         Ok(n) => n,
         Err(NetError::Stopped) => return Err(Stopped),
@@ -2077,7 +2079,7 @@ pub(crate) fn net_side_turn(
         radius: one_radius([fa, fb]),
         touching: touches_support(fa) && touches_support(fb),
         v,
-        edges: [fa.sole(), fb.sole()],
+        edges: [fa, fb].map(|f| f.at_vertex(body, v)),
     };
     let Retried {
         value:
@@ -2242,7 +2244,7 @@ pub(crate) fn net_side_turn(
             .get_mut(at.0)
             .and_then(|f| f.get_mut(at.1))
             .ok_or(CornerError::Faces)?;
-        let edge = f.sole();
+        let edge = f.lead();
         // an analytic face's rails: their pcurves on it rebuilt over the shorter run
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
@@ -2798,14 +2800,17 @@ fn closing_crossing(
     stop: &Stop,
 ) -> Result<Option<Point3>, CornerError> {
     let [(fa, ra), (fb, rb)] = rounds;
-    let Some(closing) = closing::closing_edge(body, v, [fa.sole(), fb.sole()]) else {
+    let Some(closing) = closing::closing_edge(body, v, [fa, fb].map(|f| f.at_vertex(body, v)))
+    else {
         return Ok(None);
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let mut rails = Vec::with_capacity(2);
     for (f, r) in [(fa, ra), (fb, rb)] {
         let (t, _) = rail_foot(r, vertex, budget, stop)?;
-        let Some(rail) = closing::RailAtVertex::of_edge(body, f.sole(), v, r.curve.point(t)) else {
+        let Some(rail) =
+            closing::RailAtVertex::of_edge(body, f.at_vertex(body, v), v, r.curve.point(t))
+        else {
             return Ok(None);
         };
         rails.push(rail);
@@ -4343,7 +4348,7 @@ fn end_exact(
             .get_mut(at.0)
             .and_then(|f| f.get_mut(at.1))
             .ok_or(CornerError::Faces)?;
-        let (edge, surface, net) = (f.sole(), f.surface.clone(), f.exact.is_none());
+        let (edge, surface, net) = (f.lead(), f.surface.clone(), f.exact.is_none());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
         for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
@@ -6010,7 +6015,7 @@ fn exact_side_turn(
     let (sh_s, sh_d) = (shared_first(fs, fd), shared_first(fd, fs));
     // the shallower round: both rails trimmed, ended on the mitre
     let f = face_mut(all, shallow)?;
-    let (edge, surface) = (f.sole(), f.surface.clone());
+    let (edge, surface) = (f.lead(), f.surface.clone());
     let [r0, r1] = &mut f.rails;
     let (sh, sd) = if sh_s { (r0, r1) } else { (r1, r0) };
     for (rail, t, past) in [(sh, t_s0, past), (sd, ts, side_past)] {
@@ -6042,7 +6047,7 @@ fn exact_side_turn(
     // the deeper round: its shared rail trimmed at the crossing, its side rail run on to
     // the plane; ended on the mitre and the cut
     let f = face_mut(all, deep)?;
-    let (edge, surface) = (f.sole(), f.surface.clone());
+    let (edge, surface) = (f.lead(), f.surface.clone());
     let [r0, r1] = &mut f.rails;
     let (sh, sd) = if sh_d { (r0, r1) } else { (r1, r0) };
     if past {
@@ -6623,7 +6628,7 @@ pub(crate) fn stepped_mitre(
     let (cut_rib, fitted) = cut_rib;
     let ribs_e = Box::new([seam(on_e), cut_rib]);
     let f = face_mut(all, at_e)?;
-    let (edge, surface) = (f.sole(), f.surface.clone());
+    let (edge, surface) = (f.lead(), f.surface.clone());
     let rail = f.rails.get_mut(i).ok_or(CornerError::Faces)?;
     trim(body, rail, at_e.2, te, res, edge)?;
     // a net's rail keeps its row on the net; an analytic face's is read again on it
@@ -6642,7 +6647,7 @@ pub(crate) fn stepped_mitre(
         gap: None,
     };
     let f = face_mut(all, at_n)?;
-    let edge = f.sole();
+    let edge = f.lead();
     let rail = f.rails.get_mut(1 - j).ok_or(CornerError::Faces)?;
     trim(body, rail, at_n.2, tq, res, edge)?;
     if shared {
@@ -6764,7 +6769,7 @@ pub(crate) fn curved_apex(
         .fold(Vec3::new(0.0, 0.0, 0.0), |s, r| s + (r.from - vertex))
         * (1.0 / 3.0);
     let bends =
-        [0, 1, 2].map(|i| face_of(all, at, i).and_then(|f| crate::corner::bend_of(plan, f.sole())));
+        [0, 1, 2].map(|i| face_of(all, at, i).and_then(|f| crate::corner::bend_of(plan, f.lead())));
     let odd = match bends {
         [a, b, c] if a == b && b == c => None,
         [a, b, c] if a == b && c.is_some() => Some(2),
@@ -6808,7 +6813,7 @@ pub(crate) fn curved_apex(
             .get_mut(x.0)
             .and_then(|f| f.get_mut(x.1))
             .ok_or(CornerError::Faces)?;
-        let (edge, surface) = (f.sole(), f.surface.clone());
+        let (edge, surface) = (f.lead(), f.surface.clone());
         let mut ribs = Vec::with_capacity(2);
         for k in 0..2 {
             let (n, r, side) = ridges

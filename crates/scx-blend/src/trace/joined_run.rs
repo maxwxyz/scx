@@ -18,7 +18,7 @@ use super::{AfterExit, NextOn, Run, Tracer, join_link, own_closes, placeholder, 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Debts, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, Piece, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
@@ -58,6 +58,8 @@ pub(crate) struct NextLink<'a> {
     /// Its own run's centre curve, where the group is joined on the centre curves (the first
     /// link's run is on its own too) and not on the edges (row `PF7705`).
     pub(crate) centres: Option<&'a Curve>,
+    /// What its own run's trace owes ([`Run::trace_debts`]).
+    pub(crate) owes: Debts,
 }
 
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
@@ -352,7 +354,7 @@ fn march_joined(
         ruled,
         continued,
         // across an unrolled seam the trace is the pin's sampled one, as a single link's
-        // (research 80 `SE1j`)
+        // (research 80 `SE1j`); under another debt the seam's is listed beside it ([`Run::joined`])
         sampled: first
             .sampled
             .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
@@ -397,6 +399,15 @@ fn march_joined(
         return Ok(None);
     }
     let run = first;
+    // row PF9143: every link's debts, and the seam's, whatever the first link owes already
+    let seam = at_seam.then_some(Basis::Sampled {
+        owed: Owed::TraceAtSeam,
+    });
+    let owes = links
+        .iter()
+        .map(|l| l.owes)
+        .chain(seam.map(Basis::debts))
+        .fold(first.joined, Debts::with);
     let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
         (
             leg.spans.iter().rev().chain(&run.spans).copied().collect(),
@@ -469,6 +480,7 @@ fn march_joined(
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,
+        joined: owes,
         // the first link may keep its edge's curve where a later one runs on its faces' meeting
         rim: tracer.rim,
         unrolled,
@@ -735,7 +747,8 @@ mod tests {
     }
 
     /// Row `PF7118` (t2 1284Z): a run joined over a NURBS wall's own cut, from either end, owes
-    /// the cut's proof; a first link that owes another keeps it, and is never taken for proved.
+    /// the cut's proof; a first link that owes another keeps it, and the cut's is listed beside it
+    /// (row `PF9143`), as is what the later link owes.
     #[test]
     fn a_run_over_a_walls_cut_is_never_proved() {
         let body = cut_walls(&crate::link_edge::tests::rods(180.0));
@@ -766,14 +779,19 @@ mod tests {
                     1 => last.spans().last().unwrap().t()[1],
                     _ => last.spans().first().unwrap().t()[0],
                 };
-                let links = [NextLink {
-                    edge: last.pieces().lead(),
-                    supports: last.blend().supports().each_ref(),
-                    centres: None,
-                }];
                 for own in [None, Some(Owed::TraceContraction)] {
                     let mut first = first.clone();
                     first.sampled = own;
+                    // any kind neither the first link nor the cut owes
+                    let mut last = last.clone();
+                    last.sampled = Some(Owed::ScxRetry);
+                    let links = [NextLink {
+                        edge: last.pieces().lead(),
+                        supports: last.blend().supports().each_ref(),
+                        centres: None,
+                        owes: last.trace_debts(),
+                    }];
+                    let last = &last;
                     let run = joined_run(
                         &body,
                         &first,
@@ -788,6 +806,9 @@ mod tests {
                     );
                     let run = run.unwrap().unwrap().run;
                     assert_eq!(run.sampled, own.or(Some(Owed::TraceAtSeam)), "end {end}");
+                    let all: std::collections::BTreeSet<_> = run.trace_debts().sampled().collect();
+                    let owed = [Owed::TraceAtSeam, Owed::ScxRetry].into_iter().chain(own);
+                    assert_eq!(all, owed.collect(), "end {end}");
                     read += 1;
                 }
             }

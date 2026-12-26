@@ -257,7 +257,7 @@ fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
 
 /// [`off_edge`] at the edge's end `end` alone (0 its start).
 fn off_edge_at(body: &Brep, run: &Run, end: usize, tol: f64) -> bool {
-    let Ok((curve, ends)) = crate::chain::curve_of(body, run.sole()) else {
+    let Ok((curve, ends)) = run.along(body).and_then(|e| e.curve(body)) else {
         return false;
     };
     let spine = run.blend().spine();
@@ -1148,7 +1148,7 @@ fn centre_led<'a>(
     let last = path.last();
     let held = || -> Option<bool> {
         let (m, it) = (last?, last.and_then(|m| items.get(m.item))?);
-        let (curve, _) = crate::chain::curve_of(body, it.run.sole()).ok()?;
+        let (curve, _) = it.run.along(body).ok()?.curve(body).ok()?;
         let along = it.ready.along;
         let u = if m.from? == 0 {
             along.max()
@@ -1265,14 +1265,16 @@ fn group(
         // its supports in the first member's order
         let [a, b] = run.blend().supports();
         let turned = run.faces() != m0.run.faces();
-        centres.push((run.sole(), if turned { [b, a] } else { [a, b] }, curve));
+        let supports = if turned { [b, a] } else { [a, b] };
+        centres.push((run.lead(), supports, curve, run.trace_debts()));
     }
     let links: Vec<_> = centres
         .iter()
-        .map(|(edge, supports, c)| crate::trace::NextLink {
+        .map(|(edge, supports, c, owes)| crate::trace::NextLink {
             edge: *edge,
             supports: *supports,
             centres: c.as_ref(),
+            owes: *owes,
         })
         .collect();
     let Some(mut jr) = crate::trace::joined_run(
@@ -1293,9 +1295,11 @@ fn group(
     };
     // a corner is met on the pieces' nets (where two rounds touch, only a certified one carries
     // its march), so where the caller asks for proofs a piece that ends at one is not given a
-    // joined trace that owes another debt than its own ([`keeps_its_trace`]). Only the main debt of
-    // each trace is compared: one the first piece's trace has already hides the seam's, and what
-    // the rim or an exit owes is not read
+    // joined trace that owes another debt than its own ([`keeps_its_trace`]), over a support's
+    // unrolled seam: neither for a proved one nor for a held chamfer's, which owes its rails
+    // alone. Only the main debt of each trace is compared: one the first piece's trace has already
+    // hides the seam's, and what the rim or an exit owes is not read (the faces record the rest,
+    // [`Run::joined_debts`])
     // perf: the joined march is made before this is read off it
     let owed = jr.run.sampled();
     let at_corner = |m: &Member| {

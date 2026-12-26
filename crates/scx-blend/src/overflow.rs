@@ -188,7 +188,7 @@ fn merges_globally(
         .chain()
         .links()
         .iter()
-        .map(crate::chain::Link::sole)
+        .flat_map(|l| l.pieces().iter())
         .collect();
     for &e in &edges {
         let Some(edge) = body.edge(e) else {
@@ -1422,16 +1422,10 @@ fn run_end(
         .get(chain)
         .and_then(crate::Planned::trace)
         .and_then(|t| t.runs().get(run))?;
-    let edge = body.edge(r.sole())?;
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return None;
-    };
-    let v = if leave.end() == 0 {
-        edge.start().id()
-    } else {
-        edge.end().id()
-    };
-    Some((v, r.sole(), *interval))
+    let along = r.along(body).ok()?;
+    let ([start, end], (_, [t0, t1])) = (along.ends(body).ok()?, along.curve(body).ok()?);
+    let v = if leave.end() == 0 { start } else { end };
+    Some((v, r.at_vertex(body, v), Extent1d::new(t0, t1)?))
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
@@ -1964,8 +1958,7 @@ impl At<'_> {
             if c == self.chain {
                 continue;
             }
-            for link in other.chain().links() {
-                let x = link.sole();
+            for x in other.chain().links().iter().flat_map(|l| l.pieces().iter()) {
                 let touches = self
                     .faces_of(x)
                     .iter()
@@ -2510,7 +2503,7 @@ impl At<'_> {
                 continue;
             }
             for link in other.chain().links() {
-                let fs = self.faces_of(link.sole());
+                let fs = self.faces_of(link.lead());
                 if fs
                     .iter()
                     .any(|f| *f == off || *f == onto || Some(*f) == on_face)

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, INNER_POLE_ZONE, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{DecisionSite, Mark, Owed, Proofs};
+use scx_num::cert::{Basis, Debts, DecisionSite, Mark, Owed, Proofs, Site};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -239,6 +239,9 @@ pub struct Run {
     /// Where its march read a span past the edge's end as holding no exit without the span's
     /// end station proved ([`Run::exit_past_end`]).
     exit_past_end: Option<Owed>,
+    /// What a run joined over several links owes beside its first link's own
+    /// ([`Run::joined_debts`]).
+    joined: Debts,
     /// Whether it is a held chamfer whose wedge is not proved kept ([`Run::wedge_owed`]).
     wedge_unkept: bool,
     /// Per end, the proof the joint's place owes where the section both links meet on is the
@@ -608,9 +611,9 @@ impl Run {
         &self.pieces
     }
 
-    /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
-    pub(crate) fn sole(&self) -> EdgeId {
-        self.pieces.sole()
+    /// Its edge that ends at `v` ([`EdgePieces::at_vertex`]).
+    pub(crate) fn at_vertex(&self, body: &Brep, v: VertexId) -> EdgeId {
+        self.pieces.at_vertex(body, v)
     }
 
     /// The edge or the pair it was traced along.
@@ -689,6 +692,25 @@ impl Run {
     #[must_use]
     pub const fn exit_past_end(&self) -> Option<Owed> {
         self.exit_past_end
+    }
+
+    /// What a run joined over several links ([`joined_run`]) owes beside its first link's own:
+    /// the later links' ([`Run::trace_debts`]), whose ends it is marched between, and
+    /// [`Owed::TraceAtSeam`] where it crosses a wall's cut (row PF9143). The faces built from it
+    /// record them all; none on a link's own run.
+    #[must_use]
+    pub const fn joined_debts(&self) -> Debts {
+        self.joined
+    }
+
+    /// Everything its trace owes: what it is sampled for, its exits, its spine, and what it was
+    /// joined over.
+    pub(crate) fn trace_debts(&self) -> Debts {
+        [self.sampled(), self.exits, self.exit_past_end, self.rim]
+            .into_iter()
+            .flatten()
+            .map(|owed| owed.site().map_or(Basis::Sampled { owed }, Site::basis))
+            .fold(self.joined, |all, b| all.with(b.debts()))
     }
 
     /// Where it is a held chamfer whose wedge is not proved to keep its side, along the edge or
@@ -1729,9 +1751,8 @@ fn traced_off(
             body, chain, size, section, tolerance, past, past_link, neighbours, centred, before,
             to, rims, &mut off, budget, stop,
         );
-        // row PF7118: the plan, the corners, the geometry and the insert still read a run's one
-        // edge ([`Run::sole`]), so none over several leaves the trace
-        let trace = trace.and_then(|t| chain.one_edge_each().map(|()| t));
+        // row PF7118: the wedge's own chain is read by its links' one edges
+        let trace = trace.and_then(|t| chain.wedge_of_one_edge_each().map(|()| t));
         (trace, off)
     };
     let (trace, off) = go(false, budget);
@@ -2595,9 +2616,9 @@ fn trace_links<'a>(
                 crossed: cr,
                 ..ask_of(LinkEdge::of(body, r.pieces())?, m, joins, beside, across)
             };
-            let over = curve_of(body, r.sole())?.1;
+            let over = LinkEdge::of(body, r.pieces())?.curve(body)?.1;
             *r = (ask.run_from::<Whole>(first, true, on, budget))
-                .map_err(|e| of_the_fold(e, r.sole(), over, on, ran))?;
+                .map_err(|e| of_the_fold(e, r.lead(), over, on, ran))?;
             *off |= off_own(body, r);
         }
     }
@@ -6426,7 +6447,7 @@ fn run<R: Reach>(
     // (row PF5657, the pin's #33301: `chamfer_section::knife_at`)
     let cusp = match cusp {
         Some(_) if section == Section::Chord && matches!(asked, Size::Chamfer(_)) => Some(
-            crate::chamfer_section::knife_at(body, e.single()?, &reading, asked, budget, stop)?,
+            crate::chamfer_section::knife_at(body, e.at(tm).0, &reading, asked, budget, stop)?,
         ),
         Some(gap) => Some(
             in_cusp(asked, section, gap)
@@ -6531,7 +6552,9 @@ fn run<R: Reach>(
                 let [f, g] = reading.faces;
                 rims.rolled_link(e, f)?.is_none() && rims.rolled_link(e, g)?.is_none()
             };
-            let shortcut = straight(e.single()?, reading.faces)
+            let shortcut = EdgePieces::from(*e)
+                .iter()
+                .all(|x| straight(x, reading.faces))
                 && no_roll
                 && (!runs_on
                     || (planes(reading.faces)
@@ -6554,16 +6577,18 @@ fn run<R: Reach>(
                     .all(|f| matches!(rims.rolled_link(e, *f), Ok(None))) =>
         {
             let stand_in = |f: FaceId| rims.analytic(f);
-            crate::chamfer_section::held_constant(
-                body,
-                e.single()?,
-                &reading,
-                asked,
-                stand_in,
-                tol,
-                budget,
-                stop,
-            )?
+            // of a pair, one closed form only where both its edges give it (row PF7118)
+            let mut each = Vec::with_capacity(2);
+            for part in EdgePieces::from(*e).iter() {
+                each.push(crate::chamfer_section::held_constant(
+                    body, part, &reading, asked, stand_in, tol, budget, stop,
+                )?);
+            }
+            match each[..] {
+                [one] => one,
+                [a, b] if a == b => a,
+                _ => None,
+            }
         }
         _ => None,
     };
@@ -7088,7 +7113,9 @@ fn run<R: Reach>(
         // round link held by setbacks, its foot on the round thrown to the round's far edge)
         let bending = m.chain_bend != crate::chain::ChainBend::Straight
             && (spined.iter().any(|s| *s)
-                || crate::chamfer_section::held_from_edge(body, e.single()?));
+                || EdgePieces::from(*e)
+                    .iter()
+                    .any(|x| crate::chamfer_section::held_from_edge(body, x)));
         let from_edge = held_law || bending;
         if from_edge {
             // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
@@ -7098,17 +7125,19 @@ fn run<R: Reach>(
             // from the curve its two faces meet in (row PF5548, [`rim::held`] decides, below); any
             // other from its edge's curve
             on_meeting = bending;
-            match crate::wedge::keeps_side(body, e.single()?, budget, stop) {
-                // row PF1992: a link held only for its asked distances is refused where the
-                // wedge is proved to turn over, not where the proof does not settle: a face with no
-                // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
-                // The stations read each section's side on the edge's own faces
-                // ([`Blend::opening`]), and its faces owe the proof ([`Owed::WedgeKept`])
-                Err(TraceError::LeavesWedge { turns: false, .. }) => {
-                    edge_unproved = true;
-                }
-                r => {
-                    r?;
+            for part in EdgePieces::from(*e).iter() {
+                match crate::wedge::keeps_side(body, part, budget, stop) {
+                    // row PF1992: a link held only for its asked distances is refused where the
+                    // wedge is proved to turn over, not where the proof does not settle: a face with no
+                    // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
+                    // The stations read each section's side on the edge's own faces
+                    // ([`Blend::opening`]), and its faces owe the proof ([`Owed::WedgeKept`])
+                    Err(TraceError::LeavesWedge { turns: false, .. }) => {
+                        edge_unproved = true;
+                    }
+                    r => {
+                        r?;
+                    }
                 }
             }
             // row PF5548: its spine is the curve its two faces meet in, not the edge's fitted one,
@@ -7116,7 +7145,13 @@ fn run<R: Reach>(
             // curvature; run on past a joint along the next link's own meeting
             if on_meeting {
                 let depth = held[0].mm().max(held[1].mm());
-                let rim = rim::held(body, e.single()?, curve, [ta, tb], depth, budget, stop)?;
+                let rim = match e.single() {
+                    Ok(one) => rim::held(body, one, curve, [ta, tb], depth, budget, stop)?,
+                    // the rim of a pair is written for neither edge: refused only where one is
+                    // needed (row PF7118)
+                    Err(_) if !rim::is_asked(body, &(*e).into(), depth)? => None,
+                    Err(several) => return Err(several),
+                };
                 let mut on_rim = rim.is_some();
                 let mut met = Spine::from(rim.unwrap_or_else(|| curve.clone()));
                 for (end, n) in ran_on.iter().enumerate() {
@@ -7833,6 +7868,7 @@ fn run<R: Reach>(
                 sampled: m.sampled,
                 exits: None,
                 exit_past_end: None,
+                joined: Debts::default(),
                 wedge_unkept: tracer.sides.unkept(&[]),
                 met_along: [None; 2],
                 fold: tracer.fold,
@@ -11065,6 +11101,7 @@ fn march_run<R: Reach>(
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
+        joined: Debts::default(),
         wedge_unkept,
         met_along: [None; 2],
         fold: tracer.fold,
@@ -13435,6 +13472,21 @@ fn lapped_along(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<ParamAxis> {
 /// The axis `face`'s net `n` is cut across by the edge `x` its loops hold twice: the one its two
 /// pcurves are more than half the domain apart on; `None` for an edge held once.
 fn cut_by(face: scx_brep::Face<'_>, n: &NurbsSurface<3>, x: EdgeId) -> Option<ParamAxis> {
+    let [u, v] = apart_along(face, n, x)?;
+    match (u, v) {
+        (true, _) => Some(ParamAxis::U),
+        (false, true) => Some(ParamAxis::V),
+        _ => None,
+    }
+}
+
+/// Whether the two pcurves of the edge `x`, which the loops of `face` hold twice, are more than half
+/// the domain of its net `n` apart, along `u` and along `v`; `None` for an edge held once.
+pub(crate) fn apart_along(
+    face: scx_brep::Face<'_>,
+    n: &NurbsSurface<3>,
+    x: EdgeId,
+) -> Option<[bool; 2]> {
     let mut at = face
         .uses()
         .filter(|u| u.record().edge == x)
@@ -13443,12 +13495,10 @@ fn cut_by(face: scx_brep::Face<'_>, n: &NurbsSurface<3>, x: EdgeId) -> Option<Pa
             scx_brep::UseGeom::Point(_) => None,
         });
     let (a, b) = (at.next()?, at.next()?);
-    [(ParamAxis::U, a.x - b.x), (ParamAxis::V, a.y - b.y)]
-        .into_iter()
-        .find_map(|(axis, d)| {
-            let over = n.knot_vector(axis).domain();
-            (d.abs() > 0.5 * over.length()).then_some(axis)
-        })
+    Some(
+        [(ParamAxis::U, a.x - b.x), (ParamAxis::V, a.y - b.y)]
+            .map(|(axis, d)| d.abs() > 0.5 * n.knot_vector(axis).domain().length()),
+    )
 }
 
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
@@ -17008,7 +17058,7 @@ impl<'a> Tracer<'a> {
                 _ if near == joint => kept.insert(crate::wedge::PastEnd::new(
                     self.body,
                     // read at the edge's own parameter, which a pair's second edge may not share
-                    self.edge.single()?,
+                    self.edge.at(joint),
                     spine,
                     (joint, after),
                     (starts, swapped),
