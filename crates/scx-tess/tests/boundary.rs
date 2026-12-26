@@ -118,10 +118,16 @@ fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
     // alone now gives exactly its triangles in the whole mesh.
     assert_eq!(mended_faces(&b, &spec), 0);
 
-    // Keep the chord and divide the long sides too. The two faces again
-    // share an interior chord, so the mend still has to split it.
+    // Nor do they with the long sides divided, the strips then triangulated on their rows
+    // (PF6049; in an isometric chart the two shared an interior chord).
     let divided = spec.with_edge_length(Length::from_mm(10.0)).unwrap();
-    let mended = mended_faces(&b, &divided);
+    assert_eq!(mended_faces(&b, &divided), 0);
+
+    // The turned boss's faces do share one at a tenth of the chord: the mend splits it.
+    let b = body(include_str!("data/stepped_boss_turned_30.txt"));
+    let chord = Length::from_mm(0.1 * self::spec(&b).chord().mm());
+    let fine = TessSpec::new(chord, b.resolution()).unwrap();
+    let mended = mended_faces(&b, &fine);
     assert!((1..b.faces().count()).contains(&mended), "{mended}");
 }
 
