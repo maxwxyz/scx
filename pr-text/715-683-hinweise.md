@@ -1,10 +1,12 @@
 # Replies to the review notes on #715 and #683
 
-All five notes apply. Each is fixed with a test in `crates/scx-step/tests/solids/`. The note on #683
-has a commit of its own, d2cd350590; it touches only `solids/area.rs` and `tests/solids/swept.rs`,
-which are the same before it as in 5cf1ac004f, the state of #683 on its way to main. The four on #715
-are in a1cfb19daf. Here `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`
-ran; the tests were not run here, they are for the CI.
+All seven notes apply. The two on #683 have commits of their own, d2cd350590 and on top of it
+d7819eda9b, which applies onto d2cd350590 and passes clippy for `scx-step` there. d2cd350590 touches
+only `solids/area.rs` and `tests/solids/swept.rs`, which are the same before it as in 5cf1ac004f, the
+state of #683 on its way to main; d7819eda9b touches `solids/area.rs` and one line of `solids.rs`. The
+four earlier ones on #715 are in a1cfb19daf, the later one is in f457e35133. Here `cargo xtask lint`
+and `cargo clippy --workspace --all-targets -- -D warnings` ran on f457e35133; the tests were not run
+here, they are for the CI.
 
 ## #683
 
@@ -17,6 +19,15 @@ the axis was moved by. The distance is now that of the curve's own farthest poin
 and for any other curve no less than it is and at most a thousandth more. Test:
 `an_area_reaches_as_far_as_its_curves`: with a lean of 5e-7, a quarter disc of radius 1,500 mm is
 built and the note says 0.0015 mm; one of radius 2,100 mm is refused as `solid_axis`.
+
+### 5062443618, `solids/area.rs`: the work of that search
+
+Confirmed and fixed in d7819eda9b. `Area::reach` and `farthest` ran beside the build's budget and did
+not look at the stop flag. A curve can be halved up to ten times, so up to 2,047 parts for each curve
+round the area. Each part is now one unit of the build's budget, a line whole, asked for before the part
+is looked at, and the stop flag is read there too: the build ends with `BuildError::Exhausted` or
+`BuildError::Cancelled`. Test: `how_far_a_curve_reaches_is_work` in `solids/area.rs`: a line takes one
+unit, a circle is refused with one unit less than it takes, and with the flag set neither is measured.
 
 ## #715
 
@@ -54,6 +65,13 @@ Confirmed and fixed in a1cfb19daf. The primitives of a skipped tree were known t
 `MANIFOLD_SOLID_BREP` in it was reported as a body no product lists. It is now of the tree with all
 that it is made of, also as the parent of a `SOLID_REPLICA` in it. One that nothing refers to is still
 reported. Test: `what_a_skipped_tree_is_done_on`.
+
+### 5062443628, `tests/solids.rs`: the body that is written and read again
+
+Confirmed and fixed in f457e35133. `comes_back` held the body read again to its faces, volume, area,
+centroid, name and colour and to an empty list of findings of the full check, but neither to an empty
+`undecided` there nor to no findings of its own import. It now asks for both, as `holds` does of the
+first body.
 
 ## For whoever lands them
 
