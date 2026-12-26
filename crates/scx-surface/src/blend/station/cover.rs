@@ -333,8 +333,8 @@ impl<'a> Graph<'a> {
     /// box proved to hold the section. In it the plane's distance goes one way along the line, so the
     /// line meets the plane there once at most. The meeting is kept in a bracket of the line that only
     /// a sure side of the plane shrinks ([`Graph::below`]); Newton's steps say where to ask, not where
-    /// it is. [`Met::At`] where the bracket is no longer in space than [`WALKED`], by the partial along
-    /// the line enclosed over the box, else [`Met::Near`]. `None` where the plane does not meet the line
+    /// it is. [`Met::At`] where the bracket is no longer in space than a node may stand off its planes
+    /// ([`Graph::landed`]), by the partial along the line enclosed over the box, else [`Met::Near`]. `None` where the plane does not meet the line
     /// in the box.
     pub(super) fn crossing(
         &self,
@@ -444,7 +444,11 @@ impl<'a> Graph<'a> {
         let way = Ivl::from(speed) * (Ivl::from(hi) - Ivl::from(lo));
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let tau = (p - self.from).dot(self.e) / self.ee;
-        let (near, tight) = (tau.clamp(b.0, a.0), way.hi <= WALKED);
+        // a point far out is known no better than its own rounding, and a node's is taken with that
+        // much more ([`Graph::landed`]): the bracket, which holds the meeting, is asked the same.
+        // 1e6 up the edge no line across the section was located else (PF8352 with PF9050)
+        let allowed = WALKED + 64.0 * f64::EPSILON * p.length();
+        let (near, tight) = (tau.clamp(b.0, a.0), way.hi <= allowed);
         let told = self.told();
         if (tau - near).abs() <= told {
             return Some(if tight {
@@ -466,7 +470,8 @@ impl<'a> Graph<'a> {
 /// Where a section meets a line of its surface's spans ([`Graph::crossing`]): its `tau` and parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Met {
-    /// There, to [`WALKED`] along the line, or at the stretch's end no farther from it than that.
+    /// There, along the line to what a node may stand off its planes ([`Graph::landed`]), or at the
+    /// stretch's end no farther from it than [`WALKED`].
     At(f64, Point2),
     /// Somewhere no farther along the chord from there than the last, as a part of it: the points are
     /// not known well enough to say where, as where the section is at a small angle to the line.
