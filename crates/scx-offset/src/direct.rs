@@ -41,6 +41,11 @@
 //! On a round bar with square ends, a shallow side flat can lose
 //! or recover a chord at either end, or disappear at the last one.
 //! Other flats must stay clear of its sweep.
+//! Two flats that meet in an edge part where a move takes that edge out of
+//! the wall, and the wall stands between them again (`end::corner`). By
+//! convention that holds for a wall known to go more than half way round;
+//! with a shorter one the corner stays square, as on a plate with a bulged
+//! end.
 //! A cap that passes a whole conical band (a chamfer or a countersink)
 //! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! Other inputs go to the local operator.
@@ -716,29 +721,38 @@ fn construct(
     closes: Option<&[Closure]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    // Two flats of a bar that part, before a flat used up between two others
+    // is healed over. perf: every edit of plane faces reads the corners they
+    // have with other planes.
+    let mut remaining = cx.budget();
+    let made = cx.metered(&mut remaining, |cx| {
+        end::corner::leaves(body, faces, request, cx)
+    })?;
+    if let Some(made) = made {
+        return Ok(own(made));
+    }
     if let Some(closed) = closes {
         // End panels between the bevels go with them, though only the bevels were picked.
         let mut gone = faces.to_vec();
         let used = closed.iter().flat_map(|c| &c.faces).map(|u| u.face);
         let picked: BTreeSet<_> = faces.iter().copied().collect();
         gone.extend(used.filter(|f| !picked.contains(f)));
-        let mut budget = cx.budget();
         // With another part of the body in its tip, the tip is joined to the body as the face
         // offset joins it (`crate::tip`).
         if let Some(asks) = levels(body, faces, request)
             && let Some(mut made) =
-                cx.metered(&mut budget, |cx| crate::tip::joined(body, &asks, cx))?
+                cx.metered(&mut remaining, |cx| crate::tip::joined(body, &asks, cx))?
         {
-            cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+            cx.metered(&mut remaining, |cx| crate::join::gate_moved(&made.body, cx))?;
             made.report = scx_brep::op::Report {
-                work: budget.used(),
+                work: remaining.used(),
                 ..made.report
             };
             return Ok(made.kind());
         }
         let mut made = stage(
             cx,
-            &mut budget,
+            &mut remaining,
             |cx| {
                 scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
@@ -747,17 +761,16 @@ fn construct(
             },
             |d| Some(&d.report),
         )?;
-        cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+        cx.metered(&mut remaining, |cx| crate::join::gate_moved(&made.body, cx))?;
         // The local report counts intersections. The shared meter also
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {
-            work: budget.used(),
+            work: remaining.used(),
             closed: closed.to_vec(),
             ..made.report
         };
         return Ok(made.kind());
     }
-    let mut remaining = cx.budget();
     // A search that declines is absent from the following route's
     // report but has already reduced the allowance for that route.
     let include = |mut done: Done<Moved>, prior| {
@@ -1227,8 +1240,16 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    let vanishing = scan.charged();
+    assert!(vanishing > recess);
+    // So does the search for flats that part, ahead of every route.
+    assert!(
+        end::corner::leaves(&cut, &[id], request, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
     let prior = scan.charged();
-    assert!(prior > recess);
+    assert!(prior > vanishing);
     let mut edit = PlainCx::new();
     let start = edit.charged();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
