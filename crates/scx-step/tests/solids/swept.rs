@@ -646,3 +646,44 @@ fn what_is_corrected_is_said() {
         }
     }
 }
+
+/// How far an area reaches is asked of its curves, not of the box they are in. An axis that leans
+/// out of the plane by 5e-7 is 0.00075 mm off it at the arc of a quarter disc of radius 1500 about
+/// its point, which is near enough; the corner of the disc's box is 2121 mm away and no part of
+/// it. A disc of radius 2100 is too large.
+#[test]
+fn an_area_reaches_as_far_as_its_curves() {
+    let quarter = |radius: f64| {
+        let mut d = Draft::new(PLAIN);
+        let circle = d.circle([0.0, 0.0], radius);
+        let arc = d.arc(circle, 0.0, FRAC_PI_2);
+        let sides = d.polyline(&[[0.0, radius], [0.0, 0.0], [radius, 0.0]]);
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(arc, true), (sides, true)]);
+        let of = d.area(&[outer]);
+        let text = format!(
+            "{}{}#901=DIRECTION('',(0.,1.,5.E-7));
+#902=AXIS1_PLACEMENT('',#32,#901);
+#40={REVOLVED}('{NAME}',#{of},#902,{TAU:?});",
+            PLAIN.records(),
+            d.text
+        );
+        read(&part(Unit::Mm, "#40", &text))
+    };
+    let got = quarter(1500.0);
+    let [half] = &got.built[..] else {
+        panic!("{:?}", got.unbuilt);
+    };
+    assert!(half.findings.list.is_empty(), "{:?}", half.findings.list);
+    let volume = 2.0 / 3.0 * PI * 1500.0 * 1500.0 * 1500.0;
+    near(measure(&half.body).volume, volume, volume, "half a ball");
+    let [Note::AxisIntoPlane { solid: 40, by }] = half.notes[..] else {
+        panic!("{:?}", half.notes);
+    };
+    // Twice what the axis is off by, and no more than a thousandth above that.
+    assert!((1.499_999e-3..=1.502e-3).contains(&by), "{by}");
+    let got = quarter(2100.0);
+    let [none] = &got.unbuilt[..] else {
+        panic!("{} built", got.built.len());
+    };
+    assert_eq!(none.why.name(), "solid_axis");
+}
