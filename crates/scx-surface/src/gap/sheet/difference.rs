@@ -64,6 +64,16 @@ pub(super) struct Block {
     pub units: u64,
 }
 
+/// A cell with no difference: it is cut first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Cut {
+    /// The directions `(u, v)` to cut it in.
+    pub by: (bool, bool),
+    /// The budget units of the blocks tried before that was known, the failed one with them; none
+    /// where no block was.
+    pub units: u64,
+}
+
 /// The multiplications one budget unit pays for: twice those of a block of two bicubic nets whose
 /// lines lie across each other's.
 const UNIT: usize = 1 << 15;
@@ -241,8 +251,8 @@ struct Place {
 ///
 /// # Errors
 ///
-/// The directions `(u, v)` to cut the cell in, where it has more than [`BLOCKS`] blocks or a
-/// weight is not proved positive.
+/// How to cut the cell ([`Cut`]), where it has more than [`BLOCKS`] blocks or a weight is not proved
+/// positive.
 pub(super) fn differences(
     from: &NurbsSurface<3>,
     to: &NurbsSurface<3>,
@@ -250,9 +260,13 @@ pub(super) fn differences(
     feet: &[Point2; 4],
     walk: &Walk,
     patches: &mut [Patches; 2],
-) -> Result<Vec<Block>, (bool, bool)> {
+) -> Result<Vec<Block>, Cut> {
     let (feet, lines) = walk.straight(feet);
-    let places = places(from, to, (u, v), &feet, walk).ok_or((true, true))?;
+    let cut_both = |units| Cut {
+        by: (true, true),
+        units,
+    };
+    let places = places(from, to, (u, v), &feet, walk).ok_or_else(|| cut_both(0))?;
     if places.len() > BLOCKS {
         let count = |of: fn(&Place) -> Ivl| {
             let mut x: Vec<u64> = places.iter().map(|p| of(p).lo.to_bits()).collect();
@@ -261,22 +275,26 @@ pub(super) fn differences(
             x.len()
         };
         let by_u = count(|p| p.at[0]) >= count(|p| p.at[1]);
-        return Err((by_u, !by_u));
+        return Err(Cut {
+            by: (by_u, !by_u),
+            units: 0,
+        });
     }
     let of = |n: &NurbsSurface<3>| (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
     let units = units(of(from), of(to), lines);
-    places
-        .iter()
-        .map(|p| {
-            Some(Block {
-                units,
-                on: composed_over((from, to), p, lines, walk, patches)?,
-                feet: p.feet,
-                mid: Point2::new(p.at[0].mid(), p.at[1].mid()),
-            })
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or((true, true))
+    let (mut out, mut tried) = (Vec::with_capacity(places.len()), 0);
+    for p in &places {
+        // before it is tried: a block that fails costs what one that does not costs
+        tried += units;
+        out.push(Block {
+            units,
+            on: composed_over((from, to), p, lines, walk, patches)
+                .ok_or_else(|| cut_both(tried))?,
+            feet: p.feet,
+            mid: Point2::new(p.at[0].mid(), p.at[1].mid()),
+        });
+    }
+    Ok(out)
 }
 
 /// The blocks of the cell. `None` where a direction of either net cannot be taken into its domain.
@@ -720,9 +738,11 @@ fn difference(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 mod tests {
-    use super::super::{Part, SheetGap, longest, slid_bound};
+    use super::super::{Part, Sheet, SheetGap, WholeCell, longest, slid_bound};
     use super::*;
     use crate::surface::Surface;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
 
@@ -995,8 +1015,7 @@ mod tests {
     /// down to the distance, so it is proved, and in few units.
     #[test]
     fn a_gap_just_below_the_allowance_is_proved() {
-        use crate::gap::sheet::{WholeCell, sheet_surface_gap};
-        use scx_num::budget::{Budget, Stop};
+        use crate::gap::sheet::sheet_surface_gap;
         let allowance = 1e-5;
         let of = |shift: f64, line: Option<f64>, until: f64| {
             let to = bent(shift);
@@ -1005,7 +1024,7 @@ mod tests {
                 None => to,
             };
             let (from, to) = (Surface::from(bent(0.0)), Surface::from(to));
-            let cell = scx_num::extent2d::Extent2d::from_bounds(0.1, 0.1, until, 0.9).unwrap();
+            let cell = Extent2d::from_bounds(0.1, 0.1, until, 0.9).unwrap();
             let mut budget = Budget::new(1 << 14);
             let mut whole = WholeCell;
             sheet_surface_gap(
@@ -1026,5 +1045,91 @@ mod tests {
                 assert!(within, "{line:?} {until} {part}: {got:?}");
             }
         }
+    }
+
+    /// Row `PF9336`: a block that fails is charged, and so are those tried before it. The net's last
+    /// row weighs so little that its polynomial, read a little past the net's end, has no positive
+    /// weight, so of the two blocks of the whole net the second fails.
+    #[test]
+    fn the_blocks_tried_before_a_cut_are_charged() {
+        let steps = |cells: [f64; 3], times: [usize; 3]| -> Vec<f64> {
+            let knots = cells.into_iter().zip(times);
+            knots.flat_map(|(t, n)| std::iter::repeat_n(t, n)).collect()
+        };
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for k in 0..21 * 11_u32 {
+            let (i, j) = (f64::from(k / 11), f64::from(k % 11));
+            points.push([i / 20.0, j / 10.0, 0.0]);
+            weights.push(if k / 11 == 20 { 1e-10 } else { 1.0 });
+        }
+        let net = NurbsSurface::new(
+            KnotVector::new(10, steps([0.0, 0.5, 1.0], [11, 10, 11])).unwrap(),
+            KnotVector::new(10, steps([0.0, 0.5, 1.0], [11, 0, 11])).unwrap(),
+            Net::new(21, 11, points).unwrap(),
+            Some(Net::new(21, 11, weights).unwrap()),
+        )
+        .unwrap();
+        let one = units((10, 10), (10, 10), Lines::Along);
+        assert_eq!(one, 5);
+        let walk = Walk::of(&net, 1e-5);
+        let v = (0.0, 1.0);
+        let over = |u: (f64, f64)| {
+            let cell = (Ivl::new(u.0, u.1), Ivl::new(v.0, v.1));
+            let mut kept = Default::default();
+            differences(&net, &net, cell, &feet(u, v), &walk, &mut kept)
+                .map(|b| b.iter().map(|b| b.units).sum::<u64>())
+        };
+        let cut = |units| {
+            Err(Cut {
+                by: (true, true),
+                units,
+            })
+        };
+        assert_eq!(over((0.0, 0.4)), Ok(one));
+        assert_eq!(over((0.6, 1.0)), cut(one));
+        assert_eq!(over((0.0, 1.0)), cut(2 * one));
+
+        // The search charges what the cell's bound carries.
+        let from = Surface::from(net);
+        let cell = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let mut sheet = Sheet::of(&from, &from, cell, 1e-5);
+        let (mut budget, stop) = (Budget::new(2048), Stop::new());
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| {
+            sheet
+                .corner(Point2::new(x, y), 1e-5, &mut budget, &stop)
+                .unwrap()
+        });
+        assert_eq!(sheet.bound(cell, &corners).units, 2 * one);
+        let feet_alone = budget.used();
+        let mut sheet = Sheet::of(&from, &from, cell, 1e-5);
+        let mut budget = Budget::new(2048);
+        sheet
+            .cell(cell, None, &mut WholeCell, &mut budget, &stop)
+            .unwrap();
+        assert!(
+            budget.used() >= feet_alone + 1 + 2 * one,
+            "{}",
+            budget.used()
+        );
+    }
+
+    /// Row `PF9336`: a cell of too many blocks is cut before any is tried, and costs none.
+    #[test]
+    fn a_cell_cut_before_any_block_is_tried_costs_none() {
+        let n = 6_u32;
+        let knots = || {
+            let mid = (0..=n).map(|i| f64::from(i) / f64::from(n));
+            let all = std::iter::once(0.0).chain(mid).chain(std::iter::once(1.0));
+            KnotVector::new(1, all.collect()).unwrap()
+        };
+        let side = n as usize + 1;
+        let points = (0..=n).flat_map(|i| (0..=n).map(move |j| [f64::from(i), f64::from(j), 0.0]));
+        let net = Net::new(side, side, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let (one, walk) = ((0.0, 1.0), Walk::of(&net, 1e-5));
+        let mut kept = <[Patches; 2]>::default();
+        let whole = (Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0));
+        let got = differences(&net, &net, whole, &feet(one, one), &walk, &mut kept);
+        assert_eq!(got.map(|b| b.len()).unwrap_err().units, 0);
     }
 }

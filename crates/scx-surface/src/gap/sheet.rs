@@ -220,37 +220,7 @@ pub fn sheet_surface_gap(
     let (from_net, to_net) = (exact_net(from), exact_net(to));
     let from = from_net.as_ref().unwrap_or(from);
     let to = to_net.as_ref().unwrap_or(to);
-    // Two nets are composed block by block, their knots no concern of the cells'.
-    let nets = match (from, to) {
-        (Surface::Nurbs(a), Surface::Nurbs(b)) if composes(a, b) => Some(Nets {
-            from: a,
-            to: b,
-            walk: Walk::of(b, allowance),
-            patches: Default::default(),
-        }),
-        _ => None,
-    };
-    let breaks = if nets.is_some() {
-        [Vec::new(), Vec::new()]
-    } else {
-        first_breaks(from, cell)
-    };
-    let mut s = Sheet {
-        from,
-        to: To::of(to),
-        nets,
-        breaks,
-        allowance,
-        coaxial: coaxial_pad(from, cell, to, allowance),
-        corners: HashMap::new(),
-        lower: 0.0,
-        settled: 0.0,
-        stuck: None,
-        last_foot: None,
-        to_box: None,
-        last_at: None,
-    };
-    s.run(cell, region, budget, stop)
+    Sheet::of(from, to, cell, allowance).run(cell, region, budget, stop)
 }
 
 /// The NURBS surface `s` is exactly, where it is a procedural surface that evaluates as one (a
@@ -456,7 +426,7 @@ struct Bound {
     cut: Option<(bool, bool)>,
     /// The middle of the block it is of, between nets.
     at: Option<Point2>,
-    /// The budget units of the blocks composed for it.
+    /// The budget units of the blocks tried for it.
     units: u64,
 }
 
@@ -503,7 +473,40 @@ impl Bound {
     }
 }
 
-impl Sheet<'_> {
+impl<'a> Sheet<'a> {
+    fn of(from: &'a Surface, to: &'a Surface, cell: Extent2d, allowance: f64) -> Self {
+        // Two nets are composed block by block, their knots no concern of the cells'.
+        let nets = match (from, to) {
+            (Surface::Nurbs(a), Surface::Nurbs(b)) if composes(a, b) => Some(Nets {
+                from: a,
+                to: b,
+                walk: Walk::of(b, allowance),
+                patches: Default::default(),
+            }),
+            _ => None,
+        };
+        let breaks = if nets.is_some() {
+            [Vec::new(), Vec::new()]
+        } else {
+            first_breaks(from, cell)
+        };
+        Self {
+            from,
+            to: To::of(to),
+            nets,
+            breaks,
+            allowance,
+            coaxial: coaxial_pad(from, cell, to, allowance),
+            corners: HashMap::new(),
+            lower: 0.0,
+            settled: 0.0,
+            stuck: None,
+            last_foot: None,
+            to_box: None,
+            last_at: None,
+        }
+    }
+
     fn run(
         &mut self,
         cell: Extent2d,
@@ -1060,7 +1063,8 @@ impl Sheet<'_> {
             Ok(b) => b,
             Err(cut) => {
                 return Bound {
-                    cut: Some(cut),
+                    cut: Some(cut.by),
+                    units: cut.units,
                     ..Bound::NONE
                 };
             }

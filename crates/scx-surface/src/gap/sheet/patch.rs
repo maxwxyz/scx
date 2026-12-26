@@ -242,8 +242,9 @@ pub(super) struct Patches(HashMap<(usize, usize), Option<Patch>>);
 impl Patches {
     /// The patch of `n` on the spans `at`, `past` its knot cell each way: a net's own are asked
     /// with one `past` alone.
-    // perf: a patch new to the map costs a few blocks and is not charged: a block reads two, so
-    // it stays bounded by what is.
+    // perf: a patch new to the map costs a few blocks and is not charged for itself. Only a block
+    // that is tried asks, for two at the most, and each one tried is charged whether it succeeds or
+    // not ([`super::difference::Cut`]), so there are no more than two for each block charged.
     pub(super) fn get(
         &mut self,
         n: &NurbsSurface<3>,
