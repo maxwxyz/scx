@@ -542,11 +542,13 @@ impl Run {
         })
     }
 
-    /// Whether the march came to where its walls, continued, meet no farther at the edge's end
-    /// `end` ([`Self::walls_end`]): a run asked on past there ends there again.
-    fn walls_ended(&self, end: usize) -> bool {
+    /// Whether the march came to a side of a wall's continued domain at the edge's end `end`
+    /// ([`Self::walls_end`], [`LineEnd::ended`]): a run asked on to `want`, no nearer, ends there
+    /// again.
+    fn walls_ended(&self, end: usize, want: f64) -> bool {
         let at = self.walls_end.get(end).copied().flatten();
-        at.is_some_and(|at| at.ended)
+        let short = |t: f64| if end == 0 { want > t } else { want < t };
+        at.is_some_and(|at| at.ended && !short(at.t))
     }
 
     /// Per support, where the support is the pin's net of a closed chamfer on an offset
@@ -1822,8 +1824,8 @@ fn on_beside<'r>(
 
 /// The run `r` of the link of `ask`, started at `first`, with a rail that ran out at an open
 /// end short of its support's edge there run on until it crosses it (row `PT10b`,
-/// [`crate::runout::run_on`]), at most `most_on` times; and how far its ends ran on. Not past where
-/// the walls of a held chamfer, continued, meet no farther ([`Run::walls_ended`]).
+/// [`crate::runout::run_on`]), at most `most_on` times; and how far its ends ran on. Not where a
+/// wall of a held chamfer, continued, has ended ([`Run::walls_ended`]).
 fn ran_on_out(
     ask: &LinkAsk<'_, '_>,
     mut r: Run,
@@ -1849,10 +1851,16 @@ fn ran_on_out(
             crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
             _ => TraceError::Stopped,
         })?;
-        // nor where each end asked on is where its walls meet no farther: the whole run was traced
-        // again, up to three times, to the same end (row PF9315)
-        let ended = |end: usize, w: &Option<f64>| w.is_none() || r.walls_ended(end);
-        if want.iter().enumerate().all(|(end, w)| ended(end, w)) {
+        if want == [None; 2] {
+            break;
+        }
+        // nor where each end asked on is at a side of a wall's continued domain: the whole run was
+        // traced again, up to three times, to the same end (row PF9315). An end run on before
+        // counts as asked: the two share an arc's open turn
+        let stays = |(end, (w, o)): (usize, (&Option<f64>, &Option<f64>))| {
+            w.or(*o).is_none_or(|to| r.walls_ended(end, to))
+        };
+        if want.iter().zip(&on).enumerate().all(stays) {
             break;
         }
         for (slot, w) in on.iter_mut().zip(want) {
@@ -7352,6 +7360,25 @@ fn run<R: Reach>(
             }
         }
     }
+    // asked on, a run may be held short of there ([`closing`]), and a net with its period may be
+    // unrolled where this one was not (`supports` above): it is another run then, not this one again
+    let as_asked = on.iter().any(Option::is_some)
+        || !(tracer.blend.whole_supports().iter()).any(|s| match s.surface() {
+            Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
+                .iter()
+                .any(|&axis| n.period(axis).is_some()),
+            _ => false,
+        });
+    for (((stop, closing), t), dir) in (tracer.sides.stops.iter_mut())
+        .zip([closing_low, closing_high])
+        .zip([ta, tb])
+        .zip([-1.0, 1.0])
+    {
+        if let Some(stop) = stop {
+            let held = closing.is_some_and(|by| (t + dir * by - stop.t) * dir < 0.0);
+            stop.ended &= as_asked && !held;
+        }
+    }
     // a chamfer held up to a tangent end the crease runs on through is capped in the plane square to
     // the edge there; past it the wedge has turned over and holds no section. So is one whose crease
     // dies out in a smooth body, with no face to run on to. Where the crease ends
@@ -8843,8 +8870,9 @@ type Stops = [Option<LineEnd>; 2];
 struct LineEnd {
     /// The spine's parameter there.
     t: f64,
-    /// Whether the walls meet no farther, however far the run is asked on; else the curve was
-    /// followed for the length asked.
+    /// Whether a wall's continued domain ends there, so that the run ends there however far it is
+    /// asked on. `false` where the curve was followed for the length asked, where its steps ran down
+    /// for another reason, and where a run asked on is held short of there or reads other walls.
     ended: bool,
 }
 
@@ -18338,7 +18366,7 @@ mod tests {
                 ((t - [ta, tb][end] * k) / k, spine.point(t), ended)
             };
             let (len, at, ended) = run(1.0, 1.0);
-            assert!(ended, "the walls meet no farther");
+            assert!(ended, "the round's continued domain ends there");
             // asked for less than that, no less than the edge's own length, it goes that far only
             let (short, _, ended) = run(1.0, 0.0);
             assert!(!ended && short.abs() < 0.8 * len.abs(), "{short} of {len}");
