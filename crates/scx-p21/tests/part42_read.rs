@@ -32,7 +32,7 @@
     clippy::indexing_slicing
 )]
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -41,7 +41,7 @@ use scx_p21::error::Counted;
 use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{
     Associated, Axis1, Curve, CurveForm, KnotSpec, Logical, Placement, PreferredRep, Solid,
-    Surface, SurfaceCurveKind, SurfaceForm, Trim, TrimPreference, Vector,
+    Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference, Vector,
 };
 use scx_p21::part42::read::{MAX_CTRL, MAX_DEGREE, MAX_GEOM_DEPTH, Reader};
 use scx_p21::units::Units;
@@ -2029,6 +2029,59 @@ fn solid_primitives() {
         ),
     ] {
         assert_eq!(solid(record, INCH_DEG).unwrap(), want, "{record}");
+    }
+}
+
+/// The swept solids name what they are swept from, the depth in millimetres and the angle in
+/// radians. An angle nearer a whole turn than a file writes its degree is the whole turn.
+#[test]
+fn solid_sweeps() {
+    let direction = [0.0, 3.0, 4.0];
+    let axis = Axis1 {
+        origin: [25.4, 2.0 * 25.4, 3.0 * 25.4],
+        direction: Some(direction),
+    };
+    let depth = 30.0 * 25.4;
+    for (kind, swept) in [("AREA", Swept::Area(7)), ("FACE", Swept::Face(7))] {
+        let got = solid(&format!("EXTRUDED_{kind}_SOLID('',#7,#2,30.)"), INCH_DEG);
+        let want = Solid::Extruded {
+            swept,
+            direction,
+            depth,
+        };
+        assert_eq!(got.unwrap(), want);
+        let short = Units {
+            ang: 0.017_453_292,
+            ..INCH_DEG
+        };
+        let turned =
+            |angle: f64, units| solid(&format!("REVOLVED_{kind}_SOLID('',#7,#5,{angle:?})"), units);
+        for (angle, units, want) in [
+            (90.0, INCH_DEG, 90.0 * DEG),
+            (360.0, INCH_DEG, TAU),
+            (360.0, short, TAU),
+            (359.0, INCH_DEG, 359.0 * DEG),
+        ] {
+            let want = Solid::Revolved {
+                swept,
+                axis,
+                angle: want,
+            };
+            assert_eq!(turned(angle, units).unwrap(), want, "{angle}");
+        }
+        for angle in [0.0, -90.0, 361.0, 720.0] {
+            let why = EntityCause::Invalid(InvalidValue::SolidTurn);
+            let got = turned(angle, INCH_DEG).unwrap_err();
+            assert_eq!(got, P21Error::entity(9, why), "{angle}");
+        }
+        for depth in ["0.", "-30."] {
+            let why = EntityCause::Invalid(InvalidValue::SolidSize);
+            let got = solid(
+                &format!("EXTRUDED_{kind}_SOLID('',#7,#2,{depth})"),
+                INCH_DEG,
+            );
+            assert_eq!(got.unwrap_err(), P21Error::entity(9, why), "{depth}");
+        }
     }
 }
 
