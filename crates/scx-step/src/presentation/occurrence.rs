@@ -93,18 +93,31 @@ impl Pending {
         for (_, e) in ex.instances().filter(|(_, e)| e.has("DRAUGHTING_MODEL")) {
             in_view.extend(refs(representation_params(e).and_then(|p| p.get(1))));
         }
-        let paths = Paths::new(ex);
+        let target = |id| {
+            let e = ex.get(id).filter(|e| e.name().ends_with("STYLED_ITEM"))?;
+            e.params().get(2)?.as_ref_id()
+        };
+        let hidden = self
+            .visibility
+            .iter()
+            .filter_map(|&id| ex.get(id))
+            .flat_map(|e| refs(e.params().first()));
+        let wanted = self
+            .styles
+            .keys()
+            .copied()
+            .chain(hidden)
+            .filter(|id| !in_view.contains(id))
+            .filter_map(target)
+            .collect();
+        let paths = Paths::new(ex, &wanted);
         let mut groups = BTreeMap::<(Vec<u64>, u64), Vec<u64>>::new();
         for (&id, context) in &self.styles {
             if in_view.contains(&id) {
                 continue;
             }
-            let item = ex
-                .get(id)
-                .and_then(|e| e.params().get(2))
-                .and_then(Param::as_ref_id);
             if context.complete
-                && let Some(item) = item
+                && let Some(item) = target(id)
                 && let Some(path) = paths.resolve(&context.path, item)
             {
                 groups.entry((path, item)).or_default().push(id);
@@ -145,31 +158,33 @@ impl Pending {
             let Some(e) = ex.get(id) else { continue };
             let p = e.params();
             let path: Vec<_> = p.get(1).and_then(Param::as_ref_id).into_iter().collect();
-            let mut all = false;
-            for target in refs(p.first()) {
-                let styled = ex.get(target).filter(|e| e.name().ends_with("STYLED_ITEM"));
-                let item = styled
-                    .and_then(|e| e.params().get(2))
-                    .and_then(Param::as_ref_id);
-                let Some(item) = item else {
-                    all = false;
-                    break;
-                };
-                let Some(at) = paths.resolve(&path, item) else {
-                    all = false;
-                    break;
-                };
-                let items = out.occurrences.entry(at).or_default();
-                items
-                    .entry(item)
-                    .or_insert(OccurrenceStyle {
-                        style: None,
-                        hidden: true,
-                    })
-                    .hidden = true;
-                all = true;
-            }
-            if all {
+            // Validate the entire list before hiding anything. A scoped target must
+            // be on this path as well, never on a sibling's path or in a saved view.
+            let resolve = |param: &Param| {
+                let named = param.as_ref_id()?;
+                let item = target(named)?;
+                let at = paths.resolve(&path, item)?;
+                if let Some(c) = self.styles.get(&named)
+                    && (!used.contains(&named) || paths.resolve(&c.path, item)? != at)
+                {
+                    return None;
+                }
+                Some((at, item))
+            };
+            let list = p.first().and_then(Param::as_list).unwrap_or_default();
+            if !list.is_empty()
+                && let Some(all) = list.iter().map(resolve).collect::<Option<Vec<_>>>()
+            {
+                for (at, item) in all {
+                    let items = out.occurrences.entry(at).or_default();
+                    items
+                        .entry(item)
+                        .or_insert(OccurrenceStyle {
+                            style: None,
+                            hidden: true,
+                        })
+                        .hidden = true;
+                }
                 used.insert(id);
             } else {
                 out.unresolved.insert(id, path);
@@ -225,8 +240,11 @@ impl Paths {
 
     // perf: only for files with scoped styles. Index the usages and shape groups once.
     // Neither repeated subassemblies nor their Cartesian product are expanded.
-    fn new(ex: &Exchange) -> Self {
+    fn new(ex: &Exchange, wanted: &BTreeSet<u64>) -> Self {
         let mut paths = Self::default();
+        if wanted.is_empty() {
+            return paths;
+        }
         let Ok(ps) = product::read(ex) else {
             return paths;
         };
@@ -269,19 +287,32 @@ impl Paths {
                 .shapes
                 .insert(k, d.shapes.iter().map(|&r| related.own_group(r)).collect());
         }
+        // Styling a body needs no inspection of its shells. For a face, find the
+        // shapes that carry it without retaining an index of all the other faces.
+        let faces = wanted
+            .iter()
+            .filter_map(|&id| ex.get(id))
+            .any(|e| e.has("ADVANCED_FACE") || e.has("FACE_SURFACE"));
+        let mut checked = BTreeSet::new();
         for (k, rep) in ps.representations.iter().enumerate() {
             let group = related.own_group(k);
-            paths.items.entry(rep.entity).or_default().insert(group);
+            if wanted.contains(&rep.entity) {
+                paths.items.entry(rep.entity).or_default().insert(group);
+            }
             for item in &rep.items {
-                if !paths.items.entry(item.entity).or_default().insert(group) {
-                    continue;
+                if wanted.contains(&item.entity) {
+                    paths.items.entry(item.entity).or_default().insert(group);
                 }
-                if let ItemKind::Body(kind) = &item.kind
+                if faces
+                    && let ItemKind::Body(kind) = &item.kind
+                    && checked.insert((group, item.entity))
                     && let Ok((_, shells)) =
                         crate::skeleton::body(ex, item.entity, *kind, crate::ClosedModels::Surfaces)
                 {
                     for face in shells.into_iter().flat_map(|s| s.faces) {
-                        paths.items.entry(face.entity).or_default().insert(group);
+                        if wanted.contains(&face.entity) {
+                            paths.items.entry(face.entity).or_default().insert(group);
+                        }
                     }
                 }
             }

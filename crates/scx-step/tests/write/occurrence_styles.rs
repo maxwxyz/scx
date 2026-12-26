@@ -224,17 +224,32 @@ fn a_missing_or_ambiguous_path_never_recolours_the_definition() {
     assert!(look.occurrences.is_empty());
     assert_eq!(look.styles, presentation(&ex).styles);
 
-    opts.occurrence_styles = vec![red(&[1, 2]), red(&[1, 1]), red(&[1, 1])];
+    opts.occurrence_styles = vec![
+        red(&[1, 2]),
+        red(&[1, 1]),
+        red(&[1, 1]),
+        OccurrenceStyle {
+            body: 3,
+            ..red(&[1, 0])
+        },
+        OccurrenceStyle {
+            colour: None,
+            ..red(&[0, 0])
+        },
+    ];
     let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(planned.omitted, w.omitted);
-    assert_eq!(w.omitted.len(), 3);
+    let causes = [
+        StyleFault::Path,
+        StyleFault::Conflict,
+        StyleFault::Conflict,
+        StyleFault::Target,
+        StyleFault::Empty,
+    ];
+    assert_eq!(w.omitted.len(), causes.len());
     for (at, (_, o)) in w.omitted.iter().enumerate() {
-        let cause = if at == 0 {
-            StyleFault::Path
-        } else {
-            StyleFault::Conflict
-        };
+        let cause = causes[at];
         assert_eq!(
             *o,
             Omitted::OccurrenceStyle {
@@ -251,4 +266,45 @@ fn a_missing_or_ambiguous_path_never_recolours_the_definition() {
     assert!(
         matches!(err, WriteError::OccurrenceStyle { at: 0, path, cause: StyleFault::Path } if path == [1, 2])
     );
+}
+
+/// A second DATA section can give the same base style different visibility in two
+/// places. A list that cannot be resolved in full must not partly hide the plate.
+#[test]
+fn an_invisibility_has_to_name_items_on_its_own_path() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([red(&[1])]);
+    let (mut ex, imp) = read_back(&save(&parts, 1, &opts));
+    let tree = &imp.read.products;
+    let item = imp.built[0].entity;
+    let a = path(tree, tree.placed[0].instance);
+    let b = path(tree, tree.placed[1].instance);
+    let (over, e) = ex.instances().find(|(_, e)| e.name() == OVERRIDE).unwrap();
+    let base = e.params()[3].as_ref_id().unwrap();
+    let hide = |ids: &[u64], context| {
+        Instance::simple(
+            "CONTEXT_DEPENDENT_INVISIBILITY",
+            vec![
+                Param::List(ids.iter().copied().map(Param::Ref).collect()),
+                Param::Ref(context),
+            ],
+        )
+    };
+    let id = ex.last_id().unwrap() + 1;
+    let records = vec![
+        (id, hide(&[base, over], a[0])),
+        (id + 1, hide(&[over], b[0])),
+    ];
+    ex.sections.push(scx_p21::DataSection::new(None, records).0);
+    let look = presentation(&ex);
+    assert_eq!(look.unresolved.len(), 1);
+    assert_eq!(look.unresolved[&id], a);
+    assert!(!look.hidden_at(&a, item));
+    assert!(look.hidden_at(&b, item));
+    assert_eq!(look.style_at(&b, item).unwrap().opacity, Some(0.25));
+    assert!(look.invisible.is_empty());
 }

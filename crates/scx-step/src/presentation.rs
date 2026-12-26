@@ -310,7 +310,14 @@ impl Long {
             out.extend(known);
             return;
         }
-        let params = || e.records().iter().flat_map(|r| &r.params);
+        // The second argument of a context assignment is a placement, never a source
+        // of colour or opacity. Keep the same bound on shared style lists.
+        let limit = if e.name() == "PRESENTATION_STYLE_BY_CONTEXT" {
+            1
+        } else {
+            usize::MAX
+        };
+        let params = || e.records().iter().flat_map(|r| &r.params).take(limit);
         let mut left = SHORT;
         if params().all(|p| short(p, 0, &mut left)) {
             params().for_each(|p| refs(p, out, 0));
@@ -376,14 +383,7 @@ fn search_from<'a, T>(
         if let Some(t) = hit(e) {
             return Some(t);
         }
-        // The second argument is a placement, never a source of colour or opacity.
-        if e.name() == "PRESENTATION_STYLE_BY_CONTEXT" {
-            if let Some(styles) = e.params().first() {
-                refs(styles, &mut queue, 0);
-            }
-        } else {
-            long.refs(id, e, &mut queue);
-        }
+        long.refs(id, e, &mut queue);
     }
     None
 }
