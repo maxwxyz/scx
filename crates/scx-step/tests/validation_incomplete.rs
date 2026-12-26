@@ -241,6 +241,63 @@ fn a_part_that_lacks_nothing_of_a_value_is_compared() {
     assert_eq!(of_part(&text(9020), OF_SHEETS), [right; 2]);
 }
 
+/// Representations that copy each other in a ring, one of them the solid too, bring it to the item
+/// left out that copies any of them; a ring of placements brings nothing. What an alternative of
+/// the part lacks says nothing of its main shape.
+#[test]
+fn a_ring_of_copies_brings_what_one_of_them_has() {
+    let text = one(false);
+    let context = id(&text, "GEOMETRIC_REPRESENTATION_CONTEXT");
+    let ring = |last: u64| {
+        let copy = |at: u64, of: u64, also: u64| {
+            format!(
+                "#{at}=SHAPE_REPRESENTATION('',(#{},#{also}),#{context});\n\
+                 #{}=MAPPED_ITEM('',#{},#9010);\n#{}=REPRESENTATION_MAP(#9010,#{of});\n",
+                at + 1,
+                at + 1,
+                at + 2,
+                at + 2,
+            )
+        };
+        mapped(9100, 9011)
+            + &copy(9100, 9110, 9010)
+            + &copy(9110, 9120, 9010)
+            + &copy(9120, 9100, last)
+    };
+    let solid = id(&text, "=MANIFOLD_SOLID_BREP(");
+    let left_out = not(Why::LeftOut { item: 9000 });
+    let with = |last| of_part(&lacking(&text, &ring(last)), OF_SOLIDS);
+    assert_eq!(with(solid), [left_out; 3]);
+    assert_eq!(with(9010), [Outcome::Matches; 3]);
+
+    let shape = id(&text, "=PRODUCT_DEFINITION_SHAPE(");
+    let alternative = format!(
+        "#9200=SHAPE_REPRESENTATION('LOD',(#9000,#9999),#{context});\n\
+         #9201=SHAPE_DEFINITION_REPRESENTATION(#{shape},#9200);\n\
+         #9202=NAME_ATTRIBUTE('alternative shape representation',#9201);\n\
+         #9010=AXIS2_PLACEMENT_3D('',#9011,$,$);\n#9011=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #9020=SHAPE_REPRESENTATION('',(#{solid}),#{context});\n"
+    );
+    let twice = text.replacen("VOLUME_MEASURE(6000.", "VOLUME_MEASURE(12000.", 1);
+    let of = |text: &str| {
+        of_part(
+            &and(text, &(alternative.clone() + &mapped(9020, 9011))),
+            OF_SOLIDS,
+        )
+    };
+    assert_eq!(of(&text), [Outcome::Matches; 3]);
+    assert!(matches!(of(&twice)[0], Outcome::Differs { .. }));
+}
+
+/// The only body of a part gone from the file, the part has none to have a value: no limit ended
+/// anything, and nothing differs.
+#[test]
+fn a_part_whose_only_body_is_not_in_the_file_has_none() {
+    let (text, _) = without(&one(false), "=MANIFOLD_SOLID_BREP(");
+    assert_eq!(of_part(&text, OF_SOLIDS), [not(Why::NoBodies); 3]);
+    assert_eq!(of_part(&text, [Kind::BoundingBox]), [not(Why::NoBodies)]);
+}
+
 /// Copies of copies are followed 32 deep. The solid 33 deep is left out by the item that has it,
 /// and nothing is where the 33rd is a copy of a placement alone.
 #[test]
@@ -503,6 +560,13 @@ fn a_placed_assembly_with_a_use_in_itself_has_its_values_unchecked() {
          #90004=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{inner},#90003,$);\n"
     );
     assert_eq!(centres(&bodiless), [right; 4]);
+    // A use beside that one that did not read, of a part the file does not have, may have a body.
+    let unread = "#90005=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#90003,#99999,$);\n";
+    let incomplete = not(Why::Incomplete { definition: 90003 });
+    assert_eq!(
+        centres(&(bodiless + unread)),
+        [right, right, incomplete, incomplete]
+    );
 }
 
 /// The numbers of the use named `name`, of the assembly it is in and of the part it places.

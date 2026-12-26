@@ -110,7 +110,8 @@ pub(super) struct Placed<'a> {
     occurrences: BTreeMap<u64, usize>,
     /// The instances placed in each instance, in order.
     children: Vec<Vec<usize>>,
-    /// The definition of each instance that does not have all the file places in it.
+    /// The definition of each instance that lacks a use the tree does not say it lacks: one that
+    /// did not read.
     short: Vec<Option<u64>>,
     /// The uses left out of each instance.
     lacking: BTreeMap<usize, &'a LackingUses>,
@@ -159,10 +160,13 @@ impl<'a> Placed<'a> {
             }
         }
         let counted: Vec<u64> = (0..n).map(|i| out.counted(ex, i).count() as u64).collect();
-        for ((short, instance), &counted) in out.short.iter_mut().zip(&tree.instances).zip(&counted)
-        {
+        for (i, (instance, &counted)) in tree.instances.iter().zip(&counted).enumerate() {
+            let left_out = out.lacking.get(&i).map_or(0, |l| l.number as u64);
             let definition = tree.parts.get(instance.part).map(|p| p.definition);
-            *short = definition.filter(|d| in_file.get(d).is_some_and(|&all| all > counted));
+            if let Some(short) = out.short.get_mut(i) {
+                let known = counted + left_out;
+                *short = definition.filter(|d| in_file.get(d).is_some_and(|&all| all > known));
+            }
         }
         // How many instances stand at and below each, and whether all do: they come after it.
         let mut below = vec![1_usize; n];
@@ -277,11 +281,11 @@ impl<'a> Placed<'a> {
         i: usize,
         first: impl Fn(&LackingUses) -> Option<LeftOutUse>,
     ) -> Option<Why> {
-        if let Some(lacks) = self.lacking.get(&i) {
-            return first(lacks).map(Why::from);
-        }
-        let definition = self.short.get(i).copied().flatten()?;
-        Some(Why::Incomplete { definition })
+        let known = self.lacking.get(&i).and_then(|&lacks| first(lacks));
+        known.map(Why::from).or_else(|| {
+            let definition = self.short.get(i).copied().flatten()?;
+            Some(Why::Incomplete { definition })
+        })
     }
 
     /// The notional solids of what is placed in instance `i`.

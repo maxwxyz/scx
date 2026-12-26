@@ -281,6 +281,8 @@ pub struct LackingUses {
     /// The first of the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s left out, which an assembly's number of
     /// children counts.
     pub counted: Option<LeftOutUse>,
+    /// How many of these were left out. One that did not read is not among them.
+    pub number: usize,
     /// The first of any kind whose part has a solid in its main shape, or places one that has.
     pub solids: Option<LeftOutUse>,
     /// The same of a surface model.
@@ -794,6 +796,11 @@ impl Reach<'_> {
         }
     }
 
+    /// Whether a limit is known to leave bodies of all of `kinds` out of the shape being walked.
+    fn has_cut(&self, kinds: Kinds<bool>) -> bool {
+        self.cut.iter().zip(kinds).all(|(cut, of)| *cut || !of)
+    }
+
     fn say(&mut self, w: ImportWarning) {
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
@@ -1248,8 +1255,11 @@ impl Walk<'_> {
             }
             match &item.kind {
                 ItemKind::Body(kind) if reach.no_more_bodies() => {
-                    if !reach.seen.contains_key(&placed_as(via, item.entity)) {
-                        reach.cut(complete::is(*kind));
+                    let kinds = complete::is(*kind);
+                    if !reach.has_cut(kinds)
+                        && !reach.seen.contains_key(&placed_as(via, item.entity))
+                    {
+                        reach.cut(kinds);
                     }
                 }
                 ItemKind::Body(kind) => {

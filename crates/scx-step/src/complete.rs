@@ -270,6 +270,12 @@ pub(crate) fn uses(
     let brings = bringing.definitions(ps, plain, alternatives);
     let brings = |o: &Occurrence| brings.get(o.child).copied().unwrap_or_default();
     let counted = within(ps, |o| is_occurrence(ex, o.entity));
+    let mut counts = vec![false; ps.occurrences.len()];
+    for &o in counted.iter().flatten() {
+        if let Some(counts) = counts.get_mut(o) {
+            *counts = true;
+        }
+    }
     let solids = within(ps, |o| brings(o)[0]);
     let sheets = within(ps, |o| brings(o)[1]);
     let lacking = |instance: usize| {
@@ -284,9 +290,12 @@ pub(crate) fn uses(
                 why: fault(nodes, instance, o.child),
             })
         };
+        let there = placed.iter().filter(|&&o| counts.get(o) == Some(&true));
+        let all = counted.get(node.definition).map_or(0, Vec::len);
         Some(LackingUses {
             instance,
             counted: first(&counted),
+            number: all.saturating_sub(there.count()),
             solids: first(&solids),
             sheets: first(&sheets),
         })
