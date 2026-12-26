@@ -21,6 +21,24 @@ use scx_planar::{Region, Segment};
 /// The prism's side over the section's top: `y` of the graph over `x` in `[0, 4]`.
 type Top = fn(f64) -> f64;
 
+/// The curve of the section's top.
+#[derive(Clone, Copy)]
+enum Over {
+    Flat,
+    Wave,
+    Arch,
+}
+
+impl Over {
+    fn top(self) -> Top {
+        match self {
+            Self::Flat => flat,
+            Self::Wave => wave,
+            Self::Arch => arch,
+        }
+    }
+}
+
 const WIDE: f64 = 4.;
 const HIGH: f64 = 4.;
 /// Places along each side of a face.
@@ -43,12 +61,32 @@ fn wave(x: f64) -> f64 {
     3. * s * s * s + 18. * s * s * t + 3. * t * t * t
 }
 
+/// The conic arc of controls `(0, 2), (2, 6), (4, 2)` and middle weight 2, a hyperbola's.
+fn arch(x: f64) -> f64 {
+    let at = |t: f64| {
+        let (a, b, c) = ((1. - t) * (1. - t), 4. * t * (1. - t), t * t);
+        let sum = a + b + c;
+        ((2. * b + 4. * c) / sum, (2. * a + 6. * b + 2. * c) / sum)
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..60 {
+        let mid = f64::midpoint(lo, hi);
+        if at(mid).0 < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(f64::midpoint(lo, hi)).1
+}
+
 fn in_prism(top: Top, p: Point3) -> bool {
     p.x >= 0. && p.x <= WIDE && p.z >= 0. && p.z <= HIGH && p.y >= 0. && p.y <= top(p.x)
 }
 
 impl Case {
-    fn new(top: Top, ball: Option<([f64; 3], f64, Vec3, BooleanOp)>) -> Result<Self, String> {
+    fn new(over: Over, ball: Option<([f64; 3], f64, Vec3, BooleanOp)>) -> Result<Self, String> {
+        let top = over.top();
         let say = |e: &dyn std::fmt::Debug| format!("{e:?}");
         let doc = Document::default();
         let mut plain = PlainCx::with_budget(100_000_000);
@@ -60,15 +98,15 @@ impl Case {
             at(WIDE, top(WIDE)),
             at(0., top(0.)),
         ];
-        let over = if top(1.) == top(0.) {
-            Segment::line(c, d)
-        } else {
-            Segment::Cubic {
+        let over = match over {
+            Over::Flat => Segment::line(c, d),
+            Over::Wave => Segment::Cubic {
                 start: c,
                 c1: at(8. / 3., 0.),
                 c2: at(4. / 3., 6.),
                 end: d,
-            }
+            },
+            Over::Arch => Segment::rational(c, at(2., 6.), d, 2.).ok_or("no conic")?,
         };
         let section = Region::new(
             vec![
@@ -196,8 +234,8 @@ fn a_trimmed_ball_is_measured_to_the_part_that_is_left() -> Result<(), String> {
         ("dome", [2., 2., 3.6], Vec3::Z, BooleanOp::Union),
         ("tilted dome", [2., 2., 3.6], tilted, BooleanOp::Union),
     ] {
-        let case =
-            Case::new(flat, Some((centre, 1., axis, op))).map_err(|e| format!("{name}: {e}"))?;
+        let case = Case::new(Over::Flat, Some((centre, 1., axis, op)))
+            .map_err(|e| format!("{name}: {e}"))?;
         let many = case
             .answered(centre, 1.6, 200)
             .map_err(|e| format!("{name}: {e:?}"))?;
@@ -219,12 +257,35 @@ fn a_waved_wall_is_measured_to_its_nearer_hollow() -> Result<(), String> {
             Some(([2.8, wave(2.8), 2.], 0.7, Vec3::Z, BooleanOp::Union)),
         ),
     ] {
-        let case = Case::new(wave, ball).map_err(|e| format!("{name}: {e}"))?;
+        let case = Case::new(Over::Wave, ball).map_err(|e| format!("{name}: {e}"))?;
         let many = case
             .answered([2., 3., 2.], 2.4, 300)
             .map_err(|e| format!("{name}: {e:?}"))?;
         // Measured: 223 or 224 of 300. The rest are undecided, never wrong.
         assert!(many >= 200, "{name}: {many}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rational_wall_is_measured_beside_its_trims() -> Result<(), String> {
+    let out = Vec3::new(1., 2., 3.);
+    for (name, ball) in [
+        ("whole", None),
+        (
+            "cut through the wall",
+            Some(([1.2, arch(1.2), 2.], 0.7, out, BooleanOp::Subtract)),
+        ),
+        (
+            "ball on the wall",
+            Some(([2.8, arch(2.8), 2.], 0.7, out, BooleanOp::Union)),
+        ),
+    ] {
+        let case = Case::new(Over::Arch, ball).map_err(|e| format!("{name}: {e}"))?;
+        let many = case
+            .answered([2., 3.5, 2.], 2.4, 300)
+            .map_err(|e| format!("{name}: {e:?}"))?;
+        assert_eq!(many, 300, "{name}");
     }
     Ok(())
 }
