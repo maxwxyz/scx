@@ -7260,6 +7260,7 @@ pub(crate) fn run_on_fin(
         depth,
         length,
         across,
+        slope: first.abs(),
     }))
 }
 
@@ -7339,6 +7340,8 @@ pub(crate) struct Fin {
     pub(crate) length: f64,
     /// From the vertex to its far end, on `o`.
     pub(crate) across: Vec3,
+    /// The slope `o` leaves `e` continued at, and comes back to it at the far end.
+    pub(crate) slope: f64,
 }
 
 /// The highest order [`run_on_leaves`] reads an edge's height to: a G4 round's edge, the

@@ -45,6 +45,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::patch::Patch;
 
+use crate::plan::Fin;
+
 /// The largest turn of a closing chord's pieces ([`close`]), in radians: 0.9 degree, so the
 /// corner of a close's straight piece stays within Full's one degree (PF2117).
 const TURN: f64 = 0.015_707_963_267_948_967;
@@ -322,10 +324,8 @@ struct Pair<'a> {
     /// Bounded domains the march stays inside, with `slack` in parameter.
     dom: [Option<Extent2d>; 2],
     tol: f64,
-    /// Where the cut comes back to the rail line past the tangent end, from that end, where the
-    /// caller has ruled the material between the two one place with the round's support
-    /// ([`between_past_fin`]).
-    fin: Option<Vec3>,
+    /// The fin the round runs on over past the tangent end ([`between_past_fin`]).
+    fin: Option<Fin>,
 }
 
 impl Pair<'_> {
@@ -713,8 +713,10 @@ impl Pair<'_> {
     /// nothing.
     ///
     /// Over a fin ([`Pair::fin`]) the cut does not go to the end at all: it comes back to the
-    /// rail line at the fin's far end, and the fin between the two goes with the run-on. There it
-    /// is asked whether the cut leads to that place.
+    /// rail line at the fin's far end, and the fin between the two goes with the run-on. So the
+    /// cut may come to any place of that line along the fin. A net's round stands off its exact
+    /// rail by its fit, as the gap at the end says, and lands that over the fin's slope to
+    /// either side of the far end (3e-10 at a kink of `1e-5` is 3e-5): by so much past it too.
     fn leads_to(&self, cur: &State, end: &State, t: Vec3) -> bool {
         let [a, b] = end.at;
         let Some(angle) = cur.turn().map(Vec3::length) else {
@@ -722,15 +724,17 @@ impl Pair<'_> {
         };
         let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
         let by = self.tol + shift.length() / angle;
-        self.runs_into(cur, t, (end.p, by), shift)
-            || self
-                .fin
-                .is_some_and(|fin| self.runs_into(cur, t, (end.p + fin, self.tol), still))
+        self.runs_into(cur, t, (end.p, still), by, shift)
+            || self.fin.is_some_and(|fin| {
+                let past = 1.0 + shift.length() / (fin.slope * fin.across.length());
+                self.runs_into(cur, t, (end.p, fin.across * past), self.tol, still)
+            })
     }
 
     /// Whether the cut from `cur` along `t`, the second surface moved by `shift`, passes within
-    /// `by` of `to`. It is followed by steps of half the way left, until it is there or abreast of
-    /// `to`. Each step sets out along the cut's tangent as it bent over the step before, the first,
+    /// `by` of `to`, the place of a line (its start and its run, none for a point) nearest to
+    /// where the cut has come. It is followed by steps of half the way left, until it is there or
+    /// abreast of `to`. Each step sets out along the cut's tangent as it bent over the step before, the first,
     /// an eighth, along the tangent alone: where two branches close in on `to` on either side of
     /// one line, as `y = x^2` and `y = -x^2`, the tangent alone comes down midway between them.
     ///
@@ -739,7 +743,19 @@ impl Pair<'_> {
     /// in as a power of the way left, so over halves of it these distances fall by one ratio, at
     /// most a half, and what they fall to is how far off the cut passes. Where fewer than three
     /// places past the start are found nothing is shown, and the answer is no.
-    fn runs_into(&self, cur: &State, t: Vec3, (to, by): (Point3, f64), shift: Vec3) -> bool {
+    fn runs_into(
+        &self,
+        cur: &State,
+        t: Vec3,
+        (from, run): (Point3, Vec3),
+        by: f64,
+        shift: Vec3,
+    ) -> bool {
+        let nearest = |p: Point3| {
+            let share = (p - from).dot(run) / run.dot(run);
+            // no run, no share
+            from + run * if share > 0.0 { share.min(1.0) } else { 0.0 }
+        };
         let Some((mut uv, mut p, _)) = self.crossing(cur.uv, cur.p, t, shift) else {
             return false;
         };
@@ -748,7 +764,7 @@ impl Pair<'_> {
         // the tangent's rate along the cut over the last step, `None` before there is one
         let mut bend = None;
         for _ in 0..FOLLOWED {
-            let w = to - p;
+            let w = nearest(p) - p;
             let ahead = w.dot(t);
             let past = w - t * ahead;
             if w.length() <= self.tol {
@@ -1227,10 +1243,11 @@ pub(crate) fn between(
 }
 
 /// [`between`], its tangent end an end the round runs on past over material it takes off, no
-/// deeper than half the accuracy (row `PF4046`, [`crate::plan::run_on_fin`]). `fin` is how far
-/// from that end, along the rail line, the end surface comes back to it: the cut runs to there,
-/// not to the end, and the rib closes across the material. It is the caller's reason to take a
-/// close the cut itself does not lead to ([`Pair::leads_to`]). `None`: no such material.
+/// deeper than half the accuracy: `fin` (row `PF4046`, [`crate::plan::run_on_fin`]), one place
+/// with the round's support. The cut runs to where the end surface comes back to the rail line
+/// at the fin's far end, not to the end, and the rib closes across the material. It is the
+/// caller's reason to take a close the cut itself does not lead to ([`Pair::leads_to`]). `None`:
+/// no such material.
 ///
 /// # Errors
 ///
@@ -1244,7 +1261,7 @@ pub(crate) fn between_past_fin(
     tol: f64,
     reach: f64,
     round: Option<&Extent2d>,
-    fin: Option<Vec3>,
+    fin: Option<Fin>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
@@ -6326,7 +6343,7 @@ mod tests {
         f: &[f64],
         high: f64,
         ends: [Point3; 2],
-        fin: Option<Vec3>,
+        fin: Option<Fin>,
     ) -> Result<Marched, Miss> {
         let flat = plane(Point3::new(0.0, 0.0, high), Vec3::new(0.0, 0.0, 1.0));
         let last = (f.len() - 1) as f64;
@@ -6408,16 +6425,21 @@ mod tests {
         }
     }
 
-    /// Over a fin the cut is asked for the fin's far end, not for the rib's: on `z = 0.02 x y` the
-    /// cut along `x = 0` comes to the origin, so an end at `(1e-4, 0)` is joined over a fin that
-    /// reaches from it to there, and over none that ends elsewhere.
+    /// Over a fin the cut may come to the rail line anywhere along the fin: on `z = 0.02 x y` the cut
+    /// along `x = 0` comes to the origin, so an end at `(1e-4, 0)` is joined over a fin that
+    /// reaches to there or past it, and over none that stops short of it or runs the other way.
     #[test]
-    fn a_close_over_a_fin_comes_ashore_at_its_far_end() {
+    fn a_close_over_a_fin_comes_ashore_along_it() {
         let p = Point3::new;
         let ends = [p(0.0, 0.1, 0.0), p(1e-4, 0.0, 0.0)];
-        for (to, joined) in [(-1e-4, true), (-2e-4, false), (1e-4, false)] {
-            let fin = Some(Vec3::new(to, 0.0, 0.0));
-            let got = over_flat_at(&[-0.02, 0.02], 0.0, ends, fin);
+        for (to, joined) in [(-1e-4, true), (-2e-4, true), (-5e-5, false), (1e-4, false)] {
+            let fin = Fin {
+                depth: 1e-9,
+                length: f64::abs(to),
+                across: Vec3::new(to, 0.0, 0.0),
+                slope: 4e-9 / f64::abs(to),
+            };
+            let got = over_flat_at(&[-0.02, 0.02], 0.0, ends, Some(fin));
             assert_eq!(got.is_ok(), joined, "{to}: {got:?}");
         }
     }

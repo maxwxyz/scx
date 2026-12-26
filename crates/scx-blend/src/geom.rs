@@ -10475,7 +10475,7 @@ impl Ctx<'_> {
                                 tol,
                                 reach,
                                 Some(re),
-                                fin.map(|fin| fin.across),
+                                fin,
                                 budget,
                                 self.stop,
                             )

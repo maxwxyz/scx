@@ -167937,9 +167937,10 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
     places, and what that falls to must be within the tolerance.
   - a fin no deeper than half the accuracy that the run-on takes off (row PF4046): the cut comes back to the rail line at the
     fin's far end, not at the rib's. `plan::run_on_fin` gives that place, `geom.rs` hands it on (`between_past_fin`), and
-    the cut must lead there or to the end.
+    the cut must come to the rail line along the fin, or to the end. A net's round lands its fit over the kink's slope off the
+    far end (3e-5 on a G2 round at a kink of 1e-5), so the place alone lost right bodies there.
 - Tests (`rib_march`): `a_close_does_not_join_two_branches` (a crossing on another line, and a touch on two others,
   `z = 200 x (x - 1e-4) y`; both ways along), `a_close_joins_its_own_branch`,
-  `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_at_its_far_end`.
+  `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_along_it`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
 - The pin joins two branches too (docs/12 `surface-march-joins-two-branches`).
 - sampled: no new site; the rib stays owed what it was. retries: none. splits: none.
