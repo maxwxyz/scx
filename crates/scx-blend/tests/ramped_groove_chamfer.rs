@@ -44,7 +44,8 @@ const TOP: f64 = 10.0;
 const TIP: [f64; 2] = [6.0, 25.0];
 
 /// How near a volume taken must come to its truth, of itself: about three times the furthest of
-/// these rows, `3.4e-6` (the flat side at 0.5).
+/// these rows, `3.4e-6`: the ramp's edge alone, on the disc side at 0.5, which is also the worst of
+/// both picks together (`1.3e-6`). The arc alone is worst on the flat side at 0.5 (`3.3e-6`).
 const NEAR: f64 = 1e-5;
 
 /// The end of the groove picked.

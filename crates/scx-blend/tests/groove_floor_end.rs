@@ -71,18 +71,20 @@ fn rounded(body: &Brep, edge: EdgeId, r: f64, proofs: Proofs) -> Result<Brep, In
     blend(body, &[ask], &mut cx).map(|made| made.done.body)
 }
 
-/// The volumes taken are the integral, over the ball's path along the floor and on past the joint
-/// on the floor's cylinder, of what lies outside the ball in its section and inside the disc's wall,
-/// the floor and the ramp's plane, by midpoint sums good to 2e-4 of the volume. They come from no kernel.
+/// The volumes taken come from no kernel. Each is the flux of `(x - sqrt(18^2 - y^2), 0, 0)`, whose
+/// divergence is one, through the round alone: it is zero on the disc's wall, the floor, the ramp and
+/// the plane y = 0. The round is swept by the ball's arc between its feet, up to the joint all of it and
+/// past it what lies on the solid's side of the ramp's plane, by Gauss sums that no longer move in the
+/// digits given.
 /// The short round was built only with sampled proofs; with full ones it was refused.
 #[test]
 fn a_round_on_a_groove_floors_end_runs_out_on_the_ramp_at_every_size() {
     let sizes = [
-        (60.0, 1.4, 4.803_73),
-        (60.0, 1.5, 5.661_68),
-        (60.0, 2.0, 11.436_21),
-        (60.0, 2.5, 20.229_53),
-        (80.0, 0.5, 0.657_82),
+        (60.0, 1.4, 4.804_048_059_149),
+        (60.0, 1.5, 5.662_047_088_867),
+        (60.0, 2.0, 11.436_870_221_205),
+        (60.0, 2.5, 20.230_542_618_601),
+        (80.0, 0.5, 0.657_905_450_533),
     ];
     for (ramp, r, want) in sizes {
         let (body, edge) = grooved(ramp, 0.0);
@@ -91,14 +93,14 @@ fn a_round_on_a_groove_floors_end_runs_out_on_the_ramp_at_every_size() {
             let out = rounded(&body, edge, r, proofs).unwrap();
             sound(&case, &out);
             let got = vol(&body) - vol(&out);
-            assert!(rel(got, want) < 3e-4, "{case}: took {got}, not {want}");
+            assert!(rel(got, want) < 1e-5, "{case}: took {got}, not {want}");
         }
     }
 }
 
 /// The floor's end and the ramp's edge run straight on where the sine between them is within 1e-9. Just
 /// inside that, either way, the round comes out on the ramp as at a smooth joint, which the turn
-/// changes by less than 1e-7 of the volume. Just outside it may be refused, and is never cut short.
+/// changes by less than 1e-7 of the volume (5.661_68, by midpoint sums good to 2e-4). Just outside it may be refused, and is never cut short.
 #[test]
 fn a_ramp_turned_a_hair_from_its_groove_floor_never_cuts_the_round_short() {
     for (kink, inside) in [(5e-10, true), (-5e-10, true), (2e-9, false), (-2e-9, false)] {

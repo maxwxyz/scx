@@ -9,11 +9,12 @@
 //! arm's end, `20 - f - t`: to the far side of the arm, 10 in, where it is wider than the arm.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, MixedChamfers, Size, blend_with};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
 
 use crate::sc::{edge_at, extrude_xy, mm, polygon, sound, vol};
@@ -104,6 +105,58 @@ fn a_cut_as_wide_as_its_arm_meets_the_fill_alike_in_one_ask_and_in_two() {
             let one = holds(&format!("{f} in one ask"), &b, &one, want);
             assert_eq!(fill_first, one, "{f}");
         }
+    }
+}
+
+/// Asked for the flat corner, which has no room from 10 on, two asks in either order make the
+/// default's corner, and one warning names the vertex the two edges met at, as in one ask.
+#[test]
+fn a_flat_corner_with_no_room_is_named_on_its_vertex_in_two_asks_too() {
+    let b = bracket();
+    let near = |p: Point3| (p - Point3::new(10.0, 10.0, 20.0)).length() < 1e-9;
+    let at = b.vertices().find(|v| near(v.point())).unwrap().id();
+    let options = BlendOptions {
+        mixed_chamfers: MixedChamfers::Flat,
+        ..BlendOptions::default()
+    };
+    for d in [10.0, 11.0] {
+        let [fill, cut] = [UPRIGHT, TOP].map(|p| chamfer(&b, &[p], d));
+        let one = vec![chamfer(&b, &[UPRIGHT, TOP], d)];
+        let (fill_first, cut_first) = (vec![fill.clone(), cut.clone()], vec![cut, fill]);
+        let mut reasons = Vec::new();
+        for (how, asks) in [
+            ("one", one),
+            ("fill first", fill_first),
+            ("cut first", cut_first),
+        ] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{d}, {how}, {proofs:?}");
+                let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = blend_with(&b, &asks, &options, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e}"))
+                    .done;
+                let (v, want) = (vol(&done.body), want(d, d));
+                assert!((v - want).abs() < 1e-7, "{case}: {v}, not {want}");
+                sound(&case, &done.body);
+                // Sample also says what it decided on samples
+                let flat: Vec<_> = (done.report.warnings.iter())
+                    .filter_map(|w| match w.kind {
+                        WarningKind::PickNotHonoured {
+                            why: NotHonoured::FlatChamferCorner { why },
+                        } => Some((w.entity, why)),
+                        _ => None,
+                    })
+                    .collect();
+                let [(on, why)] = flat[..] else {
+                    panic!("{case}: {flat:?}");
+                };
+                assert_eq!(on, Entity::Vertex(at), "{case}");
+                reasons.push(why);
+            }
+        }
+        assert!(reasons.iter().all(|r| *r == reasons[0]), "{d}: {reasons:?}");
     }
 }
 
