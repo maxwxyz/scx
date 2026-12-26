@@ -6551,8 +6551,9 @@ impl From<BodyqError> for Halt {
 /// With `n` the cross product of a plane's axes and `o` its origin, `n . (x - o)` is `|n|` times
 /// `x`'s distance from it. The two of these are compared at the box's middle, and their change from
 /// there over the box is the difference of the two `n`: all enclosed, from the planes' numbers as
-/// they stand. So neither where an origin is written on its plane nor how far it lies counts for
-/// the limit, and a turn is paid for from the origin it is about.
+/// they stand. So neither where an origin is written on its plane, nor how far it or the box lies,
+/// counts for the limit, and a turn is paid for from the origin it is about. Planes proved apart
+/// somewhere in the box by less than the limit are not one either.
 fn one_plane([a, b]: [&scx_surface::Plane; 2], over: &Extent3d) -> bool {
     let normal = |p: &scx_surface::Plane| {
         let [[ux, uy, uz], [vx, vy, vz]] =
@@ -6585,8 +6586,13 @@ fn one_plane([a, b]: [&scx_surface::Plane; 2], over: &Extent3d) -> bool {
     );
     let apart = less(ha, hb).add_ulp(turn);
     let long = |n: [Ivl; 3]| dot(n, n).sqrt_ulp().lo;
-    let limit = rounding_of_copies(over.max_dimension()).mm() * long(na).min(long(nb));
-    apart.is_finite() && apart.mag() <= limit
+    // The box's size, from corner to corner: where it lies widens nothing.
+    let size = (over.max() - over.min()).max_dimension();
+    let limit = rounding_of_copies(size).mm() * long(na).min(long(nb));
+    // Zero in the enclosure proves no identity: it is a veto, for planes the enclosure proves apart
+    // are two however far the faces run along them.
+    let known_apart = apart.lo > 0.0 || apart.hi < 0.0;
+    apart.is_finite() && !known_apart && apart.mag() <= limit
 }
 
 /// The pair's faces, their boundaries and the inner searches' width.

@@ -96,13 +96,17 @@ fn flat(turned: bool, gap: f64) -> Brep {
     on_planes([(CORNERS[0].into(), UP), (far, up)], turned)
 }
 
-/// Two plane faces on the square's four edges, each plane by its origin and normal, the second's
+/// Two plane faces on the square's four edges, as [`on_corners`].
+fn on_planes(planes: [(Point3, Vec3); 2], turned: bool) -> Brep {
+    on_corners(CORNERS.map(Point3::from), planes, turned)
+}
+
+/// Two plane faces on the four edges round `p`, each plane by its origin and normal, the second's
 /// loop run backwards where `turned`.
-fn on_planes([first, second]: [(Point3, Vec3); 2], turned: bool) -> Brep {
+fn on_corners(p: [Point3; 4], [first, second]: [(Point3, Vec3); 2], turned: bool) -> Brep {
     let doc = Document::default();
     let mut d = Draft::new();
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-    let p = CORNERS.map(Point3::from);
     let v = p.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
     let e: Vec<EdgeId> = (0..4_usize)
         .map(|k| {
@@ -185,6 +189,25 @@ fn planes_written_from_far_away_are_no_nearer_for_it() {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let f = found(&on_planes(planes, true), proofs);
             assert!(f.list.is_empty(), "{planes:?} {proofs:?}: {f:?}");
+        }
+    }
+}
+
+/// A floor and a lid on a rectangle 2^29 mm out in x and y, 1e-6 apart, and on one 1e6 mm long, 1e-9
+/// apart: neither where the faces lie nor how long they are makes the two planes one. With no gap
+/// each pair is laid on itself.
+#[test]
+fn far_out_or_long_a_floor_and_a_lid_do_not_cross() {
+    let far = f64::from(1_u32 << 29);
+    for (at, long, gap) in [(far, SIDE, 1e-6), (0.0, 1e6, 1e-9)] {
+        let p = [[0.0, 0.0], [long, 0.0], [long, SIDE], [0.0, SIDE]]
+            .map(|[x, y]| Point3::new(at + x, at + y, 0.0));
+        let [first, _, across, _] = p;
+        let body = |gap: f64| on_corners(p, [(first, UP), (across + gap * UP, -UP)], true);
+        laid(&body(0.0), 0.0);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let f = found(&body(gap), proofs);
+            assert!(f.list.is_empty(), "{at} {long} {proofs:?}: {f:?}");
         }
     }
 }
