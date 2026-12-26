@@ -449,6 +449,63 @@ fn a_flat_of_the_part_is_no_end_of_the_round() {
     assert_eq!(ends(&b, round, sides).len(), 1);
 }
 
+/// What comes off with `faces`, on an allowance of `limit` for each step, and how many steps ran out.
+fn off_with(
+    b: &Brep,
+    faces: &[FaceId],
+    limit: u64,
+    stop: &Stop,
+) -> (Result<Vec<FaceId>, String>, u64) {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(limit);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    let out = scx_blend::with_flat_ends(b, faces, &mut cx).map_err(|e| format!("{e:?}"));
+    (out, scratch.overruns())
+}
+
+/// A prism of many sides has no curved face for a flat to go on from: every face of it is passed by
+/// after a look at the edges at its corners, 18 a side in all (three a corner, two corners a side, on
+/// an end; four corners on a side), inside an allowance of 20 a side. On a smaller one nothing is
+/// added, and a stop ends the search.
+#[test]
+fn a_flat_of_many_sides_is_passed_by_at_a_look() {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let sides = 1_000_u32;
+    let q = |i: u32| {
+        let t = 2.0 * PI * f64::from(i % sides) / f64::from(sides);
+        Point2::new(50.0 * t.cos(), 50.0 * t.sin())
+    };
+    let b = with_cx(|cx| {
+        let outline = (0..sides).map(|i| Segment::line(q(i), q(i + 1))).collect();
+        let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let f = Frame::new(p([0.0; 3]), x, y).unwrap();
+        let span = scx_make::Span::new(mm(0.0), mm(10.0));
+        scx_make::extrude(&region, &f, span, cx).unwrap().body
+    });
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(all.len(), 1_002);
+    let go = Stop::new();
+    assert_eq!(off_with(&b, &all, 20_000, &go), (Ok(all.clone()), 0));
+    assert_eq!(off_with(&b, &all, 100, &go), (Ok(all.clone()), 1));
+    let halt = Stop::new();
+    halt.set();
+    assert_eq!(off_with(&b, &all, 20_000, &halt).0, Err("Stopped".into()));
+    // a round's own flat is still found, and on no allowance left where it is
+    let b = rounded(
+        &on_log(LONG, HALF, TOP),
+        &[[LONG, HALF, 30.0]],
+        5.0,
+        Tangent,
+    );
+    let round = [face_at(&b, on_round(5.0, LONG, HALF, 30.0))];
+    let all = Settings::new().budget().limit();
+    assert_eq!(off_with(&b, &round, all, &go).0.unwrap().len(), 2);
+    assert_eq!(off_with(&b, &round, 2, &go).0, Ok(round.to_vec()));
+}
+
 /// A block with its wall where a log runs on into a flat top: the round's flat lies on the plane of
 /// that top, and the top itself, past the block's other wall, stays as it is.
 #[test]

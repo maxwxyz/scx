@@ -21,7 +21,7 @@
 //! faces about it; so has an end that a later operation cut. Neither is read, and the caller does
 //! what it did before.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::Cx;
@@ -63,7 +63,8 @@ pub fn flat_ends(
         .collect();
     let mut out = Vec::new();
     for face in ends {
-        let Some((from, junction)) = stands_as_one(body, blend, supports, face) else {
+        let Some((from, junction)) = stands_as_one(body, blend, (supports, face), budget, stop)?
+        else {
             continue;
         };
         match tangent_all_along(body, junction, TANGENT_ANGLE, budget, stop) {
@@ -76,8 +77,11 @@ pub fn flat_ends(
 }
 
 /// `faces` with the flat ends of the rounds among them: what comes off `body` when those rounds do.
-/// A face is read as a round only where a plane beside it stands as a flat end does, and then by
-/// [`scx_local::blend::identify`].
+/// A face is read as a round only where a flat could go on from a curved face beside it
+/// ([`may_end_flat`]), and then by [`scx_local::blend::identify`], which names its supports.
+///
+/// The search for such places looks at each edge at the vertices of `faces` and has one allowance of
+/// `cx` for all of them. Where that runs out, the rounds not yet read add nothing.
 ///
 /// # Errors
 ///
@@ -88,16 +92,13 @@ pub fn with_flat_ends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
     let mut out = faces.to_vec();
+    let mut budget = cx.budget();
     for &f in faces {
-        let beside: BTreeSet<FaceId> = about(body, f).collect();
-        let stands = |sides: [FaceId; 2]| {
-            let mut ends = beside.iter().filter(|e| !sides.contains(e));
-            ends.any(|&e| stands_as_one(body, f, sides, e).is_some())
-        };
-        let mut pairs = (beside.iter().enumerate())
-            .flat_map(|(i, &a)| beside.iter().skip(i + 1).map(move |&b| [a, b]));
-        if !pairs.any(stands) {
-            continue;
+        match may_end_flat(body, f, &mut budget, cx.stop) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(_) => return Ok(out),
         }
         let chain = match scx_local::blend::identify(body, f, cx) {
             Ok(Recognised::Found(chain)) => chain,
@@ -124,19 +125,92 @@ pub fn with_flat_ends(
     Ok(out)
 }
 
+/// Whether a flat could go on from a curved face at an end of `blend`, whatever its supports: at a
+/// vertex of `blend`, an edge between a plane of one loop and a curved face runs straight on from
+/// another edge of the curved face. Every flat end has such a place ([`goes_on_from`]).
+///
+/// One unit of work for each edge at a vertex, and for each pair of edges set against each other; the
+/// stop flag is asked at each vertex and each such pair.
+fn may_end_flat(
+    body: &Brep,
+    blend: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let poll = || stop.check().map_err(|_| BodyqError::Cancelled);
+    let tol = body.resolution().approx().mm();
+    let uses = body.face(blend).into_iter().flat_map(scx_brep::Face::uses);
+    let mut seen: BTreeSet<VertexId> = BTreeSet::new();
+    for v in uses.flat_map(|u| u.edge().ends()) {
+        poll()?;
+        if !seen.insert(v) {
+            continue;
+        }
+        let Some(vertex) = body.vertex(v) else {
+            continue;
+        };
+        // the edges here by their faces, and those between a flat and a curved face
+        let mut of: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
+        let mut on: Vec<(EdgeId, FaceId)> = Vec::new();
+        for x in vertex.edges() {
+            budget.charge(1)?;
+            let fins: Vec<FaceId> = x.fins().map(|n| n.face).collect();
+            for &g in &fins {
+                of.entry(g).or_default().push(x.id());
+            }
+            let &[p, q] = fins.as_slice() else {
+                continue;
+            };
+            for (end, curved) in [(p, q), (q, p)] {
+                if end != blend && curved != blend && is_flat(body, end) && !is_flat(body, curved) {
+                    on.push((x.id(), curved));
+                }
+            }
+        }
+        for (x, curved) in on {
+            let Some(ahead) = leaving(body, x, v) else {
+                continue;
+            };
+            for &foot in of.get(&curved).into_iter().flatten().filter(|&&e| e != x) {
+                poll()?;
+                budget.charge(1)?;
+                if leaving(body, foot, v).is_some_and(|back| straight_on(ahead, back))
+                    && (body.face(curved)).is_some_and(|f| plane_of(f.surface(), tol).is_none())
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `f` is on a plane written as one, and has one loop.
+fn is_flat(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)) && f.loops().len() == 1)
+}
+
+/// Whether two edges that leave a vertex along `on` and `back` run straight on from one another.
+fn straight_on(on: Vec3, back: Vec3) -> bool {
+    on.cross(back).length() <= TANGENT_ANGLE && on.dot(back) < 0.0
+}
+
 /// The curved face `end` would go on from, and the edge between the two, where all but the
-/// tangency is a flat end's.
+/// tangency is a flat end's. One unit of work for each edge of `end` read, and for each of the face
+/// across it where that face's own neighbours are; the stop flag is asked at each.
 fn stands_as_one(
     body: &Brep,
     blend: FaceId,
-    supports: [FaceId; 2],
-    end: FaceId,
-) -> Option<(FaceId, EdgeId)> {
-    let face = body.face(end)?;
-    if !matches!(face.surface(), Surface::Plane(_)) || face.loops().len() != 1 {
-        return None;
-    }
-    let sides: Vec<(EdgeId, FaceId)> = face
+    (supports, end): ([FaceId; 2], FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, EdgeId)>, BodyqError> {
+    let Some(face) = body.face(end).filter(|_| is_flat(body, end)) else {
+        return Ok(None);
+    };
+    budget.charge(face.uses().count() as u64)?;
+    let sides: Option<Vec<(EdgeId, FaceId)>> = face
         .uses()
         .map(|u| {
             let e = u.edge();
@@ -146,31 +220,42 @@ fn stands_as_one(
                 _ => None,
             }
         })
-        .collect::<Option<_>>()?;
+        .collect();
+    let Some(sides) = sides else {
+        return Ok(None);
+    };
     let [a, b] = supports;
-    let mut found = [(a, b), (b, a)].into_iter().filter_map(|(wall, other)| {
+    let mut found = None;
+    for (wall, other) in [(a, b), (b, a)] {
+        if sides.iter().any(|&(_, over)| over == wall) {
+            continue;
+        }
         let mut from = None;
+        let mut only = true;
         for &(e, over) in &sides {
-            if over == wall {
-                return None;
-            }
+            stop.check().map_err(|_| BodyqError::Cancelled)?;
+            budget.charge(1)?;
             if over == blend || over == other || in_plane_of(body, over, other, e) {
                 continue;
             }
             if goes_on_from(body, blend, (wall, over), e) {
-                if from.replace((over, e)).is_some() {
-                    return None;
-                }
-                continue;
+                only = from.replace((over, e)).is_none();
+            } else {
+                budget.charge(body.face(over).map_or(0, |f| f.uses().count() as u64))?;
+                let beside: BTreeSet<FaceId> = about(body, over).collect();
+                only = beside.contains(&wall) && beside.contains(&other);
             }
-            if !(about(body, over).any(|f| f == wall) && about(body, over).any(|f| f == other)) {
-                return None;
+            if !only {
+                break;
             }
         }
-        from
-    });
-    let one = found.next()?;
-    found.next().is_none().then_some(one)
+        if let Some(one) = from.filter(|_| only)
+            && found.replace(one).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether the edge `e`, between a plane and the curved face `curved`, goes straight on from
@@ -194,7 +279,7 @@ fn goes_on_from(body: &Brep, blend: FaceId, (wall, curved): (FaceId, FaceId), e:
             .edges()
             .find(|x| holds(x, wall) && holds(x, curved))?;
         let back = leaving(body, foot.id(), v)?;
-        Some(on.cross(back).length() <= TANGENT_ANGLE && on.dot(back) < 0.0)
+        Some(straight_on(on, back))
     };
     body.edge(e)
         .is_some_and(|x| x.ends().into_iter().any(|v| at(v) == Some(true)))

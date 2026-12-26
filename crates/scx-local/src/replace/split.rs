@@ -515,11 +515,7 @@ impl Work<'_, '_> {
         })
     }
 
-    /// The arc from `a` to `b` of the one closed piece of the faces' section through both: the one
-    /// that lies in the corners' box grown by their distance, where the other leaves it (a round
-    /// rising out of a log, its section with the log the whole loop round it, row `PF9478`).
-    /// [`Held::Two`] where both stay in the box, or two loops hold the corners; [`Held::None`]
-    /// where the arc runs through the loop's own start.
+    /// The arc between the corners of a closed section of the two faces ([`looped_piece`]).
     fn loop_arc(
         &mut self,
         e: EdgeId,
@@ -530,66 +526,14 @@ impl Work<'_, '_> {
         let NewCurve::Pieces(ps, _) = self.section(e, f, g, &box_corners((lo, hi)))? else {
             return Ok(Held::None);
         };
-        let mut found = Held::None;
-        for pc in &ps {
-            let (c, span) = (&pc.curve, pc.span);
-            if c.point(span.min()).distance(c.point(span.max())) > self.tol {
-                continue;
-            }
-            let ia = self
-                .feet
-                .invert(c, a, Some(&span), self.budget, self.stop)?;
-            let ib = self
-                .feet
-                .invert(c, b, Some(&span), self.budget, self.stop)?;
-            let (fa, fb) = (c.foot_within(&span, a, ia), c.foot_within(&span, b, ib));
-            if fa.distance > self.tol || fb.distance > self.tol {
-                continue;
-            }
-            if !matches!(found, Held::None) {
-                return Ok(Held::Two);
-            }
-            let (from, to) = (fa.at.min(fb.at), fa.at.max(fb.at));
-            let cells = |from: f64, to: f64| {
-                let step = (to - from) / f64::from(LOOP_CELLS);
-                (0..LOOP_CELLS).map(move |i| {
-                    let t = from + f64::from(i) * step;
-                    (t, if i + 1 == LOOP_CELLS { to } else { t + step })
-                })
-            };
-            let stays = |from: f64, to: f64| {
-                cells(from, to).all(|(s, t)| {
-                    let q = c.enclose_over(s, t);
-                    q.x.lo >= lo.x
-                        && q.x.hi <= hi.x
-                        && q.y.lo >= lo.y
-                        && q.y.hi <= hi.y
-                        && q.z.lo >= lo.z
-                        && q.z.hi <= hi.z
-                })
-            };
-            let leaves = |from: f64, to: f64| {
-                cells(from, to).any(|(_, t)| {
-                    let q = c.point(t);
-                    q.x < lo.x || q.x > hi.x || q.y < lo.y || q.y > hi.y || q.z < lo.z || q.z > hi.z
-                })
-            };
-            if !stays(from, to) {
-                continue;
-            }
-            if !(leaves(span.min(), from) || leaves(to, span.max())) {
-                return Ok(Held::Two);
-            }
-            let piece = if fa.at <= fb.at {
-                Extent1d::new(from, to).map(|i| (c.clone(), i))
-            } else {
-                Extent1d::new(-to, -from).map(|i| (c.reversed(), i))
-            };
-            if let Some((c, i)) = piece.filter(|(_, i)| i.length() > 0.0) {
-                found = Held::One(c, i);
-            }
-        }
-        Ok(found)
+        looped_piece(
+            &ps,
+            [a, b],
+            self.tol,
+            &mut self.feet,
+            self.budget,
+            self.stop,
+        )
     }
 
     /// The pieces of faces `f`'s and `g`'s section (replace's own, [`Work::section`], over
@@ -1244,6 +1188,89 @@ fn held_piece(
     Ok(found.map_or(Held::None, |(c, i)| Held::One(c, i)))
 }
 
+/// The arc from `a` to `b` of the one closed piece of the section `ps` through both: the one that
+/// lies in the corners' box grown by their distance, where the other leaves it (a round rising out
+/// of a log, its section with the log the whole loop round it, row `PF9478`). [`Held::Two`] where
+/// two closed pieces hold the corners, whichever comes first and whatever their arcs do, or the
+/// other arc is not shown to leave the box; [`Held::None`] where the arc is not shown to stay in
+/// it, as where it runs through the loop's own start.
+fn looped_piece(
+    ps: &[IntersectionCurve],
+    [a, b]: [Point3; 2],
+    tol: f64,
+    feet: &mut Feet,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Held, LocalError> {
+    let mut through: Option<(&IntersectionCurve, [f64; 2])> = None;
+    for pc in ps {
+        let (c, span) = (&pc.curve, &pc.span);
+        if c.point(span.min()).distance(c.point(span.max())) > tol {
+            continue;
+        }
+        let ia = feet.invert(c, a, Some(span), budget, stop)?;
+        let ib = feet.invert(c, b, Some(span), budget, stop)?;
+        let (fa, fb) = (c.foot_within(span, a, ia), c.foot_within(span, b, ib));
+        if fa.distance > tol || fb.distance > tol {
+            continue;
+        }
+        if through.replace((pc, [fa.at, fb.at])).is_some() {
+            return Ok(Held::Two);
+        }
+    }
+    let Some((pc, [ta, tb])) = through else {
+        return Ok(Held::None);
+    };
+    let (c, span) = (&pc.curve, &pc.span);
+    let (lo, hi) = around([a, b]);
+    let (from, to) = (ta.min(tb), ta.max(tb));
+    let stays = |from: f64, to: f64| {
+        cells(from, to).is_some_and(|ts| {
+            ts.iter().zip(ts.iter().skip(1)).all(|(&s, &t)| {
+                let q = c.enclose_over(s, t);
+                let within = |v: Ivl, lo: f64, hi: f64| v.lo >= lo && v.hi <= hi;
+                within(q.x, lo.x, hi.x) && within(q.y, lo.y, hi.y) && within(q.z, lo.z, hi.z)
+            })
+        })
+    };
+    // one point proved outside is enough
+    let leaves = |from: f64, to: f64| {
+        cells(from, to).is_some_and(|ts| {
+            ts.iter().any(|&t| {
+                let q = c.point_over(Ivl::from(t));
+                let past = |v: Ivl, lo: f64, hi: f64| v.hi < lo || v.lo > hi;
+                past(q.x, lo.x, hi.x) || past(q.y, lo.y, hi.y) || past(q.z, lo.z, hi.z)
+            })
+        })
+    };
+    if !stays(from, to) {
+        return Ok(Held::None);
+    }
+    if !(leaves(span.min(), from) || leaves(to, span.max())) {
+        return Ok(Held::Two);
+    }
+    let piece = if ta <= tb {
+        Extent1d::new(from, to).map(|i| (c.clone(), i))
+    } else {
+        Extent1d::new(-to, -from).map(|i| (c.reversed(), i))
+    };
+    Ok(piece.map_or(Held::None, |(c, i)| Held::One(c, i)))
+}
+
+/// The bounds of [`LOOP_CELLS`] cells that cover `[from, to]` whole: each cell ends on the number
+/// the next begins on, the first and the last bound are `from` and `to`. `None` where they do not
+/// rise from each to the next.
+fn cells(from: f64, to: f64) -> Option<Vec<f64>> {
+    let step = (to - from) / f64::from(LOOP_CELLS);
+    let mut ts: Vec<f64> = (0..LOOP_CELLS)
+        .map(|i| from + f64::from(i) * step)
+        .collect();
+    ts.push(to);
+    (ts.iter().zip(ts.iter().skip(1)))
+        .all(|(s, t)| s < t)
+        .then_some(ts)
+}
+
 pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> {
     let v = split.v;
     let lineage = |_| absent(v.into());
@@ -1530,6 +1557,69 @@ mod tests {
             held(&[arc(-half, 2.0 * half)], [a, off]),
             Held::None
         ));
+    }
+
+    fn looped(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
+        looped_piece(
+            ps,
+            ends,
+            TOL,
+            &mut Feet::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// A closed piece holds the corners by the arc that stays beside them, run from the first to the
+    /// second. A second closed piece through both leaves the ridge ambiguous, also where its own arc
+    /// is none (its start lies between the corners), whichever of the two comes first.
+    #[test]
+    fn a_closed_piece_is_the_ridge_by_its_near_arc_and_two_are_none_in_either_order() {
+        let whole = 2.0 * core::f64::consts::PI;
+        let at = |t: f64| Point3::new(2.0 * fmath::cos(t), 2.0 * fmath::sin(t), 98.0);
+        let (a, b) = (at(1.0), at(1.5));
+        let (good, between) = (arc(0.0, whole), arc(1.25, 1.25 + whole));
+        for (ends, from, to) in [([a, b], a, b), ([b, a], b, a)] {
+            let Held::One(c, i) = looped(core::slice::from_ref(&good), ends) else {
+                panic!("one arc");
+            };
+            assert!(c.point(i.min()).distance(from) < 1e-9);
+            assert!(c.point(i.max()).distance(to) < 1e-9);
+            assert!((i.length() - 0.5).abs() < 1e-9);
+            assert!(matches!(
+                looped(core::slice::from_ref(&between), ends),
+                Held::None
+            ));
+            for two in [
+                [good.clone(), between.clone()],
+                [between.clone(), good.clone()],
+            ] {
+                assert!(matches!(looped(&two, ends), Held::Two));
+            }
+        }
+        // both ways round stay in the box of two corners half a turn apart
+        assert!(matches!(
+            looped(&[good], [at(1.0), at(1.0 + whole / 2.0)]),
+            Held::Two
+        ));
+        // an open piece is no loop
+        assert!(matches!(looped(&[arc(0.0, 3.0)], [a, b]), Held::None));
+    }
+
+    /// The cells cover their interval whole: from 0.1 to 0.9 the fifteenth would end at 0.3 and the
+    /// next begin past it, were each end reckoned by itself.
+    #[test]
+    fn the_cells_of_an_arc_leave_no_gap() {
+        let ts = cells(0.1, 0.9).unwrap();
+        assert_eq!(ts.len(), 65);
+        assert_eq!((ts[0], ts[64]), (0.1, 0.9));
+        assert!(ts.windows(2).all(|w| w[0] < w[1]));
+        let step = (0.9 - 0.1) / 64.0;
+        assert!((0..64).any(|i| ts[i] + step < ts[i + 1]), "no gap to close");
+        // no room for as many cells, and no interval
+        assert!(cells(1.0, 1.0 + 8.0 * f64::EPSILON).is_none());
+        assert!(cells(1.0, 1.0).is_none() && cells(0.0, f64::NAN).is_none());
     }
 
     /// The zone the `PF2752` tests decide at (the scx default resolution's order).

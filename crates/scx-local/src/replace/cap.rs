@@ -52,7 +52,9 @@
 //! Where the step's height is within the tolerance (its two corners are one), or one corner is
 //! within it of all four faces (a height of up to twice it), there is no face: the
 //! vertex splits in two, and a new edge between the tangent edge's faces runs straight from the
-//! corner to the tangent edge's end, proved within the tolerance of both. The step is recorded as
+//! corner to the tangent edge's end, the whole edge proved within the tolerance of each of the two.
+//! The two may themselves stand more than one tolerance apart there, up to twice it. The corner is
+//! within the tolerance of every face at the vertex. The step is recorded as
 //! a feature removed. Both are decided here, from the corners, before anything is built. A step
 //! is left out only between closed forms: where a net ends at the vertex the corner stays refused,
 //! since two nets that part along a crease beside it can be past what the full check decides
