@@ -190,9 +190,11 @@ owed_kinds! {
     SeededNearest = 64, "seeded_nearest", "none", decision;
     CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
     GateLiftSampled = 65, "gate_lift_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", decision;
+    MovedRoundBeside = 55, "moved_round_beside", "none", decision;
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
     KeptSpan = 240, "kept_span", "none", pending;
+    StationAxis = 72, "station_axis", "crates/kernel-solidcore/src/loft_rails.rs::unfolded", pending;
     TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
@@ -227,6 +229,7 @@ owed_kinds! {
     CornerPass = 24, "corner_pass", "solidcore_ssi::patches::trace2d::Emit::point_at", pending;
     NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
     BlendFaceFold = 43, "blend_face_fold", "none", pending;
+    FoldPast = 114, "fold_past", "none", pending;
     StartUnheld = 94, "start_unheld", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
     RimBetween = 35, "rim_between", "none", pending;
@@ -238,4 +241,8 @@ owed_kinds! {
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
     OtherWallGap = 113, "other_wall_gap", "none", pending;
     RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
+    OneTouchHeld = 234, "one_touch_held", "none", decision;
+    MissedRun = 69, "missed_run", "none", pending;
+    LegacyPole = 90, "legacy_pole", "solidcore::offset::construction::sheets::detect_pole", pending;
+    ShellFacing = 111, "shell_facing", "none", pending;
 }

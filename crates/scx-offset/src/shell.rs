@@ -90,8 +90,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, Fact, Incidences, NoItems, analytic_reading, boolean, boolean_given,
-    manifold, with_analytics,
+    BooleanError, BooleanOp, Fact, Incidences, NoItems, ReadRepaired, Repair, analytic_reading,
+    boolean, boolean_given, uncontacted, with_analytics_repaired,
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
@@ -281,20 +281,24 @@ pub fn shell(
     // they would be two, apart by their own roundings (row `PF7670`). A ball's pieces are read each by
     // itself, as a net run on over them all has not a ball's structure, and go on one ball after. Every id
     // is kept, so that what is said of the faces asked open is told on this body.
+    //
+    // A pole of a ball's net is one point to rounding alone, mostly: the ball is taken for its sphere with
+    // such a pole made that point, and the result says so (row `PF8809`).
     // perf: the reading's proofs, for a solid with a net of such a surface's structure only, and once
     // more where net pieces are put on one net.
-    let mut read = analytic(body, cx)?;
+    let (mut read, repairs) = analytic(body, cx)?.unzip();
+    let mut repairs = repairs.unwrap_or_default();
     let balls = open_balls(read.as_ref().unwrap_or(body), open, cx)?;
-    let nets = one_nets(body, open, |f| balls.contains_key(&f), cx)
-        .map(|(on, nets)| analytic(&on, cx).map(|again| (again.unwrap_or(on), nets)));
-    let nets = match nets.transpose()? {
+    let nets = match one_nets(body, open, |f| balls.contains_key(&f), cx) {
         Some((on, nets)) => {
-            read = Some(on);
+            let (again, made) = analytic(&on, cx)?.unzip();
+            read = Some(again.unwrap_or(on));
+            repairs = made.unwrap_or_default();
             Some(nets)
         }
         None => None,
     };
-    if let Some(one) = one_balls(read.as_ref().unwrap_or(body), &balls, cx)? {
+    if let Some(one) = one_balls(read.as_ref().unwrap_or(body), &balls, &mut repairs, cx)? {
         read = Some(one);
     }
     let (body, nets) = (read.as_ref().unwrap_or(body), nets.as_ref());
@@ -328,7 +332,14 @@ pub fn shell(
         }
     }
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
-    .and_then(|done| declared_openings(body, open, t, done, cx));
+    .and_then(|done| declared_openings(body, open, t, done, cx))
+    .and_then(|done| said_thin(body, open, t, done, cx))
+    .map(|mut done| {
+        let said = repairs.iter().map(|&(f, r)| r.warning(f));
+        done.report.warnings.extend(said);
+        done.report.warnings.sort();
+        done
+    });
     // An inward shell refused otherwise is named by its cause where the pin finds one, in the
     // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
     // the build, `WallLeavesNoRoom`; [`no_room`], row `PF4924`), else a closed shell whose
@@ -420,6 +431,33 @@ fn declared_openings(
         });
     }
     done.report.warnings.sort();
+    Ok(done)
+}
+
+/// `done`, the shell of `body` by `t` open at `open`, with every lip said beside which an inward wall
+/// came out thinner than asked (`crate::strip::opening`, row `PF9220`).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+fn said_thin(
+    body: &Brep,
+    open: &[FaceId],
+    t: f64,
+    mut done: Done<Shelled>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    if t < 0.0 {
+        let opened = open.iter().copied().collect();
+        let thin = crate::strip::opening::thin_lips(body, &opened, -t, &done.body, cx)?;
+        for w in thin {
+            // a shell made part by part has said its own
+            if !done.report.warnings.contains(&w) {
+                done.report.warnings.push(w);
+            }
+        }
+        done.report.warnings.sort();
+    }
     Ok(done)
 }
 
@@ -878,6 +916,7 @@ fn seams_tried(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(body);
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match (cleared, outer) {
         (None, _) => hollow(body, open, thickness, join, outer, cx),
         (Some(cleared), None) => {
@@ -1172,13 +1211,14 @@ fn one_nets(
 }
 
 /// `body` with its NURBS faces that are a plane, cone, cylinder or sphere written as that surface
-/// ([`with_analytics`]); `None` where there are none, or geometry promotion is disabled.
-fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Brep>, OffsetError> {
+/// ([`with_analytics_repaired`]), and those whose rounded poles were made points for it; `None` where
+/// there are none, or geometry promotion is disabled.
+fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<ReadRepaired>, OffsetError> {
     if !cx.promotes() {
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
+    let read = with_analytics_repaired(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
     cx.scratch.note_unreported(budget.used());
     read.map_err(|e| unread(&e))
 }
@@ -1248,15 +1288,17 @@ fn open_balls(
 /// [`ShellWhy::SplitBall`] for a piece that does not go on its group's sphere: its net was read as
 /// the ball, but the face could not be written on it; the two are more than [`ONE_BALL`] apart (no
 /// point of one is farther from the other than their centres and radii are together); or its loops are
-/// not written there exactly or by a proved fit within what its edges state.
+/// not written there exactly or by a proved fit within what its edges state; or its net, its poles made points
+/// (`repairs`, whose `within` is made what it is to that sphere), would be past the zone from it.
 /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] from those fits.
 fn one_balls(
     body: &Brep,
     balls: &BTreeMap<FaceId, scx_surface::Sphere>,
+    repairs: &mut [(FaceId, Repair)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     let mut budget = cx.budget();
-    let made = on_one_ball(body, balls, *cx.doc, |draft, _, on, loops| {
+    let made = on_one_ball(body, balls, repairs, *cx.doc, |draft, _, on, loops| {
         // proved in every mode: a debt recorded on a piece would go unsaid with the opened face
         let proofs = Proofs::Prove;
         draft.fitted_loops(on, loops, &[], cx.doc, proofs, &mut budget, cx.stop)
@@ -1272,6 +1314,7 @@ type Fitted = Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>;
 fn on_one_ball(
     body: &Brep,
     balls: &BTreeMap<FaceId, scx_surface::Sphere>,
+    repairs: &mut [(FaceId, Repair)],
     doc: scx_brep::Document,
     mut write: impl FnMut(&Draft, FaceId, &Surface, &[Vec<(EdgeId, Sense)>]) -> Fitted,
 ) -> Result<Option<Brep>, OffsetError> {
@@ -1320,6 +1363,14 @@ fn on_one_ball(
                 + (own.radius().mm() - first.radius().mm()).abs();
             if off > ONE_BALL * res.zone().mm() {
                 return Err(apart(g));
+            }
+            // the net of a piece with its poles made points is as far from the group's sphere as from its
+            // own and that one from the group's, `off` rounded up
+            if let Some((_, repair)) = repairs.iter_mut().find(|(f, _)| *f == g) {
+                repair.within = (repair.within + off * (1.0 + 16.0 * f64::EPSILON)).next_up();
+                if repair.within > res.zone().mm() {
+                    return Err(apart(g));
+                }
             }
             let loops: Vec<Vec<_>> = (face.record().loops.iter())
                 .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
@@ -1785,7 +1836,7 @@ pub(crate) fn hollow_choosing(
     } else {
         outward(&mut draft, body, &other.body, &rims, pair)?
     };
-    let (made, changes) = draft
+    let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
     // The body's faces other than the open ones are the wall's outer faces as they were
@@ -1799,12 +1850,10 @@ pub(crate) fn hollow_choosing(
             Some(rim) => t < 0.0 && part_of_its_face(body, &made, f, rim),
         })
         .collect();
-    let gated = || {
-        passed.map_or_else(BTreeSet::new, |p| {
-            unchanged(&made, &other.body, &p, &copies)
-        })
+    let gated = |made: &Brep| {
+        passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
-    match gate_new(&made, &kept, gated, cx) {
+    match gate_new(&mut made, &kept, gated, cx) {
         // The offset's report stands in the shell's (row `PF3482`).
         Ok(()) => Ok(Done::new(made, changes, other.report.kind())),
         // The cavity's wall reaches past an open face (an L-block open at its step): the
@@ -2226,7 +2275,7 @@ pub(crate) fn by_boolean(
             ShellWhy::NoCavity,
         )));
     }
-    manifold(&done.body).map_err(OffsetError::Boolean)?;
+    uncontacted(&done).map_err(OffsetError::Boolean)?;
     let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
     // The steps before, the offset's and the Boolean's reports all stand (row `PF3482`).
     let report = before.then(other_report).then(done.report.kind());
@@ -2334,7 +2383,8 @@ pub(crate) fn offset_origins(offset: &Changes, x: Entity) -> Vec<Origin> {
 }
 
 /// The Boolean `a op b` for an offset or a shell, which is a manifold solid: a result with
-/// an edge contact (an edge of more than two fins, D5) is refused by name (`BO31c`).
+/// an edge contact (an edge of more than two fins, D5, or one the build opened) is refused by
+/// name (`BO31c`).
 pub(crate) fn solid_boolean(
     a: &Brep,
     b: &Brep,
@@ -2342,7 +2392,7 @@ pub(crate) fn solid_boolean(
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
     let done = boolean(a, b, op, cx)?;
-    manifold(&done.body)?;
+    uncontacted(&done)?;
     Ok(done)
 }
 
@@ -3570,6 +3620,12 @@ fn copy_in(
     rims: &[FaceId],
     turn: Turn,
 ) -> Result<Copied, OffsetError> {
+    // The result answers for what either body left out; the offset's list starts with the
+    // body's own, which the draft has.
+    let known = body.removed().len();
+    for r in from.removed().iter().skip(known) {
+        draft.note_removed(*r);
+    }
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let mut wanted: BTreeSet<EdgeId> = BTreeSet::new();
@@ -3817,6 +3873,7 @@ pub fn offset_sheet(
 ) -> Result<Done<Offset>, OffsetError> {
     let paired = pair(body);
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(body);
     // Round holes and corners whose rim tubes pinch at their axes first (the pin's
     // `offset_with_pinched_rims`, rows PF4659 and PF4749), on a solid of any number of shells
     // as there: a blocked hole or corner is refused before the shells are counted.
@@ -3918,8 +3975,9 @@ mod tests {
         }
         let open = round(&body);
         let nets = scx_bodyq::nurbs_twin_of(&body, &open).unwrap().body;
-        let read = analytic(&nets, cx).unwrap().unwrap();
+        let read = analytic(&nets, cx).unwrap().unwrap().0;
         let balls = open_balls(&read, &open, cx).unwrap();
+        let none = &mut [][..];
         assert_eq!(balls.len(), open.len());
         let first = *balls.first_key_value().unwrap().1;
         let moved: Vec<FaceId> = (balls.iter())
@@ -3936,12 +3994,31 @@ mod tests {
             let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
             draft.fitted_loops(on, loops, &[], &doc, Proofs::Prove, &mut budget, &stop)
         };
-        let one = on_one_ball(&read, &balls, doc, |d, _, on, loops| fit(d, on, loops))
-            .unwrap()
-            .unwrap();
+        let one = on_one_ball(&read, &balls, none, doc, |d, _, on, loops| {
+            fit(d, on, loops)
+        })
+        .unwrap()
+        .unwrap();
         for &f in &open {
             assert_eq!(*one.face(f).unwrap().surface(), Surface::Sphere(first));
         }
+        // a piece whose net was repaired says how far that is from the sphere it is put on, and is refused where
+        // that is past the zone
+        let zone = read.resolution().zone().mm();
+        let told = |within: f64| {
+            let mut repairs = [(moved[0], Repair { by: 0.0, within })];
+            let made = on_one_ball(&read, &balls, &mut repairs, doc, |d, _, on, loops| {
+                fit(d, on, loops)
+            });
+            (made, repairs[0].1.within)
+        };
+        let (made, within) = told(1e-9);
+        assert!(made.is_ok() && within > 1e-9 && within < 1.001e-9);
+        assert!(matches!(
+            told(zone).0,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::SplitBall { face })))
+                if face == moved[0]
+        ));
         let edge = read.edges().next().unwrap().id();
         let sound = FittedUse {
             edge,
@@ -3972,7 +4049,7 @@ mod tests {
         ];
         for &bad in &moved {
             for how in 0..=unsound.len() {
-                let made = on_one_ball(&read, &balls, doc, |d, f, on, loops| {
+                let made = on_one_ball(&read, &balls, none, doc, |d, f, on, loops| {
                     if f != bad {
                         return fit(d, on, loops);
                     }
@@ -4002,7 +4079,7 @@ mod tests {
         let left = draft.finish(&doc).unwrap().0;
         let again = open_balls(&left, &open, cx).unwrap();
         assert_eq!(again.len(), open.len());
-        let made = one_balls(&left, &again, cx);
+        let made = one_balls(&left, &again, none, cx);
         assert!(matches!(
             made,
             Err(OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::SplitBall { face })))
@@ -4140,6 +4217,178 @@ mod tests {
             unchanged(&made, &other.body, &Passed::Before(before), &copies),
             rest
         );
+    }
+
+    /// A 30 x 20 x 10 box rounded 1.3 on its upright edges, then 1.29 round its top, its bottom
+    /// and its cavity 0.5 in: four corner rounds moved in place with their supports.
+    fn rounded_box_s_cavity(cx: &mut Cx<'_>) -> (Brep, BTreeSet<FaceId>, crate::join::Gated) {
+        let block = scx_make::block(&Frame::WORLD, [30.0, 20.0, 10.0].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let round = |b: &Brep, r: f64, cx: &mut Cx<'_>, takes: &dyn Fn(f64, f64) -> bool| {
+            let edges = b
+                .edges()
+                .filter(|e| {
+                    e.bounding_box()
+                        .is_some_and(|x| takes(x.min().z, x.max().z))
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let ask = scx_blend::BlendAsk {
+                edges,
+                size: scx_blend::Size::Radius(Length::from_mm(r)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            scx_blend::blend(b, &[ask], cx).unwrap().done.body
+        };
+        let body = round(&block, 1.3, cx, &|lo, hi| hi - lo > 9.0);
+        let body = round(&body, 1.29, cx, &|lo, _| lo > 9.999);
+        let bottom = body
+            .faces()
+            .find(|f| f.bounding_box().unwrap().max().z < 0.1)
+            .unwrap()
+            .id();
+        let asks: Vec<(FaceId, Length)> = body
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != bottom)
+            .map(|f| (f, Length::from_mm(-0.5)))
+            .collect();
+        let opened = BTreeSet::from([bottom]);
+        let gated =
+            crate::join::offset_faces_opened(&body, &asks, &opened, Join::Extend, cx).unwrap();
+        (body, opened, gated)
+    }
+
+    /// Row `PF8713`: the body the corners' move was gated on is the cavity, so none of the
+    /// cavity's own pairs is asked again in the shell; and each corner is seen clear of the four
+    /// faces across its edges, which under Sample are then not asked and owed. Its edge at the top
+    /// dips under two of them carried on, by 6.3e-5, but 0.01 past where they end.
+    #[test]
+    fn a_rounded_box_s_corners_moved_in_place_are_asked_once() {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (body, opened, gated) = rounded_box_s_cavity(cx);
+        assert!(matches!(gated.passed, Some(Passed::Result)));
+        let other = gated.done;
+        let clear = crate::moved_round::beside_moved(&other.body, |_, _| true);
+        assert_eq!(clear.len(), 16);
+        let rims = direct(&body, &other, &opened, true).unwrap();
+        let mut draft = body.edit();
+        let copies = inward(&mut draft, &body, &other.body, &rims, pair(&body).unwrap()).unwrap();
+        let (made, _) = draft.finish(cx.doc).unwrap();
+        let all: BTreeSet<FaceId> = copies.faces.values().copied().collect();
+        assert_eq!(all.len(), 17);
+        assert_eq!(unchanged(&made, &other.body, &Passed::Result, &copies), all);
+        let owed = |proofs| {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = shell(
+                &body,
+                &[*opened.first().unwrap()],
+                Length::from_mm(-0.5),
+                Join::Extend,
+                cx,
+            )
+            .unwrap();
+            scx_brep::op::decided(&done.body)
+                .iter()
+                .any(|&(_, o)| o == Owed::MovedRoundBeside)
+        };
+        assert!(owed(Proofs::Sample));
+        assert!(!owed(Proofs::Prove));
+    }
+
+    /// Row `PF8713`: no shell known makes a moved corner that cuts the face beside it, so the
+    /// corner's net is bent by hand, its edges left where they are. Dented down inside the upright
+    /// wall and out through it, it crosses the wall: the look does not pass the pair, and the
+    /// gate, which then asks it in full, refuses the body. Bent up as a whole, it crosses no
+    /// plane but stands past the top's, where its edges do not: that is a wrong body too, and the
+    /// look does not pass it either.
+    #[test]
+    fn a_moved_corner_that_cuts_its_neighbour_is_asked_in_full() {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (_, _, gated) = rounded_box_s_cavity(cx);
+        let cavity = gated.done.body;
+        let across = |f: scx_brep::Face<'_>, is: &dyn Fn(&Surface) -> bool| {
+            f.uses()
+                .flat_map(|u| u.edge().fins())
+                .filter_map(|n| cavity.face(n.face))
+                .find(|g| g.id() != f.id() && is(g.surface()))
+                .unwrap()
+                .id()
+        };
+        let corner = cavity
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let top = across(corner, &|s| matches!(s, Surface::Plane(_)));
+        let wall = across(
+            corner,
+            &|s| matches!(s, Surface::Cylinder(c) if c.frame().z().as_vec().z.abs() > 0.9),
+        );
+        let Surface::Cylinder(upright) = cavity.face(wall).unwrap().surface() else {
+            panic!("the wall is a cylinder");
+        };
+        let axis = upright.frame().origin();
+        let corner = corner.id();
+        // the corner's inner control points moved by `by`, given each one's place
+        let bent = |by: &dyn Fn([f64; 3]) -> [f64; 3]| {
+            let mut draft = cavity.edit();
+            draft
+                .edit_face(corner, |r| {
+                    let Surface::Nurbs(net) = &r.surface else {
+                        panic!("the corner is a net");
+                    };
+                    let points = net.points();
+                    let (rows, cols) = (points.nrows(), points.ncols());
+                    let mut moved = Vec::with_capacity(rows * cols);
+                    for i in 0..rows {
+                        for j in 0..cols {
+                            let p = *points.get(i, j).unwrap();
+                            let inner = (1..rows - 1).contains(&i) && (1..cols - 1).contains(&j);
+                            let d = if inner { by(p) } else { [0.0; 3] };
+                            moved.push([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+                        }
+                    }
+                    let moved = scx_nurbs_surface::Net::new(rows, cols, moved).unwrap();
+                    r.surface = Surface::Nurbs(Arc::new(net.with_points(moved).unwrap()));
+                })
+                .unwrap();
+            draft.finish(&doc).unwrap().0
+        };
+        let named = |a: FaceId, b: FaceId| (a.min(b), a.max(b));
+        let clear = |b: &Brep| crate::moved_round::beside_moved(b, |_, _| true);
+        assert!(clear(&cavity).contains(&named(corner, wall)));
+        assert!(clear(&cavity).contains(&named(corner, top)));
+
+        // a smooth dent, nothing at the edges and full in the middle: down 4, out 0.4
+        let cut = bent(&|p| {
+            let (x, y) = (p[0] - axis.x, p[1] - axis.y);
+            let off = scx_num::fmath::hypot(x, y);
+            let c2 = off * off / 0.64;
+            let round = 2.0 * x * y / (off * off);
+            let dent = 4.0 * c2 * (1.0 - c2) * round;
+            let dent = dent * dent;
+            [0.4 * dent * x / off, 0.4 * dent * y / off, -4.0 * dent]
+        });
+        assert!(!clear(&cut).contains(&named(corner, wall)));
+        let refused = crate::join::gate(&mut cut.clone(), cx).unwrap_err();
+        let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) = &refused
+        else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(named(faces[0], faces[1]), named(corner, wall));
+
+        // up 3, past the top
+        let past = bent(&|_| [0.0, 0.0, 3.0]);
+        assert!(!clear(&past).contains(&named(corner, top)));
     }
 
     /// A half ball of 5 open at its dome, the flat moved in by 1: the cavity's cap runs from

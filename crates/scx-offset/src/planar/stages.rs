@@ -15,16 +15,20 @@
 //! And only where something has turned round, for without that every place is crossed as each face
 //! alone crosses it.
 //!
-//! **Where it applies.** Only where the whole body grows or shrinks (`super::grows`). What a gap that
-//! closes leaves is defined there: nothing. Where faces go by distances of their own a stage would give a face
-//! that is only passed, a void's floor under a floor pushed down, a place of its own to go on from.
+//! **Where it applies.** Only where the whole body grows or shrinks, faces that look the same way by
+//! the same distance (`super::grows`). What a gap that closes leaves is then nothing, for good. Where faces
+//! go by distances of their own a stage would give a face that is only passed, a void's floor under a
+//! floor pushed down, a place of its own to go on from.
 //!
 //! **So** the move is made in one go where no loop has two contacts that matter to each other, and
 //! is otherwise split (`join.rs`, `staged`) between the first one and the second, the body cleaned
 //! there, and the rest made on that body. Contacts at one moment are one, as a slot's two walls
 //! meet at all their corners, unless the same part closes in two directions at once
-//! ([`turns_twice`]: a square hole closing to a line; [`neck_closes`]). Then the split is that moment itself: there
-//! the closed part has no width left.
+//! ([`turns_twice`]: a square hole closing to a line; [`rings`]: walls that go round, three or more, with nothing to
+//! show at their ends). Then the split is that moment itself: there the closed part has no width left.
+//!
+//! What neither sees would leave a face of the result that looks the other way from the one that moved there.
+//! No such result is given (`Soup::faces_on`): the move is refused by name.
 //!
 //! **The contacts are exact events.** Every corner is the meet of three planes that keep their
 //! directions, so it goes on a straight line, evenly, and every edge keeps its direction. A corner
@@ -252,7 +256,7 @@ pub(super) fn split(
             .collect();
         spend(budget, stop, edges.len())?;
         if turns_twice(swept, &edges, &now, at, tol, budget, stop)?
-            || neck_closes(swept, &here, at, tol, budget, stop)?
+            || rings(swept, &here, &now, at, tol, budget, stop)?
         {
             return Ok(if end.s - start.s > one {
                 Split::Unordered
@@ -339,68 +343,307 @@ fn turns_twice(
     Ok(false)
 }
 
-/// Whether a neck closes both ways across at the part `at` of the move: two of its long edges, across
-/// from each other, come onto one line along a length. Its ends need show nothing of it: a neck as
-/// wide as it is high between two halls of its own height has no edge across it.
+/// Whether something closes round about at the part `at` of the move, `here` the edges of what meets
+/// then and `turned` those that turn round.
 ///
-/// Each of the two edges is a corner of the same kind, of the stock or of the space, and lies
-/// within the other's: what is between them is of that kind, and goes. Where the tips of two
-/// pieces pass each other the kinds are the other way round, and nothing goes.
-fn neck_closes(
+/// The faces that come together at a place are looked at as they were just before, each cut down to
+/// what of it comes there. Together they are a piece of the skin, and its kind is told by counting:
+/// corners less edges plus faces is one for a sheet, two for the skin of a whole piece, and nought or
+/// less for a ring. A sheet folds over there and stock lies over stock, which is read rightly, and a
+/// whole piece comes out inside out. A ring is the skin of a neck or of a hole's walls: all of
+/// it passes through the place and winds after as it did before, though it has closed. How many
+/// walls there are, how they lean and how they are split does not matter.
+///
+/// The places are those where an edge turns round and, for walls that come onto one line along a
+/// length, one for each stretch of the line with the same walls: such a ring need show nothing at
+/// its ends.
+fn rings(
     swept: &[Swept],
-    edges: &[&Part],
+    here: &[&Part],
+    turned: &[&Part],
     at: f64,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
-    // Each edge with its two normals, and 1 for a corner of the space, -1 for one of the stock.
-    let mut corners: Vec<(&Part, [Vec3; 2], f64)> = Vec::new();
-    for &e in edges {
-        spend(budget, stop, 1)?;
-        let [a, b] = e.ends;
-        let &[la, lb] = e.loops.as_slice() else {
-            continue;
-        };
-        let (Some(one), Some(two)) = (swept.get(la), swept.get(lb)) else {
-            continue;
-        };
-        let run = (b.at(at) - a.at(at)).dot(e.along);
-        let ahead = (0..one.from.len())
-            .any(|i| one.corner(i).key() == a.key() && one.corner(i + 1).key() == b.key());
-        let along = if ahead { e.along } else { -e.along };
-        let bends = two.n.dot(one.n.cross(along));
-        if run > tol && bends.abs() > SQUARE {
-            corners.push((e, [one.n, two.n], bends.signum()));
+    let near = 4.0 * tol;
+    let mut places: Vec<Vec3> = Vec::new();
+    for p in turned.iter().map(|e| e.ends[0].at(at)) {
+        spend(budget, stop, places.len() / 8 + 1)?;
+        if places.iter().all(|q| (*q - p).length() > near) {
+            places.push(p);
         }
     }
-    for (i, (e, ns, kind)) in corners.iter().enumerate() {
-        spend(budget, stop, corners.len() / 8 + 1)?;
-        for (f, ms, other) in corners.iter().skip(i + 1) {
-            if kind != other || e.along.cross(f.along).length() > SQUARE {
-                continue;
+    let long: Vec<(&Part, Vec3)> = here
+        .iter()
+        .map(|&e| (e, e.ends[1].at(at) - e.ends[0].at(at)))
+        .filter(|(_, run)| run.length() > near)
+        .collect();
+    let mut taken = vec![false; long.len()];
+    for (i, (e, _)) in long.iter().enumerate() {
+        if get(&taken, i, true) {
+            continue;
+        }
+        spend(budget, stop, long.len() / 8 + 1)?;
+        let base = e.ends[0].at(at);
+        let mut cuts = Vec::new();
+        for ((f, _), taken) in long.iter().zip(&mut taken) {
+            let ends = f.ends.map(|t| t.at(at) - base);
+            let aside = |v: Vec3| (v - e.along * v.dot(e.along)).length();
+            if e.along.cross(f.along).length() <= SQUARE && ends.iter().all(|&v| aside(v) <= near) {
+                *taken = true;
+                cuts.extend(ends.map(|v| v.dot(e.along)));
             }
-            let across = |s: f64| {
-                let v = f.ends[0].at(s) - e.ends[0].at(s);
-                v - e.along * v.dot(e.along)
-            };
-            let was = across(0.0);
-            let within = ns.iter().all(|n| n.dot(was) * kind > tol)
-                && ms.iter().all(|m| m.dot(was) * kind < -tol);
-            if !within || across(at).length() > 4.0 * tol {
-                continue;
-            }
-            let span = |p: &Part| {
-                let [p, q] = p.ends.map(|t| t.at(at).dot(e.along));
-                (p.min(q), p.max(q))
-            };
-            let (a, b) = (span(e), span(f));
-            if a.1.min(b.1) - a.0.max(b.0) > 4.0 * tol {
-                return Ok(true);
-            }
+        }
+        // Two flat walls are no ring.
+        if cuts.len() < 6 {
+            continue;
+        }
+        cuts.sort_by(f64::total_cmp);
+        let stretches = cuts.iter().zip(cuts.iter().skip(1));
+        let wide = stretches.filter(|(a, b)| *b - *a > 2.0 * near);
+        places.extend(wide.map(|(a, b)| base + e.along * (0.5 * (a + b))));
+    }
+    for q in places {
+        spend(budget, stop, swept.len())?;
+        if ring_at(swept, q, at, near, budget, stop)? {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// What of a face's outline comes to a place, as it was before: its corners there, measured from the
+/// place, and the way to the next one beyond at either end. A whole loop has no ends.
+struct Visit {
+    corners: Vec<Vec3>,
+    ends: Option<[Vec3; 2]>,
+    /// Which corners and edges those are.
+    ways: Vec<Way>,
+    edges: Vec<[Way; 2]>,
+}
+
+impl Visit {
+    /// Each straight run with its direction.
+    fn runs(&self, far: f64) -> Vec<(Vec3, Vec3)> {
+        let mut at = self.corners.clone();
+        if let (Some([a, b]), Some(&p), Some(&q)) =
+            (self.ends, self.corners.first(), self.corners.last())
+        {
+            at.insert(0, p + a * far);
+            at.push(q + b * far);
+        } else {
+            at.extend(self.corners.first().copied());
+        }
+        at.iter().copied().zip(at.iter().skip(1).copied()).collect()
+    }
+
+    /// Whether `p` is on the side of this outline its face is on, the face looking along `n`.
+    fn holds(&self, p: Vec3, n: Vec3, far: f64) -> bool {
+        let runs = self.runs(far);
+        let off = |&(a, b): &(Vec3, Vec3)| {
+            let r = b - a;
+            let l2 = r.dot(r);
+            let t = if l2 > 0.0 {
+                ((p - a).dot(r) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            p - (a + r * t)
+        };
+        let least = runs
+            .iter()
+            .map(|r| off(r).length())
+            .fold(f64::INFINITY, f64::min);
+        // At a corner both runs are as near, and the two together tell.
+        let side = |r: &(Vec3, Vec3)| {
+            let l = (r.1 - r.0).length();
+            if l > 0.0 {
+                n.cross(r.1 - r.0).dot(off(r)) / l
+            } else {
+                0.0
+            }
+        };
+        let nearest = runs
+            .iter()
+            .filter(|r| off(r).length() <= least * (1.0 + 1e-9));
+        nearest.map(side).sum::<f64>() > 0.0
+    }
+
+    /// Whether this is a whole loop round a hole of its face, which looks along `n`.
+    fn is_hole(&self, n: Vec3) -> bool {
+        let runs = self.runs(0.0).into_iter();
+        self.ends.is_none()
+            && runs
+                .map(|(a, b)| a.cross(b))
+                .fold(Vec3::ZERO, |s, v| s + v)
+                .dot(n)
+                < 0.0
+    }
+}
+
+/// The visits of the loop `l` to the place `q`, reached at the part `at` of the move.
+fn visits(l: &Swept, q: Vec3, at: f64, near: f64) -> Vec<Visit> {
+    let mut corners: Vec<Track> = (0..l.from.len()).map(|i| l.corner(i)).collect();
+    corners.dedup_by_key(|c| c.key());
+    while corners.len() > 1 && corners.first().map(Track::key) == corners.last().map(Track::key) {
+        corners.pop();
+    }
+    let k = corners.len();
+    let there = |i: usize| (corner_of(&corners, i).at(at) - q).length() <= near;
+    // Where a corner was, from where it comes to.
+    let was = |i: usize| {
+        let c = corner_of(&corners, i);
+        c.from - c.at(at)
+    };
+    let edge = |i: usize| {
+        let (a, b) = (
+            corner_of(&corners, i).key(),
+            corner_of(&corners, i + 1).key(),
+        );
+        if a < b { [a, b] } else { [b, a] }
+    };
+    let beyond = |i: usize| {
+        let v = corner_of(&corners, i).at(at) - q;
+        v * (1.0 / v.length())
+    };
+    if k == 0 {
+        return Vec::new();
+    }
+    if (0..k).all(there) {
+        return vec![Visit {
+            corners: (0..k).map(was).collect(),
+            ends: None,
+            ways: corners.iter().map(Track::key).collect(),
+            edges: (0..k).map(edge).collect(),
+        }];
+    }
+    let mut out = Vec::new();
+    for i in (0..k).filter(|&i| !there(i)) {
+        let run = (1..k).take_while(|j| there(i + j)).count();
+        if run > 0 {
+            out.push(Visit {
+                corners: (1..=run).map(|j| was(i + j)).collect(),
+                ends: Some([beyond(i), beyond(i + run + 1)]),
+                ways: (1..=run)
+                    .map(|j| corner_of(&corners, i + j).key())
+                    .collect(),
+                edges: (0..=run).map(|j| edge(i + j)).collect(),
+            });
+            continue;
+        }
+        let (a, b) = (
+            corner_of(&corners, i).at(at) - q,
+            corner_of(&corners, i + 1).at(at) - q,
+        );
+        let along = b - a;
+        let long = along.length();
+        if long <= near {
+            continue;
+        }
+        let along = along * (1.0 / long);
+        let aside = |v: Vec3| v - along * v.dot(along);
+        if aside(a).length() <= near && a.dot(along) < 0.0 && b.dot(along) > 0.0 {
+            out.push(Visit {
+                corners: vec![aside(was(i))],
+                ends: Some([-along, along]),
+                ways: Vec::new(),
+                edges: vec![edge(i)],
+            });
+        }
+    }
+    out
+}
+
+/// The corner `i` of a loop, counted round.
+fn corner_of(corners: &[Track], i: usize) -> Track {
+    let none = Track {
+        from: Vec3::ZERO,
+        to: Vec3::ZERO,
+    };
+    get(corners, i % corners.len().max(1), none)
+}
+
+/// Whether the faces that come to `q` at the part `at` of the move are a ring there ([`rings`]).
+fn ring_at(
+    swept: &[Swept],
+    q: Vec3,
+    at: f64,
+    near: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    // The parts of faces there: the count of each, and which hang together.
+    let mut count: Vec<i32> = Vec::new();
+    let mut hangs: Vec<usize> = Vec::new();
+    let mut ways: BTreeMap<Way, Vec<usize>> = BTreeMap::new();
+    let mut edges: BTreeMap<[Way; 2], Vec<usize>> = BTreeMap::new();
+    for face in swept.chunk_by(|a, b| a.src == b.src) {
+        let Some(me) = face.first() else { continue };
+        if (me.n.dot(q) - me.h - me.d * at).abs() > near {
+            continue;
+        }
+        spend(budget, stop, face.iter().map(|l| l.from.len()).sum())?;
+        let seen: Vec<Visit> = face.iter().flat_map(|l| visits(l, q, at, near)).collect();
+        spend(budget, stop, seen.len() * seen.len())?;
+        let size = seen
+            .iter()
+            .flat_map(|v| &v.corners)
+            .fold(0.0, |m: f64, c| m.max(c.length()));
+        let far = 64.0 * size;
+        // Two outlines bound one part of the face where every outline has both on the same side.
+        let mut parts: Vec<(Vec<bool>, usize)> = Vec::new();
+        for (i, v) in seen.iter().enumerate() {
+            let p = get(&v.corners, 0, Vec3::ZERO);
+            let sides: Vec<bool> = seen
+                .iter()
+                .enumerate()
+                .map(|(k, o)| k == i || o.holds(p, me.n, far))
+                .collect();
+            let of = if let Some(part) = parts.iter().find(|part| part.0 == sides) {
+                part.1
+            } else {
+                let new = count.len();
+                count.push(1);
+                hangs.push(new);
+                parts.push((sides, new));
+                new
+            };
+            // A hole in it takes one away.
+            if v.is_hole(me.n)
+                && let Some(c) = count.get_mut(of)
+            {
+                *c -= 1;
+            }
+            for &w in &v.ways {
+                ways.entry(w).or_default().push(of);
+            }
+            for &e in &v.edges {
+                edges.entry(e).or_default().push(of);
+            }
+        }
+    }
+    let all = ways
+        .values()
+        .map(|on| (1, on))
+        .chain(edges.values().map(|on| (-1, on)));
+    for (by, on) in all {
+        let Some(&first) = on.first() else { continue };
+        spend(budget, stop, hangs.len())?;
+        if let Some(c) = count.get_mut(first) {
+            *c += by;
+        }
+        let to = get(&hangs, first, first);
+        let with: Vec<usize> = on.iter().map(|&p| get(&hangs, p, p)).collect();
+        for h in hangs.iter_mut().filter(|h| with.contains(h)) {
+            *h = to;
+        }
+    }
+    let mut sums: BTreeMap<usize, i32> = BTreeMap::new();
+    for (h, c) in hangs.iter().zip(&count) {
+        *sums.entry(*h).or_insert(0) += c;
+    }
+    Ok(sums.values().any(|&c| c <= 0))
 }
 
 /// Whether the edges that turn round square to `along` at the part `at` of the move, at the corners
@@ -630,7 +873,7 @@ fn across(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Brep, Document, FaceId};
@@ -750,5 +993,57 @@ mod tests {
             }
         }
         assert!(splits > 20, "only {splits} moves were split");
+    }
+
+    /// Holes that close one after another: the report holds the work of every stage and of every
+    /// search for where to split, those of a stage split again too. By hand, on one budget.
+    #[test]
+    fn the_work_of_every_stage_is_reported() {
+        let doc = Document::default();
+        let plain = &mut scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = |lo: [f64; 3], size: [f64; 3], cx: &mut scx_brep::op::Cx<'_>| {
+            let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        let mut b = block([0.; 3], [60., 20., 10.], cx);
+        for (x, w) in [(10., 2.), (22., 4.), (36., 6.), (50., 8.)] {
+            let hole = block([x, 6., -1.], [w, w, 12.], cx);
+            b = boolean(&b, &hole, BooleanOp::Subtract, cx).unwrap().body;
+        }
+        let all = |b: &Brep, d: f64| -> Vec<(FaceId, Length)> {
+            b.faces().map(|f| (f.id(), Length::from_mm(d))).collect()
+        };
+        let total = &mut Budget::unlimited();
+        let (mut body, mut left, mut splits) = (b.clone(), 5., 0);
+        loop {
+            match planar_offset(&body, &all(&body, left), Some(BETWEEN), total, cx).unwrap() {
+                Some(Planar::Closes { at }) => {
+                    let now = all(&body, left * at);
+                    let made = planar_offset(&body, &now, Some(BETWEEN), total, cx).unwrap();
+                    let Some(Planar::Solid(built)) = made else {
+                        panic!("a stage is split again")
+                    };
+                    (body, left, splits) = (built.0, left * (1. - at), splits + 1);
+                }
+                Some(Planar::Solid(_)) => break,
+                _ => panic!("refused"),
+            }
+        }
+        assert!(splits > 2, "{splits}");
+        let own = &mut Budget::unlimited();
+        let asks = all(&b, 5.);
+        let Ok(Some(Planar::Closes { at })) = planar_offset(&b, &asks, Some(BETWEEN), own, cx)
+        else {
+            panic!("nothing closes")
+        };
+        let done = staged(&b, &asks, at, BETWEEN, own, cx).unwrap();
+        // Nothing else to say but which faces were used up.
+        let mut report = done.report;
+        assert!(!report.closed.is_empty());
+        report.closed.clear();
+        assert_eq!(report, scx_brep::op::Report::empty(total.used()));
     }
 }

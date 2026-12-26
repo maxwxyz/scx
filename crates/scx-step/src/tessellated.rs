@@ -11,7 +11,8 @@
 //!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges, an edge or
 //!   vertex that a representation lists by itself and any other item are
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
-//!   repeat points of its faces and are not read.
+//!   repeat points of its faces and are not read. What a callout is drawn with is no mesh:
+//!   [`crate::callouts`] reads it.
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
 //!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
@@ -26,17 +27,19 @@
 //! is taken.
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::Document;
 use scx_mesh::{MeshError, TriMesh, Weld, weld};
 use scx_num::error::ErrorKind;
+use scx_p21::product::{self, representation_params};
 use scx_p21::units::{Context, MissingUnits, Unit, Units, UnitsFault, context};
 use scx_p21::{Exchange, Instance, Param};
 
 use crate::ReadOptions;
+use crate::composite::layer_representations;
 
-mod facets;
+pub(crate) mod facets;
 mod held;
 mod item;
 mod lines;
@@ -52,10 +55,10 @@ pub(crate) use item::{listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
 pub use reads::read;
-pub(crate) use soup::welded;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };
+pub(crate) use soup::{read_error, welded};
 
 /// Most times the solids, shells, wires and sets listed beside an item are looked through for
 /// one that has it, over the whole file. A file that lists a face beside its one solid takes one
@@ -266,6 +269,19 @@ impl fmt::Display for TessellatedError {
 
 impl std::error::Error for TessellatedError {}
 
+/// What a tessellated item is of that is no part of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotPart {
+    /// A layer of a composite part (a ply, a core), or a laminate table or sequence:
+    /// [`composite::read`](crate::composite::read) has the layers, and the import leaves them
+    /// out of the parts ([`ImportWarning::PliesNotParts`](crate::ImportWarning::PliesNotParts)).
+    Layer,
+    /// Construction geometry
+    /// ([`ProductTree::construction`](crate::ProductTree::construction)).
+    Construction,
+}
+
 /// One tessellated item a representation lists.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -276,6 +292,13 @@ pub struct Tessellated {
     pub name: String,
     /// The first representation (by id) that lists it.
     pub representation: u64,
+    /// What it is of, where that is no part: a caller that makes bodies of the meshes makes none
+    /// of this one. `None` for any other, also one no product shows. It is a layer's where every
+    /// representation that lists it is, by the rule that parts the exact bodies of
+    /// [`Imported::layers`](crate::Imported::layers) from the others: one a part's shape lists
+    /// too is the part's. Else it is construction geometry where every other representation that
+    /// lists it holds that.
+    pub of: Option<NotPart>,
     /// Its mesh in millimetres, or why not.
     pub mesh: Result<TriMesh, TessellatedError>,
 }
@@ -283,7 +306,9 @@ pub struct Tessellated {
 /// Whether an entity type is a tessellated item (not a representation of them).
 #[must_use]
 pub fn is_name(name: &str) -> bool {
-    (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
+    // No schema's name is as long: one a file makes up is not searched for each reference to it.
+    name.len() <= 256
+        && (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
         && !name.contains("REPRESENTATION")
 }
 
@@ -319,6 +344,7 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
         }
     }
     let mut contexts = Contexts::new(ex, opts);
+    let of = not_parts(ex, opts.assume_units);
     items
         .into_iter()
         .map(|(entity, (representation, ctx))| Tessellated {
@@ -337,8 +363,47 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
                     fault,
                 })
                 .and_then(|mm| mesh(ex, entity, mm, doc)),
+            of: of.get(&entity).copied(),
         })
         .collect()
+}
+
+/// The tessellated items that no shape of a part lists, with whose they are: a layer's before
+/// construction geometry's, where both list one.
+pub(crate) fn not_parts(ex: &Exchange, assume: Option<Units>) -> BTreeMap<u64, NotPart> {
+    let layers = layer_representations(ex, assume);
+    // perf: a file with construction geometry has its products read once more here.
+    let sketches: BTreeSet<u64> = if ex.instances().any(|(_, e)| product::is_construction(e)) {
+        let ps = product::read_assuming(ex, assume).ok();
+        let sketches = ps.iter().flat_map(|ps| {
+            let of = ps.construction.iter();
+            of.filter_map(|&r| ps.representations.get(r))
+        });
+        sketches.map(|r| r.entity).collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut of = BTreeMap::new();
+    if layers.is_empty() && sketches.is_empty() {
+        return of;
+    }
+    let mut of_others = BTreeSet::new();
+    for (id, e) in ex.instances() {
+        let list = representation_params(e).and_then(|p| p.get(1)?.as_list());
+        let items = list.unwrap_or_default().iter().filter_map(Param::as_ref_id);
+        let items = items.filter(|i| ex.get(*i).is_some_and(is_item));
+        if layers.contains(&id) {
+            of.extend(items.map(|i| (i, NotPart::Layer)));
+        } else if sketches.contains(&id) || product::is_construction(e) {
+            for i in items {
+                of.entry(i).or_insert(NotPart::Construction);
+            }
+        } else {
+            of_others.extend(items);
+        }
+    }
+    of.retain(|i, _| !of_others.contains(i));
+    of
 }
 
 /// The mesh of the `TRIANGULATED_SURFACE_SET` `id`, its coordinates scaled by `len`
@@ -385,6 +450,11 @@ pub(crate) struct Contexts<'a> {
 }
 
 impl<'a> Contexts<'a> {
+    /// The units taken where a context names none.
+    pub const fn assume(&self) -> Option<Units> {
+        self.assume
+    }
+
     pub fn new(ex: &'a Exchange, opts: &ReadOptions) -> Self {
         Self {
             ex,

@@ -4,14 +4,14 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
-use scx_curve::{Curve2, CurveError};
+use scx_curve::{AngleAxis, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::round_up;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -169,7 +169,8 @@ impl UseGeom {
     /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
     /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
     /// control points (it lies in their hull), on the stored numbers with no rounding
-    /// ([`Expansion`]); any other kind by its enclosure.
+    /// ([`Expansion`]); an angle line is read at its two ends too ([`scx_curve::AngleLine2::stays`]: exactly in
+    /// its affine coordinate and at a break of its arcs); any other kind by its enclosure.
     ///
     /// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
     /// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
@@ -214,6 +215,13 @@ impl UseGeom {
                     }),
                 }
             }
+            Curve2::AngleLine(l) => {
+                let along = match axis {
+                    ParamAxis::U => AngleAxis::U,
+                    ParamAxis::V => AngleAxis::V,
+                };
+                l.stays(along, over, knot, above)
+            }
             _ => {
                 let p = curve.enclose_over(over.min(), over.max());
                 let x = match axis {
@@ -223,6 +231,55 @@ impl UseGeom {
                 if above { x.lo >= knot } else { x.hi <= knot }
             }
         }
+    }
+
+    /// How far at most the use's image in uv runs past `knot` along `axis` (it is asked to be `above` it, or
+    /// below), where that is no more than `most`: zero where [`UseGeom::stays`] proves it, else the
+    /// greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`.
+    /// `None` where a part runs further, or is not enclosed so close down to neighbouring parameters or
+    /// in 512 parts. With `most` zero it is a proof that the use stays, finer than the whole's enclosure.
+    #[must_use]
+    pub fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64> {
+        if self.stays(axis, knot, above) {
+            return Some(0.0);
+        }
+        // how far past the knot a stretch of the axis reaches, at least and at most
+        let past = |x: Ivl| {
+            let d = if above {
+                Ivl::from(knot) - x
+            } else {
+                x - Ivl::from(knot)
+            };
+            (d.lo, d.hi)
+        };
+        let along = |p: Point2<Ivl>| match axis {
+            ParamAxis::U => p.x,
+            ParamAxis::V => p.y,
+        };
+        let (curve, over) = match self {
+            Self::Point(p) => {
+                let far = past(along(Point2::new(p.x.into(), p.y.into()))).1;
+                return (far <= most).then_some(far.max(0.0));
+            }
+            Self::Pcurve { curve, interval } => (curve, *interval),
+        };
+        let (mut parts, mut worst) = (vec![(over.min(), over.max())], 0.0_f64);
+        for _ in 0..512 {
+            let Some((a, b)) = parts.pop() else {
+                return Some(worst);
+            };
+            let (least, far) = past(along(curve.enclose_held_over(a, b)));
+            if far <= most {
+                worst = worst.max(far);
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if least > most || !(a < m && m < b) {
+                return None;
+            }
+            parts.extend([(a, m), (m, b)]);
+        }
+        None
     }
 }
 
@@ -327,35 +384,6 @@ impl Face<'_> {
         past.is_finite().then_some((uv, past * (1.0 + 1e-12)))
     }
 
-    /// [`Face::uv_cover`] of a face on a net, not cut where the face runs on past an open end: a
-    /// box holding all of the face, for a caller that reads the net's continuation there. `None`
-    /// for a face on no net.
-    ///
-    /// perf: the loops' stored numbers read once for a side cut to an open end.
-    #[must_use]
-    pub fn net_reach(self) -> Option<Extent2d> {
-        let Surface::Nurbs(net) = self.surface() else {
-            return None;
-        };
-        let (c, whole) = (
-            self.uv_cover()?,
-            Boundary::of(self.rec).uncut_box(self.rec)?,
-        );
-        let side = |axis, cut: f64, whole: f64, above| {
-            let kept = cut == whole
-                || net.period(axis).is_some()
-                || self.uses().all(|u| u.geom().stays(axis, cut, above));
-            if kept { cut } else { whole }
-        };
-        let (u, v) = (ParamAxis::U, ParamAxis::V);
-        Extent2d::from_bounds(
-            side(u, c.x_min(), whole.x_min(), true),
-            side(v, c.y_min(), whole.y_min(), true),
-            side(u, c.x_max(), whole.x_max(), false),
-            side(v, c.y_max(), whole.y_max(), false),
-        )
-    }
-
     /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
     /// own, or the one its net lies in. A net with no weight under zero lies in the hull of its
     /// control points over its own parameters, and every one of them is read, as it is stored,
@@ -402,6 +430,35 @@ impl Face<'_> {
 }
 
 impl<S: Stage> Face<'_, S> {
+    /// [`Face::uv_cover`] of a face on a net, not cut where the face runs on past an open end: a
+    /// box holding all of the face, for a caller that reads the net's continuation there. `None`
+    /// for a face on no net.
+    ///
+    /// perf: the loops' stored numbers read once for a side cut to an open end.
+    #[must_use]
+    pub fn net_reach(self) -> Option<Extent2d> {
+        let Surface::Nurbs(net) = self.surface() else {
+            return None;
+        };
+        let (c, whole) = (
+            self.uv_cover()?,
+            Boundary::of(self.rec).uncut_box(self.rec)?,
+        );
+        let side = |axis, cut: f64, whole: f64, above| {
+            let kept = cut == whole
+                || net.period(axis).is_some()
+                || self.uses().all(|u| u.geom().stays(axis, cut, above));
+            if kept { cut } else { whole }
+        };
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        Extent2d::from_bounds(
+            side(u, c.x_min(), whole.x_min(), true),
+            side(v, c.y_min(), whole.y_min(), true),
+            side(u, c.x_max(), whole.x_max(), false),
+            side(v, c.y_max(), whole.y_max(), false),
+        )
+    }
+
     /// A box holding the face's region in uv: the hull of its loops when it has an outer
     /// loop, one window of its surface's domain when it is holes in the whole domain, and
     /// `None` when that is unbounded or a pcurve cannot be enclosed. Filled on first read.
@@ -413,7 +470,7 @@ impl<S: Stage> Face<'_, S> {
     /// [`Face::uv_box`] for a caller that proves something of the whole face from it: nothing
     /// of the face is left out at the cut of a closed net. The uv box takes off what passes the
     /// cut by a rounding's bar, and that bar grows with the parameters: on a net of period 1
-    /// whose knots start at `2^34` it is 0.017, and a face that really runs that far past the
+    /// whose knots stand about `2^45` it is 1/32, and a face that really runs that far past the
     /// cut lost its end there (row `PF7782`). Here a side is put on the cut only where every use
     /// is proved on the near side of it ([`UseGeom::stays`]; the joins between uses are then
     /// too), and is the loops' own enclosure otherwise.
@@ -448,6 +505,52 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_uncut(self) -> Option<Extent2d> {
         Boundary::of(self.rec).uncut_box(self.rec)
+    }
+
+    /// [`Face::uv_cover`] with nothing of the face left out past an open end of its surface
+    /// either, where the surface runs on by its end piece: every other box of a face is cut to
+    /// its surface's domain. A side is on an end only where every use is proved on the near side
+    /// of it ([`UseGeom::stays`]; the face lies within its loops), and is the loops' own
+    /// enclosure otherwise, so a box that passes an end is a face that may (rows `PF7720`,
+    /// `PF8713`). `None` where there is no box or a loop is not enclosed.
+    ///
+    /// perf: at a face that reaches an open end its loops' stored numbers read once, and their
+    /// enclosures once more where one is not proved to stay; nothing for any other face.
+    #[must_use]
+    pub fn uv_whole(self) -> Option<Extent2d> {
+        let over = self.uv_cover()?;
+        let domain = self.rec.surface.domain();
+        let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
+            let ParamDomain::Bounded(d) = d else {
+                return Some((lo, hi));
+            };
+            let on = |k: f64, above: bool| self.uses().all(|u| u.geom().stays(axis, k, above));
+            let below = lo <= d.min() && !on(d.min(), true);
+            let above = hi >= d.max() && !on(d.max(), false);
+            if !below && !above {
+                return Some((lo, hi));
+            }
+            let reach = self.uses().try_fold(Ivl::new(lo, hi), |all, u| {
+                let p = match u.geom() {
+                    UseGeom::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
+                    UseGeom::Pcurve { curve, interval } => {
+                        curve.enclose_over(interval.min(), interval.max())
+                    }
+                };
+                let x = match axis {
+                    ParamAxis::U => p.x,
+                    ParamAxis::V => p.y,
+                };
+                (x.lo.is_finite() && x.hi.is_finite()).then(|| all.hull(x))
+            })?;
+            Some((
+                if below { reach.lo } else { lo },
+                if above { reach.hi } else { hi },
+            ))
+        };
+        let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max())?;
+        let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max())?;
+        Extent2d::from_bounds(u0, v0, u1, v1)
     }
 
     /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
@@ -702,4 +805,46 @@ pub(crate) fn edge_box(t: &Tables, g: &EdgeGeom, resolution: Resolution) -> Opti
 pub(crate) fn vertex_box(v: &VertexRecord, resolution: Resolution) -> Option<Extent3d> {
     let acc = v.accuracy.as_deref().map(|r| r.acc);
     grown(Extent3d::from_point(v.point)?, margin(acc, resolution))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::{AngleLine2, arcs::Arcs};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+
+    #[test]
+    fn a_single_arc_inside_its_patch_and_one_reaching_beyond_it() {
+        // For span 1 the arc parameter at angle 1/4 is
+        // tan(1/8)/(2 tan(pi/8)) = 0.15167916745076236... .
+        // These adjacent doubles bracket it for both the defining
+        // formula and the stored rate. Ordinary intervals straddle both.
+        let room = 0.151_679_167_450_762_38_f64;
+        for (axis, along, fixed) in [
+            (AngleAxis::U, ParamAxis::U, ParamAxis::V),
+            (AngleAxis::V, ParamAxis::V, ParamAxis::U),
+        ] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for r in [room, room.next_down()] {
+                    let line = AngleLine2::on_arc(
+                        Arcs::mobius(1.).unwrap(),
+                        r,
+                        axis,
+                        -0.25 * sense.sign(),
+                        sense,
+                        1.,
+                    )
+                    .unwrap();
+                    let geom = UseGeom::Pcurve {
+                        curve: Curve2::AngleLine(line),
+                        interval: Extent1d::new(0., 0.5).unwrap(),
+                    };
+                    assert_eq!(geom.stays(along, 0., true), r == room);
+                    assert_eq!(geom.stays(along, 2. * r, false), r == room);
+                    assert!(geom.stays(fixed, 1., false));
+                    assert!(!geom.stays(fixed, 1.0_f64.next_down(), false));
+                }
+            }
+        }
+    }
 }

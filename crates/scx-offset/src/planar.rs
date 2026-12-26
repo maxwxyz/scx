@@ -435,14 +435,21 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
     Some(ins)
 }
 
-/// Whether `asks` grow the whole body of planes, or shrink it: every face moves, all out or all in,
-/// and faces that look the same way go equally far. The stock, or the space round it, is then swept
-/// by one convex shape, and what is left of a gap that closes is told by that shape alone: nothing.
-/// Only then is a move made in stages ([`stages`], row PF8509).
+/// Whether `asks` grow the whole body of planes, or shrink it, at one speed for each direction: every
+/// face moves, all out or all in, and faces that look the same way go equally far. Only then is a
+/// move made in stages ([`stages`], row PF8509).
 ///
-/// Where faces go by distances of their own, each is to end at its place in one go. A body cleaned
-/// on the way would give a face that is only passed, a void's floor under a floor pushed down, a
-/// place of its own to go on from, and the result would hold it.
+/// A face that is gone on the way is then gone for good, since nothing that looks its way goes further
+/// and could bring its place back, so a body cleaned on the way goes on as the whole does. The
+/// distances need not be the widths of one convex shape. 1 along x and y with 4 along the line
+/// between them is let in, though no such shape has it, and so is a bevel that a corner overtakes: what
+/// counts is which faces are left, not a shape that sweeps.
+///
+/// Where faces that look the same way go by distances of their own, each is to end at its place in
+/// one go. A body cleaned on the way would give a face that is only passed, a void's floor under a
+/// floor pushed down, a place of its own to go on from, and the result would hold it. The step
+/// between the two is silent: a hole closes where every distance is alike within the zone, and is
+/// left open, turned inside out, where one is a little more than the zone off (row PF9262).
 pub(crate) fn grows(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
     let Some(ins) = inputs(body, asks) else {
         return false;
@@ -1149,6 +1156,26 @@ impl Soup {
                     srcs,
                     inside: lift(get(&inside, 0, Point2::new(0.0, 0.0))),
                 });
+            }
+        }
+        // A body that grows or shrinks has no face that looks the other way from the one that moved
+        // there. Such a one bounds a hole or a piece that had closed, and `stages` did not see it.
+        if !self.swept.is_empty() {
+            // By name: the weld may have taken polygons out.
+            let looks: Vec<bool> = cop
+                .iter()
+                .map(|p| self.swept.iter().find(|l| l.src == p.2))
+                .map(|l| l.is_some_and(|l| l.n.dot(g.m) > 0.0))
+                .collect();
+            let stands = |f: &Out| {
+                let (up, q) = (f.n.dot(g.m) > 0.0, flat(f.inside));
+                cop.iter().zip(&looks).any(|(p, &out)| {
+                    let round = wind(&p.0, q);
+                    out == up && if up { round > 0 } else { round < 0 }
+                })
+            };
+            if !faces.iter().all(stands) {
+                return Err(topology(asks));
             }
         }
         // Of a polygon more inside out than not, the area says it looks the other way. Where that

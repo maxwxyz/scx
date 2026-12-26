@@ -6,7 +6,10 @@
 use std::fmt;
 use std::sync::Arc;
 
+use super::attributes::AttributeCount;
 use super::{Unchecked, apart};
+use crate::pmi::counts::Count;
+use crate::products::UseFault;
 
 /// What a value is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -17,6 +20,11 @@ pub enum On {
     /// A part placed in an assembly: the `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that places it (entity
     /// id). Its values are of all it places, in the assembly's coordinates.
     Occurrence(u64),
+    /// Some of a part's geometry, bodies, faces or edges: the `SHAPE_ASPECT` that names them
+    /// (entity id). Its values are their totals.
+    Aspect(u64),
+    /// A group of user attributes: the `PROPERTY_DEFINITION` that defines it (entity id).
+    Group(u64),
     /// Anything else a file states a value of (the entity its `PROPERTY_DEFINITION` names;
     /// `None`: it names none). Its values are not compared.
     Other(Option<u64>),
@@ -38,28 +46,66 @@ pub enum Kind {
     Centre,
     /// The surface models' centre.
     SheetCentre,
+    /// The length of edges.
+    Length,
+    /// The box about it with its sides along the axes, given by two opposite corners.
+    BoundingBox,
     /// How many parts an assembly places itself, each use counted.
     Children,
     /// The centre of the notional solids of an assembly: the mean of the points (10, 10, 10) of
     /// all it places itself.
     NotionalCentre,
+    /// How many triangles the tessellated shapes have, those with no area among them.
+    Facets,
+    /// The area of the tessellated shapes' triangles.
+    MeshArea,
+    /// The centre of that area.
+    MeshCentre,
+    /// How many segments the tessellated curves have, those with no length among them.
+    Segments,
+    /// The tessellated curves' length.
+    CurveLength,
+    /// The centre of that length.
+    CurveCentre,
+    /// The mean of the points of the tessellated point sets.
+    PointsCentre,
+    /// The box about the tessellated shapes, as [`Kind::BoundingBox`].
+    MeshBox,
+    /// A number of user attributes.
+    Attributes(AttributeCount),
+    /// A number of a part's PMI records.
+    Pmi(Count),
     /// A value of another name, which this crate does not compare ([`Why::Unsupported`]).
     Other,
 }
 
 impl Kind {
     /// The kinds the items of a geometric validation property have names for.
-    const NAMED: [Self; 6] = [
+    pub(super) const GEOMETRIC: [Self; 8] = [
         Self::Volume,
         Self::Area,
         Self::WettedArea,
         Self::SheetArea,
         Self::Centre,
         Self::SheetCentre,
+        Self::Length,
+        Self::BoundingBox,
+    ];
+
+    /// Those the items of a tessellated validation property have names for.
+    pub(super) const TESSELLATED: [Self; 8] = [
+        Self::Facets,
+        Self::MeshArea,
+        Self::MeshCentre,
+        Self::Segments,
+        Self::CurveLength,
+        Self::CurveCentre,
+        Self::PointsCentre,
+        Self::MeshBox,
     ];
 
     /// The name of the item that states it.
-    pub(super) const fn item(self) -> &'static str {
+    pub(crate) const fn item(self) -> &'static str {
         match self {
             Self::Volume => "volume measure",
             Self::Area => "surface area measure",
@@ -67,17 +113,29 @@ impl Kind {
             Self::SheetArea => "independent surface area measure",
             Self::Centre | Self::NotionalCentre => "centre point",
             Self::SheetCentre => "surface centre point",
+            Self::Length => "curve length measure",
+            Self::BoundingBox | Self::MeshBox => "bounding box corner point",
             Self::Children => "number of children",
+            Self::Facets => "number of facets",
+            Self::MeshArea => "tessellated surface area",
+            Self::MeshCentre => "tessellated surface centre point",
+            Self::Segments => "number of segments",
+            Self::CurveLength => "tessellated curve length",
+            Self::CurveCentre => "tessellated curve centre point",
+            Self::PointsCentre => "tessellated point set centre point",
+            Self::Attributes(count) => count.name(),
+            Self::Pmi(count) => count.name(),
             Self::Other => "",
         }
     }
 
-    /// The kind an item of a geometric validation property named `name` states, whatever its case
-    /// and the spaces around it.
-    pub(super) fn of(name: &str) -> Option<Self> {
+    /// The one of `kinds` an item named `name` states, whatever its case and the spaces around
+    /// it.
+    pub(super) fn of(name: &str, kinds: &[Self]) -> Option<Self> {
         let name = name.trim();
-        Self::NAMED
-            .into_iter()
+        kinds
+            .iter()
+            .copied()
             .find(|k| name.eq_ignore_ascii_case(k.item()))
     }
 
@@ -91,27 +149,70 @@ impl Kind {
             Self::SheetArea => "sheet area",
             Self::Centre => "centre",
             Self::SheetCentre => "sheet centre",
+            Self::Length => "length",
+            Self::BoundingBox => "bounding box",
             Self::Children => "number of children",
             Self::NotionalCentre => "notional solids centroid",
+            Self::Facets => "number of facets",
+            Self::MeshArea => "tessellated area",
+            Self::MeshCentre => "tessellated centre",
+            Self::Segments => "number of segments",
+            Self::CurveLength => "tessellated curve length",
+            Self::CurveCentre => "tessellated curve centre",
+            Self::PointsCentre => "point set centre",
+            Self::MeshBox => "tessellated bounding box",
+            Self::Attributes(count) => count.words(),
+            Self::Pmi(count) => count.name(),
             Self::Other => "value",
         }
     }
 
-    /// Whether its values are points.
+    /// Whether the items that state it are points.
     pub(super) const fn is_point(self) -> bool {
         matches!(
             self,
-            Self::Centre | Self::SheetCentre | Self::NotionalCentre
+            Self::Centre
+                | Self::SheetCentre
+                | Self::NotionalCentre
+                | Self::BoundingBox
+                | Self::MeshCentre
+                | Self::CurveCentre
+                | Self::PointsCentre
+                | Self::MeshBox
         )
+    }
+
+    /// Whether two such points state it together.
+    pub(super) const fn is_box(self) -> bool {
+        matches!(self, Self::BoundingBox | Self::MeshBox)
+    }
+
+    /// Whether it is a count.
+    pub(super) const fn is_count(self) -> bool {
+        matches!(self, Self::Children | Self::Facets | Self::Segments)
     }
 
     /// The unit its values are given in here.
     const fn unit(self) -> &'static str {
         match self {
             Self::Volume => " mm³",
-            Self::Area | Self::WettedArea | Self::SheetArea => " mm²",
-            Self::Centre | Self::SheetCentre | Self::NotionalCentre => " mm",
-            Self::Children | Self::Other => "",
+            Self::Area | Self::WettedArea | Self::SheetArea | Self::MeshArea => " mm²",
+            Self::Centre
+            | Self::SheetCentre
+            | Self::NotionalCentre
+            | Self::MeshCentre
+            | Self::CurveCentre
+            | Self::PointsCentre
+            | Self::Length
+            | Self::CurveLength
+            | Self::BoundingBox
+            | Self::MeshBox => " mm",
+            Self::Children
+            | Self::Facets
+            | Self::Segments
+            | Self::Attributes(_)
+            | Self::Pmi(_)
+            | Self::Other => "",
         }
     }
 }
@@ -120,22 +221,40 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
-    /// A volume (mm³) or an area (mm²).
+    /// A volume (mm³), an area (mm²) or a length (mm).
     Number(f64),
     /// A point (mm).
     Point([f64; 3]),
     /// A count.
     Count(u64),
+    /// A box, by its least and its greatest corner (mm).
+    Box([[f64; 3]; 2]),
 }
 
 impl Value {
-    /// How far apart two values are: the distance of two points, the difference of two numbers.
-    /// `None` for values of two forms.
+    /// Whether it is a number, or all its coordinates are.
+    pub(super) fn is_finite(self) -> bool {
+        match self {
+            Self::Number(x) => x.is_finite(),
+            Self::Point(p) => p.iter().all(|x| x.is_finite()),
+            Self::Box(corners) => corners.iter().flatten().all(|x| x.is_finite()),
+            Self::Count(_) => true,
+        }
+    }
+
+    /// How far apart two values are: the distance of two points, the difference of two numbers,
+    /// the larger of the distances between two boxes' corners. `None` for values of two forms.
     #[must_use]
     pub fn distance(self, other: Self) -> Option<f64> {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => Some((a - b).abs()),
             (Self::Point(a), Self::Point(b)) => Some(apart(a, b)),
+            (Self::Box([a, b]), Self::Box([c, d])) => {
+                let (low, high) = (apart(a, c), apart(b, d));
+                // `max` passes over one that is no number.
+                let none = low.is_nan() || high.is_nan();
+                Some(if none { f64::NAN } else { low.max(high) })
+            }
             #[allow(clippy::cast_precision_loss)] // a count past 2^53 is told to some digits
             (Self::Count(a), Self::Count(b)) => Some(a.abs_diff(b) as f64),
             _ => None,
@@ -148,6 +267,7 @@ impl fmt::Display for Value {
         match self {
             Self::Number(x) => write!(f, "{x:.6}"),
             Self::Point([x, y, z]) => write!(f, "({x:.4}, {y:.4}, {z:.4})"),
+            Self::Box([a, b]) => write!(f, "{} to {}", Self::Point(*a), Self::Point(*b)),
             Self::Count(n) => write!(f, "{n}"),
         }
     }
@@ -194,6 +314,68 @@ pub enum Why {
     },
     /// The part is no assembly: it places nothing to have a notional solids centroid of.
     NoChildren,
+    /// The file states it of an item no such value is compared for: one that is no body of the
+    /// part, no face and no edge, or a volume of a face.
+    Item {
+        /// The item (entity id).
+        item: u64,
+    },
+    /// The file states it of an aspect of the part that names no item.
+    NoItem,
+    /// The caller gave no size of the item ([`Found::sizes`](super::Found::sizes)).
+    ItemUnmeasured {
+        /// The face or edge (entity id).
+        item: u64,
+    },
+    /// The caller gave no boxes of the bodies ([`Found::boxed`](super::Found::boxed)).
+    NoBoxes,
+    /// The caller gave no meshes ([`Found::meshes`](super::Found::meshes)).
+    NoMeshes,
+    /// The caller gave no user attributes ([`Found::attributes`](super::Found::attributes)).
+    NoAttributes,
+    /// The number is not the one found, and attributes the file may count another way make up
+    /// for it: on a part it does not say, on items of several kinds or of none, on a geometric
+    /// set the writing program keeps for itself, a material or a note written as an attribute, a
+    /// whole number in a form that older files have for real numbers too, one the file gives
+    /// twice, or one it has in several groups. Or one that may itself be a group's number of
+    /// attributes: then also of the number it is, and where the number is the one found. Only those of the same part, or of a part the file
+    /// does not say, are taken into account, each for the numbers it may be in.
+    Attribute {
+        /// The first such attribute ([`Attribute::entity`](crate::attributes::Attribute::entity)).
+        entity: u64,
+    },
+    /// The caller gave no PMI ([`Found::pmi`](super::Found::pmi)).
+    NoPmi,
+    /// A tessellated item it is of did not read as a mesh, is not one a representation of a
+    /// shape lists, or has no place in the part; or a mapped item that may have one was left out.
+    Mesh {
+        /// The item (entity id).
+        item: u64,
+    },
+    /// The part has several alternative shapes with something the value could be of, and none in
+    /// its main shape: which the file means is not said.
+    Alternatives,
+    /// A mapped item of the part's shape that may copy a body was left out
+    /// ([`ProductTree::lacking`](crate::ProductTree::lacking)), so those read may not be all: it
+    /// did not read, has no finite place or is too deep.
+    LeftOut {
+        /// The first such item (entity id).
+        item: u64,
+    },
+    /// The value is not that of the bodies read, and the shape of the part, or of one it places,
+    /// lists an item that is not in the file: that may be the body it lacks.
+    Dangling {
+        /// The first such item (entity id).
+        item: u64,
+    },
+    /// The assembly places something that is not in the product tree, so what is there is not all
+    /// it places.
+    UseLeftOut {
+        /// The first such occurrence (entity id).
+        occurrence: u64,
+        /// Why it is not there.
+        why: UseFault,
+    },
     /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
     Bodies {
         /// What is wrong with them.
@@ -210,8 +392,8 @@ pub enum Why {
     /// It is so near its limit, or stands so far out, that rounding could decide whether it is
     /// right.
     Uncertain,
-    /// The import does not have all that a part places (an assembly nested too deep is cut), and
-    /// the value depends on it.
+    /// The import does not have all that a part places (an assembly nested too deep is cut, and of
+    /// a usage with a quantity one is placed), and the value depends on it.
     Incomplete {
         /// The part's definition (entity id).
         definition: u64,
@@ -225,8 +407,9 @@ pub enum Why {
     /// The value is the centre of the surface models' area, and one of them came in as a closed
     /// solid, of which the centre of the volume is measured.
     CentreOfVolume,
-    /// The file's validation properties list more items than it has entities, several times over:
-    /// the rest is not read.
+    /// The file's validation properties list more items than it has entities, several times over,
+    /// or its parts have more representations, items, bodies or meshes than are placed or measured,
+    /// or more groups of attributes than are counted: the rest is not read.
     TooMany,
 }
 
@@ -245,6 +428,33 @@ impl fmt::Display for Why {
             Self::Unplaced { occurrence } => write!(f, "#{occurrence} gives its part no place"),
             Self::Stretched { occurrence } => write!(f, "#{occurrence} stretches its part"),
             Self::NoChildren => f.write_str("the part is no assembly"),
+            Self::Item { item } => write!(f, "scx does not compare one of #{item}"),
+            Self::NoBoxes => f.write_str("the bodies' boxes were not given"),
+            Self::NoMeshes => f.write_str("the tessellated shapes were not given"),
+            Self::NoAttributes => f.write_str("the user attributes were not given"),
+            Self::Attribute { entity } => {
+                write!(f, "the file may count attribute #{entity} another way")
+            }
+            Self::NoPmi => f.write_str("the PMI was not given"),
+            Self::Mesh { item } => write!(f, "its tessellated shape #{item} was not read"),
+            Self::LeftOut { item } => write!(f, "mapped item #{item} was left out of the part"),
+            Self::Alternatives => f.write_str("the part has several alternative shapes"),
+            Self::NoItem => f.write_str("the file does not say which items it is of"),
+            Self::ItemUnmeasured { item } => write!(f, "#{item} was not measured"),
+            Self::Dangling { item } => {
+                write!(
+                    f,
+                    "it is not that of what was read, and #{item} is not in the file"
+                )
+            }
+            Self::UseLeftOut { occurrence, why } => {
+                let why = match why {
+                    UseFault::Cyclic => "it uses a part in itself",
+                    UseFault::TooDeep => "it is too deep",
+                    UseFault::TooMany => "the file places too many",
+                };
+                write!(f, "#{occurrence} below it was left out: {why}")
+            }
             Self::Bodies { why, item } => {
                 let why = match why {
                     Unchecked::NotImported => "was not imported",
@@ -271,7 +481,8 @@ impl fmt::Display for Why {
 /// What a comparison of one value says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
-    /// The file states it, and what was built has it.
+    /// The file states it, and what was built has it, to within the limit it was compared by
+    /// ([`Answer::compared`]).
     Matches,
     /// The file states it, and what was built differs.
     Differs {
@@ -308,6 +519,20 @@ pub struct Answer {
     pub item: Option<u64>,
     /// What the comparison says.
     pub outcome: Outcome,
+    /// How far apart the file's value and what was built are, and how far they may be: a value
+    /// that [`Matches`](Outcome::Matches) was compared to within that and no closer. `None` for a
+    /// count, which has to be the same, and where nothing was compared.
+    pub compared: Option<Compared>,
+}
+
+/// How near two values were compared, in the value's own unit (mm³, mm² or mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compared {
+    /// How far apart they are ([`Value::distance`]).
+    pub off: f64,
+    /// How far they may be ([`Limits`](super::Limits)); no number where the caller's limit is
+    /// none or below 0.
+    pub limit: f64,
 }
 
 impl fmt::Display for Answer {
@@ -317,12 +542,22 @@ impl fmt::Display for Answer {
             (On::Part(_), name) => write!(f, "part '{name}'")?,
             (On::Occurrence(_), "") => f.write_str("a placed part")?,
             (On::Occurrence(_), name) => write!(f, "placed part '{name}'")?,
+            (On::Aspect(id), "") => write!(f, "shape aspect #{id}")?,
+            (On::Aspect(id), name) => write!(f, "shape aspect #{id} '{name}'")?,
+            (On::Group(id), "") => write!(f, "attribute group #{id}")?,
+            (On::Group(_), name) => write!(f, "attribute group '{name}'")?,
             (On::Other(Some(id)), _) => write!(f, "#{id}")?,
             (On::Other(None), _) => f.write_str("the file")?,
         }
         let (what, unit) = (self.kind.name(), self.kind.unit());
         match self.outcome {
-            Outcome::Matches => write!(f, ": its {what} is as the file states"),
+            Outcome::Matches => match self.compared {
+                None => write!(f, ": its {what} is as the file states"),
+                Some(Compared { off, limit }) => write!(
+                    f,
+                    ": its {what} is as the file states, compared to within {limit:.6}{unit} ({off:.6}{unit} off)"
+                ),
+            },
             Outcome::NotStated => write!(f, ": the file does not state its {what}"),
             Outcome::NotChecked { why } => {
                 write!(f, ": its {what}")?;
@@ -340,7 +575,7 @@ impl fmt::Display for Answer {
                     (Value::Number(s), Some(d)) if s != 0.0 => {
                         write!(f, " ({:.3}% off)", 100.0 * d / s.abs())
                     }
-                    (Value::Point(_), Some(d)) => write!(f, ", {d:.4} mm away"),
+                    (Value::Point(_) | Value::Box(_), Some(d)) => write!(f, ", {d:.4} mm away"),
                     _ => Ok(()),
                 }
             }
@@ -352,8 +587,9 @@ impl fmt::Display for Answer {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Report {
-    /// An answer for each value the file states, in the file's order (the geometric ones, then
-    /// those of assemblies), then one
+    /// An answer for each value the file states, in the file's order (the geometric ones, those of
+    /// assemblies, those of tessellated shapes, the numbers of user attributes, then those of
+    /// PMI), then one
     /// ([`Outcome::NotStated`]) for each value the practice asks every file to state and this
     /// one does not.
     pub answers: Vec<Answer>,

@@ -5,12 +5,13 @@
 //! edge of the shape, so the link, its run and its face are over both. Every reader therefore
 //! says which question it asks: whether an edge is one the link runs over
 //! ([`EdgePieces::covers`]), whether two links are over the same edges ([`EdgePieces::same`]) or
-//! share one ([`EdgePieces::meets`]), what to call the link in a refusal ([`EdgePieces::lead`]), or the one edge
-//! whose curve, ends or uses it reads ([`EdgePieces::sole`]).
+//! share one ([`EdgePieces::meets`]), what to call the link in a refusal ([`EdgePieces::lead`]), or the edge
+//! that ends at a vertex ([`EdgePieces::at_vertex`]). A reader that knows one edge alone asks
+//! for it by [`EdgePieces::single`] and is told of a pair.
 //!
-//! Every link holds one piece today: the chain does not join any yet.
+//! [`crate::Chain::over_the_edge`] says which chains hold a pair.
 
-use scx_brep::{Brep, EdgeId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 
 /// The edges a link runs over, first to last: never none, and none twice.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -38,7 +39,7 @@ impl EdgePieces {
     }
 
     /// The first edge: what refusals and records call the link. Not the edge to read a curve,
-    /// an end or a use from ([`EdgePieces::sole`]).
+    /// an end or a use from ([`EdgePieces::single`], [`EdgePieces::at_vertex`]).
     #[must_use]
     pub const fn lead(&self) -> EdgeId {
         self.lead
@@ -110,14 +111,32 @@ impl EdgePieces {
         Some(at)
     }
 
-    /// The edge, for a reader of its curve, its ends or its uses that knows only links of one
-    /// piece.
-    pub(crate) fn sole(&self) -> EdgeId {
-        debug_assert!(
-            self.rest.is_empty(),
-            "a link over several edges read as one: {self:?}"
-        );
-        self.lead
+    /// The first edge, or the last: of one edge, that one.
+    pub(crate) fn at_end(&self, last: bool) -> EdgeId {
+        match self.rest.last() {
+            Some(&e) if last => e,
+            _ => self.lead,
+        }
+    }
+
+    /// The one edge, where there is one.
+    pub(crate) fn single(&self) -> Option<EdgeId> {
+        self.rest.is_empty().then_some(self.lead)
+    }
+
+    /// The edge of them that ends at `v`, one of the two vertices the stretch ends at: the one
+    /// whose curve, side edges and corner a reader at that end means. The first where `v` is no
+    /// such end; of one edge, that one.
+    pub(crate) fn at_vertex(&self, body: &Brep, v: VertexId) -> EdgeId {
+        let last = !self.rest.is_empty() && self.ends(body).is_some_and(|[_, far]| far == v);
+        self.at_end(last)
+    }
+
+    /// The faces beside them, each edge's in its fins' order: one face once per edge it borders.
+    pub(crate) fn faces<'a>(&'a self, body: &'a Brep) -> impl Iterator<Item = FaceId> + 'a {
+        self.iter()
+            .filter_map(|e| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face))
     }
 }
 
@@ -131,7 +150,7 @@ mod tests {
     fn a_link_covers_each_of_its_edges_and_is_named_by_the_first() {
         let [a, b, c, other] = [3, 1, 2, 7].map(EdgeId::from_raw);
         let one = EdgePieces::from(a);
-        assert_eq!((one.lead(), one.sole()), (a, a));
+        assert_eq!((one.lead(), one.single()), (a, Some(a)));
         assert!(one.covers(a) && !one.covers(b));
 
         let many = EdgePieces {

@@ -150,19 +150,11 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 59] = [
+const DIFFERS: [(&str, &str); 58] = [
     // 5e-6 past the rim, less than the resolution: scx keeps the rim, 7139.876979156 (closed form)
     (
         "5158-fillet-round-just-past-a-10mm-face#3",
         "bug:pin-keep-edges-hair-past-rolls-past",
-    ),
-    (
-        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
-        "bug:equal-chamfer-distance-held-at-one-station",
-    ),
-    (
-        "15505-chamfer-end-cap-on-one-cylinder-face#3",
-        "bug:equal-chamfer-distance-held-at-one-station",
     ),
     (
         "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3",
@@ -273,6 +265,10 @@ const DIFFERS: [(&str, &str); 59] = [
     ),
     (
         "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "36165-chamfer-an-upright-edge-beside-a-cylinder-seam#4",
         "bug:chamfer-section-chord-setback",
     ),
     (
@@ -408,8 +404,9 @@ const DIFFERS: [(&str, &str); 59] = [
 /// `pt-a02defbcc61e60d8#0` (the pin's
 /// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, row `PF2798`,
 /// `bug:overflowed-round-drops-an-asked-edge`): the 20 mm cube's corner R21 on x with R5 on
-/// the y and z uprights, beside a notched boss rounded 0.3. The pin drops both uprights; the
-/// truth carries them, the intersection of the single rounds: the R21's 6107.529369550 less
+/// the y and z uprights, beside a notched boss rounded 0.3. The pin dropped both uprights
+/// until e5dbdcde30, which builds the truth. It carries them, the intersection of the single
+/// rounds: the R21's 6107.529369550 less
 /// twice `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` (scx-blend's `consumed.rs` `carried`,
 /// Simpson at 4e5 steps), 6053.122711734, plus what the boss adds with its rounds on the
 /// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
@@ -473,8 +470,7 @@ const DIFFERS: [(&str, &str); 59] = [
 ///
 /// `20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4` #8 (row
 /// `PF5486`): derived without a kernel, [`DIMPLE_R4_VOLUME`] within [`DIMPLE_R4_BOUND`] (the
-/// case gives no volume; the pin refuses the call, docs/12
-/// `side-cut-end-off-its-side-surface-refused`).
+/// case gives no volume; the pin builds the call since 0b976da3bc, at the same volume).
 ///
 /// `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7, #22, #25, #28, #31 (rows `PF5564`,
 /// `PF5612`: by default a chamfer stops on the walls beside its edge carried on down through the
@@ -604,7 +600,7 @@ const DIFFERS: [(&str, &str); 59] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 134] = [
+const TRUTHS: [(&str, usize, f64, f64); 135] = [
     ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
     ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
     ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
@@ -1028,6 +1024,15 @@ const TRUTHS: [(&str, usize, f64, f64); 134] = [
         3,
         22_030.825_631_292,
         2e-8,
+    ),
+    // The case's own figure with the wall's foot the arc 1 round the shaft (D59): V0 less 12
+    // times the triangle of the edge (8, 6), (7, 6) and the foot 0.1 rad on, and the segment
+    // 50 (0.1 - sin 0.1).
+    (
+        "36165-chamfer-an-upright-edge-beside-a-cylinder-seam",
+        4,
+        8_882.951_895_107,
+        1e-8,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
@@ -4681,9 +4686,8 @@ fn bt_wrong_bodies_the_pin_refuses_are_refused() {
 /// (`h = 4 * 59 / L`) to A's rail (`hypot(x - 38, y) = sqrt(476)`) runs from the crease
 /// point `low` to `x`, 0.55535426 long, and A and B meet from x up to X.
 ///
-/// The pin refuses this call (docs/12 `side-cut-end-off-its-side-surface-refused`): it asks
-/// the side cut for a curve on the cone from the -y corner's start to the +y corner's x,
-/// which lies 0.0341 off the cone. scx builds both corners in both modes. Each corner is
+/// The pin refused this call up to d917cbe37f: it asked the side cut for a curve on the cone
+/// from the -y corner's start to the +y corner's x, which lies 0.0341 off the cone. scx builds both corners in both modes. Each corner is
 /// checked for the faces owning its edges (the side cut on the flat and B, not on A; the
 /// mitre on A and B), its edges' ends at the derived points, and the two corners for
 /// mirror symmetry; a check of the +y corner alone would pass a body joining the wrong pair.
@@ -4822,8 +4826,8 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
 /// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
 /// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
-/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
-/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// its feet on the groove and on the slope, too much for one face to bend over no tighter than its
+/// edge does (row PF7141): two more faces. The turns are of the feet alone, each 0.4 along its face
 /// in the plane square to the edge, by an integrator with no kernel. The volume is that
 /// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
 /// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).

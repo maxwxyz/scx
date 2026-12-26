@@ -161,6 +161,11 @@ pub(crate) struct Saddle {
     /// built. The odd rounds are asked alone first, whose own refusal names a size that fits;
     /// where they build, this is the refusal.
     pub(crate) doubt: Option<(VertexId, RollRefusedWhy)>,
+    /// Whether the second pass is the blend its asks alone are on the first pass's body, with
+    /// all such a blend does where its one pass is refused (rows `PF8759`, `PF8825`: rounds
+    /// whose bands cross past their ends go in turns, a round too large names the size that
+    /// fits). Else it is one pass.
+    pub(crate) in_turn: bool,
 }
 
 impl Saddle {
@@ -406,6 +411,7 @@ pub(crate) fn rolled(
         owed,
         corners: found.into_iter().map(|c| c.corner).collect(),
         rolled: true,
+        in_turn: false,
     }))
 }
 
@@ -772,7 +778,7 @@ fn groups(body: &Brep, plan: &Plan, bend: Bend) -> Vec<Vec<EdgeId>> {
         .chains()
         .iter()
         .filter(|c| c.bend() == bend)
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole));
+        .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()));
     for e in edges {
         let mut ends: Vec<VertexId> = body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());
         let mut group = vec![e];
@@ -1002,11 +1008,12 @@ pub(crate) fn saddle(
         }
     }
     // every other asked edge goes second: none left means one pass
-    if !plan
-        .chains()
-        .iter()
-        .any(|c| c.chain().links().iter().any(|l| !first.contains(&l.sole())))
-    {
+    if !plan.chains().iter().any(|c| {
+        c.chain()
+            .links()
+            .iter()
+            .any(|l| l.pieces().iter().any(|e| !first.contains(&e)))
+    }) {
         return Ok(None);
     }
     Ok(Some(Saddle {
@@ -1015,6 +1022,7 @@ pub(crate) fn saddle(
         rolled: false,
         owed: Vec::new(),
         doubt: None,
+        in_turn: false,
     }))
 }
 
@@ -2025,6 +2033,7 @@ mod tests {
             slight: false,
             owed: None,
             contact: None,
+            beside: None,
         }
     }
 

@@ -253,11 +253,7 @@ fn a_part_of_a_mesh_alone_is_placed_in_its_assembly() {
         Part {
             name: "Pair",
             children: [0.0, 9.0]
-                .map(|x| Child {
-                    part: 1,
-                    placement: at([x, 0.0, 0.0]),
-                    name: "",
-                })
+                .map(|x| Child::new(1, at([x, 0.0, 0.0])))
                 .to_vec(),
             ..Part::default()
         },
@@ -322,6 +318,16 @@ fn a_mesh_that_does_not_close_is_a_shell() {
             .count()
     };
     assert_eq!((faces(&imp.meshes[0]), faces(&imp.meshes[1])), (0, 5));
+}
+
+/// Two triangles back to back enclose nothing, though no edge of theirs is open.
+#[test]
+fn triangles_back_to_back_are_written_as_a_shell() {
+    let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let positions = positions.map(|[x, y, z]| Point3::new(x, y, z)).to_vec();
+    let face = MeshFace::new(vec![[0, 1, 2], [0, 2, 1]]);
+    let (_, _, imp) = with(&[], vec![Mesh::new("flat", positions, vec![face])]);
+    assert_eq!(imp.meshes[0].kind, MeshKind::Shell);
 }
 
 #[test]
@@ -593,11 +599,7 @@ fn a_solid_and_a_shell_are_placed_where_their_turned_assembly_puts_them() {
     // a quarter about x. A frame has no mirrored form, so no child is mirrored.
     let turn_z = frame([10.0, 20.0, 30.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
     let turn_x = frame([0.0, 7.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let child = |part, placement| Child {
-        part,
-        placement,
-        name: "",
-    };
+    let child = Child::new;
     let parts = [
         Part {
             name: "Top",

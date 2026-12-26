@@ -19,7 +19,8 @@
 //! **Decided from geometry, in closed form.** It holds where all of these do (the pin's
 //! conditions, in its order):
 //! - the round is of one size (a constant ball, chord width or chamfer offsets) between two
-//!   planes along a straight edge, and `E` is a line: the rail is then a line, and `R` is its
+//!   planes along a straight edge, or a plane and the cylinder its other rail rolled onto, and
+//!   `E` is a line: the rail is then a line, and `R` is its
 //!   crossing with `E`'s line, the two lines' nearest points, which must meet within the
 //!   body's tolerance;
 //! - `R` lies past `W` along `E` by more than the tolerance;
@@ -134,7 +135,10 @@ pub(crate) fn turned_back(
     let blend = run.blend();
     if matches!(blend.size(), scx_surface::blend::Size::Law(_))
         || !matches!(blend.spine().single(), Some(Curve::Line(_)))
-        || !run.faces().iter().all(|&f| plane(f).is_some())
+        || !run
+            .faces()
+            .iter()
+            .all(|&f| plane(f).is_some() || rolls_on_cylinder(body, f))
     {
         return Ok(None);
     }
@@ -151,9 +155,19 @@ pub(crate) fn turned_back(
     Ok(None)
 }
 
+/// Whether `f` is a cylinder, the face a rail beside a plane rolled onto over a smooth edge (the
+/// first round of a corner, solidcore's `contact_beside_rolled_rail`, #38653). The run's own spine
+/// and rails are of the ball between the plane and this face: a spine that is one line runs along
+/// it, and the other rail's line is the contact there, which solidcore finds again from the two
+/// offset profiles.
+fn rolls_on_cylinder(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)))
+}
+
 /// The sine of the kernel's angle tolerance (the pin's `ANG_TOL_DEG`, 0.5 degrees), within
 /// which the end face runs on into the face beyond ([`end_face_runs_on`]).
-const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
+pub(crate) const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
 
 /// Row `PF1863` (the pin's `side_edgeuse_across_end_face_run_on`, `blend_corner/end.rs`, and
 /// its `end_face_run_on_rail_face`, `fillet_geom/p2.rs`, #23834): whether the end face `P` of
@@ -481,7 +495,7 @@ pub(crate) fn rolled_turned_back(
     let Some(onto) = run.faces().get(k).copied() else {
         return Ok(None);
     };
-    let Some(rb) = rolled_turns_back(body, rolled, run.sole(), onto, v) else {
+    let Some(rb) = rolled_turns_back(body, rolled, run.at_vertex(body, v), onto, v) else {
         return Ok(None);
     };
     let Some(t) =

@@ -166,6 +166,18 @@ pub(crate) struct RunOut {
     pub(crate) cut_together: bool,
     /// The strip this run-out takes for its two picks ([`crate::swallowed`]).
     pub(crate) strip: Option<Strip>,
+    /// Where the definition of a blend that takes no strip for two picks is read.
+    pub(crate) definition: Definition,
+}
+
+/// Where a blend's definition is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Definition {
+    /// Traced along its edge.
+    Traced,
+    /// Off its edge's line and its contact lines ([`RunOut::blend`]): a chamfer beside a flat it may
+    /// be wider than, where a trace's rail runs off the flat ([`crate::swallowed`], row `PF8849`).
+    Lines,
 }
 
 /// A strip whose two picks are one run-out on the corner of the faces past it.
@@ -200,7 +212,7 @@ struct Protected {
 /// `x × y` from the run-out's origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PickEnd {
-    end: f64,
+    pub(crate) end: f64,
     range: [f64; 2],
 }
 
@@ -634,6 +646,7 @@ fn laid(w: &Wedge, kind: Kind, sizes: [f64; 2]) -> Option<RunOut> {
         tolerance: 0.0,
         cut_together: false,
         strip: None,
+        definition: Definition::Traced,
     })
 }
 
@@ -810,9 +823,9 @@ impl RunOut {
         on.find(|(f, _)| **f == face).map(|(_, p)| p)
     }
 
-    /// The definition of the blend across a strip: between the two faces past it, along the line
-    /// where their planes meet, over the picks. It is the blend built, where the trace of either
-    /// pick would roll on the strip.
+    /// The definition of the blend on its own two faces' planes, along the line where they meet,
+    /// over the picks: across a strip, the faces past it, where the trace of either pick would
+    /// roll on the strip.
     fn blend(&self, body: &Brep, cx: &Cx<'_>) -> Option<Blend> {
         let along = self.x.cross(self.y);
         let line = |p: Point3| {
@@ -1708,6 +1721,9 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
 /// piece reaches an unpicked edge on the line beyond, the prism ends square at its pick's end on
 /// that side (the pin's `blend_running_out`, #34776). `None` where a step gives nothing, the
 /// prism so ended does not cover its pick, or an edge past a stop would not be left as it was.
+///
+/// The cut's tool is the prism where the piece is all the material in it ([`cutter`]), the piece
+/// where the prism holds others that stay.
 fn carried(
     out: &Brep,
     source: &Brep,
@@ -1715,15 +1731,16 @@ fn carried(
     p: &RunOut,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
-    let within = if p.concave {
-        backed(source, p, cx)?
+    let (within, mut prism) = if p.concave {
+        (backed(source, p, cx)?, None)
     } else {
         let Some(prism) = p.prism(cx)? else {
             return Ok(None);
         };
-        op(source, &prism, BooleanOp::Intersect, p.edge, cx)?.map(|d| d.body)
+        let met = op(source, &prism, BooleanOp::Intersect, p.edge, cx)?;
+        (met.map(|d| d.body), Some(prism))
     };
-    let Some(within) = within else {
+    let Some(mut within) = within else {
         return Ok(None);
     };
     let Some(mut piece) = piece_holding(&within, p.inside, p.edge, cx)? else {
@@ -1735,7 +1752,8 @@ fn carried(
         BooleanOp::Subtract
     };
     if !p.has_stops() {
-        return op(out, &piece, how, p.edge, cx);
+        let tool = cutter(prism.as_ref(), &within, &piece);
+        return op(out, tool, how, p.edge, cx);
     }
     let past = p.protected(body);
     let Some(span) = p.extent(&piece, &past, cx)? else {
@@ -1745,21 +1763,34 @@ fn carried(
         if !p.covers_pick(span) {
             return Ok(None);
         }
-        let Some(prism) = RunOut { span, ..*p }.prism(cx)? else {
+        let Some(short) = RunOut { span, ..*p }.prism(cx)? else {
             return Ok(None);
         };
-        let Some(limited) = op(&within, &prism, BooleanOp::Intersect, p.edge, cx)? else {
+        let Some(limited) = op(&within, &short, BooleanOp::Intersect, p.edge, cx)? else {
             return Ok(None);
         };
         let Some(held) = piece_holding(&limited.body, p.inside, p.edge, cx)? else {
             return Ok(None);
         };
         piece = held;
+        within = limited.body;
+        prism = prism.map(|_| short);
     }
-    let Some(done) = op(out, &piece, how, p.edge, cx)? else {
+    let tool = cutter(prism.as_ref(), &within, &piece);
+    let Some(done) = op(out, tool, how, p.edge, cx)? else {
         return Ok(None);
     };
     Ok(p.preserves(out, &done.body, &past).then_some(done))
+}
+
+/// What a cut takes away `piece` with, the piece of the material `within` the `prism`: the prism
+/// itself where that is its one solid, else the piece. The two take the same away, as every cut
+/// before this one only took material from the part the piece was read on. The piece lies flush on
+/// the part's own faces, though, and its rail a hair from another cut's on the same face is a
+/// section no Boolean can tell from that face's boundary (row `PF9472`: two chamfers whose planes
+/// cross a resolution under the flat they share); the prism passes clear through them.
+fn cutter<'a>(prism: Option<&'a Brep>, within: &Brep, piece: &'a Brep) -> &'a Brep {
+    prism.filter(|_| solids(within) == 1).unwrap_or(piece)
 }
 
 /// Whether `out` already holds the blend of `p`: an earlier pick's prism ran on across its edge
@@ -2130,7 +2161,7 @@ fn run_on(
     };
     let mut budget = cx.budget();
     let planned = if route == Route::Swallowed {
-        crate::swallowed::plan(body, kind, &each, &mut budget, cx)?
+        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, &mut budget, cx)?
     } else {
         plan(body, kind, &each, route, &mut budget, cx)?
     };
@@ -2167,7 +2198,7 @@ fn build(
                 // answered by the blend of the strip's other pick
                 continue;
             };
-            if p.strip.is_some() {
+            if p.strip.is_some() || p.definition == Definition::Lines {
                 let Some(blend) = p.blend(body, cx) else {
                     return Ok(None);
                 };

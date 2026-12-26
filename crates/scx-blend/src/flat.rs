@@ -37,10 +37,11 @@ use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Mm, Warning, WarningKind};
+use scx_boolean::{Repair, poles_stay, repaired};
+use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError,
-    Stage, UseGeom, VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, Stage,
+    UseGeom, VertexId,
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
@@ -56,10 +57,12 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_surface::certificate::{Analytic, Proof, on_analytic};
+use scx_surface::no_width::{WEIGHT_SPLITS, weight_halves};
 use scx_surface::{
     Aim, Definition, GapError, Plane, RecognizeKinds, Recognized, Surface, SurfaceError,
-    curve_surface_gap, recognize, recognize_kinds,
+    curve_surface_gap, normals_oppose, recognize, recognize_kinds,
 };
 
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
@@ -159,6 +162,187 @@ pub(crate) fn plane_bound(
         (Surface::Nurbs(_), Some(over)) => plane_bound_over(s, &over, acc, budget, stop),
         _ => Ok(None),
     }
+}
+
+/// Whether the net of `face` is proved within `acc` of `plane` and on its side over the whole face
+/// ([`cover`]): the bounds of [`recognize_kinds`], read against this plane as stored, for one that is not
+/// the plane they gave. `false` where either is not proved, and for a face on no net.
+///
+/// The box is cut at the ends of the net's domain, and a face that runs on past one, by a rounding of its
+/// loops or by more, lies on the end span continued there. Both bounds are read on that strip too
+/// ([`strips`]; t2's review 1296N).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn holds_net(
+    body: &Brep,
+    face: FaceId,
+    plane: &Plane,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(false);
+    };
+    let s = f.surface();
+    let (Some(over), Surface::Nurbs(n)) = (cover(f), s) else {
+        return Ok(false);
+    };
+    let Some((reach, strips)) = strips(f, &over) else {
+        return Ok(false);
+    };
+    let surface = Surface::Plane(*plane);
+    let near = near_continued(s, &reach, !strips.is_empty(), &surface, acc, budget, stop)?;
+    if !near {
+        return Ok(false);
+    }
+    // no strip beside an end is left out (a `within` of zero), nor anything owed
+    let side = match normals_oppose(&surface, s, &over, Length::ZERO, budget, stop) {
+        Ok(side) => side.is_some_and(|x| !x.opposed && x.owed.is_empty() && x.short.is_none()),
+        Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => false,
+    };
+    if !side {
+        return Ok(false);
+    }
+    let z = plane.frame().z().as_vec();
+    for strip in &strips {
+        if !faces_along(n, *strip, z, WEIGHT_SPLITS, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the net `s` is proved within `acc` of the plane `on` over `reach`: past the ends of its domain
+/// where `continued`, on the end spans' own continuation, whose rounding ([`NurbsSurface::extended_within`])
+/// is counted.
+fn near_continued(
+    s: &Surface,
+    reach: &Extent2d,
+    continued: bool,
+    on: &Surface,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let (Surface::Nurbs(n), Some(kind)) = (s, Analytic::of(on)) else {
+        return Ok(false);
+    };
+    let (whole, by) = if continued {
+        // a direction that repeats is not continued: a face past its cut lies on another copy
+        let d = n.domain();
+        let to = |axis, have: Extent1d, e: Extent1d| match n.period(axis) {
+            Some(_) => have,
+            None => have.union(e),
+        };
+        let to = Extent2d::from_intervals(
+            to(ParamAxis::U, d.x_interval(), reach.x_interval()),
+            to(ParamAxis::V, d.y_interval(), reach.y_interval()),
+        );
+        match n.extended_within(to) {
+            Ok((whole, Some(by))) => (Surface::Nurbs(Arc::new(whole)), by),
+            Ok((_, None)) | Err(_) => return Ok(false),
+        }
+    } else {
+        (s.clone(), 0.0)
+    };
+    let Ok(Surface::Nurbs(net)) = whole.restrict(*reach) else {
+        return Ok(false);
+    };
+    match on_analytic(&net, &kind, acc, budget, stop) {
+        Ok(Proof::Proved { bound }) => {
+            Ok((Ivl::from(bound.mm()) + Ivl::from(by)).hi <= acc.length().mm())
+        }
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Ok(_) | Err(_) => Ok(false),
+    }
+}
+
+/// `over`, the box of `f` cut at the ends of its surface's domain ([`cover`]), carried on past each end
+/// that a use of the face is not proved to stay within ([`scx_brep::UseGeom::stays`]), as far as the
+/// loops' enclosures reach; and the strips past those ends, `u` and `v` each. `None` where a loop has no
+/// finite enclosure.
+fn strips(f: Face<'_>, over: &Extent2d) -> Option<(Extent2d, Vec<[Ivl; 2]>)> {
+    let domain = f.surface().domain();
+    let mut hull = [(f64::INFINITY, f64::NEG_INFINITY); 2];
+    for u in f.uses() {
+        let p = match u.geom() {
+            UseGeom::Point(p) => [Ivl::from(p.x), Ivl::from(p.y)],
+            UseGeom::Pcurve { curve, interval } => {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                [p.x, p.y]
+            }
+        };
+        for ((lo, hi), p) in hull.iter_mut().zip(p) {
+            if !(p.lo.is_finite() && p.hi.is_finite()) {
+                return None;
+            }
+            (*lo, *hi) = (lo.min(p.lo), hi.max(p.hi));
+        }
+    }
+    let [hu, hv] = hull;
+    let side = |axis, d: ParamDomain, (lo, hi): (f64, f64), (from, to): (f64, f64)| {
+        let ParamDomain::Bounded(d) = d else {
+            return ((lo, hi), [None; 2]);
+        };
+        let stays = |end: f64, above| f.uses().all(|u| u.geom().stays(axis, end, above));
+        let before = (from < d.min() && !stays(d.min(), true)).then(|| Ivl::new(from, d.min()));
+        let after = (to > d.max() && !stays(d.max(), false)).then(|| Ivl::new(d.max(), to));
+        let reach = (before.map_or(lo, |s| s.lo), after.map_or(hi, |s| s.hi));
+        (reach, [before, after])
+    };
+    let ((u0, u1), us) = side(ParamAxis::U, domain.u, (over.x_min(), over.x_max()), hu);
+    let ((v0, v1), vs) = side(ParamAxis::V, domain.v, (over.y_min(), over.y_max()), hv);
+    let reach = Extent2d::from_bounds(u0, v0, u1, v1)?;
+    let (u, v) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
+    let along_v = us.into_iter().flatten().map(|s| [s, v]);
+    let along_u = vs.into_iter().flatten().map(|s| [u, s]);
+    Some((reach, along_v.chain(along_u).collect()))
+}
+
+/// Whether the natural normal (`S_u x S_v`) of `n`, its end spans continued past its domain, is proved on
+/// the side of `z` all over `b`. A box the enclosure does not settle is halved, `splits` times at most.
+fn faces_along(
+    n: &NurbsSurface<3>,
+    b: [Ivl; 2],
+    z: Vec3,
+    splits: u32,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    if stop.check().is_err() {
+        return Err(Halt::Stopped);
+    }
+    budget.charge(1).map_err(Halt::Exhausted)?;
+    let jet = n.partials_over_continued::<1>(b, 0, About::Middle).ok();
+    let along = jet.and_then(|jet| {
+        let vec = |[x, y, z]: [Ivl; 3]| Vec3::new(x, y, z);
+        let (u, v) = (vec(jet.get(1, 0)?), vec(jet.get(0, 1)?));
+        let z = Vec3::new(Ivl::from(z.x), Ivl::from(z.y), Ivl::from(z.z));
+        Some(u.cross(v).dot(z).lo > 0.0)
+    });
+    if along == Some(true) {
+        return Ok(true);
+    }
+    let Some(left) = splits.checked_sub(1) else {
+        return Ok(false);
+    };
+    let d = n.domain();
+    let whole = [
+        Ivl::new(d.x_min(), d.x_max()),
+        Ivl::new(d.y_min(), d.y_max()),
+    ];
+    for half in weight_halves(b, whole) {
+        if !faces_along(n, half, z, left, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The unit natural normal (`S_u x S_v`) of the plane `face`'s surface is exactly, over the face
@@ -602,80 +786,11 @@ fn named(
     }
 }
 
-/// A net taken for the sphere it is with its rounded poles made points ([`repaired`]), mm.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Repair {
-    /// How far at most that moved the net.
-    pub by: f64,
-    /// How far at most the sphere is from the stored net, `by` included.
-    pub within: f64,
-}
+/// The kinds a wall is put on beside a rim that stays on its faces ([`Flats::wall`]).
+const UP_TO_CYLINDER: RecognizeKinds = RecognizeKinds::UpToCylinder;
 
-/// A cylinder or sphere a face is put on, and the repair of its net where it was taken for one.
+/// A cylinder, sphere or cone a face is put on, and the repair of its net where it was taken for one.
 type Wall = (Surface, Option<Repair>);
-
-/// Whether the net of `f` may be put on the sphere `r` names though its side is owed beside a pole
-/// ([`Owed::RoundedPole`] alone, row `PF7505`): with its rounded poles made points it is proved to take the
-/// sphere's side over all of `over` ([`scx_surface::repaired_side`]), the sphere is within `acc` of the net and
-/// that repair together, and each pole is a collapsed edge of the face, the face having no other.
-/// The net's own debt stands; the edit that takes it says the net was repaired ([`Repair`]). `None` where
-/// any of it is not so.
-fn repaired(
-    f: Face<'_>,
-    r: &Recognized,
-    over: &Extent2d,
-    acc: Accuracy,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Repair>, Halt> {
-    if r.owed != [Owed::RoundedPole] || !matches!(r.surface, Surface::Sphere(_)) {
-        return Ok(None);
-    }
-    let side = match scx_surface::repaired_side(&r.surface, f.surface(), over, budget, stop) {
-        Ok(Some(side)) => side,
-        Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
-        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
-        Ok(None) | Err(_) => return Ok(None),
-    };
-    let tol = acc.length().mm();
-    let ends: Vec<Point3> = f
-        .uses()
-        .map(scx_brep::Use::edge)
-        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
-        .map(|e| e.start().point())
-        .collect();
-    let poles: Vec<Point3> = side.poles.iter().map(|p| p.point).collect();
-    let near = |a: &Point3, on: &[Point3]| on.iter().any(|b| (*a - *b).length() <= tol);
-    let within = (r.deviation.mm() + side.by.mm()).next_up();
-    let holds = !side.opposed
-        && within <= tol
-        && ends.len() == poles.len()
-        && ends.iter().all(|p| near(p, &poles))
-        && poles.iter().all(|p| near(p, &ends));
-    Ok(holds.then_some(Repair {
-        by: side.by.mm(),
-        within,
-    }))
-}
-
-/// Whether every pole of `f` (its collapsed edges) is within `tol` of a pole of the sphere `s`:
-/// [`turned_to`] turns the axis through the first alone.
-fn poles_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
-    let Surface::Sphere(b) = s else {
-        return true;
-    };
-    let (o, z) = (
-        b.frame().origin(),
-        Vec3::from(b.frame().z()) * b.radius().mm(),
-    );
-    f.uses()
-        .map(scx_brep::Use::edge)
-        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
-        .all(|e| {
-            let d = e.start().point() - o;
-            (d - z).length().min((d + z).length()) <= tol
-        })
-}
 
 /// What a face's surface is proved to be over a region ([`flatness_reaching`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1056,7 +1171,8 @@ impl Flats {
         Ok(surfaces(with))
     }
 
-    /// The cylinder or sphere the NURBS face `face` is put on (row `PF7233`): proved within the
+    /// The surface of `kinds` the NURBS face `face` is put on, a cylinder, a sphere or a cone (rows
+    /// `PF7233` and `PF8857`): proved within the
     /// approximation tolerance of one over the whole face ([`cover`]; [`scx_surface::recognize`]'s
     /// certificate, its side proved all over as [`sided`] asks, or a sphere's with the net's rounded
     /// poles made points: [`repaired`]), its frame turned to the face's own seam and pole
@@ -1069,6 +1185,7 @@ impl Flats {
     fn wall(
         body: &Brep,
         face: FaceId,
+        kinds: RecognizeKinds,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<Wall>, InsertError> {
@@ -1084,18 +1201,25 @@ impl Flats {
         let (Some(over), Some(acc)) = (cover(f), Accuracy::new(res)) else {
             return Ok(None);
         };
-        let kinds = RecognizeKinds::UpToCylinder;
         let Some(r) = named(f.surface(), &over, acc, kinds, budget, cx.stop)? else {
             return Ok(None);
         };
-        if !matches!(r.surface, Surface::Cylinder(_) | Surface::Sphere(_)) {
+        if !matches!(
+            r.surface,
+            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_)
+        ) {
             return Ok(None);
         }
         // a sphere whose only debt is a rounded pole is taken for the net repaired, never as proved
         let repair = if r.owed.is_empty() && r.side_reaches_ends() {
             None
         } else {
-            match repaired(f, &r, &over, acc, budget, cx.stop)? {
+            let made = match repaired(f, &r, &over, acc, budget, cx.stop) {
+                Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e).into()),
+                Err(_) => return Err(Halt::Stopped.into()),
+                Ok(made) => made,
+            };
+            match made {
                 Some(repair) => Some(repair),
                 None => return Ok(None),
             }
@@ -1244,7 +1368,7 @@ fn stated_again(
 /// Whether `r` states that its edge lies on its faces' surfaces exactly: a zero measured, given,
 /// or certified against them. Not an unproven one, whose missing proof would be lost with it, or
 /// a certificate of another claim.
-fn exact_on_its_faces(r: &Recorded) -> bool {
+pub(crate) fn exact_on_its_faces(r: &Recorded) -> bool {
     r.stated() == Some(Accuracy::ZERO)
         && match r.basis {
             Basis::Measured | Basis::Stated => true,
@@ -1259,7 +1383,7 @@ fn exact_on_its_faces(r: &Recorded) -> bool {
         }
 }
 
-/// The cylinder or sphere `s`, the same points, its frame turned so its seam is the seam edge
+/// The cylinder, sphere or cone `s`, the same points, its frame turned so its seam is the seam edge
 /// `face` has (used by it twice) and, on a sphere, its axis runs through the pole the face has
 /// (its collapsed edge): a net's recognized frame starts anywhere round its axis, and a face
 /// put on it would cross that seam away from its own edge. As it is where the face has none.
@@ -1268,6 +1392,7 @@ fn turned_to(body: &Brep, face: FaceId, s: &Surface) -> Option<Surface> {
     let (frame, radius) = match s {
         Surface::Cylinder(c) => (c.frame(), c.radius()),
         Surface::Sphere(b) => (b.frame(), b.radius()),
+        Surface::Cone(c) => (c.frame(), c.radius()),
         _ => return None,
     };
     let origin = frame.origin();
@@ -1311,6 +1436,9 @@ fn turned_to(body: &Brep, face: FaceId, s: &Surface) -> Option<Surface> {
         Surface::Sphere(b) => scx_surface::Sphere::new(turned, radius, b.sense())
             .ok()
             .map(Surface::Sphere),
+        Surface::Cone(c) => scx_surface::Cone::new(turned, radius, c.half_angle(), c.sense())
+            .ok()
+            .map(Surface::Cone),
         _ => None,
     }
 }
@@ -1398,7 +1526,7 @@ pub(crate) fn ends_on_openings(
         let (&[wall], 2) = (across.as_slice(), own.len()) else {
             continue;
         };
-        let Some((s, None)) = Flats::wall(body, wall, budget, cx)? else {
+        let Some((s, None)) = Flats::wall(body, wall, UP_TO_CYLINDER, budget, cx)? else {
             continue;
         };
         if !part_outside(body, wall, &s, v) {
@@ -1467,7 +1595,7 @@ impl OnOpening {
             }
             return Ok(stays);
         }
-        match Flats::wall(body, face, budget, cx)? {
+        match Flats::wall(body, face, UP_TO_CYLINDER, budget, cx)? {
             Some((s @ Surface::Cylinder(_), None)) => {
                 self.0.insert(face, s);
                 Ok(true)
@@ -1569,16 +1697,10 @@ pub(crate) struct CornerFlats {
 }
 
 impl CornerFlats {
-    /// Notes each repair the edit made ([`WarningKind::PolesMadePoints`]).
+    /// Notes each repair the edit made ([`scx_brep::op::WarningKind::PolesMadePoints`]).
     pub(crate) fn note_repairs(&self, cx: &mut Cx<'_>) {
         for (face, r) in &self.repairs {
-            cx.scratch.note_warning(Warning {
-                entity: Entity::Face(*face),
-                kind: WarningKind::PolesMadePoints {
-                    by: Mm::new(r.by),
-                    within: Mm::new(r.within),
-                },
-            });
+            cx.scratch.note_warning(r.warning(*face));
         }
     }
 }
@@ -1631,7 +1753,7 @@ pub(crate) fn corner_flats<R>(
         if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
-                && let Some(s) = Flats::wall(body, shared, budget, cx)?
+                && let Some(s) = Flats::wall(body, shared, UP_TO_CYLINDER, budget, cx)?
             {
                 walls.insert(shared, s);
                 edges.extend(corner.blended());
@@ -1696,7 +1818,7 @@ pub(crate) fn corner_flats<R>(
         budget.charge(1)?;
         match body.face(face).map(Face::surface) {
             Some(Surface::Nurbs(_)) => {
-                if let Some(s) = Flats::wall(body, face, budget, cx)? {
+                if let Some(s) = Flats::wall(body, face, RecognizeKinds::UpToCone, budget, cx)? {
                     curved = true;
                     on_rim.insert(face, s);
                 } else if flats.plane(body, face, 0, budget, cx)?.is_none() {
@@ -1721,7 +1843,7 @@ pub(crate) fn corner_flats<R>(
         for face in faces_at_ends(body, &edges) {
             if !with.contains_key(&face)
                 && !walls.contains_key(&face)
-                && let Some(s) = Flats::wall(body, face, budget, cx)?
+                && let Some(s) = Flats::wall(body, face, UP_TO_CYLINDER, budget, cx)?
             {
                 walls.insert(face, s);
             }
@@ -2133,7 +2255,7 @@ fn on_its_faces(e: Edge<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> boo
 }
 
 /// Whether the line, circle or ellipse `curve`, over `over`, is proved within `tol` of the plane,
-/// a line or circle of the cylinder, or a circle of the sphere `s`, all along (row `PF7233`): the upper end of the certified
+/// a line or circle of the cylinder or cone, or a circle of the sphere `s`, all along (row `PF7233`): the upper end of the certified
 /// gap ([`curve_surface_gap`]) is. A distance read in plain floating point can cancel to zero
 /// beside a far axis (row PF8011, t2 1263B). `false` for any other pair, and where the gap is
 /// not settled within `tol`, the budget's end and a stop included.
@@ -2152,8 +2274,10 @@ fn stays_on(
         (
             Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_),
             Surface::Plane(_)
-        ) | (Curve::Line(_) | Curve::Circle(_), Surface::Cylinder(_))
-            | (Curve::Circle(_), Surface::Sphere(_))
+        ) | (
+            Curve::Line(_) | Curve::Circle(_),
+            Surface::Cylinder(_) | Surface::Cone(_)
+        ) | (Curve::Circle(_), Surface::Sphere(_))
     );
     reads
         && match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {

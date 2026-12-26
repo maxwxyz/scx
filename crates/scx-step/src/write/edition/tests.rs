@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The edition a file is taken in, and what goes with a record it does not hold. Edition 1 holds
-//! every PMI record there is, so the tests say themselves which edition a record needs, and run
+//! every PMI record these tests have, so they say themselves which edition a record needs, and run
 //! the whole write with that ([`write_with`]).
 
 use std::collections::BTreeMap;
@@ -13,12 +13,14 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 
+use super::super::composite::Composite;
+use super::super::nets::Given;
 use super::super::pmi::{First, first as real};
 use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Written, write_with};
 use super::{Element, Need};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Location, Measured, On, Pmi, Record, Size,
-    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
 };
 
 use Ap242Edition::{Fourth, Second, Third};
@@ -32,11 +34,7 @@ fn block() -> Brep {
 }
 
 fn to(letters: &[&str]) -> Compartment {
-    let one = |l: &&str| DatumRef {
-        letters: (*l).into(),
-        material: None,
-    };
-    Compartment(letters.iter().map(one).collect())
+    Compartment(letters.iter().map(|l| DatumRef::new(*l)).collect())
 }
 
 /// PMI on the block's faces in which every kind of record has another that rests on it: a
@@ -57,11 +55,8 @@ fn pmi(b: &Brep) -> Pmi<On> {
         items: faces[k].clone(),
     };
     let dimension = |measured, value, datum: Option<&str>| Dimension {
-        measured,
-        value,
-        limits: None,
-        qualifier: None,
         datum: datum.map(Into::into),
+        ..Dimension::new(measured, value)
     };
     let target = |id: &str, shape| Target {
         datum: "A".into(),
@@ -74,14 +69,10 @@ fn pmi(b: &Brep) -> Pmi<On> {
         },
     };
     let frame = |kind, name: &str, datums, lower| Tolerance {
-        kind,
         name: name.into(),
-        value_mm: 0.1,
-        zone: Zone::Width,
-        material: None,
         datums,
-        items: faces[3].clone(),
         lower,
+        ..Tolerance::new(kind, 0.1, faces[3].clone())
     };
     let lower = frame(ToleranceKind::Position, "F1.1", vec![to(&["A"])], vec![]);
     let upper = vec![to(&["A"]), to(&["B"])];
@@ -127,6 +118,7 @@ fn pmi(b: &Brep) -> Pmi<On> {
                 vec![],
             ),
         ],
+        ..Pmi::default()
     }
 }
 
@@ -138,7 +130,17 @@ fn written(
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    write_with(parts, 0, &BTreeMap::new(), opts, first, &mut cx).map_err(Box::new)
+    write_with(
+        parts,
+        0,
+        &BTreeMap::new(),
+        &Composite::default(),
+        opts,
+        &Given::default(),
+        first,
+        &mut cx,
+    )
+    .map_err(Box::new)
 }
 
 fn part(b: &Brep, pmi: Pmi<On>) -> [Part<'_>; 1] {
@@ -194,11 +196,12 @@ fn without(pmi: &Pmi<On>, omitted: &[(usize, Omitted)]) -> Pmi<On> {
             .any(|(_, o)| matches!(o, Omitted::Pmi { record, .. } if *record == r))
     };
     Pmi {
-        standard: pmi.standard,
+        standard: pmi.standard.clone(),
         datums: keep(&pmi.datums, |k| gone(Record::Datum(k))),
         dimensions: keep(&pmi.dimensions, |k| gone(Record::Dimension(k))),
         tolerances: keep(&pmi.tolerances, |k| gone(Record::Tolerance(k))),
         targets: keep(&pmi.targets, |k| gone(Record::Target(k))),
+        ..Pmi::default()
     }
 }
 
@@ -358,7 +361,7 @@ fn the_strict_option_refuses_for_an_edition_too() {
     let lowest = WriteOptions::default().refusing_unwritable();
     assert_eq!(written(&parts, &lowest, &first).unwrap().edition, Third);
 
-    parts[0].pmi.dimensions[1].value = 0.0;
+    parts[0].pmi.dimensions[1].value = Some(0.0);
     let error = written(&parts, &strict(Second), &first).unwrap_err();
     let cause = PmiCause::NotALength { value: 0.0 };
     assert_eq!(*error, refused(Record::Dimension(1), cause));
@@ -371,7 +374,7 @@ fn what_does_not_write_and_what_the_edition_does_not_hold_are_one_list() {
     let b = block();
     let mut whole = pmi(&b);
     whole.targets[0].id = String::new();
-    whole.dimensions[1].value = 0.0;
+    whole.dimensions[1].value = Some(0.0);
     let first = |_: &Pmi<On>, r| if r == Record::Datum(1) { Third } else { Second };
     let lost = |letters: &str| PmiCause::DatumLeftOut {
         letters: letters.into(),

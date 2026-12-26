@@ -129,9 +129,14 @@
 //! they go out past the footprint, what the deletion of the cut filled is taken away as well.
 //! A bore that crosses the corner, its walls the same stored ones at a mouth in the edge's other face,
 //! goes on along its own axis instead, one prism for both mouths, whichever of them the band reaches
-//! ([`across_corner`], row `PF8843`); one whose walls are not straight, or that reaches the fill
+//! ([`across_corner`], row `PF8843`), and so does one whose other mouth is in a tube's end or anywhere else on its
+//! line, facing it ([`opposite`], row `PF8899`); one whose walls are not straight, or that reaches the fill
 //! at a mouth it leans to with a wall that stays a spline, is refused,
 //! [`KeepError::BoreNotCarried`].
+//! A cut whose mouth lies whole in the prism of one in the edge's other face is opened by that one and has no
+//! prism of its own (row `PF8696`: a hole through the floor under a leaning wall that nicks the wall too).
+//! A boss's own bores, in its top, go on up through a fill that covers the boss in the same way
+//! (row `PF8695`), and may run on through the body.
 //! A cut whose support is curved, or whose rim is no line of segments, is refused as
 //! [`KeepError::SealedCut`], naming the cut and the asked edge: a closed cavity is not the kept
 //! feature. A boss astride the contact line is kept as one inside the strip.
@@ -148,7 +153,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
@@ -164,13 +169,13 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
-use crate::insert::{blend_step, reported};
+use crate::insert::{reported, step_within};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
@@ -245,6 +250,16 @@ pub enum KeepError {
         /// The boss's faces at its foot.
         sides: Vec<FaceId>,
     },
+    /// Whether a cut's mouth lies in the prism of a cut in the other face of the asked edge is not
+    /// told (row PF8696), so neither is whether that prism opens it.
+    MouthNotTold {
+        /// The cut's support.
+        support: FaceId,
+        /// The other cut's.
+        other: FaceId,
+        /// Why the plane Boolean of the two does not answer.
+        why: RegionBooleanError,
+    },
     /// The trace's planes, square to the picked edge, no longer cut the band one to one at the
     /// edge's tight ends: the shape goes on, the trace does not. A rim that is one edge is traced on
     /// its balls' centre ellipse there (row PF7256), so this is a rim still in several. It names no
@@ -253,6 +268,27 @@ pub enum KeepError {
         /// The first picked edge of the rim.
         edge: scx_brep::EdgeId,
     },
+    /// Another face of the same solid is not proved clear of what the band of a flat end's own rim
+    /// takes (row PF8677): the cut, run on past the band's feet, could take the material there too.
+    Beside {
+        /// That face.
+        face: FaceId,
+    },
+    /// The blend of a circular rim would leave a gap under a boss that overhangs it, which
+    /// [`crate::WallFoot::Stop`] never does (row PF9317; PF9334 is to build it filled).
+    GapUnder {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The picked rim.
+        edge: scx_brep::EdgeId,
+        /// The boss's wall over the gap, where one that stands on `support` is told.
+        over: Option<FaceId>,
+    },
+    /// The body's other solids were not set aside from the one the picks are on (row PF8677).
+    Others(ErrorKind),
+    /// Something of the body stands in the way of the cuts at a flat end, and a sheet, a wire or a
+    /// vertex in space is in the body, which is not set aside as a solid is (row PF8677).
+    Loose,
 }
 
 impl KeepError {
@@ -267,7 +303,12 @@ impl KeepError {
             Self::OtherRound { .. }
             | Self::BoreNotCarried { .. }
             | Self::SidesNotTold { .. }
-            | Self::Planes { .. } => ErrorKind::Unsupported,
+            | Self::MouthNotTold { .. }
+            | Self::Planes { .. }
+            | Self::Beside { .. }
+            | Self::GapUnder { .. }
+            | Self::Loose => ErrorKind::Unsupported,
+            Self::Others(kind) => *kind,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
             Self::Unbounded { why: Some(e), .. } => e.kind(),
             Self::Unbounded { why: None, .. } => ErrorKind::Defect,
@@ -297,10 +338,32 @@ impl core::fmt::Display for KeepError {
                 "a bore across the corner does not run straight from its mouth in one face of the \
                  edge to its mouth in the other"
             ),
+            Self::MouthNotTold { why, .. } => write!(
+                f,
+                "whether a cut's mouth opens into another cut's is not told: {why}"
+            ),
             Self::Planes { .. } => write!(
                 f,
                 "the band is traced on planes square to the edge, which do not cut it one to one \
                  at the edge's tight ends"
+            ),
+            Self::Beside { .. } => write!(
+                f,
+                "another face of the solid stands in or beside what the band of the flat's own rim \
+                 takes"
+            ),
+            Self::GapUnder { .. } => write!(
+                f,
+                "a boss hangs over the blend of the rim, which would leave a gap under it"
+            ),
+            Self::Loose => write!(
+                f,
+                "something stands in the way of the cuts at the flat end, and the body has a sheet, \
+                 a wire or a loose vertex, which is not set aside for them"
+            ),
+            Self::Others(_) => write!(
+                f,
+                "the body's other solids are not set aside from the picked one"
             ),
             Self::Unbounded { why: Some(e), .. } => {
                 write!(f, "what a kept feature reaches is not read: {e}")
@@ -338,6 +401,11 @@ struct Feature {
     column: Option<Column>,
     /// A cut in a concave round's band: its walls continued through the fill.
     through: Option<Through>,
+    /// The cuts in a boss's own faces, for a boss in a concave round's band ([`bores`]): none of
+    /// their faces is in `faces`.
+    bores: Vec<Feature>,
+    /// Whether it is a cut that runs on through the body to other mouths.
+    open: bool,
 }
 
 /// A cut in a concave round's band: one that runs on through the body (a hole whose faces, from
@@ -360,9 +428,11 @@ struct Through {
     crossing: Option<Crossing>,
     /// The cosine of the prism's lean from the support's normal.
     square: f64,
-    /// The cut, by its place in [`Kept`], whose prism opens this one too: a bore's other mouth
-    /// ([`pair_mouths`]). It has none of its own: that prism runs on through what this cut's
-    /// deletion filled.
+    /// The face the rounds over it roll on: its support, or the one its boss stands on.
+    base: FaceId,
+    /// The cut, by its place in [`Kept`], whose prism opens this one too, so it has none of its own: a
+    /// bore's other mouth ([`pair_mouths`]), which that prism runs on through, or a mouth that
+    /// lies whole in it ([`open_into_others`], row PF8696).
     opened: Option<usize>,
 }
 
@@ -375,8 +445,11 @@ struct Crossing {
     mouth: scx_brep::EdgeId,
     /// The first rim edge of the other.
     other: scx_brep::EdgeId,
-    /// The edge's other face.
+    /// The edge's other face, or the one that mouth is in.
     face: FaceId,
+    /// Whether the other mouth is told. Where it is not (a countersink's rim), `other` is `mouth` itself and only a wider
+    /// prism along `run` opens the bore ([`open_into_others`]); it is refused where there is none (row PF8899).
+    told: bool,
 }
 
 /// A boss's column: what of the body stands in it is put back on the round.
@@ -415,6 +488,9 @@ struct Slopes {
 /// The features `asks` keep on `body` (module docs), decided before the blend.
 pub(crate) struct Kept {
     features: Vec<Feature>,
+    /// The rims whose ball stands still on the bar's axis inside the foot of a boss that goes round
+    /// the axis: that foot is a far edge the round rolls past ([`goes_round`], row `PF9074`).
+    past: Vec<scx_brep::EdgeId>,
 }
 
 /// [`Kept`] for `asks` on `body`, `None` where no feature lies whole in a band of an asked
@@ -436,6 +512,9 @@ pub(crate) fn ahead(
     let zone = body.resolution().zone().mm();
     let mut features: Vec<Feature> = Vec::new();
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
+    // the edge whose band each feature was found in
+    let mut of_edge: Vec<scx_brep::EdgeId> = Vec::new();
+    let mut past: Vec<scx_brep::EdgeId> = Vec::new();
     let mut budget = cx.budget();
     for ask in asks {
         for &edge in &ask.edges {
@@ -549,13 +628,34 @@ pub(crate) fn ahead(
             let contact = match read {
                 Ok(read) => {
                     retried = retried.or(read.retried);
-                    let Some(c) = read.value else {
-                        continue;
-                    };
-                    c
+                    read.value
                 }
                 Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(_) => return Err(InsertError::Stopped),
+            };
+            // no station: a ball as wide as the bar it goes round (row PF9074)
+            let feet = match &contact {
+                Some(c) => c
+                    .station
+                    .feet()
+                    .first()
+                    .copied()
+                    .zip(c.station.feet().get(1).copied())
+                    .map(|(p, q)| (c.faces, [p, q])),
+                None if bend == Bend::Convex => still_feet(
+                    body,
+                    edge,
+                    along,
+                    [(fa.face, &sa), (fb.face, &sb)],
+                    &ask.size,
+                    curve.point(interval.min()),
+                    cx.doc.resolution().approx().mm(),
+                )
+                .map(|feet| ([fa.face, fb.face], feet)),
+                None => None,
+            };
+            let Some((faces, feet)) = feet else {
+                continue;
             };
             let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
             // a law's band narrows and widens with it. On a plane along a straight
@@ -567,16 +667,14 @@ pub(crate) fn ahead(
                 Size::Law(l) => Some(l),
                 _ => None,
             };
-            let strip = match (law, along) {
-                (Some(l), Along::Line(dir)) => {
-                    LawWidth::of(l, edge, e.ends(), curve, *interval, dir, &contact, a)
+            let strip = match (law, along, &contact) {
+                (Some(l), Along::Line(dir), Some(contact)) => {
+                    LawWidth::of(l, edge, e.ends(), curve, *interval, dir, contact, a)
                 }
                 _ => None,
             };
-            for (k, &support) in contact.faces.iter().enumerate() {
-                let Some(&foot) = contact.station.feet().get(k) else {
-                    continue;
-                };
+            for (support, foot) in faces.into_iter().zip(feet) {
+                let foot_at = foot;
                 let Some(face) = body.face(support) else {
                     continue;
                 };
@@ -609,7 +707,7 @@ pub(crate) fn ahead(
                         Some(band)
                     }
                 };
-                for l in face.loops() {
+                for (at, l) in face.loops().enumerate() {
                     if l.uses().any(|u| asked.contains(&u.edge().id())) {
                         continue;
                     }
@@ -709,6 +807,29 @@ pub(crate) fn ahead(
                     let Some(footbox) = loop_box(l).filter(|_| whole || touches || astride) else {
                         continue;
                     };
+                    // a footprint is an inner loop: the face's outline round a hole whose rim is
+                    // asked is none, however far past it the blend goes (row PF9278)
+                    let record = face.record().loops.get(at);
+                    if normal.is_some()
+                        && record.and_then(|x| x.is_outer(face.surface())) == Some(true)
+                    {
+                        continue;
+                    }
+                    // a loop round a rim's axis holds the blend's whole contact circle, and the
+                    // flat the blend would leave with it (row PF9205). A concave rim's ball rests
+                    // on that loop, which shapes the round and is no feature of it. Under a ball
+                    // as wide as the bar the band is the whole flat (row PF9074): nothing is left
+                    // there for a loop to hold
+                    let point = matches!(band, Band::Ring { radii, .. } if !radii[0].is_finite());
+                    let about = match along {
+                        Along::Ring { centre, .. } if normal.is_some() && !point => {
+                            goes_round(&face, at, centre, zone, &mut budget, cx)?
+                        }
+                        _ => false,
+                    };
+                    if about && concave {
+                        continue;
+                    }
                     let planar = match normal {
                         Some(normal) => {
                             let (at, x_dir) = band.frame_at();
@@ -720,7 +841,7 @@ pub(crate) fn ahead(
                         None => None,
                     };
                     let foot = (planar, footbox);
-                    let Some(feature) = feature(
+                    let Some(mut feature) = feature(
                         body,
                         support,
                         &rim,
@@ -733,6 +854,13 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
+                    // so a blind hole alone is kept there. A boss stops the blend at its foot, or
+                    // lets it roll past, as [`crate::EdgeOverflow`] says (Brett D134 to D136), and
+                    // the insert carries the blend over a through bore's walls: neither is a
+                    // feature of the band
+                    if about && (feature.column.is_some() || feature.open) {
+                        continue;
+                    }
                     // astride a convex round a cut takes the blend as it is (the same body
                     // either way), and so does what neither a column nor a prism keeps
                     let kept = feature.column.is_some() || (concave && feature.through.is_some());
@@ -757,11 +885,16 @@ pub(crate) fn ahead(
                     // goes up through the fill, whichever was asked first: its prism opens the
                     // round that takes away too, its void not the fill (row PF8643)
                     if feature.through.is_some() {
-                        features.retain(|k| {
+                        let stays = |k: &Feature| {
                             k.column.is_some()
                                 || k.through.is_some()
                                 || !k.faces.iter().any(|f| feature.faces.contains(f))
-                        });
+                        };
+                        (features, of_edge) = features
+                            .into_iter()
+                            .zip(of_edge)
+                            .filter(|(k, _)| stays(k))
+                            .unzip();
                         for f in &feature.faces {
                             taken.remove(f);
                         }
@@ -769,20 +902,209 @@ pub(crate) fn ahead(
                             taken.extend(k.faces.iter().copied());
                         }
                     }
-                    if feature.faces.iter().any(|f| taken.contains(f)) {
+                    let bores = std::mem::take(&mut feature.bores);
+                    let all = || core::iter::once(&feature).chain(&bores);
+                    if all().any(|f| f.faces.iter().any(|f| taken.contains(f))) {
+                        // not kept, so nothing would open it: refused as it is
+                        all().try_for_each(carried_or_refused)?;
                         continue;
                     }
-                    taken.extend(feature.faces.iter().copied());
+                    taken.extend(all().flat_map(|f| f.faces.iter().copied()));
+                    of_edge.extend(all().map(|_| edge));
+                    if contact.is_none()
+                        && feature.column.is_some()
+                        && goes_round(&face, at, foot_at, zone, &mut budget, cx)?
+                    {
+                        past.push(edge);
+                    }
                     features.push(feature);
+                    features.extend(bores);
                 }
             }
         }
     }
     pair_mouths(&mut features);
+    open_into_others(&mut features, &of_edge, body.resolution(), &mut budget, cx)?;
+    features.iter().try_for_each(carried_or_refused)?;
     Ok(Retried {
-        value: (!features.is_empty()).then_some(Kept { features }),
+        value: (!features.is_empty()).then_some(Kept { features, past }),
         retried,
     })
+}
+
+/// Refuses a bore that crosses the corner to a mouth that is not told and that no other cut's prism opens.
+fn carried_or_refused(f: &Feature) -> Result<(), InsertError> {
+    let waits = f.through.as_ref().filter(|t| t.opened.is_none());
+    match waits.and_then(|t| t.crossing) {
+        Some(c) if !c.told => Err(not_carried(
+            f.support,
+            c.face,
+            &f.faces.iter().copied().collect(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Marks each cut whose mouth lies whole in the prism of a cut in the other face of one asked
+/// edge as [`Through::opened`] (row PF8696): a hole through the floor of a wall that leans over it
+/// may nick the wall too. That hole's prism takes all the fill there is over the nick's mouth,
+/// so the nick is open already, and a prism of its own, square to the wall, would go on
+/// across the hole and take fill on its far side.
+///
+/// The two mouths lie on the faces of one concave edge, so the one can lie in the other's prism
+/// only where the faces meet at less than a right angle, and never each in the other's: seen
+/// square to either face, a mouth on the other comes nearer the edge.
+///
+/// Mouths may lie so in a row, each in the next one's prism, and the first need not lie in the last's:
+/// only a cut that keeps its own prism opens another, so every second one of such a row does.
+///
+/// # Errors
+///
+/// [`InsertError::Kept`] where it is not told whether the one lies in the other, or which of two
+/// opens the other; a spent budget and a stop.
+fn open_into_others(
+    features: &mut [Feature],
+    of_edge: &[scx_brep::EdgeId],
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let mouths: Vec<scx_brep::EdgeId> = features
+        .iter()
+        .filter_map(|f| Some(f.through.as_ref()?.crossing?.mouth))
+        .collect();
+    // for each cut, those whose prisms hold its mouth
+    let mut over: Vec<(usize, FaceId, Vec<usize>)> = Vec::new();
+    for (i, (f, edge)) in features.iter().zip(of_edge).enumerate() {
+        // a bore across the corner is open along its own axis, by its own prism or its other mouth's; one whose other
+        // mouth is no kept cut's (in a counterbore's shoulder) by a wider prism along that axis too (row PF8899)
+        let alone = |t: &&Through| {
+            t.crossing
+                .is_none_or(|c| !c.told || !mouths.contains(&c.other))
+        };
+        let Some(mouth) = f.through.as_ref().filter(alone) else {
+            continue;
+        };
+        let mut by = Vec::new();
+        for (k, (g, _)) in features
+            .iter()
+            .zip(of_edge)
+            .enumerate()
+            .filter(|(_, (_, e))| *e == edge)
+        {
+            let Some(prism) = g
+                .through
+                .as_ref()
+                .filter(|t| t.opened.is_none() && g.support != f.support)
+            else {
+                continue;
+            };
+            // a cut in a boss's top is no mouth on a face of the edge
+            if mouth.base != f.support {
+                continue;
+            }
+            if let Some(c) = mouth.crossing {
+                // read square to its own run, so it is told only along that; the prism may start in a boss's end
+                let (from, up) = (prism.frame.origin(), Vec3::from(prism.frame.z()));
+                let to = mouth.frame.origin() - from;
+                if to.dot(up) <= 0.0 || c.run.cross(up).length() * to.length() > res.zone().mm() {
+                    continue;
+                }
+            } else if prism.base != g.support {
+                continue;
+            }
+            budget.charge(1)?;
+            if mouth_in_prism(mouth, prism, res, budget, cx).map_err(|why| match why {
+                RegionBooleanError::Exhausted(x) => InsertError::Exhausted(x),
+                RegionBooleanError::Stopped => InsertError::Stopped,
+                why => InsertError::Kept {
+                    face: f.support,
+                    cause: KeepError::MouthNotTold {
+                        support: f.support,
+                        other: g.support,
+                        why,
+                    },
+                },
+            })? {
+                by.push(k);
+            }
+        }
+        if !by.is_empty() {
+            over.push((i, f.support, by));
+        }
+    }
+    // a prism that is not built opens nothing: a cut is told only once all over it are, and is opened
+    // by one of them that has its prism
+    while !over.is_empty() {
+        let waits: Vec<usize> = over.iter().map(|(i, _, _)| *i).collect();
+        let (told, left): (Vec<_>, Vec<_>) = over
+            .into_iter()
+            .partition(|(_, _, by)| !by.iter().any(|k| waits.contains(k)));
+        if let (true, Some((_, support, by))) = (told.is_empty(), left.first()) {
+            let other = by.iter().find_map(|&k| features.get(k));
+            return Err(InsertError::Kept {
+                face: *support,
+                cause: KeepError::MouthNotTold {
+                    support: *support,
+                    other: other.map_or(*support, |g| g.support),
+                    why: RegionBooleanError::Undecided,
+                },
+            });
+        }
+        for (i, _, by) in told {
+            let built = |k: &usize| {
+                let t = features.get(*k).and_then(|g| g.through.as_ref());
+                t.is_some_and(|t| t.opened.is_none())
+            };
+            let opener = by.into_iter().find(built);
+            if let Some(t) = features.get_mut(i).and_then(|f| f.through.as_mut()) {
+                t.opened = opener;
+                if opener.is_some() {
+                    t.crossing = None;
+                }
+            }
+        }
+        over = left;
+    }
+    Ok(())
+}
+
+/// Whether the mouth of the cut `mouth` lies whole in the prism `prism` on another plane, to
+/// within the zone: seen along that prism, nothing of it is left of the prism's footprint.
+///
+/// # Errors
+///
+/// Those of the plane Boolean, asked only where the mouth's box lies in the footprint's.
+fn mouth_in_prism(
+    mouth: &Through,
+    prism: &Through,
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, RegionBooleanError> {
+    let zone = res.zone().mm();
+    let Some(seen) = seen_along(&mouth.segs, &mouth.frame, &prism.frame, zone) else {
+        return Ok(false);
+    };
+    let hull = |segs: &[Segment]| {
+        let mut hull = scx_num::extent2d::Hull2d::EMPTY;
+        for s in segs {
+            hull.add_extent(s.bounds()?);
+        }
+        hull.finish()
+    };
+    let within = hull(&seen)
+        .zip(hull(&prism.segs))
+        .is_some_and(|(a, b)| a.is_contained_by(&b, zone));
+    if !within {
+        return Ok(false);
+    }
+    let region = |segs: Vec<Segment>| {
+        Region::new(segs, Vec::new(), res).map_err(|_| RegionBooleanError::Undecided)
+    };
+    let (seen, foot) = (region(seen)?, region(prism.segs.clone())?);
+    let left = scx_planar::boolean(&[&seen], &[&foot], RegionOp::Subtract, res, budget, cx.stop)?;
+    Ok(left.is_empty())
 }
 
 /// The stations [`clear_station`] looks at: every 32nd of the edge.
@@ -898,6 +1220,89 @@ impl Along {
         ((square(sa) && about(sb)) || (square(sb) && about(sa)))
             .then_some(Self::Ring { centre, axis })
     }
+}
+
+/// Whether loop `at` of `face`, a plane or a net proved one, goes round its point `p`: read by
+/// itself, as a hole's loop bounds the plane outside it. A point it does not tell, on the loop,
+/// counts as inside it; one not on the face's surface, as a net's that ends short of it, as outside.
+///
+/// # Errors
+///
+/// A spent budget and a stop, from the inversion of `p` on a net.
+fn goes_round(
+    face: &scx_brep::Face<'_>,
+    at: usize,
+    p: Point3,
+    zone: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let rec = face.record();
+    let uv = if let Surface::Plane(plane) = face.surface() {
+        let (o, f) = (p - plane.frame().origin(), plane.frame());
+        Point2::new(o.dot(*f.x()), o.dot(*f.y()))
+    } else {
+        match face.surface().invert(p, None, None, budget, cx.stop) {
+            Ok(i) if i.foot().distance <= zone => i.foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    };
+    Ok(rec.loops.get(at).is_some_and(|l| {
+        let alone = scx_brep::FaceRecord::new(rec.surface.clone(), rec.sides, vec![l.clone()]);
+        alone.contains_uv(uv) != Some(scx_brep::UvSide::Inside)
+    }))
+}
+
+/// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
+/// the bar it goes round, to `tol`: its centre stands still on the bar's axis, so the trace has no
+/// station of it (row `PF9074`). On the flat it touches the axis's point alone, and the band is
+/// all of the flat; on the wall it touches the circle its size along the bar from the flat. `a`
+/// is on `edge`. `None` for any other rim or size, a hole's among them: the flat's other loops
+/// cross no edge, so one point of each says that it lies inside the rim.
+fn still_feet(
+    body: &Brep,
+    edge: scx_brep::EdgeId,
+    along: Along,
+    faces: [(FaceId, &Surface); 2],
+    size: &Size,
+    a: Point3,
+    tol: f64,
+) -> Option<[Point3; 2]> {
+    let Along::Ring { centre, axis } = along else {
+        return None;
+    };
+    let Size::Radius(r) = size else {
+        return None;
+    };
+    let r = r.mm();
+    let radius = (a - centre).length();
+    ((radius - r).abs() <= tol).then_some(())?;
+    let (flat, _) = (faces.iter()).find(|(_, s)| matches!(s, Surface::Plane(_)))?;
+    (faces.iter()).find(|(_, s)| matches!(s, Surface::Cylinder(_)))?;
+    let flat = body.face(*flat)?;
+    let inside = |l: scx_brep::Loop<'_>| {
+        l.uses().any(|u| u.edge().id() == edge)
+            || l.uses().next().is_some_and(|u| match u.edge().shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let w = curve.point(interval.mid()) - centre;
+                    (w - axis * w.dot(axis)).length() < radius
+                }
+                EdgeShape::Collapsed => false,
+            })
+    };
+    flat.loops().all(inside).then_some(())?;
+    // the part lies under the flat, and so does the wall of its convex rim
+    let (_, out) = flat.outward_flat()?;
+    let down = a - out * r;
+    Some(faces.map(|(_, s)| {
+        if matches!(s, Surface::Plane(_)) {
+            centre
+        } else {
+            down
+        }
+    }))
 }
 
 /// The band on a support (a plane where `plane`, else `surface`) of a round running `along`
@@ -1280,11 +1685,18 @@ impl Band {
         let (edge, contact) = (off(on), off(foot).length());
         let r = edge.length();
         let x = if r > 0.0 { edge / r } else { edge };
+        // a contact circle that is the axis's point bounds nothing: the band is all of the flat
+        // inside the edge
+        let lo = if contact > 0.0 {
+            r.min(contact)
+        } else {
+            f64::NEG_INFINITY
+        };
         Self::Ring {
             centre,
             axis,
             x,
-            radii: [r.min(contact), r.max(contact)],
+            radii: [lo, r.max(contact)],
             near: near.then_some(r >= contact),
         }
     }
@@ -1332,6 +1744,9 @@ impl Band {
             } => {
                 let w = foot - centre;
                 let r = (w - axis * w.dot(axis)).length();
+                if !radii[0].is_finite() {
+                    return None;
+                }
                 Some(Self::Ring {
                     centre,
                     axis,
@@ -1386,7 +1801,8 @@ impl Band {
 
     /// `reach` grown by the circle of radius `r` about `c` square to the unit `n`: along a
     /// unit direction `u` it spans `c·u ± r sqrt(1 - (n·u)²)` exactly; about a rim's axis (a
-    /// circle in the ring's plane) it lies within `r` of its centre.
+    /// circle in the ring's plane) it lies from `|d - r|` to `d + r`, `d` its centre's distance:
+    /// one that goes round the axis keeps clear of it (row `PF9205`).
     fn disc(&self, c: Point3, n: Vec3, r: f64, reach: &mut Reach) {
         match self {
             Self::Slabs { at, slabs, .. } => {
@@ -1401,7 +1817,7 @@ impl Band {
                 let w = c - centre;
                 let d = (w - axis * w.dot(axis)).length();
                 if let Some(span) = reach.0.first_mut() {
-                    grow(span, (d - r).max(0.0), d + r);
+                    grow(span, (d - r).abs(), d + r);
                 }
             }
         }
@@ -1409,7 +1825,8 @@ impl Band {
 
     /// `reach` grown by the whole ellipse `c + a cos φ x + b sin φ y` (`x` and `y` its unit
     /// axes). Along a unit direction `u` the ellipse spans `c·u ± sqrt((a x·u)² + (b y·u)²)`
-    /// exactly; about a rim's axis it lies within its longer semi-axis of its centre.
+    /// exactly; about a rim's axis it lies within its longer semi-axis of its centre, and no
+    /// nearer to that than its shorter one.
     fn ellipse(&self, c: Point3, (x, a): (Vec3, f64), (y, b): (Vec3, f64), reach: &mut Reach) {
         let half = |u: Vec3| fmath::hypot(a * x.dot(u), b * y.dot(u));
         match self {
@@ -1424,7 +1841,7 @@ impl Band {
                 let d = (w - axis * w.dot(axis)).length();
                 let r = a.max(b);
                 if let Some(span) = reach.0.first_mut() {
-                    grow(span, (d - r).max(0.0), d + r);
+                    grow(span, (d - r).max(a.min(b) - d).max(0.0), d + r);
                 }
             }
         }
@@ -1579,6 +1996,32 @@ fn reaches(
     Ok(Some(()))
 }
 
+/// The circle the loop `l` runs once round in two pieces or more, read as the one edge it is when
+/// whole (row `PF9244`): taken arc by arc, a boss about a rim's own axis stands between two circles
+/// of the band, where the whole foot goes round the axis and is no feature in it.
+fn circle_in_pieces(l: scx_brep::Loop<'_>, zone: f64) -> Option<scx_curve::Circle> {
+    let mut first: Option<scx_curve::Circle> = None;
+    let (mut pieces, mut turn) = (0, 0.0);
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = edge.shape()
+        else {
+            return None;
+        };
+        if !crate::outline::one_circle(first.get_or_insert(*c), c, zone) {
+            return None;
+        }
+        pieces += 1;
+        turn += interval.length();
+    }
+    let c = first?;
+    let short = (core::f64::consts::TAU - turn).abs() * c.radius().mm();
+    (pieces > 1 && short <= zone).then_some(c)
+}
+
 /// Whether the loop `l` lies whole in `band`, by [`reaches`].
 ///
 /// # Errors
@@ -1592,6 +2035,11 @@ fn in_band(
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let mut reach = Reach::of(band);
+    if let Some(c) = circle_in_pieces(l, zone) {
+        let f = c.frame();
+        band.disc(f.origin(), f.z().into(), c.radius().mm(), &mut reach);
+        return Ok(band.holds(&reach, zone));
+    }
     for u in l.uses() {
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -1925,12 +2373,12 @@ fn feature(
             }
         }
     }
-    if leaks {
+    if leaks && boss && !concave {
+        return Ok(None);
+    }
+    if leaks && !boss {
         // a through cut; in a concave round's band its walls are continued along the support's
         // normal
-        if boss {
-            return Ok(None);
-        }
         let told = to_other_mouths(body, support, (&walls, &rims), asked, budget)?;
         // under a convex round the cut's void, from mouth to mouth, is taken from the round
         // (row PF8643, the pin's round sectioned by a cut's walls, through or blind); one whose
@@ -1941,6 +2389,8 @@ fn feature(
                 faces: faces.into_iter().collect(),
                 column: None,
                 through: None,
+                bores: Vec::new(),
+                open: true,
             }));
         }
         let Some((normal, frame, Some(segs))) = planar else {
@@ -1962,6 +2412,8 @@ fn feature(
             faces: faces.into_iter().collect(),
             column: None,
             through: Some(through),
+            bores: Vec::new(),
+            open: true,
         }));
     }
     if !boss {
@@ -1987,7 +2439,31 @@ fn feature(
             faces: faces.into_iter().collect(),
             column: None,
             through,
+            bores: Vec::new(),
+            open: false,
         }));
+    }
+    // a boss a bore runs through leaks by it: its faces end at the bore's far mouth
+    if leaks {
+        let Some(own) = to_other_mouths(body, support, (&walls, &rims), asked, budget)? else {
+            return Ok(None);
+        };
+        faces = own;
+    }
+    let bores = if concave {
+        bores(
+            body,
+            support,
+            (&walls, &mut faces),
+            (size, asked),
+            budget,
+            cx,
+        )?
+    } else {
+        Vec::new()
+    };
+    if leaks && !cut_off(body, support, &faces, &bores) {
+        return Ok(None);
     }
     let faces: Vec<FaceId> = faces.into_iter().collect();
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
@@ -2109,6 +2585,8 @@ fn feature(
             slopes,
         }),
         through: None,
+        bores,
+        open: false,
     }))
 }
 
@@ -2158,7 +2636,8 @@ fn through(
         }
         _ => (normal, frame, segs),
     };
-    let inside = cut_inside(body, faces, (walls, rims), (up, &frame), footbox, zone);
+    let on = (up, &frame, footbox);
+    let inside = steps_inside(body, faces, (walls, rims), on, &segs, budget, cx)?;
     Ok(Through {
         frame,
         segs,
@@ -2166,6 +2645,7 @@ fn through(
         undercut: !inside,
         square: up.dot(normal).abs(),
         crossing,
+        base: support,
         opened: None,
     })
 }
@@ -2217,7 +2697,9 @@ fn along_run(
 /// pockets shaped as an L, one in each face, may share all six and leave out different corners). Where
 /// that is not proved there is no pair, and each mouth keeps its own face's normal. Read from the body
 /// alone, so the answer does not change with the blend's size or with the order of the asks; the two mouths
-/// are read in one order from either side, so each names the other or neither does. `None` where there is none.
+/// are read in one order from either side, so each names the other or neither does. Where the edge's other face
+/// has none it is looked for in the whole body ([`opposite`], row PF8899: a tube round the bore holds it). `None` where
+/// there is none.
 ///
 /// # Errors
 ///
@@ -2264,7 +2746,8 @@ fn across_corner(
         return Ok(None);
     };
     let mut stored: Option<Vec<(FaceId, Surface)>> = None;
-    for other in others {
+    let mut apart: BTreeSet<scx_brep::EdgeId> = BTreeSet::new();
+    for &other in &others {
         let Some(face) = body.face(other) else {
             continue;
         };
@@ -2308,6 +2791,8 @@ fn across_corner(
             let Some(first) = l.uses().map(|u| u.edge().id()).min() else {
                 continue;
             };
+            // told here: one that goes on past this is another cut's
+            apart.extend(l.uses().map(|u| u.edge().id()));
             let tilt = {
                 let reach = body
                     .bounding_box()
@@ -2353,10 +2838,316 @@ fn across_corner(
                 mouth,
                 other: first,
                 face: other,
+                told: true,
             }));
         }
     }
-    Ok(None)
+    let near = match stored {
+        Some(near) => near,
+        None => read_walls(body, walls, budget, cx)?,
+    };
+    // the ways out of the edge's other faces, where all are planes that are told: none is for a mouth in a boss's end,
+    // which is on no asked edge
+    let mut faced: Option<Vec<Vec3>> = (!others.is_empty()).then(Vec::new);
+    for &other in &others {
+        let way = body.face(other).and_then(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return None;
+            };
+            let n = Vec3::from(p.frame().z());
+            let solid = |side: FaceSide| f.shell(side).region().is_solid();
+            match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+                (false, true) => Some(n),
+                (true, false) => Some(-n),
+                _ => None,
+            }
+        });
+        faced = faced.zip(way).map(|(mut ways, n)| {
+            ways.push(n);
+            ways
+        });
+    }
+    let own = (own_loop, near.as_slice(), walls, mouth);
+    opposite(
+        body,
+        own,
+        (support, &apart, faced.as_deref()),
+        (normal, out, size),
+        budget,
+        cx,
+    )
+}
+
+/// The mouth the bore of [`across_corner`] opens to, wherever in the body it is (row PF8899): what holds it, a tube on
+/// the edge's other face, one tied to the floor at a second foot or grown together with the part's side, does not matter.
+/// It is read off the walls and not the loops: an edge of another face on one of the cut's own walls, ahead of the mouth and
+/// not beside it seen along the cut, the hollow side of that wall, at a convex edge with a face that looks back at the mouth. An end
+/// that looks away, as a bore's far mouth does, is not one it opens to.
+///
+/// Where the edge lies on a whole mouth proved one outline with this one, that is the other mouth, the nearest of them. Where it
+/// is proved two cuts it is none. `apart` are the edges of mouths told so already, and `faced` the ways out of the edge's other faces: a
+/// cut that goes away from them all has no mouth across the corner.
+///
+/// perf: PF8899: a look at the box of every face of the body for each cut under a concave fill that has no other mouth in the
+/// edge's other face, and a certificate for each net that lies on its line.
+///
+/// # Errors
+///
+/// [`KeepError::BoreNotCarried`] where the walls do not all run along one line, such an edge is on no mouth that is told (one broken by a face's outline, a taper, a
+/// spline wall) and the walls do not stand square on `support`; a spent budget and a stop.
+fn opposite(
+    body: &Brep,
+    (own, near, walls, mouth): (
+        scx_brep::Loop<'_>,
+        &[(FaceId, Surface)],
+        &BTreeSet<FaceId>,
+        scx_brep::EdgeId,
+    ),
+    (support, apart, faced): (FaceId, &BTreeSet<scx_brep::EdgeId>, Option<&[Vec3]>),
+    (normal, out, size): (Vec3, Vec3, f64),
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Crossing>, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let reach = body
+        .bounding_box()
+        .map_or(f64::INFINITY, |b| b.max_length());
+    let tilt = zone / reach.max(zone);
+    let square = near.len() == walls.len() && near.iter().all(|(_, s)| runs_along(s, normal, tilt));
+    let Some(here) = loop_box(own) else {
+        return if square {
+            Ok(None)
+        } else {
+            Err(not_carried(support, support, walls))
+        };
+    };
+    let run = run_of(near)
+        .filter(|&run| {
+            near.len() == walls.len() && near.iter().all(|(_, s)| runs_along(s, run, tilt))
+        })
+        .map(|run| if run.dot(out) < 0.0 { -run } else { run });
+    // one that goes away from the edge's other faces does not cross the corner, whatever stands on its line
+    if run
+        .zip(faced)
+        .is_some_and(|(run, ways)| ways.iter().all(|n| run.dot(*n) >= 0.0))
+    {
+        return Ok(None);
+    }
+    // the two directions across the cut, where it is known to run straight
+    let across = run
+        .and_then(|run| {
+            let x = if run.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
+            Frame::new(Point3::ORIGIN, run, x - run * x.dot(run))
+        })
+        .map(|f| [Vec3::from(f.x()), Vec3::from(f.y())]);
+    let place = |b: Extent3d, d: Vec3| {
+        corners(b)
+            .into_iter()
+            .map(|c| (c - Point3::ORIGIN).dot(d))
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            })
+    };
+    // what of the cut's section and of `b` is seen in one place along the cut, in each direction
+    let shared = |b: Extent3d, d: Vec3| {
+        let ([a0, a1], [b0, b1]) = (place(here, d), place(b, d));
+        a1.min(b1) - a0.max(b0)
+    };
+    let on_line = |b: Extent3d| {
+        let ahead = place(b, out)[1] - place(here, out)[0] > zone;
+        ahead
+            && across.is_none_or(|ds| {
+                let [x, y] = ds.map(|d| shared(b, d));
+                x >= -zone && y >= -zone && x.max(y) > zone
+            })
+    };
+    let net = |(_, s): &(FaceId, Surface)| matches!(s, Surface::Nurbs(_));
+    let spent = |why: crate::error::PlanError| match why {
+        crate::error::PlanError::Exhausted(_) | crate::error::PlanError::Stopped => {
+            Err(InsertError::Plan(why))
+        }
+        _ => Ok(()),
+    };
+    // an edge's middle, with the outward normals of its faces there
+    let looks = |e: scx_brep::EdgeId, budget: &mut scx_num::budget::Budget| {
+        let mid = body.edge(e).and_then(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => None,
+        });
+        match crate::query::outward(body, e, budget, cx.stop) {
+            Ok(sides) => Ok(mid.map(|p| (p, sides))),
+            Err(TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(None),
+        }
+    };
+    // which side of the surface `s` the material is on, by the outward normal `n` at `p`: with its normal, or against it
+    let side = |s: &Surface, p: Point3, n: Vec3| match s {
+        Surface::Plane(q) => Some(Vec3::from(q.frame().z()).dot(n) > 0.0),
+        Surface::Cylinder(c) => {
+            let (v, axis) = (p - c.frame().origin(), Vec3::from(c.frame().z()));
+            Some((v - axis * v.dot(axis)).dot(n) > 0.0)
+        }
+        _ => None,
+    };
+    let mut hollow: Vec<Option<bool>> = Vec::with_capacity(near.len());
+    for (w, s) in near {
+        let rim = own
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| e.fins().any(|fin| fin.face == *w))
+            .map(scx_brep::Edge::id);
+        let seen = match rim {
+            Some(e) => looks(e, budget)?,
+            None => None,
+        };
+        hollow.push(seen.and_then(|(p, sides)| {
+            let (_, n) = sides.into_iter().find(|(f, _)| f == w)?;
+            side(s, p, n)
+        }));
+    }
+    let mut found: BTreeSet<(FaceId, usize)> = BTreeSet::new();
+    for w in body.faces().filter(|w| !walls.contains(&w.id())) {
+        budget.charge(1)?;
+        if w.bounding_box().is_some_and(|b| !on_line(b)) {
+            continue;
+        }
+        let read = read_walls(body, &BTreeSet::from([w.id()]), budget, cx)?;
+        // the walls it may be one surface with: one not told from a net is a net too
+        let of: Vec<usize> = (0..near.len())
+            .filter(|&k| {
+                near.get(k)
+                    .zip(read.first())
+                    .is_none_or(|(a, b)| (net(a) && net(b)) || one_wall(body, a, b))
+            })
+            .collect();
+        if of.is_empty() && near.len() == walls.len() {
+            continue;
+        }
+        for e in w.uses().map(scx_brep::Use::edge) {
+            budget.charge(1)?;
+            let Some(g) = e.fins().map(|fin| fin.face).find(|&f| f != w.id()) else {
+                continue;
+            };
+            if g == support
+                || walls.contains(&g)
+                || apart.contains(&e.id())
+                || e.bounding_box().is_some_and(|b| !on_line(b))
+            {
+                continue;
+            }
+            match crate::plan::character(body, e.id(), size, budget, cx.stop) {
+                Ok(Character::Sharp(Bend::Convex)) => {}
+                Ok(_) => continue,
+                Err(why) => spent(why)?,
+            }
+            if let Some((p, sides)) = looks(e.id(), budget)? {
+                let of_face = |f: FaceId| sides.into_iter().find(|(h, _)| *h == f).map(|(_, n)| n);
+                if of_face(g).is_some_and(|n| n.dot(run.unwrap_or(out)) >= 0.0) {
+                    continue;
+                }
+                let filled = |&k: &usize| {
+                    let ours = hollow.get(k).copied().flatten();
+                    let theirs = near
+                        .get(k)
+                        .zip(of_face(w.id()))
+                        .and_then(|((_, s), n)| side(s, p, n));
+                    ours.zip(theirs).is_some_and(|(a, b)| a != b)
+                };
+                if !of.is_empty() && of.iter().all(filled) {
+                    continue;
+                }
+            }
+            let at = body.face(g).and_then(|g| {
+                g.loops()
+                    .position(|l| l.uses().any(|u| u.edge().id() == e.id()))
+            });
+            found.extend(at.map(|at| (g, at)));
+        }
+    }
+    let mut untold = None;
+    let mut best: Option<(f64, Crossing)> = None;
+    for (g, at) in found {
+        let Some(face) = body.face(g) else { continue };
+        let Some((l, record)) = face.loops().zip(&face.record().loops).nth(at) else {
+            continue;
+        };
+        let whole = match cut_at(body, l, (record, face.surface()), size, budget, cx) {
+            Err(InsertError::Plan(why)) => {
+                spent(why)?;
+                false
+            }
+            told => told?,
+        };
+        if !whole {
+            untold = Some(g);
+            continue;
+        }
+        let theirs: BTreeSet<FaceId> = l
+            .uses()
+            .flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
+            .filter(|&f| f != g)
+            .collect();
+        let far = read_walls(body, &theirs, budget, cx)?;
+        let told = near.len() == walls.len() && far.len() == theirs.len();
+        let in_other = |a: &(FaceId, Surface), of: &[(FaceId, Surface)]| {
+            of.iter().any(|b| one_wall(body, a, b))
+        };
+        let same =
+            told && near.iter().all(|a| in_other(a, &far)) && far.iter().all(|a| in_other(a, near));
+        if !told || near.iter().chain(&far).any(net) {
+            if same || !told || !two_cuts([own, l], zone) {
+                untold = Some(g);
+            }
+            continue;
+        }
+        if !same {
+            continue;
+        }
+        let first = l.uses().map(|u| u.edge().id()).min();
+        let (Some(run), Some(first)) = (run, first) else {
+            untold = Some(g);
+            continue;
+        };
+        // from either mouth the same one is read first
+        let (us, them) = ((own, near), (l, far.as_slice()));
+        let (one, two) = if mouth < first {
+            (us, them)
+        } else {
+            (them, us)
+        };
+        match one_outline(body, one, two, run, zone) {
+            Some(true) => {
+                let off = loop_box(l).map_or(f64::INFINITY, |b| place(b, run)[0]);
+                if best.is_none_or(|(d, _)| off < d) {
+                    let run = if run.dot(normal) > 0.0 { run } else { -run };
+                    let crossing = Crossing {
+                        run,
+                        mouth,
+                        other: first,
+                        face: g,
+                        told: true,
+                    };
+                    best = Some((off, crossing));
+                }
+            }
+            Some(false) => {}
+            None => untold = Some(g),
+        }
+    }
+    match untold {
+        Some(other) if !square => match run {
+            Some(run) => Ok(Some(Crossing {
+                run: if run.dot(normal) > 0.0 { run } else { -run },
+                mouth,
+                other: mouth,
+                face: other,
+                told: false,
+            })),
+            None => Err(not_carried(support, other, walls)),
+        },
+        _ => Ok(best.map(|(_, crossing)| crossing)),
+    }
 }
 
 /// Whether two mouths are proved to be of two cuts. A narrow sufficient case: `false` is no proof of one cut.
@@ -2999,6 +3790,74 @@ fn principal_axes(u: Vec2, v: Vec2) -> Option<(Vec2, f64)> {
     Some((e * (l1.sqrt() / e.length()), l2.sqrt()))
 }
 
+/// The cuts in the flat faces of a boss on `support` other than its `walls` (its top, its steps),
+/// each a loop inside one, blind or through (row PF8695), their faces taken out of the boss's
+/// `faces`. The boss goes back on the round with them open, and the fill that covers the boss, and
+/// what healed the body under it, stand in them: each goes on up through the fill from
+/// its own mouth as a cut beside the boss does ([`Through`]).
+fn bores(
+    body: &Brep,
+    support: FaceId,
+    (walls, faces): (&BTreeSet<FaceId>, &mut BTreeSet<FaceId>),
+    (size, asked): (f64, &BTreeSet<scx_brep::EdgeId>),
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Feature>, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let mut found: Vec<Feature> = Vec::new();
+    for &top in faces.iter() {
+        let Some(face) = body.face(top).filter(|_| !walls.contains(&top)) else {
+            continue;
+        };
+        let Surface::Plane(plane) = face.surface() else {
+            continue;
+        };
+        let (frame, normal) = (*plane.frame(), Vec3::from(plane.frame().z()));
+        for (l, record) in face.loops().zip(&face.record().loops) {
+            budget.charge(1)?;
+            if record.is_outer(face.surface()) != Some(false) {
+                continue;
+            }
+            let Some(footbox) = loop_box(l) else { continue };
+            let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
+            let planar = Some((normal, frame, footprint(l, &frame, normal, zone)));
+            let of = (size, true, false);
+            let cut = feature(body, top, &rim, asked, (planar, footbox), of, budget, cx)?;
+            let Some(mut cut) = cut.filter(|c| c.faces.iter().all(|f| faces.contains(f))) else {
+                continue;
+            };
+            let Some(through) = &mut cut.through else {
+                continue;
+            };
+            // perf: PF8695: an extrusion and two Booleans more for each bore of a boss the fill
+            // reaches
+            through.base = support;
+            found.push(cut);
+        }
+    }
+    // the bore under a counterbore is a loop in its shoulder too: it goes with the whole
+    found.sort_by_key(|c| core::cmp::Reverse(c.faces.len()));
+    found.retain(|c| {
+        let own = c.faces.iter().all(|f| faces.contains(f));
+        for f in c.faces.iter().filter(|_| own) {
+            faces.remove(f);
+        }
+        own
+    });
+    Ok(found)
+}
+
+/// Whether `faces` and those of the `bores` meet no face but each other, `support` and, by a bore,
+/// the faces it comes out in.
+fn cut_off(body: &Brep, support: FaceId, faces: &BTreeSet<FaceId>, bores: &[Feature]) -> bool {
+    faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+        .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+        .all(|f| f == support || faces.contains(&f) || bores.iter().any(|b| b.faces.contains(&f)))
+}
+
 /// The faces of a cut through the body, from its `walls` at the mouth `rims` on `support` as far
 /// as its other mouths: the holes it leaves in other faces, whose surfaces heal over them (row
 /// `PF7986`: a counterbore's floor and the bore under it go with its wall; the wall gone alone, its
@@ -3074,6 +3933,70 @@ fn winds(l: &scx_brep::LoopRecord, surface: &Surface) -> bool {
     [(d.u.period(), run.x), (d.v.period(), run.y)]
         .into_iter()
         .any(|(period, run)| period.is_some_and(|p| run.abs() > 0.5 * p))
+}
+
+/// [`cut_inside`], also for a cut with steps: a cylinder below its mouth, along the footprint's
+/// normal, whose whole circle lies in the footprint `segs` (the bore under a counterbore), bounds
+/// nothing outside the prism, whichever side of it the cut is on, so it is left out of that
+/// reading.
+fn steps_inside(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    (walls, rims): (&BTreeSet<FaceId>, &BTreeSet<scx_brep::EdgeId>),
+    (up, frame, footbox): (Vec3, &Frame, Extent3d),
+    segs: &[Segment],
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let inside = |faces: &BTreeSet<FaceId>| {
+        cut_inside(body, faces, (walls, rims), (up, frame), footbox, zone)
+    };
+    if inside(faces) {
+        return Ok(true);
+    }
+    let Ok(foot) = Region::new(segs.to_vec(), Vec::new(), res) else {
+        return Ok(false);
+    };
+    let mut left = faces.clone();
+    for &f in faces.difference(walls) {
+        let Some(face) = body.face(f) else { continue };
+        let Surface::Cylinder(c) = face.surface() else {
+            continue;
+        };
+        let Some(b) = face.bounding_box() else {
+            continue;
+        };
+        // along the normal to within the zone, from the mouth to the face's far end
+        let depth = corners(b)
+            .into_iter()
+            .map(|p| (p - frame.origin()).dot(up).abs())
+            .fold(b.max_length(), f64::max);
+        let axis: Vec3 = c.frame().z().into();
+        if axis.cross(up).length() * depth > zone {
+            continue;
+        }
+        // its axis at the footprint's plane
+        let d = c.frame().origin() - frame.origin();
+        let d = d - axis * (d.dot(up) / axis.dot(up));
+        let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+        let centre = Point2::new(d.dot(x), d.dot(y));
+        let circle = Segment::circle(centre, c.radius().mm(), Sense::Forward);
+        let Ok(disc) = Region::new(vec![circle], Vec::new(), res) else {
+            continue;
+        };
+        match scx_planar::boolean(&[&disc], &[&foot], RegionOp::Subtract, res, budget, cx.stop) {
+            Ok(out) if out.is_empty() => {
+                left.remove(&f);
+            }
+            Err(RegionBooleanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(RegionBooleanError::Stopped) => return Err(InsertError::Stopped),
+            // outside, or not told so
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(left.len() < faces.len() && inside(&left))
 }
 
 /// Whether the `faces` of a cut keep inside its footprint's prism to within the zone, all the way
@@ -3892,6 +4815,84 @@ impl Round<'_> {
     }
 }
 
+/// When what the deletion filled of a cut is taken away by itself: each cut has one time or none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plug {
+    /// Before the prisms: a cut that goes out past its own, or past its bore's other mouth's.
+    Before,
+    /// After them: a cut another's prism opens ([`open_into_others`]).
+    After,
+}
+
+impl Feature {
+    /// When its plug is taken away; `None` for a boss and where a prism takes it.
+    fn plug(&self) -> Option<Plug> {
+        let t = self.through.as_ref()?;
+        if t.opened.is_some() && t.crossing.is_none() {
+            Some(Plug::After)
+        } else {
+            t.undercut.then_some(Plug::Before)
+        }
+    }
+}
+
+/// `at` less what the deletion filled of the cuts whose [`Plug`] is taken away at `time`, or `None`
+/// where there is none. A request that holds both kinds takes each one's alone.
+fn less_filled(
+    body: &Brep,
+    without: &Brep,
+    at: &Brep,
+    kept: &Kept,
+    time: Plug,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes, u64)>, InsertError> {
+    let Some(face) = kept
+        .features
+        .iter()
+        .find(|f| f.plug() == Some(time))
+        .map(|f| f.support)
+    else {
+        return Ok(None);
+    };
+    let refuse = |cause: KeepError| InsertError::Kept { face, cause };
+    // one that goes at the other time, or with its bore's other mouth, is not this one's to take
+    let other = |f: &Feature| match f.plug() {
+        Some(t) => t != time,
+        None => f.through.as_ref().is_some_and(|t| t.opened.is_some()),
+    };
+    // a bored boss's bores are filled in it too, which the body without it does not tell
+    let bored = |f: &Feature| {
+        f.plug() == Some(time) && f.through.as_ref().is_some_and(|t| t.base != f.support)
+    };
+    let healed = if kept.features.iter().any(|f| other(f) || bored(f)) {
+        let cuts: Vec<FaceId> = kept
+            .features
+            .iter()
+            .filter(|f| f.column.is_none() && !other(f))
+            .filter(|f| time == Plug::Before || f.plug() == Some(time))
+            .flat_map(|f| f.faces.clone())
+            .collect();
+        let healed =
+            scx_local::delete_faces(body, &cuts, cx).map_err(|e| refuse(KeepError::Delete(e)))?;
+        Some(healed.body)
+    } else {
+        None
+    };
+    // perf: two Booleans more, only for such cuts
+    let filled = boolean(
+        healed.as_ref().unwrap_or(without),
+        body,
+        BooleanOp::Subtract,
+        cx,
+    )
+    .map_err(|e| refuse(KeepError::Boolean(e)))?;
+    let step = boolean(at, &filled.body, BooleanOp::Subtract, cx)
+        .map_err(|e| refuse(KeepError::Boolean(e)))?;
+    let work = filled.report.work + step.report.work;
+    let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
+    Ok(Some((step.body, mapped, work)))
+}
+
 /// `body` with `asks` blended and the features of `kept` kept (module docs).
 ///
 /// # Errors
@@ -3917,7 +4918,18 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         corners: mut shaped,
-    } = blend_step(&deleted.body, asks, opts, cx)?;
+    } = step_within(&deleted.body, asks, opts, cx)?;
+    // what that blend says of the picks holds for the whole one (a far edge rolled past, row PF9623)
+    let of_pick = |w: &Warning| {
+        matches!(w.kind, WarningKind::PickNotHonoured { .. })
+            && asks
+                .iter()
+                .flat_map(|a| &a.edges)
+                .any(|&e| w.entity == Entity::Edge(e))
+    };
+    for w in done.report.warnings.iter().filter(|w| of_pick(w)) {
+        cx.scratch.note_warning(*w);
+    }
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;
@@ -4225,22 +5237,15 @@ pub(crate) fn blend_kept(
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
     }
-    // what the deletion filled of cuts that go out past their footprint
-    if let Some(f) = kept
-        .features
-        .iter()
-        .find(|f| matches!(&f.through, Some(t) if t.undercut))
+    // what the deletion filled is taken away before the prisms, whose sides then graze no wall that
+    // leaves them by a hair
+    if let Some((less, mapped, spent)) =
+        less_filled(body, &deleted.body, &at, kept, Plug::Before, cx)?
     {
-        // perf: two Booleans more, only for such cuts
-        let filled = boolean(&deleted.body, body, BooleanOp::Subtract, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        let step = boolean(&at, &filled.body, BooleanOp::Subtract, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        work += filled.report.work + step.report.work;
-        let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
-        carry_made(&mut made, &mut shaped, &mapped, &step.body);
-        changes = changes.then(mapped, &step.body, |o| o);
-        at = step.body;
+        work += spent;
+        carry_made(&mut made, &mut shaped, &mapped, &less);
+        changes = changes.then(mapped, &less, |o| o);
+        at = less;
     }
     // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`
     for (i, f) in kept.features.iter().enumerate() {
@@ -4310,9 +5315,12 @@ pub(crate) fn blend_kept(
             .map(|g| (g, exits_of(g)))
             .collect();
         let exits = exits_of(f);
-        let Heights { fill, inward, sign } =
+        let Some(Heights { fill, inward, sign }) =
             fill_heights(body, &at, &made, f, &exits, &opens, reach, cx)
-                .map_err(refuse(f.support))?;
+                .map_err(refuse(f.support))?
+        else {
+            continue;
+        };
         let span = if sign > 0.0 {
             Span::new(Length::from_mm(-inward), Length::from_mm(fill))
         } else {
@@ -4337,6 +5345,22 @@ pub(crate) fn blend_kept(
         carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
+    }
+    // and where one cut opens another, after them: that mouth may cross the line the round ends on
+    // and would meet the fill there in a tangent curve (as in row PF7372), were the fill over it not gone
+    if let Some((less, mapped, spent)) =
+        less_filled(body, &deleted.body, &at, kept, Plug::After, cx)?
+    {
+        work += spent;
+        carry_made(&mut made, &mut shaped, &mapped, &less);
+        changes = changes.then(mapped, &less, |o| o);
+        at = less;
+    }
+    // asked to keep the far edge, the round rolled past it: the pick is named
+    if opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
+        for &e in &kept.past {
+            cx.scratch.note_warning(crate::insert::rolled_past(e));
+        }
     }
     let report = reported(&at, work);
     Ok(Blended::new(Done::new(at, changes, report), made, shaped))
@@ -4744,10 +5768,15 @@ struct Heights {
 /// windows must not cut the lower window's floor round), or to the body's `reach`: clear of
 /// both the exit and that fill, so no face of the prism's end lies on either.
 ///
+/// A bore in a boss's top ([`bores`]) is read from that top, under the rounds rolling on the
+/// boss's support: where their fill ends below the top the prism goes [`PAST_MOUTH`] zones
+/// past it, and `None` says that the fill ends below the bore's floor, so nothing stands in it.
+///
 /// # Errors
 ///
-/// (`opens`: the cuts whose plugs the prism takes on the outside too, a bore's other mouth, each
-/// with its healed exits: the prism then ends past those, in the same way.)
+/// (`opens`: the cuts whose plugs the prism runs through on the outside too, a bore's other mouth
+/// or one that lies whole in it, each with its healed exits: the prism then ends past those, in the
+/// same way.)
 ///
 /// [`KeepError::Unbounded`] where no round rolls on the support, a face or edge has no box,
 /// the move does not finish, the support's two sides are both solid or both not (no outside
@@ -4763,13 +5792,17 @@ fn fill_heights(
     opens: &[(&Feature, Vec<FaceId>)],
     reach: f64,
     cx: &mut Cx<'_>,
-) -> Result<Heights, KeepError> {
+) -> Result<Option<Heights>, KeepError> {
     let unbounded = |why: Option<BodyqError>| KeepError::Unbounded {
         support: f.support,
         why,
     };
     let Some(Through {
-        frame, segs, blind, ..
+        frame,
+        segs,
+        blind,
+        base,
+        ..
     }) = &f.through
     else {
         return Err(unbounded(None));
@@ -4799,7 +5832,7 @@ fn fill_heights(
     };
     let rolls = |m: &MadeFace| {
         body.edge(m.edge())
-            .is_some_and(|e| e.fins().any(|fin| fin.face == f.support))
+            .is_some_and(|e| e.fins().any(|fin| fin.face == *base))
     };
     let mut own: Option<Extent3d> = None;
     for m in made.iter().filter(|m| rolls(m)) {
@@ -4831,7 +5864,8 @@ fn fill_heights(
     } else {
         -own.min().z
     };
-    if !(fill.is_finite() && fill > 0.0) {
+    let on_boss = *base != f.support;
+    if !(fill.is_finite() && (fill > 0.0 || on_boss)) {
         return Err(unbounded(None));
     }
     // the cut's exit: the furthest reach behind the plane of its walls and of the healed
@@ -4856,6 +5890,14 @@ fn fill_heights(
     if !(exit.is_finite() && exit > 0.0 && exit < reach) {
         return Err(unbounded(None));
     }
+    if on_boss && fill <= -exit {
+        return Ok(None);
+    }
+    let fill = if on_boss {
+        fill.max(PAST_MOUTH * body.resolution().zone().mm())
+    } else {
+        fill
+    };
     // the same on the outside, for a bore's other mouth, whose plug the prism takes too
     let before = |b: Extent3d| if sign > 0.0 { b.max().z } else { -b.min().z };
     let mut end = fill;
@@ -4910,7 +5952,7 @@ fn fill_heights(
         (end + clear_out) / 2.0
     };
     let inward = (exit + clear) / 2.0;
-    Ok(Heights { fill, inward, sign })
+    Ok(Some(Heights { fill, inward, sign }))
 }
 
 /// The eight corners of a box.
@@ -5002,10 +6044,22 @@ impl scx_brep::Located for KeepError {
             Self::Delete(c0) | Self::Mouth(c0) => c0.loci(),
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
-            Self::OtherRound { face } => face.loci(),
+            Self::OtherRound { face } | Self::Beside { face } => face.loci(),
+            Self::Others(_) | Self::Loose => Vec::new(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
+            Self::MouthNotTold { support, other, .. } => [support.loci(), other.loci()].concat(),
             Self::Planes { edge } => edge.loci(),
+            Self::GapUnder {
+                support,
+                edge,
+                over,
+            } => [
+                support.loci(),
+                edge.loci(),
+                over.map_or_else(Vec::new, |f| f.loci()),
+            ]
+            .concat(),
             Self::BoreNotCarried {
                 support,
                 other,

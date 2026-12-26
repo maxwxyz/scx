@@ -9,6 +9,7 @@ point design
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -30,6 +31,7 @@ point design_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -51,6 +53,7 @@ point no_blends
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -72,6 +75,7 @@ point no_blends_nurbs
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -93,6 +97,7 @@ point corner_only
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -114,6 +119,7 @@ point corner_only_nurbs
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -135,6 +141,7 @@ point cut_chamfer
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -156,6 +163,7 @@ point cut_chamfer_nurbs
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -177,6 +185,7 @@ point corner_chamfer
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -198,6 +207,7 @@ point corner_chamfer_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -219,6 +229,7 @@ point hole_inside_chamfer
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 20.0
@@ -240,6 +251,7 @@ point hole_inside_chamfer_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 20.0
@@ -261,6 +273,7 @@ point hole_inside_round
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 20.0
@@ -282,6 +295,7 @@ point hole_inside_round_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 20.0
@@ -303,6 +317,7 @@ point cut_45
   param cut round
   param cut_angle 45.0
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -324,6 +339,7 @@ point cut_45_nurbs
   param cut round
   param cut_angle 45.0
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -345,6 +361,7 @@ point side_round
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -366,6 +383,7 @@ point side_round_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -388,6 +406,7 @@ point rim_chamfer_0_25
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -409,6 +428,7 @@ point rim_chamfer_0_25_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -430,6 +450,7 @@ point rim_chamfer_0_5
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -451,6 +472,7 @@ point rim_chamfer_0_5_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -474,6 +496,7 @@ point rim_chamfer_1
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -495,6 +518,7 @@ point rim_chamfer_1_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -518,6 +542,7 @@ point rim_chamfer_1_corner_10
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -539,6 +564,7 @@ point rim_chamfer_1_corner_10_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -561,6 +587,7 @@ point side_chamfer_2_cut_chamfer_6
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 6.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -583,6 +610,7 @@ point side_chamfer_2_cut_chamfer_6_nurbs
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 6.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -605,6 +633,7 @@ point side_round_1_65_cut_15_rim_round_1_25
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -627,6 +656,7 @@ point side_round_1_65_cut_15_rim_round_1_25_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -649,6 +679,7 @@ point side_round_1_65_cut_15_rim_round_1_3
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -671,6 +702,7 @@ point side_round_1_65_cut_15_rim_round_1_3_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -692,6 +724,7 @@ point side_round_1_65_cut_15_rim_round_1_4
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -713,6 +746,7 @@ point side_round_1_65_cut_15_rim_round_1_4_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -734,6 +768,7 @@ point side_round_1_65_cut_15_rim_round_1_5
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -756,6 +791,7 @@ point side_round_1_65_cut_15_rim_round_1_5_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -778,6 +814,7 @@ point side_round_1_65_cut_10_rim_round_0_8
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -800,6 +837,7 @@ point side_round_1_65_cut_10_rim_round_0_8_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -822,6 +860,7 @@ point side_round_1_65_cut_10_rim_round_1_3
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -844,6 +883,7 @@ point side_round_1_65_cut_10_rim_round_1_3_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -866,6 +906,7 @@ point side_round_1_65_cut_10_rim_round_1_5
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -888,6 +929,7 @@ point side_round_1_65_cut_10_rim_round_1_5_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -910,6 +952,7 @@ point side_round_1_65_cut_15_rim_round_1_33
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -931,6 +974,7 @@ point side_round_1_65_cut_15_rim_round_1_33_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -953,6 +997,7 @@ point side_round_1_65_cut_15_rim_round_1_35
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -974,6 +1019,7 @@ point side_round_1_65_cut_15_rim_round_1_35_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -996,6 +1042,7 @@ point side_round_corner_10
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1018,6 +1065,7 @@ point side_round_corner_10_8125
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1040,6 +1088,7 @@ point side_round_corner_10_8125_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1064,6 +1113,7 @@ point side_round_corner_10_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1087,6 +1137,7 @@ point top_round_with_cut
   param cut round
   param cut_angle 15.0
   param cut_size 3.0
+  param flat none
   param hole none
   param hole_d 2.0
   param hole_pos 25.0
@@ -1109,6 +1160,7 @@ point top_round_with_cut_nurbs
   param cut round
   param cut_angle 15.0
   param cut_size 3.0
+  param flat none
   param hole none
   param hole_d 2.0
   param hole_pos 25.0
@@ -1126,3 +1178,191 @@ point top_round_with_cut_nurbs
   twin scx PF8757 verdict right=analytic
   twin pin PF8757 patches,volume,shape right=analytic
   equivalence required the same solid, its faces and curves stored as NURBS
+
+point flat_ridge
+  note PF8849: both edges of the corner's 15 chamfer chamfered 15 again, meeting in a ridge.
+  mode sample
+  param corner chamfer
+  param corner_size 15.0
+  param cut none
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat ridge
+  param hole none
+  param hole_d 18.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11197.707620355439,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.72985888138}
+  expect match
+
+point flat_ridge_nurbs
+  note NURBS twin of flat_ridge: PF8849: both edges of the corner's 15 chamfer chamfered 15 again, meeting in a ridge.
+  mode sample
+  param corner chamfer
+  param corner_size 15.0
+  param cut none
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat ridge
+  param hole none
+  param hole_d 18.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11197.70781322708,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.729858881285}
+  expect match
+
+point cut_chamfer_6_rim_round_1
+  note The bore's rim lies on the cut's narrow chamfer, and its round's foot runs past the chamfer's edges near the rim's two ends: the leaning planes cut the round there. It removes 0.132556 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF9048
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10396.254917275712,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71291.39741922202}
+  expect match
+
+point cut_chamfer_6_rim_round_1_nurbs
+  note NURBS twin of cut_chamfer_6_rim_round_1: the bore breaks out through the block's rounded corner, a net here, which cuts the rim's round as the net it is; the round removes 0.132556 as on the analytic faces (tests/angled_corner_block.rs). The pin refuses (TooLarge).
+  row PF9218
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin PF9218 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point side_chamfer_1_corner_20
+  note The two vertical edges where the hole breaks out through the corner's round, between a hollow and a bulging wall, chamfered 1 under the cuts: each foot 1 along its wall (ruling D59), 71776.152594, the height over the plan integrated without a kernel. The pin's feet are the straight distance.
+  row PF9050
+  mode sample
+  param corner round
+  param corner_size 20.0
+  param cut chamfer
+  param cut_angle 45.0
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10413.138723219956,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71776.14702841558}
+  expect truth 71776.152594 tol 0.0001 bug chamfer-section-chord-setback
+
+point side_chamfer_1_corner_20_nurbs
+  note NURBS twin of side_chamfer_1_corner_20: The two vertical edges where the hole breaks out through the corner's round, between a hollow and a bulging wall, chamfered 1 under the cuts: each foot 1 along its wall (ruling D59), 71776.152594, the height over the plan integrated without a kernel. The pin's feet are one ball's, 1.218 too little off.
+  row PF9050
+  mode sample
+  param corner round
+  param corner_size 20.0
+  param cut chamfer
+  param cut_angle 45.0
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10413.324247307419,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71777.37097436242}
+  expect truth 71776.152594 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
+  twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
+  equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
+
+point side_chamfer_1_corner_15
+  note The two vertical edges where the hole breaks out through the corner's round, chamfered 1 under cuts that lean over them: each foot 1 along its wall (ruling D59), 71339.301058, the height over the plan integrated without a kernel. The pin's feet are the straight distance.
+  row PF9155
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 5.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10395.372729668992,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71339.29280289194}
+  expect truth 71339.301058 tol 0.0001 bug chamfer-section-chord-setback
+
+point side_chamfer_1_corner_15_nurbs
+  note NURBS twin of side_chamfer_1_corner_15: The two vertical edges where the hole breaks out through the corner's round, chamfered 1 under cuts that lean over them: each foot 1 along its wall (ruling D59), 71339.301058, the height over the plan integrated without a kernel. The pin's feet are one ball's, 0.718 too little off.
+  row PF9155
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 5.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10395.648893576596,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71340.01948504738}
+  expect truth 71339.301058 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
+  twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
+  equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs

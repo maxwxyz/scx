@@ -19,6 +19,7 @@ use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
 use crate::imprint::{Dangling, Imprint, imprint};
+use crate::one_touch::without_twin_touches;
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
 use crate::rim_touch;
@@ -347,6 +348,26 @@ pub fn manifold(body: &Brep) -> Result<(), BooleanError> {
     }
 }
 
+/// [`manifold`] of a Boolean's result, which also refuses one whose operands left an edge contact
+/// that the build opened ([`scx_brep::op::Removal::Opened`] named at an edge, row `PF8542`): for a
+/// caller to whom the contact itself is the answer, as a shell's walls that meet along a line.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::NonManifold`] at an edge of more than two fins, or an edge opened.
+pub fn uncontacted<C>(done: &Done<C>) -> Result<(), BooleanError> {
+    manifold(&done.body)?;
+    let how = scx_brep::op::Removal::Opened;
+    let opened = scx_brep::op::WarningKind::FeatureRemoved { how };
+    let mut warned = done.report.warnings.iter().filter(|w| w.kind == opened);
+    match warned.find(|w| matches!(w.entity, Entity::Edge(_))) {
+        Some(w) => Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+            at: w.entity,
+        })),
+        None => Ok(()),
+    }
+}
+
 /// Whether `b` is `a` as a Boolean reads it: the same `&Brep`, or a body of the same
 /// resolution whose every face is one face with a face of `a`
 /// ([`congruent`](crate::twin_faces::congruent): a copy of `a` moved over itself, row
@@ -659,6 +680,8 @@ pub(crate) fn meet_sampling(
                 |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
             rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
+            // The points a held touch left over stand on the mouth's closing arcs (PF8231).
+            found.points.append(&mut ff.left_over);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
         }
@@ -896,6 +919,8 @@ pub(crate) fn interfere_pairs(
     contacts.extend(corners);
     // A crossing of two edges beside a corner that can only be that corner (PF7886).
     let contacts = without_corner_crossings(ops, contacts);
+    // One touch of two edges, met from both sides at two places (PF8742).
+    let contacts = without_twin_touches(ops, contacts, sampling)?;
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
     let points = merged.points;
     let mut spans = found.spans;

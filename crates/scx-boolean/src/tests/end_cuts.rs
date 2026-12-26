@@ -57,6 +57,7 @@ fn contact(mine: Member, theirs: Member) -> Contact {
         banded: false,
         off_end: None,
         placed_by: None,
+        closing: false,
     }
 }
 
@@ -163,16 +164,22 @@ fn a_closed_edges_two_ends_are_two_removals() {
                 .collect();
             assert_eq!(touches.len(), 5, "k {k}, reversed {reversed}");
             assert!(touches.iter().all(|t| t.removes && t.vertex == v));
-            let cut = |at: Vec<Point3>| EndCut {
+            let cut = |at: Vec<Point3>, end: EdgeEnd, t: f64, wall: FaceId| EndCut {
                 side: Side::A,
                 edge: rim.id(),
                 vertex: v,
                 at,
+                end,
+                t,
+                faces: vec![wall],
             };
             let first = [1.0, 1.0 - 1e-9, 1.0 - 2e-9, 0.5].map(|s| on_circle(s * far));
             assert_eq!(
                 end_cuts(&touches),
-                [cut(first.to_vec()), cut(vec![on_circle(last)])],
+                [
+                    cut(first.to_vec(), EdgeEnd::Start, far, walls[0]),
+                    cut(vec![on_circle(last)], EdgeEnd::End, last, walls[1])
+                ],
                 "k {k}, reversed {reversed}"
             );
         }

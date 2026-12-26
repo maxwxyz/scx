@@ -1479,7 +1479,18 @@ pub(super) fn banded(
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         let mut finer = Finer::of(share);
         let band = band_of(
-            body, faces, surfaces, bounds, l, allowed, kept, &mut links, &mut finer, budget, stop,
+            &mut out.corner_reads,
+            body,
+            faces,
+            surfaces,
+            bounds,
+            l,
+            allowed,
+            kept,
+            &mut links,
+            &mut finer,
+            budget,
+            stop,
         );
         out.short |= finer.short;
         if let Some(b) = band {
@@ -1511,6 +1522,7 @@ pub(super) fn banded(
         {
             let mut finer = Finer::of(share);
             let band = band_of(
+                &mut out.corner_reads,
                 body,
                 faces,
                 surfaces,
@@ -1533,6 +1545,7 @@ pub(super) fn banded(
 /// The bands [`banded`] proves, and how far each laid edge's trims lie from it.
 #[derive(Default)]
 pub(super) struct Banded {
+    pub(super) corner_reads: super::corner::KeptCorners,
     /// Each banded edge's two strips.
     pub(super) bands: Vec<(EdgeId, [Strip; 2])>,
     /// Each laid edge's two trims' distances from it, the faces' in order, whether its band
@@ -1941,6 +1954,7 @@ fn laid_along<'a>(
 /// The bands of the sides `laid` along a shared edge, proved (module doc); `None` where no
 /// count of pieces proves them.
 fn band_of(
+    corner_reads: &mut super::corner::KeptCorners,
     body: &Brep,
     faces: [Face<'_>; 2],
     surfaces: [&Surface; 2],
@@ -2395,7 +2409,19 @@ fn band_of(
                 let mut trims = Trims::default();
                 trims.lay(edge.id(), [sides[0].acc, sides[1].acc]);
                 let ball = super::corner::local(
-                    body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
+                    corner_reads,
+                    body,
+                    faces,
+                    surfaces,
+                    bounds,
+                    v,
+                    0.0,
+                    allowed,
+                    0.0,
+                    want,
+                    &trims,
+                    budget,
+                    stop,
                 );
                 matches!(ball, super::corner::Local::Ball { r, .. } if r >= run)
             };
@@ -2556,7 +2582,7 @@ fn first_held<B>(
     mut graded: Graded,
     finer: &mut Finer,
     budget: &mut Budget,
-    held: impl Fn(&B, usize, &mut Budget) -> bool,
+    mut held: impl FnMut(&B, usize, &mut Budget) -> bool,
     most: impl Fn(usize, usize) -> u32,
     mut cut: impl FnMut(&Graded, &mut Budget) -> Option<B>,
 ) -> Option<B> {
@@ -3267,11 +3293,28 @@ fn proved(
         // of a rational arc, whose control box meets the axis), so `band_of` cannot tell
         // (row `PF1629`). Taken out to the box's end, the piece's slack would hold that
         // shortfall at any count. Decided from the enclosures before anything is asked.
-        let falls_short = |gap: f64| {
-            band.along.is_none()
-                && (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed
+        let falls_short =
+            |gap: f64| (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed;
+        // A short edge's band is already cut, to the enclosure of the whole pcurve: at an end
+        // where the box runs on past it, a strip is asked anyway, so where the pieces stop inside
+        // it the band ends with them, however little that is. At an end the box itself closes the
+        // bar is the one above, so no strip of a rounding's width is asked where none was.
+        let (_, bx) = &s.ends;
+        let (b0, b1) = if band.across == 0 {
+            (bx.y_min(), bx.y_max())
+        } else {
+            (bx.x_min(), bx.x_max())
         };
-        let (cut_lo, cut_hi) = (falls_short(low - a0), falls_short(a1 - high));
+        let cut_lo = if b0 < a0 {
+            low > a0
+        } else {
+            falls_short(low - a0)
+        };
+        let cut_hi = if a1 < b1 {
+            high < a1
+        } else {
+            falls_short(a1 - high)
+        };
         // At a cut end the band stops at the farthest image of a cut point, not at the
         // pieces' enclosures, which overshoot the pcurve's own end by about a piece's length
         // in interval rounding (row `PF2420`: rig r36 #9's smooth joints, the overshoot past
@@ -4625,6 +4668,7 @@ mod tests {
                 sides,
             };
             let got = band_of(
+                &mut crate::cross::corner::KeptCorners::default(),
                 &body,
                 faces,
                 [&surfaces[0], &surfaces[1]],
@@ -5553,7 +5597,8 @@ mod tests {
     /// than a piece's length (the chart's own turn over a box is narrowed to its corners).
     /// The end pieces then carry no slack past the end, so the bands are proved with nothing
     /// dropped; cut at the enclosures, the end pieces' slack kept them past the allowance at
-    /// every count.
+    /// every count. So too where the band comes cut to the whole arc's enclosure, as a short
+    /// edge's does: proved at the same count, the same stretch.
     #[test]
     fn a_band_cut_short_of_its_box_stops_at_the_edges_end_images() {
         use scx_curve::{Circle, OnChart};
@@ -5591,7 +5636,8 @@ mod tests {
         let (u0, u1) = (arcs.parameter(span.0), arcs.parameter(span.1));
         // The faces' boxes run on past both ends of the arc, by a millimetre or so.
         let (b0, b1) = (arcs.parameter(0.4), arcs.parameter(2.1));
-        let side = |k: usize| {
+        let whole = pcurve.enclose_over(span.0, span.1).x;
+        let side = |k: usize, along: Option<(f64, f64)>| {
             let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
             let bx = Extent2d::from_bounds(b0, lo, b1, hi).unwrap_or_else(|| unreachable!());
             let band = Band {
@@ -5599,7 +5645,7 @@ mod tests {
                 high: k == 0,
                 side: 0.0,
                 width: 0.05,
-                along: None,
+                along,
             };
             Side {
                 acc: 0.0,
@@ -5615,40 +5661,107 @@ mod tests {
                 },
             }
         };
-        let sides = [side(0), side(1)];
         let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
         // The end piece's enclosure overshoots the end's image by more than the allowance
         // over the speed along, at the finest count too.
         let h = (span.1 - span.0) / f64::from(u32::try_from(MAX_PIECES).unwrap_or(u32::MAX));
         let first = pcurve.enclose_over(span.0, span.0 + h);
         assert!(u0 - first.x.lo > allowed, "{} {u0}", first.x.lo);
-        let proved_at = counts.into_iter().find_map(|n| {
-            match proved(
-                &edge,
-                None,
-                span,
-                false,
-                &sides,
-                Cut::even(n),
-                allowed,
-                false,
-                None,
-                &mut KeptBoxes::default(),
-                &mut Budget::unlimited(),
-            ) {
-                Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),
-                _ => None,
+        assert!(
+            whole.lo < u0 - allowed || whole.hi > u1 + allowed,
+            "{whole:?}"
+        );
+        let mut at = Vec::new();
+        for along in [None, Some((whole.lo, whole.hi))] {
+            let sides = [side(0, along), side(1, along)];
+            let proved_at = counts.into_iter().find_map(|n| {
+                match proved(
+                    &edge,
+                    None,
+                    span,
+                    false,
+                    &sides,
+                    Cut::even(n),
+                    allowed,
+                    false,
+                    None,
+                    &mut KeptBoxes::default(),
+                    &mut Budget::unlimited(),
+                ) {
+                    Some(Verdict::Proved(tubes, stretches)) => Some((n, tubes, stretches)),
+                    _ => None,
+                }
+            });
+            assert!(proved_at.is_some(), "not proved at any count");
+            let (n, tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
+            assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
+            for st in stretches {
+                let (lo, hi) = st.unwrap_or_else(|| unreachable!());
+                assert!(
+                    (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
+                    "{lo} {hi} {u0} {u1}"
+                );
             }
-        });
-        assert!(proved_at.is_some(), "not proved at any count");
-        let (tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
-        assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
+            at.push(n);
+        }
+        assert_eq!(at[0], at[1]);
+    }
+
+    /// A band cut to a short edge's enclosure ends with the edge where the box runs on past it,
+    /// and stays at the box's own side where the edge stops a hair inside that (row PF9284): cut
+    /// there too, a strip a hair wide would be asked where the band had covered it.
+    #[test]
+    fn a_short_edges_band_leaves_no_hair_beside_the_boxs_own_side() {
+        use scx_curve::{Circle, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::Z).unwrap_or_else(|| unreachable!());
+        let r = Length::from_mm(14.0);
+        let wall =
+            scx_surface::Cylinder::new(frame, r, Sense::Forward).unwrap_or_else(|_| unreachable!());
+        let surfaces = [Surface::Cylinder(wall), Surface::Cylinder(wall)];
+        let edge =
+            Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap_or_else(|_| unreachable!()));
+        let pcurve = Curve2::Line(
+            Line2::new(Point2::new(0.0, 0.0), Vec2::new(14.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        // The arc from 7 to 28 along the rim; the enclosure a hair wider at both ends, the box a
+        // millimetre longer at the low end and closed by the enclosure at the high one.
+        let hair = 1e-9;
+        let (span, along) = ((0.5, 2.0), (7.0 - hair, 28.0 + hair));
+        let mut sides = rim_sides(&surfaces, &pcurve, 0.0);
+        for s in &mut sides {
+            let bx = Extent2d::from_bounds(6.0, s.ends.1.y_min(), along.1, s.ends.1.y_max())
+                .unwrap_or_else(|| unreachable!());
+            s.ends.1 = bx;
+            if let Kind::Side { band, uv, .. } = &mut s.kind {
+                band.along = Some(along);
+                *uv = band.whole(bx).unwrap_or_else(|| unreachable!());
+            }
+        }
+        let found = proved(
+            &edge,
+            None,
+            span,
+            false,
+            &sides,
+            Cut::even(64),
+            1e-5,
+            true,
+            None,
+            &mut KeptBoxes::default(),
+            &mut Budget::unlimited(),
+        );
+        let Some(Verdict::Proved(_, stretches)) = found else {
+            panic!("not proved");
+        };
         for st in stretches {
             let (lo, hi) = st.unwrap_or_else(|| unreachable!());
-            assert!(
-                (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
-                "{lo} {hi} {u0} {u1}"
-            );
+            assert!((lo - 7.0).abs() < 1e-3 * hair, "{lo}");
+            assert_eq!(hi.to_bits(), along.1.to_bits(), "{hi}");
         }
     }
 

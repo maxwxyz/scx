@@ -12,10 +12,11 @@ use std::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_p21::Exchange;
+use scx_step::pmi::counts::Count;
 use scx_step::pmi::{self, counts, elements};
 use scx_step::validation::{
-    Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Quantity, Report,
-    Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
+    Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Quantity,
+    Report, Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
 };
 use scx_step::write::{Body, Child, Part, WriteOptions};
 
@@ -95,9 +96,14 @@ fn stated(report: &Report) -> Vec<(On, Kind, Outcome)> {
 
 /// The one outcome of a file whose property on the part's shape states `defined` (#102).
 fn outcome(context: u64, defined: &str) -> Outcome {
+    outcome_within(Limits::default(), context, defined)
+}
+
+/// [`outcome`] with `limits`.
+fn outcome_within(limits: Limits, context: u64, defined: &str) -> Outcome {
     let (parts, measured) = bodies();
     let ex = part(&property(13, context, "#102", defined));
-    let report = compare(&ex, &Found::new(&parts, &measured));
+    let report = compare(&ex, &Found::new(&parts, &measured).within(limits));
     let [(on, _, outcome)] = stated(&report)[..] else {
         panic!("{report:?}")
     };
@@ -140,11 +146,15 @@ fn every_value_that_is_right_matches() {
     assert_eq!(report.outcome(), Outcome::Matches);
 }
 
-/// A value that is not what was built differs, with both values.
+/// A value that is not what was built differs, with both values. A volume 0.2 % off is past a
+/// limit of 0.1 %, which the caller asks for here: the default is 0.5 %.
 #[test]
 fn a_wrong_value_differs_with_what_was_built() {
+    let mut limits = Limits::default();
+    limits.volume = 1e-3;
     assert_eq!(
-        outcome(
+        outcome_within(
+            limits,
             5,
             "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1002.),#40);\n"
         ),
@@ -303,7 +313,7 @@ fn a_value_scx_does_not_compare_is_not_checked() {
     let aspect = format!("{defined}#150=SHAPE_ASPECT('','',#13,.F.);\n");
     assert_eq!(
         of(&property(150, 5, "#105", &aspect)),
-        [(On::Other(Some(150)), Kind::Centre, not(Why::NotOfAPart))]
+        [(On::Aspect(150), Kind::Centre, not(Why::NoItem))]
     );
 }
 
@@ -763,7 +773,7 @@ fn the_answers_read_as_sentences() {
     assert_eq!(
         words,
         [
-            "part 'bracket': its centre is as the file states",
+            "part 'bracket': its centre is as the file states, compared to within 0.037321 mm (0.000000 mm off)",
             "part 'bracket': the file states its volume as 1250.000000 mm³; it imported as 1000.000000 mm³ (20.000% off)",
             "part 'bracket': its surface area the file states was not checked: the size of its unit #40 is not known",
             "part 'bracket': the file states its sheet centre as (5.0000, 5.0000, 2.0000) mm; it imported as (5.0000, 5.0000, 0.0000) mm, 2.0000 mm away",
@@ -808,7 +818,8 @@ fn a_part_written_and_read_back_matches_its_own_values() {
             );
         }
         let report = opened.compare();
-        assert_eq!(report.answers.len(), 3, "{report:?}");
+        // The three, and the part's box.
+        assert_eq!(report.answers.len(), 3 + 1, "{report:?}");
         assert!(
             report.answers.iter().all(|a| a.outcome == Outcome::Matches),
             "{report:?}"
@@ -834,9 +845,9 @@ fn sizes(points: impl Iterator<Item = [f64; 3]>) -> [f64; 3] {
 }
 
 /// The corners of a face or an edge of `b`, a body of planes square to the axes.
-fn corners(b: &Brep, item: pmi::Item) -> Vec<[f64; 3]> {
+fn corners(b: &Brep, item: &pmi::Item) -> Vec<[f64; 3]> {
     let ends = |e| b.edge(e).unwrap().ends().to_vec();
-    let vertices = match item {
+    let vertices = match *item {
         pmi::Item::Edge(e) => ends(e),
         pmi::Item::Face(f) => b
             .face(f)
@@ -868,7 +879,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         .unwrap()
         .body;
     // The face, or the edge, whose corners are those of `body` in the box from `lo` to `hi`.
-    let is = |item, lo: [f64; 3], hi: [f64; 3]| {
+    let is = |item: &pmi::Item, lo: [f64; 3], hi: [f64; 3]| {
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
         let c = corners(&body, item);
         (0..3).all(|k| {
@@ -879,12 +890,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     };
     let face = |lo, hi| {
         let mut faces = body.faces().map(|f| pmi::Item::Face(f.id()));
-        let item = faces.find(|&i| is(i, lo, hi)).unwrap();
+        let item = faces.find(|i| is(i, lo, hi)).unwrap();
         pmi::On { body: 0, item }
     };
     let edge = |lo, hi| {
         let mut edges = body.edges().map(|e| pmi::Item::Edge(e.id()));
-        let item = edges.find(|&i| is(i, lo, hi)).unwrap();
+        let item = edges.find(|i| is(i, lo, hi)).unwrap();
         pmi::On { body: 0, item }
     };
     let bottom = face([0.0; 3], [40.0, 30.0, 0.0]);
@@ -897,41 +908,31 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         letters: letters.into(),
         items: vec![on],
     };
-    let distance = |from, to, value| pmi::Dimension {
-        measured: pmi::Measured::Distance {
+    let distance = |from, to, value| {
+        let measured = pmi::Measured::Distance {
             location: pmi::Location::Linear,
             from: vec![from],
             to: vec![to],
-        },
-        value,
-        limits: Some(pmi::Limits::Deviations {
-            upper: 0.1,
-            lower: -0.1,
-        }),
-        qualifier: None,
-        datum: None,
+        };
+        pmi::Dimension {
+            limits: Some(pmi::Limits::Deviations {
+                upper: 0.1,
+                lower: -0.1,
+            }),
+            ..pmi::Dimension::new(measured, value)
+        }
     };
     let tolerance = |kind, name: &str, to: &[&str], items| pmi::Tolerance {
-        kind,
         name: name.into(),
-        value_mm: 0.05,
-        zone: pmi::Zone::Width,
-        material: None,
-        datums: to
-            .iter()
-            .map(|l| {
-                pmi::Compartment(vec![pmi::DatumRef {
-                    letters: (*l).into(),
-                    material: None,
-                }])
-            })
-            .collect(),
-        items,
-        lower: Vec::new(),
+        datums: to.iter().map(|l| pmi::DatumRef::new(*l).into()).collect(),
+        ..pmi::Tolerance::new(kind, 0.05, items)
     };
     let given = pmi::Pmi {
-        datums: vec![datum("A", bottom), datum("B", long)],
-        dimensions: vec![distance(bottom, top, 12.0), distance(floor, ceiling, 4.0)],
+        datums: vec![datum("A", bottom.clone()), datum("B", long)],
+        dimensions: vec![
+            distance(bottom, top.clone(), 12.0),
+            distance(floor.clone(), ceiling.clone(), 4.0),
+        ],
         tolerances: vec![
             tolerance(pmi::ToleranceKind::Flatness, "F1", &[], vec![floor]),
             tolerance(pmi::ToleranceKind::Straightness, "F2", &[], vec![within]),
@@ -944,11 +945,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         ],
         ..pmi::Pmi::default()
     };
-    let child = |placement| Child {
-        part: 0,
-        placement,
-        name: "",
-    };
+    let child = |placement| Child::new(0, placement);
     let parts = [
         Part {
             name: "hollow",
@@ -986,15 +983,21 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         "{m:?}"
     );
     assert_eq!((m.shells, m.closed), (2, true));
-    let report = opened.compare();
+    let records = pmi::read(&opened.ex);
+    let report = compare(&opened.ex, &opened.found().pmi(&records));
     let said: Vec<(Kind, Outcome)> = report.answers.iter().map(|a| (a.kind, a.outcome)).collect();
     let matches = Outcome::Matches;
+    let (records, said): (Vec<_>, Vec<_>) =
+        said.into_iter().partition(|a| matches!(a.0, Kind::Pmi(_)));
+    let numbers = Count::WRITTEN.map(|count| (Kind::Pmi(count), matches));
+    assert_eq!(records, numbers);
     assert_eq!(
         said,
         [
             (Kind::Volume, matches),
             (Kind::Area, matches),
             (Kind::Centre, matches),
+            (Kind::BoundingBox, matches),
             // Where each of the two is placed, and what the pair states of its structure.
             (Kind::Centre, matches),
             (Kind::Centre, matches),
@@ -1026,7 +1029,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         let (mut area, mut length) = (0.0, 0.0);
         for i in items {
             let b = &opened.import.built[i.body].body;
-            let s = sizes(corners(b, i.item).into_iter());
+            let s = sizes(corners(b, &i.item).into_iter());
             let sides: Vec<f64> = s.into_iter().filter(|x| *x > 1e-9).collect();
             match (i.item, &sides[..]) {
                 (pmi::Item::Face(_), [u, v]) => area += u * v,
@@ -1094,7 +1097,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         }
     }
     // The counts, those of the PMI given.
-    let counted: Vec<(counts::Count, u64)> = counts::stated(&opened.ex)
+    let counted: Vec<(Count, u64)> = counts::stated(&opened.ex)
         .iter()
         .map(|c| (c.count, c.value))
         .collect();
@@ -1168,7 +1171,7 @@ fn no_nist_value_that_matched_differs() {
     }
     assert_eq!(files.len(), 33, "{files:?}");
     files.sort();
-    let mut seen = 0;
+    let (mut seen, mut items, mut boxes) = (0, 0, 0);
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         if read(&scx_p21::parse(&text).unwrap().exchange).is_empty() {
@@ -1177,9 +1180,17 @@ fn no_nist_value_that_matched_differs() {
         let name = f.file_stem().unwrap().to_string_lossy();
         let report = open(&text).compare();
         let of_parts = |a: &&Answer| matches!(a.on, On::Part(_));
-        for a in report.answers.iter().filter(of_parts) {
+        for a in &report.answers {
             eprintln!("{name}: {a}");
+            assert!(!matches!(a.outcome, Outcome::Differs { .. }), "{name}: {a}");
         }
+        items += report
+            .answers
+            .iter()
+            .filter(|a| matches!(a.on, On::Aspect(_)) && a.outcome == Outcome::Matches)
+            .count();
+        let boxed = |a: &&Answer| a.kind == Kind::BoundingBox && a.outcome == Outcome::Matches;
+        boxes += report.answers.iter().filter(boxed).count();
         for (_, kinds) in MATCHED.iter().filter(|m| m.0 == name) {
             for kind in *kinds {
                 let a = report
@@ -1193,4 +1204,5 @@ fn no_nist_value_that_matched_differs() {
         }
     }
     assert_eq!(seen, 37);
+    eprintln!("{items} values of items match, {boxes} boxes");
 }

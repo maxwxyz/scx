@@ -32,6 +32,11 @@
 //! than any surface through the three crossings can add above the union of the three blends
 //! run on to the walls (0.0355 at most, to the plane through the crossings); the pin's patch
 //! adds 0.0047 above that union (docs/88 blend-rails-11 slice 1).
+//!
+//! **What it is taken for (row `PF8825`).** That union is what the corner should be: the rounds
+//! ending on the chamfer, as they do where the chamfer is cut first
+//! ([`crate::corner::bevel_rim`]). The patch stands in for it, with a warning, only at a corner
+//! whose blends no order takes (row `PF9001`).
 
 use std::sync::Arc;
 
@@ -169,7 +174,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found: [Option<At>; 3] = [None; 3];
     for &x in &at {
-        let edge = face_at(all, x)?.sole();
+        let edge = face_at(all, x)?.at_vertex(body, v);
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -356,7 +361,7 @@ pub(crate) fn corner(
     {
         let x = x_of(i)?;
         let f = face_at(all, x)?;
-        let (s, edge) = (f.surface.clone(), f.sole());
+        let (s, edge) = (f.surface.clone(), f.lead());
         for r in &mut f.rails {
             let p = ends(i)
                 .into_iter()

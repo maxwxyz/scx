@@ -41,15 +41,30 @@ use scx_step::write::{
 use scx_step::{Import, ImportReport, ImportWarning, Note, ReadOptions, Uncertainty, import, read};
 use scx_testkit::bodies::{Kind, loose};
 
-#[path = "write/mesh.rs"]
-mod mesh;
+#[path = "write/assembly.rs"]
+mod assembly;
 
+#[path = "write/attributes.rs"]
+mod attributes;
+
+#[path = "write/ball_rims.rs"]
+mod ball_rims;
 #[path = "write/everything.rs"]
 mod everything;
+#[path = "write/general.rs"]
+mod general;
+#[path = "write/mesh.rs"]
+mod mesh;
+#[path = "write/notes.rs"]
+mod notes;
 #[path = "write/pmi.rs"]
 mod pmi;
 #[path = "x/same_file.rs"]
 mod same_file;
+#[path = "write/symbols.rs"]
+mod symbols;
+#[path = "write/weights.rs"]
+mod weights;
 
 type V = [f64; 3];
 
@@ -636,12 +651,12 @@ fn a_whole_sphere_is_written_bounded_by_its_pole() {
 
 /// SolidCraft's `whole_spheres_are_written_bounded_by_a_pole_and_read_back` and
 /// `spheres_with_a_hole_are_written_as_they_were` (#36265): a ball, a hollow ball and a ball
-/// void in a box have a pole for each whole sphere's bound; a sphere with a hole keeps its
-/// edges, whether the hole misses the seam (its rim is a loop of its own) or cuts it, and so
-/// does a ball on a rod. A drilled ball is a ring `h` high each way, `4/3 pi h^3`, its sphere
-/// `4 pi R h` and its wall `4 pi r h`.
+/// void in a box have a pole for each whole sphere's bound; a sphere whose hole misses the seam
+/// (its rim is a loop of its own) keeps its edges, and so does a ball on a rod. One whose hole
+/// cuts the seam has a pole too (#417, [`ball_rims`]). A drilled ball is a ring `h` high each way,
+/// `4/3 pi h^3`, its sphere `4 pi R h` and its wall `4 pi r h`.
 #[test]
-fn only_whole_spheres_are_bounded_by_a_pole() {
+fn spheres_with_no_hole_clear_of_their_seam_are_bounded_by_a_pole() {
     let o = at([0.0; 3]);
     let op = |a: &Brep, b: &Brep, how| run(|cx| boolean(a, b, how, cx)).unwrap().body;
     let rod = |z: V, from: f64| {
@@ -704,7 +719,7 @@ fn only_whole_spheres_are_bounded_by_a_pole() {
             op(&ball(&o, big), &rod(x, -20.0), sub_),
             ring,
             2,
-            0,
+            1,
         ),
         (
             "ball on a rod",
@@ -1138,18 +1153,13 @@ fn an_assembly_places_each_child_where_its_frame_says() {
             revision: "",
             bodies: vec![],
             children: vec![
+                Child::new(1, turned),
                 Child {
-                    part: 1,
-                    placement: turned,
-                    name: "",
-                },
-                Child {
-                    part: 1,
-                    placement: lifted,
                     name: "second",
+                    ..Child::new(1, lifted)
                 },
             ],
-            pmi: Default::default(),
+            ..Part::default()
         },
         Part {
             name: "Brick",
@@ -1157,7 +1167,7 @@ fn an_assembly_places_each_child_where_its_frame_says() {
             revision: "",
             bodies: vec![Body::new("Brick", &unit)],
             children: vec![],
-            pmi: Default::default(),
+            ..Part::default()
         },
     ];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -1206,12 +1216,8 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
             part_number: "",
             revision: "",
             bodies: vec![Body::new("Air", &unit), Body::new("Steel", &unit)],
-            children: vec![Child {
-                part: 1,
-                placement: at([5.0, 0.0, 0.0]),
-                name: "",
-            }],
-            pmi: Default::default(),
+            children: vec![Child::new(1, at([5.0, 0.0, 0.0]))],
+            ..Part::default()
         },
         Part {
             name: "Insert",
@@ -1219,7 +1225,7 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
             revision: "",
             bodies: vec![Body::new("Magnet", &unit)],
             children: vec![],
-            pmi: Default::default(),
+            ..Part::default()
         },
     ];
     let plain = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -1267,7 +1273,7 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
             revision: "",
             bodies: vec![Body::new("B", unit)],
             children,
-            pmi: Default::default(),
+            ..Part::default()
         }
     }
     let unit = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
@@ -1283,26 +1289,12 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
         WriteError::Nothing
     );
     // A child that is not a part, and a part inside itself.
-    let bad = [part(
-        &unit,
-        vec![Child {
-            part: 3,
-            placement: at([0.0; 3]),
-            name: "",
-        }],
-    )];
+    let bad = [part(&unit, vec![Child::new(3, at([0.0; 3]))])];
     assert_eq!(
         run(|cx| write(&bad, 0, &opts, cx)).unwrap_err(),
         WriteError::BadReference { part: 0 }
     );
-    let own = [part(
-        &unit,
-        vec![Child {
-            part: 0,
-            placement: at([0.0; 3]),
-            name: "",
-        }],
-    )];
+    let own = [part(&unit, vec![Child::new(0, at([0.0; 3]))])];
     let e = run(|cx| write(&own, 0, &opts, cx)).unwrap_err();
     assert_eq!(e, WriteError::Recursive);
     assert_eq!(e.name(), "step_write_recursive");
@@ -2143,7 +2135,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
         vec![Stated {
             target: Target::Definition(first(&ex, "PRODUCT_DEFINITION")),
             name: Some("Steel".into()),
-            density: Some(7.85)
+            density: Some(7.85),
+            name_too_long: false,
         }]
     );
     assert!(text.contains("POSITIVE_RATIO_MEASURE(7.85)"), "{text}");
@@ -2167,7 +2160,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
                     items: vec![solid_named(&ex, "A")]
                 },
                 name: Some("Steel".into()),
-                density: Some(7.85)
+                density: Some(7.85),
+                name_too_long: false,
             },
             Stated {
                 target: Target::Items {
@@ -2175,7 +2169,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
                     items: vec![solid_named(&ex, "B")]
                 },
                 name: Some("Brass".into()),
-                density: Some(8.5)
+                density: Some(8.5),
+                name_too_long: false,
             },
         ]
     );
@@ -2403,5 +2398,63 @@ fn a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid() {
         // The far wall's line: the sheet's edge and one edge of the solid.
         let far = [[10.0, 14.5, 0.0], [10.0, 14.5, 10.0]];
         assert_eq!((sheet_edges_on(far), solid_edges_on(far)), (1, 1));
+    }
+}
+
+/// A ball resting on a block or against a rod touches it at one point, and each of the two faces
+/// has that point as a loop of its own, written as a `VERTEX_LOOP`. The two solids are read back
+/// whole, wherever the ball's axis points, and again from what is written of them.
+#[test]
+fn a_ball_that_touches_another_body_is_read_back() {
+    let block_volume = 20.0 * 20.0 * 5.0;
+    for (z, x) in [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
+    ] {
+        let ball = ball(&frame([0.0, 0.0, 3.0], z, x), 3.0);
+        let rod = scx_make::cylinder(
+            &frame([-10.0, 0.0, -2.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            mm(2.0),
+            mm(20.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        for (what, other, volume) in [
+            (
+                "block",
+                block([-10.0, -10.0, -5.0], [20.0, 20.0, 5.0]),
+                block_volume,
+            ),
+            ("rod", rod, 80.0 * PI),
+        ] {
+            let what = format!("{what}, axis {z:?}");
+            let both = run(|cx| boolean(&other, &ball, BooleanOp::Union, cx))
+                .unwrap()
+                .body;
+            let want = volume + 36.0 * PI;
+            close(measure(&both).0, want, 1e-9);
+            let mut text = written(&both, "Both").into_parts().0.text;
+            for time in ["once", "twice"] {
+                let (_, imp) = read_back(&text);
+                assert!(imp.unbuilt.is_empty(), "{what}, {time}: {:?}", imp.unbuilt);
+                for b in &imp.built {
+                    assert!(b.findings.list.is_empty(), "{what}, {time}");
+                }
+                let sum: f64 = imp.built.iter().map(|b| measure(&b.body).0).sum();
+                close(sum, want, 1e-9);
+                let bodies: Vec<Body<'_>> = imp
+                    .built
+                    .iter()
+                    .map(|b| Body::new("Part", &b.body))
+                    .collect();
+                text = run(|cx| write_bodies("part", &bodies, &WriteOptions::default(), cx))
+                    .unwrap()
+                    .into_parts()
+                    .0
+                    .text;
+            }
+        }
     }
 }

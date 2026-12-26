@@ -20,6 +20,7 @@ use scx_surface::blend::{Section, Side};
 use scx_surface::{Definition, Plane, Surface};
 
 use crate::TraceError;
+use crate::link_edge::LinkEdge;
 use crate::pieces::EdgePieces;
 
 /// Directions closer than this (the sine of the angle between unit vectors) are one: a
@@ -62,15 +63,109 @@ impl Link {
         &self.pieces
     }
 
-    /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
-    pub(crate) fn sole(&self) -> EdgeId {
-        self.pieces.sole()
+    /// The one edge it runs over, for a reader that knows no pair.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`] for a pair.
+    pub(crate) fn one(&self) -> Result<EdgeId, TraceError> {
+        let edge = self.lead();
+        (self.pieces.single()).ok_or(TraceError::SeveralEdges { edge })
+    }
+
+    /// The edge or the pair it is traced along.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::of`].
+    pub(crate) fn along<'a>(&self, body: &'a Brep) -> Result<LinkEdge<'a>, TraceError> {
+        LinkEdge::of(body, &self.pieces)
+    }
+
+    /// The edge the chain leaves it by (`exit`), or enters it by.
+    pub(crate) fn end_piece(&self, exit: bool) -> EdgeId {
+        self.pieces.at_end(exit)
+    }
+
+    /// The vertex the chain leaves it at (`exit`), or enters it at.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::NoEdge`].
+    pub(crate) fn end_vertex(&self, body: &Brep, exit: bool) -> Result<VertexId, TraceError> {
+        let edge = self.end_piece(exit);
+        let [start, end] = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
+        Ok(if exit == self.forward { end } else { start })
     }
 
     /// Whether the chain runs along the edge's own direction.
     #[must_use]
     pub const fn is_forward(&self) -> bool {
         self.forward
+    }
+}
+
+/// How far along an edge a blend's corner is taken to reach, in the blend's size. On the rods of
+/// PF7209 (radius 0.49, leans 10 to 16) the two links of a parted edge are refused from 0.7 times
+/// the shorter one's length on; twice leaves room for a sharper corner. It only chooses which edges
+/// are joined and is measured on that one family: it proves no room for the ball anywhere, and
+/// what is joined is traced and proved as any link is.
+const CORNER_REACH: f64 = 2.0;
+
+/// Whether the seam's vertex of the pair `edge` is so near one end that the blend's corner there
+/// reaches it, and the other end's does not: just one of the two edges, measured along chords, is
+/// no longer than [`CORNER_REACH`] times `size` (mm). An edge both corners reach over is no case
+/// of a seam beside a corner, and is as it was.
+pub(crate) fn in_a_corners_reach(
+    body: &Brep,
+    edge: &LinkEdge<'_>,
+    size: f64,
+) -> Result<bool, TraceError> {
+    const CHORDS: u8 = 16;
+    let mut within = 0;
+    for e in edge.edges() {
+        let (curve, [a, b]) = curve_of(body, e)?;
+        let at = |i: u8| curve.point(a + (b - a) * f64::from(i) / f64::from(CHORDS));
+        let long: f64 = (0..CHORDS).map(|i| (at(i + 1) - at(i)).length()).sum();
+        within += usize::from(long <= CORNER_REACH * size);
+    }
+    Ok(within == 1)
+}
+
+/// Whether the seam that parts the pair `edge` is the cut of a net with no period in the direction
+/// the seam cuts it across ([`ends_at`]): such a net ends there, and is unrolled for the rail that
+/// crosses only where a link's own end is at the cut.
+fn at_a_nets_cut(body: &Brep, edge: &LinkEdge<'_>) -> bool {
+    let [a, b] = edge.edges();
+    let (Some(a), Some(b)) = (body.edge(a), body.edge(b)) else {
+        return false;
+    };
+    let of_b = b.ends();
+    let joints = a.ends().into_iter().filter(|v| of_b.contains(v));
+    let mut seams = joints
+        .filter_map(|v| body.vertex(v))
+        .flat_map(scx_brep::Vertex::edges);
+    seams.any(|x| {
+        let on: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        match on[..] {
+            [f, g] if f == g => body.face(f).is_some_and(|f| ends_at(f, x.id())),
+            _ => false,
+        }
+    })
+}
+
+/// Whether `face` is a net that ends at its own seam `x`: it has no period along the axis `x` cuts
+/// it across. A period along the other axis carries nothing over this seam. A net whose seam does
+/// not say which axis that is (its two uses lie apart along both, or neither) ends there too.
+fn ends_at(face: scx_brep::Face<'_>, x: EdgeId) -> bool {
+    let Surface::Nurbs(net) = face.surface() else {
+        return false;
+    };
+    let domain = face.surface().domain();
+    match crate::trace::apart_along(face, net, x) {
+        Some([true, false]) => domain.u.period().is_none(),
+        Some([false, true]) => domain.v.period().is_none(),
+        _ => true,
     }
 }
 
@@ -110,8 +205,8 @@ pub struct Chain {
 
 impl Chain {
     /// Refuses a link over several edges, in this chain or the one its wedge is measured along
-    /// (row `PF7118`): the readers behind a trace's entry still take a link's one edge
-    /// ([`Link::sole`]), which of several is the first, without a word in a release build.
+    /// (row `PF7118`): what takes a chain that starts off its face, or trims it as a whole,
+    /// reads a link's one edge.
     ///
     /// # Errors
     ///
@@ -129,7 +224,73 @@ impl Chain {
         }
     }
 
-    /// An open chain of one link over two edges, which no maker gives yet.
+    /// [`Self::one_edge_each`] for the chain this one's wedge is measured along alone.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`].
+    pub(crate) fn wedge_of_one_edge_each(&self) -> Result<(), TraceError> {
+        self.wedge.as_ref().map_or(Ok(()), |w| w.one_edge_each())
+    }
+
+    /// This chain with its two links as one, where a support's own seam parts one edge in the two
+    /// and the chain is nothing else (rows `PF7118`, `PF7209`): open, no vertex of it turned or
+    /// joined across a side edge, no wedge of another chain, and at each of its two ends another
+    /// edge is blended (`asked`), so it ends at a corner of the blend, and the seam's vertex is
+    /// within the blend's reach of just one of them ([`in_a_corners_reach`]): the corner takes that
+    /// link's length up and leaves no room for the joint. Any other chain is as it was, its two
+    /// links blended one after the other: also where a pair would run out at an end, where its
+    /// faces are not proved to cross at each end and at the seam, on one side of each other there
+    /// (the blend closes to a point where they are tangent, [`crate::wedge::crosses_through`]),
+    /// where the seam is the cut of a net with no period across it ([`at_a_nets_cut`]), and where a chamfer needs the
+    /// curve its faces meet in, which is written for one edge ([`crate::trace::rim::is_asked`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::of`] but for two edges that are no such pair.
+    pub(crate) fn over_the_edge(
+        mut self,
+        body: &Brep,
+        (size, section): (f64, Section),
+        asked: impl Fn(EdgeId) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, TraceError> {
+        let plain = !self.closed
+            && self.wedge.is_none()
+            && [&self.turned, &self.across, &self.behind, &self.sharp]
+                .iter()
+                .all(|v| v.is_empty());
+        if let ([a, b], true) = (self.links.as_slice(), plain)
+            && a.forward == b.forward
+        {
+            let pieces = EdgePieces::pair([a.lead(), b.lead()]);
+            match LinkEdge::of(body, &pieces) {
+                Ok(edge) => {
+                    let corner = |v: VertexId| {
+                        body.vertex(v).is_some_and(|v| {
+                            v.edges().any(|x| !pieces.covers(x.id()) && asked(x.id()))
+                        })
+                    };
+                    if edge.ends(body)?.into_iter().all(corner)
+                        && in_a_corners_reach(body, &edge, size)?
+                        && crate::wedge::crosses_through(body, edge.edges(), budget, stop)?
+                        && !at_a_nets_cut(body, &edge)
+                        && !(section == Section::Chord
+                            && crate::trace::rim::is_asked(body, &pieces, size)?)
+                    {
+                        let forward = a.forward;
+                        self.links = vec![Link { pieces, forward }];
+                    }
+                }
+                Err(TraceError::SeveralEdges { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(self)
+    }
+
+    /// An open chain of one link over two edges.
     #[cfg(test)]
     pub(crate) fn over_pair(edges: [EdgeId; 2]) -> Self {
         Self {
@@ -273,8 +434,8 @@ impl Chain {
             .links
             .iter()
             .map(|l| {
-                let edge = body.edge(l.sole())?;
-                let mut f = edge.fins().map(|f| f.face);
+                // a joined link's edges lie between the same two, in the same order
+                let mut f = l.pieces().faces(body);
                 Some([f.next()?, f.next()?])
             })
             .collect();
@@ -535,7 +696,8 @@ pub(crate) fn one_direction(
 
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
-    let (curve, [a, b]) = curve_of(body, link.sole())?;
+    // the edge at the join, on its own parameter: a pair's far edge has its joint elsewhere
+    let (curve, [a, b]) = curve_of(body, link.end_piece(at_exit))?;
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -670,18 +832,18 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
         return None;
     }
     let of = |link: &Link, at_exit: bool, unit: Vec3| {
-        let (curve, _) = curve_of(body, link.sole()).ok()?;
+        let (curve, _) = curve_of(body, link.end_piece(at_exit)).ok()?;
         if !matches!(curve, Curve::Nurbs(_)) {
             return Some(unit);
         }
-        let d = faces_tangent(body, link.sole(), at_exit == link.forward)?;
+        let d = faces_tangent(body, link.pieces(), at_exit == link.forward)?;
         Some(if d.dot(unit) < 0.0 { -d } else { d })
     };
     let (a, b) = (of(prev, true, a)?, of(next, false, b)?);
     (a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0).then_some(a)
 }
 
-/// The unit direction (either sense) `e`'s two faces cross in at its end (its last
+/// The unit direction (either sense) the two faces of `pieces` cross in at its end (its last
 /// parameter `at_end`, else its first); `None` where they meet there within
 /// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a
 /// face has no normal there. A net face is read as an analytic one: the edge is where the
@@ -689,27 +851,29 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
 /// has it. A net's own fit is the face's, and the joint is held to [`ROUNDING`] all the same,
 /// so a corner stays a corner unless the net's normal turns by the corner's own angle to the
 /// bit (row PF840, the concave round first).
-fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
-    let (curve, [a, b]) = curve_of(body, e).ok()?;
+fn faces_tangent(body: &Brep, pieces: &EdgePieces, at_end: bool) -> Option<Vec3> {
+    // over a pair the edge ends where the two of them do: neither runs the curve's whole length
+    let e = LinkEdge::of(body, pieces).ok()?;
+    let (curve, [a, b]) = e.curve(body).ok()?;
     let Curve::Nurbs(c) = curve else { return None };
     if !turns(c, [a, b]) {
         return None;
     }
     let p = curve.point(if at_end { b } else { a });
-    let mut fins = body.edge(e)?.fins();
-    let (f, g) = (fins.next()?.face, fins.next()?.face);
-    let normal = |f: FaceId| {
-        let s = body.face(f)?.surface();
-        let at = s
-            .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-            .ok()?
-            .foot()
-            .at;
-        Some(s.normal(at, ABOVE)?.as_vec())
-    };
-    let d = normal(f)?.cross(normal(g)?);
+    let faces = e.faces(body);
+    let (f, g) = (*faces.first()?, *faces.get(1)?);
+    let d = normal_at(body, f, p)?.cross(normal_at(body, g, p)?);
     let l = d.length();
     (l > fmath::sin(PARALLEL_ANGLE_RAD)).then(|| d / l)
+}
+
+/// The normal of face `f` at its point nearest `p`; `None` where it has none.
+fn normal_at(body: &Brep, f: FaceId, p: Point3) -> Option<Vec3> {
+    let s = body.face(f)?.surface();
+    let near = s
+        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .ok()?;
+    Some(s.normal(near.foot().at, ABOVE)?.as_vec())
 }
 
 /// Whether each end of `c` over `over` can be turned by its second point alone: the edge
@@ -1340,6 +1504,49 @@ pub(crate) fn sides_across(
     sides(body, edge, size, budget, stop)
 }
 
+/// The parts [`sides_along`] reads an edge in: 17 readings, both ends and 15 between.
+const ALONG: u32 = 16;
+
+/// [`sides`] where they are the same at all 17 readings along `edge`, both ends and 15 between;
+/// `None` where they differ, or the faces continue each other or fold onto each other at one of
+/// them. **This proves nothing between the readings**, and must not be used to choose the side
+/// the material is on: it serves only to put off a judgement that is made again after the build
+/// ([`crate::runout::takes_away`]).
+///
+/// # Errors
+///
+/// As [`sides`], but [`TraceError::Smooth`] and [`TraceError::Osculating`], which answer.
+pub(crate) fn sides_along(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Side; 2]>, TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let mut all = None;
+    for i in 0..=ALONG {
+        let t = if i == ALONG {
+            b
+        } else {
+            a + (b - a) * f64::from(i) / f64::from(ALONG)
+        };
+        let r = read(body, edge, t, budget, stop)?;
+        let here = match decide_sides(body, edge, &r, size) {
+            Ok((here, None)) => here,
+            Ok((_, Some(_))) | Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        if all.is_some_and(|s| s != here) {
+            return Ok(None);
+        }
+        all = Some(here);
+    }
+    Ok(all)
+}
+
 /// Whether `edge`'s two faces meet tangentially at its middle, running on into each other
 /// (a smooth seam) or folding back onto each other (a cusp): either way a rail crossing the
 /// edge meets the face across in a double root ([`crate::leave`]'s fence). `size` is as
@@ -1568,9 +1775,12 @@ pub(crate) fn measure_chain(
     let mut own: Vec<Own> = links
         .iter()
         .map(|link| {
-            let e = link.sole();
-            let reading = curve_of(body, e)
-                .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
+            // a pair is read on the edge its own middle lies on
+            let (e, t) = match link.along(body).and_then(|e| e.middle(body)) {
+                Ok(at) => at,
+                Err(cause) => return (Err(cause), None),
+            };
+            let reading = read(body, e, t, budget, stop);
             let wedge = reading.as_ref().ok().and_then(|r| wedge_of(e, r));
             (reading, wedge)
         })
@@ -1617,7 +1827,8 @@ pub(crate) fn measure_chain(
     // spent budget cut short says nothing of the law (row PF5145, t2 1221zzTB)
     let chain_bends = links
         .iter()
-        .any(|link| crate::chamfer_section::held_from_edge(body, link.sole()));
+        .flat_map(|link| link.pieces().iter())
+        .any(|e| crate::chamfer_section::held_from_edge(body, e));
     let chain_bend = match (chain_bends, conflict) {
         (false, _) => ChainBend::Straight,
         (true, false) => ChainBend::Bends,
@@ -1658,15 +1869,10 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         let (Some(a), Some(b)) = (links.get(k), links.get(next)) else {
             return false;
         };
-        let Some(edge) = body.edge(a.sole()) else {
+        let Ok(v) = a.end_vertex(body, true) else {
             return false;
         };
-        let v = if a.is_forward() {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
-        matches!(seam_step(body, a.sole(), v, true), Ok(Some(s)) if b.covers(s.next))
+        matches!(seam_step(body, a.end_piece(true), v, true), Ok(Some(s)) if b.covers(s.next))
     };
     let mut runs: Vec<Vec<usize>> = Vec::new();
     for k in 0..links.len() {
@@ -1701,9 +1907,12 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     let mut parts = Vec::with_capacity(run.len());
     for &k in run {
         let link = links.get(k)?;
-        let (curve, [a, b]) = curve_of(body, link.sole()).ok()?;
-        let width = accuracy(body, body.edge(link.sole())?);
-        parts.push((link, curve, a, b, width));
+        // every piece in the chain's order, each over its own interval
+        for e in link.pieces().iter() {
+            let (curve, [a, b]) = curve_of(body, e).ok()?;
+            let width = accuracy(body, body.edge(e)?);
+            parts.push(((link, e), curve, a, b, width));
+        }
     }
     let (_, first, ..) = parts.first()?;
     let shared = parts.iter().all(|(_, c, ..)| c == first);
@@ -1721,7 +1930,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     }
     let half = 0.5 * spans.iter().sum::<f64>();
     let mut before = 0.0;
-    for ((link, c, a, b, width), s) in parts.iter().zip(&spans) {
+    for (((link, e), c, a, b, width), s) in parts.iter().zip(&spans) {
         if before + s < half {
             before += s;
             continue;
@@ -1745,7 +1954,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
                 | scx_nurbs::arc_length::AtLength::PastEnd { param, .. } => param,
             }
         };
-        return Some((link.sole(), t));
+        return Some((*e, t));
     }
     None
 }
@@ -2395,6 +2604,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Row `PF7118`: a link over a pair is read at its outer ends, on the edge that ends there,
+    /// whichever way the chain runs; its faces are those of both edges.
+    #[test]
+    fn a_link_over_a_pair_is_read_at_its_outer_ends() {
+        let body = crate::link_edge::tests::rods(90.0);
+        let pair = crate::link_edge::tests::a_pair(&body);
+        let ([first, last], [start, end]) = (pair.edges(), pair.ends(&body).unwrap());
+        for (forward, [into, out], [from, to]) in [
+            (true, [first, last], [start, end]),
+            (false, [last, first], [end, start]),
+        ] {
+            let link = Link {
+                pieces: EdgePieces::pair([into, out]),
+                forward,
+            };
+            for (exit, edge, vertex) in [(false, into, from), (true, out, to)] {
+                assert_eq!(link.end_vertex(&body, exit), Ok(vertex));
+                let alone = Link::over(edge, forward);
+                let got = chain_tangent(&body, &link, exit).unwrap();
+                let own = chain_tangent(&body, &alone, exit).unwrap();
+                assert_eq!((got.unit, got.rounding), (own.unit, own.rounding));
+            }
+        }
+        let chain = Chain::over_pair([first, last]);
+        for f in body.faces() {
+            let beside = pair.faces(&body).contains(&f.id());
+            let along = crate::insert::along_every_link(&body, &chain, f.id());
+            assert_eq!(along, beside);
+        }
+    }
+
+    /// A net ends at its own seam unless it has a period across it: one along the seam says
+    /// nothing (a torus's net, its two seams the cuts of `u` and of `v`, each period taken off in
+    /// turn).
+    #[test]
+    fn a_net_ends_at_its_seam_without_a_period_across_it() {
+        use scx_brep::op::PlainCx;
+        let doc = scx_brep::Document::default();
+        let [major, minor] = [3.0, 1.0].map(Length::from_mm);
+        let world = scx_num::frame::Frame::WORLD;
+        let ring = scx_make::torus(&world, major, minor, &mut PlainCx::new().cx(&doc));
+        let nets = scx_bodyq::nurbs_twin(&ring.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let mut read = 0;
+        for open in [[false, false], [true, false], [false, true], [true, true]] {
+            let mut draft = nets.clone().into_draft();
+            let id = nets.faces().next().unwrap().id();
+            let Surface::Nurbs(net) = nets.face(id).unwrap().surface() else {
+                panic!("a net");
+            };
+            let net = (**net).clone().with_periods().opened(open);
+            draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net.clone()));
+            let body = (draft.finish(&doc).map_err(|u| u.cause)).unwrap().0;
+            let face = body.face(id).unwrap();
+            for x in body.edges() {
+                let [u, v] = crate::trace::apart_along(face, &net, x.id()).unwrap();
+                assert!(u != v, "a seam cuts one axis");
+                assert_eq!(ends_at(face, x.id()), if u { open[0] } else { open[1] });
+                read += 1;
+            }
+        }
+        assert_eq!(read, 8);
     }
 
     /// A blended chain takes a fitted edge's joint as the pin does, a turn within its

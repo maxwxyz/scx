@@ -11,13 +11,16 @@ use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::Finding;
+use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_planar::{Region, Segment};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -468,4 +471,145 @@ fn a_floor_and_an_underside_that_touch_at_a_corner_part() {
         })
         .collect();
     builds(&b, &asks, 6.);
+}
+
+/// The prism over the polygon `p`, given counterclockwise, from `lo` to `hi`.
+fn prism(p: &[[f64; 2]], lo: f64, hi: f64) -> Brep {
+    let to = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    let ring = (0..p.len())
+        .map(|i| Segment::line(to(p[i]), to(p[(i + 1) % p.len()])))
+        .collect();
+    let r = Region::new(ring, vec![], Document::default().resolution()).unwrap();
+    let at = Frame::new(Point3::new(0., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+    run(Proofs::Prove, |cx| {
+        extrude(&r, &at, Span::new(mm(lo), mm(hi)), cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// The right triangle with legs `w` along x and y.
+fn corner(w: f64) -> Vec<[f64; 2]> {
+    vec![[0., 0.], [w, 0.], [0., w]]
+}
+
+/// What is left of its area when its three walls come in by `d`.
+fn corner_left(w: f64, d: f64) -> f64 {
+    let w = (w - (2. + 2_f64.sqrt()) * d).max(0.);
+    0.5 * w * w
+}
+
+/// A triangular throat between two wider pockets that share two of its walls. Its three walls meet
+/// on one line at one moment; no two of them face each other, and at its ends one edge alone turns
+/// round.
+#[test]
+fn a_triangular_throat_closes() {
+    let tool = all(
+        &prism(&corner(6.), -20., 20.),
+        &[
+            prism(&corner(16.), 10., 20.),
+            prism(&corner(16.), -20., -10.),
+        ],
+        BooleanOp::Union,
+    );
+    let b = all(
+        &block([-10., -10., -19.], [30., 30., 19.]),
+        &[tool],
+        BooleanOp::Subtract,
+    );
+    assert_eq!(b.faces().count(), 13);
+    let shut = 6. / (2. + 2_f64.sqrt());
+    let volume = |d: f64| {
+        let side = 40. + 2. * d;
+        side * side * (38. + 2. * d)
+            - 18. * corner_left(16., d)
+            - (20. + 2. * d) * corner_left(6., d)
+    };
+    every(&b, &[1., 1.7, shut, 1.8, 2., 3., 5.], volume);
+    every(&turned(&b), &[1.7, 2., 3.], volume);
+}
+
+/// The other way round: a triangular post between two plates that share two of its walls parts them.
+#[test]
+fn a_triangular_post_parts() {
+    let b = all(
+        &prism(&corner(6.), -20., 20.),
+        &[
+            prism(&corner(30.), 10., 20.),
+            prism(&corner(30.), -20., -10.),
+        ],
+        BooleanOp::Union,
+    );
+    for (d, lumps) in [(1., 1), (1.7, 1), (1.8, 2), (2.5, 2)] {
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), -d)).collect();
+        let volume =
+            2. * (10. - 2. * d) * corner_left(30., d) + (20. + 2. * d) * corner_left(6., d);
+        parts(&b, &asks, volume, lumps, 0);
+    }
+}
+
+/// The triangular throat's walls by 1 along x and y and by 4 along the line between them, for each 1 the
+/// ends go. No convex shape reaches that far in those ways, and the throat closes as soon as its
+/// walls meet all the same.
+#[test]
+fn a_triangular_throat_closes_by_distances_no_convex_shape_has() {
+    let b = all(
+        &block([-10., -10., -19.], [30., 30., 19.]),
+        &[
+            prism(&corner(6.), -20., 20.),
+            prism(&corner(16.), 10., 20.),
+            prism(&corner(16.), -20., -10.),
+        ],
+        BooleanOp::Subtract,
+    );
+    let area = |w: f64, d: f64| {
+        let w = (w - (2. + 4. * 2_f64.sqrt()) * d).max(0.);
+        0.5 * w * w
+    };
+    for d in [0.5, 0.8, 1., 2., 2.5] {
+        let asks: Vec<_> = b
+            .faces()
+            .map(|f| {
+                let n = f.outward_flat().unwrap().1;
+                let leans = n.x.abs() > 0.1 && n.y.abs() > 0.1;
+                (f.id(), if leans { 4. * d } else { d })
+            })
+            .collect();
+        let side = 40. + 2. * d;
+        let volume =
+            side * side * (38. + 2. * d) - 18. * area(16., d) - (20. + 2. * d) * area(6., d);
+        builds(&b, &asks, volume);
+    }
+}
+
+/// A throat with a gabled section, five walls, between two pockets that go deeper on one side. Its two
+/// upright walls close to nothing first, then the triangle that is left closes, then the pockets.
+#[test]
+fn a_gabled_throat_closes_in_turn() {
+    let gable = |low: f64| vec![[-3., low], [3., low], [3., 1.], [0., 4.], [-3., 1.]];
+    let b = all(
+        &block([-20., -20., -19.], [20., 20., 19.]),
+        &[
+            prism(&gable(-3.), -20., 20.),
+            prism(&gable(-8.), 10., 20.),
+            prism(&gable(-8.), -20., -10.),
+        ],
+        BooleanOp::Subtract,
+    );
+    let area = |low: f64, d: f64| {
+        let (root, floor) = (2_f64.sqrt(), low + d);
+        let (half, top) = (left(6., d) / 2., 4. - root * d);
+        // Where the gable stands on the walls.
+        let eaves = top - half;
+        if eaves > floor {
+            2. * half * (eaves - floor) + half * half
+        } else {
+            let high = (top - floor).max(0.);
+            high * high
+        }
+    };
+    every(&b, &[1., 2.8, 2.86, 2.95, 3.2, 5.], |d| {
+        let side = 40. + 2. * d;
+        side * side * (38. + 2. * d) - 18. * area(-8., d) - (20. + 2. * d) * area(-3., d)
+    });
 }
