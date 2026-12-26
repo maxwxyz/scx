@@ -4942,33 +4942,72 @@ pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)>
     Some((back, Extent1d::new(-i.max(), -i.min())?))
 }
 
-/// Two trims of one circle, `a` running into their vertex at `at` and `b` out of it, as one.
+/// What the rounding of [`turn_between`] can add to a turn: each sine and cosine within an ulp of
+/// one, and the products and their sum.
+const TURN_ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// The turn from the direction at angle `a` to that at `b`, to `(-pi, pi]`, within
+/// [`TURN_ROUNDING`]. It is read off the two directions: `b - a` less a multiple of the stored
+/// `TAU`, which is 2.4e-16 short of a whole turn, is off by that much for every turn.
+fn turn_between(a: f64, b: f64) -> f64 {
+    let ((sa, ca), (sb, cb)) = (fmath::sin_cos(a), fmath::sin_cos(b));
+    fmath::atan2(ca * sb - sa * cb, ca * cb + sa * sb)
+}
+
+/// The angle `t` read `turns` whole turns on: the same direction, within [`TURN_ROUNDING`] and an
+/// ulp of the angle read.
+fn turned_on(t: f64, turns: f64) -> f64 {
+    if turns == 0.0 {
+        return t;
+    }
+    let to = t + turns * TAU;
+    let off = turn_between(t, to);
+    if off.abs() <= TURN_ROUNDING {
+        to
+    } else {
+        to - off
+    }
+}
+
+/// Two trims of one circle, `a` running into their vertex at `at` and `b` out of it to the vertex
+/// at `outer`, as one.
 ///
 /// Each trim's angle at the vertex was read off its own copy of the place, so far from the
 /// origin the two differ by more than [`run_on`] allows an angle, though the vertex is one. The
-/// trims run on where the gap between them, along the arc, is within the rounding of copies
-/// there ([`rounding_of_copies`], of the vertex and the circle's centre) and within the `zone`.
-/// The rule reads a distance, so it is the same at every place, seam and frame. The circle is
-/// wider than the zone, so the gap is a small angle, and each trim is longer than the gap.
+/// trims run on where the turn between their ends' directions ([`turn_between`]), along the arc
+/// and its rounding included, is within the rounding of copies there ([`rounding_of_copies`], of
+/// the vertex and the circle's centre) and within the `zone`. The rule reads a distance, so it is
+/// the same at every place, seam and frame. The circle is wider than the zone, so the gap is a
+/// small angle, and each trim is longer than the gap.
 ///
-/// Both outer ends stay where they were: only whole turns are added to `b`'s.
+/// `a`'s outer end stays, and so does `b`'s but where whole turns are added to it. That moves it
+/// by a rounding, and a chain of joins can add those up, so the end moved is held to its own
+/// vertex, which no join moves: within the rounding of copies there and the zone, or the two
+/// trims stay apart. The limits are this rule's alone: where [`run_on`] takes the two, it is not
+/// asked.
 fn trims_run_on(
     c: &scx_curve::Circle,
     a: Extent1d,
     b: Extent1d,
-    at: Point3,
+    [at, outer]: [Point3; 2],
     zone: Length,
 ) -> Option<Extent1d> {
-    let copies = rounding_of_copies(size_of(&[at, c.frame().origin()])).mm();
-    let reach = copies.min(zone.mm());
-    let turns = ((a.max() - b.min()) / TAU).round() * TAU;
-    let gap = (a.max() - (b.min() + turns)).abs();
+    let reach = |p: Point3| {
+        rounding_of_copies(size_of(&[p, c.frame().origin()]))
+            .mm()
+            .min(zone.mm())
+    };
     let r = c.radius();
-    if r <= zone || gap * r.mm() > reach || gap >= a.length() || gap >= b.length() {
+    let gap = turn_between(a.max(), b.min()).abs() + TURN_ROUNDING;
+    if r <= zone || gap * r.mm() > reach(at) || gap >= a.length() || gap >= b.length() {
         return None;
     }
-    let rest = Extent1d::new(a.max(), b.max() + turns)?;
-    run_on(&Curve::Circle(*c), a, rest, 0.0)
+    let turns = ((a.max() - b.min()) / TAU).round();
+    let end = turned_on(b.max(), turns);
+    if turns != 0.0 && c.point(end).distance(outer) > reach(outer) {
+        return None;
+    }
+    run_on(&Curve::Circle(*c), a, Extent1d::new(a.max(), end)?, 0.0)
 }
 
 /// The faces that the edge with the fins `keep` bounds, each with whether it runs forward there,
@@ -5065,7 +5104,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         (
             c0.clone(),
             run_on(c0, *i0, *i1, 0.0).or_else(|| match c0 {
-                Curve::Circle(c) => trims_run_on(c, *i0, *i1, at, ops.a.resolution().zone()),
+                Curve::Circle(c) => {
+                    let outer = m.draft.vertex(ends[1])?.point();
+                    trims_run_on(c, *i0, *i1, [at, outer], ops.a.resolution().zone())
+                }
                 _ => None,
             })?,
         )
@@ -5632,7 +5674,7 @@ mod circle_join_tests {
             &c,
             Extent1d::new(start, 0.0).unwrap(),
             Extent1d::new(gap / r + turns, end + turns).unwrap(),
-            c.point(0.0),
+            [c.point(0.0), c.point(end + turns)],
             ZONE,
         )
     }
@@ -5690,6 +5732,83 @@ mod circle_join_tests {
         }
         assert!(met(FAR, 1.0, [-1.0, 5.2], gap, 0.0).is_some());
         assert_eq!(met(FAR, 1.0, [-1.0, 5.5], gap, 0.0), None);
+    }
+
+    /// t2's case (review 1317C): 2^34 whole turns apart, so far out that the zone is the limit. The
+    /// two inner ends are 1.17e-5 apart, past the zone, and the angles less that many times the
+    /// stored `TAU` read 0.92e-5. The trims stay apart. Half as far apart they join, and the outer
+    /// end keeps its direction, where that multiple would turn it by 4.2e-6.
+    #[test]
+    fn far_trims_many_turns_apart_are_read_by_their_directions() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(Point3::new(0.0, 0.0, 1e10), Vec3::Z, Vec3::X).unwrap();
+        let turns = 17_179_869_184.0 * TAU;
+        let run = |r: f64| {
+            let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let b = Extent1d::new(turns.next_down(), turns + 1.0).unwrap();
+            let apart = c.point(0.0).distance(c.point(b.min()));
+            let ends = [c.point(0.0), c.point(b.max())];
+            let run = trims_run_on(&c, Extent1d::new(-1.0, 0.0).unwrap(), b, ends, ZONE);
+            (apart, run, c, b)
+        };
+        let (apart, joined, ..) = run(0.6);
+        assert!(apart > 1.16e-5 && apart < 1.17e-5, "{apart:e}");
+        assert_eq!(joined, None);
+        let (_, joined, c, b) = run(0.3);
+        let i = joined.unwrap();
+        assert_eq!(i.min(), -1.0);
+        assert!(c.point(i.max()).distance(c.point(b.max())) <= 1e-15);
+        assert!((i.max() - 1.0).abs() > 4e-6);
+    }
+
+    /// Three trims in a chain over the angle's cut, joined from either end: the outer ends keep
+    /// their directions, and neither order passes a limit the other keeps.
+    #[test]
+    fn a_chain_of_far_trims_joins_the_same_from_either_end() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(FAR, Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let copies = rounding_of_copies(1048577.0).mm();
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for k in [-0.9, -0.4, 0.4, 0.9, 1.1] {
+            let gap = k * copies;
+            // The second is read a turn on, the third two turns back.
+            let trims = [
+                of(4.0, 6.0),
+                of(6.0 + gap - TAU, 1.0),
+                of(1.0 + gap + TAU, 3.0 + TAU),
+            ];
+            let join = |a: Extent1d, b: Extent1d| {
+                trims_run_on(&c, a, b, [c.point(a.max()), c.point(b.max())], ZONE)
+            };
+            let [p, q, s] = trims;
+            let first = join(p, q).and_then(|pq| join(pq, s));
+            let last = join(q, s).and_then(|qs| join(p, qs));
+            for i in [first, last] {
+                assert_eq!(i.is_some(), k.abs() < 1.0, "{k}");
+                if let Some(i) = i {
+                    assert_eq!(i.min(), 4.0);
+                    assert!((i.max() - (3.0 + TAU)).abs() <= 4e-15, "{k}: {i:?}");
+                }
+            }
+        }
+    }
+
+    /// The end a join turns on is held to its own vertex: where that stands off by more than the
+    /// rounding of copies the trims stay apart. An end that is not turned is not moved.
+    #[test]
+    fn a_far_trims_end_turned_on_stays_at_its_vertex() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(FAR, Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let copies = rounding_of_copies(1048577.0).mm();
+        for (turns, off, joins) in [(TAU, 0.8, true), (TAU, 1.2, false), (0.0, 1.2, true)] {
+            let outer = c.point(1.0) + Vec3::Z * (off * copies);
+            let a = Extent1d::new(-1.0, 0.0).unwrap();
+            let b = Extent1d::new(turns + 0.5 * copies, turns + 1.0).unwrap();
+            let run = trims_run_on(&c, a, b, [c.point(0.0), outer], ZONE);
+            assert_eq!(run.is_some(), joins, "{turns} {off}");
+        }
     }
 
     fn sampled(mm: f64, owed: Owed) -> Recorded {
