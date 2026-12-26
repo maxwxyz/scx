@@ -166020,7 +166020,7 @@ Ported:
   The drill of each hole runs past all that the hole's own cylinder takes of the ring (`Slab::stretch`), not past where the bore's axis falls on it: on a plate 0.002 thick with a bore of radius 1600 a wall leaning by 5e-6 put the drill wholly off the plate. A leaning section's length over round counts against the tolerance (`Slab::upright`).
 - #38892, `scx_local::swept`: the foot of a boss on the wall beside a moved plane is no foot where the plane crosses a rail along which a round is tangent to that wall. The round was left whole, thinning to nothing along the rail; the move is now refused (`PassesEnd`). The pin refuses by its own reason, `RoundPastEdge`. A sharp leg, or a rail the plane does not cross, builds as before. Whether the plane crosses the edge is proved on every kind of curve (`Curve::heights_over`: closed forms on a line, a circle and an ellipse, hulls on the rest), and an edge not proved to miss the plane counts as crossed. Whether the edge is a rail is proved along all of it (`tangent_all_along`); beside a swept or an offset face, which that proof cannot read, it is read at stations and owed (`Owed::TangentSampled`), whichever way it comes out.
 
-Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The end beside a law round (#39879) is PF9350. The crease at an inside corner (#39690) is PF9348 below.
+Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The crease at an inside corner (#39690) and the end beside a law round (#39879) are PF9348 and PF9350 below.
 
 ### Second part
 
@@ -166044,3 +166044,9 @@ The pin's #39690 (`first_cut_from_far_end`, `by_turns`). Four faces meet at a co
 Tests: `crates/scx-offset/tests/crease_at_a_corner.rs`, against closed forms.
 
 Open, as before: a wall whose other end meets an outside crease, on a body with a curved face or by the direct move, is pushed out as a prism and leaves a lip past the crease; beside a cylinder, the second wall and the end face over the first moved together give a body a little short.
+
+## PF9350 as built (12-26)
+
+The pin's #39879. A round with a radius law beside a moved end, its own faces staying, was refused (`Blend(Size)`). It comes off and is asked again as recorded (`scx_offset::blends`, `law_kept`, `law_run_on`): at every station of the edge the value it had there, its end pieces run on by their own polynomials where the edge is longer now and cut where it is shorter (`law_wall::cut_to`). The pin keeps the round and extends its net, bounding the reach on that net; a round beside a moved face is taken off and put back everywhere else in scx, so this one is too, and past its old end it is a rolled round, not a net's extension. Refused by name: a law read along its edge's arc length, a law whose control values run to zero on the longer edge, an edge whose stations are not the old ones.
+
+A law asked from the end its edge runs to is stored against the spine; it is read the spine's way here (an arc's rim is such a one). Where the round itself moves, that law stays refused as before. Tests: `crates/scx-offset/tests/sc_repin_c32_offset.rs`, by what a cut leaves and by the part between the old ends.

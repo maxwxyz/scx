@@ -157,6 +157,27 @@ pub(crate) fn law_of(
     EdgeLaw::bspline(measure, round, degree, &knots, &values, from).ok()
 }
 
+/// The pieces `run` (one after another) over `[from, to]`: those outside it left out, the first
+/// and the last cut at its ends, or run on to them by their own polynomials.
+pub(crate) fn cut_to(run: &[Piece], [from, to]: [f64; 2]) -> Vec<Piece> {
+    let n = run.len();
+    let inside = |(j, p): &(usize, &Piece)| (*j == 0 || p.a < to) && (*j + 1 == n || p.b > from);
+    let mut out: Vec<Piece> = run
+        .iter()
+        .enumerate()
+        .filter(inside)
+        .map(|(_, p)| p.clone())
+        .collect();
+    let share = |p: &Piece, t: f64| (t - p.a) / (p.b - p.a);
+    if let Some(p) = out.last_mut() {
+        (p.values, p.b) = (split(&p.values, share(p, to)).0, to);
+    }
+    if let Some(p) = out.first_mut() {
+        (p.values, p.a) = (split(&p.values, share(p, from)).1, from);
+    }
+    out
+}
+
 /// The Bernstein polynomial of `values` at `t` (de Casteljau).
 fn eval(values: &[f64], t: f64) -> f64 {
     let mut v = values.to_vec();
@@ -284,6 +305,25 @@ mod tests {
 
     fn v0() -> VertexId {
         VertexId::from_raw(0)
+    }
+
+    #[test]
+    fn a_law_run_on_keeps_its_end_pieces_lines_and_a_cut_one_leaves_out_what_is_past_it() {
+        let run = [line(0.0, 0.5, 4.0, 3.0), line(0.5, 1.0, 3.0, 1.0)];
+        let near = |got: Vec<Piece>, want: &[Piece]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                let flat = |p: &Piece| [p.a, p.b, p.values[0], p.values[1]];
+                for (x, y) in flat(g).into_iter().zip(flat(w)) {
+                    assert!((x - y).abs() < 1e-14, "{got:?}");
+                }
+            }
+        };
+        let on = [line(-0.25, 0.5, 4.5, 3.0), line(0.5, 1.125, 3.0, 0.5)];
+        near(cut_to(&run, [-0.25, 1.125]), &on);
+        near(cut_to(&run, [0.0, 1.0]), &run);
+        near(cut_to(&run, [0.625, 0.75]), &[line(0.625, 0.75, 2.5, 2.0)]);
+        near(cut_to(&run, [0.25, 0.5]), &[line(0.25, 0.5, 3.5, 3.0)]);
     }
 
     fn line(a: f64, b: f64, va: f64, vb: f64) -> Piece {
