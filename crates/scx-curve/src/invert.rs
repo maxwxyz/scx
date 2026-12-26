@@ -556,7 +556,7 @@ impl Curve {
     /// the curve, and the distance is that of the point there, not the least over the real numbers
     /// between. An inside foot is the inversion's own, passed on as it is: far out on a periodic
     /// curve its parameter may have been wrapped into `domain` after its distance was taken, so
-    /// the point at the parameter can lie farther than the distance says.
+    /// the point at the parameter can lie farther than the distance says (row `PF9747`).
     ///
     /// The extra ellipse projection has a fixed iteration bound. This
     /// unmetered entry point neither charges work nor polls a stop flag.
