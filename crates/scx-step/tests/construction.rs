@@ -439,7 +439,7 @@ fn pmi_finds_the_construction_geometry_it_points_at() {
 
     let first = |on: scx_step::pmi::OnBodies| on.parts.into_iter().next().unwrap();
     let part = first(on_bodies(&pmi, got.all_built()));
-    let named: Vec<FileItem> = part.left.iter().map(|l| l.1).collect();
+    let named: Vec<FileItem> = part.left.iter().map(|l| l.1.clone()).collect();
     assert_eq!(named, [FileItem::Geometry(30)]);
     let [b] = &part.pmi.datums[..] else {
         panic!("{part:?}")
@@ -449,7 +449,7 @@ fn pmi_finds_the_construction_geometry_it_points_at() {
     let face = got.construction[0].body.faces().next().unwrap().id();
     assert_eq!(b.items[0].item, Item::Face(face));
     let part = first(on_bodies(&pmi, &got.built));
-    let named: Vec<FileItem> = part.left.iter().map(|l| l.1).collect();
+    let named: Vec<FileItem> = part.left.iter().map(|l| l.1.clone()).collect();
     assert_eq!(named, [FileItem::Geometry(30), FileItem::Face(101)]);
 }
 

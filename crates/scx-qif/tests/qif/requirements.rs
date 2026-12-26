@@ -987,7 +987,7 @@ fn a_length_lost_to_zero_is_left_out_by_name() {
     let expected: Vec<_> = (0..5)
         .map(Record::Dimension)
         .chain((0..4).map(Record::Target))
-        .map(|r| (r, lost))
+        .map(|r| (r, lost.clone()))
         .collect();
     assert_eq!(left, expected);
     let e = w.refusing_left_out().unwrap_err();

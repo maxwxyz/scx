@@ -25,7 +25,7 @@ use scx_num::fmath::{cbrt, powi};
 use scx_num::units::Length;
 use scx_p21::units::unit_factor;
 use scx_step::pmi::{
-    Dimension, Item, Limits, Location, Measured, On, Pmi, Skip, Tolerance, ToleranceKind, Zone,
+    Dimension, Item, Limits, Location, Measured, On, Pmi, Skip, Tolerance, ToleranceKind,
     read as read_pmi,
 };
 use scx_step::validation::{Outcome, Quantity, read as read_validation, unit_name};
@@ -63,11 +63,8 @@ fn part() -> String {
         }
     };
     let dimension = |measured, value, limits| Dimension {
-        measured,
-        value,
         limits,
-        qualifier: None,
-        datum: None,
+        ..Dimension::new(measured, value)
     };
     let distance = Measured::Distance {
         location: Location::Linear,
@@ -91,14 +88,8 @@ fn part() -> String {
             dimension(angle, FRAC_PI_2, None),
         ],
         tolerances: vec![Tolerance {
-            kind: ToleranceKind::Flatness,
             name: "F1".into(),
-            value_mm: 0.02,
-            zone: Zone::Width,
-            material: None,
-            datums: vec![],
-            items: vec![face(2, 3.0)],
-            lower: Vec::new(),
+            ..Tolerance::new(ToleranceKind::Flatness, 0.02, vec![face(2, 3.0)])
         }],
         ..Pmi::default()
     };
@@ -225,7 +216,8 @@ fn figures(text: &str) -> Figures {
             return None;
         };
         let flatness = p.pmi.tolerances.first()?.value_mm;
-        matches!(d.measured, Measured::Distance { .. }).then_some([d.value, upper, lower, flatness])
+        matches!(d.measured, Measured::Distance { .. })
+            .then_some([d.value?, upper, lower, flatness])
     });
     let (mut volume, mut area, mut centre) = (None, None, None);
     for s in read_validation(&ex) {
@@ -372,7 +364,10 @@ fn an_angle_in_degrees_is_its_size_in_every_spelling() {
             let pmi = read_pmi(&ex);
             let angle = &pmi.parts[0].pmi.dimensions[1];
             assert!(matches!(angle.measured, Measured::Angle { .. }));
-            assert!(close(angle.value, FRAC_PI_2 * degree), "{what}: {angle:?}");
+            assert!(
+                close(angle.value.unwrap(), FRAC_PI_2 * degree),
+                "{what}: {angle:?}"
+            );
 
             let o = open(&with(&cone, RAD, unit, &more));
             assert_eq!(o.measured.len(), 1, "{what}");
