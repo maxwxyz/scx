@@ -167571,6 +167571,9 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
 - The next wall has to face away along the edge. Where the wall's side ends first, at the plate's far face, the blend ends
   on the wall's plane as before: a leaning window's rim is that case, and a stop at the foot's end would put a step in it.
   So beside the shelf to 40, whose foot runs out at the block's top at 33.3, a chamfer of 12 takes 2880, on the plane.
+- Lab `ramp_pinched_round` at its design (r 5) changes with it, from one wrong body to a nearer one: the ramp's plane now stops
+  at the block's front face, y 25, so 168.666024 goes for 167.795209. The 0.870815 between is the material kept under the
+  plane from y 14.68 to 25, by integration. Right is 186.692426 (PF6357): behind y 25 the ball still does not ride the ramp.
 - pin: 0b976da3bc gives the wrong figures (docs/12 `blend-end-runs-on-past-a-short-shelf`).
 - Tests: scx-blend `side_trim`, three: shelves to 5 and 14 on planes and nets, either side of the first size, their ends
   square and leaning; points either side of the end; the leaning window.
