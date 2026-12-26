@@ -14,6 +14,7 @@
 //!
 //! Everything here is in closed form but for the roots, one unknown each.
 
+use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 
 use super::one;
@@ -35,6 +36,13 @@ const CLEAR: f64 = 0.05;
 
 /// How many places the crest is read at on each side.
 const READ: usize = 64;
+
+/// The least angle, in degrees, at which the crest crosses the last arc of the wings. A ridge
+/// that has only just come up is nearly as flat as the round: below half a degree the wings'
+/// corner on it counts as flat ([`scx_surface::Flaw::FlatCorner`]), and up to 1.64 the
+/// check does not decide which of the two rounds lies in front near the tip. From 1.70 on it did
+/// in every body measured.
+const OPEN: f64 = 2.0;
 
 /// The rounds of one ball in front of the gap and behind it, that meet in a ridge.
 #[derive(Debug, Clone, Copy)]
@@ -132,7 +140,8 @@ impl Crest {
     }
 
     /// Whether the wings on side `i`, if there are any, can be built: the ridge widens over them
-    /// upwards, short of the wall, which has not closed to its own tip there; the upper plane
+    /// upwards, short of the wall, which has not closed to its own tip there; it is open by
+    /// [`OPEN`] where they end; the upper plane
     /// passes each of their sections once; the lower one passes none; and the crest's piece over
     /// the saddle is longer than `least`.
     fn wings_fit(&self, i: usize, low: f64, least: f64) -> Option<()> {
@@ -162,11 +171,12 @@ impl Crest {
         let tip = self.meets(0.0, i)?;
         let apart = (self.at(0.0, tip)? - self.at(0.0, s)?).length() > least;
         let knee = self.meets(self.join, i)?;
+        let open = self.crosses(self.join, knee)? > OPEN.to_radians();
         let over = (0..=READ).all(|k| {
             let s = knee + (contact - knee) * k as f64 / READ as f64;
             self.at(self.join, s).is_some_and(|p| p.z > low + least)
         });
-        (round && once && apart && over).then_some(())
+        (round && once && apart && open && over).then_some(())
     }
 
     /// The section to end the wings on: clear of those the filling's corners on the upper plane
@@ -198,6 +208,15 @@ impl Crest {
     /// The point at `s` of the arc at `p`.
     pub(super) fn at(&self, p: f64, s: f64) -> Option<Vec3> {
         Some(self.track.station(Run::Over, p)?.on_arc(s))
+    }
+
+    /// The angle at which the crest crosses the arc at `p` where it meets it at `s`.
+    fn crosses(&self, p: f64, s: f64) -> Option<f64> {
+        let station = self.track.station(Run::Over, p)?;
+        // both run square to the ball's radius there, the crest in the plane through both axes
+        let radius = station.on_arc(s) - station.centre;
+        let up = fmath::hypot(radius.x, radius.z) / radius.length();
+        Some(fmath::asin((station.arc_dir(s).y.abs() / up).min(1.0)))
     }
 
     /// The crest's point where the arc at `p` meets the plane through both axes at `s`.
