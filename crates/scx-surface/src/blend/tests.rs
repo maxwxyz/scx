@@ -394,6 +394,35 @@ fn blend_is_plain_shareable_data() {
     assert_ne!(b, WEDGES[1].blend(Size::Constant(mm(1.5))));
 }
 
+/// Read with its supports in the other order (row `PF9139`), a held chamfer keeps each face's own
+/// distance and own way off the edge, and its feet change places; read so twice it is as it was.
+/// The ways are no part of the definition, so they are asked for by name.
+#[test]
+fn a_blend_read_the_other_way_takes_each_supports_fields_along() {
+    let wedge = &WEDGES[1];
+    let [s0, s1] = wedge.blend(Size::Constant(mm(1.0))).supports().clone();
+    let spine = wedge.blend(Size::Constant(mm(1.0))).spine().clone();
+    let size = Size::Offsets([mm(0.7), mm(1.9)]);
+    let mut b = Blend::new([s0, s1], spine, size, Section::Chord).unwrap();
+    b.narrows = [true, false];
+    b.opens = Opens {
+        into: [Some(true), None],
+        over: [0.25, 2.0],
+    };
+    let turned = b.other_way();
+    assert_eq!(turned.size, Size::Offsets([mm(1.9), mm(0.7)]));
+    assert_eq!(turned.narrows, b.narrows);
+    assert_eq!(turned.opens.into, [None, Some(true)]);
+    assert_eq!(turned.opens.over, b.opens.over);
+    let at = |b: &Blend| b.station_in(0.75, &mut StationCache::new()).unwrap();
+    let ([f0, f1], [g1, g0]) = (at(&b).feet(), at(&turned).feet());
+    let slack = at(&b).bound() + at(&turned).bound() + 1e-12;
+    assert!(f0.distance(g0) <= slack && f1.distance(g1) <= slack);
+    let back = turned.other_way();
+    assert_eq!(back, b);
+    assert_eq!(back.opens.into, b.opens.into);
+}
+
 /// A plane and a cylinder of radius `R` on it along the x axis: the round of radius `r` in
 /// their corner has its centre at `(t, 2 sqrt(R r), r)`. The rails are off the feet, so
 /// Newton does the work; the cylinder in closed form and as its NURBS net agree.

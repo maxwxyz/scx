@@ -55,6 +55,7 @@ mod centre;
 mod end_ball;
 mod joined_run;
 mod neighbour;
+mod other_way;
 mod past_end;
 mod radial;
 mod rest;

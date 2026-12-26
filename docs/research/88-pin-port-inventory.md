@@ -167845,3 +167845,38 @@ sampled: none new. retries: none. slow-downs: a plan with a chain off its face b
 - Test: `runon_inclusive` `a_chamfer_of_the_column_on_nurbs_faces_is_built_far_along_the_edge`.
 
 sampled: none. retries: none. slow-downs: a replacement with given edges reads each vertex on them once against its faces; not measured.
+## PF6007 as built (12-25): a round over the seam of a net on its cylinder's second turn is one face
+- **Case:** acid 7's drafted cone with its rim rounded, as nets (`rounds_seam_inside_nurbs`). Five holes have a seam's vertex on the
+  rim, so their arc is two edges. PF7705 step 2 made two of the five one round; three stayed two faces (30 faces under Sample).
+- **Cause:** those three walls lie on u from L to 2 L. Unrolled across the seam (`unroll::unrolled`) the net's third copy ends at
+  3 L, which is no double, and an outer end had to be exact. The net itself closes to the bit.
+- **Now:** an outer end may round, as the inner knots of an outer copy did already; `unroll::copy_gap` counts its rounding in the gap
+  a rail named across the seam owes. A net whose ends move exactly has the gap it had. The middle copy is the face's own surface.
+- **Result:** 27 faces under Sample, nothing found, nothing undecided: 15 faces of the body and 12 of the round. The pin has 28, one
+  round split at a seam (docs/12 `seam-split-blend-face`). So had scx on the analytic body (PF9139, below): there the two arcs of one hole
+  have their supports in opposite orders, and give one torus with opposite senses, which `groups::rounds` kept apart.
+- **Also one face now:** hell.sc's Chamfer4 rim (`chamfer_g1_seam.rs`, `slot_rim_chamfer.rs`), at the elliptic slot's own seam: 16
+  faces, 44 edges and 28 vertices for 17, 46 and 29. The volume moves by 1e-10, 6e-4 from the derived truth, Full clean.
+- **Under Prove** (PF9138) the net keeps 32 faces and one undecided pair, as before: a piece at a corner is not given a sampled trace. A
+  certified march over the seam was tried: it starts on the seam's knot line and is refused there (`RailError::KnotLine`).
+- **Table** (post and hole cut away beside the arc; seam off the arc and at 120, 150, 180, 210, 240 degrees; turns 0, 1, 2; plain and
+  net; both modes): 144 bodies, ten change, the nets of turn 1 under Sample, two faces of the round to one. All are Full clean and
+  within 2.4e-5 (sampled nets) or 1e-9 of a quadrature. `tests/net_seam_turn.rs` holds four placements of each part.
+
+## PF9139 as built (12-25): a parted rim whose two edges list their faces in opposite orders is one blend
+- **Case:** acid 7's drafted cone, rim rounded, analytic (`rounds_seam_inside`): 28 faces for 27 in both modes. A hole's rim is two
+  edges, parted where the hole's seam stands on it, and an edge of two faces may list either first.
+- **Cause:** a made face takes its sides from the first support, so the two arcs gave one torus with opposite senses, and
+  `groups::rounds` read them as two surfaces.
+- **Now:** `rounds` turns the later member over whole before any face is built: supports, rails, distances, ends and closed form
+  together (`Ready::other_way`; `Run`, `Blend` and `RailSpan` each have their own). Each struct is taken apart in full, so a new field
+  does not compile until it is decided whether it goes with a support. A run with joints, tangent closes, contacts or valleys is not
+  turned and stays as it was. Nets (`groups::mapped`) go through the same function; no body of theirs changed.
+- **Planar groups** need nothing: both supports are planes, and no seam parts them.
+- **Result:** 27 faces in both modes, the volume, area and owed proofs of the 28-face body. As nets under Prove the case stays at 32
+  faces (PF9138).
+- **Table** (post and hole in a cylinder, cone, sphere and torus; seams, sizes and both orders; plain and net; both modes): 3072 rows
+  before and after. 368 lose one face, all analytic in opposite orders, at the same volume; the other 2704 are the same.
+- **Not cured, another cause (PF9192):** 20 analytic rows of a two-distance chamfer longer along the wall keep two faces in either order. Each
+  edge works out its own setbacks, a few roundings apart; in the pairs looked at the bound on the two cones' gap (4.0e-13 and
+  7.8e-13 mm) is over `one_form`'s cap (3.7e-13 and 3.6e-13).
