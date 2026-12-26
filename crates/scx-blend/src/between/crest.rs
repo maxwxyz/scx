@@ -40,7 +40,8 @@ const READ: usize = 64;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Crest {
     pub(super) track: Track,
-    /// The section, as `p` of [`Run::Over`], the ridge reaches down to.
+    /// The sections, as `p` of [`Run::Over`], the crest starts at and the ridge reaches down to.
+    first: f64,
     last: f64,
     /// The section the wings end on.
     pub(super) join: f64,
@@ -72,89 +73,100 @@ impl Top {
 }
 
 impl Crest {
-    /// The crest of `track` between the heights `[low, high]`, `cut` where the ball over the
-    /// saddle leaves a wall above the upper one. `None` where there is none, or none that is
-    /// built: every edge of the filling is to be longer than `least`, and the crest is to pass
-    /// the upper plane once towards each wall it ends below, and nowhere else.
-    pub(super) fn read(
-        track: Track,
-        [low, high]: [f64; 2],
-        cut: [bool; 2],
-        least: f64,
-    ) -> Option<Self> {
-        let feet = END.map(|s| track.at_level(Run::Over, s, low));
-        let [Some(a), Some(b)] = feet else {
+    /// The crest of `track` between the heights `[low, high]`; `None` where there is none, or none
+    /// that is built: every edge of the filling is to be longer than `least`, and the wings are
+    /// to stand between the two planes ([`Self::wings_fit`]).
+    pub(super) fn read(track: Track, [low, high]: [f64; 2], least: f64) -> Option<Self> {
+        let [Some(a), Some(b)] = END.map(|s| track.at_level(Run::Over, s, low)) else {
             return None;
         };
         let last = track.ridge(a.max(b))?;
+        // every arc before `first` stands above the upper plane whole
+        let first = (track.saddle() - high - track.size).max(0.0).sqrt();
         let whole = Self {
             track,
+            first,
             last,
             join: last,
             ends: [Top::Wall; 2],
             lowest: [f64::NAN; 2],
         };
-        // the stretch behind the plane narrows from the saddle down, inside the walls' contacts
-        let mut before = [1.0, -1.0];
-        for k in 0..READ {
-            let [a, b] = track.ridge_at(last * k as f64 / READ as f64)?;
-            if !(a < before[0] && b > before[1]) {
-                return None;
-            }
-            before = [a, b];
-        }
-        let tips = track.ridge_at(0.0)?;
         let height = |s: f64| whole.over(s).map(|p| p.z);
-        let lowest = lowest_of(|s| height(s).unwrap_or(f64::INFINITY), -1.0, 1.0);
-        let mut ends = whole.ends;
-        for (i, (end, s)) in ends.iter_mut().zip(END).enumerate() {
-            let mut above = false;
-            for k in 0..=READ {
-                let z = height(lowest + (s - lowest) * k as f64 / READ as f64)?;
-                if (above && z <= high) || (!*one(&cut, i) && z > high) || (k == 0 && z > high) {
-                    return None;
-                }
-                above = z > high;
-            }
-            if above {
-                let peak = root(|s| Some(height(s)? - high), lowest, s)?;
-                *end = Top::Plane {
-                    peak: [track.crest(last, peak)?, peak],
-                    foot: track.at_level(Run::Over, s, high)?,
-                };
-            }
+        let deep = lowest_of(|s| height(s).unwrap_or(f64::INFINITY), -1.0, 1.0);
+        let lowest = whole.over(deep)?;
+        if lowest.z > high {
+            return None;
         }
-        let at = whole.over(lowest)?;
+        let end = |s: f64| {
+            let mut below = deep;
+            for k in 1..=READ {
+                let at = deep + (s - deep) * k as f64 / READ as f64;
+                if height(at)? > high {
+                    let peak = root(|s| Some(height(s)? - high), below, at)?;
+                    return Some(Top::Plane {
+                        peak: [track.crest([first, last], peak)?, peak],
+                        foot: track.at_level(Run::Over, s, high)?,
+                    });
+                }
+                below = at;
+            }
+            Some(Top::Wall)
+        };
+        let [a, b] = END.map(end);
+        let ends = [a?, b?];
+        let starts = ends.iter().map(|end| match end {
+            Top::Wall => 0.0,
+            Top::Plane { peak: [p, _], .. } => *p,
+        });
         let mut crest = Self {
+            first: starts.fold(last, f64::min),
             ends,
-            lowest: [at.x, at.z],
+            lowest: [lowest.x, lowest.z],
             ..whole
         };
         crest.join = crest.clear_join();
-        // each edge's length, and that the wings end above the lower plane and below the wall's
-        // own tip
-        for (i, (end, contact)) in ends.iter().zip(END).enumerate() {
-            let Some(from) = end.wing(crest.join) else {
-                continue;
-            };
-            let foot = track.foot_height(i, track.saddle() - 0.25 * from * from);
-            let tip = *one(&tips, i);
-            let from = match end {
-                Top::Wall => contact,
-                Top::Plane { peak: [_, s], .. } => *s,
-            };
-            let round = track.flanks.get(i)?.at(foot) > least;
-            let apart = (crest.at(0.0, tip)? - crest.at(0.0, from)?).length() > least;
-            let knee = crest.meets(crest.join, i)?;
-            let over = (0..=READ).all(|k| {
-                let s = knee + (contact - knee) * k as f64 / READ as f64;
-                crest.at(crest.join, s).is_some_and(|p| p.z > low + least)
-            });
-            if !(round && apart && over) {
-                return None;
-            }
+        for i in 0..2 {
+            crest.wings_fit(i, low, least)?;
         }
         Some(crest)
+    }
+
+    /// Whether the wings on side `i`, if there are any, can be built: the ridge widens over them
+    /// upwards, short of the wall, which has not closed to its own tip there; the upper plane
+    /// passes each of their sections once; the lower one passes none; and the crest's piece over
+    /// the saddle is longer than `least`.
+    fn wings_fit(&self, i: usize, low: f64, least: f64) -> Option<()> {
+        let (track, contact, end) = (self.track, *one(&END, i), *one(&self.ends, i));
+        let Some(from) = end.wing(self.join) else {
+            return Some(());
+        };
+        let start = 0.5 * from;
+        let mut wider = 1.0;
+        for k in 0..=READ {
+            let p = start + (self.join - start) * k as f64 / READ as f64;
+            let at = self.meets(p, i)? * contact;
+            if at >= wider {
+                return None;
+            }
+            wider = at;
+        }
+        let foot = track.foot_height(i, track.saddle() - start * start);
+        let round = track.flanks.get(i)?.at(foot) > least;
+        let (s, once) = match end {
+            Top::Wall => (contact, true),
+            // the plane is followed by the sections, each passing it above its own lowest point
+            Top::Plane { peak: [p, s], foot } => {
+                (s, foot > p && track.falls_to(p)? * contact < s * contact)
+            }
+        };
+        let tip = self.meets(0.0, i)?;
+        let apart = (self.at(0.0, tip)? - self.at(0.0, s)?).length() > least;
+        let knee = self.meets(self.join, i)?;
+        let over = (0..=READ).all(|k| {
+            let s = knee + (contact - knee) * k as f64 / READ as f64;
+            self.at(self.join, s).is_some_and(|p| p.z > low + least)
+        });
+        (round && once && apart && over).then_some(())
     }
 
     /// The section to end the wings on: clear of those the filling's corners on the upper plane
@@ -196,7 +208,7 @@ impl Crest {
 
     /// The crest's point at `s`.
     pub(super) fn over(&self, s: f64) -> Option<Vec3> {
-        self.in_plane(self.track.crest(self.last, s)?, s)
+        self.in_plane(self.track.crest([self.first, self.last], s)?, s)
     }
 
     /// The place on the arc at `p` where the ridge passes it on side `i`.

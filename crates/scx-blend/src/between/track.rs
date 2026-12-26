@@ -403,14 +403,17 @@ impl Track {
         self.station(Run::Over, p)?.at_plane()
     }
 
-    /// The `p` of [`Run::Over`], up to `last`, of the arc that meets the plane through both axes
-    /// at `s`: zero where the arc over the saddle itself does, beside the ridge.
-    pub(super) fn crest(&self, last: f64, s: f64) -> Option<f64> {
-        root(
-            |p| Some(self.station(Run::Over, p)?.before_plane(s)),
-            0.0,
-            last,
-        )
+    /// The `p` of [`Run::Over`] from `first` to `last` of the arc that meets the plane through both
+    /// axes at `s`: `first` where that one reaches no nearer to the contact, beside the ridge.
+    pub(super) fn crest(&self, [first, last]: [f64; 2], s: f64) -> Option<f64> {
+        let before = |p| Some(self.station(Run::Over, p)?.before_plane(s));
+        root(before, first, last)
+    }
+
+    /// Where on the arc at `p` of [`Run::Over`] its lowest point is.
+    pub(super) fn falls_to(&self, p: f64) -> Option<f64> {
+        let station = self.station(Run::Over, p)?;
+        station.along_arc(station.lowest()?)
     }
 
     /// Whether this ball's round in front, at the height `z`, stays in front of `other`'s round

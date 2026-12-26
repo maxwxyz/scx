@@ -659,7 +659,7 @@ fn rounds(
         *cut = foot > high;
     }
     if let Some(c) = front.crossing(gap.lowest_centre(front.size, low), saddle) {
-        return Crest::read(*front, [low, high], cut, least)
+        return Crest::read(*front, [low, high], least)
             .map(Rounds::Crest)
             .ok_or_else(|| ridge([c.x, c.z]));
     }

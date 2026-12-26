@@ -285,11 +285,11 @@ impl Build<'_, '_> {
         let from = end.wing(join);
         if let (None, Some(top), Top::Plane { peak: at, foot }) = (from, top, end) {
             // the crest ends on the upper plane below where the wings would
-            let [p, s] = at;
+            let [_, s] = at;
             out.knee = (peak, s);
             for (half, main) in mains.into_iter().enumerate() {
                 let top = *one(&top, half);
-                let edge = self.level((half, i), [p, foot], [peak, top])?;
+                let edge = self.level_from((half, i), s, [peak, top])?;
                 main.panel.edges.push((edge, None));
                 out.level.push(edge);
                 let rail = self.rail(main, (half, i), foot, [top, *one(&low, half)])?;
@@ -384,6 +384,27 @@ impl Build<'_, '_> {
         let lying = row(*v).map(|c| (c, main.bound));
         main.panel.edges.push((edge, lying));
         Ok(edge)
+    }
+
+    /// The curve on the upper plane of the round of `half` beside side `i`, from the place `from`
+    /// on the sections' arcs to the wall.
+    fn level_from(
+        &mut self,
+        (half, i): (usize, usize),
+        from: f64,
+        ends: [usize; 2],
+    ) -> Result<usize, BetweenError> {
+        let (shop, high) = (&*self.shop, self.high);
+        let rounds = Rounds::Crest(*self.crest);
+        let to = *one(&END, i);
+        let curve = |t: f64| {
+            let at = rounds.level_point(half, from + (to - from) * t, high)?;
+            Some(shop.at(at))
+        };
+        let along = along_wall(shop, &rounds, (half, i), high).ok_or_else(lost)?;
+        let unit = extent(0.0, 1.0)?;
+        let curve = through(&curve, unit, shop.fine(), [None, Some(along)])?;
+        Ok(self.parts.edge(curve, unit, ends))
     }
 
     /// The curve on the upper plane over the sections `[from, to]` of the round of `half` beside
