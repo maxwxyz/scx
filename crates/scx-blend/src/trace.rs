@@ -5671,7 +5671,9 @@ pub(crate) fn join_link(
     } else {
         // cut at the joint alone: past its far end the link's own run goes on along the curve, the
         // walls' meeting where the edge was cut out of a longer one, so the joined one does too
-        // (row PF9123; cut there, its last cubic ran on 1.4e-4 off a flat end 0.4 past the edge)
+        // (row PF9123; cut there, its last cubic ran on 1.4e-4 off a flat end 0.4 past the edge).
+        // The proofs asked for do not come into it: what a longer piece's trace owes is told by its
+        // debts, and a round whose joined march ran off the short piece stayed split at the seam
         let over = match theirs {
             Curve::Nurbs(n) if n.domain().min() <= na && nb <= n.domain().max() => {
                 let d = n.domain();
