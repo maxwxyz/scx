@@ -1064,7 +1064,9 @@ impl March<'_, '_> {
                         // turned back and forth over those splits (row PF9234: the end of a round's
                         // cut 5e-7 from the net's knot at the round's own end). Such an end keeps its
                         // parameter too, and its span runs over the line, as after a cut that found no
-                        // vertex. The lines nearer the span's middle are cut before this one.
+                        // vertex. Only for a cut the corrector solved: an end `on_line` takes for
+                        // the line, by the rounding of its point, still goes on it. The lines nearer
+                        // the span's middle, by its parameter, are cut before this one.
                         let holds = |j: usize, v: &Vert| {
                             solved
                                 && !closed
@@ -5152,5 +5154,62 @@ mod tests {
             &stopped,
         );
         assert!(matches!(m.certify(vs, false), Err(SsiError::Stopped)));
+    }
+
+    /// Row PF9234, review 1322R: the x axis between two planes, one of them a net with four knot
+    /// lines within 5e-7 of the axis' start. The start keeps its place and the span runs over the
+    /// lines, under both rules and in both orders; before, the sampled rule refused it. With the
+    /// middle one of those rows raised the axis is no cut there, and both rules say so: a span let
+    /// over its lines is still tested on both surfaces.
+    #[test]
+    fn a_cut_that_starts_beside_knot_lines_keeps_its_ends() {
+        let rows = [0.0, 2e-7, 3e-7, 4e-7, 5e-7, 1.0];
+        let net = |rows: &[f64], at: &dyn Fn(f64, f64) -> [f64; 3]| {
+            let mut u = vec![0.0];
+            u.extend_from_slice(rows);
+            u.push(1.0);
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let pts = (rows.iter()).flat_map(|&u| [at(u, -0.5), at(u, 0.5)]);
+            let pts = Net::new(rows.len(), 2, pts.collect()).unwrap();
+            let u = KnotVector::new(1, u).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, pts, None).unwrap()))
+        };
+        let wall = net(&[0.0, 1.0], &|u, v| [u, 0.0, v]);
+        let whole = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)).unwrap();
+        let ends = [0.0, 1.0].map(|x| ([Point2::new(x, 0.5); 2], Point3::new(x, 0.0, 0.0)));
+        for raised in [0.0, 1e-3] {
+            let floor = net(&rows, &|u, v| {
+                [u, v, if u == rows[2] { raised } else { 0.0 }]
+            });
+            for pair in [[&floor, &wall], [&wall, &floor]] {
+                for rule in [super::super::Rule::SAMPLED, super::super::Rule::CERTIFIED] {
+                    let mut budget = scx_num::budget::Budget::unlimited();
+                    let stop = scx_num::budget::Stop::new();
+                    let (tol, res) = (1e-7, 1e-6);
+                    let mut m = March::new(
+                        pair,
+                        [&whole, &whole],
+                        &[],
+                        tol,
+                        res,
+                        None,
+                        &mut budget,
+                        &stop,
+                    );
+                    m.rule = rule;
+                    let vs = verts(&m, &ends);
+                    let got = m.certify(vs, false);
+                    if raised > 0.0 {
+                        let refused = matches!(got, Err(SsiError::Uncertified { .. }));
+                        assert!(refused, "{rule:?}: a raised row passed");
+                        continue;
+                    }
+                    let (out, _) = got.unwrap_or_else(|e| panic!("{rule:?}: {e:?}"));
+                    for (v, (uv, p)) in [out[0], out[out.len() - 1]].iter().zip(ends) {
+                        assert_eq!((v.uv, v.p), (uv, p), "{rule:?}");
+                    }
+                }
+            }
+        }
     }
 }
