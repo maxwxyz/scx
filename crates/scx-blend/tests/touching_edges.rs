@@ -195,6 +195,38 @@ fn where_the_body_stands_does_not_decide_it() {
     }
 }
 
+/// The cylinder a little high or low, so that the edges stand apart or cross at a shallow angle:
+/// built where that is taken for a touch, and never wrong, whichever edge is asked first. Past the
+/// quarter of the tolerance, on either side of the angle that is read as one, both are refused.
+#[test]
+fn edges_that_nearly_touch_are_built_right_or_not_at_all() {
+    let doc = Document::default();
+    let tol = doc.resolution().approx().mm();
+    for low in [0.2, -0.2, 0.99, -0.99, 1.01, -1.01] {
+        let b = ramp(low * tol, 0.0);
+        let mut picks = [at(BOTTOM), at(middle(20.0))];
+        let truth = left(|d| ramp_side(d) + 20.0 * low * tol, 2.0);
+        let built = [0, 1].map(|_| {
+            picks.reverse();
+            let mut plain = PlainCx::new();
+            let ask = BlendAsk {
+                edges: picks.map(|p| edge_at(&b, p)).to_vec(),
+                size: Size::Radius(mm(2.0)),
+                section: Section::Circle,
+            };
+            let out = blend(&b, &[ask], &mut plain.cx(&doc)).ok()?;
+            Some(vol(&out.done.body))
+        });
+        for got in built {
+            assert_eq!(got.is_some(), low.abs() < 0.25, "{low}");
+            assert!(
+                got.is_none_or(|v| (v - truth).abs() < 2e-3),
+                "{low}: {got:?}, not {truth}"
+            );
+        }
+    }
+}
+
 /// The part as a mould: its side the floor of a pocket, both edges filled.
 #[test]
 fn a_pocket_whose_floor_narrows_to_a_point_is_filled() {

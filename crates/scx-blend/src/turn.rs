@@ -43,6 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::{Affine, EFF_ZERO};
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -3768,6 +3769,9 @@ struct Spines {
     /// The torus's spine: its centre in `(x, y)` and its radius.
     centre: (f64, f64),
     major: f64,
+    /// How far the cylinder and the torus each stand from the round this reads of it, at most,
+    /// over all a [`Lift`] reaches ([`Nominal`]).
+    off: [f64; 2],
     /// The tolerance both were read within.
     tol: f64,
 }
@@ -3800,24 +3804,29 @@ impl Spines {
         let x = y.cross(n);
         let w = if hc > 0.0 { -n } else { n };
         let c = to - co;
+        let centre = (c.dot(x), c.dot(y));
+        let read = Nominal {
+            origin: co,
+            axes: [x, y, w],
+            r,
+            reach: sum(&[centre.0.abs(), centre.1.abs(), major, major, r, r]).hi,
+        };
         Some(Self {
             origin: co,
             x,
             y,
             w,
             r,
-            centre: (c.dot(x), c.dot(y)),
+            centre,
             major,
+            off: [read.line_off(d), read.ring_off(tor, centre)],
             tol,
         })
     }
 
     /// Where the spines cross nearest `near` (projected onto their plane), as `x`; `None`
     /// where they do not cross at an angle.
-    ///
-    /// Two edges that touch at `near` ([`Touch`]) are as near to one crossing as to the other:
-    /// it is the one on the side they run to, where the face between them lies.
-    fn crossing(&self, near: Point3, touch: Option<&Touch>) -> Option<f64> {
+    fn crossing(&self, near: Point3) -> Option<f64> {
         let (cx, cy) = self.centre;
         let disc = self.major * self.major - cy * cy;
         if !(disc > 0.0) {
@@ -3825,9 +3834,6 @@ impl Spines {
         }
         let root = disc.sqrt();
         let at = (near - self.origin).dot(self.x);
-        if let Some(touch) = touch {
-            return Some(cx + root * touch.run.dot(self.x).signum());
-        }
         Some(if (at - (cx + root)).abs() <= (at - (cx - root)).abs() {
             cx + root
         } else {
@@ -3838,7 +3844,12 @@ impl Spines {
     /// The mitre from the spines' crossing `xc` to the side point `p` (where both side rails
     /// leave), as a [`Lift`]; `None` where `p` is not on both rounds within `reach` or
     /// stands at the crossing.
-    fn lift(&self, xc: f64, p: Point3, reach: f64) -> Option<Lift> {
+    ///
+    /// Where the edges touch, the vertex is as near to one crossing as to the other, and `xc` is
+    /// either by the last bit: there the mitre is on the side both edges run to (`touch`), where
+    /// the face between them lies. Only there: the gap is read first, and edges that cross,
+    /// however shallowly, keep `xc`'s side.
+    fn lift(&self, xc: f64, touch: Option<&Touch>, p: Point3, reach: f64) -> Option<Lift> {
         let q = p - self.origin;
         let (px, py, h) = (q.dot(self.x), q.dot(self.y), q.dot(self.w));
         let (cx, cy) = self.centre;
@@ -3870,31 +3881,116 @@ impl Spines {
         // the two edges' gap at their touch: the feet's circle and line touch where the balls
         // stand a quarter turn on
         let toward = sides.1 + cy.signum() * sides.0;
-        let gap = self.major - cy.abs() - 2.0 * self.r;
-        let touch = (toward < -1.0 && gap.abs() <= 0.25 * self.tol).then_some(gap.abs());
-        let at_end = gap + 2.0 * self.r * (1.0 - fmath::sin(end));
-        let short = if touch.is_none() && toward < -1.0 {
+        let gap = Ivl::difference(self.major, cy.abs()) - Ivl::difference(self.r, -self.r);
+        let [on_line, on_ring] = self.off;
+        let touching = on_line.max(sum(&[on_ring, gap.mag()]).hi);
+        let near = toward < -1.0 && touching <= 0.25 * self.tol;
+        let at_end = gap.mid() + 2.0 * self.r * (1.0 - fmath::sin(end));
+        let short = if !near && toward < -1.0 {
             (-at_end).max(0.0)
         } else {
             0.0
         };
+        let branch = touch
+            .filter(|_| near)
+            .and_then(|t| t.along(self.x))
+            .unwrap_or_else(|| (xc - cx).signum());
         Some(Lift {
             spines: *self,
             sides,
-            branch: (xc - cx).signum(),
-            touch,
+            branch,
+            touch: near,
+            off: if near { touching } else { on_line.max(on_ring) },
             short,
             domain: Extent1d::new(0.0, end)?,
         })
     }
 }
 
+/// An enclosure of the sum of `xs`.
+fn sum(xs: &[f64]) -> Ivl {
+    xs.iter().fold(Ivl::from(0.0), |s, &x| s + Ivl::from(x))
+}
+
+/// The frame a mitre in closed form is written in, and how far the rounds of the body stand from
+/// the ones it reads there. A round is read in it within the tolerance only: its axis tilted, its
+/// centre out of the plane, its radius another, and the axes are square and of length one only to
+/// their rounding. A point's distance to a circle or a line changes by no more than the circle or
+/// the line is moved, so each difference counts once, at the largest it moves any point of it.
+#[derive(Debug, Clone, Copy)]
+struct Nominal {
+    origin: Point3,
+    /// Two axes in the spines' plane, and out of it.
+    axes: [Vec3; 3],
+    /// The balls' radius.
+    r: f64,
+    /// No point of the mitre or of a spine it meets is further than this from `origin`.
+    reach: f64,
+}
+
+impl Nominal {
+    /// What the axes' rounding moves a point, a line and a circle within `reach` together: with
+    /// `M` the axes and `g` at least `|M'M - 1|`, `M` is a rotation but for at most `g`. Beside
+    /// it the few roundings of a constant of the closed form (a half of pi, an axis' length).
+    fn skew(&self) -> Ivl {
+        let mut g = Ivl::from(4.0 * f64::EPSILON);
+        for (i, a) in self.axes.iter().enumerate() {
+            for (j, b) in self.axes.iter().enumerate() {
+                let one = Ivl::from(if i == j { 1.0 } else { 0.0 });
+                let dot = Ivl::from(a.x) * Ivl::from(b.x)
+                    + Ivl::from(a.y) * Ivl::from(b.y)
+                    + Ivl::from(a.z) * Ivl::from(b.z);
+                g = g + Ivl::from((dot - one).mag());
+            }
+        }
+        Ivl::from(8.0) * g * Ivl::from(self.reach)
+    }
+
+    /// How far a cylinder of the radius `r` through `origin` along `d` stands from the one along
+    /// the first axis.
+    fn line_off(&self, d: Vec3) -> f64 {
+        let [x, ..] = self.axes;
+        (Ivl::from(moved(d, x)) * Ivl::from(self.reach) + self.skew()).hi
+    }
+
+    /// How far `ring` stands from the torus of the balls' radius about the centre `(x, y)` in
+    /// the spines' plane, of its own major radius.
+    fn ring_off(&self, ring: &Ring, (x, y): (f64, f64)) -> f64 {
+        let ([ex, ey, w], o, c) = (self.axes, self.origin, ring.frame.origin());
+        let along = |c: f64, o: f64, ex: f64, ey: f64| {
+            (Ivl::difference(c, o) - Ivl::from(x) * Ivl::from(ex) - Ivl::from(y) * Ivl::from(ey))
+                .mag()
+        };
+        let centre = norm3_upper([
+            along(c.x, o.x, ex.x, ey.x),
+            along(c.y, o.y, ex.y, ey.y),
+            along(c.z, o.z, ex.z, ey.z),
+        ]);
+        let axis = ring.frame.z().as_vec();
+        let tilt = moved(axis, w).min(moved(axis, -w));
+        (Ivl::from(centre)
+            + Ivl::from(tilt) * Ivl::from(ring.major)
+            + Ivl::from(Ivl::difference(ring.minor, self.r).mag())
+            + self.skew())
+        .hi
+    }
+}
+
+/// `|a - b|` at most.
+fn moved(a: Vec3, b: Vec3) -> f64 {
+    norm3_upper([
+        Ivl::difference(a.x, b.x).mag(),
+        Ivl::difference(a.y, b.y).mag(),
+        Ivl::difference(a.z, b.z).mag(),
+    ])
+}
+
 /// Two edges that touch where they meet (row `PF9558`): they leave their vertex one way, and
 /// the face between them narrows to a point there. A line running out on an arc, or two arcs.
 #[derive(Debug, Clone, Copy)]
 struct Touch {
-    /// The unit direction both leave the vertex in.
-    run: Vec3,
+    /// The unit direction each leaves the vertex in.
+    runs: [Vec3; 2],
 }
 
 impl Touch {
@@ -3921,7 +4017,15 @@ impl Touch {
         let ((run, ka), (other, kb)) = (a?, b?);
         let bend = (ka - kb).length();
         let sine = run.cross(other).length();
-        (run.dot(other) > 0.0 && sine * sine <= 2.0 * tol * bend).then_some(Self { run })
+        (run.dot(other) > 0.0 && sine * sine <= 2.0 * tol * bend)
+            .then_some(Self { runs: [run, other] })
+    }
+
+    /// The way along the unit vector `x` that both edges run: `1` or `-1`, `None` where they do
+    /// not both run mostly along it, one way.
+    fn along(&self, x: Vec3) -> Option<f64> {
+        let [a, b] = self.runs.map(|run| run.dot(x));
+        (a.abs().min(b.abs()) > 0.5 && a * b > 0.0).then_some(a.signum())
     }
 }
 
@@ -3945,7 +4049,8 @@ struct TwoRings {
     sides: [f64; 2],
     /// Which of `R1 + R2 - d`, `R1 - R2 + d` and `R2 - R1 + d` is none at the touch.
     none: usize,
-    /// How far a point may stand off the rounds: the edges' gap at the touch is taken as none.
+    /// How far a point may stand off either round: the edges' gap at the touch is taken as none,
+    /// and the rounds are read in one frame ([`Nominal`]).
     off: f64,
     domain: Extent1d,
 }
@@ -3973,8 +4078,11 @@ impl TwoRings {
             return None;
         }
         let x = between / apart;
-        let across = touch.run - x * touch.run.dot(x) - n * touch.run.dot(n);
+        let [run, _] = touch.runs;
+        let across = run - x * run.dot(x) - n * run.dot(n);
         let y = across.normalized()?.as_vec();
+        // the edges run out across the line of centres, both one way
+        touch.along(y)?;
         let w = if heights[0] > 0.0 { -n } else { n };
         let sides = [a, b].map(|k| {
             let q = p - k.frame.origin();
@@ -3988,27 +4096,45 @@ impl TwoRings {
         {
             return None;
         }
-        // the factor that is none at a quarter turn, `2 r (1 - sin t)`
+        // the factor that is none at a quarter turn, `2 r (1 - sin t)`, in enclosures: the
+        // radii's sum can round a gap away
         let (ma, mb) = (a.major, b.major);
-        let gaps = [
-            (ma + mb - apart, sides[0] + sides[1]),
-            (ma - mb + apart, sides[0] - sides[1]),
-            (mb - ma + apart, sides[1] - sides[0]),
+        let [ia, ib, id, ir] = [ma, mb, apart, r].map(Ivl::from);
+        let [sa, sb] = sides;
+        let factors = [
+            (ia + ib - id, sa + sb),
+            (ia - ib + id, sa - sb),
+            (ib - ia + id, sb - sa),
         ];
-        let (none, gap) = gaps.into_iter().enumerate().find_map(|(i, (g, s))| {
-            let gap = (g - 2.0 * r).abs();
-            (s < -1.0 && gap <= tol).then_some((i, gap))
-        })?;
+        let none = factors.iter().position(|(_, s)| *s < -1.0)?;
         // the foot's height squared is the four factors over `4 d^2`: the gap moves it by the
         // other three's share, and the foot's distance to a centre by that over its radius
-        let most: f64 = gaps
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != none)
-            .map(|(_, (g, s))| g + s.max(0.0) * r)
-            .product();
-        let least = (ma + sides[0].min(0.0) * r).min(mb + sides[1].min(0.0) * r);
-        let off = gap * most * (ma + mb + 2.0 * r + apart) / (4.0 * apart * apart * least);
+        let mut gap = Ivl::from(0.0);
+        let mut most = ia + ib + ir + ir + id;
+        for (i, (g, s)) in factors.into_iter().enumerate() {
+            if i == none {
+                gap = Ivl::from((g - ir - ir).mag());
+            } else if (g + Ivl::from(s.min(0.0)) * ir).lo > 0.0 {
+                most = most * (g + Ivl::from(s.max(0.0)) * ir);
+            } else {
+                return None;
+            }
+        }
+        let least =
+            (ia + Ivl::from(sa.min(0.0)) * ir).pointwise_min(ib + Ivl::from(sb.min(0.0)) * ir);
+        if !(least.lo > 0.0) {
+            return None;
+        }
+        let read = Nominal {
+            origin: a.frame.origin(),
+            axes: [x, y, w],
+            r,
+            reach: sum(&[ma, mb, apart, r, r]).hi,
+        };
+        let stands = read
+            .ring_off(a, (0.0, 0.0))
+            .max(read.ring_off(b, (apart, 0.0)));
+        let off = (gap * most / (Ivl::from(4.0) * id * id * least) + Ivl::from(stands)).hi;
         if !(off <= 0.25 * tol) {
             return None;
         }
@@ -4048,8 +4174,8 @@ impl CurveFn<3> for TwoRings {
             }
         }
         let (half, _) = ((T::lift(core::f64::consts::FRAC_PI_2) - t) * T::lift(0.5)).sin_cos();
-        let over = T::lift(0.5 / self.apart);
-        let y = T::lift(2.0 * self.r.sqrt()) * half * rest.sqrt() * over;
+        let over = T::lift(0.5) / d;
+        let y = T::lift(2.0) * T::lift(self.r).sqrt() * half * rest.sqrt() * over;
         let x = ((ra - rb) * (ra + rb) + d * d) * over;
         let h = T::lift(self.r) * cos;
         let [o, ex, ey, ew] = self.frame;
@@ -4081,9 +4207,14 @@ struct Lift {
     spines: Spines,
     sides: (f64, f64),
     branch: f64,
-    /// The gap left between the edges where they touch, taken as none; `None` where they
-    /// cross at an angle.
-    touch: Option<f64>,
+    /// Whether the edges touch, the gap left between them taken as none; not where they cross at
+    /// an angle, or are further apart or deeper across each other than that.
+    touch: bool,
+    /// How far a point may stand off either round. The rounds are read in one frame
+    /// ([`Nominal`]). The gap `touch` takes as none moves the foot along the cylinder's offset
+    /// line, and its distance `rho'` to the torus's axis by the gap times
+    /// `(rho + |dy|) / (rho + rho')`, at most the gap, as `rho' >= |dy|`.
+    off: f64,
     /// How far the edges stop short of each other where they should touch, where that is too
     /// far to take as none: no curve on both rounds ends there. Zero otherwise.
     short: f64,
@@ -4091,12 +4222,12 @@ struct Lift {
 }
 
 impl Lift {
-    /// How far a point of the lift may stand off the torus round (it is on the cylinder's): the
-    /// gap `touch` takes as none moves the foot along the cylinder's offset line, and its
-    /// distance `rho'` to the torus's axis by the gap times `(rho + |dy|) / (rho + rho')`, at
-    /// most the gap, as `rho' >= |dy|`.
-    fn off(&self) -> f64 {
-        self.touch.unwrap_or(0.0)
+    /// Where the spines cross on the lift's side, in space.
+    fn from(&self) -> Point3 {
+        let s = &self.spines;
+        let (cx, cy) = s.centre;
+        let root = (s.major * s.major - cy * cy).max(0.0).sqrt();
+        s.origin + s.x * (cx + self.branch * root)
     }
 }
 
@@ -4116,11 +4247,11 @@ impl CurveFn<3> for Lift {
         let y = T::lift(self.sides.0) * delta;
         let rho = T::lift(s.major) + T::lift(self.sides.1) * delta;
         let dy = y - T::lift(s.centre.1);
-        let along = if self.touch.is_some() {
+        let along = if self.touch {
             // `rho^2 - dy^2` as `(rho - |dy|) (rho + |dy|)`, the first `4 r sin^2(u / 2)`
             let (half, _) = ((T::lift(core::f64::consts::FRAC_PI_2) - t) * T::lift(0.5)).sin_cos();
             let far = if s.centre.1 > 0.0 { rho - dy } else { rho + dy };
-            T::lift(2.0 * s.r.sqrt()) * half * far.sqrt()
+            T::lift(2.0) * T::lift(s.r).sqrt() * half * far.sqrt()
         } else {
             (rho * rho - dy * dy).sqrt()
         };
@@ -4332,13 +4463,13 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
     if !((*pa - *pb).length() <= reach) {
         return None;
     }
-    let xc = spines.crossing(at, Touch::at(body, v, [*a, *b], tol).as_ref())?;
-    spines.lift(xc, p, reach)?;
+    let touch = Touch::at(body, v, [*a, *b], tol);
+    let lift = spines.lift(spines.crossing(at)?, touch.as_ref(), p, reach)?;
     Some(PlaneCrossing {
         vertex: v,
         edge: if i == 0 { *b } else { *a },
         ring,
-        point: spines.origin + spines.x * xc,
+        point: lift.from(),
     })
 }
 
@@ -4399,8 +4530,10 @@ fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
 /// the sharp edge, ends both faces as their one rib; each rail is trimmed to its end of it.
 ///
 /// The mitre is exact in closed form ([`Lift`]) but not rational: the rib is its cubic fit
-/// ([`fit_within`]) with a certified same-parameter bound within half the resolution's
-/// approximation tolerance, so the rib lies on both rounds within that bound.
+/// ([`fit_within`]) with a certified same-parameter bound that counts how far the closed form
+/// stands off either round ([`Lift::off`]): the two within half the resolution's approximation
+/// tolerance, or where the rounds are read in one frame more loosely than a quarter of it,
+/// within the tolerance ([`fitted_mitre`]).
 ///
 /// # Errors
 ///
@@ -4440,15 +4573,15 @@ pub(crate) fn plane_mitre(
         return Err(CornerError::Apart { gap });
     }
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
-    let edges = [fa.sole(), fb.sole()];
+    let touch = Touch::at(body, v, [fa.sole(), fb.sole()], tol);
     let lift = spines
-        .crossing(vertex, Touch::at(body, v, edges, tol).as_ref())
-        .and_then(|xc| spines.lift(xc, xa + (xb - xa) * 0.5, reach))
+        .crossing(vertex)
+        .and_then(|xc| spines.lift(xc, touch.as_ref(), xa + (xb - xa) * 0.5, reach))
         .ok_or(CornerError::Shape)?;
     if lift.short > 0.0 {
         return Err(CornerError::Fit { bound: lift.short });
     }
-    let (curve, over) = fitted_mitre(&lift, lift.off(), tol, budget, stop)?;
+    let (curve, over) = fitted_mitre(&lift, lift.off, tol, budget, stop)?;
     end_exact(
         body,
         all,
@@ -4465,8 +4598,10 @@ pub(crate) fn plane_mitre(
     )
 }
 
-/// The cubic fit of a mitre in closed form, `off` the rounds by at most that, certified with it
-/// within half `tol`; with its run.
+/// The cubic fit of a mitre in closed form that stands at most `off` off either round; with its
+/// run. The fit's certified bound and `off` together are within half `tol` where `off` is within a
+/// quarter. Past that (edges that cross at an angle, their rounds read within `tol` only) they are
+/// within `tol`, or the mitre is refused by the two together.
 fn fitted_mitre(
     mitre: &impl CurveFn<3>,
     off: f64,
@@ -4475,7 +4610,7 @@ fn fitted_mitre(
     stop: &Stop,
 ) -> Result<(Curve, Extent1d), CornerError> {
     let aim = FitAim {
-        within: 0.5 * tol - off,
+        within: (0.5 * tol - off).max(0.25 * tol),
         degree: 3,
         start: None,
         end: None,
@@ -4487,10 +4622,9 @@ fn fitted_mitre(
             bound: f64::INFINITY,
         },
     })?;
-    if fitted.ended != Ended::Within || !(fitted.bound <= aim.within) {
-        return Err(CornerError::Fit {
-            bound: fitted.bound,
-        });
+    let bound = sum(&[fitted.bound, off]).hi;
+    if fitted.ended != Ended::Within || !(fitted.bound <= aim.within) || !(bound <= tol) {
+        return Err(CornerError::Fit { bound });
     }
     Ok((Curve::Nurbs(Arc::new(fitted.curve)), mitre.domain()))
 }
@@ -7575,10 +7709,10 @@ mod tests {
     fn the_mitre_is_at_the_radius_from_both_spines_and_its_fit_is_certified() {
         let (cyl, tor, plane) = d_top();
         let spines = Spines::of(&cyl, &ring(&tor), &plane, 1e-9).unwrap();
-        let xc = spines.crossing(Point3::new(4.0, 0.0, 10.0), None).unwrap();
+        let xc = spines.crossing(Point3::new(4.0, 0.0, 10.0)).unwrap();
         assert!((xc - 14.0_f64.sqrt()).abs() < 1e-12);
         let side = Point3::new(4.0, 0.0, 10.0 - R);
-        let lift = spines.lift(xc, side, 1e-9).unwrap();
+        let lift = spines.lift(xc, None, side, 1e-9).unwrap();
         let dom = lift.domain;
         let at = |t: f64| {
             let [x, y, z] = lift.eval(t);
@@ -7692,15 +7826,206 @@ mod tests {
             minor: R,
         };
         let spines = Spines::of(&cyl, &spindle, &plane, 1e-9).unwrap();
-        let xc = spines.crossing(Point3::new(0.2, 0.5, 10.0), None).unwrap();
+        let xc = spines.crossing(Point3::new(0.2, 0.5, 10.0)).unwrap();
         // the foot 0.1 off the cylinder's spine and 0.1 inside the circle
         let up = (R * R - 0.01_f64).sqrt();
         let above = Point3::new(0.1, 0.6, 10.0 - R + up);
-        let lift = spines.lift(xc, above, 1e-9).unwrap();
+        let lift = spines.lift(xc, None, above, 1e-9).unwrap();
         let [px, py, pz] = lift.eval(lift.domain.max());
         assert!((Point3::new(px, py, pz) - above).length() < 1e-12);
         let below = Point3::new(0.1, 0.6, 10.0 - R - up);
-        assert!(spines.lift(xc, below, 1e-9).is_none());
+        assert!(spines.lift(xc, None, below, 1e-9).is_none());
+    }
+
+    /// The approximation tolerance the touching rounds below are read within.
+    const TOL: f64 = 5e-6;
+
+    /// A round of 2 on an arc: its spine of `major` about `(x, y, z)`, square to `axis`.
+    fn arc_round([x, y, z]: [f64; 3], axis: Vec3, major: f64) -> super::Ring {
+        let across = Vec3::new(1.0, 0.0, 0.0);
+        super::Ring {
+            frame: Frame::new(Point3::new(x, y, z), axis, across).unwrap(),
+            major,
+            minor: 2.0,
+        }
+    }
+
+    /// The plane `z = 0`.
+    fn floor() -> Plane {
+        Plane::new(Frame::WORLD)
+    }
+
+    fn up() -> Vec3 {
+        Vec3::new(0.0, 0.0, 1.0)
+    }
+
+    /// The largest distance of `mitre` from the balls' rounds `off`, at 257 places.
+    fn furthest(mitre: &impl CurveFn<3>, off: impl Fn(Point3) -> f64) -> f64 {
+        let dom = mitre.domain();
+        (0..=256)
+            .map(|k| {
+                let [x, y, z] = mitre.eval(dom.min() + dom.length() * f64::from(k) / 256.0);
+                off(Point3::new(x, y, z)).abs()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// How far `p` stands off the round `k`.
+    fn off_ring(k: &super::Ring, p: Point3) -> f64 {
+        let q = p - k.frame.origin();
+        let h = q.dot(k.frame.z().as_vec());
+        let rho = (q.dot(q) - h * h).sqrt();
+        fmath::hypot(rho - k.major, h) - k.minor
+    }
+
+    /// Row `PF9558`: two arcs that touch at `(10, 0)` along y, rounded by 2. Whatever sets the
+    /// two rounds apart from a pair in one plane that touches is counted once in `off`, and a
+    /// pair further off than a quarter of the tolerance is no such pair, in either order.
+    #[test]
+    fn two_rings_count_every_difference_between_their_rounds() {
+        let run = Vec3::new(0.0, 1.0, 0.0);
+        let touch = super::Touch { runs: [run, run] };
+        let read = |a: &super::Ring, b: &super::Ring, p: Point3| {
+            [[a, b], [b, a]].map(|pair| super::TwoRings::of(pair, &floor(), &touch, p, TOL))
+        };
+        let a = arc_round([0.0, 0.0, 2.0], up(), 12.0);
+        let tilted = Vec3::new(1e-7, 0.0, 1.0);
+        let held = [
+            ("none", 0.0, arc_round([20.0, 0.0, 2.0], up(), 12.0)),
+            (
+                "height",
+                1e-6,
+                arc_round([20.0, 0.0, 2.000_001], up(), 12.0),
+            ),
+            ("tilt", 1e-6, arc_round([20.0, 0.0, 2.0], tilted, 12.0)),
+            (
+                "apart",
+                5e-7,
+                arc_round([20.0, 0.0, 2.0], up(), 12.0 - 5e-7),
+            ),
+            (
+                "across",
+                5e-7,
+                arc_round([20.0, 0.0, 2.0], up(), 12.0 + 5e-7),
+            ),
+        ];
+        for (what, by, b) in held {
+            for mitre in read(&a, &b, Point3::new(10.0, 0.0, 2.0)) {
+                let mitre = mitre.unwrap_or_else(|| panic!("{what}"));
+                let off = furthest(&mitre, |p| off_ring(&a, p).abs().max(off_ring(&b, p).abs()));
+                assert!(off <= mitre.off + 1e-13, "{what}: {off} past {}", mitre.off);
+                assert!(mitre.off >= 0.9 * by, "{what}: {}", mitre.off);
+                assert!(by > 0.0 || mitre.off < 1e-11, "{what}: {}", mitre.off);
+            }
+        }
+        // each difference within the tolerance, and the mitre 4e-6 off the second round
+        let high = arc_round([20.0, 0.0, 2.000_004], up(), 12.0);
+        let mut wide = arc_round([20.0, 0.0, 2.0], up(), 12.0);
+        wide.minor += 2e-6;
+        for b in [&high, &wide] {
+            let p = Point3::new(10.0, 0.0, 2.000_002);
+            assert!(read(&a, b, p).iter().all(Option::is_none));
+        }
+        // a gap of 2^-17 that the sum of the radii rounds away
+        let h = 34_359_738_368.0;
+        let a = arc_round([0.0, 0.0, 2.0], up(), h + 2.0);
+        let b = arc_round([2.0 * h, 0.0, 2.0], up(), h + 2.0 + 1.0 / 131_072.0);
+        let p = Point3::new(h, 0.0, 2.0);
+        assert!(read(&a, &b, p).iter().all(Option::is_none));
+    }
+
+    /// The spines of rounds of 2 on the edge `y = 0` and on an arc of radius 20 whose lowest
+    /// point is `low` under it, both edges in `z = 0`; the cylinder's axis tilted out of the
+    /// plane by `tilt`.
+    fn line_and_arc(low: f64, tilt: f64) -> (Cylinder, super::Ring, Spines) {
+        let along = Vec3::new(1.0, 0.0, tilt);
+        let axis = Frame::new(Point3::new(0.0, 2.0, 2.0), along, Vec3::new(0.0, 1.0, 0.0));
+        let cyl = Cylinder::new(axis.unwrap(), Length::from_mm(2.0), Sense::Forward).unwrap();
+        let tor = arc_round([0.0, 20.0 - low, 2.0], up(), 22.0);
+        let spines = Spines::of(&cyl, &tor, &floor(), TOL).unwrap();
+        (cyl, tor, spines)
+    }
+
+    /// Row `PF9558`: a line and an arc that touch at the origin. The closed form stands off
+    /// either round by no more than it says: the gap, and the drift of a cylinder's axis that
+    /// leaves the plane over the length of the mitre.
+    #[test]
+    fn a_lift_counts_the_gap_and_the_drift_of_its_axis() {
+        let side = Point3::new(0.0, 0.0, 2.0);
+        for (low, tilt) in [
+            (0.0, 0.0),
+            (1e-6, 0.0),
+            (-1e-6, 0.0),
+            (0.0, 1e-8),
+            (1e-6, 2e-9),
+        ] {
+            let (cyl, tor, spines) = line_and_arc(low, tilt);
+            let xc = spines.crossing(Point3::new(-1.0, 0.0, 0.0)).unwrap();
+            let lift = spines.lift(xc, None, side, TOL).unwrap();
+            assert!(lift.touch, "{low} {tilt}");
+            let (o, d) = (cyl.frame().origin(), cyl.frame().z().as_vec());
+            let off = furthest(&lift, |p| {
+                let on_line = (p - o).cross(d).length() - 2.0;
+                on_line.abs().max(off_ring(&tor, p).abs())
+            });
+            assert!(
+                off <= lift.off + 1e-13,
+                "{low} {tilt}: {off} past {}",
+                lift.off
+            );
+            assert!(lift.off >= low.abs(), "{low} {tilt}: {}", lift.off);
+            assert!(
+                low != 0.0 || tilt != 0.0 || lift.off < 1e-11,
+                "{}",
+                lift.off
+            );
+        }
+        // the axis is read within the tolerance, and drifts by more than a quarter of it
+        let (.., spines) = line_and_arc(0.0, 2e-7);
+        let xc = spines.crossing(Point3::new(-1.0, 0.0, 0.0)).unwrap();
+        let lift = spines.lift(xc, None, side, TOL).unwrap();
+        assert!(!lift.touch && lift.off > 0.25 * TOL, "{}", lift.off);
+    }
+
+    /// Row `PF9558`: only edges that touch take the side they run to, and only where both run
+    /// one way. A shallow crossing keeps the one its vertex is at, on either side of the
+    /// quarter of the tolerance and of the angle [`super::Touch::at`] reads as a touch.
+    #[test]
+    fn a_shallow_crossing_keeps_the_side_its_vertex_is_on() {
+        let side = Point3::new(0.0, 0.0, 2.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let near = Vec3::new(1.0, 1e-4, 0.0);
+        for (low, touches) in [
+            (0.0, true),
+            (0.24 * TOL, true),
+            (0.26 * TOL, false),
+            (0.99 * TOL, false),
+            (1.01 * TOL, false),
+        ] {
+            let (.., spines) = line_and_arc(low, 0.0);
+            for at in [-1.0, 1.0] {
+                let vertex = Point3::new(at * (40.0 * low).sqrt(), 0.0, 0.0);
+                let stored = at * (22.0_f64 * 22.0 - 18.0 * 18.0).sqrt();
+                let branch = |runs: [Vec3; 2]| {
+                    let xc = spines.crossing(vertex).unwrap();
+                    assert!(low == 0.0 || (xc - stored).abs() < 1e-3, "{low} {at}: {xc}");
+                    let touch = super::Touch { runs };
+                    // the reach of a turn whose rails are exact
+                    let lift = spines.lift(stored, Some(&touch), side, 4.0 * TOL).unwrap();
+                    assert_eq!(lift.touch, touches, "{low}");
+                    let to = lift.from();
+                    assert!((to.x - lift.branch * stored.abs()).abs() < 1e-3);
+                    lift.branch
+                };
+                for way in [-1.0, 1.0] {
+                    let to = if touches { way } else { at };
+                    assert_eq!(branch([x * way, near * way]), to, "{low} {at} {way}");
+                    assert_eq!(branch([near * way, x * way]), to, "{low} {at} {way}");
+                }
+                assert_eq!(branch([x, -near]), at, "{low}");
+                assert_eq!(branch([-near, x]), at, "{low}");
+            }
+        }
     }
 
     fn ring(t: &Torus) -> super::Ring {
