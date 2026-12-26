@@ -14,12 +14,23 @@ To keep the chord error below 0.0057, a circle of radius 10 needs steps of at mo
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
-{RINGTABLE}
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
 
-Two of my cases ran into the limit of 40 s because of this:
+| tube radius | triangles | time for the mesh |
+|---|---:|---:|
+| 1 | 42,752 | 0.03 s |
+| 0.1 | 44,974 | 0.07 s |
+| 0.03 | 56,196 | 0.11 s |
+| 0.01 | 160,382 | 0.40 s |
+| 0.003 | 512,772 | 1.7 s |
+| **0.001** | **1,571,070** | **7.8 s** |
 
-- ring R10 with tube 3, hollowed with a wall of 2.9999, which leaves a tube of 0.0001 inside;
-- ring R5 with tube 2, all faces moved in by 1.9999.
+A straight pin with radius 0.001 needs 12 triangles at the same chord.
+
+Two of my cases with even thinner rings, at a chord of 0.0002 times the body's diagonal:
+
+- ring R10 with tube 3, hollowed with a wall of 2.9999, which leaves a tube of 0.0001 inside: stopped after 120 s;
+- ring R5 with tube 2, all faces moved in by 1.9999: 79 s.
 
 Both bodies are built in milliseconds; the time goes into the mesh.
 

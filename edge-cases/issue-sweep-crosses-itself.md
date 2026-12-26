@@ -22,6 +22,8 @@ Either an error that says the path runs into itself and where, or the united bod
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | path | call | result |
 |---|---|---|
 | crosses itself | `scx_make::sweep` | **closed, volume 188.495559215, no error**; the full check finds `FacesCross` between leg 1 and leg 4 |
@@ -46,6 +48,7 @@ The [module notes of the sweep's walls](https://github.com/tangency-labs/scx/blo
 - The path above gives an error with the two legs, or the united body of volume 183.162225882 with a clean full check.
 - The same holds for a square profile and for `sweep_point_path`.
 - A path whose legs pass each other with the walls 0.001 apart still builds.
+- Legs whose walls touch along a line build (volume 42π = 131.946891451 mm³), or are refused with the place, not as a defect.
 
 ## Run it
 

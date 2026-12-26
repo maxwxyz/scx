@@ -15,6 +15,8 @@ The ball of radius 5 about (0, 0, 5): 4/3 · 125π = **523.598775598 mm³**. A c
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | r | result |
 |---|---|
 | 1 | right, 2078.830062016 |

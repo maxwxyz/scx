@@ -1,8 +1,8 @@
-The full check gives up or takes over 40 s on thin gaps and thin webs that are far above the resolution
+The full check cannot decide thin gaps and thin webs far above the resolution, and takes up to 40 s to say so
 
 ## What happens
 
-The full check answers "undecided" for a pin that sits in a hole with 0.001 mm of play, and for a web of 0.0001 mm on a post. The bodies are right. The gaps are 10 to 100 times the resolution of 0.00001 mm. If the thin web lies between two posts, the check does not come back within 40 s. An app that checks each result then hangs on a body that was built in milliseconds.
+The full check answers "undecided" for a pin that sits in a hole with 0.001 mm of play, and for a web of 0.0001 mm on a post. The bodies are right. The gaps are 10 to 100 times the resolution of 0.00001 mm. If the thin web lies between two posts, that answer takes about 40 s. An app that checks each result then hangs on a body that was built in 7 ms.
 
 ![A web between two posts that share only a very low strip of height](https://raw.githubusercontent.com/maxwxyz/scx/claude/kernel-edge-cases/edge-cases/images/check-thin-gaps.png)
 
@@ -17,6 +17,8 @@ The full check answers "undecided" for a pin that sits in a hole with 0.001 mm o
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | body | gap or thickness | check |
 |---|---|---|
 | pin in a hole, same axis | 0.01 | clean |
@@ -24,10 +26,15 @@ The full check answers "undecided" for a pin that sits in a hole with 0.001 mm o
 | web on one post | 0.001 | clean |
 | web on one post | **0.0001, 0.00005** | undecided: `FacesCross { why: Ceiling }` |
 | web between two posts | 0.001 | clean |
-| web between two posts | **0.0001, 0.00005** | no answer after 40 s |
-{WEBTABLE}
+| web between two posts | **0.0001, 0.00005** | undecided after about 40 s: `FacesCross { why: Ceiling }` |
 
-In the mode with sampled proofs (`Proofs::Sample`) the web between two posts is decided in time; the undecided answers stay. So the exact proof is what takes the time.
+Full check of the web between two posts, one run each on a cloud machine with 4 cores:
+
+| thickness | 1 | 0.1 | 0.01 | 0.001 | 0.0003 | 0.0001 |
+|---|---:|---:|---:|---:|---:|---:|
+| time | 0.02 s | 0.07 s | 0.55 s | 10 s | 19 s | 42 s |
+
+Down to 0.0003 the answer is "clean", below it is "undecided".
 
 ## Where
 

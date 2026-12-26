@@ -19,6 +19,8 @@ A closed mesh. The body is right: volume 4000 + 200π + 2π(5(1 − π/4) + 5/6 
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | shape | seam 0°, 179° | seam 179.999°, 179.99999°, 180.001° | seam 180° |
 |---|---|---|---|
 | wall 1 from the side, r 1 (4635.361631807) | right | `Defect(Duplicate { face: 0 })` | `Defect(Crack { edge: 0 })` |
@@ -29,7 +31,7 @@ The chord makes no difference.
 
 ## Where
 
-At 180° the seam vertex of the outline lies on the block's edge, but the edge has no vertex there. The edge is cut into chords without knowing about that vertex, so on the flat top one vertex lies in the middle of a chord. [`meet`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1717) finds it and, because the face is plane, [reports a crack](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1753-L1756): only curved faces may be split there. Close to 180° the vertex and the nearest point of the edge almost coincide. The triangle between them has no height, and [`flat`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1665) reports two points in one place.
+At 180° the seam vertex of the outline lies on the block's edge, but the edge has no vertex there. The edge is cut into chords without knowing about that vertex, so on the flat top one vertex lies in the middle of a chord. [`meet`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1715) finds it and, because the face is plane, [reports a crack](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1751): only curved faces may be split there. Close to 180° the vertex and the nearest point of the edge almost coincide. The triangle between them has no height, and [`flat`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1664) reports two points in one place.
 
 ## Suggested steps
 

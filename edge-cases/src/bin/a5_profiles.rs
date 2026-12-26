@@ -152,7 +152,7 @@ fn cases() -> Vec<Case> {
     });
     o.add("path-crosses", "path meets itself", "disc R1 along a path that crosses itself square", Want::Sound, "two legs run through each other", move || sweep(disc(1.0, 0.0), &up([0.0; 3]), &[pl([0.0; 3], [20.0, 0.0, 0.0]), pl([20.0, 0.0, 0.0], [20.0, 10.0, 0.0]), pl([20.0, 10.0, 0.0], [10.0, 10.0, 0.0]), pl([10.0, 10.0, 0.0], [10.0, -10.0, 0.0])]));
     for (n, d) in [("touch", 2.0), ("apart", 2.001), ("into", 1.9)] {
-        o.add(format!("path-returns-{n}"), "path meets itself", format!("disc R1 along 20, across {d}, and back 20: the legs' walls are {:.3} apart", d - 2.0), if d > 2.0 { solid(PI * (40.0 + d)) } else if d == 2.0 { solid(PI * 42.0).or_refused() } else { Want::Sound }, "area times length", move || sweep(disc(1.0, 0.0), &up([0.0; 3]), &[pl([0.0; 3], [20.0, 0.0, 0.0]), pl([20.0, 0.0, 0.0], [20.0, d, 0.0]), pl([20.0, d, 0.0], [0.0, d, 0.0])]));
+        o.add(format!("path-returns-{n}"), "path meets itself", format!("disc R1 along 20, across {d}, and back 20: the legs' walls are {:.3} apart", d - 2.0), if d > 2.0 { solid(PI * (40.0 + d)) } else if d == 2.0 { solid(PI * 42.0).touching() } else { Want::Sound }, "area times length", move || sweep(disc(1.0, 0.0), &up([0.0; 3]), &[pl([0.0; 3], [20.0, 0.0, 0.0]), pl([20.0, 0.0, 0.0], [20.0, d, 0.0]), pl([20.0, d, 0.0], [0.0, d, 0.0])]));
     }
     o.add("path-in-plane", "path along the profile's plane", "disc R1 along a line in its own plane", Want::Refusal, "it sweeps no room", move || sweep(disc(1.0, 0.0), &up([0.0; 3]), &[pl([0.0; 3], [0.0, 10.0, 0.0])]));
     for l in [1e-3, 1e-4, 2e-5] {

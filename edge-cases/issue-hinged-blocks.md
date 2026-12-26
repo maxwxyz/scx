@@ -26,6 +26,8 @@ Each is one closed solid.
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | φ (rad) | join (both orders) | cut (both orders) | common part (both orders) |
 |---|---|---|---|
 | 0.000001 | right | right | right |

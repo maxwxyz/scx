@@ -16,6 +16,8 @@ A closed mesh of both lumps. The body is right: 8000 + 4/3 · 125π = 8523.59877
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | ball's axis | seam | mesh at chord 0.03 |
 |---|---|---|
 | level | 0°, 45°, 90°, 135°, 180° | `Defect(Duplicate { face: 6 })` |
@@ -27,7 +29,7 @@ At 0°, 90° and 180° I also tried other chords; it fails at all of them. It al
 
 ## Where
 
-The touching point is a loop of the ball's face that consists of one point. A [note in the code](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/curved.rs#L2602) says what follows from that: "A one-point loop has no segments". The mesh lays a grid of its own points on the ball, in rows, and [keeps them clear of the boundary](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/curved.rs#L6106-L6160) by testing against the boundary's segments. A single point has none, so it is not kept clear. When a grid point falls exactly on it, the face has two points in one place, and [`flat`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1665) refuses the mesh.
+The touching point is a loop of the ball's face that consists of one point. A [note in the code](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/curved.rs#L2602) says what follows from that: "A one-point loop has no segments". The mesh lays a grid of its own points on the ball, in rows, and [keeps them clear of the boundary](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/curved.rs#L6106-L6160) by testing against the boundary's segments. A single point has none, so it is not kept clear. When a grid point falls exactly on it, the face has two points in one place, and [`flat`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-tess/src/face.rs#L1664) refuses the mesh.
 
 The table fits this. The grid has a row on the equator and columns at even fractions of the turn. The failing seams are the multiples of 45°, where the touching point is a grid point. With the axis tilted, the point lies off the equator's row and no angle fails. I drew this from the table and the code; I did not print the grid.
 

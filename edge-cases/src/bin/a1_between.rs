@@ -95,22 +95,24 @@ fn yoke(g: Gap, z0: f64, z1: f64) -> R<(Brep, f64)> {
     Ok((y, area * h))
 }
 
+/// How wide the yoke's arm is at side B: narrower than a thin wall, since a round's foot may lie past that
+/// wall's axis.
+fn thin(g: Gap, w: f64) -> f64 { if g.b < 0.5 * w { 0.8 * g.b } else { w } }
+
 /// `b`, whose walls stand at `(o, 0)` and `(o + d, 0)`, joined at the far sides by a yoke over `yz`
 /// that is `s` times as wide as [`yoke`]'s.
 fn join_far(b: &Brep, g: Gap, yz: [f64; 2], o: f64, s: f64) -> R<Brep> {
     let (l, m, back, w, h) = (-g.a - 20.0 * s, g.d + g.b + 20.0 * s, -g.a - 30.0 * s, 10.0 * s, yz[1] - yz[0]);
     let part = |x: f64, y: f64, dx: f64, dy: f64| bx([o + x, y, yz[0]], [dx, dy, h]);
     let mut y = part(l, back, m - l, w)?;
-    for p in [part(l, back, w, 0.5 * w - back)?, part(m - w, back, w, 0.5 * w - back)?, part(l, -0.5 * w, -l, w)?, part(g.d, -0.5 * w, m - g.d, w)?] { y = union(&y, &p)?; }
+    for p in [part(l, back, w, 0.5 * w - back)?, part(m - w, back, w, 0.5 * w - back)?, part(l, -0.5 * w, -l, w)?, part(g.d, -0.5 * thin(g, w), m - g.d, thin(g, w))?] { y = union(&y, &p)?; }
     union(&y, b)
 }
 /// What that yoke adds to two upright walls that stand all along `yz`.
 fn far_volume(g: Gap, yz: [f64; 2], s: f64) -> f64 {
     let (l, m, back, w) = (-g.a - 20.0 * s, g.d + g.b + 20.0 * s, -g.a - 30.0 * s, 10.0 * s);
-    let area = (m - l) * w + 2.0 * w * (0.5 * w - back - w) + w * (-l - w) + w * (m - g.d - w);
-    // an arm wider than its wall stands out beside it: only the wall's half disc counts twice
-    let shared = |r: f64| if r > 0.5 * w { strip(r, 0.5 * w) } else { 0.5 * PI * r * r };
-    (area - shared(g.a) - shared(g.b)) * (yz[1] - yz[0])
+    let area = (m - l) * w + 2.0 * w * (0.5 * w - back - w) + w * (-l - w) + thin(g, w) * (m - g.d - w);
+    (area - strip(g.a, 0.5 * w) - strip(g.b, 0.5 * thin(g, w))) * (yz[1] - yz[0])
 }
 
 /// The two walls over their own heights, joined at the far sides by a yoke over `yz`.
@@ -404,6 +406,19 @@ fn cases() -> Vec<Case> {
             }));
     }
 
+    // walls that touch in a line, asked by their faces and not by the line
+    for (name, base, yz) in [("free", 0.0, None), ("plate", 96_000.0, None), ("yoked", 0.0, Some(low))] {
+        let g = Gap { d: 30.0, r: 4.0, ..STD };
+        let more = yz.map_or(base, |yz| far_volume(g, yz, 1.0));
+        v.push(Case::new(format!("a1-touch-by-faces-{name}"), "walls that touch or cross",
+            format!("{}, 30 high, {}, asked by the two walls", g.say(), match name { "free" => "no plate", "plate" => "on a 120 x 80 x 10 plate", _ => "joined at the far sides over z 0 to 8" }),
+            solid((2.0 * PI * 225.0 + g.area()) * 30.0 + more), sector, move || {
+                let b = union(&cyl([0.0; 3], 15.0, 30.0, 180.0)?, &cyl([30.0, 0.0, 0.0], 15.0, 30.0, 0.0)?)?;
+                let b = if name == "plate" { union(&bx([-40.0, -40.0, -10.0], [120.0, 80.0, 10.0])?, &b)? } else { b };
+                fill(&match yz { Some(yz) => join_far(&b, g, yz, 0.0, 1.0)?, None => b }, g)
+            }));
+    }
+
     // ---- the same gap far off, tiny, huge, mirrored, sides swapped
     for (name, o, s) in [("far-1e5", 1e5, 1.0), ("tiny-0.01", 0.0, 0.01), ("huge-100", 0.0, 100.0)] {
         let g = Gap { a: 15.0 * s, b: 15.0 * s, d: 40.0 * s, r: 10.0 * s };
@@ -412,6 +427,13 @@ fn cases() -> Vec<Case> {
                 let b = union(&cyl([o, 0.0, 0.0], g.a, 30.0 * s, 0.0)?, &cyl([o + g.d, 0.0, 0.0], g.b, 30.0 * s, 0.0)?)?;
                 between(&b, [walls(&b, [o, 0.0], g.a), walls(&b, [o + g.d, 0.0], g.b)], g.r)
             }));
+    }
+    // two free posts are two solids: the issue leaves open whether they are joined or refused
+    for c in &mut v {
+        let free = ["two-solids", "ball-", "unequal-", "tilted-", "domed", "rounded-rims", "leaning-together", "part-1e-", "far-1e5", "tiny-", "huge-"];
+        if c.id.strip_prefix("a1-").is_some_and(|n| !n.ends_with("-plate") && free.iter().any(|f| n.starts_with(f))) {
+            if let Want::Solid { refusable, .. } = &mut c.want { *refusable = true; }
+        }
     }
     v
 }

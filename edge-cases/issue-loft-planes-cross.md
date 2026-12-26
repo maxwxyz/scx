@@ -18,6 +18,8 @@ An error. Section 2 meets the plane of section 1 in the line x = 1, which runs f
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | second section | height of its centre | result |
 |---|---|---|
 | 10 x 10 | 0.5, 1, 2, 3, 3.4 | **closed solid, no error** (volume 85.355339059 at height 1); full check: `FacesCross`, `LoopsCross`; mesh: `Defect(Crossing)` |
@@ -60,6 +62,6 @@ cargo run --release --bin a5_profiles -- --only loft-tilted
 
 ## Related
 
-#75 (loft whose walls cross), rows PF3287 and PF6872 (walls that lie back on an end face). Their rules are in place; this is the case in which the crossing runs exactly from edge to edge.
+#75 (loft between two squares that share an edge; it builds and has to stay so), rows PF3287 and PF6872 (walls that lie back on an end face). Their rules are in place; this is the case in which the crossing runs exactly from edge to edge.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

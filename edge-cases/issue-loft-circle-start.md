@@ -18,6 +18,8 @@ The cylinder: 250π = **785.398163397 mm³**, whatever the two start angles are.
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | start of the turned circle | two circles R5, 10 apart (785.398163397) | R5 to R3, 10 apart (513.126800086) | three circles R5 at 0, 10, 20, the middle one turned (1570.796326795) |
 |---|---|---|---|
 | 0° | right | right | right |

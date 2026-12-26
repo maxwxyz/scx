@@ -23,6 +23,8 @@ A refusal that names the largest size that fits would be a first step.
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 Both are refused with `Unrolled { why: Interacts { chain: 1 } }`. The message names neither a size nor the place where the rounds meet.
 
 ## Where

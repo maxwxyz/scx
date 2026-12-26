@@ -208,5 +208,66 @@ def thin_web():
     d.save("check-thin-gaps.svg", "Side view of two posts at different heights and the thin web between them.")
 
 
-for f in (lens_top, loft_start, sweep_crosses, loft_planes, hinged, touch_on_edge, touching_feet, tube_seams, thin_web):
+def draft_beside_round():
+    d = Sheet(-3, 46, -5.4, 25, 17)
+    outline = [(0, 0), (20, 0)] + arc(18, 18, 2, 0, 90, 24) + [(0, 20)]
+    d.poly(outline, close=True, fill=FILL)
+    # the top edge of the leaning side, drawn for atan(0.1) = 5.7 degrees
+    t = 1 / 10
+    y = 20 - 10 * t
+    x = 18 + sqrt(4 - (y - 18) ** 2)
+    d.poly([(0, y), (x, y)], stroke=NEW)
+    d.dot(18, 20, 5)
+    d.text(9, 20, "side drafted about its bottom edge", anchor="middle", dy=-9, size=13)
+    d.text(9, y, "its top edge after the draft", anchor="middle", colour=NEW, dy=17, size=13)
+    d.text(18, 20, "here the draft starts", colour=BAD, dx=9, dy=-8, size=13)
+    d.text(10, 9, "block 20 x 20 x 10,", anchor="middle", size=13)
+    d.text(10, 7.7, "from above, one", anchor="middle", size=13)
+    d.text(10, 6.4, "upright edge round R2", anchor="middle", size=13)
+    # the round's wall unrolled: arc length across, height up
+    ox, oy, w = 29, 5, 13.8
+    h = 10
+    top = acos(1 - h * t / 2)  # where the leaning plane leaves the round at the top
+    d.poly([(ox, oy), (ox + w, oy), (ox + w, oy + h), (ox, oy + h)], close=True, stroke=SOFT, dash="5 4", width=1.2)
+    k = w / (pi / 2)
+    curve = []
+    for i in range(61):
+        u = top * i / 60  # from the drafted side; height where the leaning plane meets the round
+        z = 2 * (1 - cos(u)) / t
+        curve.append((ox + u * k, oy + z))
+    d.poly(curve + [(ox + w, oy + h), (ox + w, oy)], close=True, stroke="none", fill=FILL)
+    d.poly([curve[-1], (ox + w, oy + h), (ox + w, oy), (ox, oy)])
+    d.poly(curve, stroke=NEW, width=2.2)
+    d.dot(ox, oy, 5)
+    d.text(ox + w / 2, oy + h, "the round's wall, unrolled", anchor="middle", dy=-10, size=13)
+    d.text(ox, oy, "both edges leave this corner in one direction", colour=BAD, dx=-24, dy=24, size=13)
+    d.text(21.5, -4.4, "drawn for 5.7 deg", anchor="middle", colour=SOFT, size=13)
+    d.save("draft-beside-round.svg", "Left: block from above with one drafted side beside a round edge. Right: the round's wall unrolled, where the new edge starts tangent to the bottom edge.")
+
+
+def foot_past_side():
+    d = Sheet(-10, 24, -10.8, 9.6, 24)
+    e = 0.5
+    side = -(6 - e)
+    d.poly([(9.5, 7.6), (side, 7.6), (side, -7.6), (9.5, -7.6)], close=True, fill=FILL, stroke="none")
+    d.poly([(9.5, 7.6), (side, 7.6), (side, -7.6), (9.5, -7.6)])
+    a = degrees(acos((6 - e) / 6))
+    d.poly(arc(0, 0, 6, -180 + a, 180 - a), close=True, stroke="none", fill="#bfdbfe")
+    d.poly(arc(0, 0, 6, -180 + a, 180 - a), stroke=NEW)
+    d.poly(arc(0, 0, 6, 180 - a, 180 + a), stroke=BAD, dash="5 4")
+    d.circle(0, 0, 5, fill="#ffffff")
+    d.text(0, 0, "post R5", anchor="middle", dy=5)
+    d.poly([(-6.0, 0.4), (-7.4, 3.4)], stroke=BAD, width=1)
+    d.text(-9.6, 5.0, "past the", colour=BAD, size=13)
+    d.text(-9.6, 4.2, "side by e", colour=BAD, size=13)
+    d.text(10.4, 4.6, "outline of the foot round, radius 6,", colour=NEW, size=13)
+    d.text(10.4, 3.7, "cut off at the plate's side", colour=NEW, size=13)
+    d.text(10.4, 1.4, "seam at 0 or 90 deg: builds for every e", size=13)
+    d.text(10.4, 0.5, "seam at 1, 37, 179 or 180 deg: fails", colour=BAD, size=13)
+    d.text(10.4, -0.4, "for some e between 0.00002 and 0.005", colour=BAD, size=13)
+    d.text(2, -9.4, "plate from above; e is drawn as 0.5", anchor="middle", colour=SOFT, size=13)
+    d.save("foot-round-past-side.svg", "Plate from above. The outline of the foot round reaches a little past the plate's side and is cut there.")
+
+
+for f in (lens_top, loft_start, sweep_crosses, loft_planes, hinged, touch_on_edge, touching_feet, tube_seams, thin_web, draft_beside_round, foot_past_side):
     f()

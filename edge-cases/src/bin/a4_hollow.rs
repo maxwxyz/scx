@@ -225,7 +225,35 @@ fn cases() -> Vec<Case> {
     }
     o.add("draft-top", "draft by an angle with no result", "cube 10, its top drafted 5 deg, pull square to it", Want::Refusal, "the top has no hinge", || { let b = bx([0.0; 3], [10.0; 3])?; let f = flat_at(&b, [5.0, 5.0, 10.0])?; draft(&b, &f, 0.0, 5.0) });
     for s in SEAMS {
-        o.add(format!("draft-one-flat-s{s}"), "one of several smooth neighbours drafted", format!("stadium 30 x 10 x 10, seams {s}, one flat side drafted 5 deg about the bottom"), Want::Sound, "its round neighbours run along it", move || { let b = stadium(5.0, 10.0, s)?; let f = flat_at(&b, [0.0, 5.0, 5.0])?; draft(&b, &f, 0.0, 5.0) });
+        // the body less what the leaning plane cuts off: over the flat, and half a segment of each round beside it
+        let lean = |deg: f64, flat: f64, r: f64, rounds: f64, below: f64| {
+            let t = deg.to_radians().tan();
+            integral(&|z: f64| { let d = (z + below) * t; flat * d + 0.5 * rounds * (r * r * (1.0 - d / r).acos() - (r - d) * (2.0 * r * d - d * d).sqrt()) }, 0.0, 10.0, 1e-9)
+        };
+        for deg in [0.5, 5.0] {
+            o.add(format!("draft-one-flat-{deg}-s{s}"), "one of several smooth neighbours drafted", format!("stadium 30 x 10 x 10, seams {s}, one flat side drafted {deg} deg about the bottom"),
+                solid((200.0 + PI * 25.0) * 10.0 - lean(deg, 20.0, 5.0, 2.0, 0.0)).within(1e-6), "the body less the space over the leaning plane (circle segments, integral over the height)",
+                move || { let b = stadium(5.0, 10.0, s)?; let f = flat_at(&b, [0.0, 5.0, 5.0])?; draft(&b, &f, 0.0, deg) });
+        }
+        if s == 0.0 {
+            for deg in [0.5, 2.0, 5.0] {
+                let cut_off = lean(deg, 18.0, 2.0, 1.0, 0.0);
+                let block = || { let b = bx([0.0; 3], [20.0, 20.0, 10.0])?; let e = edges_where(&b, |p| (p[0] - 20.0).abs() < 1e-9 && (p[1] - 20.0).abs() < 1e-9)?; round(&b, e, 2.0) };
+                let want = 4000.0 - 40.0 * (1.0 - 0.25 * PI) - cut_off;
+                o.add(format!("draft-beside-round-{deg}"), "one of several smooth neighbours drafted", format!("block 20 x 20 x 10, one upright edge round R2, a side beside that round drafted {deg} deg about the bottom"),
+                    solid(want).within(1e-6).faces(7), "the body less the space over the leaning plane", move || { let b = block()?; let f = flat_at(&b, [8.0, 20.0, 5.0])?; draft(&b, &f, 0.0, deg) });
+                for below in [1e-3, 0.1, 2.0] {
+                    o.add(format!("draft-beside-round-{deg}-hinge-{below}-below"), "one of several smooth neighbours drafted", format!("the same block, that side drafted {deg} deg about a plane {below} below the bottom"),
+                        solid(4000.0 - 40.0 * (1.0 - 0.25 * PI) - lean(deg, 18.0, 2.0, 1.0, below)).within(1e-6).faces(7), "the body less the space over the leaning plane", move || { let b = block()?; let f = flat_at(&b, [8.0, 20.0, 5.0])?; draft(&b, &f, -below, deg) });
+                }
+                o.add(format!("draft-beside-round-{deg}-as-cut"), "one of several smooth neighbours drafted", format!("the same block cut by the plane that leans {deg} deg about the bottom edge of that side"),
+                    solid(want).within(1e-6).faces(7), "the body less the space over the leaning plane", move || {
+                        let t = deg.to_radians().tan();
+                        let over = block_in(&scx_num::frame::Frame::new(p3([-50.0, 20.0 - 50.0 * t, 50.0]), v3([0.0, 1.0, t]), v3([1.0, 0.0, 0.0])).expect("frame"), [100.0, 100.0, 50.0])?;
+                        cut(&block()?, &over)
+                    });
+            }
+        }
     }
 
     // ---- a shell of a body with a cusp: the area between two touching circles and their tangent

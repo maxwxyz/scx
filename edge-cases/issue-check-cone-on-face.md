@@ -16,6 +16,8 @@ A cone lies on its side on a block and touches it along one straight line. scx j
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 The volume and the faces are right. The check answers, at all four seams (0°, 37°, 90°, 180°):
 
 ```text
@@ -26,7 +28,7 @@ A cylinder in the same place is "clean".
 
 ## Where
 
-[`radial.rs`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-check/src/radial.rs#L1536-L1575) sorts the faces round an edge by the angle at which they leave it. For tangent faces it needs the curvature as a tie breaker. The comment there lists what is covered, "a cone's on its ruling" among them, through [`sections`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-check/src/radial) and `sides`. In this case none of the readers gives an answer. I did not trace why. A likely reason is the tip: the line runs up to it, the cone's curvature grows without limit there, and no bound holds over the whole line.
+[`radial.rs`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-check/src/radial.rs#L1538-L1571) sorts the faces round an edge by the angle at which they leave it. For tangent faces it needs the curvature as a tie breaker. The comment there lists what is covered, "a cone's on its ruling" among them, through [`sections`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-check/src/radial) and `sides`. In this case none of the readers gives an answer. I did not trace why. A likely reason is the tip: the line runs up to it, the cone's curvature grows without limit there, and no bound holds over the whole line.
 
 ## Suggested steps
 

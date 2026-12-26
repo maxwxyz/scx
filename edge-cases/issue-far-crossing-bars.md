@@ -17,6 +17,8 @@ Common part 16/3 · 5³ = **666.666666667 mm³**, join 2 · 500π − 666.666666
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | distance along x (mm) | bar 2's seam | common part | join |
 |---|---|---|---|
 | 0 (turned only) | 0°, 37°, 90°, 180° | right | right |

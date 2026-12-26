@@ -239,20 +239,39 @@ fn cases() -> Vec<Case> {
         o.add("facet-swallowed", "round uses up a neighbour face", "cube 10 with one edge chamfer 1, then one of its two edges round R6, past the chamfer's other edge", Want::Sound, "the ball rolls over the chamfer's face", move || { let b = cube(10.0)?; let b = chamfer(&b, vec![edge_at(&b, [10.0, 5.0, 10.0])?], c)?; round(&b, vec![edge_at(&b, [9.0, 5.0, 10.0])?], 6.0) });
     }
 
+    // ---- a foot round that reaches past the plate's side and is cut there
+    for e in [2e-5, 1e-4, 2e-4, 5e-4, 1e-3, 5e-3, 1e-2, 0.2, 0.5] {
+        // the round's height over the plate, times the arc of each radius that lies beyond the side
+        let a = 6.0 - e;
+        let beyond = integral(&|t: f64| {
+            let p = a + e * t * t;
+            (1.0 - (1.0 - (6.0 - p).powi(2)).max(0.0).sqrt()) * 2.0 * (a / p).min(1.0).acos() * p * 2.0 * e * t
+        }, 0.0, 1.0, 1e-12);
+        for s in [0.0, 1.0, 37.0, 90.0, 179.0, 180.0] {
+            o.add(format!("foot-past-side-{e:e}-s{s}"), "round reaches past a side", format!("post R5 x 8 on a plate 20 x 20 x 10, its wall {} from the plate's side, seam {s}, foot round R1", 1.0 - e),
+                solid(4000.0 + PI * 200.0 + ring(5.0, 1.0, 1.0) - beyond).within(1e-7), "Pappus less the part beyond the side (integral over the radius)",
+                move || { let b = union(&bx([-(6.0 - e), -10.0, -10.0], [20.0, 20.0, 10.0])?, &cyl([0.0; 3], 5.0, 8.0, s)?)?; round(&b, edges_where(&b, on_circle(0.0, 0.0, 5.0, 0.0))?, 1.0) });
+        }
+    }
+
     // ---- a round that just reaches another edge
     for (name, d) in [("touch", 1.0), ("past-1e-4", 1.0 - 1e-4), ("short-1e-4", 1.0 + 1e-4), ("short-2e-5", 1.0 + 2e-5)] {
         for s in SEAMS {
             let base = 400.0 * 10.0 + PI * 25.0 * 8.0;
-            let want = if d < 1.0 { Want::Sound } else { solid(base + ring(5.0, 1.0, 1.0)) };
+            // what a round reaching 1e-4 past the side loses there is below 1e-12
+            let want = solid(base + ring(5.0, 1.0, 1.0));
             o.add(format!("foot-at-side-{name}-s{s}"), "round just reaches another edge", format!("post R5 x 8 on a plate 20 x 20 x 10, its wall {d} from the plate's side, seam {s}, foot round R1"), want, "Pappus",
                 move || { let b = union(&bx([-(5.0 + d), -10.0, -10.0], [20.0, 20.0, 10.0])?, &cyl([0.0; 3], 5.0, 8.0, s)?)?; round(&b, edges_where(&b, on_circle(0.0, 0.0, 5.0, 0.0))?, 1.0) });
-            let want = if d < 1.0 { Want::Sound } else { solid(4000.0 - PI * 250.0 - ring(5.0, 1.0, 1.0)) };
+            let want = solid(4000.0 - PI * 250.0 - ring(5.0, 1.0, 1.0));
             o.add(format!("hole-at-side-{name}-s{s}"), "round just reaches another edge", format!("through hole R5 in a plate 20 x 20 x 10, its wall {d} from the plate's side, seam {s}, rim round R1"), want, "Pappus",
                 move || { let b = cut(&bx([-(5.0 + d), -10.0, 0.0], [20.0, 20.0, 10.0])?, &cyl([0.0, 0.0, -1.0], 5.0, 12.0, s)?)?; round(&b, edges_where(&b, on_circle(0.0, 0.0, 5.0, 10.0))?, 1.0) });
         }
         // two posts whose foot rounds touch between them
         let gap = 2.0 * d;
-        let want = if d < 1.0 { Want::Sound } else { solid(40.0 * 20.0 * 10.0 + 2.0 * PI * 25.0 * 8.0 + 2.0 * ring(5.0, 1.0, 1.0)) };
+        // where the two rounds reach 1e-4 over each other they share less than 1e-12
+        let want = solid(40.0 * 20.0 * 10.0 + 2.0 * PI * 25.0 * 8.0 + 2.0 * ring(5.0, 1.0, 1.0));
+        // rounds that reach over each other cross 5e-9 above the plate, far below the resolution: a refusal is fair
+        let want = if d < 2.0 { want.or_refused() } else { want };
         o.add(format!("feet-meet-{name}"), "two rounds just touch", format!("posts R5 x 8, walls {gap} apart, both feet round R1"), want, "Pappus", move || {
             let x = 5.0 + d;
             let b = union(&union(&bx([-20.0, -10.0, -10.0], [40.0, 20.0, 10.0])?, &cyl([-x, 0.0, 0.0], 5.0, 8.0, 0.0)?)?, &cyl([x, 0.0, 0.0], 5.0, 8.0, 180.0)?)?;

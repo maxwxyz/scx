@@ -22,6 +22,8 @@ Each foot round adds 2π(5(1 − π/4) + 5/6 − π/4) (Pappus). Block 8000, pos
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | seams (left / right post) | r 1, walls 2 apart | r 2, walls 4 apart | r 0.9999, walls 2 apart |
 |---|---|---|---|
 | **0° / 180° (both at the contact)** | refused: `TooLarge { fits: 0.0 }` | `Finish(Structure(VertexOnTwoLoops))` | right |

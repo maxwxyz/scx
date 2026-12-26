@@ -35,6 +35,8 @@ struct Read1 {
     unproved: Vec<String>,
     /// Why the display mesh is refused.
     unmeshed: Option<String>,
+    /// The readings that took more than five seconds.
+    slow: Vec<String>,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -65,7 +67,15 @@ fn read(b: &Brep, touching: bool) -> Read1 {
     let a = area(b, acc, &mut scratch, &mut Budget::unlimited(), &Stop::new());
     // a pole's edge, collapsed to its vertex, has one use in a closed body
     let open_edges = b.edges().filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }) && e.fins().len() < 2).count();
-    match proving(|cx| check(b, cx, Scope::Full)) {
+    let mut slow = Vec::new();
+    let mut long = |what: &str, t: Instant| {
+        let s = t.elapsed().as_secs_f64();
+        if s > 5.0 { slow.push(format!("{what} took {s:.0} s")); }
+    };
+    let t = Instant::now();
+    let found = proving(|cx| check(b, cx, Scope::Full));
+    long("the full check", t);
+    match found {
         Ok(f) if f.is_clean() => {}
         Ok(f) => {
             // a body may touch itself in a point (the Boolean's rule BO7): said, and a fault only
@@ -77,12 +87,18 @@ fn read(b: &Brep, touching: bool) -> Read1 {
         Err(e) => faults.push(short(&format!("check failed: {e:?}"), 200)),
     }
     let how = if touching { Contacts::Radial } else { Contacts::Manifold };
-    if let Err(e) = proving(|cx| contract(b, cx, how)) {
+    let t = Instant::now();
+    let kept = proving(|cx| contract(b, cx, how));
+    long("the contract", t);
+    if let Err(e) = kept {
         let text = short(&format!("contract: {e:?}"), 200);
         if matches!(e, ContractError::EdgeUndecided { .. }) || text.contains("Undecided") { unproved.push(text) } else { faults.push(text) }
     }
     let mut unmeshed = None;
-    let mesh = match mesh_volume(b) {
+    let t = Instant::now();
+    let drawn = mesh_volume(b);
+    long("the mesh", t);
+    let mesh = match drawn {
         Ok(m) => Some(m),
         Err(e) => {
             unmeshed = Some(short(&e, 160));
@@ -101,6 +117,7 @@ fn read(b: &Brep, touching: bool) -> Read1 {
         faults,
         unproved,
         unmeshed,
+        slow,
     }
 }
 
@@ -161,7 +178,7 @@ fn judge(c: &Case, run: &dyn Fn() -> crate::R<Brep>) -> String {
                 if r.open_edges == 0 { "closed" } else { "open" },
                 num(r.volume), num(r.area), r.faces, r.pieces
             );
-            let mut notes: Vec<String> = r.faults.iter().chain(&r.unmeshed).chain(&r.unproved).cloned().collect();
+            let mut notes: Vec<String> = r.faults.iter().chain(&r.unmeshed).chain(&r.unproved).chain(&r.slow).cloned().collect();
             // a body that is right, but that the kernel cannot draw or cannot prove
             let sound = if r.unmeshed.is_some() { "right, but no mesh" } else if !r.unproved.is_empty() { "right, but check undecided" } else { "right" };
             let verdict = if r.faces == 0 {

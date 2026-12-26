@@ -17,6 +17,8 @@ Round both rims of a tube's end with half the wall thickness. The flat end disap
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | tube, seams outer / inner | r | result |
 |---|---|---|
 | 0° / 0°, 37° / 37° | 2 | right |
@@ -36,7 +38,7 @@ The wall round a slot shows a refusal of the same operation. Outline 40 x 20 out
 
 ## Where
 
-At exactly half the wall the end face becomes a ring of no width between the two rounds. [`rings`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-blend/src/insert.rs#L34720) removes it and makes one edge of the two. For that it joins the two start points, and it [refuses](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-blend/src/insert.rs#L34761-L34768) if they lie farther apart than its reach. That is always so when the seams are turned. The neighbouring [`arc_ring`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-blend/src/insert.rs#L34803) already does it right for rings made of several arcs: it cuts each edge at the other's vertices and joins piece by piece.
+At exactly half the wall the end face becomes a ring of no width between the two rounds. [`rings`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-blend/src/insert.rs#L34720) removes it and makes one edge of the two. For that it joins the two start points, and it [refuses](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-blend/src/insert.rs#L34750-L34762) if they lie farther apart than its reach. That is always so when the seams are turned. The neighbouring [`arc_ring`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-blend/src/insert.rs#L34790) already does it right for rings made of several arcs: it cuts each edge at the other's vertices and joins piece by piece.
 
 For the slot wall the refusal comes from another place, which I did not trace. It may need a fix of its own.
 

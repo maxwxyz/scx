@@ -1,8 +1,8 @@
-Intersecting a large ball with a large cylinder that touches it from inside takes over 40 s, small ones take a fraction of a second
+Intersecting a large ball with a large cylinder that touches it from inside takes 15 s, small ones take a fraction of a second
 
 ## What happens
 
-A ball and a cylinder of half its radius that touch from inside have a cut curve in the shape of an eight. For a ball of 10 mm scx needs about a quarter of a second, for one of 10 m several seconds, and for one of 100 m it had not finished after 40 s, when I stopped it. The shape is the same each time, only the size differs. In the mode with sampled proofs the largest one is done in 0.2 s.
+A ball and a cylinder of half its radius that touch from inside have a cut curve in the shape of an eight. For a ball of 10 mm scx needs about 0.2 s, for one of 10 m about 5 s and for one of 100 m about 15 s. The full check of the result takes as long again. The shape is the same each time, only the size differs. In the mode with sampled proofs the largest one is built in 0.2 s.
 
 ## Smallest example (mm)
 
@@ -18,7 +18,18 @@ A size of 1e5 mm and a resolution of 1e-5 mm are ten orders of magnitude apart, 
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
-{VIVTABLE}
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
+| ball radius (mm) | operation, exact proofs | operation, sampled proofs | full check, exact proofs |
+|---|---:|---:|---:|
+| 0.01 | 0.03 s | 0.01 s | 0.03 s |
+| 0.1 | 0.05 s | 0.01 s | 0.05 s |
+| 10 | 0.19 s | not measured | 0.17 s |
+| 1,000 | 2.0 s | 1.2 s | 1.5 s |
+| 10,000 | 4.7 s | 0.5 s | 5.1 s |
+| **100,000** | **15.5 s** | 0.2 s | **18.7 s** |
+
+The volume is right in every row. The times are from a cloud machine with 4 cores, one run each.
 
 ## Where
 
@@ -33,7 +44,7 @@ I sampled the running program's stack in the large case. The time goes into [`sp
 
 ## Done when
 
-- The largest ball is done within a few seconds, or refused early with a reason.
+- The largest ball is built and checked within a few seconds, or refused early with a reason.
 - Volumes and faces of the smaller ones do not change.
 
 ## Run it

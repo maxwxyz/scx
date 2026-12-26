@@ -18,12 +18,15 @@ At 1e5 mm a double resolves 1.5e-11 mm. The body is about 40 mm across. So a vol
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | body | place | volume | what fails |
 |---|---|---|---|
 | drum less bar | up to 1e3 mm | right | nothing |
 | drum less bar | **1e4 mm** | right | mesh: `Defect(Crossing { face: 0 })` |
 | drum less bar | **1e5, 1e6 mm** | right | contract: `Mass(Unsupported(SignUndecided))` |
-| drum less bar, turned in space | **1e5 mm**, seams 0°, 37°, 90°, 180° | right | full check: `FacesCross { why: Ceiling }`, undecided |
+| drum less bar, turned in space | 1e3, 1e4 mm | right | nothing |
+| drum less bar, turned in space | **1e5 mm** with seams 0°, 37°, 90°, 180°, **1e6 mm** with seam 0° | right | full check: `FacesCross { why: Ceiling }`, undecided |
 | ball R10 and cylinder R5 through its centre line, common part | up to 1e4 mm | right, 1205.506213504 | nothing |
 | the same | **1e5, 1e6 mm** | right | contract: `Mass(Unsupported(SignUndecided))` |
 

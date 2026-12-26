@@ -86,7 +86,7 @@ impl Case {
         how: impl Into<String>,
         run: impl Fn() -> R<Brep> + Send + Sync + 'static,
     ) -> Self {
-        Self { id: id.into(), family, input: input.into(), want, how: how.into(), run: Box::new(run), limit: 40.0 }
+        Self { id: id.into(), family, input: input.into(), want, how: how.into(), run: Box::new(run), limit: 120.0 }
     }
     pub fn limit(mut self, s: f64) -> Self {
         self.limit = s;

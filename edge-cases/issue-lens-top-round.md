@@ -24,6 +24,8 @@ A(1) = 0, so the top face ends in the single point (9, 0, 5). It has no area and
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | lens | asked for | expected volume | result |
 |---|---|---|---|
 | 2 thick (axes 18 apart) | r 0.5 | 57.820638133 | right |
@@ -67,6 +69,6 @@ cargo run --release --bin a2_edges -- --only lens
 
 ## Related
 
-#160 (tapered fillet running out at a tip), #145, #38 (a face that narrows to a point). They concern a sharp end of the face at the start; here an ordinary face vanishes in the middle, and the answer is a broken body, not a refusal.
+#319 (chamfer or round of the foot of a raised shape round its sharp tip), #38 (a face that narrows to a point) and #86 (a rim whose next face is narrower than the round). They ask for a body where solidcore refuses or errs at a sharp end or at a narrow neighbour; here the rounded face itself vanishes in its middle, and scx answers with a broken body.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

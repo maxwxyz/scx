@@ -16,6 +16,8 @@ A cylinder of half the ball's radius that passes through the ball's centre touch
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | placement | seams 0°, 37°, 90°, 180° |
 |---|---|
 | along the axes | right |
@@ -34,7 +36,7 @@ Setting `Proofs::Sample` does not change it.
 
 ## Where
 
-[`analytic/nodal.rs`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-ssi/src/analytic/nodal.rs#L64-L75) decides exactly, on the input numbers, whether the pair belongs to the class: the squared distance of the axis from the ball's centre must equal (R − r)² to the last bit. The notes say so: "An input off the class by any rounding falls through to the next closed form or the general path". After a turn the centre and the axis are rounded, so the test fails by about 1e-15, and the general path cannot trace through the point where the curve crosses itself. The decision row CO6b lists this as an accepted limit ("exact classes only (rotated near-class pairs ... still General)") and names "certified near-class test" as open.
+[`analytic/nodal.rs`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-ssi/src/analytic/nodal.rs#L56-L63) decides exactly, on the input numbers, whether the pair belongs to the class: the squared distance of the axis from the ball's centre must equal (R − r)² to the last bit. The notes say so: "An input off the class by any rounding falls through to the next closed form or the general path". After a turn the centre and the axis are rounded, so the test fails by about 1e-15, and the general path cannot trace through the point where the curve crosses itself. The decision row CO6b lists this as an accepted limit ("exact classes only (rotated near-class pairs ... still General)") and names "certified near-class test" as open.
 
 For the cylinder pair of the same class there is already such a test: [`near_tee`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-ssi/src/analytic/nodal.rs#L692).
 

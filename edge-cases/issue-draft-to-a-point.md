@@ -15,6 +15,8 @@ A cone with base 5 and height 10: 250π/3 = **261.799387799 mm³**, two faces.
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | body | angle | expected (mm³) | result |
 |---|---|---|---|
 | cube 10 | 26.565051° | 333.333333333 | right, 5 faces |
@@ -28,7 +30,7 @@ A cone with base 5 and height 10: 250π/3 = **261.799387799 mm³**, two faces.
 
 ## Where
 
-The top circle shrinks to a point. The replacement knows this case by name: [`ClosesBand`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-local/src/replace.rs#L257) means "a closed edge between these faces would shrink to a point". It is raised [here](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-local/src/replace.rs#L6409-L6416) when the new cone and the plane at the top meet in a point only. When only part of the top's outline is an arc that shrinks, as on the slot shape and the rounded block, the lines below end in the general "no curve" refusal.
+The top circle shrinks to a point. The replacement knows this case by name: [`ClosesBand`](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-local/src/replace.rs#L258) means "a closed edge between these faces would shrink to a point". It is raised [here](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-local/src/replace.rs#L6409-L6416) when the new cone and the plane at the top meet in a point only. When only part of the top's outline is an arc that shrinks, as on the slot shape and the rounded block, the lines below end in the general "no curve" refusal.
 
 ## Suggested steps
 
@@ -52,6 +54,6 @@ cargo run --release --bin a4_hollow -- --only draft-
 
 ## Related
 
-`ClosesBand` refers to solidcore #19904, where the same case is refused on purpose. The [tapered extrusion](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-taper/src/lib.rs#L9-L10) already closes in "an apex or a ridge". I found no issue on a draft that ends in a point.
+`ClosesBand` refers to solidcore #19904, where the same case is refused on purpose. The [tapered extrusion](https://github.com/tangency-labs/scx/blob/27c3cbc4105f4d35e2866502f93cf80ac48e3be8/crates/scx-taper/src/lib.rs#L8-L9) already closes in "an apex or a ridge". I found no issue on a draft that ends in a point.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

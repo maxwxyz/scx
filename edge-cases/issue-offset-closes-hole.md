@@ -15,6 +15,8 @@ The hole's wall ends on its axis, and the block has grown by 2 on every side: 24
 
 ## Actual at 27c3cbc4105f4d35e2866502f93cf80ac48e3be8
 
+The same at `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd` (main of 26 December 2026).
+
 | body | all faces out by | expected (mm³) | result |
 |---|---|---|---|
 | plate with hole R2 | 1 | 5770.300888157 | right |
