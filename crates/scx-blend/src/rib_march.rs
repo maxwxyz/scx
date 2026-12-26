@@ -460,6 +460,8 @@ impl Pair<'_> {
     /// at the steps never settle. `None` where that rounding is below it, so nothing changes near
     /// the origin, and where a surface has no exact move: a net, or a frame's origin whose
     /// difference from the place is not a float.
+    ///
+    /// Exact for the two surfaces and for `q` itself. Any other point less the place can round.
     fn beside(&self, q: Point3) -> Option<([Surface; 2], Point3)> {
         let size = q.max_dimension();
         if rounding_of_copies(size).mm() < STILL * self.tol {
@@ -789,7 +791,10 @@ impl Pair<'_> {
     ) -> Result<bool, Miss> {
         // Far from the origin the whole walk is taken beside the end ([`Pair::beside`]): the gap
         // there is read to the coordinates' rounding, and beside a tangency the cut goes off by
-        // the root of that. There is no further move from there, so this is asked once.
+        // the root of that. From there it can move again, where another coordinate of the end is
+        // still large ([`Pair::beside`] leaves one under a 1024th of the largest). Each move takes
+        // the largest to at most a 1024th of what it was, so they end. `cur`'s place less the
+        // end's can round; its feet are read afresh on the moved surfaces.
         if let Some(([a, b], place)) = self.beside(end.p) {
             let work = Pair {
                 s: [&a, &b],
@@ -7614,5 +7619,63 @@ mod tests {
         }
         let (_, p, ended) = on(1.0, &patch, dom, 0.3, t);
         assert!(!ended && p.y < 0.4, "{p:?}");
+    }
+
+    /// Review 1322F: a place with a second coordinate under a 1024th of the first is moved to in
+    /// two exact moves, and the walk to a tangent end there takes both.
+    #[test]
+    fn a_far_place_is_moved_to_until_every_coordinate_is_small() {
+        let (far, less) = (fmath::powi(2.0, 30), fmath::powi(2.0, 19));
+        let q = Point3::new(far, less, 0.0);
+        let level = plane(q, Vec3::new(0.0, 0.0, 1.0));
+        let lean = plane(q, Vec3::new(0.0, 0.6, 0.8));
+        let of = |s| Pair {
+            s,
+            dom: [None, None],
+            tol: 5e-6,
+            fin: None,
+        };
+        let pair = of([&level, &lean]);
+        let ([a, b], first) = pair.beside(q).unwrap();
+        assert_eq!(first, Point3::new(far, 0.0, 0.0));
+        let left = Point3::ORIGIN + (q - first);
+        let moved = of([&a, &b]);
+        let ([a, b], second) = moved.beside(left).unwrap();
+        assert_eq!(second, Point3::new(0.0, less, 0.0));
+        let here = Point3::ORIGIN + (left - second);
+        assert_eq!(here, Point3::ORIGIN);
+        assert!(of([&a, &b]).beside(here).is_none());
+
+        // the planes meet along x: from 1 mm off, the cut leads to `q` one way only
+        let at = |x: f64| pair.state([Point2::new(x, 0.0); 2]).unwrap();
+        let (cur, end) = (at(1.0), at(0.0));
+        let back = Vec3::new(-1.0, 0.0, 0.0);
+        for (t, leads) in [(back, true), (-back, false)] {
+            let mut budget = Budget::new(1_000_000);
+            let got = pair.leads_to(&cur, &end, t, &mut budget, &Stop::new());
+            assert_eq!(got, Ok(leads), "{t:?}");
+        }
+    }
+
+    /// A frame's origin whose difference from the place is not a float leaves both surfaces
+    /// where they are, whichever of the two it is on.
+    #[test]
+    fn no_move_where_a_frames_origin_would_round() {
+        let far = fmath::powi(2.0, 30);
+        let q = Point3::new(far, 0.0, 0.0);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let level = plane(q, up);
+        for (x, moves) in [(0.25, true), (1.0 / 3.0, false)] {
+            let other = plane(Point3::new(x, 0.0, 0.0), up);
+            for s in [[&level, &other], [&other, &level]] {
+                let pair = Pair {
+                    s,
+                    dom: [None, None],
+                    tol: 5e-6,
+                    fin: None,
+                };
+                assert_eq!(pair.beside(q).is_some(), moves, "{x}");
+            }
+        }
     }
 }
