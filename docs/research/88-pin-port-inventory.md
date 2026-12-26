@@ -167577,7 +167577,7 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
 | distance | split, Sample | pin | split, Prove | whole, Sample | pin | whole, Prove | pin |
 |---|---|---|---|---|---|---|---|
 | -3 | 126 | 2.8 | 87.5 | 495 | 23.8 | 34.8 | 49.7 |
-| -0.6 | 120 (before: 2851) | 2.1 | 85.9 (before: 741) | 425 | 13.2 | 18.1 | 20.1 |
+| -0.6 | 120 (before: 2851) | 2.1 | 85.9 (before: 741) | 425 (before: 8667) | 13.2 | 18.1 (before: 779) | 20.1 |
 | -0.05 | 114 | 2.0 | 85.8 | 365 | 10.6 | 18.0 | 14.1 |
 | 0.05 | 114 | 2.0 | 85.9 | 378 | 11.0 | 18.1 | 14.2 |
 | 0.6 | 145 | 2.1 | 86.1 | 436 | 14.6 | 19.0 | 20.2 |
