@@ -201,11 +201,7 @@ fn a_bored_ball_in_an_assembly_keeps_its_names_colours_and_places() {
     ball.colour = Some(&red);
     ball.faces = &faces;
     ball.layer = "Balls";
-    let place = |placement| Child {
-        part: 1,
-        placement,
-        name: "",
-    };
+    let place = |placement| Child::new(1, placement);
     let parts = [
         Part {
             name: "Root",
