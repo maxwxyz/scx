@@ -905,6 +905,15 @@ impl Blend {
         self
     }
 
+    /// The end of the edge this blend narrows into ([`Blend::narrowing_to`], the edge's own range
+    /// [`Blend::opening`]'s) that `t` is nearer to than `step`, and not on.
+    fn narrow_end_within(&self, t: f64, step: f64) -> Option<f64> {
+        let ends = self.opens.over.into_iter().zip(self.narrows);
+        ends.filter(|&(e, narrows)| narrows && t != e && (t - e).abs() < step)
+            .map(|(e, _)| e)
+            .next()
+    }
+
     /// The way each section runs into its face at the spine's parameter `t`
     /// ([`Blend::opening`]).
     fn opens_at(&self, t: f64) -> [Option<bool>; 2] {

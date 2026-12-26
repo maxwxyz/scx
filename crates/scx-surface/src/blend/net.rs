@@ -2696,6 +2696,30 @@ fn sampled_knot(
             q_below: Some(q_below),
         });
     }
+    // A held chamfer narrowing into a tangent end closes there, and past it the sections are no
+    // part of it: a knot short of that end by less than the step is read away from it, on the
+    // chamfer (row PF9401: across it a straight rail's rate read -255 for 92, the spans then
+    // halved to 7e-8 and zigzagged).
+    if let Some(end) = blend.narrow_end_within(t, step) {
+        let away = if t < end { -step } else { step };
+        if let Some(near) = side(away) {
+            let far = side(2.0 * away);
+            rows_alike(
+                &q,
+                [Some(&near), far.as_ref()].into_iter().flatten(),
+                [t.min(t + 2.0 * away), t.max(t + 2.0 * away)],
+            )?;
+            let dq = breaks::one_sided(&q, &near, far.as_ref(), away, combine);
+            return Ok(Knot {
+                t,
+                x,
+                q,
+                after: Side { dq, exact: None },
+                before: None,
+                q_below: None,
+            });
+        }
+    }
     let (lo, hi) = (side(-step), side(step));
     rows_alike(&q, [&lo, &hi].into_iter().flatten(), [t - step, t + step])?;
     let dq = match (&lo, &hi) {
