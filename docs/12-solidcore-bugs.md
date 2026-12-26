@@ -8878,6 +8878,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+
 ### `rim-round-ending-on-a-net-refused`
 
 **A bore's rim round that ends on a curved wall is refused where that wall is stored as NURBS.**
@@ -8916,3 +8917,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): `NoRoom` at 0.5 and 5 on the whole joint and at 2 on either half.
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
+
+### `blend-end-off-a-flat-refused`
+
+**solidcore refuses to move the end of a blend round a cylinder away from the wall it stands at.**
+- Input: a cylinder of radius 11, kept where x >= -9 and y <= 10.99 (or 10.875), as a bar, as a boss on a plate and as a hole through one; the arc of its rim (its foot, the hole's mouth) chamfered or rounded 0.3; the blend's flat end at the flat moved 0.1 or 0.5 along the blend. Also that end and the flat moved 0.05 or 0.1 into the bar in one call, in either order.
+- Truth: the end stops on the cylinder, and a strip of the cylinder shows beside it. The gain (at a foot the loss) is what lies between the two places of the end, the cylinder and the blend, a double integral.
+- solidcore (pin 0b976da3bc, every fix on, run): refused, `Status(1001)`, all 24 and all 8.
+- scx builds them. Until PF9536 it ran the flat and the cone on past the bar on the chamfered bar and at a rounded hole's mouth, without a word.
+- Rows: PF9536, PF9537. Evidence: crates/scx-offset/tests/direct/blend_end.rs.
