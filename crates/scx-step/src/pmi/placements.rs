@@ -39,12 +39,11 @@ impl Reader<'_> {
         // An end without a way is on the assembly itself: on a part in it, it would be on every
         // placement of that part, and which is meant is not said.
         let at = |end: Option<End>, aspect: u64| {
-            let held = match end {
-                Some(end) => (end.root == root).then_some((end.aspect, end.way)),
-                None => {
-                    self.get(aspect)?;
-                    (self.part_of(aspect) == Some(root)).then_some((aspect, Vec::new()))
-                }
+            let held = if let Some(end) = end {
+                (end.root == root).then_some((end.aspect, end.way))
+            } else {
+                self.get(aspect)?;
+                (self.part_of(aspect) == Some(root)).then_some((aspect, Vec::new()))
             };
             held.ok_or(Skip::PlacementChain)
         };
