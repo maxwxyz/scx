@@ -4834,12 +4834,11 @@ fn runs_into(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<f6
 }
 
 /// Whether `b` is the circle `a` written in another frame, each within `reach` of the
-/// other: `Some((at, slack))`, `b`'s parameter `t` being
-/// `a`'s `t + at`, and `slack` the angle `reach` spans on `a`. Their frames' normals must lie
+/// other: `Some(at)`, `b`'s parameter `t` being `a`'s `t + at`. Their frames' normals must lie
 /// on one side (as the bound this test replaced read them; PF3005 open: whether the senses
 /// should sign them), and the circles be one within `reach` ([`same_circle`], the kernel's
 /// one closed-form test).
-fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<(f64, f64)> {
+fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<f64> {
     let (fa, fb) = (a.frame(), b.frame());
     let sa = a.sense().sign();
     let ra = a.radius().mm();
@@ -4850,7 +4849,7 @@ fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Optio
     // `b`'s start on `a`: its x axis in `a`'s (x, sense y).
     let x = fb.x().as_vec();
     let at = fmath::atan2(x.dot(fa.y().as_vec()) * sa, x.dot(fa.x().as_vec()));
-    Some((at, reach / ra))
+    Some(at)
 }
 
 /// How two edges become one: `keep` absorbs `gone`, over `interval` from `ends[0]` to
@@ -4949,6 +4948,11 @@ pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)>
 /// What the rounding of [`turn_between`] can add to a turn: each sine and cosine within an ulp of
 /// one, and the products and their sum.
 const TURN_ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// What a turn between two frames ([`turn_to`]) can be off by, their axes counted: 8 roundings
+/// for the directions, 4 for the frames' turn as [`one_circle`] reads it, and 12 for each frame,
+/// whose axes may be off unit length and square by [`AXIS_TOLERANCE`](scx_num::frame::AXIS_TOLERANCE).
+const FRAMES_ROUNDING: f64 = 36.0 * f64::EPSILON;
 
 /// The turn from the direction at angle `a` to that at `b`, to `(-pi, pi]`, within
 /// [`TURN_ROUNDING`]. It is read off the two directions: `b - a` less a multiple of the stored
@@ -5231,8 +5235,9 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 }
 
 /// The two pieces of circle `a` (running into their vertex) and `b` (out of it) as one piece of
-/// `a`'s circle, where they are one circle within `reach` ([`one_circle`]): its interval, and
-/// what the joined edge claims.
+/// `a`'s circle, where they are one circle within `reach` ([`one_circle`]) and the gap between their
+/// ends at that vertex, along the arc, is within `reach` too, its rounding ([`FRAMES_ROUNDING`])
+/// included: its interval, and what the joined edge claims.
 ///
 /// Each outer end stays where its own piece has it, and the end returned is held to its vertex,
 /// `outer`; where it can't be stored that near, the pieces stay apart. The gap at the shared vertex, up to `reach`
@@ -5255,7 +5260,7 @@ fn circles_run_on(
     reach: f64,
     rounding: f64,
 ) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
-    let (at, slack) = one_circle(a, b, reach)?;
+    let at = one_circle(a, b, reach)?;
     let accuracy = joined_accuracy(ra, rb);
     if ra != rb {
         let owes = accuracy.as_ref().is_some_and(|r| r.basis.owes().is_some());
@@ -5263,9 +5268,11 @@ fn circles_run_on(
             return None;
         }
     }
-    // Both ends of `b` are read on `a` as directions, from `b`'s own angles.
+    // Both ends of `b` are read on `a` as directions, from `b`'s own angles. The gap at the shared
+    // vertex is a length along the arc, with what its reading can be off by: an angle allowed at
+    // every radius joined ends 1.8e-5 apart on a circle 2 km in radius.
     let gap = turn_to([ia.max(), 0.0], [ib.min(), at]);
-    if gap.abs() > slack + 1e-12 * (1.0 + TAU) {
+    if (gap.abs() + FRAMES_ROUNDING) * a.radius().mm() > reach {
         return None;
     }
     let near = ia.max() + (gap + ib.length());
@@ -5985,6 +5992,48 @@ mod circle_join_tests {
         );
         let between = of(1.0, 2.000_005);
         assert_eq!(join((&d, of(turns, turns + 1.0)), (&c, between)), None);
+    }
+
+    /// t2's case (review 1320M): the limit is a length, whatever the radius. On circles 2 and 10 km
+    /// in radius, in two frames a quarter turn apart, ends a little under the reach apart join, by a
+    /// gap or a lap, and ends a little over it, or 1.8e-5 apart, stay two, whichever piece runs in.
+    #[test]
+    fn pieces_of_a_wide_circle_join_by_a_length_not_an_angle() {
+        use core::f64::consts::FRAC_PI_2;
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for r in [10.0, 2e6, 1e7] {
+            let wide = |x: Vec3| {
+                let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+                Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+            };
+            let (c, d) = (wide(Vec3::X), wide(Vec3::Y));
+            for (gap, joins) in [
+                (0.0, true),
+                (0.98 * REACH, true),
+                (1.02 * REACH, false),
+                (1.8 * REACH, false),
+            ] {
+                for by in [gap, -gap] {
+                    // `d`'s angles are a quarter less than `c`'s.
+                    for (a, b, at) in [(&c, &d, -FRAC_PI_2), (&d, &c, FRAC_PI_2)] {
+                        let ib = of(at + by / r, at + 1.0);
+                        let outer = b.point(ib.max());
+                        let run = circles_run_on(
+                            (a, of(-1.0, 0.0), None),
+                            (b, ib, None),
+                            (outer, false),
+                            REACH,
+                            ROUNDING,
+                        );
+                        assert_eq!(run.is_some(), joins, "{r} {by:e}");
+                        if let Some((i, _)) = run {
+                            assert_eq!(i.min(), -1.0);
+                            assert!(a.point(i.max()).distance(outer) <= 3e-15 * r + 1e-14);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn sampled(mm: f64, owed: Owed) -> Recorded {

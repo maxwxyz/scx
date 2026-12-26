@@ -167932,6 +167932,9 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   those gaps up. Each outer end stays where its own piece has it now, so the closing reads its own vertex alone. Both ends
   are read as directions on the kept circle, the second frame's turn never added to an angle (review 1318Y: 2^34 turns on
   it was lost, and the end came out 4.2e-5 off), and the end stored is held to its vertex or the pieces stay apart.
+- The gap at the shared vertex of two frames is a length along the arc, what its reading can be off by included
+  (36 roundings of the radius: 8e-8 at 10 km), and is held to the coincidence. An angle of 7e-12 was allowed on top at every
+  radius until review 1320M: ends 1.8e-5 apart joined on a circle 2 km in radius. On doubt the pieces stay apart.
 - Tables, base 1fd30f20f3 against the two rows together; 1920 unions each, 16 places, 3 frames, 4 bores, 5 seams, both
   orders; every body clean in a Full check, before and after:
 
@@ -167947,4 +167950,5 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   join up to the coincidence. So what one pick on a rim takes depends on how the circle was written, where the parts lap or
   stand apart by less than the resolution. Ellipses and other curves are not widened.
 - Tests: scx-boolean `build::circle_join_tests::the_last_two_trims_of_a_far_rim_are_one_turn`,
-  `pieces_of_two_frames_close_a_rim_and_keep_their_ends`, `joins::a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding`.
+  `pieces_of_two_frames_close_a_rim_and_keep_their_ends`, `pieces_of_a_wide_circle_join_by_a_length_not_an_angle`,
+  `joins::a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding`.
