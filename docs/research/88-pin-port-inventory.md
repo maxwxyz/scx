@@ -168127,6 +168127,14 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   What is left at 0.3 and 0.1 is 0.34 d^4 on both. Sizes 0.5 to 2, refused before, build on the swept body and follow the trend of the small ones: 20.801909 at 0.5 (integral 20.821403), 53.068954 at 0.8 (53.180598), 82.686187 at 1 (82.934932),
   118.688091 at 1.2 (119.158778), 184.445421 at 1.5 (185.448691) and 324.427943 at 2 (326.982476). What is left falls evenly, from 0.31 d^4 to 0.16 d^4, across 1.35, from where the body has 7 faces and not 5.
   That is no error bound at these sizes and does not show what the two new faces are: PF9713 checks the seven-face body.
+  What is left at 0.3 and 0.1 is 0.34 d^4 on both. The swept body builds larger sizes too, refused before: 20.801909 at 0.5 (integral 20.821403), 53.068954 at 0.8 (53.180598), 82.686187 at 1 (82.934932),
+  118.688091 at 1.2 (119.158778), 184.445421 at 1.5 (185.448691) and 324.427943 at 2 (326.982476). What is left falls evenly, from 0.31 d^4 to 0.16 d^4.
+- The 7 faces from 1.3 up (5 at 1.2; row PF9713): the two more are pieces of the two chamfers, not other cuts. Each rim's chamfer lies on the ball and its flank in two faces, which meet along one straight section, the one at the
+  rim's vertex on the ball's equator; the run marched over the whole rim does not reach its end there, and each piece is then built on its own net (`trace/joined_run.rs`). Checked at 1.2, 1.3 and 2, 21 points an edge, without the kernel:
+  every rail on the ball and on its flank is within 7e-6 of the foot the setback asks, `d` along the wall square to the rim; the tips' mitres and the section between the two faces lie on the chords within 3e-6, and so does the edge where
+  a chamfer runs out on the other flank past the tip.
+- Volume there by an integral that carries both chamfers' sections on past the tips and keeps what each other leaves (its own error a few 1e-3 at 1.35, a few 1e-2 at 2): 139.058 at 1.3 (body 139.0531), 149.818 at 1.35 (149.8210), 160.985 at
+  1.4 (160.9769), 184.458 at 1.5 (184.4454), 324.394 at 2 (324.4279). The 2.555 between the body and the integral above at 2 is that integral's small-size tips.
 - Left: the STEP body is refused from 0.5 up, before and now (0.5: an edge shorter than its accuracy; 0.8: its rail ends 1.68 mm short, now said so; 1 to 1.5: the mitre is not traced; 2: two rail ends apart).
 - Under a Prove check the four pairs of a flank and a chamfer stay undecided on the swept body, the intersector reading no screw; Sample lists them (`Owed::CrossPairs`), as for the round. On the STEP body at 0.05 Prove leaves the
   two flanks undecided in one cell at the crease (9e-6), before and now; at 0.3, 0.1 and 0.01 nothing. One rim alone of the swept body, 0.3, was refused (BL35) and takes 3.738252.
