@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Whether a section is let run along a knot line ([`along`]).
+//! Whether a section is let run along a knot line ([`along`]), and where it is cut far from the origin
+//! ([`Met::Rounded`]).
 
 use std::sync::Arc;
 
@@ -295,4 +296,141 @@ fn a_part_a_step_wide_beside_a_crease_has_its_own_slope() {
             assert!((su.x - Ivl::from(slope)).mag() < 1e-9, "{u:?}: {su:?}");
         }
     }
+}
+
+/// A sheet `high` up its section's plane's normal, creased at its knot lines `u = 0` and
+/// `v = 1/2 + off`: `(v + max(u, 0) / 2, u + max(v - 1/2 - off, 0) / 2, high + u + v - 1/2)`. Its section by
+/// the plane at `high` is `v = 1/2 - u`, from `u = -back` to `u = on`. It crosses the first line at
+/// `v = 1/2` and the second at `u = -off`, `off` in the parameters past the corner they meet at.
+fn creased(high: f64, off: f64, [back, on]: [f64; 2]) -> (Surface, Vec3, Point2) {
+    let line = 0.5 + off;
+    let at = |u: f64, v: f64| {
+        let (x, y) = (v + 0.5 * u.max(0.0), u + 0.5 * (v - line).max(0.0));
+        [x, y, high + (u + (v - 0.5))]
+    };
+    let us = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![-1.0, -1.0, line, 2.0, 2.0]).unwrap();
+    let net = [-1.0, 0.0, 1.0]
+        .into_iter()
+        .flat_map(|u| [-1.0, line, 2.0].map(|v| at(u, v)));
+    let net = Net::new(3, 3, net.collect()).unwrap();
+    let s = NurbsSurface::new(us, vs, net, None).unwrap();
+    let [x, y, _] = at(-back, 0.5 + back);
+    let from = Vec3::new(x, y, high);
+    (Surface::Nurbs(Arc::new(s)), from, Point2::new(on, 0.5 - on))
+}
+
+/// Where the section of [`creased`] is cut, and its length.
+fn cuts(high: f64, off: f64, ends: [f64; 2]) -> (Option<Vec<Crossed>>, Option<f64>) {
+    let (s, from, uv) = creased(high, off, ends);
+    let (c, d) = (Vec3::new(0.0, 0.0, high), Vec3::Z);
+    let g = Graph::new(&s, (c, d), from, uv).unwrap();
+    (
+        super::super::alone(|w| cover(&g, uv, w)),
+        super::super::alone(|w| super::super::section_arc(&s, c, d, from, uv, w)),
+    )
+}
+
+const UP: f64 = 1_048_576.0;
+
+/// A crossing 2^20 up the plane's normal is not told to [`WALKED`], and the section is cut there all
+/// the same, the cut's own reach kept: the place is inside it, and the length is right.
+#[test]
+fn a_crossing_far_from_the_origin_is_cut_at_with_its_reach() {
+    let truth = 0.5 * 1.25_f64.sqrt() + 0.5 * 2.0_f64.sqrt();
+    for high in [0.0, UP, -UP] {
+        let (places, length) = cuts(high, 1.0, [0.5, 0.5]);
+        let places = places.unwrap_or_else(|| panic!("{high}: not followed"));
+        let [_, cut, _] = places[..] else {
+            panic!("{high}: {places:?}");
+        };
+        // the chord goes from (1, -1/2) to (1/4, 1/2), the line is met at (1/2, 0)
+        let (reach, chord) = (cut.part, 1.25);
+        assert!(
+            (cut.tau - 0.56).abs() <= reach.max(WALKED),
+            "{high}: {cut:?}"
+        );
+        if high == 0.0 {
+            assert_eq!(reach, 0.0, "{cut:?}");
+        } else {
+            assert!(reach * chord > WALKED && reach < 1e-7, "{high}: {cut:?}");
+        }
+        let length = length.unwrap();
+        assert!((length - truth).abs() < 1e-8, "{high}: {length}");
+    }
+}
+
+/// Two lines crossed beside the corner they meet at, `off` apart in either parameter. 2^20 up the
+/// nearest, 1.5e-8 apart and less, may each be where the other is: neither one place nor in a known
+/// order, and the section is not read. As soon as it is, both cuts are there, in order and clear of
+/// each other, and the length is that of the three spans. At the origin all are told apart.
+#[test]
+fn two_crossings_nearer_than_their_reach_are_not_taken_for_one() {
+    for high in [0.0, UP] {
+        let mut read = Vec::new();
+        for k in 4..=28 {
+            let off = scx_num::fmath::powi(2.0, -k);
+            let (places, length) = cuts(high, off, [0.5, 0.5]);
+            assert_eq!(places.is_some(), length.is_some(), "{high}, 2^-{k}");
+            read.push(places.is_some());
+            let (Some(places), Some(length)) = (places, length) else {
+                continue;
+            };
+            assert_eq!(places.len(), 4, "{high}, 2^-{k}: {places:?}");
+            for two in places.windows(2) {
+                let clear = two[0].tau - two[0].part > two[1].tau + two[1].part;
+                assert!(clear, "{high}, 2^-{k}: {places:?}");
+            }
+            let truth = off * 2.0_f64.sqrt() + (1.0 - off) * 1.25_f64.sqrt();
+            assert!((length - truth).abs() < 1e-8, "{high}, 2^-{k}: {length}");
+        }
+        assert!(read[..15].iter().all(|&r| r), "{high}: {read:?}");
+        // from 2^-26 on
+        assert!(
+            read[22..].iter().all(|&r| r == (high == 0.0)),
+            "{high}: {read:?}"
+        );
+    }
+}
+
+/// The same of a crossing beside the foot, and beside the start: which of them comes first is not
+/// known 2^20 up, and is at the origin.
+#[test]
+fn a_crossing_nearer_an_end_than_its_reach_is_not_taken_for_it() {
+    let near = scx_num::fmath::powi(2.0, -26);
+    for ends in [[near, 0.5], [0.5, near]] {
+        let (places, length) = cuts(0.0, 1.0, ends);
+        assert_eq!(places.map(|p| p.len()), Some(3), "{ends:?}");
+        let truth = ends[0] * 2.0_f64.sqrt() + ends[1] * 1.25_f64.sqrt();
+        assert!((length.unwrap() - truth).abs() < 1e-9, "{ends:?}");
+        assert_eq!(cuts(UP, 1.0, ends), (None, None), "{ends:?}");
+    }
+}
+
+/// Two crossings both told to be at the lines' common corner are one place where each is located, and
+/// say nothing where one of them may be off by more: the two may be 1e-8 mm apart, either way round.
+/// Nor does one beside an end.
+#[test]
+fn two_crossings_told_at_one_place_are_one_only_where_located() {
+    let (s, from, uv) = creased(UP, 0.0, [0.5, 0.5]);
+    let g = Graph::new(&s, (Vec3::new(0.0, 0.0, UP), Vec3::Z), from, uv).unwrap();
+    let cut = Cut::of(&s).unwrap();
+    let corner = |part: f64| Crossed {
+        tau: 0.56,
+        at: Some(Point2::new(0.0, 0.5)),
+        part,
+    };
+    let asked =
+        |last: Crossed, next: Crossed| super::super::alone(|w| apart(&g, &cut, &[last], next, w));
+    assert_eq!(asked(corner(0.0), corner(0.0)), Some(false));
+    for (a, b) in [(1e-8, 1e-8), (1e-8, 0.0), (0.0, 1e-8)] {
+        assert_eq!(asked(corner(a), corner(b)), None, "{a}, {b}");
+    }
+    let foot = Crossed::located(1.0, Some(uv));
+    assert_eq!(asked(foot, corner(1e-8)), Some(true));
+    let beside = Crossed {
+        tau: 1.0 - 1e-8,
+        ..corner(1e-8)
+    };
+    assert_eq!(asked(foot, beside), None);
 }
