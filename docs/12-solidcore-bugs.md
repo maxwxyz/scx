@@ -427,6 +427,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tube-chamfers-both-off-refused`](#tube-chamfers-both-off-refused): both chamfers of a tube's top picked for Delete Face are refused, though without them the plain tube is left.
 - [`post-past-a-round-wall-not-deleted`](#post-past-a-round-wall-not-deleted): Delete Face refuses a post over the edge of a disc, or half over a hole, because a neighbour is a cylinder; scx heals it.
 - [`hole-wall-alone-takes-its-floor`](#hole-wall-alone-takes-its-floor): SolidCraft deletes a chamfered blind hole's floor with its wall when only the wall was picked; scx keeps the floor.
+- [`low-step-two-placements`](#low-step-two-placements): both rounds of a low step stand by the top's or by the foot's, by the call used.
 
 **Suspected**
 
@@ -3996,6 +3997,14 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (d917cbe37f, the application's fixes on, run): 2453.980603 at 6 and 2451.904018 at 6.5, the bore's flank filled up. From 0.5 to 5.5 and at 8.9 and 9 it refuses, and with both slivers picked at every distance tried, 0.1 to 9.
 - scx (PF8431): did the same, and with both slivers 2471.455098 at 6. Now refused by name, `EdgeVanishes`, in the face offset and the direct move, on nets too.
 - Evidence: crates/scx-offset/tests/direct.rs `a_sliver_beside_a_bore_does_not_come_back_on_the_far_side`. Row: PF8431.
+
+### `low-step-two-placements`
+
+**Both edges of a step lower than its two rounds: solidcore places the pair by the top's round or by the foot's, by the call used.** Which is right is a choice; the owner took the top's (D165, row PF9073).
+- Input: radii 1 on a step 0.5 high, 10 long, on a block 3 high; the lower face 8 wide, the upper 1.0 and 0.97.
+- Truth: both are balls that touch the two flats and each other; the sum of the section gives 273.3072 (1.0) and 272.2572 (0.97) with the top's in place, 276.6928 and 275.6428 with the foot's.
+- solidcore (pin d917cbe37f, the application's fixes on, run): both in one call refused; the top's first and then the foot's 273.3072, and at 0.97 the top's round alone refused; `BlendOptions::paired_riser` 276.6928 and 275.6428.
+- scx: the top's stays at every height, for unequal radii and on narrow upper faces. On a lower face too narrow for that the foot's stays, with the notice `StepFootKeptItsPlace`. Evidence: `crates/scx-blend/tests/low_step_pairs.rs`.
 
 ## Suspected
 

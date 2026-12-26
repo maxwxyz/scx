@@ -1652,6 +1652,18 @@ pub enum WarningKind {
         /// farthest off, where several did.
         by: FaceId,
     },
+    /// Both edges of a step lower than its two rounds are blended, and the flat at its foot is
+    /// too narrow for the round there to stand where the top's round, left in its own place, puts
+    /// it (row `PF9073`, ruling D165). So the foot's round kept its place instead, resting on the
+    /// flat's far edge, and the top's round moved to meet it. The body is right. On a flat
+    /// `needs` wide or more the top's round stays and the foot's moves. The entity is the foot's
+    /// edge as picked, of the body given.
+    StepFootKeptItsPlace {
+        /// The width of the flat the foot's round needs beside a top's round in its own place.
+        needs: Mm,
+        /// The flat's width.
+        has: Mm,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).

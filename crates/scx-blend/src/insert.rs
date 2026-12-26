@@ -5005,18 +5005,10 @@ pub(crate) fn blend_asked(
     // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer). An ask may
     // take a swept turn where one of its edges has a swept rule ([`EdgeTurn`]) or has none
     // while the blend's turn is swept (the pin's `any_swept` over its `EdgeEndTurns`)
-    let swept_at = |e: &EdgeId| {
-        let mut rules = opts.edge_turns.iter().filter(|t| t.edge == *e).peekable();
-        if rules.peek().is_none() {
-            opts.turn == TurnChoice::Swept
-        } else {
-            rules.any(|t| t.turn == TurnChoice::Swept)
-        }
-    };
     if let Some(ask) = asks.iter().position(|a| {
         (a.section != scx_surface::blend::Section::Circle
             || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_)))
-            && a.edges.iter().any(swept_at)
+            && a.edges.iter().any(|&e| swept_at(opts, e))
     }) {
         return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
     }
@@ -5131,6 +5123,70 @@ pub(crate) fn blend_asked(
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
         return flat_corner(body, asks, opts, &found, cx);
     }
+    // both edges of a step lower than their two rounds, the top's first and the foot's on it
+    // (row `PF9073`), decided from closed forms before anything is built
+    let steps = crate::low_step::find(body, asks, opts, cx)?;
+    let made = if steps.is_empty() {
+        blend_read(body, asks, opts, cx)
+    } else {
+        low_steps(body, asks, opts, &steps, cx)
+    };
+    made.map(|m| steps.noted(m))
+}
+
+/// [`blend_asked`] where the picks hold low `steps`: on the planes their nets are, where they fit.
+fn low_steps(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    steps: &crate::low_step::Steps,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let nets = steps.nets(body, cx)?;
+    if !nets.is_empty() {
+        let tol = cx.doc.resolution().approx().mm();
+        match crate::flat::flatten(body, &nets, tol, cx) {
+            Ok((flat, first)) => {
+                let Blended {
+                    done,
+                    made,
+                    corners,
+                } = blend_asked(&flat, asks, opts, cx)?;
+                let corners = made_corner::traced(corners, &first);
+                let changes = first.then(done.changes, &done.body, |o| o);
+                return Ok(Blended::new(
+                    Done::new(done.body, changes, done.report),
+                    made,
+                    corners,
+                ));
+            }
+            Err(e) if crate::carry_on::stops(e.kind()) => {
+                return Err(crate::carry_on::stopped(e.kind(), cx));
+            }
+            Err(_) => {}
+        }
+    }
+    crate::low_step::build(body, asks, opts, steps, cx, blend_asked)
+}
+
+/// Whether `opts` asks a swept turn at an end of `edge`: by its own rules ([`EdgeTurn`]), or by
+/// the blend's where it has none.
+fn swept_at(opts: &BlendOptions, edge: EdgeId) -> bool {
+    let mut rules = opts.edge_turns.iter().filter(|t| t.edge == edge).peekable();
+    if rules.peek().is_none() {
+        opts.turn == TurnChoice::Swept
+    } else {
+        rules.any(|t| t.turn == TurnChoice::Swept)
+    }
+}
+
+/// [`blend_asked`] once what the body and its picks are read on is settled.
+fn blend_read(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // the flat of an earlier chamfer between two chamfers that meet past it (row `PF8950`)
     if mitres_free(opts)
         && let Some(found) =
@@ -5204,7 +5260,9 @@ pub(crate) fn blend_asked(
     // a run-out planned and not built leaves the blend to answer, owing PinRetry (RD110)
     if opts.corner == crate::CornerChoice::Auto
         && opts.corner_at.is_empty()
-        && !asks.iter().any(|a| a.edges.iter().any(swept_at))
+        && !asks
+            .iter()
+            .any(|a| a.edges.iter().any(|&e| swept_at(opts, e)))
         && let Some(made) =
             crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::Swallowed, cx)?
     {
@@ -6649,7 +6707,7 @@ fn intersect_turns(
 /// the edges made again, shortened, from it alone where it is taken out (a chamfer of an
 /// earlier turn passing over its end: pin #3184's top chamfers at 3); none where it is kept,
 /// or gone.
-fn pieces_of(e: EdgeId, before: &Changes) -> Vec<EdgeId> {
+pub(crate) fn pieces_of(e: EdgeId, before: &Changes) -> Vec<EdgeId> {
     if let Some(s) = before.edges.split_of(e) {
         return s.pieces.clone();
     }

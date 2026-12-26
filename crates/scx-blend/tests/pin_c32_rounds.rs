@@ -518,7 +518,12 @@ fn both_rounds_of_a_low_step_are_whole_beside_a_hole() {
         for proofs in MODES {
             let what = format!("hole {hole:?}, {proofs:?}");
             let r = round(&b, &edges, r, proofs);
-            wrong.volume_or_refused(&what, &r, whole - column, 1e-3);
+            // a hole's mouth within 0.08 of the line where the rounds meet, or through the riser
+            if matches!(hole, Some(8.728 | 8.3)) {
+                wrong.volume_or_refused(&what, &r, whole - column, 1e-3);
+            } else {
+                wrong.volume(&what, &r, whole - column, 1e-3);
+            }
         }
     }
     wrong.done();
