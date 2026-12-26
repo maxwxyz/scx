@@ -167196,7 +167196,7 @@ after a move along the wall can be the one off the round: the arc then ran on pa
   it is now, into the round's face. It chooses a vertex's crossing and, where the wall runs along the axis, the ruling. It was read from the old ruling before, for a wall moved parallel to itself beside a round that stays (rows PF7800, PF8594) only.
   PR #571 brought the reading from the new axis, for a round moved with a wall that leans.
 - The tangency is read at the edge of the two faces, not off their kinds, so a net wall or a net round counts. Its new surfaces must be a plane and a cylinder (a cone only from a cone).
-- The loop proof (`loops::band_apart`, PR #571) takes a part turn with four sides: rims level or cut by an oblique plane, and flanks that are plane sections or, ours, rulings. It proves the periodic copies apart, opposite sides apart, and
+- The loop proof (`loops::band_apart`, PR #571) takes a part turn with four sides, one of them a level rim: the other end level or cut by an oblique plane, and flanks that are plane sections or, ours, rulings. (With no level rim: PF9519 below.) It proves the periodic copies apart, opposite sides apart, and
   neighbours meeting at their joint only. What it can't decide goes to the general check. Ours too: two hits within the zone of a joint are one only while the cut stays within the zone of the rim between them.
 - **Table** (8488 requests: four shapes, a block, a notch, a drop and a hole; six moves; depths 0 to 3 at either end; one wall or both; oblique caps; twisted walls; 100 to 10,000 mm out; nets), truth by quadrature, or by Booleans where a
   cap or a wall is oblique:
@@ -167214,7 +167214,7 @@ after a move along the wall can be the one off the round: the arc then ran on pa
 - Still refused by name: walls that no longer reach the round, a round used up at an end, two walls touching at opposite ends where the round is used up between, a touch at one end on nets, and a depth below about 1e-5.
 - pin (0b976da3bc, every fix on), the block, both walls, nine requests: right wherever both walls cut the round; refused, `Status(1001)`, wherever they touch it at one end. docs/12 `a-moved-round-touched-at-one-end-refused`.
 - Tests: scx-offset `rail::leaning_walls_cut_the_moved_round_on_its_own_side` (PR #571), `moved_round.rs` (three, volumes by quadrature); scx-local `loops`, three.
-- sampled: none. retries: none. slow-downs: on faces with four oblique cuts the shortcut costs more than the general check it stands before (mean of 200 made faces, instructions per reading: 233,000 for the general check alone, 286,000 with the shortcut first). Faces with a level rim or a ruling: not measured.
+- sampled: none. retries: none. slow-downs: faces with a level rim or a ruling were not measured.
 
 ### PF9483 as built (12-26, from PR #580)
 
@@ -167222,8 +167222,10 @@ after a move along the wall can be the one off the round: the arc then ran on pa
 standing wall is a plane; PR #580's test is taken over. A standing wall held as a net was still read wrong, with geometry promotion on or off, since the rule asked for the wall's plane.
 
 - Beside a wall that is not a plane the side is read crossing by crossing from the wall's own normal there (`replace/beside.rs`, `Side::past`): the round's axis crossed with it, signed as at the ruling. No net is recognised as anything. Past a net's
-  border the border's normal counts only as far as the crossing lies in the tangent plane at that border, within the zone. A crossing where the wall still touches the round (the two offset
-  together) lies on neither side and stands beside those on the round's; the nearest of these is taken. Where there is none the vertex is refused (`ReplaceUnsupported::Undecided`), never placed on a crossing told to be off the round.
+  border the border's normal counts only as far as the crossing lies within twice the zone of the tangent plane at that border. A crossing where the wall still touches the round (the two offset
+  together) lies on neither side and stands beside those on the round's; the nearest of these is taken. Of crossings that stand apart, with none such, the vertex is refused
+  (`ReplaceUnsupported::Undecided`). Not every unread side refuses: a crossing that stands alone, or several at one place, are taken without asking, and of sections joined through a crossing node the one along the old edge is chosen among all of them.
+  A set stop, a spent budget or a defect while a side is read, or while the nearest section is looked for, ends the replacement with that error. Before, it counted as a side the crossing is off, or left the section out.
 - **Table** (1320 requests: the four shapes, moves to 5 mm either way, mirrored, both orders, oblique caps, far out; all plain, all on nets, or one wall a net): plain walls, 196 wrong bodies are right and 42 refused; nets, 177 wrong ones are right and 228 refused.
   No right body is lost. 5 stay wrong, as on main: the round, on nets, moved 5 out clear past the side, its end arc run backwards.
   Walls at a slant to each other and walls bent to a radius of 10 or 30, beside the round moved alone: beside a plain or a net bent wall no wrong body was met.
@@ -167232,27 +167234,27 @@ standing wall is a plane; PR #580's test is taken over. A standing wall held as 
 - Tests: scx-offset `rail::an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge` (PR #580), `moved_round::a_standing_net_wall_meets_a_moved_round_on_the_same_side`; scx-local `replace::beside`, a net that bends just before its border.
 - sampled: none. retries: none. slow-downs: one inversion a crossing, only beside a wall that is not a plane.
 
-### PF9497 and PF9498 as built (12-26, from PR #584 and PR #586, on PF9428)
+### PF9497, PF9498 and PF9519 as built (12-26, from PR #584 and PR #586, on PF9428)
 
-**The shortcut for a round wall of four oblique cuts (`loops::band_apart`) proves what it says about neighbours.** Two claims PF9428 brought were not proved:
+**A round wall held by four oblique cuts is left to the general check.** PF9428 let the shortcut `loops::band_apart` read it, and two pull requests found claims in that part which were not proved:
 
-- `waves_join` (PR #584), two cuts that turn back at their joint: it looked for a second crossing, not for a return to within the zone. Now the cuts part at the joint once, strictly, until they are a zone apart in height, and
-  stay so to the far end.
-- `advancing_joint` (PR #586), two cuts that run on the same way: "only the joined ends can meet" left out that the ends may overlap by up to the zone. On a steep cut the crossing can then lie many zones from the joint in height.
-  The outgoing cut over the overlap must stay within the zone of its start in height.
-- What neither decides goes to the general check, as before.
+- PR #584: `waves_join`, two cuts that turn back at their joint, looked for a second crossing and not for a return to within the zone.
+- PR #586: `advancing_joint`, two cuts that run on the same way, left out that their ends may overlap by up to the zone. On a steep cut the crossing can then lie many zones from the joint in height.
+- Both were cured as the author wrote them. Review then found that a gap in height is no proof at all: on a steep cut two points zones apart in height can stand within the zone across. Four cuts on a cylinder of radius 1.56e-5 pass
+  every joint test, opposite boxes included, and two of them come back to 9.15e-6 (zone 1e-5). The general check finds it, `NearItself`.
 
-**No answer changes today.** The first fault is in the function alone: the shortcut also asks for padded boxes of opposite sides apart, and that already keeps the far ends a zone from each other. The second the shortcut does reach, on a
-face whose joints overlap, but the general check passes the same faces: `along` and `one_way` take a joint that overlaps by up to the zone as unbroken. That is main's, row PF9509. The two cuts are less than a zone apart, measured across, over
-that stretch, and no body is known that shows it; our own operations put the ends on the joint.
+So the part for four oblique cuts is gone, `waves_join` with it (row PF9519). What stays of the shortcut: a wall with its seam, and a part turn with a level rim, whose flanks may still run on into an oblique end, so `advancing_joint` stays.
 
-- **Bodies** (6000 requests: a sector of a cylinder, both walls and both ends leaned, radius 0.01 to 1000, cuts to a slope of about 1000): 3605 built, 2395 refused by name or as a defect, and the same one by one with no shortcut, with #571's, with #584's and
-  with #586's. The shortcut answered 2162 times with each of the three. All 3605 are clean at Full and have the volume of an integral of their own; 31 of them reach past the cylinder on its far side, where the round wall is not, and
-  were integrated with that part taken in.
-- **Faces made by hand** (240,000 tries with four oblique cuts, slopes to 100, joints exact or overlapping by under a zone; not all could be made): with exact joints #571's shortcut took none that crosses or returns. With overlapping joints it took 436
-  with a crossing past the joint's zone in height, and with #586 none; the general check takes all 436.
-- **Cost** (instructions to read one face of four oblique cuts, mean of 200 faces, radius 1 to 1000, assertions on): general check alone 233,000; with #571's shortcut 286,000; with #584 296,000; with #586 302,000. So the two cost 6 %
-  of that reading, and on such faces the shortcut is slower than the check it saves. It gives the same answer there but for a few faces some tens of zones wide, which only the shortcut passes. Whether it can go is row PF9519; bodies whose cuts touch tangentially were not tried without it.
-- `waves_join` stops at 128 steps. A cut that ends close to where it would come back, on a large cylinder, goes to the general check.
-- Tests: the two of the pull requests and `two_oblique_cuts_stay_apart_for_most_of_a_turn` in scx-local `loops`; scx-offset `leaned_sector.rs` (nine bodies, volumes by quadrature).
+- **Why it could go.** It cost more than it saved: 286,000 instructions with the shortcut first (302,000 with both cures), 233,000 for the general check alone (one face of four oblique cuts, mean of 200, radius 1 to 1000, assertions on). And no body needs it:
+  | requests | | with it | without |
+  |---|---|---|---|
+  | a sector, both walls and both ends leaned, radius 0.01 to 1000, cuts to a slope of about 1000 | 6000 | 3605 built | the same, one by one |
+  | PF9428's shapes, the round moved, both ends tilted | 1056 | 572 right, 420 refused | the same rows |
+  | the same, a wall 0 to 0.01 past the touch at a tilted end | 768 | 320 right, 375 refused | the same rows |
+
+  The other rows of the last two could not be set up (112), have no truth (16), or stand 4e-5 mm³ off a truth from Booleans (9, bodies of 955 to 9138 mm³; which of the two is off is not settled). They too are the same with and without.
+- **What is given up**, on loops made by hand only: two cuts that part very flatly at their joint. Heights 2 cos t and cos t + cos e, parting at t = e, pass from e = 0.01 on and are refused from 0.003 down, as they stand within the zone of each other for long. The shortcut passed them.
+- Open: the general check takes a joint that overlaps by up to the zone as unbroken (`along`, `one_way`), so it passes 436 hand-made faces whose cuts cross past the joint's zone in height. That is main's, row PF9509. No body is known that shows it; our own operations put the ends on the joint.
+- 52 of the 6000 requests end in a defect, not in a refusal by name: 44 `Orientation(Inward)`, 8 `Pcurves(Winds)`. The same with and without the shortcut; not looked into.
+- Tests, scx-local `loops`: PR #586's; PR #584's and `two_oblique_cuts_must_not_cross_again_after_the_joint` (PR #571), both asked of the general check now; ours, `two_oblique_cuts_stay_apart_for_most_of_a_turn` and `cuts_far_apart_in_height_can_stand_within_the_zone`. scx-offset `leaned_sector.rs` (nine bodies, volumes by quadrature).
 - sampled: none. retries: none.
