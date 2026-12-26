@@ -11,13 +11,14 @@ use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
 use scx_p21::error::{Counted, EntityCause, InvalidValue, Limit};
 use scx_p21::part42::geom::{Axis1, Surface, Swept};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error, Param};
-use scx_planar::{CurveRegion, regions_in_frame};
+use scx_planar::{CurveRegion, Segment, regions_in_frame};
 
 use crate::build::MAX_BOUNDS;
 use crate::curves::{self, Bound, MAX_CURVES};
@@ -32,8 +33,8 @@ pub(crate) const MAX_LOOPS: usize = 2_000;
 /// The sine of the least angle between a direction and a plane it leads out of.
 const ALONG: f64 = 1e-9;
 
-/// The sine of the greatest angle between an axis and the plane it lies in, one of the file's
-/// rounded directions: an area 100 mm long is less than 1e-4 mm from where it was.
+/// The sine of the greatest angle between an axis and the plane it lies in: one of the file's
+/// rounded directions. How large the area may be for its angle is [`Area::holds_axis`]'s to say.
 const LEANING: f64 = 1e-6;
 
 /// An area as the file gives it.
@@ -45,6 +46,10 @@ pub(crate) struct Area {
     pub frame: Frame,
     /// What bounds it, in the file's order.
     bounds: Vec<Bound>,
+    /// How the axis it is turned about lay to its plane before it was moved there: how far off it
+    /// the axis's point was (mm), and the sine of the angle between the two. Both zero for an area
+    /// that is not turned.
+    off: [f64; 2],
 }
 
 /// The area `swept`, its plane a frame.
@@ -87,6 +92,7 @@ pub(super) fn read(ex: &Exchange, swept: Swept, reader: &mut Reader) -> Result<A
         entity: id,
         frame,
         bounds,
+        off: [0.0; 2],
     })
 }
 
@@ -181,8 +187,10 @@ impl Area {
         (d.dot(self.frame.z().as_vec()).abs() > ALONG).then(|| d.as_vec() * depth)
     }
 
-    /// The area in the frame whose y axis is `axis`, moved into the area's plane: no farther than
-    /// `near` (mm), and leaning no more than a rounded direction. `None` for one farther off.
+    /// The area in the frame whose y axis is `axis`, moved into the area's plane: its point no
+    /// farther than `near` (mm), and leaning no more than a rounded direction. `None` for one
+    /// farther off. Whether it was moved no farther all along the area is
+    /// [`holds_axis`](Self::holds_axis)'s to say.
     pub(super) fn about(self, axis: &Axis1, near: f64) -> Option<Self> {
         let n = self.frame.z().as_vec();
         let along = axis
@@ -196,7 +204,23 @@ impl Area {
         }
         let along = along - n * lean;
         let frame = Frame::new(at - n * off, n, along.cross(n))?;
-        Some(Self { frame, ..self })
+        let off = [off.abs(), lean.abs()];
+        Some(Self { frame, off, ..self })
+    }
+
+    /// Whether the axis the area is turned about was within `near` (mm) of its plane as far from the
+    /// axis's point as `region`, the area's, reaches. No point of the solid is then farther than
+    /// twice `near` from where the axis as the file writes it has it.
+    pub(super) fn holds_axis(&self, region: &CurveRegion, near: f64) -> bool {
+        let [off, lean] = self.off;
+        let reach = |s: &Segment| {
+            let of = s.bounds()?;
+            let (a, b) = (of.min(), of.max());
+            Some(hypot(a.x.abs().max(b.x.abs()), a.y.abs().max(b.y.abs())))
+        };
+        let mut segments = region.region.outer().segments().iter();
+        // A reach that is not known is past any.
+        segments.all(|s| reach(s).is_some_and(|r| off + lean * r <= near))
     }
 
     /// The region of the area's plane, on what is left of `work`.
