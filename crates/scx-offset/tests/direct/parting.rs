@@ -682,39 +682,59 @@ fn a_lump_in_front_of_the_flat_is_not_swallowed() {
     });
 }
 
-/// `b` with its round walls written as nets.
-fn as_nets(b: &Brep, doc: Document) -> Brep {
+/// `b` with its round walls written as nets, and with `rims` their edges too.
+fn as_nets(b: &Brep, rims: bool, doc: Document) -> Brep {
     let mut draft = b.edit();
+    let mut beside = std::collections::BTreeSet::new();
     for f in b.faces() {
         if matches!(f.surface(), Surface::Cylinder(_)) {
+            for u in f.uses().filter(|_| rims) {
+                let e = u.edge();
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    panic!()
+                };
+                let net = curve.nurbs_over(*interval).unwrap();
+                draft.edge_mut(e.id()).unwrap().shape = scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(std::sync::Arc::new(net)),
+                    interval: *interval,
+                };
+                beside.extend(e.fins().map(|f| f.face));
+            }
             let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
             draft.face_mut(f.id()).unwrap().surface =
                 Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
-            draft
-                .write_pcurves_fitting(
-                    f.id(),
-                    &doc,
-                    scx_brep::op::Proofs::Prove,
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
-                .unwrap();
+            beside.insert(f.id());
         }
+    }
+    for id in beside {
+        draft
+            .write_pcurves_fitting(
+                id,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
     }
     draft.finish(&doc).unwrap().0
 }
 
-/// PF9147. A wall written as nets gives the analytic wall's answer where it is proved to be the
+/// PF9147, and PF9375 with the edges of the wall nets too. A wall written as nets gives the analytic wall's answer where it is proved to be the
 /// cylinder of its rims. With geometry promotion off it stays a net: the flats that part are
 /// refused by name, and those that still meet, and a plate's square corners, stay as they are.
 #[test]
 fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
     use scx_brep::op::{NoTrace, Proofs, Settings};
-    for (proofs, off) in [
-        (Proofs::Prove, false),
-        (Proofs::Sample, false),
-        (Proofs::Prove, true),
-        (Proofs::Sample, true),
+    for (proofs, off, rims) in [
+        (Proofs::Prove, false, false),
+        (Proofs::Sample, false, false),
+        (Proofs::Prove, true, false),
+        (Proofs::Sample, true, false),
+        (Proofs::Prove, false, true),
+        (Proofs::Sample, false, true),
+        (Proofs::Prove, true, true),
+        (Proofs::Sample, true, true),
     ] {
         let settings = Settings::new()
             .with_proofs(proofs)
@@ -722,7 +742,7 @@ fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
         let (doc, stop) = (Document::default(), Stop::new());
         let mut scratch = Scratch::new();
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let b = as_nets(&stock(&[(0., 10.), (40., 10.)], 8.5, cx), doc);
+        let b = as_nets(&stock(&[(0., 10.), (40., 10.)], 8.5, cx), rims, doc);
         let [x, y] = [0., 40.].map(|a| facing(&b, at(a)));
         let top = facing(&b, Vec3::Z);
         for d in [0.7, 0.8] {
@@ -748,6 +768,17 @@ fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
         }
         let near = direct::move_faces(&b, &[x], Motion::Offset(mm(0.1)), cx).unwrap();
         assert_eq!(near.body.faces().count(), 5);
+        // Turned, no rim is level in the axes of space.
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7);
+        let mut draft = stock(&[(0., 10.), (40., 10.)], 8.5, cx).edit();
+        draft.transform(&turn.unwrap(), &doc).unwrap();
+        let turned = as_nets(&draft.finish(&doc).unwrap().0, rims, doc);
+        let made = direct::move_faces(&turned, &[x], Motion::Offset(mm(0.7)), cx);
+        assert_eq!(made.is_err(), off);
+        if let Ok(made) = made {
+            let want = apart(17., &[10.7, 10.]);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6);
+        }
         // A plate with a bulged end: 16 wide, its back moved out with the top.
         let half = block(-6., -8., -8.5, [30., 16., 17.], cx);
         let disk = stock(&[], 8.5, cx);
@@ -755,7 +786,7 @@ fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
             .unwrap()
             .body;
         let first = valid(&plate, cx);
-        let plate = as_nets(&plate, doc);
+        let plate = as_nets(&plate, rims, doc);
         let picks = [facing(&plate, -Vec3::X), facing(&plate, Vec3::Z)];
         for d in [1., 3., 6.] {
             let made = direct::move_faces(&plate, &picks, Motion::Offset(mm(d)), cx).unwrap();
@@ -763,4 +794,29 @@ fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
             assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
         }
     }
+}
+
+/// PF9376. Flats square to each other at 8 and 7 that still meet in the bar: the 7 one and the top
+/// moved out run the net of the wall on. Its two sides stay apart, so the body is clean.
+#[test]
+fn a_net_wall_that_runs_on_does_not_meet_itself() {
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let b = as_nets(&stock(&[(0., 8.), (90., 7.)], 8.5, cx), false, doc);
+        let picks = [facing(&b, at(90.)), facing(&b, Vec3::Z)];
+        for d in [0.1, 0.4] {
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            // Both flats' segments hold the corner past them: the area under the circle from the
+            // one flat to where the other leaves it, less the other's height.
+            let h = 7. + d;
+            let under = |x: f64| {
+                let y = ((11. - x) * (11. + x)).sqrt();
+                0.5 * (x * y + 121. * scx_num::fmath::atan2(x, y))
+            };
+            let far = ((11. - h) * (11. + h)).sqrt();
+            let both = under(far) - under(8.) - h * (far - 8.);
+            let want = apart(17. + d, &[8., h]) + (17. + d) * both;
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+        }
+    });
 }

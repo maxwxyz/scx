@@ -55,14 +55,19 @@
 //! edit. The list can be empty or contain several pieces. Brand new
 //! intersections need not correspond to any original edge.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
     op::{Closure, Cx, Done},
 };
 use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
-use scx_num::{math::Affine, units::Length, vector3d::Vec3};
+use scx_num::{
+    expansion::Expansion,
+    math::Affine,
+    units::{Length, Resolution},
+    vector3d::{Point3, Vec3},
+};
 use scx_surface::Surface;
 
 use crate::OffsetError;
@@ -131,8 +136,9 @@ pub fn delete_faces(
 /// the fixed hinge and the moved edge. Its old finite boundary is not a
 /// limit on the extension of the adjacent faces. A cylinder supplied
 /// with its plane in a closed chain of rounds sets the new radius.
-/// The rebuilt round must lie on that cylinder. A round on an open
-/// chain goes where its cylinder is put, as any other face: it is cut
+/// This also holds at an open mitre if both plane contacts are preserved.
+/// The rebuilt round must lie on that cylinder. Otherwise an open
+/// round goes where its cylinder is put, as any other face: it is cut
 /// at a wall it no longer touches, or a step closes the gap between
 /// them. If a mixed corner is selected with a support, its full
 /// replacement surface must agree with the corner rebuilt on the
@@ -274,11 +280,22 @@ fn edit(
     })
 }
 
-/// A loop of rails stays closed even after a change of radius splits
-/// it into several equal-radius chains. Use the loop to find candidates.
-/// Recognition below distinguishes a round from an ordinary wall.
-fn closed_rails(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeSet<FaceId> {
-    let mut rounds = BTreeSet::new();
+/// What the loop of a replaced plane says of a round beside it.
+#[derive(Default)]
+struct Rail {
+    /// The whole loop is rails.
+    closed: bool,
+    /// The rail beside it in the loop is another round's.
+    adjacent: bool,
+}
+
+/// The rounds with a rail on a replaced plane. A loop of rails stays
+/// closed, and consecutive rails still meet at a mitre, after a change of
+/// radius has split an equal-radius chain. Separated rails are not grouped
+/// just because they occur on the same planar loop. Recognition below
+/// distinguishes a round from an ordinary wall.
+fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, Rail> {
+    let mut rounds = BTreeMap::<FaceId, Rail>::new();
     if !with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_))) {
         return rounds;
     }
@@ -291,22 +308,228 @@ fn closed_rails(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeSet<FaceId> {
             continue;
         }
         for ring in face.loops() {
-            let peers = ring
+            let peers: Vec<_> = ring
                 .uses()
                 .map(|u| {
                     let edge = u.edge();
                     let other = edge.fins().find(|f| f.face != *id)?.face;
                     crate::blends::rules(body.face(other)?.surface(), edge.shape()).then_some(other)
                 })
-                .collect::<Option<BTreeSet<_>>>();
-            if let Some(peers) = peers
-                && peers.len() > 1
-            {
-                rounds.extend(peers);
+                .collect();
+            let closed = peers.iter().all(Option::is_some);
+            for (a, b) in peers.iter().zip(peers.iter().cycle().skip(1)) {
+                if let Some(a) = *a {
+                    rounds.entry(a).or_default();
+                    if let Some(b) = *b
+                        && a != b
+                    {
+                        for id in [a, b] {
+                            let rail = rounds.entry(id).or_default();
+                            rail.adjacent = true;
+                            rail.closed |= closed;
+                        }
+                    }
+                }
             }
         }
     }
     rounds
+}
+
+/// The rounds with a rail on the face `plane`.
+fn ruled(body: &Brep, plane: FaceId) -> BTreeSet<FaceId> {
+    let mut rounds = BTreeSet::new();
+    let Some(face) = body.face(plane) else {
+        return rounds;
+    };
+    for u in face.uses() {
+        let edge = u.edge();
+        if let Some(other) = edge.fins().find(|f| f.face != plane)
+            && let Some(round) = body.face(other.face)
+            && crate::blends::rules(round.surface(), edge.shape())
+        {
+            rounds.insert(other.face);
+        }
+    }
+    rounds
+}
+
+// After a side edit, unequal radii can separate the selected round
+// from the chain on the stationary plane. Collect on that plane too,
+// without moving it. Only use a single uninterrupted run, so unrelated
+// curved features are never pulled into the edit through a common lid.
+fn shared_run(body: &Brep, plane: FaceId, round: FaceId) -> bool {
+    let Some(face) = body.face(plane) else {
+        return false;
+    };
+    let mut loops = face.loops();
+    let Some(ring) = loops.next() else {
+        return false;
+    };
+    if loops.next().is_some() || !matches!(face.surface(), Surface::Plane(_)) {
+        return false;
+    }
+    let (mut selected, mut neighbour) = (false, false);
+    let mut starts = 0;
+    let mut previous = false;
+    let mut first = false;
+    for (i, u) in ring.uses().enumerate() {
+        let edge = u.edge();
+        let Some(peer) = edge
+            .fins()
+            .find(|f| f.face != plane)
+            .and_then(|f| body.face(f.face))
+        else {
+            return false;
+        };
+        let rail = match peer.surface() {
+            Surface::Plane(_) => false,
+            Surface::Cylinder(_) if crate::blends::rules(peer.surface(), edge.shape()) => {
+                selected |= peer.id() == round;
+                neighbour |= peer.id() != round;
+                true
+            }
+            _ => return false,
+        };
+        if i == 0 {
+            first = rail;
+        } else if rail && !previous {
+            starts += 1;
+        }
+        previous = rail;
+    }
+    selected && neighbour && starts + usize::from(first && !previous) <= 1
+}
+
+/// `(p - o) n`, exact.
+fn product(p: f64, o: f64, n: f64) -> Expansion {
+    Expansion::difference(p, o).mul(&Expansion::of(n))
+}
+
+/// `(p - o) . n`, its differences and products exact and the sum rounded once: an origin far
+/// off along the plane, whose own rounding is wider than the zone, takes nothing from it.
+fn height_over(p: Point3, o: Point3, n: Vec3) -> f64 {
+    let sum = product(p.x, o.x, n.x)
+        .add(&product(p.y, o.y, n.y))
+        .add(&product(p.z, o.z, n.z));
+    sum.quotient(&Expansion::of(1.))
+}
+
+/// `(p - o) x d`, exact but for one rounding of each component, as [`height_over`]. For a unit
+/// `d` its length is how far `p` stands from the line through `o` along `d`, however far off
+/// `o` lies on it.
+fn across(p: Point3, o: Point3, d: Vec3) -> Vec3 {
+    let less = |a: Expansion, b: Expansion| a.sub(&b).quotient(&Expansion::of(1.));
+    Vec3::new(
+        less(product(p.y, o.y, d.z), product(p.z, o.z, d.y)),
+        less(product(p.z, o.z, d.x), product(p.x, o.x, d.z)),
+        less(product(p.x, o.x, d.y), product(p.y, o.y, d.x)),
+    )
+}
+
+/// How far `p` stands from the axis of `cylinder`, by [`across`].
+fn off_axis(p: Point3, cylinder: &scx_surface::Cylinder) -> f64 {
+    let f = cylinder.frame();
+    across(p, f.origin(), f.z().as_vec()).length()
+}
+
+/// Two points beside `cylinder`'s axis that the boundary of `face` lies between along it, read
+/// to the zone and then widened by it. They are counted from the foot of a point of the face,
+/// not from the axis' own origin, which may lie far off; how far each is from the axis is for
+/// the caller to add ([`off_axis`]). `None` where an edge cannot be read.
+fn axis_ends(
+    face: scx_brep::Face<'_>,
+    cylinder: &scx_surface::Cylinder,
+    zone: f64,
+) -> Option<[Point3; 2]> {
+    let d = cylinder.frame().z();
+    let p = face.uses().next()?.edge().start().point();
+    let o = p - d
+        .as_vec()
+        .cross(across(p, cylinder.frame().origin(), d.as_vec()));
+    let mut heights = scx_curve::AxialRange::new(o, d, zone)?;
+    for edge in face.uses().map(scx_brep::Use::edge) {
+        match edge.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => heights.add(curve, *interval)?,
+            scx_brep::EdgeShape::Collapsed => heights.add_point(edge.start().point())?,
+        }
+    }
+    let read = heights.extent().filter(|e| e.within_tolerance)?;
+    let [lo, hi] = read.range;
+    Some([lo - zone, hi + zone].map(|h| o + d.as_vec() * h))
+}
+
+/// Whether the round `face` lies on the cylinder `target` within the zone, all along. At one
+/// height a point of the face stands off `target` by at most the distance between the axes
+/// there, the difference of the radii, and what the angle between the axes takes from the
+/// radius seen along `target`. The three share one zone, and the first is greatest at an end.
+/// It is read as the distances of one point from both axes, added.
+fn lies_on(face: scx_brep::Face<'_>, target: &scx_surface::Cylinder, res: Resolution) -> bool {
+    let Surface::Cylinder(made) = face.surface() else {
+        return false;
+    };
+    let zone = res.zone().mm();
+    let Some(ends) = axis_ends(face, made, zone) else {
+        return false;
+    };
+    let d = target.frame().z().as_vec();
+    let sin = made.frame().z().as_vec().cross(d).length();
+    let radius = made.radius().mm();
+    // 1 - cos is at most sin^2 for axes less than a right angle apart.
+    let rest = (radius - target.radius().mm()).abs() + radius * sin * sin;
+    // Each end by itself: a distance that is no number is not within the zone.
+    ends.iter()
+        .all(|&p| off_axis(p, made) + off_axis(p, target) + rest <= zone)
+}
+
+// A cylinder that is explicitly placed off a support is a different
+// edit. Leave that open-chain trim to ordinary face replacement. The
+// round is rebuilt touching both supports at the radius asked for, so
+// its axis is known here: at both ends of the round as it stands, the
+// axis asked for must be within the zone of it, as `lies_on` asks of the
+// face built.
+fn keeps_rails(
+    body: &Brep,
+    round: FaceId,
+    cylinder: &scx_surface::Cylinder,
+    supports: &BTreeSet<FaceId>,
+    targets: &[(FaceId, Surface)],
+) -> bool {
+    let zone = body.resolution().zone().mm();
+    let plane = |id: &FaceId| {
+        let surface = targets
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, s)| s)
+            .or_else(|| body.face(*id).map(scx_brep::Face::surface));
+        match surface {
+            Some(Surface::Plane(p)) => Some((p.frame().origin(), p.frame().z().as_vec())),
+            _ => None,
+        }
+    };
+    let planes: Vec<_> = supports.iter().filter_map(plane).collect();
+    let (&[(o, m), (p, n)], 2) = (planes.as_slice(), supports.len()) else {
+        return false;
+    };
+    let along = cylinder.frame().z().as_vec();
+    if [m, n]
+        .iter()
+        .any(|n| along.dot(*n).abs() > scx_local::TANGENT_ANGLE)
+    {
+        return false;
+    }
+    let Some(ends) = body.face(round).and_then(|f| axis_ends(f, cylinder, zone)) else {
+        return false;
+    };
+    let radius = cylinder.radius().mm();
+    let sin = m.cross(n).length();
+    ends.iter().all(|&at| {
+        // How much farther than the radius the axis stands from each plane, and the step across
+        // it that takes both off.
+        let (a, b) = (height_over(at, o, m), height_over(at, p, n));
+        let (e, f) = (a - radius.copysign(a), b - radius.copysign(b));
+        (n * e - m * f).length() / sin + off_axis(at, cylinder) <= zone
+    })
 }
 
 fn invalid_corner(patch: FaceId) -> OffsetError {
@@ -330,10 +553,8 @@ fn check_corner(
     let before = budget.used();
     let agrees = if matches!(target, Surface::Procedural(_)) {
         crate::blends::same_roll(target, f.surface(), out.body.resolution().zone().mm())
-    } else if matches!(target, Surface::Cylinder(_)) {
-        f.bounding_box().is_some_and(|over| {
-            scx_surface::same_surface(f.surface(), target, &over, out.body.resolution())
-        })
+    } else if let Surface::Cylinder(c) = target {
+        lies_on(f, c, out.body.resolution())
     } else {
         crate::blends::same_patch(
             target,
@@ -403,7 +624,7 @@ fn corner_target(body: &Brep, patch: FaceId, by: Motion) -> Result<Surface, Offs
 }
 
 /// Named rounds and poles constrain the rebuilt corner. A named
-/// cylinder on a closed chain cannot stay behind when its
+/// cylinder at a mitre cannot stay behind when its
 /// neighbours come off. Rebuild the chain on the new supports, then
 /// check the whole cylinder: a radius alone does not fix its axis.
 fn replace_chain(
@@ -412,27 +633,80 @@ fn replace_chain(
     corner: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let rails = closed_rails(body, with);
+    let mut fixed = BTreeSet::new();
+    let rails = rail_candidates(body, with);
     if rails.is_empty() && corner.is_empty() {
         return Ok(None);
     }
     let mut budget = cx.budget();
     let mut constrained = BTreeSet::new();
     for (id, new) in with {
-        if !corner.contains(id)
-            && rails.contains(id)
-            && matches!(new, Surface::Cylinder(_))
-            && body
-                .face(*id)
-                .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            && matches!(
-                cx.metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
-                    .map_err(OffsetError::Local)?,
-                scx_local::blend::Recognised::Found(_)
+        let (Some(rail), Surface::Cylinder(c)) = (rails.get(id), new) else {
+            continue;
+        };
+        if corner.contains(id)
+            || !matches!(
+                body.face(*id).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(_))
             )
         {
-            constrained.insert(*id);
+            continue;
         }
+        let scx_local::blend::Recognised::Found(chain) = cx
+            .metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
+            .map_err(OffsetError::Local)?
+        else {
+            continue;
+        };
+        let Some((_, supports)) = chain
+            .faces()
+            .iter()
+            .zip(chain.supports())
+            .find(|(f, _)| *f == id)
+        else {
+            continue;
+        };
+        if !rail.closed && !keeps_rails(body, *id, c, supports, with) {
+            continue;
+        }
+        // An open run lies on one plane. Where other rounds stand on both supports of this one (a
+        // rim round between rounded upright edges, whichever of the two planes moves), the run
+        // does not come off by itself, and the cylinder is replaced as any other face.
+        let shared = |p: &&FaceId| ruled(body, **p).iter().any(|f| f != id);
+        if !rail.closed && supports.iter().filter(shared).count() > 1 {
+            continue;
+        }
+        // A mitre the replaced planes do not show lies on a support that stays put: another
+        // round of the chain rests on it too, or the run on it does.
+        let kept = || {
+            supports
+                .iter()
+                .filter(|p| !with.iter().any(|(target, _)| target == *p))
+        };
+        let linked = || {
+            let mut chained = chain.faces().iter().zip(chain.supports());
+            chained.any(|(f, on)| f != id && kept().any(|p| on.contains(p)))
+        };
+        let mut plane = None;
+        if !(rail.closed || rail.adjacent || linked()) {
+            plane = kept().find(|&&p| shared_run(body, p, *id)).copied();
+            if plane.is_none() {
+                continue;
+            }
+        }
+        // The rounds of an open run come off together. With another face where they heal (a
+        // bore through the lid, a pocket beside the run) that is not certain to be built, and
+        // the cylinder is replaced as any other face. Read here, before either is tried.
+        if !rail.closed {
+            let mut run: BTreeSet<_> = chain.faces().iter().copied().collect();
+            run.extend(rails.keys());
+            run.extend(plane.iter().flat_map(|&p| ruled(body, p)));
+            if scx_local::stands_in_reach(body, &run.into_iter().collect::<Vec<_>>()) {
+                continue;
+            }
+        }
+        fixed.extend(plane);
+        constrained.insert(*id);
     }
     constrained.extend(corner);
     let Some(&first) = constrained.first() else {
@@ -444,10 +718,12 @@ fn replace_chain(
         .cloned()
         .collect();
     let ids: Vec<_> = remaining.iter().map(|(id, _)| *id).collect();
+    let mut collect = ids.clone();
+    collect.extend(fixed);
     let invalid = |face| crate::blends::unsupported(face, crate::BlendWhy::Supports);
     let mut turn = cx
         .metered(&mut budget, |cx| {
-            crate::blends::prepare_turn(body, &ids, &[], cx)
+            crate::blends::prepare_turn(body, &collect, &[], cx)
         })?
         .ok_or_else(|| invalid(first))?;
     let targets = || with.iter().filter(|(id, _)| constrained.contains(id));
@@ -468,16 +744,15 @@ fn replace_chain(
             out = check_corner(out, *id, s, cx, &mut budget)?;
             continue;
         }
+        let Surface::Cylinder(c) = s else {
+            return Err(invalid(*id));
+        };
+        let on = |&f: &FaceId| {
+            let face = out.body.face(f);
+            face.is_some_and(|face| lies_on(face, c, body.resolution()))
+        };
         let kept = out.changes.faces.kept(*id);
-        if kept.is_empty()
-            || !kept.iter().all(|&f| {
-                out.body.face(f).is_some_and(|face| {
-                    face.bounding_box().is_some_and(|over| {
-                        scx_surface::same_surface(face.surface(), s, &over, body.resolution())
-                    })
-                })
-            })
-        {
+        if kept.is_empty() || !kept.iter().all(on) {
             return Err(invalid(*id));
         }
     }
@@ -673,7 +948,7 @@ fn translated_walls(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Vec3> {
         .iter()
         .map(|item| pair(item).map(|(x, y)| (item.0, x, y)))
         .collect::<Option<Vec<_>>>()?;
-    let component = |coord: fn(scx_num::vector3d::Point3) -> f64| {
+    let component = |coord: fn(Point3) -> f64| {
         let &(_, a, b) = pairs.iter().min_by(|p, q| {
             coord(p.2)
                 .abs()

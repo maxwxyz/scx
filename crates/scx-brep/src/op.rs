@@ -1873,8 +1873,9 @@ pub enum NoFlatCorner {
     NoRoom,
     /// A chamfer's size changes along its edge.
     Varying,
-    /// A chamfer of the corner, or one joined to it, also ends at another corner where fills and
-    /// cuts meet, which is built the fill first.
+    /// The two chamfers are not made in one pass: one of the corner, or one joined to it, also
+    /// ends at another corner where fills and cuts meet, which is built the fill first, or leaves
+    /// its face before its end.
     Passes,
     /// The two chamfers' surfaces do not bound a flat face in closed form there.
     Shape,

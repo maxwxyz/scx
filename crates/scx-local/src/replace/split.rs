@@ -75,7 +75,7 @@
 //! the face it is off, joined by the two faces' own section ([`Work::given_split`]).
 
 use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, Origin, UseGeom, VertexId,
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, Fin, Origin, UseGeom, VertexId,
     VertexRecord,
 };
 use scx_curve::{Curve, Line};
@@ -316,7 +316,17 @@ impl Work<'_, '_> {
                 Ok(false)
             };
             let (ia, ib) = (inside(self, k + 3, a)?, inside(self, k + 1, b)?);
-            if ia && ib {
+            let holds = match (ia, ib) {
+                (true, true) => true,
+                (false, false) => false,
+                (false, true) => {
+                    self.bevel_stop([at(k)?, at(k + 1)?, at(k + 2)?, at(k + 3)?], old, a, b)
+                }
+                (true, false) => {
+                    self.bevel_stop([at(k + 2)?, at(k + 3)?, at(k)?, at(k + 1)?], old, b, a)
+                }
+            };
+            if holds {
                 if found.is_some() {
                     return Ok(None);
                 }
@@ -343,6 +353,99 @@ impl Work<'_, '_> {
             (split.curve, split.taken) = (Some(c.0), c.1);
         }
         Ok(Some(split))
+    }
+
+    /// A bevel ending at an axial wall. The cylinder and the cone share
+    /// a ring. Their fixed corner A on the wall remains where it was
+    /// when the radial stop moves into the stock. Between A and the
+    /// new stop at B the cone cuts the wall, outside the stop's
+    /// continuation. The stop only bounds the stock on the narrow
+    /// side of that cut. Its infinite plane must not discard A.
+    pub(super) fn bevel_stop(&self, faces: [FaceId; 4], old: Point3, a: Point3, b: Point3) -> bool {
+        let [left, barrel, right, tip] = faces;
+        if self.new.len() != 1 || !self.new.contains_key(&tip) || old.distance(a) > self.tol {
+            return false;
+        }
+        let (Ok(Surface::Cylinder(c)), Ok(Surface::Plane(p))) =
+            (self.surface_of(barrel), self.surface_of(tip))
+        else {
+            return false;
+        };
+        let Some(original) = self.body.face(tip).and_then(|f| Flat::of(f.surface())) else {
+            return false;
+        };
+        let (Ok(x), Ok(y)) = (self.surface_of(left), self.surface_of(right)) else {
+            return false;
+        };
+        let ((Surface::Plane(wall), Surface::Cone(cone))
+        | (Surface::Cone(cone), Surface::Plane(wall))) = (x, y)
+        else {
+            return false;
+        };
+        // The faces of a cavity bound the same shape from outside. Each
+        // side is read from the solid, as a face may be stored either way.
+        let (Some(solid), Some(l), Some(r), Some(t)) = (
+            self.solid_behind(barrel),
+            self.solid_behind(left),
+            self.solid_behind(right),
+            self.solid_behind(tip),
+        ) else {
+            return false;
+        };
+        let (flat, bevel) = if matches!(x, Surface::Plane(_)) {
+            (l, r)
+        } else {
+            (r, l)
+        };
+        // On which side of the barrel and of the cone the stock lies.
+        let round = (c.sense() == Sense::Forward) == solid;
+        let bevel = (cone.sense() == Sense::Forward) == bevel;
+        let sided = |n: Vec3, behind: bool| if behind == round { n } else { -n };
+        let natural = p.normal(Point2::new(0., 0.)).as_vec();
+        let tip_normal = sided(natural, t);
+        let wall_normal = sided(wall.normal(Point2::new(0., 0.)).as_vec(), flat);
+        let axis = c.frame().z().as_vec();
+        let z = cone.frame().z().as_vec();
+        let eps = 128. * f64::EPSILON;
+        if bevel != round
+            || tip_normal.dot(axis).abs() > eps
+            || wall_normal.dot(axis).abs() > eps
+            || axis.cross(z).length() > eps
+            || natural.cross(original.n).length() > eps
+            || natural.dot(original.n) <= 0.
+            || wall_normal.dot(tip_normal) >= -eps
+            || (cone.frame().origin() - c.frame().origin())
+                .cross(axis)
+                .length()
+                > self.tol
+            || (a - b).dot(tip_normal) <= self.tol
+        {
+            return false;
+        }
+        let radial = |p: Point3| {
+            let d = p - c.frame().origin();
+            d - axis * d.dot(axis)
+        };
+        let (ra, rb) = (radial(a), radial(b));
+        let r = c.radius().mm();
+        if tip_normal.dot(ra).abs() > self.tol || wall_normal.dot(ra) <= self.tol {
+            return false;
+        }
+        // The projected ridge is a line on the wall. Its distance
+        // from the axis must increase strictly from B to A.
+        (ra.length() - r).abs() <= self.tol
+            && rb.length() < r - self.tol
+            && rb.dot(ra - rb) > self.tol * r
+            && (a - b).dot(z) * cone.slope() > self.tol
+    }
+
+    /// Whether the solid lies behind face `f`, against its natural normal. `None` for a face
+    /// with solid on both sides or on neither.
+    fn solid_behind(&self, f: FaceId) -> Option<bool> {
+        let face = self.body.face(f)?;
+        let solid = |side| face.shell(side).region().is_solid();
+        let (front, back) = (solid(FaceSide::Front), solid(FaceSide::Back));
+        (front != back).then_some(back)
     }
 
     /// The given split of vertex `v` placed at `a` (row `PF2667`): an edge given by the

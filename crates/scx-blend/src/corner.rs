@@ -746,20 +746,31 @@ pub enum SurfaceExtension {
     #[default]
     Tangent,
     /// The face's own surface carried on under the round (solidcore's end). Refused where the
-    /// surface ends or turns upright before the round is covered. A saved round with no
-    /// value reads as this ([`SurfaceExtension::saved`]).
+    /// surface ends or turns upright before the round is covered.
     Follow,
+    /// As [`SurfaceExtension::Follow`], but flat where the face is level: tangent, all along a
+    /// straight side edge, to the plane square to the rounded edge (a box's edge into a boss's side, a
+    /// full half-round nose; row `PF6133`). The end every round had before the choice existed (row
+    /// `PF9502`), kept so that one made then is built again as it was: a round recorded with no value
+    /// reads as this ([`SurfaceExtension::saved`]). A new round has no reason to ask for it: it turns
+    /// by a jump where the face leaves the level.
+    FollowUnlessLevel,
 }
 
 impl SurfaceExtension {
+    /// Whether a round ends on the face carried on wherever that face is not level.
+    pub(crate) const fn follows(self) -> bool {
+        matches!(self, Self::Follow | Self::FollowUnlessLevel)
+    }
+
     /// The choice of a saved round: what was written with it, and for a round saved before the
-    /// choice existed [`SurfaceExtension::Follow`], solidcore's only end, never the default of
+    /// choice existed [`SurfaceExtension::FollowUnlessLevel`], the end it had, never the default of
     /// new rounds. Write the value with every round, the default too.
     #[must_use]
     pub const fn saved(written: Option<Self>) -> Self {
         match written {
             Some(x) => x,
-            None => Self::Follow,
+            None => Self::FollowUnlessLevel,
         }
     }
 }

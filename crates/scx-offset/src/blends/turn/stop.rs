@@ -296,6 +296,48 @@ fn kept_corners(body: &Brep, face: FaceId) -> usize {
     corners.len()
 }
 
+/// Whether the round `c` was cut off by the wider round `r` at a corner whose third edge is
+/// rounded too, with no round of the corner itself: two rim rounds that stop at an upright one.
+/// Put back together, `c` and `r` would share a corner round the body did not have, so `c` is
+/// put back after `r` (row PF9431). Two rounds beside a sharp third edge are mitred, and go
+/// together. Read of the body alone: the sizes asked for may already be others.
+fn stops_at(body: &Brep, c: &Carried, r: &Carried) -> bool {
+    let cylinder = |id| match body.face(id).map(scx_brep::Face::surface) {
+        Some(Surface::Cylinder(k)) => Some(k.radius()),
+        _ => None,
+    };
+    let (Some(own), Some(other)) = (cylinder(c.face), cylinder(r.face)) else {
+        return false;
+    };
+    let Some(&shared) = c.supports.iter().find(|s| r.supports.contains(s)) else {
+        return false;
+    };
+    // The faces across a round's ends, or along its sides.
+    let peers = |id: FaceId, along: bool| -> BTreeSet<FaceId> {
+        let Some(f) = body.face(id) else {
+            return BTreeSet::new();
+        };
+        f.uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| crate::blends::rules(f.surface(), e.shape()) == along)
+            .flat_map(|e| e.fins().map(|n| n.face))
+            .filter(|&n| n != id)
+            .collect()
+    };
+    let ends = peers(r.face, false);
+    let third = |t: FaceId| {
+        let sides = peers(t, true);
+        let mut others = c.supports.iter().chain(&r.supports);
+        others.all(|s| *s == shared || sides.contains(s))
+    };
+    own < other
+        && ends.contains(&c.face)
+        && peers(c.face, false).contains(&r.face)
+        && ends
+            .iter()
+            .any(|&t| t != c.face && cylinder(t).is_some() && third(t))
+}
+
 /// The blends taken off first and put back last, those they stand on, and those that
 /// these stand on.
 pub(super) struct Layers<'a> {
@@ -320,9 +362,11 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
     // A named chamfer can also stop on the round. Its other two
     // supports are planar, but it needs the end of the cylinder
     // before its trim or its triangular termination can be rebuilt.
+    // A rim round stands on the wider upright round it stops at ([`stops_at`]).
     if carried.len() > 1
         && carried.iter().any(|c| {
-            matches!(c.size, AskSize::Chamfer(_))
+            carried.iter().any(|r| stops_at(body, c, r))
+                || matches!(c.size, AskSize::Chamfer(_))
                 || matches!(
                     body.face(c.face).map(scx_brep::Face::surface),
                     Some(Surface::Procedural(_) | Surface::Cone(_) | Surface::Torus(_))
@@ -337,7 +381,11 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
         // carried round it ends on. A chamfer planned to come off with its rounds
         // ([`kept_corners`]) is of their layer: it stands on what they stand on.
         let depends = |c: &Carried, on: &BTreeSet<FaceId>| {
-            if supported(c, on) {
+            if supported(c, on)
+                || carried
+                    .iter()
+                    .any(|r| on.contains(&r.face) && stops_at(body, c, r))
+            {
                 return true;
             }
             if !matches!(c.size, AskSize::Chamfer(_)) {

@@ -1051,7 +1051,7 @@ pub enum PlanError {
         edge: EdgeId,
         /// The corner the contact line reaches.
         vertex: VertexId,
-        /// The largest size that fits, in mm.
+        /// A size that fits, in mm; not shown to be the largest.
         fits: f64,
     },
     /// The budget ran out.
@@ -1135,7 +1135,8 @@ impl fmt::Display for PlanError {
             ),
             Self::IntoThePart { fits, .. } if *fits > 0.0 => write!(
                 f,
-                "the blend of the edge runs on into the part at the vertex; the largest size that fits is {fits}"
+                "the blend of the edge runs on into the part at the vertex; {fits} mm \
+                 fits, and a larger size may too"
             ),
             Self::IntoThePart { .. } => f.write_str(
                 "the blend of the edge runs on into the part at the vertex; no size shown to \

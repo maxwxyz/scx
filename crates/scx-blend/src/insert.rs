@@ -2347,8 +2347,8 @@ impl fmt::Display for InsertError {
             ),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
-                "the size asked along the edge is too large; it builds up to {fits} mm \
-                 (rows BL42, BL43)"
+                "the size asked along the edge is too large; {fits} mm builds, and a larger \
+                 size may too (rows BL42, BL43, PF9047)"
             ),
             Self::TooLarge { .. } => write!(
                 f,
@@ -2729,13 +2729,53 @@ pub fn blend_step(
     // (row PF6136)
     match opts.surface_extension {
         crate::SurfaceExtension::Tangent => crate::end_notes::said(body, asks, done, cx),
-        crate::SurfaceExtension::Follow => Ok(done),
+        crate::SurfaceExtension::Follow | crate::SurfaceExtension::FollowUnlessLevel => Ok(done),
     }
 }
 
 /// [`blend_step`] before the shells it left alone are asked for their place, and before what
 /// its ends follow is said.
 pub(crate) fn blend_unplaced(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    // a line or circle picked in pieces, past a face's far edge: one edge, before anything counts
+    // the picks (rows PF9244, PF9245). The read of the far edges is on one allowance with the blend;
+    // the proofs that a split's two faces are one surface have their own, as in the other joins
+    let mut left = cx.budget();
+    let whole = crate::own_splits::at_far_edges(body, asks, opts, &mut left, cx);
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let whole = whole?;
+    let mut made = match whole {
+        Some(clean) => cx.metered(&mut left, |cx| {
+            let on_it = BlendOptions {
+                edge_turns: clean.turns.clone(),
+                setbacks: clean.setbacks(&opts.setbacks),
+                ..opts.clone()
+            };
+            let mut made = blend_run_whole(&clean.body, &clean.asks, &on_it, cx)?;
+            clean.name_setbacks(&opts.setbacks, &mut made.done.report.warnings);
+            Ok(on_given(made, clean))
+        }),
+        None if read == 0 => return blend_run_whole(body, asks, opts, cx),
+        None => cx.metered(&mut left, |cx| blend_run_whole(body, asks, opts, cx)),
+    }
+    .map_err(|mut e| {
+        // spent on what the reading left of the allowance: the limit is the whole of it
+        if let InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x)) = &mut e {
+            x.limit = x.limit.saturating_add(read);
+        }
+        e
+    })?;
+    made.done.report.work += read;
+    Ok(made)
+}
+
+/// [`blend_unplaced`] on picks whose runs past a far edge are one edge each.
+fn blend_run_whole(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -2752,6 +2792,23 @@ pub(crate) fn blend_unplaced(
         return Ok(result);
     }
     ordinary(body, asks, opts, cx)
+}
+
+/// `made`, the blend of `clean`'s asks on its body, as the blend of the asks and the body
+/// `clean` was made from.
+fn on_given(made: Blended, clean: crate::own_splits::Clean) -> Blended {
+    let Blended {
+        done,
+        mut made,
+        corners,
+    } = made;
+    for m in &mut made {
+        m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
+    }
+    let corners = made_corner::traced(corners, &clean.changes);
+    let changes = clean.changes.then(done.changes, &done.body, |o| o);
+    let report = done.report;
+    Blended::new(Done::new(done.body, changes, report), made, corners)
 }
 
 /// The final refusal `refused` of a blend, naming the size that fits where there is one and,
@@ -12201,6 +12258,10 @@ fn blend_metered(
         // its rails' smooth crossings were read in `f64` at their ends (row PF7319)
         cx.scratch.rest_on(owed);
     }
+    if let Some(owed) = plan.rolls_owed() {
+        // a side rolls over as the sections of its edge say (row PF9047)
+        cx.scratch.rest_on(owed);
+    }
     *angle = crate::outline::angle_past(body, &plan, asks, opts, budget, cx.stop)?;
     let past = angle.is_some().then(|| BlendOptions {
         edge_overflow: crate::EdgeOverflow::RollPast,
@@ -12268,7 +12329,7 @@ fn blend_metered(
     // row PF7424: the corners of a filling and a cutting chamfer that the flat face closes, on
     // the body as asked; its NURBS faces there are put on their planes only where the operation
     // promotes geometry (asking for the flat face does not ask for that)
-    let unflat = if opts.mixed_chamfers == MixedChamfers::Flat {
+    let (plan, unflat) = if opts.mixed_chamfers == MixedChamfers::Flat {
         let res = cx.doc.resolution();
         let on_planes = if cx.promotes() {
             crate::mixed::chamfer_pair::on_planes(body, &plan, asks, &routes, res, budget, cx.stop)
@@ -12281,9 +12342,21 @@ fn blend_metered(
         {
             return Ok(done);
         }
-        flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?
+        let settled = flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?;
+        if settled.past.is_empty() {
+            (plan, settled.left)
+        } else {
+            // row PF9486: a rail off its face past the end its flat corner gives it is no
+            // overflow of the blend. The corners' routes read the overflows, so they are read
+            // again without it
+            // perf: PF9486: the routes and the flat corners twice, where a rail so leaves
+            let plan = plan.without_leaves(&settled.past);
+            routes = route(body, &plan, asks, opts, budget, cx.stop)?;
+            let left = flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?.left;
+            (plan, left)
+        }
     } else {
-        Vec::new()
+        (plan, Vec::new())
     };
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
@@ -15592,8 +15665,9 @@ fn filled(
 }
 
 /// The corners of `routes` that one flat face closes, routed to it, and those it is asked at
-/// and does not fit, each with why (row `PF7424`, [`crate::mixed::chamfer_pair::settle`]);
-/// nothing where [`MixedChamfers::Flat`] is not asked.
+/// and does not fit, each with why, with the leaves past the ends it gives the rails (rows
+/// `PF7424` and `PF9486`, [`crate::mixed::chamfer_pair::settle`]); nothing where
+/// [`MixedChamfers::Flat`] is not asked.
 fn flat_corners(
     body: &Brep,
     plan: &Plan,
@@ -15602,9 +15676,9 @@ fn flat_corners(
     routes: &mut [(VertexId, CornerRoute)],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<(VertexId, NoFlatCorner)>, InsertError> {
+) -> Result<crate::mixed::chamfer_pair::Settled, InsertError> {
     if opts.mixed_chamfers != MixedChamfers::Flat {
-        return Ok(Vec::new());
+        return Ok(crate::mixed::chamfer_pair::Settled::default());
     }
     let res = cx.doc.resolution();
     crate::mixed::chamfer_pair::settle(body, plan, asks, routes, res, budget, cx.stop)
@@ -40377,6 +40451,147 @@ mod tests {
                     "{a:?}, {b:?} on {limit}"
                 );
             }
+        }
+    }
+
+    /// Row `PF9486` (t2 1311M): a leave is taken out of the plan only where the flat corner that
+    /// trims its rail is one of those the routes keep. The boxes are plates 20 high, chamfered 4
+    /// or 6 in one call: an L with the cut along the top and the bottom of one arm, both corners
+    /// flat; the same with a pocket at the bottom one, so neither is, for they share the fill;
+    /// and a T with a filled upright and a cut on each side of its stem, one of them crowded out
+    /// by a pocket. There a pocket in the way of both cuts' rails past their corners parts the
+    /// flat one, whose leave goes, from the other, whose leave stays.
+    #[test]
+    fn every_leave_taken_out_has_the_flat_corner_that_trims_it() {
+        use super::CornerRoute;
+        use crate::{BlendAsk, BlendOptions, Chamfer, MixedChamfers, Overflow, Size};
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_brep::{Brep, Document, EdgeId};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::blend::Section;
+
+        type At = [f64; 3];
+        type Box3 = (At, At);
+        // the body, its picks, the size, and the flat corners
+        type Case<'a> = (Brep, &'a [At], f64, &'a [At]);
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut body = |boxes: &[(BooleanOp, Box3)]| -> Brep {
+            let mut all: Option<Brep> = None;
+            for (op, (lo, size)) in boxes {
+                let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+                let one = scx_make::block(&at, size.map(mm), &mut cx).unwrap().body;
+                all = Some(match all {
+                    None => one,
+                    Some(b) => boolean(&b, &one, *op, &mut cx).unwrap().body,
+                });
+            }
+            all.unwrap()
+        };
+        let (join, less) = (BooleanOp::Union, BooleanOp::Subtract);
+        let l = [
+            (join, ([0.0; 3], [30.0, 10.0, 20.0])),
+            (join, ([0.0; 3], [10.0, 30.0, 20.0])),
+        ];
+        // across the sharp edge's line, 2 to 3 past the bottom corner
+        let crowded = [l[0], l[1], (less, ([8.0, 7.0, -1.0], [4.0, 1.0, 4.0]))];
+        let tee = [
+            (join, ([0.0; 3], [40.0, 10.0, 20.0])),
+            (join, ([15.0, 0.0, 0.0], [10.0, 30.0, 20.0])),
+            // on the left corner's sharp edge's line, and across both rails at y 4
+            (less, ([13.0, 6.0, 17.0], [4.0, 2.0, 4.0])),
+            (less, ([19.0, 3.0, 17.0], [2.0, 2.0, 4.0])),
+        ];
+        let ends = [[10.0, 10.0, 10.0], [20.0, 10.0, 20.0], [20.0, 10.0, 0.0]];
+        let sides = [
+            [25.0, 10.0, 10.0],
+            [32.5, 10.0, 20.0],
+            [15.0, 10.0, 10.0],
+            [7.5, 10.0, 20.0],
+        ];
+        let cases: [Case<'_>; 3] = [
+            (
+                body(&l),
+                &ends,
+                4.0,
+                &[[10.0, 10.0, 0.0], [10.0, 10.0, 20.0]],
+            ),
+            (body(&crowded), &ends, 4.0, &[]),
+            (body(&tee), &sides, 6.0, &[[25.0, 10.0, 20.0]]),
+        ];
+        let opts = BlendOptions {
+            mixed_chamfers: MixedChamfers::Flat,
+            ..BlendOptions::default()
+        };
+        let tolerance = doc.resolution().approx();
+        for (n, (b, picks, d, flats)) in cases.iter().enumerate() {
+            let near = |p: Point3, q: [f64; 3]| p.distance(Point3::new(q[0], q[1], q[2])) < 1e-9;
+            let edge = |q: [f64; 3]| -> EdgeId {
+                let mid = |e: &scx_brep::Edge<'_>| {
+                    let (a, b) = (e.start().point(), e.end().point());
+                    a + (b - a) * 0.5
+                };
+                b.edges().find(|e| near(mid(e), q)).unwrap().id()
+            };
+            let asks: Vec<BlendAsk> = picks
+                .iter()
+                .map(|&q| BlendAsk {
+                    edges: vec![edge(q)],
+                    size: Size::Chamfer(Chamfer::Equal(mm(*d))),
+                    section: Section::Chord,
+                })
+                .collect();
+            let mut budget = cx.budget();
+            let earlier = crate::plan::Earlier::default();
+            let plan =
+                super::checked_plan(b, &asks, &opts, earlier, tolerance, &cx, &mut budget).unwrap();
+            let mut routes = super::route(b, &plan, &asks, &opts, &mut budget, &stop).unwrap();
+            let settled =
+                super::flat_corners(b, &plan, &asks, &opts, &mut routes, &mut budget, &cx).unwrap();
+            // the vertex each leave is toward, and whether its edge's chamfer is one of the
+            // flat corner's there
+            let trimmed = |chain: usize, run: usize, leave: &crate::Leave, routes: &[_]| {
+                let r = &plan.chains()[chain].trace().unwrap().runs()[run];
+                let v = b.edge(r.sole()).unwrap().ends()[leave.end()];
+                routes.iter().any(|(x, route)| {
+                    *x == v
+                        && matches!(route, CornerRoute::ChamferPair { edges } if edges.contains(&r.sole()))
+                })
+            };
+            for (chain, run, leave) in &settled.past {
+                assert!(trimmed(*chain, *run, leave, &routes), "{n}: {leave:?}");
+            }
+            // each flat corner's cut runs off, and no other leave is taken out
+            assert_eq!(settled.past.len(), flats.len(), "{n}: {:?}", settled.past);
+            let reduced = plan.clone().without_leaves(&settled.past);
+            let kept = (reduced.overflows().iter())
+                .filter(|o| matches!(o, Overflow::Leaves { .. }))
+                .count();
+            assert_eq!(kept, [0, 2, 1][n], "{n}: {:?}", reduced.overflows());
+            // the routes read again keep the same flat corners, and nothing more goes
+            let mut last = super::route(b, &reduced, &asks, &opts, &mut budget, &stop).unwrap();
+            let again = super::flat_corners(b, &reduced, &asks, &opts, &mut last, &mut budget, &cx)
+                .unwrap();
+            assert_eq!((again.past.len(), again.left), (0, settled.left), "{n}");
+            for (chain, run, leave) in &settled.past {
+                assert!(trimmed(*chain, *run, leave, &last), "{n}: {leave:?}");
+            }
+            let mut got: Vec<Point3> = (last.iter())
+                .filter(|(_, r)| matches!(r, CornerRoute::ChamferPair { .. }))
+                .map(|(v, _)| b.vertex(*v).unwrap().point())
+                .collect();
+            got.sort_by(|a, b| a.z.total_cmp(&b.z));
+            assert_eq!(got.len(), flats.len(), "{n}: {got:?}");
+            assert!(
+                got.iter().zip(*flats).all(|(p, q)| near(*p, *q)),
+                "{n}: {got:?}"
+            );
         }
     }
 

@@ -4746,7 +4746,9 @@ fn section(
                 ) {
                     Ok(m) => {
                         // the trace refuses it on the face (`SizeError::ChamferThroughFace`)
-                        if m.through(ask.section).is_some() {
+                        // nor is it placed by offsets that belong to nearer feet too (row
+                        // PF9405): it came out as a sliver past two arcs cut short by a flat
+                        if m.through(ask.section).is_some() || m.twinned() {
                             return Ok(Err(RollWhy::Section));
                         }
                         if let Some(c) = m.curved() {

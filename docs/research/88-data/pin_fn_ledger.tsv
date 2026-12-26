@@ -43128,9 +43128,9 @@ solidcore::blend::fillet_removal::ring::RingFilletRemoval::join_split_rails	soli
 solidcore::blend::fillet_tangent_rollover::FarEdgeSection::to2	solidcore-blend	blend/fillet_tangent_rollover.rs	973	4	blend	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
 solidcore::blend::fillet_tangent_rollover::FarEdgeSection::drift	solidcore-blend	blend/fillet_tangent_rollover.rs	987	5	blend	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
 solidcore::blend::fillet_tangent_rollover::nearest_far_edge	solidcore-blend	blend/fillet_tangent_rollover.rs	1002	41	blend	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
-solidcore::blend::fillet_tangent_rollover::offset_lines_meet	solidcore-blend	blend/fillet_tangent_rollover.rs	1057	12	blend	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
-solidcore::blend::fillet_tangent_rollover::supports_past_unmet_strip	solidcore-blend	blend/fillet_tangent_rollover.rs	1094	115	blend	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
-solidcore::blend::fillet_tangent_rollover::band_within_plane_face	solidcore-blend	blend/fillet_tangent_rollover.rs	1242	43	blend	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
+solidcore::blend::fillet_tangent_rollover::offset_lines_meet	solidcore-blend	blend/fillet_tangent_rollover.rs	1057	12	blend	replaced	scx_blend::tangent_roll::carried_past	JUDGED	PI-ledger	the trace solves the ball on the faces rolled on (contacts_along)
+solidcore::blend::fillet_tangent_rollover::supports_past_unmet_strip	solidcore-blend	blend/fillet_tangent_rollover.rs	1094	115	blend	ported	scx_blend::tangent_roll::past_unmet	JUDGED	PI-ledger	PF9047: the ball on the face beyond and the other face solved at the pin's 17 sections, any faces that carry it (the pin: planes, one side)
+solidcore::blend::fillet_tangent_rollover::band_within_plane_face	solidcore-blend	blend/fillet_tangent_rollover.rs	1242	43	blend	replaced	scx_blend::tangent_roll::carried_past	JUDGED	PI-ledger	PF9047: the foot on the face beyond at every section, then the certified trace and its leaves
 solidcore::faceted_exchange::repair::pinched_edges	solidcore-faceted	faceted_exchange/repair.rs	1961	92	surface	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
 solidcore::faceted_exchange::repair::find_root	solidcore-faceted	faceted_exchange/repair.rs	2055	13	surface	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
 solidcore::mesh_reconstruction::faceted::split_touching_loop_groups	solidcore-meshfit	mesh_reconstruction/faceted.rs	717	87	mesh	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
