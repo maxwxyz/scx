@@ -3132,7 +3132,7 @@ impl Reach for Whole {
         None
     }
     fn owing(mut out: Run, owed: Owed) -> Run {
-        out.retried = Some(owed);
+        out.retried = out.retried.or(Some(owed));
         out
     }
     fn seamed(mut out: Run, crosses: [Option<SeamCross>; 2]) -> Run {
@@ -3486,7 +3486,9 @@ impl LinkAsk<'_, '_> {
                 distances: d.map(Length::mm),
                 scale: self.size.scale().mm(),
             });
-        run::<R>(
+        // what a normal refused on the way owes ([`crate::runout::far_ends`])
+        let mut owed = None;
+        let out = run::<R>(
             self.body,
             self.rims,
             &self.e,
@@ -3515,10 +3517,15 @@ impl LinkAsk<'_, '_> {
             self.crossed,
             self.whole,
             self.crossings,
+            &mut owed,
             budget,
             self.stop,
-        )
-        .map(|out| R::held(out, held))
+        )?;
+        let out = match owed {
+            Some(owed) => R::owing(out, owed),
+            None => out,
+        };
+        Ok(R::held(out, held))
     }
 }
 
@@ -5043,6 +5050,10 @@ struct Tracer<'a> {
     /// ([`closed::Rims::settles_stalls`], row `PF1602`): the march runs out there as toward
     /// `runs_out`'s ends, and the plan rolls on past the crossing or refuses the stall.
     settles: bool,
+    /// At the run's start and end, whether a rail runs on down its face past its side edge's far
+    /// end ([`crate::runout::passes_side_edges`], row `PF7341`): the march goes on past the end of a
+    /// support extruded along it ([`Blend::clip_to_extension`]).
+    passes_side: [bool; 2],
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
     /// Where the march's exit search reads the rails' feet by samples (the decision site
@@ -6171,6 +6182,7 @@ fn run<R: Reach>(
     crossed: [bool; 2],
     whole: Option<&ChainSamples<'_>>,
     crossings: Option<&Crossings>,
+    owed: &mut Option<Owed>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -7149,6 +7161,7 @@ fn run<R: Reach>(
         }),
         proved: on.map(|o| proved.as_ref().filter(|_| o.is_some())),
         settles: false,
+        passes_side: [false; 2],
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
         // a rail on an earlier round's net crosses a knot line at each of its stations: the
@@ -7417,6 +7430,8 @@ fn run<R: Reach>(
     // the trace's run past each end, as far as `lims` take it: how far the round, cut by an
     // end face, may take a face past the edge's vertex there (row `PF3272`, [`rest::rests`])
     let runs_to = lims.map(|t| spine.jet::<0>(t, Approach::Above).point);
+    let on_net =
+        (tracer.blend.whole_supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_)));
     if law.is_none() {
         let rest = rest::rests(&tracer, asked, &reading, nears, rims, runs_to, budget, stop)?;
         if let Some(face) = rest.off.and_then(|k| reading.faces.get(k)) {
@@ -7426,6 +7441,28 @@ fn run<R: Reach>(
             });
         }
         tracer.inward = rest.inward;
+        // on nets no closed form tells a rail on its face's far end from one just past it
+        let out = crate::chain::outward(body, reading.faces[0], reading.n[0]);
+        let convex = out.is_some_and(|n| n.dot(reading.into[1]) < 0.0);
+        for far in crate::runout::far_ends(
+            body,
+            e,
+            reading.faces,
+            (reading.p, nears),
+            convex,
+            tol,
+            budget,
+            stop,
+        )?
+        .owing(owed)
+        {
+            if on_net && nears.get(far.rail).is_none_or(|&p| far.untold(p)) {
+                return Err(TraceError::Undecided {
+                    edge: e.named(),
+                    boundary: far.side,
+                });
+            }
+        }
     }
     // the joined end the run starts at, where it does ([`starts`])
     let from = [(ta, start_join), (tb, end_join)]
@@ -7680,11 +7717,28 @@ fn run<R: Reach>(
         // one the chamfer is held up to does not vanish
         *slot = slot.filter(|&(t, _)| kept.get(usize::from(t > tm)) != Some(&true));
     }
+    // only a net's domain ends where its face may go on ([`scx_surface::blend::Past::runs_on`]); between
+    // other supports nothing is read or charged
+    let passes_side = if on_net {
+        crate::runout::passes_side_edges(
+            body,
+            e,
+            reading.faces,
+            (reading.p, nears),
+            joins,
+            |x| rims.is_asked(x),
+            budget,
+            stop,
+        )?
+    } else {
+        [false; 2]
+    };
     let tracer = Tracer {
         vanish,
         zeros,
         runs_out: rims.to_ends(e),
         settles: rims.settles_stalls(),
+        passes_side,
         ..tracer
     };
     // The decision site SampledTrace's one fork (row PF3742): under the caller's
@@ -15969,10 +16023,18 @@ impl<'a> Tracer<'a> {
                     if dir < 0.0 { start } else { end }
                 },
                 |h| self.before_crossing(cur.t() + h, dir),
-                self.extension
-                    .get(usize::from(dir > 0.0))
-                    .copied()
-                    .unwrap_or(scx_surface::blend::SURFACE_EXTENSION),
+                scx_surface::blend::Past {
+                    share: self
+                        .extension
+                        .get(usize::from(dir > 0.0))
+                        .copied()
+                        .unwrap_or(scx_surface::blend::SURFACE_EXTENSION),
+                    runs_on: self
+                        .passes_side
+                        .get(usize::from(dir > 0.0))
+                        .is_some_and(|&on| on)
+                        .then_some(self.tol),
+                },
             ),
         }
     }
@@ -18426,6 +18488,7 @@ mod tests {
                 extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
                 proved: [None, None],
                 settles: false,
+                passes_side: [false; 2],
                 past: [true, true],
                 unrolled: [None, None],
                 swapped: [None, None],
@@ -18658,6 +18721,7 @@ mod tests {
                 [false; 2],
                 None,
                 None,
+                &mut None,
                 &mut Budget::unlimited(),
                 &stop,
             )
@@ -19869,6 +19933,7 @@ mod tests {
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             past: [false; 2],
             unrolled: [None; 2],
             ruled: [false; 2],
@@ -21710,6 +21775,7 @@ mod tests {
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             sampled: None,
             exits: None,
             exit_past_end: None,

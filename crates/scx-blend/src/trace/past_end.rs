@@ -139,6 +139,7 @@ fn march_past(
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
         settles: false,
+        passes_side: [false; 2],
         past: [true, true],
         unrolled: [None, None],
         swapped: [None, None],

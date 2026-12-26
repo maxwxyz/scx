@@ -69,9 +69,9 @@ pub use net::{
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
     CapCircle, Contact, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd,
-    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, Narrowing, NetJoint, RailError,
-    RailJoint, RailKnot, RailSpan, RailSweep, SURFACE_EXTENSION, SpanEnd, StationSides, ValleyLune,
-    move_lifted, rail_curve, rail_curve_closed, span_lifted,
+    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, Narrowing, NetJoint, Past,
+    RailError, RailJoint, RailKnot, RailSpan, RailSweep, SURFACE_EXTENSION, SpanEnd, StationSides,
+    ValleyLune, move_lifted, rail_curve, rail_curve_closed, span_lifted,
 };
 pub(crate) use section::order_of;
 pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};

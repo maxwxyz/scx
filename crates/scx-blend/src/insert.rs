@@ -5040,8 +5040,12 @@ pub(crate) fn blend_asked(
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)
     crate::law_split::ends_apart(body, asks)?;
     // where picked edges' bands overlap on nets that are planes, those are put on their planes
-    // first (row PF7483); where they do not fit, the picks are read on the nets as given
-    let nets = crate::flat_corner::nets(body, asks, &mut cx.budget(), cx)?;
+    // first (row PF7483); where they do not fit, the picks are read on the nets as given, but a blend
+    // not told from one as wide as its face there is refused (row PF8754)
+    let crate::flat_corner::OnNets {
+        planes: nets,
+        else_refused,
+    } = crate::flat_corner::nets(body, asks, &mut cx.budget(), cx)?;
     if !nets.is_empty() {
         let tol = cx.doc.resolution().approx().mm();
         match crate::flat::flatten(body, &nets, tol, cx) {
@@ -5064,6 +5068,9 @@ pub(crate) fn blend_asked(
             }
             Err(_) => {}
         }
+    }
+    if let Some(refused) = else_refused {
+        return Err(refused);
     }
     // a run of picked edges ending on the wall of an opening, nets that are proved a cylinder
     // and the planes and cylinders beside it, is blended on those (row PF7107): chosen from the

@@ -151673,8 +151673,7 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   - No lab case and no difftest case.
 - Past 10 the bevel crosses the column's front as well and stops on the cube's top, as the round does: `10 (100 - (20 - d)^2 / 2)` comes off.
 - Not here: on exact NURBS faces a chamfer and a round alike are refused (`geom_passes_over_end_face`) from a size between 9.06 and 9.07 up to
-  10, before this change as after it: that end takes the run-out route. The pin builds its shelf there at 9.1 and 9.5 and refuses 10. The case
-  lab's points at 10 are known under PF7094, which names the same refusal on another part.
+  10, before this change as after it: PF7341, whose first slice builds them to 9.5. The case lab's points at 10 are known under it.
 - pin-shape: the pin's rule with its chamfer condition dropped. docs/12 `chamfer-stops-above-the-face-its-end-runs-on-into`.
 - sampled: none. retries: none.
 - perf: user instructions of the op alone, Sample / Prove, after against before (before kept the shelf). The column's chamfer: 0.5 2.94M / 4.43M
@@ -165902,6 +165901,7 @@ did the same. The pin refuses every size asked there (8 to 10).
   so it does where the shelf ends in a crease.
 - Tests: `tests/shelf_smooth.rs`, volumes by quadrature; `rest::tests` (the leaning arc, an arc of
   radius 2^36 whose middle rounds into the strip, a curve along the strip's end), `circle_gap`'s enclosed range.
+
 ## PF8878, PF8879, PF8880 as built (2026-12-25): a record that reaches over a proved gap is drawn in before the Boolean
 
 - **What was wrong.** A 10 x 10 x 3 post sunk 8e-5 into a plate, its corners recorded to 1e-4. Each upright crosses the plate's top 8e-5 from its
@@ -167703,3 +167703,108 @@ Tests: `a_heading_as_near_two_arms_answers_for_one`, `one_branch_does_not_answer
 - **solidcore** refuses all of these but the drafted ones (docs/12
   `shell-of-a-spline-block-with-its-rim-rounded-refused`), so no function of it is ported here.
 - retries: none. sampled: `CreaseStations`, pending.
+## PF7341 slice 1 as built (12-24, area-lab-chamfer-nurbs-7): a rail that passes its side edge's far end is traced on past a short NURBS wall
+
+- PF7133's part on exact NURBS faces is the same solid. Its column's edge, rounded or chamfered, was refused from between 9.06 and 9.07 up to
+  10 (`geom_passes_over_end_face`), where the analytic part builds; from PF7332 on it ended on a shelf instead (PF8754, below).
+- Cause: the trace stops where a rail off its face meets its support's own domain grown by half its size, the pin's `surface_extension_factor`
+  (`Blend::clip_to_extension`, PF5642). The column's back is 10 long, so the trace stopped 5 past it, and the rail on the side had 5.015 and more
+  to go down to the cube's round. A plane has no such end.
+- Now, read before the trace (`runout::passes_side_edges`): at a vertex whose two other edges each run between a support and one end face,
+  neither asked, a rail whose side edge ends short of it (by more than the zone) does not end on that edge, but runs on down its face past
+  it. Not at a convex side edge of a convex blend, where the end face bounds the material: traced on there, prisms that built clean lost
+  their clean check, and some at full width their body. Nor where the side edge carried on straight meets the rail off the support's face (a steep top):
+  no end turns back onto a shelf there (`turned_back` asks the same), the end was cut right before, and traced on, a round of 8 left a pair
+  of faces undecided. At such an end a direction a NURBS net is extruded along (`NurbsSurface::extruded_past`: degree 1, two points across, one weight a
+  pair) reaches as far as the net carried on is still that extrusion. One translation for every pair, compared exactly on the
+  homogeneous points as `extrusion_axis` does, each way on its own: no end. Translations up to `e` apart (a turned part's): the lengths
+  `r` past a side with `(1 + r) e` at most the trace's tolerance, and no more than keep every ruling's direction on one side of every
+  section's tangent on the way (`n . (d x l) > 0`, one fixed `n`, over the net's control points), so that no section folds, closes
+  or crosses another. Neither: the grown domain. The trace still runs no farther than any does past an open end. Every other
+  end keeps the grown domain.
+- Both hold beside the net's own domain only, so the added travel is a strip there, not a rectangle grown both ways (`run_on_strip`): a step
+  takes it if it keeps to the own domain across, and one already past the grown domain is cut at that domain's side. In a corner past both,
+  the grown domain is all there is. A foot corrected to just off the strip's side, past the grown domain, has no travel along it until it is back
+  in: 1e-7 off the side of `(u, 1e-4 v, 1e-8 u v)`, 99.99 along, is 1.0008999e-6 off. The strip's end is a double no farther than what is
+  proved (`past_end`: four doubles down are tried, else the domain's own end): from a domain at 2^49 it was rounded up to 100 of a proved 99.96.
+- An allowance of 8 last places of the coordinates with no end was wrong: far out (2^31) a net 32 last places
+  wide at one side and 24 at the other passes it, and is a line 4 lengths on. It keeps its grown domain now.
+- Holding each section to lead on across the wall was not enough: `(u + 256 v, d (258 + u) v, 0)`, `d` 2^-23, does, for over 7 lengths, and folds
+  one section over another past `u = -4`. Nor was each way by itself: `(u, v, 1e-8 u v)` is an extrusion within 1e-6 for some 90 lengths
+  either way, and 4e-6 off at `(20, 20)`.
+- Why not at every end: without the old end 17 blends of NURBS bodies the crease trim or a roll-on would have to take were refused or
+  wrong. A round of 30 beside a lip on nets (`rail_rests_on_edge`) is cut by the lip's top, its rail still on the end face below: traced on
+  to that face's bottom the rail leaves it, and an overflow is planned whose trim is not built on a net (`RollWhy::TracedWall`). There the
+  side edge leads away from the rail, so nothing asks the trace on.
+- The pin sizes the same reach before its trace by the side edges at the vertex too (`trace_reach::oblique_end_reach`, set along the edge),
+  for a straight side edge that leaves backward at a slant; here the edge past the foot is an arc. Its trace stops short on this part and
+  its answer is the shelf of docs/12 `chamfer-stops-above-the-face-its-end-runs-on-into`.
+- Open: from 9.9999 to 10, where the rail runs beside the side's far edge. The closed forms that read that end on planes (`leave`'s
+  `at_far_end`, `Wedge`, `StripRail`) take plane supports only. The lab's NURBS points at 10 stay known, now under
+  PF7341; the chamfer's refusal there is `trace_undecided` where it was `geom_passes_over_end_face`.
+- The part turned about (1, 2, 3), rounded 9.1 or 9.5 under Prove, had one pair of faces its Full check left undecided (`SsiRefused`) when this
+  was written; on the main it landed on it is clean.
+- perf: whether a rail passes its side edge is read, and charged, only where a support is a net. The strip's reading is made at each step toward such an end, 4 in the round at 9.1. A turned wall of 2 points: 3.5 us of about 170 ms; of
+  1000: 0.73 ms a step (exact: 0.18). Not kept per support.
+- pin-shape: none. sampled: none. retries: none.
+- Tests: `runon_inclusive` `the_column_on_nurbs_faces_rolls_down_as_on_planes_short_of_its_far_edge`,
+  `the_column_on_turned_nurbs_faces_rolls_down_as_where_it_was_drawn`; `sweeps_tests`
+  `a_net_is_extruded_along_the_direction_one_translation_sweeps_it`, `a_net_far_out_that_converges_to_a_line_is_not_extruded`,
+  `a_turned_net_is_extruded_as_far_as_its_rounding_allows`, `a_net_whose_sections_cross_past_its_side_is_not_extruded`; `rail/tests`
+  `a_twisted_support_is_run_on_along_one_side_at_a_time`, `a_support_that_converges_to_a_line_keeps_its_trace_domains_end`,
+  `a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain`, both domains. The 17 above are the controls.
+
+## PF8754 as built (12-25, area-lab-column-nets-1): a blend that runs on past its end face is no shelf where its trace stops short
+
+- PF7341's part (a column beside a cube's front rounded 9, exact NURBS faces) built a wrong body with nothing said from 9.07 to 9.9999, rounds
+  and chamfers, both modes, Full clean: the blend stopped on the cube's top, the pin's shelf, where it runs on down to the cube's round. Chamfer
+  9.5: 8374.922512 for 8347.742953; round 9.5: 8632.494355 for 8627.502017. Planes were right. Round 42 (b5333a66c7) does the same.
+- Cause: the trace stopped short of the round below (PF7341), so no leave was read. `turned_back`, which reads nets since PF7332, then named the
+  end a turned-back one. `end_face_runs_on` (PF1863) did say that the end face runs on smoothly into the round, but the end kept the plane
+  cut all the same unless a leave was read.
+- Now: where the end face runs on and no leave was read, the end is refused by name (`GeomError::RunOut`), at an end the plan calls
+  `OnEndFace` and at one whose rail runs out alike (`geom::end_runs_on`). PF7341's slice 1, landed with this, lets the trace reach, so the right
+  body builds; a back whose net is no extrusion (a flared one) is refused from 9.1.
+- A size that reaches the face's far end, 10 here: the blend's wall passes through the corner where the round below starts, and rounding said
+  which side of it, so most turned or moved parts still kept the shelf (chamfer 35, round 6.4 mm³ off). On nets a convex blend within the
+  trace's tolerance of that end is built only where its rail is shown short of it (`runout::far_ends`): refused before the trace where the
+  stored numbers do not tell the two (`TraceError::Undecided`), else after it unless its crossing (`Leave`) stands short of the end by more
+  than its own bound and at the face's corner (the same `Undecided`, in `GeomError::RollOn`). Where the round below is tangent to the rail at
+  that corner, as here, the crossing lies up to 0.004 along from it, a sliver of the face is left that the check does not settle, and it is
+  refused, 1e-6 and 1e-9 short of 10 too. Not as `RunOut`: `run_out_flats` (PF835) takes that one again on planes, where a chamfer left the
+  same pair undecided. No new number.
+- Refusing every full width on nets cost 77 right bodies of 128 (a column on a slope that runs into an arc, PF8876's sweep). So where a
+  blend is that wide and its two faces are proved planes, the nets round the edge are put on their planes before anything is planned, by
+  PF7483's rule (`flat_corner::nets`, `as_wide_as_its_face`), and the planes' closed form decides (`trace::rest`, with PF8876): 128 of 128 right.
+  This needs PF8876; without it the planes put such a blend on the slope's plane carried on. Chosen from the faces and the size, not after a
+  refusal. With geometry promotion disabled nothing is put on planes, and the refusal stays.
+- Those planes are set on the faces' own vertices (`flat_corner::through_its_vertices`), where the vertices lie on one plane to the
+  coordinates' rounding. A plane read from a net is good to the approximation tolerance only: with the column moved 0.1 it stood 1.8e-15 off its
+  vertices, turned it leaned by up to 6e-12, and a blend of exactly 10 was then on a shelf with nothing said (round, slope 6: 73.9 or 161.8 mm³ off).
+  The vertices say nothing of the net between them, so the net is proved within the tolerance of the plane set there, and on its side, over the
+  whole face (`flat::holds_net`, recognition's own certificates against the final plane): a top 10 x 10 raised 7e-6 at its middle is 3.8e-6 off
+  the plane read and 7e-6 off its vertices'. Where one face of the blend's ends fails it, none is put on a plane and the blend of the full width is
+  refused by name (`TraceError::Undecided`, `OnNets::else_refused`).
+  The box those proofs run over is cut at the net's ends. A face whose loops run on past one, by a rounding of a pcurve or by more, lies on
+  the end span continued, so height and side are proved on that strip too (`flat::strips`, `extended_within`, `partials_over_continued`): past
+  its net's last knot a face 2.2e-6 mm longer rose 7e-6 off the plane, and neither proof saw it. A strip cannot be refused outright: exact
+  copies of planes carry pcurves a rounding past the end (slopes -0.5 and -1 here).
+  The width is read by the planes of the faces' vertices too, not only by the nets' normals at the edge: a back written of degree 2 and raised 1e-9
+  at its middle leans there, so a round of 10 read 2e-9 wider than its face was taken for one past it, and stood on a shelf 7.7 to 73.9 mm³ off.
+- A normal refused while `far_ends` reads whether the end face runs on is recorded, with no end found too (`FarEnds`), on the
+  operation, on the run and on the ends. The crossing that shows a rail short of its face's far end must be at that face's own corner
+  (`far_corner`), not at any vertex the boundary is split at.
+- A face past the edge that is still a net (the round below) keeps the check on the crossing for a rail just short of the end, on planes too.
+  So beside a round tangent to the rail, as here, 10 and a hair under it are refused by name wherever the part stands.
+- Only where the end face runs on and the side edge is not proved convex (`scx_bodyq::convex_at`): at a convex one the end face bounds the
+  material, so nothing is left standing on it.
+- Not special to this cube: the lower the column, the shorter its back's net and the smaller the size it starts from.
+- Open (PF7341): beside a column 1.5 high on a front rounded 5, the round 9.5 under Prove is refused, its rail on the cube's top not certified
+  (`RibTrace`, `Uncertified`). Before this it built the shelf, 8067.297817 for 8066.945270. Sample builds it.
+- sampled: none. retries: none. pin-shape: none. perf: `end_face_runs_on` is read at one more kind of end, a turned-back one whose rail runs out;
+  not measured.
+- Tests: `runon_inclusive` `a_blend_on_nurbs_faces_beside_a_low_column_runs_down_too`, `a_blend_whose_trace_stops_short_of_the_round_below_is_no_shelf`,
+  `a_blend_as_wide_as_a_nurbs_side_is_no_shelf_wherever_the_part_stands`,
+  `a_blend_on_nets_is_built_where_its_rail_is_shown_short_of_the_faces_far_end`, `a_blend_on_nets_beside_a_steep_top_stays_clean`,
+  `a_blend_as_wide_as_a_nurbs_side_beside_a_convex_side_edge_is_built`;
+  case lab `column_on_round` `chamfer_9_5`, `round_9_9999` and their NURBS twins.
