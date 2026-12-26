@@ -8704,3 +8704,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+
+### `round-along-a-joint-that-turns-inside-out-refused`
+
+**solidcore refuses the round of an edge that is an outside corner on one side of a point and an inside one on the other.**
+
+- Input: a cylinder of radius 25, z 0..30, with the loft from its top circle to the circle of radius 25 about (0, 10, 60) joined on; the joint at z = 30 rounded, whole or one half of it. The joint is convex for y < 0 and concave for y > 0, and at (25, 0, 30) and (-25, 0, 30) the walls run on into each other.
+- Truth: 37500 pi = 117809.724510 without the round; with it 117809.724504 at 0.5, 117809.724122 at 2, 117809.718272 at 5 and 117809.697412 at 8, by quadrature of the ball's envelope in closed form.
+- solidcore (pin 0b976da3bc, every fix on, run): `NoRoom` at 0.5 and 5 on the whole joint and at 2 on either half.
+- scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
+- Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
