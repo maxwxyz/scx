@@ -22,7 +22,7 @@ use scx_boolean::NoItems;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, FaceId, Origin, RegionId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -299,7 +299,14 @@ impl Gap {
     }
 
     /// What stands on side `i`'s wall under the filling: its rims there and what else cuts it.
-    fn over(&self, body: &Brep, wall: &Wall<'_>, tracks: &[Track; 2], i: usize) -> Read {
+    fn over(
+        &self,
+        body: &Brep,
+        (wall, i): (&Wall<'_>, usize),
+        tracks: &[Track; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Read, BetweenError> {
         let zone = body.resolution().zone().mm();
         let tol = zone * STRAY;
         let (centre, toward) = self.axis(i);
@@ -354,6 +361,10 @@ impl Gap {
                         continue;
                     }
                 }
+                stop.check()?;
+                budget
+                    .charge(READ as u64)
+                    .map_err(BetweenError::Exhausted)?;
                 let (lo, hi) = (interval.min(), interval.max());
                 let mut span: Option<[f64; 2]> = None;
                 for k in 0..READ {
@@ -395,7 +406,7 @@ impl Gap {
         }
         out.rims
             .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
-        out
+        Ok(out)
     }
 
     /// The heights both walls stand over under the balls of `tracks`. A wall whose upper end is
@@ -696,9 +707,10 @@ pub(super) fn fill(
         (Err(e), false) => return Err(e.clone()),
     };
     let tracks = sizes.map(|r| gap.track(r));
+    let before = budget.used();
     let reads = [
-        gap.over(body, wall_a, &tracks, 0),
-        gap.over(body, wall_b, &tracks, 1),
+        gap.over(body, (wall_a, 0), &tracks, budget, cx.stop)?,
+        gap.over(body, (wall_b, 1), &tracks, budget, cx.stop)?,
     ];
     let [read_a, read_b] = &reads;
     let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
@@ -724,7 +736,6 @@ pub(super) fn fill(
         lower: level(levels[0], false)?,
         upper: level(levels[1], true)?,
     };
-    let before = budget.used();
     let away = |i: usize| {
         let x = gap.seat.x * -gap.axis(i).1;
         let wall = &one(&walls, i).round;
