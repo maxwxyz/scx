@@ -1530,29 +1530,34 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
     use std::sync::Arc;
 
     // 2^-1060 keeps a coordinate to 2^-14 mm. At 2^35 mm along x, 3e-5 mm is four roundings; the
-    // reader takes no body that far out, so there the file alone is looked at.
+    // reader takes no body that far out, so there the file alone is looked at. The last is of an
+    // ordinary weight, whose one rounding there is more than the file states (t2, 1307Q).
     let light = f64::from_bits(1 << 14);
     let far = (1_u64 << 35) as f64;
-    for (x, by, height) in [
-        (0.0, 0.0, 2e-5),
-        (0.0, 0.0, -3e-5),
-        (0.0, 0.0, 0.0),
-        (far, 0.0, 2e-5),
-        (far, 0.0, -3e-5),
-        (far, 1.0 / 65536.0, 0.0),
+    for (x, by, height, weight) in [
+        (0.0, 0.0, 2e-5, light),
+        (0.0, 0.0, -3e-5, light),
+        (0.0, 0.0, 0.0, light),
+        (far, 0.0, 2e-5, light),
+        (far, 0.0, -3e-5, light),
+        (far, 1.0 / 65536.0, 0.0, light),
+        (19241453486.080006, -1.0 / 262144.0, 0.0, 0.9),
     ] {
         let knots = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
-        let net = [
-            [x, 0.0, 0.0],
-            [x, 10.0, 0.0],
-            [x + 10.0, 0.0, 0.0],
-            [x + 10.0 + by, 10.0, height],
-        ];
-        let points = Net::new(2, 2, net.to_vec()).unwrap();
-        let weights = Net::new(2, 2, vec![light; 4]).unwrap();
-        let one = || knots(0.0, 1.0);
-        let s = NurbsSurface::new(one(), one(), points, Some(weights)).unwrap();
-        let sheet = run(|cx| scx_make::nurbs_sheet(s, None, cx)).unwrap().body;
+        // `nurbs_sheet` makes no sheet of the ordinary weight that far out.
+        let sheet = (weight == light).then(|| {
+            let net = [
+                [x, 0.0, 0.0],
+                [x, 10.0, 0.0],
+                [x + 10.0, 0.0, 0.0],
+                [x + 10.0 + by, 10.0, height],
+            ];
+            let points = Net::new(2, 2, net.to_vec()).unwrap();
+            let weights = Net::new(2, 2, vec![weight; 4]).unwrap();
+            let one = || knots(0.0, 1.0);
+            let s = NurbsSurface::new(one(), one(), points, Some(weights)).unwrap();
+            run(|cx| scx_make::nurbs_sheet(s, None, cx)).unwrap().body
+        });
 
         let block = block([x, 0.0, 0.0], [5.0; 3]);
         let on = |p: Point3| p.y == 0.0 && p.z == 0.0;
@@ -1564,13 +1569,14 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
         };
         let ends = [edge.start(), edge.end()].map(|v| [v.point().x + by, 0.0, height]);
         let over = knots(interval.min(), interval.max());
-        let spline = NurbsCurve::new(over, ends.to_vec(), Some(vec![light; 2])).unwrap();
+        let spline = NurbsCurve::new(over, ends.to_vec(), Some(vec![weight; 2])).unwrap();
         let curve = scx_curve::Curve::Nurbs(Arc::new(spline));
         let mut draft = block.edit();
         draft.attach_curve(edge.id(), curve, interval).unwrap();
         let solid = draft.finish(&doc()).unwrap().0;
 
-        for (body, splines) in [(&sheet, [4, 1]), (&solid, [1, 0])] {
+        let sheet = sheet.iter().map(|b| (b, [4, 1]));
+        for (body, splines) in sheet.chain([(&solid, [1, 0])]) {
             let text = write(body, "Light");
             let says = read(&text, 1 << 30).unwrap().global.resolution;
             let (curves, surfaces, vertices) = control_points(&text);

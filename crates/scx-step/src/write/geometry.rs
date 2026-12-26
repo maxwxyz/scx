@@ -60,6 +60,10 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
     (knots, mults)
 }
 
+/// The finest resolution, in mm, that a file of this mapping states by default: IGES's 1e-6. STEP
+/// states the document's zone, 1e-5 by default.
+const FINEST_STATED: f64 = 1e-6;
+
 /// The control points `P` of a rational spline as its points are evaluated, or `None` where they
 /// are written as they are.
 ///
@@ -71,9 +75,13 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
 /// number, or 0, and `H / w` is not `P`. How far off it is does not count: 2^35 mm and 2^-16
 /// lose the 2^-16, less than four roundings of the whole and more than a file states.
 ///
-/// An `H` with all its digits is a rounding or so off, and `P` stays. Not where the two are four
-/// roundings apart, or half the zone, which one rounding is from 2^36 mm on: with half the zone
-/// at most on each axis the point is within the zone.
+/// An `H` with all its digits is a rounding or so off, and `P` stays. Not where the two are more
+/// than four roundings apart, or more than half of [`FINEST_STATED`], which one rounding is from
+/// 2^32 mm on: with that at most on each axis the point is within the resolution the file states.
+///
+/// The limit of this rule: it is not told the file's resolution. A STEP document whose own zone
+/// is under [`FINEST_STATED`] can have a point written up to half of that from the evaluated one
+/// on each axis, which its zone may not cover.
 fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Option<Vec<[f64; 3]>> {
     const ROUNDINGS: f64 = 4.0 * f64::EPSILON;
     let mut moved = false;
@@ -84,7 +92,7 @@ fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Opt
             for (p, h) in p.iter_mut().zip(h) {
                 let q = h / w;
                 let lost = h.abs() < f64::MIN_POSITIVE && q != *p;
-                let near = (ROUNDINGS * p.abs()).min(0.5 * ZONE_DEFAULT);
+                let near = (ROUNDINGS * p.abs()).min(0.5 * FINEST_STATED);
                 if lost || (q - *p).abs() > near {
                     *p = q;
                     moved = true;
@@ -533,12 +541,12 @@ mod tests {
         assert_eq!(own, Some(vec![[far, 0.0, 0.0]]));
     }
 
-    /// From 2^36 mm on one rounding is more than the zone, at any weight: the points written are
-    /// the evaluated ones to half of it on each axis.
+    /// From 2^32 mm on one rounding is more than half of what IGES states, at any weight: the
+    /// points written are the evaluated ones to that half on each axis (t2, 1307Q).
     #[test]
-    fn far_control_points_are_written_within_the_zone_of_the_evaluated_ones() {
+    fn far_control_points_are_written_within_the_finest_resolution_stated() {
         let mut moved = 0;
-        for power in 34..45 {
+        for power in 30..45 {
             let far = f64::from_bits((1023 + power) << 52);
             for k in 1..200 {
                 let x = far * (1.0 + 1e-3 * f64::from(k));
@@ -548,10 +556,10 @@ mod tests {
                 let written = evaluated(&[p], &[h], &[w]);
                 let of = written.as_ref().map_or(p, |v| v[0]);
                 for (x, h) in of.iter().zip(h) {
-                    assert!((x - h / w).abs() <= 0.5 * ZONE_DEFAULT, "{power} {k}");
+                    assert!((x - h / w).abs() <= 0.5 * FINEST_STATED, "{power} {k}");
                 }
                 moved += usize::from(written.is_some());
-                assert!(power >= 35 || written.is_none(), "{power} {k}");
+                assert!(power >= 32 || written.is_none(), "{power} {k}");
             }
         }
         assert!(moved > 0);
