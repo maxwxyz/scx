@@ -75,7 +75,7 @@
 //! the face it is off, joined by the two faces' own section ([`Work::given_split`]).
 
 use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, Origin, UseGeom, VertexId,
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, Fin, Origin, UseGeom, VertexId,
     VertexRecord,
 };
 use scx_curve::{Curve, Line};
@@ -382,18 +382,37 @@ impl Work<'_, '_> {
         else {
             return false;
         };
-        let tip_normal = p.normal(Point2::new(0., 0.)).as_vec();
-        let wall_normal = wall.normal(Point2::new(0., 0.)).as_vec();
+        // The faces of a cavity bound the same shape from outside. Each
+        // side is read from the solid, as a face may be stored either way.
+        let (Some(solid), Some(l), Some(r), Some(t)) = (
+            self.solid_behind(barrel),
+            self.solid_behind(left),
+            self.solid_behind(right),
+            self.solid_behind(tip),
+        ) else {
+            return false;
+        };
+        let (flat, bevel) = if matches!(x, Surface::Plane(_)) {
+            (l, r)
+        } else {
+            (r, l)
+        };
+        // On which side of the barrel and of the cone the stock lies.
+        let round = (c.sense() == Sense::Forward) == solid;
+        let bevel = (cone.sense() == Sense::Forward) == bevel;
+        let sided = |n: Vec3, behind: bool| if behind == round { n } else { -n };
+        let natural = p.normal(Point2::new(0., 0.)).as_vec();
+        let tip_normal = sided(natural, t);
+        let wall_normal = sided(wall.normal(Point2::new(0., 0.)).as_vec(), flat);
         let axis = c.frame().z().as_vec();
         let z = cone.frame().z().as_vec();
         let eps = 128. * f64::EPSILON;
-        if c.sense() != Sense::Forward
-            || cone.sense() != Sense::Forward
+        if bevel != round
             || tip_normal.dot(axis).abs() > eps
             || wall_normal.dot(axis).abs() > eps
             || axis.cross(z).length() > eps
-            || tip_normal.cross(original.n).length() > eps
-            || tip_normal.dot(original.n) <= 0.
+            || natural.cross(original.n).length() > eps
+            || natural.dot(original.n) <= 0.
             || wall_normal.dot(tip_normal) >= -eps
             || (cone.frame().origin() - c.frame().origin())
                 .cross(axis)
@@ -418,6 +437,15 @@ impl Work<'_, '_> {
             && rb.length() < r - self.tol
             && rb.dot(ra - rb) > self.tol * r
             && (a - b).dot(z) * cone.slope() > self.tol
+    }
+
+    /// Whether the solid lies behind face `f`, against its natural normal. `None` for a face
+    /// with solid on both sides or on neither.
+    fn solid_behind(&self, f: FaceId) -> Option<bool> {
+        let face = self.body.face(f)?;
+        let solid = |side| face.shell(side).region().is_solid();
+        let (front, back) = (solid(FaceSide::Front), solid(FaceSide::Back));
+        (front != back).then_some(back)
     }
 
     /// The given split of vertex `v` placed at `a` (row `PF2667`): an edge given by the

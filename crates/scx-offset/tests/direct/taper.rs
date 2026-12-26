@@ -649,3 +649,71 @@ fn a_bevel_stop_slides_over_the_end_of_a_round_wall() {
         }
     }
 }
+
+/// Every corner of `b`, and its edges as pairs of corners, to a micron.
+fn shape(b: &Brep) -> Vec<[[i64; 3]; 2]> {
+    #[allow(clippy::cast_possible_truncation)]
+    let at = |p: Point3| [p.x, p.y, p.z].map(|c| (c * 1e3).round() as i64);
+    let mut out: Vec<_> = b
+        .edges()
+        .map(|e| {
+            let mut ends = [at(e.start().point()), at(e.end().point())];
+            ends.sort_unstable();
+            ends
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// A body far off and turned gives the same answers, and the way back is the body before.
+/// The bar scaled a hundred times is cut by a tool, whose face is stored facing inward: the way
+/// back reads the side of the solid, not the stored normal.
+#[test]
+fn a_bevel_stop_comes_back_wherever_the_bar_lies() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let y = 10.99;
+    let made = partly_bevelled_bar(y, cx);
+    let stop = bevel_stop(&made);
+    let turn = Affine::rotation(Point3::new(0.3, -2., 5.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for (map, s) in [
+        (Affine::translation(Vec3::new(1e3, -7e2, 4e2)) * turn, 1.),
+        (Affine::uniform_scaling(Point3::ORIGIN, 100.).unwrap(), 100.),
+    ] {
+        let mut d = made.edit();
+        d.transform(&map, &doc).unwrap();
+        let b = d.finish(&doc).unwrap().0;
+        let before = valid(&b, cx);
+        let volume = s * s * s;
+        let (mut at, mut face, mut gone) = (b.clone(), stop, 0.);
+        for d in [0.1, 0.05] {
+            let out = direct::move_faces(&at, &[face], Motion::Offset(mm(-d * s)), cx).unwrap();
+            gone += d;
+            let lost = (before - valid(&out.body, cx)) / volume;
+            assert!((lost - bevel_loss(y, gone)).abs() < 1e-7, "{lost}");
+            let kept = out.changes.faces.kept(face).to_vec();
+            assert_eq!(kept.len(), 1);
+            (at, face) = (out.body, kept[0]);
+        }
+        let back = direct::move_faces(&at, &[face], Motion::Offset(mm(gone * s)), cx).unwrap();
+        no_tool(&back.changes);
+        assert_eq!(shape(&back.body), shape(&b));
+        assert!((valid(&back.body, cx) - before).abs() < 1e-7 * volume);
+    }
+}
+
+/// The rule reads a cylinder, a cone and a plane: the same bar on spline faces is refused by
+/// name.
+#[test]
+fn a_bevel_stop_on_spline_faces_is_refused() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = partly_bevelled_bar(10.875, cx);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let err =
+        direct::move_faces(&twin, &[bevel_stop(&b)], Motion::Offset(mm(-0.1)), cx).unwrap_err();
+    assert!(format!("{err:?}").contains("GapDoesNotClose"), "{err:?}");
+}
