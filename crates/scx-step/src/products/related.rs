@@ -488,7 +488,7 @@ fn closed(
 /// The searches a walk has made, by the representation each starts at.
 ///
 /// The walk bounds what they hold. It visits all that a search found before it asks for the next
-/// beside it, and the visits have a limit; so what is held is at most that many representations,
+/// beside it, and the visits have a limit, past which it asks for none; so what is held is at most that many representations,
 /// and one search more for each level of mapped items it is in.
 pub(super) struct Searches {
     made: BTreeMap<usize, Rc<[usize]>>,

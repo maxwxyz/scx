@@ -582,6 +582,46 @@ fn a_part_the_walk_ends_in_has_its_values_unchecked() {
     );
 }
 
+/// 1,100 parts share a shape of 100 related representations, the first of which lists the box, and
+/// two of the parts state its twelve facets: the first, and the last, which stands after the 1,000
+/// that the walk comes to. Nothing of that one is walked, which is no answer to its value.
+#[test]
+fn a_part_after_the_walk_ended_has_its_values_unchecked() {
+    let mut data = [&solid(50), FRAMES].map(String::from).concat();
+    for id in 2000..2099 {
+        let rep = format!(
+            "#{id}=SHAPE_REPRESENTATION('',(#64),#5);\n\
+             #{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#30,#{id});\n",
+            id + 100
+        );
+        data += &rep;
+    }
+    for id in (10_000..).step_by(10).take(1_099) {
+        let part = format!(
+            "#{id}=PRODUCT('p','p','',());\n#{}=PRODUCT_DEFINITION_FORMATION('','',#{id});\n\
+             #{}=PRODUCT_DEFINITION('design','',#{},$);\n#{}=PRODUCT_DEFINITION_SHAPE('','',#{});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#30);\n",
+            id + 1,
+            id + 2,
+            id + 1,
+            id + 3,
+            id + 2,
+            id + 4,
+            id + 3,
+        );
+        data += &part;
+    }
+    let last = 10_000 + 10 * 1_098;
+    data += &property(100, 13, 5, &BOX[..1]);
+    data += &property(200, last + 3, 5, &BOX[..1]);
+    let report = report(&part("#50", &data));
+    let outcomes = [12, last + 2].map(|part| {
+        let of = |a: &&Answer| a.on == On::Part(part) && a.kind == Kind::Facets;
+        report.answers.iter().find(of).unwrap().outcome
+    });
+    assert_eq!(outcomes, [Outcome::Matches, not(Why::TooMany)]);
+}
+
 /// A file has 10,000 places for meshes. With the first part's box the second part's 9,999 boxes
 /// of 12 facets each fill them, and nothing is missing; one more has no place.
 #[test]

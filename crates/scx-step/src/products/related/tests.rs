@@ -2,7 +2,7 @@
 //! The groups and searches against the plain search they replace, and the work of a walk,
 //! counted: it goes by what the file has, not by how often a part is used.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
@@ -14,9 +14,11 @@ use scx_p21::units::Context;
 use scx_p21::{Exchange, Limit, P21Error};
 
 use super::{Copies, Duplicates, Listing, Related, Searches, Unsettled};
-use crate::products::{Lengths, MAX_LOOKED_AT, MAX_SEARCHED, ProductTree, World, tree};
+use crate::products::{
+    Lengths, MAX_LOOKED_AT, MAX_SEARCHED, ProductTree, TEMPLATE_WORK, World, tree, tree_within,
+};
 use crate::report::ImportWarning;
-use crate::shapes::{Alternatives, given, kept_apart};
+use crate::shapes::{Alternatives, given, kept_apart, of_alternatives};
 use crate::tessellated::Holders;
 
 /// `n` representations, joined by `links`.
@@ -449,6 +451,130 @@ fn a_shape_copied_many_times_is_searched_once() {
     });
     // Each relationship from either side, but for what the last has: all are found by then.
     assert_eq!(counts, [2 * 499 - 1; 2]);
+}
+
+/// `parts` parts, #100000 and every tenth on, whose shape is #1000, with the rest of that in
+/// `shape`. With `own` each has a representation of its own before it, #5 on, related to none.
+fn sharing(parts: u64, own: bool, shape: &str) -> (Exchange, ProductStructure) {
+    let mut text = HEADER.to_owned();
+    for part in (100_000..).step_by(10).take(parts as usize) {
+        writeln!(
+            text,
+            "#{}=PRODUCT('p','p','',());#{}=PRODUCT_DEFINITION_FORMATION('','',#{});\
+             #{part}=PRODUCT_DEFINITION('','',#{},#1);#{}=PRODUCT_DEFINITION_SHAPE('','',#{part});\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#1000);",
+            part + 1,
+            part + 2,
+            part + 1,
+            part + 2,
+            part + 3,
+            part + 4,
+            part + 3,
+        )
+        .unwrap();
+        if own {
+            writeln!(
+                text,
+                "#{}=SHAPE_REPRESENTATION('',(#6),#5);#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});",
+                part + 5,
+                part + 6,
+                part + 3,
+                part + 5,
+            )
+            .unwrap();
+        }
+    }
+    text += shape;
+    text += "\nENDSEC;\nEND-ISO-10303-21;";
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let ps = read(&ex).unwrap();
+    (ex, ps)
+}
+
+/// 400 parts share a shape of 500 representations. The walk ends at its limit in the 201st, and
+/// asks for the shape of no part after it: all it held is what it entered and the rest of that
+/// one. Each part is there, and which of them may lack meshes is known. The same of the walk for
+/// the old places.
+#[test]
+fn a_walk_past_its_limit_asks_for_no_other_shape() {
+    let (ex, ps) = sharing(400, false, &chain(1000, 500));
+    let none = &Alternatives::new();
+    for once in [false, true] {
+        let related = Related::new(|e| ex.get(e), &ps);
+        let (tree, warnings) = tree_within(
+            &ex,
+            &ps,
+            &related,
+            &Lengths::default(),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut Holders::default(),
+            none,
+            MAX_LOOKED_AT,
+            once,
+        )
+        .unwrap();
+        assert_eq!((tree.instances.len(), warnings.len()), (400, 1));
+        assert_eq!(tree.meshes_cut, Some(MAX_VISITS / 500));
+        let looked_at = related.looked_at.load(Ordering::Relaxed);
+        // The search for templates before it looks at the shapes of 131 parts, and keeps none.
+        let templates = (TEMPLATE_WORK - 400) / 500 + 1;
+        let walk = MAX_VISITS + 500;
+        assert_eq!(looked_at, templates * 500 + walk, "once {once}");
+    }
+}
+
+/// A part that lists 400 mapped items, each of another representation of a shape of 500: past the
+/// limit, in the 201st, none is searched from.
+#[test]
+fn a_walk_past_its_limit_searches_no_other_copied_shape() {
+    let mut shape = chain(2000, 500);
+    let copies: Vec<_> = (10_000..10_400).map(|id| format!("#{id}")).collect();
+    writeln!(
+        shape,
+        "#1000=SHAPE_REPRESENTATION('',({},#6),#5);",
+        copies.join(",")
+    )
+    .unwrap();
+    for k in 0..400 {
+        writeln!(
+            shape,
+            "#{}=MAPPED_ITEM('',#{},#8);#{}=REPRESENTATION_MAP(#6,#{});",
+            10_000 + k,
+            20_000 + k,
+            20_000 + k,
+            2000 + k,
+        )
+        .unwrap();
+    }
+    let (_, warnings, looked_at) = walked(&sharing(1, false, &shape));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // Each search looks at the 499 relationships from both sides at most.
+    let searches = MAX_VISITS / 500;
+    assert!(looked_at > (searches - 1) * 499, "{looked_at}");
+    assert!(looked_at <= searches * 2 * 499 + 1, "{looked_at}");
+}
+
+/// Which representations are of an alternative is answered for those asked of only, and only the
+/// shapes of the parts asked of are looked through, each once.
+#[test]
+fn the_alternatives_of_the_parts_asked_of_alone_are_looked_through() {
+    let (ex, ps) = sharing(400, true, &chain(1000, 500));
+    let parts = (100_000..).step_by(10).take(400);
+    let alternatives: Alternatives = parts.map(|d| (d, 1000)).collect();
+    let related = Related::new(|e| ex.get(e), &ps);
+    let of = |asked: &[(u64, &[u64])]| {
+        let asked = asked
+            .iter()
+            .map(|&(d, reps)| (d, BTreeSet::from_iter(reps.iter().copied())));
+        let before = related.looked_at.load(Ordering::Relaxed);
+        let of = of_alternatives(&ps, &related, &alternatives, &asked.collect());
+        let looked_at = related.looked_at.load(Ordering::Relaxed) - before;
+        (of.into_iter().collect::<Vec<_>>(), looked_at)
+    };
+    assert_eq!(of(&[]), (vec![], 0));
+    let two: [(u64, &[u64]); 2] = [(100_000, &[1000, 1499, 100_005]), (100_020, &[100_025])];
+    assert_eq!(of(&two), (vec![(100_000, 1000), (100_000, 1499)], 2 * 501));
 }
 
 /// Representations that nest in one another by mapped items, 400 in a ring of relationships, each

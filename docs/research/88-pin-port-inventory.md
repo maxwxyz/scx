@@ -167547,6 +167547,7 @@ By maxwxyz (#536); the counting beside alternatives and the limit said once are 
 - Ours on top: a view shows what its shape places by a mapped item, and not what an `INVISIBILITY` of that item or of its styled item hides; whether a representation lists geometry is asked of it alone; figures that are not finite never agree; a link to a missing entity is listed.
 - A written view shows the part's meshes as well as its bodies. In several files, the views of a part with bodies and components are left out of the part's file, which has not the components, and listed (`DrawnCause::Components`).
 - Tests: scx-step `views`, `write::drawn` (round trips).
+
 ### PF9324 as built (12-25)
 
 **An edge on a `TRIMMED_CURVE` that runs against its basis is the arc its two senses say, no longer the other one.** Reported by the author of #527. ISO 10303-42: `sense_agreement` says whether the trimmed curve runs as its basis, `same_sense`
@@ -167564,3 +167565,32 @@ whether the edge runs as its curve. scx read the basis and dropped the first, as
 - Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; a replica round the trim, in place and displaced, and a displaced one under it; a whole cylinder; one with its rims in two arcs, also
   with one arc's curve left out; the contradictions. On main 144 of the first 288 files gave a wrong solid, 112 by its volume and 32 mirrored at the right one. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
 - sampled: none. retries: none. slow-downs: up to four feet more for an edge on a trimmed closed curve, nothing for any other.
+
+### PF9315 as built (12-25)
+
+**A run is not traced again to a side of a wall's continued domain.** A rail that runs out at an open end short of its crossing is owed it further on, and the run is traced again from its start with a longer reach, at most three times (`trace::ran_on_out`, row `PT10b`).
+Since PF8817 a held chamfer that runs on along its walls ends at the latest where the walls, continued, meet no farther. With a rail still on its face there every longer reach gave the same run to the same end: four whole traces for one refusal (`trace_spine_off_wall`).
+
+- The curve the walls go on meeting in now says whether it ended at a side of a bounded wall's continued domain (`rib_march::Onward::Runs`, `Pair::steps_out`): the last step refused holds once the domains are let go, and comes out past
+  a side that has no period. That is an exit of this march. `ran_on_out` stops where every end it would ask on, or has asked on, came to such a side no farther off than asked. It asks on as before where the steps ran down for any other reason (a turn too tight for the step, a correction or a span that does not
+  hold): another length takes other steps and may get past. So it does where a closing extension holds the longer run short of the side, and where a net with its period could be unrolled for it.
+- Which condition saves the rod's traces: the domain's side, at both ends, at 0.055 and 0.08. The march's length is the same in the first repeat too (6.6 and 1.2 for the 0.32 and 0.42 asked), but the inputs are not: a run asked on
+  carries its supports farther (`runout::REACH`). Equal inputs are therefore no rule here.
+- Until its review the march's step alone decided. A cylinder of 19 tolerances cut square, asked for 42 tolerances, stops after 1.3 with its step halved away, and asked for 46 goes on to 15.3: that was read as an end.
+- The rod (r 1) with a leaning boss (r 0.49) and a round of 0.1, the arc of its end chamfered, Sample; thousand million instructions, the body's own 1.5 in each, read on 9ca028b8aa:
+
+| size | before PF8817 | main | now | answer |
+|---|---|---|---|---|
+| 0.0447 | 32.4 | 63.4 | 63.4 | built |
+| 0.05 | 35.3 | 75.0 | 75.1 | built |
+| 0.0541 | not measured | 144.0 | 38.0 | refused |
+| 0.055 | 42.7 (built) | 145.0 | 38.0 | refused |
+| 0.06 | 43.6 (built) | 152.9 | 40.0 | refused |
+| 0.08 | 52.8 (built) | 182.7 | 47.9 | refused |
+
+- Sizes 0.01 to 0.0539 give main's volumes to the last of 12 digits, 0.0541 to 0.5 main's refusals.
+- What builds still costs about twice what it did before PF8817: its traces take more stations over a shorter
+  way. At 0.0447 the first takes 966 from -0.151 to 0.257 of the arc's parameter for 587 from -0.166 to 0.272, the last 1259 from -0.158 to 0.264 for 521 from -0.181 to 0.287.
+  Why the steps are shorter was not looked into, and nothing here changes it.
+- pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
+- Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
