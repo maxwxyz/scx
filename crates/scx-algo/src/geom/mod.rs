@@ -32,6 +32,7 @@
 //! `geom::Ball`, Welzl); [`align_321`] is the pin's 3-2-1 datum alignment of measured points
 //! (`scan_align`, #14353); [`datum`] holds the pin's construction datums (`geom::datum`, #23716),
 //! the planes, lines and points built from other geometry with typed refusals;
+//! [`datum_system`] makes one frame of an ordered list of them and says which motions stay free;
 //! [`endpoint_incidence`] indexes edge ends for degree-two walks (#25630); [`footprint`]
 //! decides whether a path runs through a profile's inside; [`polyline`]
 //! thins a 3-D stroke and [`segment_band`] finds where a trace touches an eraser's band (the
@@ -49,6 +50,7 @@ pub mod ball;
 pub mod chain;
 pub mod cylinder_circle;
 pub mod datum;
+pub mod datum_system;
 pub mod endpoint_incidence;
 pub mod fit;
 pub mod flat_face;
