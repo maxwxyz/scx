@@ -517,3 +517,50 @@ fn what_is_in_space_is_not_lost_when_a_solid_is_set_aside() {
         );
     }
 }
+
+/// A loose sheet over the hole of a single solid, in the drill's way whole or in part, refuses the
+/// move by name. Clear of the drill it stays, and the move builds.
+#[test]
+fn a_loose_sheet_is_not_drilled_away() {
+    let doc = Document::default();
+    // the face of a cube that looks up, at height `z`
+    let sheet = |[x, y, z]: [f64; 3], size: f64| {
+        let cube = block([x, y, z - size], [size; 3]);
+        let top = face_at(&cube, [x + size / 2.0, y + size / 2.0, z]);
+        let gone: Vec<FaceId> = cube
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != top)
+            .collect();
+        cube.without_faces(&gone, &doc).unwrap()
+    };
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
+    let wall = face_at(&b, [53.8, 20.0, 1.5]);
+    for (at, size, stays) in [
+        ([54.5, 19.9, 3.9], 0.2, false),
+        ([55.0, 19.9, 3.9], 1.0, false),
+        ([5.0, 5.0, 3.9], 0.2, true),
+        ([54.5, 19.9, 9.2], 0.2, true),
+    ] {
+        let loose = sheet(at, size);
+        let body = scx_brep::compound(&[&b, &loose], &doc).unwrap().0;
+        let asks = [(face_at(&body, [10.0, 25.0, 3.0]), mm(-0.6))];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            match under(proofs, |cx| offset_faces(&body, &asks, Join::Extend, cx)) {
+                Ok(done) => {
+                    assert!(stays, "{at:?} {proofs:?}: built");
+                    assert_eq!(counts(&done.body), counts(&body), "{at:?} {proofs:?}");
+                    let has = |v: scx_brep::Vertex<'_>| {
+                        done.body.vertices().any(|w| w.point() == v.point())
+                    };
+                    assert!(loose.vertices().all(has), "{at:?} {proofs:?}");
+                }
+                Err(OffsetError::Unsupported(OffsetUnsupported::Hole { faces, why })) => {
+                    assert!(!stays, "{at:?} {proofs:?}: {why:?}");
+                    assert_eq!((faces, why), (vec![wall], HoleWhy::OtherSolid));
+                }
+                Err(e) => panic!("{at:?} {proofs:?}: {e:?}"),
+            }
+        }
+    }
+}

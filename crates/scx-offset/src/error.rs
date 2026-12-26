@@ -370,7 +370,8 @@ pub enum HoleWhy {
     Gone,
     /// Another solid of the body stands in the drill's way and is not told from the hole's own, or
     /// touches it, or one lies in a hollow of the other, or the body holds a sheet, a wire or a vertex
-    /// in space that setting the solid aside would lose.
+    /// in space that setting the solid aside would lose. Or, whatever its solids, one of these lies
+    /// in the drill's way, whole or in part.
     OtherSolid,
     /// The drill would take away a whole hollow or loose piece past the hole's end.
     Swallows,
@@ -659,7 +660,7 @@ impl fmt::Display for OffsetUnsupported {
                     "a hole through a round beside the moved face would go through a second wall of the moved part"
                 }
                 HoleWhy::OtherSolid => {
-                    "a hole through a round beside the moved face cannot be drilled again clear of another solid"
+                    "a hole through a round beside the moved face cannot be drilled again clear of the body's other parts"
                 }
                 HoleWhy::Swallows => {
                     "a hole through a round beside the moved face would take away a hollow or a loose piece whole"

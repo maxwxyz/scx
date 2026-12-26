@@ -167201,7 +167201,8 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 - The tool is the hole's own profile on its own axis, run on past each open end by the farthest the move takes the round and the hole's half width. A tool that ends in the material, goes through a second wall or meets nothing refuses the move
   and names the hole (`OffsetUnsupported::Hole`, `HoleWhy`). The new wall comes from the old one in the changes.
 - **Only the hole's own solid is cut.** Another solid of the body in the tool's box is set aside before the cut and put back unchanged. The owner is the solid the hole's walls bounded, followed through the changes; where the two are not told apart, touch,
-  or lie one in a hollow of the other, or the body holds a sheet, a wire or a vertex in space too (a part would lose it), the move is refused. A hollow or a loose piece the tool would take whole is refused too, and so is a face opened that is neither beside the hole's old mouths nor one step from that.
+  or lie one in a hollow of the other, or the body holds a sheet, a wire or a vertex in space too (a part would lose it), the move is refused. So is it, for one solid as well, where a loose sheet, wire or
+  vertex lies in the drill's box, whole or in part. A hollow or a loose piece the tool would take whole is refused too, and so is a face opened that is neither beside the hole's old mouths nor one step from that.
 - **What decides the geometry is bounded, not sampled:** a wall's heights by the curves' axial range, a corner's line over its whole edge, two walls by how far they part over the length they run (not by angle), a cone's point by its collapsed edge.
   Points along an edge only propose directions.
 - **Two pieces of a cut edge are one curve** when they are the same curve, or two lines or conics bounded within the resolution over the whole. Two different nets are not joined.

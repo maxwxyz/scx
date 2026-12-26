@@ -50,6 +50,7 @@ use scx_local::Offsetting;
 use scx_make::{Made, MakeError, Span, Turn};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -982,14 +983,37 @@ struct Apart {
     others: Option<Brep>,
 }
 
+/// The box of each thing in `body` that bounds no solid: a face with none on either side, a wire, a
+/// lone vertex; `None` for one that has no box.
+fn loose(body: &Brep) -> Vec<Option<Extent3d>> {
+    let sheets = body
+        .faces()
+        .filter(|f| {
+            !FaceSide::BOTH
+                .iter()
+                .any(|&s| f.shell(s).region().is_solid())
+        })
+        .map(Face::bounding_box);
+    let wires = body
+        .shells()
+        .flat_map(|s| s.wires().map(Edge::bounding_box).collect::<Vec<_>>());
+    let points = body.shells().flat_map(|s| {
+        s.lone_vertices()
+            .map(Vertex::bounding_box)
+            .collect::<Vec<_>>()
+    });
+    sheets.chain(wires).chain(points).collect()
+}
+
 /// `body` with every solid but the hole's own taken out that the box of `tool` meets. `at` is
 /// where the hole stood in the body as given, which `changes` lead from.
 ///
 /// # Errors
 ///
 /// [`HoleWhy::OtherSolid`] where a solid the box meets is not told to be the hole's own or
-/// another, touches across that line, or one lies in a hollow of the other, and where the body holds a
-/// sheet, a wire or a vertex in space beside them.
+/// another, touches across that line, or one lies in a hollow of the other; where a sheet, a wire or a
+/// lone vertex lies in the box, which the cut would take or clip; and where the body holds one
+/// anywhere and a solid is to be taken out.
 fn apart(
     body: &Brep,
     changes: &Changes,
@@ -997,27 +1021,31 @@ fn apart(
     tool: &Brep,
     doc: Document,
 ) -> Result<Option<Apart>, HoleWhy> {
-    let lumps: Vec<RegionId> = body.lumps().collect();
-    if lumps.len() < 2 {
-        return Ok(None);
-    }
     let over = tool
         .faces()
         .map(Face::bounding_box)
         .reduce(|a, b| Some(a?.union(b?)))
         .flatten();
-    // the boxes of the two meet, or one has none
+    // the box meets the tool's, or one of the two has none
+    let meets = |own: Option<Extent3d>| match (own, over) {
+        (Some(b), Some(t)) => b.intersect(t).is_some(),
+        _ => true,
+    };
+    if loose(body).into_iter().any(meets) {
+        return Err(HoleWhy::OtherSolid);
+    }
+    let lumps: Vec<RegionId> = body.lumps().collect();
+    if lumps.len() < 2 {
+        return Ok(None);
+    }
     let near = |fs: &BTreeSet<FaceId>| {
-        let own = fs
-            .iter()
-            .filter_map(|&f| body.face(f))
-            .map(Face::bounding_box)
-            .reduce(|a, b| Some(a?.union(b?)))
-            .flatten();
-        match (own, over) {
-            (Some(b), Some(t)) => b.intersect(t).is_some(),
-            _ => true,
-        }
+        meets(
+            fs.iter()
+                .filter_map(|&f| body.face(f))
+                .map(Face::bounding_box)
+                .reduce(|a, b| Some(a?.union(b?)))
+                .flatten(),
+        )
     };
     let mut kept: Vec<RegionId> = Vec::new();
     let mut others: Vec<RegionId> = Vec::new();
@@ -1568,15 +1596,16 @@ mod tests {
             let size = [Length::from_mm(size); 3];
             scx_make::block(&at, size, &mut cx).unwrap().body
         };
-        let (a, b, tool, far) = (
+        let (a, b, tool, far, wide) = (
             block(0.0, 1.0),
             block(2.0, 1.0),
             block(0.0, 3.0),
             block(50.0, 1.0),
+            block(2.0, 9.0),
         );
-        let in_space = |ends: &[f64]| {
+        let in_space = |at: f64, ends: &[f64]| {
             let mut d = Draft::new();
-            let point = |x: f64| Point3::new(50.0 + x, 0.0, 0.0);
+            let point = |x: f64| Point3::new(at + x, 0.5, 0.5);
             let vs: Vec<_> = ends
                 .iter()
                 .map(|&x| d.add_vertex(VertexRecord::new(point(x))).unwrap())
@@ -1595,10 +1624,14 @@ mod tests {
             d.add_shell(shell).unwrap();
             d.finish(&doc).unwrap().0
         };
-        let rest: Vec<FaceId> = far.faces().skip(1).map(Face::id).collect();
-        let sheet = far.without_faces(&rest, &doc).unwrap();
-        let split = |loose: Option<&Brep>| {
-            let bodies: Vec<&Brep> = [Some(&a), Some(&b), loose].into_iter().flatten().collect();
+        // the side of a block at its least x, the third of its faces
+        let sheet = |b: &Brep| {
+            let faces = b.faces().map(Face::id).enumerate();
+            let rest: Vec<FaceId> = faces.filter(|f| f.0 != 2).map(|f| f.1).collect();
+            b.without_faces(&rest, &doc).unwrap()
+        };
+        let split = |others: &[&Brep]| {
+            let bodies = [&[&a], others].concat();
             let (body, _) = scx_brep::compound(&bodies, &doc).unwrap();
             let solid: BTreeSet<FaceId> = a.faces().map(Face::id).collect();
             let rest = body
@@ -1615,9 +1648,29 @@ mod tests {
             apart(&body, &Changes::default(), &at, &tool, doc)
                 .map(|p| p.map(|p| (p.own.faces().len(), p.others.map(|o| o.faces().len()))))
         };
-        assert_eq!(split(None), Ok(Some((6, Some(6)))));
-        for loose in [in_space(&[0.0]), in_space(&[0.0, 2.0]), sheet] {
-            assert_eq!(split(Some(&loose)), Err(HoleWhy::OtherSolid));
+        assert_eq!(split(&[&b]), Ok(Some((6, Some(6)))));
+        let there = [
+            in_space(50.0, &[0.0]),
+            in_space(50.0, &[0.0, 2.0]),
+            sheet(&far),
+        ];
+        for loose in &there {
+            assert_eq!(split(&[&b, loose]), Err(HoleWhy::OtherSolid));
+            // no solid is taken out: what is clear of the tool stays with the rest
+            assert_eq!(split(&[loose]), Ok(None));
+            assert_eq!(split(&[&far, loose]), Ok(None));
+        }
+        // in the tool's way, whole or in part
+        let here = [
+            in_space(1.5, &[0.0]),
+            in_space(1.5, &[0.0, 0.2]),
+            in_space(1.5, &[0.0, 9.0]),
+            sheet(&b),
+            sheet(&wide),
+        ];
+        for loose in &here {
+            assert_eq!(split(&[loose]), Err(HoleWhy::OtherSolid));
+            assert_eq!(split(&[&far, loose]), Err(HoleWhy::OtherSolid));
         }
     }
 }
