@@ -110,3 +110,7 @@ another program.
 The STEP text in tests/write/losses.rs is written by hand for that test, entity by entity; none of
 it comes from another file or program. The NIST PMI files the test also reads are not in this
 repository (cargo xtask corpus fetch nist-pmi).
+
+The STEP text in tests/construction.rs is written by hand for that test, record by record; none of
+it comes from another file or program. The NIST PMI files the test also reads are not in this
+repository (cargo xtask corpus fetch nist-pmi).

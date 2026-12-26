@@ -19,12 +19,13 @@ use std::collections::BTreeMap;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::Instance;
 
 use super::outcome::{Compared, Kind, Value, Why};
 use super::sums::{Total, norm};
 use super::{
-    Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
+    Judged, Limits, Property, Sum, Totals, Unread, apart, count, counted, is_occurrence, item_name,
+    point,
 };
 use crate::products::ProductTree;
 
@@ -68,8 +69,6 @@ pub(super) fn stated<'e>(
     let is = |wanted: Kind| name.trim().eq_ignore_ascii_case(wanted.item());
     if is(Kind::Children) {
         count(e)
-            .and_then(Param::as_i64)
-            .and_then(|n| u64::try_from(n).ok())
             .map(Stated::Children)
             .ok_or(Unread::Value(Kind::Children))
     } else if is(Kind::NotionalCentre) || name.trim().eq_ignore_ascii_case(NOTIONAL_NAME) {
@@ -80,21 +79,6 @@ pub(super) fn stated<'e>(
         Ok(Stated::Notional(at, unit))
     } else {
         Err(Unread::Name(name))
-    }
-}
-
-/// The number item `e` gives. A simple item has its name before it; a complex one has the name in
-/// its `REPRESENTATION_ITEM`, and an integer item's number in the `LITERAL_NUMBER` it is (some
-/// files have it in the `INTEGER_REPRESENTATION_ITEM`).
-fn count(e: &Instance) -> Option<&Param> {
-    let at = usize::from(!e.is_complex());
-    if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
-        let own = item.get(at);
-        return own.or_else(|| e.record("LITERAL_NUMBER")?.first());
-    }
-    match e.record("VALUE_REPRESENTATION_ITEM")?.get(at)? {
-        Param::Typed { name, value } if name == "COUNT_MEASURE" => Some(value),
-        _ => None,
     }
 }
 
@@ -125,6 +109,8 @@ pub(super) struct Placed<'a> {
     children: Vec<Vec<usize>>,
     /// The definition of each instance that does not have all the file places in it.
     lacking: Vec<Option<u64>>,
+    /// The first mapped item left out of the main shape of each instance that lacks one.
+    left_out: BTreeMap<usize, u64>,
     /// What is placed in each definition that is an assembly.
     assemblies: BTreeMap<u64, Assembly>,
 }
@@ -146,6 +132,10 @@ impl<'a> Placed<'a> {
             occurrences: BTreeMap::new(),
             children: vec![Vec::new(); n],
             lacking: vec![None; n],
+            left_out: (tree.lacking.iter().rev())
+                .filter(|l| l.alternative.is_none())
+                .map(|l| (l.instance, l.item))
+                .collect(),
             assemblies: BTreeMap::new(),
         };
         for (i, instance) in tree.instances.iter().enumerate() {
@@ -242,6 +232,30 @@ impl<'a> Placed<'a> {
         Some(&self.tree.parts.get(part)?.name)
     }
 
+    /// The product tree.
+    pub(super) const fn tree(&self) -> &'a ProductTree {
+        self.tree
+    }
+
+    /// The definitions, in entity order, each with the instance it is looked at in.
+    pub(super) fn parts(&self) -> impl Iterator<Item = (u64, usize)> {
+        self.parts.iter().map(|(&definition, &i)| (definition, i))
+    }
+
+    /// The instance definition `#definition` is looked at in, and whether it is an assembly;
+    /// `None` where it was not read.
+    pub(super) fn part(&self, definition: u64) -> Option<(usize, bool)> {
+        let i = *self.parts.get(&definition)?;
+        Some((i, self.assemblies.contains_key(&definition)))
+    }
+
+    /// The first mapped item the reader left out of the main shape of the part of definition
+    /// `#definition`; `None` where it left out none.
+    pub(super) fn left_out(&self, definition: u64) -> Option<u64> {
+        let (instance, _) = self.part(definition)?;
+        self.left_out.get(&instance).copied()
+    }
+
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()
@@ -282,22 +296,12 @@ impl<'a> Placed<'a> {
         self.incomplete(i).map_or(Ok(notional), Err)
     }
 
-    /// How far [`Self::local`] of instance `i` may be off by rounding: its origin, and what it
-    /// makes of the vector (1, 1, 1). A parent that does not scale every direction alike has the
-    /// more of it, by its conditioning.
+    /// How far [`Self::local`] of instance `i` may be off by rounding ([`rounding`]).
     fn rounding(&self, i: usize) -> Option<[f64; 2]> {
-        let size = |map: &Affine| {
-            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
-        };
-        let from = |map: &Affine| norm(map.translation_part().to_array());
         let instance = self.tree.instances.get(i)?;
         let world = instance.world.placed()?;
         let parent = self.tree.instances.get(instance.parent?)?.world.placed()?;
-        let back = size(&parent.inverse()?);
-        // Three for a map that turns and scales alike.
-        let uneven = size(parent) * back / 3.0;
-        let each = ROUNDING * uneven * uneven * back;
-        Some([each * (from(world) + from(parent)), each * size(world)])
+        rounding(parent, world)
     }
 
     /// The map from the frame of what instance `i` places to that of the instance it is placed
@@ -340,18 +344,7 @@ impl<'a> Placed<'a> {
         }
         let assembly = self.assemblies.get(&definition);
         match stated {
-            Stated::Children(stated) => {
-                let found = assembly.map_or(0, |a| a.children);
-                if stated == found {
-                    Judged::Matches(None)
-                } else {
-                    Judged::Off {
-                        stated: Value::Count(stated),
-                        found: Value::Count(found),
-                        compared: None,
-                    }
-                }
-            }
+            Stated::Children(stated) => counted(stated, assembly.map_or(0, |a| a.children)),
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
                 Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),
@@ -477,6 +470,20 @@ impl Sum {
             ..*self
         })
     }
+}
+
+/// How far the map from what stands at `world` to the frame of `parent` may be off by rounding, made
+/// of the two: its origin, and what it makes of the vector (1, 1, 1). A parent that does not scale
+/// every direction alike has the more of it, by its conditioning.
+pub(super) fn rounding(parent: &Affine, world: &Affine) -> Option<[f64; 2]> {
+    let size =
+        |map: &Affine| norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())));
+    let from = |map: &Affine| norm(map.translation_part().to_array());
+    let back = size(&parent.inverse()?);
+    // Three for a map that turns and scales alike.
+    let uneven = size(parent) * back / 3.0;
+    let each = ROUNDING * uneven * uneven * back;
+    Some([each * (from(world) + from(parent)), each * size(world)])
 }
 
 /// The assembly an occurrence the practice counts (`e`) is in: the definition's entity id.

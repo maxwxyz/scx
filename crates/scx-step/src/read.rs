@@ -2,6 +2,8 @@
 //! The read: units, uncertainty and the entity plan of every body, with no geometry yet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use scx_p21::error::EntityCause;
 use scx_p21::product::{self, ItemKind};
@@ -9,9 +11,10 @@ use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
 use crate::composite;
+use crate::construction::ConstructionKind;
 use crate::error::StepError;
 use crate::external;
-use crate::products::{self, Lengths, ProductTree};
+use crate::products::{self, Lengths, ProductTree, Related};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
@@ -163,8 +166,8 @@ pub struct ImportedBody {
     /// The body's entity id. The bodies of one surface model read as several (its closed
     /// shells beside open ones, row PF3095) all carry the model's.
     pub entity: u64,
-    /// Its number among the file's bodies, from 0, those of the layers of composite parts counted
-    /// with the others: its place in [`Imported::bodies`] when these were bodies too. What was
+    /// Its number among the file's bodies, from 0, those of the layers of composite parts and of
+    /// construction geometry counted with the others: its place in [`Imported::bodies`] when these were bodies too. What was
     /// saved by such a place is found by it ([`Imported::numbered`]).
     pub number: usize,
     /// Its name.
@@ -172,8 +175,8 @@ pub struct ImportedBody {
     /// Solid or sheet, as the file states it: a surface model's shells may still close, and
     /// its build then gives material ([`ShellRole::Model`](crate::ShellRole), [`Built::kind`](crate::Built)).
     pub kind: SolidOrSheet,
-    /// The first representation (entity id, in id order) that lists it, of a part's if there is
-    /// one before those of layers; `None` for a body of
+    /// The first representation (entity id, in id order) that lists it, of the products' own
+    /// if there is one before those of layers and of construction geometry; `None` for a body of
     /// the file's unlisted topology (a file whose topology no representation lists, read in
     /// its one geometric representation context).
     pub representation: Option<u64>,
@@ -199,9 +202,14 @@ pub struct Imported {
     /// The bodies, in the order of the first representations that list them, then of their
     /// items.
     pub bodies: Vec<ImportedBody>,
-    /// The bodies only the layers of composite parts list, in the same order: no bodies of a
-    /// part. [`composite::read`](crate::composite::read) has the layers.
+    /// The bodies only the layers of composite parts list, or those and construction geometry, in
+    /// the same order: no bodies of a part. [`composite::read`](crate::composite::read) has the
+    /// layers.
     pub layers: Vec<ImportedBody>,
+    /// The solids and surface models only construction geometry lists, in the same order: no
+    /// bodies of a part. [`ProductTree::construction`] has them with the other construction
+    /// geometry, by part.
+    pub construction: Vec<ImportedBody>,
     /// The file's parts, the assembly expanded into instances, and every body with its
     /// placement in the world frame (SP8).
     pub products: ProductTree,
@@ -216,13 +224,16 @@ pub struct Imported {
 }
 
 impl Imported {
-    /// The body of number `number` ([`ImportedBody::number`]), one of a part or of a layer.
+    /// The body of number `number` ([`ImportedBody::number`]), one of a part, of a layer or of the
+    /// construction geometry.
     #[must_use]
     pub fn numbered(&self, number: usize) -> Option<&ImportedBody> {
-        [&self.bodies, &self.layers].into_iter().find_map(|l| {
-            let at = l.binary_search_by_key(&number, |b| b.number).ok()?;
-            l.get(at)
-        })
+        [&self.bodies, &self.layers, &self.construction]
+            .into_iter()
+            .find_map(|l| {
+                let at = l.binary_search_by_key(&number, |b| b.number).ok()?;
+                l.get(at)
+            })
     }
 }
 
@@ -247,39 +258,77 @@ pub(crate) fn read_with(
         return Err(StepError::BadAssumedUnits);
     }
     let declared = protocol::of_exchange(ex);
-    // The layers of a composite part are products too, and no parts of it.
+    // The layers of a composite part are products too, and no parts of it. Both structures have
+    // the same representations, a layer's without items in `products`.
     let whole = product::read_assuming(ex, opts.assume_units)?;
     let without = composite::without_layers(ex, &whole);
     let products = without.as_ref().map_or(&whole, |w| &w.structure);
     let mut bodies = Vec::new();
     let mut layers = Vec::new();
+    let mut construction = Vec::new();
     let mut number = 0;
     let mut skipped = Vec::new();
     let early = ex.ends_early.map(ImportWarning::EndsEarly);
     let doubts = declared.doubt.iter().cloned().map(ImportWarning::Protocol);
     let mut warnings: Vec<ImportWarning> = early.into_iter().chain(doubts).collect();
+    // What a context says is read once, whether it reads or not: many representations share it.
+    let mut known: BTreeMap<Option<u64>, Noted> = BTreeMap::new();
+    let mut units_of = |ctx: Option<u64>| {
+        let resolve = || {
+            let found = units::resolve_noting(ex, ctx, opts.assume_units);
+            found.map(|(context, unreadable)| (context, Rc::new(unreadable)))
+        };
+        known.entry(ctx).or_insert_with(resolve).clone()
+    };
+    let constructs = |rep: usize| products.construction.binary_search(&rep).is_ok();
+    // The representation each body is read by: the first of the products' own shapes that lists
+    // it, also where a layer or construction geometry lists it before; else the first of a layer;
+    // else the first of construction geometry, one whose units read before the others.
+    let mut own: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut sketched: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
+    for (r, rep) in products.representations.iter().enumerate() {
+        let is_body = |i: &&product::Item| matches!(i.kind, ItemKind::Body(_));
+        for i in rep.items.iter().filter(is_body) {
+            if !constructs(r) {
+                own.entry(i.entity).or_insert(r);
+                continue;
+            }
+            let reads = units_of(rep.context).is_ok();
+            let by = sketched.entry(i.entity).or_insert((r, reads));
+            if reads && !by.1 {
+                *by = (r, reads);
+            }
+        }
+    }
+    let mut layered: BTreeMap<u64, usize> = BTreeMap::new();
+    if without.is_some() {
+        let both = whole.representations.iter().zip(&products.representations);
+        for (r, (rep, _)) in both.enumerate().filter(|(_, (_, p))| p.items.is_empty()) {
+            for i in &rep.items {
+                if matches!(i.kind, ItemKind::Body(_)) {
+                    layered.entry(i.entity).or_insert(r);
+                }
+            }
+        }
+    }
+    // Where the part's own units do not read, a sketch that lists the body too may say them.
+    for (body, r) in &mut own {
+        let context = products.representations.get(*r).and_then(|rep| rep.context);
+        if let Some(&(by, true)) = sketched.get(body)
+            && units_of(context).is_err()
+        {
+            *r = by;
+        }
+    }
     let mut assumed = Vec::new();
+    // What the contexts give cause to say, by representation.
+    let mut of_units: Vec<(Option<u64>, ImportWarning)> = Vec::new();
+    // The representations whose units are said, where they were assumed.
+    let mut said = BTreeSet::new();
+    // The units and uncertainty of a representation that bodies are read in, once for each.
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
-        let found = units::resolve_noting(ex, ctx, opts.assume_units);
-        let (context, unreadable) = found.map_err(|f| match f {
-            UnitsFault::Missing(missing) => match representation {
-                Some(representation) => StepError::NoUnits {
-                    representation,
-                    missing,
-                },
-                None => match ctx {
-                    Some(context) => StepError::UnlistedNoUnits { context, missing },
-                    None => StepError::UnlistedContext {
-                        contexts: Vec::new(),
-                    },
-                },
-            },
-            // Only a context names units, so only one can name two: `ctx` is that context.
-            UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
-                context: ctx.or(representation).unwrap_or_default(),
-                which,
-            },
-        })?;
+        let (context, unreadable) = units_of(ctx)?;
+        said.extend(representation);
         if context.assumed.any() {
             assumed.push(AssumedUnits {
                 representation,
@@ -288,82 +337,86 @@ pub(crate) fn read_with(
             });
         }
         if context.several_uncertainties {
-            warnings.push(ImportWarning::SeveralUncertainties { representation });
+            let several = ImportWarning::SeveralUncertainties { representation };
+            of_units.push((representation, several));
         }
-        for (kind, unit) in unreadable.units {
+        for &(kind, unit) in &unreadable.units {
             let (size, assumed) = match kind {
                 UnitKind::Angle => (context.units.ang, context.assumed.angle),
                 _ => (context.units.len, context.assumed.length),
             };
-            warnings.push(unreadable_unit(representation, unit, kind, size, assumed));
+            let said = unreadable_unit(representation, unit, kind, size, assumed);
+            of_units.push((representation, said));
         }
-        for measure in unreadable.uncertainties {
-            warnings.push(ImportWarning::IgnoredUncertainty {
+        for &measure in &unreadable.uncertainties {
+            let ignored = ImportWarning::IgnoredUncertainty {
                 representation,
                 measure,
-            });
+            };
+            of_units.push((representation, ignored));
         }
-        for undefined in unreadable.prefixes {
-            warnings.push(ImportWarning::UnknownPrefix {
+        for undefined in &unreadable.prefixes {
+            let unknown = ImportWarning::UnknownPrefix {
                 representation,
-                undefined,
-            });
+                undefined: undefined.clone(),
+            };
+            of_units.push((representation, unknown));
         }
-        Ok::<_, StepError>(context)
+        Ok::<_, UnitsFault>(context)
     };
     // One body's plan into `bodies` (a surface model's closed shells beside open ones each a
     // body of its own, [`skeleton::pieces`], every piece under the model's entity, name and
-    // place), or its fault into `skipped`.
-    let mut plan =
-        |entity: u64, name: &str, representation: Option<u64>, context: Resolved, planned, of| {
-            let list = match of {
-                Of::Part => &mut bodies,
-                Of::Layer => &mut layers,
-            };
-            match planned {
-                Ok(p) => {
-                    for (kind, shells) in skeleton::pieces(p) {
-                        list.push(ImportedBody {
-                            entity,
-                            number,
-                            name: name.to_owned(),
-                            kind,
-                            representation,
-                            context,
-                            shells,
-                            proved_to: opts.proved_to,
-                        });
-                        number += 1;
-                    }
+    // place), or its fault into `skipped`, that of its units first.
+    let mut skips_a_part = false;
+    let mut plan = |entity: u64,
+                    name: &str,
+                    representation: Option<u64>,
+                    context: Result<Resolved, P21Error>,
+                    planned,
+                    of| {
+        let list = match of {
+            Of::Part => &mut bodies,
+            Of::Layer => &mut layers,
+            Of::Construction => &mut construction,
+        };
+        match context.and_then(|context| Ok((context, planned?))) {
+            Ok((context, p)) => {
+                for (kind, shells) in skeleton::pieces(p) {
+                    list.push(ImportedBody {
+                        entity,
+                        number,
+                        name: name.to_owned(),
+                        kind,
+                        representation,
+                        context,
+                        shells,
+                        proved_to: opts.proved_to,
+                    });
+                    number += 1;
                 }
-                Err(e) => skipped.push(Skipped {
+            }
+            Err(e) => {
+                skips_a_part |= matches!(of, Of::Part);
+                skipped.push(Skipped {
                     entity,
                     why: SkipReason::Malformed(Box::new(e)),
-                }),
+                });
             }
-        };
+        }
+    };
     // Whether a representation the products reach lists something read as a body: a body,
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
     let mut lists_any = false;
-    // The first representation of a part that lists each body: a body one lists is read by it,
-    // also where a layer lists it before. The others are the layers'. Both structures have the
-    // same representations.
-    let mut own: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
-        for i in &rep.items {
-            if matches!(i.kind, ItemKind::Body(_)) {
-                own.entry(i.entity).or_insert(r);
-            }
+        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r);
+        if rep.items.iter().any(lists) {
+            let context = resolve(Some(rep.entity), rep.context)
+                .map_err(|fault| refused(Some(rep.entity), rep.context, fault))?;
+            read_with.insert(r, Ok(context));
         }
     }
-    let mut contexts: BTreeMap<usize, Resolved> = BTreeMap::new();
-    for (r, rep) in products.representations.iter().enumerate() {
-        if rep.items.iter().any(|i| own.get(&i.entity) == Some(&r)) {
-            contexts.insert(r, resolve(Some(rep.entity), rep.context)?);
-        }
-    }
-    let mut no_units: Vec<(u64, &product::Representation)> = Vec::new();
     let mut seen = BTreeSet::new();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
@@ -380,22 +433,24 @@ pub(crate) fn read_with(
             })
             .collect();
         for (item, kind) in listed {
-            let (r, of) = match own.get(&item.entity) {
-                Some(&own) => (own, Of::Part),
-                None => (r, Of::Layer),
-            };
-            let representation = whole.representations.get(r).map(|r| r.entity);
-            let context = match contexts.get(&r) {
-                Some(context) => Ok(*context),
-                None => resolve(representation, rep.context),
-            };
-            // Units that do not read refuse a part's shape (above), not a layer's.
-            let Ok(context) = context else {
-                no_units.push((item.entity, rep));
-                continue;
-            };
-            contexts.insert(r, context);
             let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
+            let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
+            let (r, of) = match (own, layer) {
+                (Some(&own), _) => (own, Of::Part),
+                (None, Some(&layer)) => (layer, Of::Layer),
+                (None, None) => {
+                    let sketched = sketched.get(&item.entity);
+                    (sketched.map_or(r, |by| by.0), Of::Construction)
+                }
+            };
+            let by = whole.representations.get(r).unwrap_or(rep);
+            let representation = Some(by.entity);
+            // Units that do not read refuse a part's shape (above), not a layer's or a sketch's.
+            let context = read_with
+                .entry(r)
+                .or_insert_with(|| resolve(representation, by.context));
+            let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
+            let context = context.map_err(units);
             plan(
                 item.entity,
                 &item.name,
@@ -406,9 +461,6 @@ pub(crate) fn read_with(
             );
         }
     }
-    // The representations whose units are said, where they were assumed.
-    let entity = |r: usize| whole.representations.get(r).map(|r| r.entity);
-    let mut said: BTreeSet<u64> = contexts.keys().filter_map(|&r| entity(r)).collect();
     // The pin reads unlisted topology only when nothing is planned (its `with_selection_mode`),
     // and it plans the bodies and tessellated items of every representation, also one no
     // product reaches (its `loose` pass), as `tessellated` reads them: so a file is read from
@@ -429,7 +481,8 @@ pub(crate) fn read_with(
             if contexts.len() > 1 {
                 return Err(StepError::UnlistedContext { contexts });
             }
-            let context = resolve(None, contexts.first().copied())?;
+            let context = contexts.first().copied();
+            let context = resolve(None, context).map_err(|fault| refused(None, context, fault))?;
             for (id, kind) in roots {
                 let name = ex
                     .get(id)
@@ -438,17 +491,12 @@ pub(crate) fn read_with(
                     .unwrap_or_default()
                     .to_owned();
                 let planned = skeleton::unlisted_body(ex, id, kind, opts.closed_models);
-                plan(id, &name, None, context, planned, Of::Part);
+                plan(id, &name, None, Ok(context), planned, Of::Part);
             }
         }
     }
-    for (entity, rep) in no_units {
-        if let Err(fault) = units::resolve(ex, rep.context, opts.assume_units) {
-            let why = P21Error::entity(rep.entity, EntityCause::Units(fault));
-            let why = SkipReason::Malformed(Box::new(why));
-            skipped.push(Skipped { entity, why });
-        }
-    }
+    of_units.sort_by_key(|(representation, _)| *representation);
+    warnings.extend(of_units.into_iter().map(|(_, w)| w));
     let mut contexts = Contexts::new(ex, opts);
     let (meshes, mut holders, holding) = tessellated::listed(ex, &mut contexts, reads);
     let read_in: BTreeMap<u64, u64> = meshes
@@ -464,7 +512,7 @@ pub(crate) fn read_with(
     }
     // Those that maps have their origins in: one can list no more than that. The layers'
     // representations have their lengths too, to number the bodies by; only what a part's rest on
-    // is said. Both structures have the same representations, a layer's without items in `products`.
+    // is said.
     let origins: BTreeSet<usize> = whole.maps.iter().map(|m| m.representation).collect();
     let of_parts: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
     let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
@@ -472,9 +520,10 @@ pub(crate) fn read_with(
     let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
     let both = whole.representations.iter().zip(&products.representations);
     for (at, (r, own)) in both.enumerate() {
-        if r.items.iter().any(body) {
-            let units = units::resolve(ex, r.context, opts.assume_units);
-            lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
+        // Construction geometry is any item, also of a part's own shape.
+        if r.items.iter().any(body) || !whole.construction.is_empty() {
+            let length = r.units.length_factor(opts.assume_units);
+            lengths.bodies.insert(r.entity, length);
         }
         if r.items.iter().any(|i| mesh(i) || mapped(i)) || origins.contains(&at) {
             let length = contexts.length(r.context);
@@ -524,16 +573,42 @@ pub(crate) fn read_with(
             }
         }
     }
-    // Those of the bodies came first, whatever their representations.
-    assumed.sort_by_key(|a: &AssumedUnits| a.representation);
     let (marked, marks) = shapes::alternatives(ex, products);
-    let plain = products::plain_links(products);
-    let alternatives = shapes::kept_apart(products, &plain, marked);
+    let related = Related::new(|e| ex.get(e), products);
+    let alternatives = shapes::kept_apart(products, &related, marked);
+    let entity = |(&body, &r): (&u64, &usize)| Some((body, whole.representations.get(r)?.entity));
+    let by_sketch = sketched.iter().map(|(body, by)| (body, &by.0));
+    let of_layers = layered.iter().filter(|(body, _)| !own.contains_key(body));
+    let read_by = |all: bool| -> BTreeMap<u64, u64> {
+        let layers = of_layers
+            .clone()
+            .filter(|(body, _)| all || sketched.contains_key(body));
+        by_sketch
+            .clone()
+            .chain(layers)
+            .chain(&own)
+            .filter_map(entity)
+            .collect()
+    };
+    // What construction geometry lists is read, or left out at a bound or for its placement and
+    // said to be: it is not unused.
+    let (mut listed, mut mapped) = (BTreeSet::new(), BTreeSet::new());
+    let sketches = products.construction.iter();
+    for rep in sketches.filter_map(|&r| products.representations.get(r)) {
+        for i in &rep.items {
+            match &i.kind {
+                ItemKind::Mapped { .. } | ItemKind::Unread(_) => mapped.insert(i.entity),
+                ItemKind::Other(name) if tessellated::is_name(name) => false,
+                _ => listed.insert(i.entity),
+            };
+        }
+    }
     let (mut tree, left_out) = products::tree(
+        ex,
         products,
-        &plain,
+        &related,
         &lengths,
-        BTreeMap::new(),
+        read_by(false),
         &read_in,
         &mut holders,
         &alternatives,
@@ -543,26 +618,41 @@ pub(crate) fn read_with(
         // perf: a second walk of the bodies, for a file with layers or alternatives, with so many
         // meshes that the first ended at its limit of items looked at, or with an item listed twice
         // in one representation.
-        // A body a part lists is read in that part's representation, wherever it is placed. Only
-        // the bodies' places are asked for here.
-        let of_bodies = own.iter().filter_map(|(b, &r)| Some((*b, entity(r)?)));
-        let was = products::old_tree(&whole, &lengths, of_bodies.collect())?;
-        let is_alternative =
-            |d, rep| shapes::is_alternative(products, &plain, &alternatives, d, rep);
-        products::number_as(&mut tree, was, &lengths, is_alternative);
+        // A body is read in one representation, wherever it is placed. Only the bodies' places are
+        // asked for here.
+        let was = products::old_tree(ex, &whole, &lengths, read_by(true))?;
+        products::number_as(&mut tree, was, &lengths, |asked| {
+            shapes::of_alternatives(products, &related, &alternatives, asked)
+        });
     }
     if let Some(without) = &without {
         warnings.push(without.warning.clone());
     }
     warnings.extend(left_out);
-    let (left_out, managed) = external::fill(ex, products, &mut tree.parts);
+    // Those of the bodies came first, whatever their representations.
+    assumed.sort_by_key(|a: &AssumedUnits| a.representation);
+    let mut numbers: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for b in bodies.iter().chain(&layers).chain(&construction) {
+        numbers.entry(b.entity).or_default().push(b.number);
+    }
+    // One list for every use of an entity: a file may use one of many shells in many parts.
+    let numbers: BTreeMap<u64, Arc<[usize]>> = numbers
+        .into_iter()
+        .map(|(entity, numbers)| (entity, numbers.into()))
+        .collect();
+    for item in &mut tree.construction {
+        if let Some(numbers) = numbers.get(&item.entity) {
+            item.numbers = Arc::clone(numbers);
+        }
+    }
+    let (left_out, managed) = external::fill(ex, products, &related, &mut tree.parts);
     warnings.extend(left_out);
     if holders.short() {
         warnings.push(ImportWarning::FacesNotCompared {
             limit: tessellated::MAX_LOOK_UPS,
         });
     }
-    if bodies.is_empty() && skipped.is_empty() {
+    if bodies.is_empty() && !skips_a_part {
         warnings.push(if meshes.is_empty() {
             ImportWarning::NoBodies
         } else {
@@ -571,10 +661,28 @@ pub(crate) fn read_with(
             }
         });
     }
-    let taken = bodies.iter().chain(&layers).map(|b| b.entity);
+    let placed = tree.placed_construction.iter().map(|p| p.body);
+    let sketched: BTreeSet<u64> = construction
+        .iter()
+        .map(|b| b.entity)
+        .chain(placed)
+        .collect();
+    if !sketched.is_empty() {
+        let bodies = sketched.len();
+        warnings.push(ImportWarning::ConstructionBodies { bodies });
+    }
+    let taken = bodies.iter().chain(&layers).chain(&construction);
+    let taken = taken.map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
     let mut read = tessellated::parts(ex, &meshes);
     read.extend(marks);
+    // A tessellated item is used where it is a mesh of the read, not by being listed. The
+    // mapped items that lead to one of the others are used, but not all they lead to.
+    let items = tree.construction.iter();
+    for i in items.filter(|i| i.kind != ConstructionKind::Tessellated) {
+        listed.insert(i.entity);
+        mapped.extend(i.mapped_by.iter().copied());
+    }
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
     let layered = without.map_or_default(|w| w.taken);
     warnings.extend(unused::warnings(
@@ -583,10 +691,13 @@ pub(crate) fn read_with(
         files.map(|f| f.document).chain(managed),
         &read,
         layered,
+        &listed,
+        &mapped,
     ));
     let imported = Imported {
         bodies,
         layers,
+        construction,
         products: tree,
         meshes,
         skipped,
@@ -600,11 +711,37 @@ pub(crate) fn read_with(
     Ok((imported, holding))
 }
 
+/// Why the file is refused for the units of `context`, that of the representation
+/// `representation` or, with none, of the file's unlisted topology.
+fn refused(representation: Option<u64>, context: Option<u64>, fault: UnitsFault) -> StepError {
+    match fault {
+        UnitsFault::Missing(missing) => match (representation, context) {
+            (Some(representation), _) => StepError::NoUnits {
+                representation,
+                missing,
+            },
+            (None, Some(context)) => StepError::UnlistedNoUnits { context, missing },
+            (None, None) => StepError::UnlistedContext {
+                contexts: Vec::new(),
+            },
+        },
+        // Only a context names units, so only one can name two: it is that context.
+        UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
+            context: context.or(representation).unwrap_or_default(),
+            which,
+        },
+    }
+}
+
+/// What a context says of its units, with what of it does not read, or their fault.
+type Noted = Result<(Resolved, Rc<units::Unreadable>), UnitsFault>;
+
 /// Whose a body is.
 #[derive(Clone, Copy)]
 enum Of {
     Part,
     Layer,
+    Construction,
 }
 
 /// The warning that `unit` of `representation`'s context, a unit of `kind`, cannot be read:

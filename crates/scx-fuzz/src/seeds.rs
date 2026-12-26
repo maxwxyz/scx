@@ -227,6 +227,7 @@ pub fn product_data() -> Result<String, String> {
         bodies: vec![Body::new("Block", &block)],
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     let opts = WriteOptions::default().without_validation();
     let made = write(&[part], 0, &opts, &mut cx).map_err(|e| format!("{e:?}"))?;

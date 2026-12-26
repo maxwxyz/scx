@@ -361,6 +361,33 @@ impl Pair<'_> {
         out(uv.x, r.x, d.x_min(), d.x_max()) || out(uv.y, r.y, d.y_min(), d.y_max())
     }
 
+    /// Whether the step of `h` from `cur` along `t`, refused in the domains, holds without them and
+    /// comes out past a side of one: the surfaces go on meeting there and the domain ends. A side
+    /// across a net's period is none: the net goes on past it.
+    fn steps_out(&self, cur: &State, t: Vec3, h: f64) -> bool {
+        let free = Pair {
+            s: self.s,
+            dom: [None; 2],
+            tol: self.tol,
+        };
+        let Some((st, ..)) =
+            Rate::along(cur, t).and_then(|lead| free.stepped(cur, &lead, t, h, |st| st.tangent(t)))
+        else {
+            return false;
+        };
+        (self.s.iter().zip(self.dom).zip(st.uv)).any(|((s, d), uv)| {
+            let (Surface::Nurbs(n), Some(d)) = (s, d) else {
+                return false;
+            };
+            let out = |axis, x: f64, lo: f64, hi: f64| {
+                let slack = 1e-6 * (hi - lo);
+                n.period(axis).is_none() && (x < lo - slack || x > hi + slack)
+            };
+            out(ParamAxis::U, uv.x, d.x_min(), d.x_max())
+                || out(ParamAxis::V, uv.y, d.y_min(), d.y_max())
+        })
+    }
+
     /// Whether `p`, at `uv` on surface `k` outside its bounded domain, lies within the
     /// tolerance of the surface at `uv` held to the domain: just past its side.
     fn by_side(&self, k: usize, uv: Point2, p: Point3) -> bool {
@@ -3618,7 +3645,15 @@ pub(crate) enum Onward {
     Side,
     /// It goes on along this curve, whose parameter is its chords' length: for the length asked,
     /// or to where the surfaces stop crossing or a domain ends.
-    Runs(Box<Marched>),
+    Runs {
+        /// The curve.
+        on: Box<Marched>,
+        /// Whether it ends at a side of a bounded domain, past which its next step comes out
+        /// ([`Pair::steps_out`]): an exit of this march. Not where the steps ran down for another
+        /// reason, a turn too tight for the step say: another length takes other steps and may
+        /// get past there.
+        ended: bool,
+    },
     /// The surfaces cross at the point and the march takes no step from it.
     Stalled,
 }
@@ -3667,6 +3702,8 @@ pub(crate) fn onward(
     };
     let mut cur = first;
     let mut run = 0.0;
+    // the last step tried, where it was refused
+    let mut refused = None;
     let mut rib = Rib {
         states: vec![cur],
         leads: Vec::new(),
@@ -3686,14 +3723,20 @@ pub(crate) fn onward(
             cur = st;
             t = tn;
             h = (h * 1.5).min(len / 8.0);
+            refused = None;
         } else {
+            refused = Some(h);
             h *= 0.5;
         }
     }
+    let ended = h <= tol && refused.is_some_and(|h| pair.steps_out(&cur, t, h));
     Ok((rib.states.len() > 1)
         .then(|| cubic_rib(&rib, false))
         .flatten()
-        .map_or(Onward::Stalled, |m| Onward::Runs(Box::new(m))))
+        .map_or(Onward::Stalled, |m| Onward::Runs {
+            on: Box::new(m),
+            ended,
+        }))
 }
 
 /// How a march ends on its far point, chosen up front from the geometry there ([`between`]).
@@ -6502,5 +6545,63 @@ mod tests {
                 }
             }
         }
+    }
+    /// Row `PF9315`: a curve run on has ended ([`Onward::Runs`]) only at a side of a wall's domain.
+    /// Asked for 42 tolerances round a cylinder of 19 cut square, the step grows past the turn it
+    /// may take and is halved under the tolerance after one span, the wall going all the way round:
+    /// asked for 46 it comes ten times as far. Neither has ended. Cut by a net that stops at
+    /// `y = 1/2`, a cylinder of 1 has ended there for any length past it, and not short of it.
+    #[test]
+    fn a_curve_run_on_has_ended_only_at_a_side_of_a_wall() {
+        let on = |r: f64, flat: &Surface, dom, len: f64, tol: f64| {
+            let wall = cylinder(r);
+            let start = Point3::new(r, 0.0, 0.0);
+            let at = feet(&wall, flat, start).1;
+            let along = Vec3::new(0.0, 1.0, 0.0);
+            let mut budget = Budget::unlimited();
+            let (a, b, stop) = (&wall, flat, &Stop::new());
+            match onward(
+                a,
+                b,
+                [None, dom],
+                (start, at),
+                along,
+                len,
+                tol,
+                &mut budget,
+                stop,
+            ) {
+                Ok(Onward::Runs { on, ended }) => {
+                    (on.over.max(), on.curve.point(on.over.max()), ended)
+                }
+                _ => panic!("the walls cross"),
+            }
+        };
+        let t = 1e-5;
+        let level = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+        let [short, long] = [42.0, 46.0].map(|k| on(19.0 * t, &level, None, k * t, t));
+        assert!(
+            short.0 < 2.0 * t && long.0 > 10.0 * t,
+            "{} {}",
+            short.0,
+            long.0
+        );
+        assert!(!short.2 && !long.2, "the wall goes on");
+
+        let (lo, hi) = ([0.0, -1.0], [2.0, 0.5]);
+        let pts = vec![
+            [lo[0], lo[1], 0.0],
+            [lo[0], hi[1], 0.0],
+            [hi[0], lo[1], 0.0],
+            [hi[0], hi[1], 0.0],
+        ];
+        let patch = net(2, 2, pts, None);
+        let dom = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        for len in [0.6, 1.0, 3.0] {
+            let (_, p, ended) = on(1.0, &patch, dom, len, t);
+            assert!(ended && (p.y - 0.5).abs() < 3.0 * t, "{len}: {p:?} {ended}");
+        }
+        let (_, p, ended) = on(1.0, &patch, dom, 0.3, t);
+        assert!(!ended && p.y < 0.4, "{p:?}");
     }
 }

@@ -95,7 +95,8 @@ pub enum ImportWarning {
     /// schema). It is read as far as it goes.
     Protocol(Doubt),
     /// The file lists no body of a part that this crate reads or skips, and holds none outside
-    /// every representation. It may have layers' ([`Imported::layers`](crate::Imported::layers)).
+    /// every representation. It may have layers' ([`Imported::layers`](crate::Imported::layers))
+    /// and construction geometry ([`Imported::construction`](crate::Imported::construction)).
     NoBodies,
     /// The file lists no body that this crate reads or skips, only tessellated geometry
     /// ([`Import::meshes`](crate::Import::meshes)).
@@ -225,6 +226,31 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// A part's own representation names no length unit, and the other representations of the
+    /// part name two different ones: the size of its numbers is not known, and the bodies it
+    /// lists are not placed by it ([`Unplaced::Units`](crate::Unplaced::Units)).
+    LengthUnitsDiffer {
+        /// The representation without a length unit (entity id).
+        representation: u64,
+        /// The bodies it does not place (entity ids, ascending).
+        bodies: Vec<u64>,
+        /// Two representations (entity ids) that name different length units, with the
+        /// millimetres of each.
+        named: [(u64, f64); 2],
+    },
+    /// Construction geometry has solids or surface models, or copies of a part's: they were bodies
+    /// of the file once, and are none now ([`Imported::construction`](crate::Imported::construction),
+    /// [`ProductTree::placed_construction`](crate::ProductTree::placed_construction)).
+    ConstructionBodies {
+        /// How many; at least one.
+        bodies: usize,
+    },
+    /// The parts have more construction geometry than
+    /// [`MAX_CONSTRUCTION`](crate::MAX_CONSTRUCTION) items; the rest are left out.
+    ConstructionLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
     /// The file holds content no reader of this crate takes, given once for every kind of
     /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
     /// given, or only serve what was read (points, units, links), are not counted.
@@ -259,6 +285,23 @@ pub enum ImportWarning {
     /// item can be a mesh of its own beside the one that has it.
     FacesNotCompared {
         /// The limit met.
+        limit: usize,
+    },
+    /// The file relates so many representations as the same shapes, in loops through one another,
+    /// that not every search through them was finished. Nothing is left out for it. But a body or
+    /// mapped item that a copied shape lists in several length units can be placed by another
+    /// listing than the first, so at another size.
+    ListingsNotCompared {
+        /// The limit met: relationships looked at.
+        limit: usize,
+    },
+    /// As [`ListingsNotCompared`](Self::ListingsNotCompared), for meshes. One that a copied shape
+    /// lists in several length units is placed once for each, and once for those that are one but
+    /// for rounding. Where three or more are so close that the first and the last are just two, how
+    /// often it is placed goes by the order of the listings, which was not found: a placement of
+    /// nearly the same size as one that is there can be missing, or be there beside it.
+    MeshUnitsNotCompared {
+        /// The limit met: relationships looked at.
         limit: usize,
     },
 }
@@ -420,6 +463,29 @@ impl core::fmt::Display for ImportWarning {
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::LengthUnitsDiffer {
+                representation,
+                bodies,
+                named: [(first, one), (second, other)],
+            } => {
+                let count = bodies.len();
+                write!(
+                    f,
+                    "representation #{representation} names no length unit, and those of the same part name two: #{first} has {one} mm, #{second} has {other} mm. {count} solid(s) or surface model(s) it lists are not placed"
+                )?;
+                if let Some(body) = bodies.first() {
+                    write!(f, ", the first is #{body}")?;
+                }
+                Ok(())
+            }
+            Self::ConstructionBodies { bodies } => write!(
+                f,
+                "{bodies} solid(s) or surface model(s) are in construction geometry, and not among the parts' bodies there"
+            ),
+            Self::ConstructionLeftOut { limit } => write!(
+                f,
+                "more than {limit} items of construction geometry: the rest are left out"
+            ),
             Self::Unused { what, count, first } => {
                 write!(f, "not used: {what}, {count} record(s), first #{first}")
             }
@@ -434,6 +500,17 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "more than {limit} look-ups for the solids tessellated faces belong to: some may \
                  be listed twice"
+            ),
+            Self::ListingsNotCompared { limit } => write!(
+                f,
+                "more than {limit} relationships between representations of the same shapes: a body \
+                 that copies of a shape list in several units may be placed at the size of another"
+            ),
+            Self::MeshUnitsNotCompared { limit } => write!(
+                f,
+                "more than {limit} relationships between representations of the same shapes: a mesh \
+                 that copies of a shape list in several units of nearly the same length may be \
+                 placed once for two of them, or for each"
             ),
         }
     }

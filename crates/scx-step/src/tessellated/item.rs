@@ -15,7 +15,7 @@ use super::pieces::Form;
 use super::reads::Reads;
 use super::soup::TessellatedMesh;
 use super::{
-    Contexts, MAX_ITEMS, MAX_LOOK_UPS, NotPart, TessellatedError, is_item, kind_name, layers_alone,
+    Contexts, MAX_ITEMS, MAX_LOOK_UPS, NotPart, TessellatedError, is_item, kind_name, not_parts,
 };
 use crate::presentation::Style;
 
@@ -81,7 +81,8 @@ pub struct ListedMesh {
     /// mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
     /// What it is of, where that is no part, as [`Tessellated::of`](super::Tessellated::of) says:
-    /// the product tree places no layer's mesh.
+    /// the product tree places no layer's
+    /// mesh, and says of each it places for construction geometry alone that it does.
     pub of: Option<NotPart>,
 }
 
@@ -279,13 +280,13 @@ pub(crate) fn listed(
     let read = holders.taken_to_read();
     // The tree asks again where it places those that are meshes.
     let holders = holders.only(|item| all.contains_key(item));
-    let layers = layers_alone(ex, contexts.assume());
+    let of = not_parts(ex, contexts.assume());
     let meshes = all
         .into_iter()
         .filter_map(|(entity, from)| {
             let e = ex.get(entity).filter(|e| !is_drawn(e))?;
             Some(ListedMesh {
-                of: layers.contains(&entity).then_some(NotPart::Layer),
+                of: of.get(&entity).copied(),
                 ..ListedMesh::new((entity, e), from, contexts.length(from.1))
             })
         })

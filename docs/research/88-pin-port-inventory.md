@@ -162353,6 +162353,24 @@ Not a port: scx's own, by maxwxyz.
   dimensioning standard from it (also where the part has no other PMI); a document of any other product, silent until now, is reported. Our rule on used bodies stays.
 - Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
 
+## PF8881 as built (2026-12-25): construction geometry is a list of its own for each part (PR #494, #427, #436)
+
+Not a port: scx's own, by maxwxyz. The pin takes its surfaces for bodies (docs/12 `step-construction-surface-comes-in-as-a-body`).
+- `ProductTree::construction` has an entry for each item and part: entity id, name, kind, representation, placement in the part, and the numbers it has among the file's bodies.
+  Its solids and surface models are read and built into `Imported::construction` and `Import::construction`. At most `MAX_CONSTRUCTION` entries, then `ConstructionLeftOut`.
+- **Old numbers hold**: every body keeps the number it had when these were bodies too (`ImportedBody::number`, `Imported::numbered`, `Import::all_built`, `PlacedBody::number`).
+- What a product's own shape lists too, or a file gives as the product's shape, stays a body, whatever the kind of its representation.
+- Ours: `ImportWarning::ConstructionBodies` says how many solids and surface models are there, copies a sketch maps of a part's body included, so none goes without a word; a body that a part without readable units and a sketch both list is
+  read in the sketch's units, as before, and not refused, and is placed in them where the part's other representations name one length unit only (where they name two, it is not placed, and `ImportWarning::LengthUnitsDiffer` gives both; sketches tied to sketches count, a shape of another part behind them does not); two parts tied to one sketch are not one shape for finding the items of a placement (`product::sides`).
+- Ours too: a part only a sketch copies is walked after the others, so it takes no body's number at `MAX_PLACED`.
+- With #466 and #487: a mesh stays in `Import::meshes` and `ProductTree::meshes`, and `PlacedMesh::construction` says that only a sketch places it. A shell of a sketch does not stand for a face the part lists, and a sketch's meshes are placed after the shape's own. A sketch is no body of an alternative shape, and does not decide which
+  shape of a part is the main one. The numbers of `ProductTree::alternatives` come after all others. A placement that is met again otherwise than by a sketch takes the place of the sketch's, during the walk, and counts once towards the limit.
+- `external::join` joins the bodies in `ProductTree::placed` alone: neither construction geometry nor meshes.
+- Two parts that share a sketch keep their own shapes; what stands past a bound of the walk is said to be left out once, and not called unused too.
+- Limits: an item other than a body gives its id, kind and placement, not its shape. The writer writes no construction geometry but the axis of a centre in PMI, so what
+  came in as such is not in a file written of the import.
+- Tests: `scx-step` `construction`, `unused`. sampled: none. retries: none.
+
 ## PF8560 as built (2026-12-25): a STEP file without its end, on request (PR #458, #427)
 
 Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx by default.
@@ -165703,6 +165721,30 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - Not covered: tessellated items look up their unit themselves and name none.
 - docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
 
+## PF9211 as built (12-25): in an assembly of several files each part's file has its own meshes
+
+- **What was wrong.** `write_files` and `plan_files` gave `WriteOptions::meshes` whole to every file, and the file of a part has that part alone, at index 0. A mesh of part 1 or later refused the export (`MeshCause::NotAPart`). Meshes of part 0 alone went into every part's file: one tied to no body stood in the wrong parts with no word of it, one tied to a body was tied to another part's or refused.
+- **Now.** A mesh is in the file of its part, by the part's index there, and in the structure file where its part has no file. A mesh of no part still refuses all. `Written::meshes`, `Omitted::Mesh`, `Omitted::MeshValue` and `WriteError::Mesh` name a mesh by its place among all handed in.
+- The limits of points, triangles and faces are those of one file, so each file has them for its own meshes.
+- The options no longer carry a copy of all meshes for each file.
+- Left: `external::join` places no mesh; an outside file's are in that file's own `Import`.
+- Tests: `scx-step` `tests/external_join.rs`, `tests/validation_meshes.rs`. sampled: none. retries: none. pin-shape: none.
+
+## PF8970 as built (12-25): what a STEP file states of a part's meshes is compared and written (PR #492)
+
+- `validation::compare` with `Found::meshes(&Import::meshes)` also answers for `tessellated validation property`s (CAx-IF practice for tessellated geometry 1.1, section 8): the number, area and centre of triangles, the number, length and centre of the segments of curves, the centre of points, and the box, of a part or of the meshes an aspect names. A part with triangles whose file does not state their number, area and centre gets `NotStated` for each, only where the caller gives the meshes.
+- With validation properties on (the default) the writer states the number, area, centre and box of the meshes a part is given, and those of each mesh with `ItemValidation::meshes`. A file without meshes is unchanged but for the box below.
+- Every sum has a bound of its rounding (`Sizes`): the terms are added with what each addition loses, so the bound does not go by how many there are; a triangle's area goes by the squares of its sides, so a sliver's is not taken for known; a placed mesh has the rounding of its place too. A value that bound could decide is `Why::Uncertain`. The writer leaves an area out that is not known to the accuracy, and a centre not known as a part's box has to be, and lists them (`Omitted::MeshValue`).
+- A mapped mesh's sides are taken before they are moved, so a small triangle far out does not come to one point. A triangle or segment so small that its products lose their last digits (sides' squares below 1e-270) is charged for it, and its size and centre are uncertain; the counts and the box stand. A mapped mesh at the very place of its part is charged the rounding of the two places as any other: that they are equal does not say the map does nothing. Only what the part's own representation lists is taken as it was read.
+- What reading takes counts too: the digits of a coordinate, the size of its unit and the placements of a repositioned item, by how far out these are (`read_error`, `TessellatedMesh::off`), in both ends of every side, in the centres and in the box; and the same of the file's own figure. So a small mesh far out in a file in metres is not said to differ from its own right length. Every product in a centre is charged a last place that goes by no size, so a centre can be uncertain where the area is known. The writer starts from millimetres and has none of the reading.
+- The axes of a placement are made square by a difference, so what they are off by goes by one over the sine of its two directions. A repositioned item, both ends of a mapped item and an operator carry that and their origins, one place into the next (`Turned`), also where these come back to near where they began. It moves a mesh and keeps its sizes, but for an operator, whose axes are not made square again. Where the directions do not say the axes (an axis within rounding of X and no reference, an operator whose `axis2` the others leave less than 1e-12 of on the other side of Z x X) they may be turned all the way round. What is known of a place never decides whether there is one. One rule for a whole chain of places: once a turn is uncertain (more than 1024 times 32 eps, or a side that may be the other), a length or an area is known only if every map further out turns, mirrors or scales all ways alike by the file's own numbers; else it is `Why::Uncertain`, whatever is stated. So a right centre is uncertain there and not said to differ.
+- A total is compared only where the shape is complete: `ProductTree::lacking` names the shapes a mapped item was left out of, `ProductTree::meshes_cut` the first instance at which a limit cut the meshes. A volume, area, centre or box of exact bodies that differs in such a shape is `Why::LeftOut`; one that matches still matches.
+- A part's values are of its main shape, or of the one alternative that has something they could be of; with several it is `Why::Alternatives`.
+- The box of a part is written also where its volume, area and centroid are left out, and they where the box is not known well enough or not found: neither rests on the other.
+- Ours on top of the PR: the bounds of the mesh sums, `Omitted::MeshValue`, `Why::LeftOut`. Not taken from it: its own bounds for the centroids of assemblies, as PF8662 has them (`Omitted::Notional`, `Omitted::Placed`, `Why::Uncertain`).
+- Not compared: whether a mesh agrees with the exact body beside it, and values of meshes on an occurrence.
+- Tests: `scx-step` `tests/validation_meshes.rs`, `tests/validation_items.rs`, `src/validation/sums.rs`.
+
 ## PF8670 as built (2026-12-25): tessellated faces, shells and solids are read, and placed beside the bodies (PR #466)
 - **As built.** `Import::meshes` has one `ImportedMesh` for each tessellated face, shell, solid and surface set a shape's representation lists:
   its triangles in millimetres, each with its face and normals, the exact entity it stands for, colours, layers and visibility, or the reason it
@@ -167283,6 +167325,50 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   length of the old list and `bodies` is the same. In 354 of them some places are gone, each of a part that has no instance now, in files without an assembly.
 - **An item listed twice** in one representation (a set, so the standard forbids it) was walked twice for the old list's limits. The count walks it so; a file with such an item has the second walk too. 1500 more random files, with items listed twice: 11 refused by both releases, 1489 agree.
 - sampled: none. retries: none. slow-downs: a second walk of the placed bodies, without meshes, for a file with alternatives or one that ends at `MAX_LOOKED_AT` (one with layers had it already).
+
+## PF8899 as built (12-25): a bore with a mouth in a tube's end is one bore across the corner too
+
+- **The fault.** An upright bore of 0.25 at 1 from the edge goes up through a tube (radius 0.5, 0.2 high) and
+  into a wall leaning 1 in 3. PF8695 keeps the tube under the fill and opens the bore from the tube's end, and PF8843
+  looked for a bore's other mouth in the edge's two faces alone. The tube's end is neither, so the wall's
+  mouth found no partner and was carried along the wall's normal, through fill beside the bore: 0.015406 lost at a chamfer of 3,
+  0.582783 at 4, up to 3.207184 with a bore of 0.45, with a clean full check. Where the fill reaches the wall's
+  mouth and not the tube's foot the bore stayed closed in part, 0.055044 too much at 3.2 (before PF8695 too).
+- **The rule.** The other mouth is looked for in the edge's other face, as in PF8843, and where that has none by the bore's own walls
+  (`opposite`): a convex edge, anywhere in the body, on a face that is one surface with one of them, ahead of the mouth and on the bore's line, whose
+  other face looks back at the mouth. Which boss holds it, on how many feet, or whether its foot is in the floor's outer outline is not
+  asked. A whole mouth proved one outline with this one is the partner; an edge on a mouth that is not told refuses the bore `BoreNotCarried`, unless its
+  walls stand square on the face, where both laws agree. A bore that goes away from the edge's other faces does not cross the corner and is not
+  looked for: a post on its line changes nothing.
+  So a tube on the floor, on the wall or on each, a stepped tube, and a bore that leans in its tube go along the bore's axis.
+- **A counterbore** square to the floor goes on up as wide as it is and opens the bore's mouth in the wall (`open_into_others`, PF8696's rule, now
+  also for a bore whose other mouth is no kept cut's, along that prism's line only).
+- **A countersink** round the mouth, in the floor or in a tube's end, is a mouth that is not told. Where its rim's prism runs along the bore it opens the
+  bore's mouth in the wall the same way, as wide as the rim. Where no prism does (a countersink in a floor the bore leans to, or in a tube whose foot the fill does not
+  reach) the bore is refused `BoreNotCarried`; those that were built before were wrong (0.055044 too much at 3.2).
+- **The shape** (Brett, D160 `cover`): the fill goes over what of the tube is lower than it, also over a part of the ring
+  alone; what stands higher stays; the bore is open. For the tube above: 142.901558 at 2.75, 170.126820 at 3,
+  181.684682 at 3.1, 193.624201 at 3.2, 231.732567 at 3.5, 302.871797 at 4, by two integrals (chords along the axis;
+  level slices in closed form).
+- **Measured** in 23 bodies (tube walls thin and thick, leans -45 to 60 degrees, blind and through bores, a counterbore), chamfers 0.5 to 4 and rounds 1 to 5,
+  Sample and Prove, and Sample on NURBS round walls: all right and clean under the full check, but for four rows, below.
+  Before PF8695 nearly all are refused (`Consumed`, `TooLarge`).
+- **Open.** On NURBS round walls, where the contact line crosses the wall's mouth and the tube's foot is out of reach, the
+  Boolean refuses the prism (`Kept`, `Unsupported`), four rows of the table; built wrong before. A tube grown together with the
+  wall is refused (`Consumed`, `TooLarge`), as before.
+- **An application that carries the floor on as a slab** and cuts the result back closes the bore's lower mouth by that slab, so the
+  bore has a mouth in the wall alone and goes along the wall's normal, PF7800's law. Rebuilt from plain values that gives 168.866211 at 3 and 300.873780 at 4,
+  and the reported volumes at 3.1, 3.2 and 3.5 too, to the last digit. The direct call builds, so that route is not needed here.
+- pin (d917cbe37f): refuses the tube and the bore alone at chamfers 1, 2, 2.75, 3, 3.1, 3.2, 3.5, 4 and rounds 2 and 3. Nothing to port.
+- **A boss with more than one foot** (t2, 1304C). The walk over a boss's faces was thrown away whole where it came to the support
+  again, so a tube tied to the floor at a second foot gave no mouth and the bore was closed in part (194.266037 for 194.210993 at 3.2, clean). A
+  walk that only looks (`Walk::Look`) ends at the support's other inner loops; one that takes faces off the body (`Walk::Own`) is as before. A boss
+  that is still not told (it runs over the floor's edge into the part) gives no mouth and says so: a cut elsewhere on the same walls, or on walls not told from
+  them, that does not lie beside the bore seen along it is then a possible partner, and the bore is refused `BoreNotCarried` (`hidden_mouth`). Where there is none, as beside
+  a boss that has nothing to do with the bore, the blend is built as before.
+- Tests: scx-blend `tube_at_mouth.rs` (11). sampled: none new. retries: none.
+- slow-downs: for each cut under a concave fill, the bends of the feet on the edge's other face and a walk over each boss's faces, and beside a boss that is not told a look at every loop of the body (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
 ## PF8987 as built (2026-12-25): balls bounded by points alone, and a face turned with its shell (PR #497, scx#417 steps 3 and 4)
 
 - **Points.** A `VERTEX_LOOP` off the poles is where something touches the face, and is kept as a loop of its own (PF8777). The PR left such points out,
@@ -168963,49 +169049,6 @@ finding, and Prove refused it, its sign undecided. Up to 100 mm it was refused a
 - The pin leaves the lens out at 1e-5 (docs/12, `parallel-cylinders-zone-overlap-two-lumps`): 0 of the 432 right. No pin function was ported.
 - Sampled: none. Retries: none.
 
-## PF8899 as built (12-25): a bore with a mouth in a tube's end is one bore across the corner too
-
-- **The fault.** An upright bore of 0.25 at 1 from the edge goes up through a tube (radius 0.5, 0.2 high) and
-  into a wall leaning 1 in 3. PF8695 keeps the tube under the fill and opens the bore from the tube's end, and PF8843
-  looked for a bore's other mouth in the edge's two faces alone. The tube's end is neither, so the wall's
-  mouth found no partner and was carried along the wall's normal, through fill beside the bore: 0.015406 lost at a chamfer of 3,
-  0.582783 at 4, up to 3.207184 with a bore of 0.45, with a clean full check. Where the fill reaches the wall's
-  mouth and not the tube's foot the bore stayed closed in part, 0.055044 too much at 3.2 (before PF8695 too).
-- **The rule.** The other mouth is looked for in the edge's other face, as in PF8843, and where that has none by the bore's own walls
-  (`opposite`): a convex edge, anywhere in the body, on a face that is one surface with one of them, ahead of the mouth and on the bore's line, whose
-  other face looks back at the mouth. Which boss holds it, on how many feet, or whether its foot is in the floor's outer outline is not
-  asked. A whole mouth proved one outline with this one is the partner; an edge on a mouth that is not told refuses the bore `BoreNotCarried`, unless its
-  walls stand square on the face, where both laws agree. A bore that goes away from the edge's other faces does not cross the corner and is not
-  looked for: a post on its line changes nothing.
-  So a tube on the floor, on the wall or on each, a stepped tube, and a bore that leans in its tube go along the bore's axis.
-- **A counterbore** square to the floor goes on up as wide as it is and opens the bore's mouth in the wall (`open_into_others`, PF8696's rule, now
-  also for a bore whose other mouth is no kept cut's, along that prism's line only).
-- **A countersink** round the mouth, in the floor or in a tube's end, is a mouth that is not told. Where its rim's prism runs along the bore it opens the
-  bore's mouth in the wall the same way, as wide as the rim. Where no prism does (a countersink in a floor the bore leans to, or in a tube whose foot the fill does not
-  reach) the bore is refused `BoreNotCarried`; those that were built before were wrong (0.055044 too much at 3.2).
-- **The shape** (Brett, D160 `cover`): the fill goes over what of the tube is lower than it, also over a part of the ring
-  alone; what stands higher stays; the bore is open. For the tube above: 142.901558 at 2.75, 170.126820 at 3,
-  181.684682 at 3.1, 193.624201 at 3.2, 231.732567 at 3.5, 302.871797 at 4, by two integrals (chords along the axis;
-  level slices in closed form).
-- **Measured** in 23 bodies (tube walls thin and thick, leans -45 to 60 degrees, blind and through bores, a counterbore), chamfers 0.5 to 4 and rounds 1 to 5,
-  Sample and Prove, and Sample on NURBS round walls: all right and clean under the full check, but for four rows, below.
-  Before PF8695 nearly all are refused (`Consumed`, `TooLarge`).
-- **Open.** On NURBS round walls, where the contact line crosses the wall's mouth and the tube's foot is out of reach, the
-  Boolean refuses the prism (`Kept`, `Unsupported`), four rows of the table; built wrong before. A tube grown together with the
-  wall is refused (`Consumed`, `TooLarge`), as before.
-- **An application that carries the floor on as a slab** and cuts the result back closes the bore's lower mouth by that slab, so the
-  bore has a mouth in the wall alone and goes along the wall's normal, PF7800's law. Rebuilt from plain values that gives 168.866211 at 3 and 300.873780 at 4,
-  and the reported volumes at 3.1, 3.2 and 3.5 too, to the last digit. The direct call builds, so that route is not needed here.
-- pin (d917cbe37f): refuses the tube and the bore alone at chamfers 1, 2, 2.75, 3, 3.1, 3.2, 3.5, 4 and rounds 2 and 3. Nothing to port.
-- **A boss with more than one foot** (t2, 1304C). The walk over a boss's faces was thrown away whole where it came to the support
-  again, so a tube tied to the floor at a second foot gave no mouth and the bore was closed in part (194.266037 for 194.210993 at 3.2, clean). A
-  walk that only looks (`Walk::Look`) ends at the support's other inner loops; one that takes faces off the body (`Walk::Own`) is as before. A boss
-  that is still not told (it runs over the floor's edge into the part) gives no mouth and says so: a cut elsewhere on the same walls, or on walls not told from
-  them, that does not lie beside the bore seen along it is then a possible partner, and the bore is refused `BoreNotCarried` (`hidden_mouth`). Where there is none, as beside
-  a boss that has nothing to do with the bore, the blend is built as before.
-- Tests: scx-blend `tube_at_mouth.rs` (11). sampled: none new. retries: none.
-- slow-downs: for each cut under a concave fill, the bends of the feet on the edge's other face and a walk over each boss's faces, and beside a boss that is not told a look at every loop of the body (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
-
 ## PF9323 as built (12-25): a piece on one face of the other operand is no strip with a second
 
 - A round of a bar's top rim (r 12) whose contact circle ends 0.1 inside the far side of a boss: boss 7 at 0.5 off the axis under a round of 4.6, boss 10 at 0.5 under 1.6. The boss hangs over the round by a slit up to 1.1e-3 and 3.1e-3
@@ -169611,3 +169654,45 @@ Measured on main, on a tube with one corner 100 high on the last spans, the othe
 - The pocket left is the original faces' within the test's bound, at 1e-6 and 1e-12 under the depth, at it, and 1e-9 and 1e-6 over, 8 faces, Full clean in both modes.
 - pin: on the original faces it builds the slot at 0.2 (30410.1950271, 13 faces; row PF4220's probe). It was not asked on nets.
 - Tests: scx-surface `station::tests::a_section_a_rounding_off_a_knot_line_reads_as_on_one_span` and `a_section_across_spans_narrow_in_the_parameter_has_its_own_length`, `station::cover::tests`, and scx-plastic `emboss_slot_chamfer::a_chamfer_as_deep_as_the_wrapped_slot_on_nets_uses_its_walls_up`.
+## PF9116 as built (12-25): the representations of a STEP file that are one shape are found once (PR #536)
+
+By maxwxyz (#536); the counting beside alternatives and the limit said once are ours.
+
+- `products::related::Related` forms the groups of representations joined by a relationship without a transformation, in one pass and before the walk. `Walk::closure`, a search at every use, is gone; `external.rs` and `shapes.rs` use the same groups and links.
+- The links are those the walk followed before: none with a transformation, and none that places an occurrence.
+- The order in which a mapped item's shape is walked is that of the search from the representation it maps (`Copies::search`), as before. The search is made once for each start. The representations of a part and the place of an occurrence are made once too.
+- Beside alternatives (PF8670) a way from one representation of a shape to another can lead through other shapes, and a search over all of them is long where a file has many. `Copies` finds in one pass the shapes that no such way leads back into, and those are searched by their own relationships, in the same order. This holds wherever the relationships between shapes have no loop through the shape.
+- The rest are searched as before, up to 10,000,000 relationships for a file (`MAX_SEARCHED`). Past that the order found so far is kept, from the representation mapped on, and what is left follows in the order of the file. All of it is placed.
+- The order can change a placement where two representations of a shape list one body or mapped item in different units: the first counts (`Duplicates`). Past the limit a search goes on, for as many relationships again, until each of these has its first listing. Where that does not suffice either, `ImportWarning::ListingsNotCompared` says so, once for a file.
+- A mesh is placed for each unit it is listed in, and units within `SAME_UNIT` are one. That is not transitive: of three, the first and the last can be two while the one between is one with either, so the order decides whether one or two are placed. The units of the mapped items on the way to a mesh count likewise. Where two units of a listing are so close, the second search goes on until one listing at most is left, which is then the last. If it cannot, `ImportWarning::MeshUnitsNotCompared` says so, once for a file.
+- `MAX_LOOKED_AT` was said again by each level of mapped items that was open when it was met. It is said once.
+- Tests: scx-step `products::related::tests`, eleven.
+
+### PF9315 as built (12-25)
+
+**A run is not traced again to a side of a wall's continued domain.** A rail that runs out at an open end short of its crossing is owed it further on, and the run is traced again from its start with a longer reach, at most three times (`trace::ran_on_out`, row `PT10b`).
+Since PF8817 a held chamfer that runs on along its walls ends at the latest where the walls, continued, meet no farther. With a rail still on its face there every longer reach gave the same run to the same end: four whole traces for one refusal (`trace_spine_off_wall`).
+
+- The curve the walls go on meeting in now says whether it ended at a side of a bounded wall's continued domain (`rib_march::Onward::Runs`, `Pair::steps_out`): the last step refused holds once the domains are let go, and comes out past
+  a side that has no period. That is an exit of this march. `ran_on_out` stops where every end it would ask on, or has asked on, came to such a side no farther off than asked. It asks on as before where the steps ran down for any other reason (a turn too tight for the step, a correction or a span that does not
+  hold): another length takes other steps and may get past. So it does where a closing extension holds the longer run short of the side, and where a net with its period could be unrolled for it.
+- Which condition saves the rod's traces: the domain's side, at both ends, at 0.055 and 0.08. The march's length is the same in the first repeat too (6.6 and 1.2 for the 0.32 and 0.42 asked), but the inputs are not: a run asked on
+  carries its supports farther (`runout::REACH`). Equal inputs are therefore no rule here.
+- Until its review the march's step alone decided. A cylinder of 19 tolerances cut square, asked for 42 tolerances, stops after 1.3 with its step halved away, and asked for 46 goes on to 15.3: that was read as an end.
+- The rod (r 1) with a leaning boss (r 0.49) and a round of 0.1, the arc of its end chamfered, Sample; thousand million instructions, the body's own 1.5 in each, read on 9ca028b8aa:
+
+| size | before PF8817 | main | now | answer |
+|---|---|---|---|---|
+| 0.0447 | 32.4 | 63.4 | 63.4 | built |
+| 0.05 | 35.3 | 75.0 | 75.1 | built |
+| 0.0541 | not measured | 144.0 | 38.0 | refused |
+| 0.055 | 42.7 (built) | 145.0 | 38.0 | refused |
+| 0.06 | 43.6 (built) | 152.9 | 40.0 | refused |
+| 0.08 | 52.8 (built) | 182.7 | 47.9 | refused |
+
+- Sizes 0.01 to 0.0539 give main's volumes to the last of 12 digits, 0.0541 to 0.5 main's refusals.
+- What builds still costs about twice what it did before PF8817: its traces take more stations over a shorter
+  way. At 0.0447 the first takes 966 from -0.151 to 0.257 of the arc's parameter for 587 from -0.166 to 0.272, the last 1259 from -0.158 to 0.264 for 521 from -0.181 to 0.287.
+  Why the steps are shorter was not looked into, and nothing here changes it.
+- pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
+- Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).

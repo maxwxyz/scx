@@ -1068,14 +1068,22 @@ pub struct Import {
     pub layers: Vec<Built>,
     /// Those that were not.
     pub layers_unbuilt: Vec<Unbuilt>,
+    /// The bodies of the file's construction geometry ([`Imported::construction`]) that were
+    /// built, in the read's order. They are no bodies of a part.
+    pub construction: Vec<Built>,
+    /// Those that were not.
+    pub construction_unbuilt: Vec<Unbuilt>,
 }
 
 impl Import {
-    /// Every body built, those of the layers in their places among the others: what
-    /// [`Import::built`] was when these were bodies too, for a caller that kept places in it.
+    /// Every body built, those of the layers and of the construction geometry in their places
+    /// among the others: what [`Import::built`] was when these were bodies too, for a caller that
+    /// kept places in it. PMI on a construction surface is carried onto it by giving
+    /// [`on_bodies`](crate::pmi::on_bodies) these.
     #[must_use]
     pub fn all_built(&self) -> Vec<&Built> {
-        let mut all: Vec<&Built> = self.built.iter().chain(&self.layers).collect();
+        let all = self.built.iter().chain(&self.layers);
+        let mut all: Vec<&Built> = all.chain(&self.construction).collect();
         all.sort_by_key(|b| b.number);
         all
     }
