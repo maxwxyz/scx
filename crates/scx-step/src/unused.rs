@@ -278,6 +278,19 @@ pub(crate) fn warnings(
     out
 }
 
+/// What the kinds of a record say of it to those that refer to it.
+#[derive(Clone, Copy, Debug)]
+struct Traits {
+    /// The group of [`GROUPS`] it stands in ([`Kinds::of_table`]).
+    group: Option<usize>,
+    /// [`Kinds::holds`].
+    holds: bool,
+    /// Whether a tessellated item that refers to it holds it, rather than names it.
+    in_mesh: bool,
+    /// Whether it is a document.
+    document: bool,
+}
+
 /// What tells whether a record of a file is used.
 struct Kinds<'a> {
     ex: &'a Exchange,
@@ -300,6 +313,12 @@ struct Kinds<'a> {
     read: BTreeSet<u64>,
     /// The laminate tables that are read, their layers and what gives those.
     layers: BTreeSet<u64>,
+    /// The [`Traits`] of the records a reference was followed to, by entity id. A record many
+    /// others refer to has its names, of any length and number, read once.
+    traits: HashMap<u64, Traits, FixedState>,
+    /// How often [`Self::traits`] had to read the names.
+    #[cfg(test)]
+    classified: usize,
 }
 
 impl<'a> Kinds<'a> {
@@ -327,6 +346,9 @@ impl<'a> Kinds<'a> {
             mapped: BTreeSet::new(),
             read: standard_documents(ex),
             layers: BTreeSet::new(),
+            traits: HashMap::with_hasher(FixedState),
+            #[cfg(test)]
+            classified: 0,
         };
         kinds.place();
         kinds
@@ -340,7 +362,8 @@ impl<'a> Kinds<'a> {
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
         let mut properties = false;
-        for (id, e) in self.ex.instances() {
+        let ex = self.ex;
+        for (id, e) in ex.instances() {
             properties |= e.has("GENERAL_PROPERTY");
             if self.names_documents(e) {
                 self.read.insert(id);
@@ -390,14 +413,14 @@ impl<'a> Kinds<'a> {
     }
 
     /// Whether `e` gives an identifier to documents and to nothing else.
-    fn names_documents(&self, e: &Instance) -> bool {
+    fn names_documents(&mut self, e: &Instance) -> bool {
         let Some(own) = IDENTIFIERS.iter().find_map(|k| e.record(k)) else {
             return false;
         };
         let items = own.last().and_then(Param::as_list).unwrap_or(&[]);
         let document = |p: &Param| {
-            let item = p.as_ref_id().and_then(|id| self.ex.get(id));
-            item.is_some_and(|e| external::document(e).is_some())
+            let item = p.as_ref_id().and_then(|id| self.traits(id));
+            item.is_some_and(|t| t.document)
         };
         !items.is_empty() && items.iter().all(document)
     }
@@ -437,6 +460,35 @@ impl<'a> Kinds<'a> {
         })
     }
 
+    /// The [`Traits`] of `#id`, worked out at the first reference to it.
+    fn traits(&mut self, id: u64) -> Option<Traits> {
+        if let Some(known) = self.traits.get(&id) {
+            return Some(*known);
+        }
+        let traits = self.classify(self.ex.get(id)?);
+        #[cfg(test)]
+        {
+            self.classified += 1;
+        }
+        self.traits.insert(id, traits);
+        Some(traits)
+    }
+
+    /// The [`Traits`] of `e`, by reading its names.
+    fn classify(&self, e: &Instance) -> Traits {
+        let in_mesh = |r: &Record| {
+            tessellated::is_name(&r.name)
+                || r.name == "COORDINATES_LIST"
+                || r.name.contains("PLACEMENT")
+        };
+        Traits {
+            group: self.of_table(e.records()),
+            holds: self.holds(e),
+            in_mesh: e.records().iter().any(in_mesh),
+            document: external::document(e).is_some(),
+        }
+    }
+
     /// The one group whose records an instance of `records` holds, where it only says something
     /// about others.
     fn only_own(&self, records: &[Record]) -> Option<usize> {
@@ -464,7 +516,7 @@ impl<'a> Kinds<'a> {
     /// through it, as a face listed so holds its plane; a set that names a body's face does not
     /// hold the plane of it that is listed as construction geometry.
     fn held(
-        &self,
+        &mut self,
         unused: &[(u64, Group<'a>)],
         used: &HashSet<u64, FixedState>,
     ) -> HashMap<u64, bool, FixedState> {
@@ -479,7 +531,7 @@ impl<'a> Kinds<'a> {
 
     /// What the bodies `taken` are made of, where the file lists geometry by itself that may be
     /// among it.
-    fn used(&self, taken: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
+    fn used(&mut self, taken: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
         let mut used = HashSet::with_hasher(FixedState);
         if !self.placed.is_empty() {
             let (held, _) = self.walk(taken.iter().map(|id| (*id, true)), &used);
@@ -494,7 +546,7 @@ impl<'a> Kinds<'a> {
     /// record held is that of the starts that hold it, `true` where they differ: a record is
     /// gone down from twice at most.
     fn walk(
-        &self,
+        &mut self,
         starts: impl Iterator<Item = (u64, bool)>,
         used: &HashSet<u64, FixedState>,
     ) -> (HashMap<u64, bool, FixedState>, Vec<(u64, bool)>) {
@@ -514,25 +566,20 @@ impl<'a> Kinds<'a> {
                 // the exact shape it names is the one it stands for (`geometric_link`).
                 let mesh = records.iter().any(|r| tessellated::is_name(&r.name));
                 let own = self.only_own(records);
-                let inside = |r: &Record| {
-                    !mesh
-                        || tessellated::is_name(&r.name)
-                        || r.name == "COORDINATES_LIST"
-                        || r.name.contains("PLACEMENT")
-                };
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
-                    let holds = |e: &Instance| {
-                        own.is_none_or(|g| self.of_table(e.records()) == Some(g))
-                            && e.records().iter().any(inside)
-                            && (self.placed.contains_key(&r)
-                                || self.mapped.contains(&r)
-                                || self.holds(e))
-                    };
                     let stops = !through
                         && used.contains(&r)
                         && self.placed.get(&r) != Some(&Group::Construction);
                     let done = held.get(&r).is_some_and(|before| *before || !through);
-                    if !stops && !done && !outside.contains(&r) && self.ex.get(r).is_some_and(holds)
+                    if stops || done || outside.contains(&r) {
+                        continue;
+                    }
+                    let Some(t) = self.traits(r) else {
+                        continue;
+                    };
+                    if own.is_none_or(|g| t.group == Some(g))
+                        && (!mesh || t.in_mesh)
+                        && (t.holds || self.placed.contains_key(&r) || self.mapped.contains(&r))
                     {
                         held.insert(r, through);
                         open.push(r);
@@ -582,6 +629,51 @@ fn refs(p: &Param) -> impl Iterator<Item = u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A record that many others refer to has its names read once, whatever stands there: an
+    /// unknown kind of a long name, a record of many types, a document. It is still reported.
+    #[test]
+    fn a_shared_record_is_classified_once() {
+        const SHARING: u64 = 200;
+        let long = format!("ODD_{}", "X".repeat(5000));
+        let types: Vec<_> = (0..64).map(|k| format!("ODD_TYPE_{k}('')")).collect();
+        let types = types.concat();
+        let mut text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA((''));\nENDSEC;\nDATA;\n\
+             #1={long}('');\n#2=({types});\n#3=DOCUMENT_FILE('','','',$,'',$);\n\
+             #4=EFFECTIVITY('');\n"
+        );
+        for k in 0..SHARING {
+            let (a, b, c) = (100 + k, 1000 + k, 2000 + k);
+            text.extend([
+                format!("#{a}=APPLIED_EFFECTIVITY_ASSIGNMENT(#4,(#1,#2,#1));\n"),
+                format!("#{b}=APPLIED_GROUP_ASSIGNMENT($,(#1,#2,#3));\n"),
+                format!("#{c}=APPLIED_IDENTIFICATION_ASSIGNMENT('',$,(#3,#2));\n"),
+            ]);
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let none = BTreeSet::new();
+        let mut kinds = Kinds::new(&ex);
+        let unused: Vec<_> = ex
+            .in_id_order()
+            .iter()
+            .filter_map(|(id, e)| Some((id, kinds.group(id, e, &none)?)))
+            .collect();
+        let used = kinds.used(&none);
+        let held = kinds.held(&unused, &used);
+        // The effectivity is of the assignments' own group; the others are of none of theirs.
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), [4]);
+        assert_eq!(kinds.classified, 4);
+        let said = warnings(&ex, &none, core::iter::empty(), &none, BTreeSet::new());
+        let kind = |name: &str| ImportWarning::Unused {
+            what: name.to_owned(),
+            count: 1,
+            first: if name == long { 1 } else { 2 },
+        };
+        assert!(said.contains(&kind(&long)) && said.contains(&kind("ODD_TYPE_0")));
+    }
 
     /// Every known kind whose name ends as a curve's or a surface's is one of [`CURVES`] or
     /// [`SURFACES`], but for the points, the style and the curve on a surface that end so too.

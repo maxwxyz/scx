@@ -162285,8 +162285,8 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
 
 - `scx_p21::short_names` holds the 2,407 pairs of ISO's list; `text.rs` had 36. solidcore has carried the same 2,407 pairs since
   its #36579 (`step/short_names.rs`); compared entry by entry, the two tables are equal. Source and limits: the module's header
-  and research 74 §23.8. The list states no terms of its own, and ISO has not been asked: the table is a file of its own so that it can
-  be taken out alone if ISO objects (Brett, D154: take).
+  and research 74 §23.8. The list states no terms of its own, and ISO has not been asked: the table is a file of its own so that
+  the pairs of short and long names can be taken out alone if ISO objects (Brett, D154: take). That holds for the pairs only: the long names stand in other files too (PF9434 as built).
 - Beyond solidcore: `write` refuses an entity given by its short name (`Unwritable::ShortName`), which would read back under the long one.
 - Tests: `scx-step` `short_names` (a block, the block in metres and a cylinder with every name short, nine names one at a time, and a
   block read from short names and written again), `scx-p21` `round_trip` and the table's own.
@@ -167197,8 +167197,12 @@ Not a port: scx's own, by maxwxyz, on PF8559.
 - **Ours, content that was still silent:** an identifier given to anything but documents (`APPLIED_IDENTIFICATION_ASSIGNMENT`, `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT`, `SAME_AS_EXTERNAL_ITEM_ASSIGNMENT`: a customer's part number stands in the link itself), a date without a time (`APPLIED_DATE_ASSIGNMENT`),
   a `CHARACTERIZED_LOCATION_OBJECT`, and a `HYBRID_BREP_SHAPE_REPRESENTATION` with its assignments, whose other surfaces nothing reads and which main names.
 - `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it (PF9412 moves it to `KNOWN`).
-- Silent on purpose and worth knowing: a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts, a property without a `GENERAL_PROPERTY`, points and placements a shape representation lists.
-- Cost: linear. 100,000 records in a chain, a ring or a star take up to about twice main's instructions for the whole read (1,680M for 829M at worst, the ring), as grouped records are walked and unknown ones were not.
-- The entity names stand here too now, besides `short_names.rs` (D154).
+- **Open gaps (#561, #427): a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts and a property without a `GENERAL_PROPERTY` are still silent.** Points and placements a shape representation lists are silent on purpose.
+- Cost: linear. 100,000 records in a chain, a ring or a star take up to about twice main's instructions for the whole read (1,727M for 829M at worst, the ring), as grouped records are walked and unknown ones were not.
+- **A record many others refer to has its names read once** (`Kinds::traits`): each reference to one outside the group read them again, an unknown name of any length or a record of up to 64 types (t2 1310A). `a_shared_record_is_classified_once` counts it. 100,000 records on one of 20,000 letters: 1,065M instructions, 8,385M before; 100,000 tessellated sets on it: 1,263M, 11,824M before and 11,731M on main.
+- An entity name of more than 100 letters is shortened in the warning's text, with its length and the first record; `ImportWarning::Unused::what` has it in full, and two such names stay two entries.
+- `PRESENTATION_STYLE_BY_CONTEXT` is in "textures and other styles": its colour is read, but as the item's for every context, so where it applies is lost.
+- **The names (D154).** Provenance: ISO's list of short names (`short_names.rs`), and the author's list of the four editions, compared with the published schemas. The full list stands in `crates/scx-p21/src/short_names.rs`, `crates/scx-step/tests/data/ap242_entity_names.txt` and
+  `crates/scx-step/src/unused/kinds.rs`. A new edition changes the three together, and if ISO objects all three are concerned.
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-step` `unused` and the tests in `unused/kinds.rs`.

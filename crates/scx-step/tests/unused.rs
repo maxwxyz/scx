@@ -1177,6 +1177,54 @@ fn the_look_of_one_placement_is_reported() {
     );
 }
 
+/// A style for one context alone: its colour is read as the item's, for every context, so the
+/// context is said to be left out. The same style without one is read whole.
+#[test]
+fn a_style_for_one_context_is_reported() {
+    let style = |assignment: &str| {
+        format!(
+            "#30=COLOUR_RGB('',1.,0.,0.);
+#31=FILL_AREA_STYLE_COLOUR('',#30);
+#32=FILL_AREA_STYLE('',(#31));
+#33=SURFACE_STYLE_FILL_AREA(#32);
+#34=SURFACE_SIDE_STYLE('',(#33));
+#35=SURFACE_STYLE_USAGE(.BOTH.,#34);
+#36={assignment};
+#37=STYLED_ITEM('',(#36),#18);"
+        )
+    };
+    let by_context = style("PRESENTATION_STYLE_BY_CONTEXT((#35),#20)");
+    assert_eq!(
+        groups(&report(&part("#18", &by_context))),
+        [("textures and other styles", 1, 36)]
+    );
+    let plain = style("PRESENTATION_STYLE_ASSIGNMENT((#35))");
+    assert_eq!(groups(&report(&part("#18", &plain))), []);
+}
+
+/// A very long entity name is shortened in the text, with its length and first record, and stays
+/// whole in the report: two of one beginning are two entries, of two texts.
+#[test]
+fn a_very_long_name_is_shortened_in_the_text_alone() {
+    let [a, b] = ["A", "B"].map(|end| format!("ODD_{}{end}", "X".repeat(5000)));
+    let records = format!("#30={a}('');\n#31={b}('');\n#32={b}('');");
+    let report = report(&part("#18", &records));
+    assert_eq!(groups(&report), [(&*a, 1, 30), (&*b, 2, 31)]);
+    let said = |id: &str| {
+        let texts = report.warnings.iter().map(ToString::to_string);
+        texts.filter(|t| t.ends_with(id)).collect::<Vec<_>>()
+    };
+    let short = format!("ODD_{}", "X".repeat(96));
+    for (count, id) in [(1, 30), (2, 31)] {
+        assert_eq!(
+            said(&format!("#{id}")),
+            [format!(
+                "not used: {short}... (a name of 5005 letters), {count} record(s), first #{id}"
+            )]
+        );
+    }
+}
+
 /// Records that refer to one another in a ring, or to themselves, are still reported.
 #[test]
 fn a_ring_of_records_is_reported() {
