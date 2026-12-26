@@ -1454,10 +1454,10 @@ fn sizes_at(
 
 /// The one size of `asks` where their blends meet only at mitres (the pin's `at_limit_apart`):
 /// all circular rounds of one radius or all equal chamfers of one setback, every asked edge
-/// straight, or one of `arched`, and convex, and each of its ends a vertex of three edges, two of them asked, the
-/// third convex too. At an inside corner of the face (a plus's) a blend alone ends at the
-/// corner, where the blends together go on to meet: the intersection would keep the wedge
-/// between.
+/// straight, or one of `arched`, and convex, and each of its ends a vertex of three edges, two
+/// of them asked, the third convex too. At an inside corner of the face (a plus's) a blend alone
+/// ends at the corner, where the blends together go on to meet: the intersection would keep the
+/// wedge between.
 fn mitred(
     body: &Brep,
     asks: &[BlendAsk],
