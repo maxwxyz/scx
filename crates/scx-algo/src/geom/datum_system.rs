@@ -78,14 +78,16 @@
 //! These are the decisions of [`super::datum`], made with [`Tolerances`], and there is no fixed
 //! angle: what the tolerance takes as not parallel is not refused as parallel later. A tilt is
 //! read from the directions as they are given, or from the exact way between two points, never from
-//! an axis of the frame, and over the [`extent`](super::datum::extent) of the given points of the references up to the one being seated: of
-//! the two of them that are farthest apart, so that turning the whole list changes no decision
-//! but by rounding. The box round three points would change with the turn. [`three_planes`] keeps
-//! that box, whose diagonal is at most √3 times as long, so right at the tolerance it can find a
-//! point for three planes whose third is refused here.
+//! an axis of the frame, and over the [`extent`](super::datum::extent) of the given points of the
+//! references up to the one being seated: of the two of them that are farthest apart, so that
+//! turning the whole list changes no decision but by rounding. The box round three points would
+//! change with the turn. [`three_planes`] keeps that box, whose diagonal is at most √3 times as
+//! long, so right at the tolerance it can find a point for three planes whose third is refused
+//! here.
 //!
-//! Every size is compared in exact sums, whose exponents have no end, and not in `f64`: a list and
-//! its tolerances in a very small or a very large unit of length give the same system.
+//! A length is rounded in its last digits, as any square root is. The products and sums it is
+//! compared in are exact, and none is too small or too large for them as for `f64`: a list and its
+//! tolerances in a very small or a very large unit of length give the same system.
 //!
 //! An axis that leans off square to a plane by more than the tolerance over that extent is not
 //! square to it: the two leave nothing free, not the turn about the normal. The model's size must
@@ -525,9 +527,10 @@ pub fn datum_system(
     })
 }
 
-/// The extent a tilt between the references of `list` is read over: the largest [`extent`](super::datum::extent) of the
-/// given points of any two of them, which stays the same but for rounding when they are turned
-/// together. In exact sums, since `extent` squares the distance, which `f64` may not hold.
+/// The extent a tilt between the references of `list` is read over: the largest
+/// [`extent`](super::datum::extent) of the given points of any two of them, which stays the same
+/// but for rounding when they are turned together. Not by that function, since it squares the
+/// distance, which `f64` may not hold.
 fn widest(list: &[Given], tol: &Tolerances) -> Expansion {
     let pairs = list
         .iter()
@@ -545,8 +548,8 @@ struct Over {
 }
 
 impl Over {
-    /// Whether a tilt of this sine is none by the tolerance, as [`tilt_within`](super::datum::tilt_within) reads it but in
-    /// exact sums; with a linear tolerance of 0 only a tilt of exactly 0 is. One past it that is
+    /// Whether a tilt of this sine is none by the tolerance, as
+    /// [`tilt_within`](super::datum::tilt_within) reads it, but with the products exact; with a linear tolerance of 0 only a tilt of exactly 0 is. One past it that is
     /// no more than the rounding of the two directions is not known: the points are given too far
     /// apart.
     fn is_none(&self, sine: &Share) -> DatumResult<bool> {

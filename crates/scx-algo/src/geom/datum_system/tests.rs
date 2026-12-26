@@ -998,3 +998,30 @@ fn sizes_at_the_ends_of_the_range_are_compared_as_they_are() {
     let got = datum_system(&list, &tolerances(least, 2.0 * least)).expect("a system");
     assert_eq!(got.left, Motions::NONE);
 }
+
+/// How far the rounding of a plane's lean of 2^-k may move the plane under a far point, against
+/// the tolerance, where that rounding is itself too small for `f64`: from k = 1024 on.
+#[test]
+fn the_rounding_of_a_small_lean_is_not_lost() {
+    let lost = Err(DatumSystemError::Reference {
+        reference: 0,
+        cause: DatumError::PlaceLost,
+    });
+    let tol = tolerances(fmath::powi(2.0, -1002), 1.0);
+    let get = |k: i32, far: i32| {
+        let lean = f64::from_bits(1 << (1074 - k));
+        let list = [
+            plane(Point3::ORIGIN, v(lean, 0.0, 1.0)),
+            point(fmath::powi(2.0, far), 0.0, 0.0),
+        ];
+        datum_system(&list, &tol).map(|got| got.left)
+    };
+    let turn = Ok(Motions::of(&[Motion::Turn(Axis::Z)]));
+    for k in [1023, 1024, 1030] {
+        // the lean's last digits, 2^-51 of it, are 2^-1001 there: twice the tolerance
+        assert_eq!(get(k, k - 950), lost, "{k}");
+    }
+    // the least number as a lean may be off by half of itself, and not by 2^-51 of it
+    assert_eq!(get(1074, 100), lost);
+    assert_eq!(get(1074, 60), turn);
+}

@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Where the references of a datum system meet, exactly: points as quotients of exact sums
 //! ([`Expansion`]), so a reference given by a far point loses nothing to the subtraction of that
-//! point. Sizes are compared in the same sums, whose exponents have no end: no square, product or
-//! sum of lengths is too small or too large for them.
+//! point. The products and sums that compare sizes are exact too, and their exponents have no end:
+//! none is too small or too large for them. A length is not exact: it is a square root taken in
+//! `f64`, of a way scaled to about 1 ([`Way::length`]), so it is rounded in its last digits.
 // perf: exact sums cost some 130,000 instructions for a system of references along simple
 // directions, about a million on average for slanted ones and some millions where the numbers are
 // of any size; sums in `f64` took under 10,000. A list is worked out once and read many times.
@@ -12,8 +13,11 @@ use scx_num::math::Point3;
 use scx_num::vector3d::{UnitVec3, Vec3};
 
 /// The most a unit direction read from `f64` is off in each part, relative: its length and its
-/// quotient are each rounded.
+/// quotient are each rounded. A part below the normal numbers is off by up to [`LEAST`] beside.
 const DIRECTION_ROUNDING: f64 = 2.0 * f64::EPSILON;
+
+/// The least number above 0.
+const LEAST: f64 = f64::from_bits(1);
 
 /// A direction of any length but 0, exactly.
 #[derive(Clone, Debug)]
@@ -71,7 +75,8 @@ impl Way {
         Some(unit)
     }
 
-    /// Its length: 0 only for one of length 0, and rounded in its digits alone.
+    /// Its length, 0 only for one of length 0: rounded in `f64` as that of the way over its
+    /// [`Way::size`], and multiplied by that size exactly.
     pub(super) fn length(&self) -> Expansion {
         let size = self.size();
         // between 1/√3 and 1, or 0
@@ -243,8 +248,10 @@ impl Place {
         let mut off = Expansion::of(0.0);
         for (way, d) in way.0.iter().zip(direction.to_array()) {
             if d != 0.0 && d.abs() != 1.0 {
-                let by = if is_normal { d.abs() } else { 1.0 } * DIRECTION_ROUNDING;
-                off = off.add(&magnitude(way).mul(&Expansion::of(by)));
+                // multiplied exactly: in `f64` the product of a small part may be 0
+                let part = Expansion::of(if is_normal { d.abs() } else { 1.0 });
+                let by = part.mul(&Expansion::of(DIRECTION_ROUNDING));
+                off = off.add(&magnitude(way).mul(&by.add(&Expansion::of(LEAST))));
             }
         }
         exceeds(&off, &magnitude(&over).mul(linear))
