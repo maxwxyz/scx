@@ -12,14 +12,16 @@ use scx_p21::exchange::Param;
 
 use super::assembly::{self, Placed};
 use super::items::{self, Aspects, Group};
+use super::meshes::{self, Meshes};
 use super::outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sum, Totals,
-    Unchecked, Unread, Walk, apart, figure, is_definition, judged, judged_of_part, near,
-    properties, scalar, shape_of, solid, totals,
+    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Sum,
+    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, judged, judged_box,
+    judged_of_part, properties, scalar, shape_of, solid, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
+use crate::tessellated::ImportedMesh;
 
 /// What the caller built from a file, for [`compare`].
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +36,8 @@ pub struct Found<'a> {
     boxes: Option<&'a BTreeMap<usize, Extent3d>>,
     /// The areas of faces and lengths of edges.
     sizes: Option<&'a BTreeMap<u64, f64>>,
+    /// The meshes read.
+    meshes: Option<&'a [ImportedMesh]>,
     limits: Limits,
 }
 
@@ -48,6 +52,7 @@ impl<'a> Found<'a> {
             tree: None,
             boxes: None,
             sizes: None,
+            meshes: None,
             limits: Limits::PRACTICE,
         }
     }
@@ -80,6 +85,15 @@ impl<'a> Found<'a> {
         self
     }
 
+    /// And the meshes read from the file's tessellated shapes
+    /// ([`Import::meshes`](crate::Import::meshes)). Without them no value of a tessellated
+    /// shape is checked, and without the product tree ([`Self::placed_by`]) none of a part's.
+    #[must_use]
+    pub const fn meshes(mut self, meshes: &'a [ImportedMesh]) -> Self {
+        self.meshes = Some(meshes);
+        self
+    }
+
     /// With these limits in place of the default ones.
     #[must_use]
     pub const fn within(mut self, limits: Limits) -> Self {
@@ -107,6 +121,26 @@ enum Named {
     Not(Why),
 }
 
+/// What a property's values are of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    /// Exact geometry.
+    Geometry,
+    /// An assembly's structure.
+    Assembly,
+    /// Tessellated shapes.
+    Mesh,
+}
+
+impl Family {
+    /// Each with the name of its properties, in the order they are answered for.
+    const ALL: [(Self, &str); 3] = [
+        (Self::Geometry, NAME),
+        (Self::Assembly, assembly::NAME),
+        (Self::Mesh, meshes::NAME),
+    ];
+}
+
 /// An item as something has it: of what, in which representation, whose context has the units
 /// of its points, and the item. What several properties have in common is answered for once.
 type Shared = (On, Option<u64>, u64);
@@ -118,6 +152,9 @@ struct Comparison<'a> {
     /// The first of the caller's parts for each definition.
     parts: BTreeMap<u64, PartRead<'a>>,
     placed: Option<Placed<'a>>,
+    meshes: Option<Meshes<'a>>,
+    /// What the tessellated items each aspect names add up to.
+    named_meshes: BTreeMap<u64, Result<Sizes, Why>>,
     /// What the file's aspects name, once one is asked for.
     aspects: Option<Aspects<'a>>,
     /// What each aspect answered for names.
@@ -156,6 +193,8 @@ impl<'a> Comparison<'a> {
             found,
             parts,
             placed: found.tree.map(|tree| Placed::new(ex, tree)),
+            meshes: found.meshes.map(|m| Meshes::new(m, found.tree)),
+            named_meshes: BTreeMap::new(),
             aspects: None,
             named: BTreeMap::new(),
             boxed: BTreeMap::new(),
@@ -258,10 +297,45 @@ impl<'a> Comparison<'a> {
                 }
                 Err(why) => Named::Not(why),
             },
+            Ok(Group::Meshes(ids)) => Named::Not(Why::Item { item: first(&ids) }),
             Err(why) => Named::Not(why),
         };
         self.named.insert(aspect, named);
         named
+    }
+
+    /// The outcome for a figure of tessellated shapes that reads.
+    fn mesh(&mut self, on: On, stated: Figure, walk: &mut Walk) -> Judged {
+        let found = match on {
+            On::Part(definition) => match (&mut self.meshes, &self.placed) {
+                (None, _) => Err(Why::NoMeshes),
+                (Some(_), None) => Err(Why::NotRead),
+                (Some(meshes), Some(placed)) => meshes.part(placed, definition, stated.0),
+            },
+            On::Occurrence(_) => Err(Why::Unsupported),
+            On::Aspect(aspect) => self.named_meshes(aspect, walk),
+            On::Other(_) => Err(Why::NotOfAPart),
+        };
+        meshes::judged(stated, &found, &self.found.limits)
+    }
+
+    /// What the tessellated items aspect `#aspect` names add up to.
+    fn named_meshes(&mut self, aspect: u64, walk: &mut Walk) -> Result<Sizes, Why> {
+        if let Some(sizes) = self.named_meshes.get(&aspect) {
+            return *sizes;
+        }
+        let sizes = match self.group(aspect, walk) {
+            Ok(Group::Meshes(ids)) => match &mut self.meshes {
+                Some(meshes) => meshes.named(ids),
+                None => Err(Why::NoMeshes),
+            },
+            Ok(Group::Bodies(ids) | Group::Faces(ids) | Group::Edges(ids)) => Err(Why::Item {
+                item: ids.first().copied().unwrap_or(aspect),
+            }),
+            Err(why) => Err(why),
+        };
+        self.named_meshes.insert(aspect, sizes);
+        sizes
     }
 
     /// The total size of the faces, or edges, `ids`.
@@ -393,7 +467,7 @@ impl<'a> Comparison<'a> {
         match (kind, value) {
             (Kind::Length, _) => Judged::Skipped(Why::Unsupported),
             (Kind::BoundingBox, Value::Box(stated)) => match extent {
-                Ok(found) => judged_box(stated, found, &limits),
+                Ok(found) => judged_box(stated, found, limits.corner),
                 Err(why) => Judged::Skipped(why),
             },
             _ => {
@@ -410,6 +484,19 @@ impl<'a> Comparison<'a> {
                     _ => judged(stated, &sum, &limits, size),
                 }
             }
+        }
+    }
+
+    /// `judged` of a part, unless it is a difference and the part lacks something: a mapped item the
+    /// reader left out, which is none of the caller's items, may have the rest of the value.
+    fn complete(&self, on: On, judged: Judged) -> Judged {
+        let left_out = match (on, &self.placed) {
+            (On::Part(definition), Some(placed)) => placed.left_out(definition),
+            _ => None,
+        };
+        match (judged, left_out) {
+            (Judged::Off { .. }, Some(item)) => Judged::Skipped(Why::LeftOut { item }),
+            (judged, _) => judged,
         }
     }
 
@@ -431,17 +518,27 @@ impl<'a> Comparison<'a> {
         Ok((stated.kind(), judged))
     }
 
-    /// The answers for what `property` states, of an assembly (`structure`) or of geometry.
+    /// The outcome for a figure of `family` that reads.
+    fn judged(&mut self, family: Family, on: On, stated: Figure, walk: &mut Walk) -> Judged {
+        if family == Family::Mesh {
+            self.mesh(on, stated, walk)
+        } else {
+            let judged = self.figure(on, stated, walk);
+            self.complete(on, judged)
+        }
+    }
+
+    /// The answers for what `property`, one of `family`, states.
     fn property(
         &mut self,
         property: &Property<'a>,
-        structure: bool,
+        family: Family,
         seen: &mut BTreeSet<Shared>,
         walk: &mut Walk,
     ) {
         // An assembly's number of children is a property of its definition, not of its shape.
         let of = |of| {
-            let itself = structure && is_definition(self.ex, of);
+            let itself = family == Family::Assembly && is_definition(self.ex, of);
             itself
                 .then_some(On::Part(of))
                 .or_else(|| shape_of(self.ex, of))
@@ -468,6 +565,10 @@ impl<'a> Comparison<'a> {
         let mut names: BTreeSet<&str> = BTreeSet::new();
         // The corners of a box, which are compared together.
         let mut corners: Vec<Result<[f64; 3], Why>> = Vec::new();
+        let (kinds, about) = match family {
+            Family::Mesh => (&Kind::TESSELLATED, Kind::MeshBox),
+            Family::Geometry | Family::Assembly => (&Kind::GEOMETRIC, Kind::BoundingBox),
+        };
         let mut all_refer = true;
         for item in items {
             if !walk.step() {
@@ -484,15 +585,15 @@ impl<'a> Comparison<'a> {
             if !seen.insert((on, property.representation, item)) {
                 continue;
             }
-            let read = if structure {
+            let read = if family == Family::Assembly {
                 self.structural(on, property, item)
             } else {
-                match figure(self.ex, item, property.length, &mut self.scales) {
-                    Ok((Kind::BoundingBox, Value::Point(corner))) => {
+                match figure(self.ex, item, property.length, kinds, &mut self.scales) {
+                    Ok((kind, Value::Point(corner))) if kind.is_box() => {
                         corners.push(Ok(corner));
                         continue;
                     }
-                    Ok(stated) => Ok((stated.0, self.figure(on, stated, walk))),
+                    Ok(stated) => Ok((stated.0, self.judged(family, on, stated, walk))),
                     Err(unread) => Err(unread),
                 }
             };
@@ -518,7 +619,7 @@ impl<'a> Comparison<'a> {
                     (kind, Outcome::NotChecked { why }.into())
                 }
             };
-            if let (Kind::BoundingBox, Said(Outcome::NotChecked { why }, _)) = (kind, &outcome) {
+            if let (true, Said(Outcome::NotChecked { why }, _)) = (kind.is_box(), &outcome) {
                 corners.push(Err(*why));
                 continue;
             }
@@ -531,21 +632,22 @@ impl<'a> Comparison<'a> {
         let corners: Result<Vec<[f64; 3]>, Why> = corners.into_iter().collect();
         let outcome = match corners.as_deref() {
             Ok(&[a, b]) => {
-                let stated = (Kind::BoundingBox, Value::Box(box_of(a, b)));
-                self.figure(on, stated, walk).into()
+                let stated = (about, Value::Box(box_of(a, b)));
+                self.judged(family, on, stated, walk).into()
             }
             Ok(_) => why(Why::Unreadable {
                 entity: property.representation.unwrap_or(property.id),
             }),
             Err(cause) => why(*cause),
         };
-        self.answer(on, Kind::BoundingBox, Some((property, None)), outcome);
+        self.answer(on, about, Some((property, None)), outcome);
     }
 
     /// An answer for each value the practice has every file state and this file does not: of a
     /// part (section 4.5's "important agreement") its solids' volume, area and centre and its
     /// surface models' area and centre; of an assembly (section 7) its number of children and
-    /// its notional solids centroid.
+    /// its notional solids centroid; of a part with triangles their number, area and centre (the
+    /// practice for tessellated geometry, section 8.4).
     fn not_stated(&mut self) {
         let mut stated: BTreeSet<(On, Kind)> = BTreeSet::new();
         for a in &self.answers {
@@ -571,6 +673,16 @@ impl<'a> Comparison<'a> {
         }
         for definition in self.placed.iter().flat_map(Placed::assemblies) {
             wanted.push((definition, &[Kind::Children, Kind::NotionalCentre]));
+        }
+        if let (Some(meshes), Some(placed)) = (&self.meshes, &self.placed) {
+            for (definition, _) in placed.parts() {
+                if meshes.has_facets(placed, definition) {
+                    wanted.push((
+                        definition,
+                        &[Kind::Facets, Kind::MeshArea, Kind::MeshCentre],
+                    ));
+                }
+            }
         }
         for (definition, kinds) in wanted {
             let on = On::Part(definition);
@@ -623,28 +735,6 @@ fn box_of(a: [f64; 3], b: [f64; 3]) -> [[f64; 3]; 2] {
         [ax.min(bx), ay.min(by), az.min(bz)],
         [ax.max(bx), ay.max(by), az.max(bz)],
     ]
-}
-
-/// The space diagonal of a box.
-fn diagonal(b: Extent3d) -> f64 {
-    let [low, high] = corners(b);
-    apart(low, high)
-}
-
-/// The least and the greatest corner of a box.
-fn corners(b: Extent3d) -> [[f64; 3]; 2] {
-    [
-        [b.x_min(), b.y_min(), b.z_min()],
-        [b.x_max(), b.y_max(), b.z_max()],
-    ]
-}
-
-/// A box against the bodies': the farther of its two corners counts (the practice's section
-/// 4.13.2).
-fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, limits: &Limits) -> Judged {
-    let ends = Value::Box(corners(found));
-    let stated = Value::Box(stated);
-    near(stated, ends, limits.corner.of(diagonal(found)))
 }
 
 /// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a
@@ -716,8 +806,8 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
     bodies.into_iter().collect()
 }
 
-/// What `ex`'s validation properties, geometric and of assemblies, state against what was built
-/// from it: an [`Answer`] for each value, so that a value that was not checked (in a unit this
+/// What `ex`'s validation properties, geometric, of assemblies and of tessellated shapes, state
+/// against what was built from it: an [`Answer`] for each value, so that one not checked (in a unit this
 /// reader cannot size, of a body that did not come in, of a name this crate does not compare) is
 /// told from one that is right. Two kinds of value have one answer together: a cloud of sampling
 /// points, and the values of one representation that share a name this crate does not compare.
@@ -744,7 +834,10 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 /// - a part's bounding box ([`Found::boxed`]): about the bodies the file does not hide, which are
 ///   the ones the practice asks for (section 4.11);
 /// - the figures of some of a part's bodies, the area of faces and the length of edges
-///   ([`Found::sizes`]): the values of [`On::Aspect`]. A centre of faces or edges is not checked.
+///   ([`Found::sizes`]): the values of [`On::Aspect`]. A centre of faces or edges is not checked;
+/// - of a part's tessellated shapes and of single ones ([`Found::meshes`]) the number of facets,
+///   the area and centre, the number of segments, the length and centre of curves, the centre of
+///   points, and the box.
 ///
 /// A file whose properties list more than four times as many items as it has entities is compared
 /// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to
@@ -753,10 +846,10 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     let mut c = Comparison::new(ex, *found);
     let mut walk = Walk::new(ex);
-    for (name, structure) in [(NAME, false), (assembly::NAME, true)] {
+    for (family, name) in Family::ALL {
         let mut seen = BTreeSet::new();
         for property in properties(ex, name) {
-            c.property(&property, structure, &mut seen, &mut walk);
+            c.property(&property, family, &mut seen, &mut walk);
             if walk.over() {
                 break;
             }

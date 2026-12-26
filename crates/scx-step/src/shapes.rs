@@ -28,6 +28,9 @@ pub struct PartShape {
     pub part: usize,
     /// The representation (entity id).
     pub representation: u64,
+    /// The one a `SHAPE_DEFINITION_REPRESENTATION` names that it is, or is related to as the same
+    /// shape (entity id): the same for all the representations of one alternative.
+    pub root: u64,
     /// Its name, or that of the representation it is related to as the same shape where it
     /// has none: what a system calls the shape, such as `LOD_1`.
     pub name: Arc<str>,
@@ -285,6 +288,7 @@ impl Shapes {
         let place = self.met.len();
         let at = *self.at.entry((part, given.rep)).or_insert(place);
         if at == place {
+            let entity = |rep: usize| ps.representations.get(rep).map_or(0, |r| r.entity);
             let name = |rep: usize| ps.representations.get(rep).map_or("", |r| r.name.as_str());
             let named = if name(given.rep).trim().is_empty() {
                 given.root
@@ -297,7 +301,8 @@ impl Shapes {
                 .or_insert_with(|| name(named).into());
             self.met.push(PartShape {
                 part,
-                representation: ps.representations.get(given.rep).map_or(0, |r| r.entity),
+                representation: entity(given.rep),
+                root: entity(given.root),
                 name: name.clone(),
                 alternative: given.alternative,
             });

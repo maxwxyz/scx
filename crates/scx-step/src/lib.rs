@@ -106,6 +106,7 @@ mod report;
 mod shapes;
 mod skeleton;
 pub mod tessellated;
+mod turned;
 pub mod units;
 mod unused;
 pub mod validation;
@@ -119,7 +120,8 @@ pub use import::{
     Waits,
 };
 pub use products::{
-    Instance, MAX_PLACED, OldPlaces, Part, PlacedBody, ProductTree, Unplaced, Use, World,
+    Instance, LackingShape, MAX_PLACED, OldPlaces, Part, PlacedBody, ProductTree, Unplaced, Use,
+    World,
 };
 pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
 pub use report::{

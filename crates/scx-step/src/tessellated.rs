@@ -54,10 +54,10 @@ pub(crate) use item::{listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
 pub use reads::read;
-pub(crate) use soup::welded;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };
+pub(crate) use soup::{read_error, welded};
 
 /// Most times the solids, shells, wires and sets listed beside an item are looked through for
 /// one that has it, over the whole file. A file that lists a face beside its one solid takes one

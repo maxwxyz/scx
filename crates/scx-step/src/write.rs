@@ -35,7 +35,8 @@
 //!
 //! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
-//!   asked for.
+//!   asked for. With validation properties the file states how many triangles a part's have,
+//!   their area with its centroid and their box ([`MeshValidation`]).
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -104,6 +105,7 @@ pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
+pub use validation::meshes::MeshValidation;
 
 use edition::Needs;
 use topology::Fault;
@@ -467,6 +469,8 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
+    /// Those of its meshes, one per part with a mesh.
+    pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first. Then, for a part,
     /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
@@ -474,9 +478,9 @@ pub struct Written {
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
     /// not keep a rule of the schema ([`Omitted::Rule`]), and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
-    /// could not be measured. After all parts come the layers of composite parts
-    /// ([`Omitted::Composite`]), then the persistent identifiers, in the order they were handed
-    /// in ([`Omitted::Id`]).
+    /// could not be measured, then the values of its meshes that are not known well enough. After
+    /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
+    /// identifiers, in the order they were handed in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
     /// The numbers of attributes stated, for each part that has some (its index), itself or on
     /// its faces or the occurrences in it.
@@ -577,10 +581,11 @@ pub enum Omitted {
         /// Why.
         cause: MeshCause,
     },
-    /// The mass integrals failed.
+    /// The mass integrals failed: the part's volume, areas and centroids are not written.
     Mass(MassError),
     /// They ran, and their error estimates are past the accuracy asked, or the area's is no bound
-    /// ([`Validation::area_owed`]): the values (with their estimates) are here, and none is written.
+    /// ([`Validation::area_owed`]): the values (with their estimates) are here, and none is written
+    /// but the box, which rests on none of them.
     Inexact(Validation),
     /// The notional solids centroid of an assembly: its children stand so far out that the
     /// rounding of their places, of the sum and of the division may take it past the 0.0001 mm
@@ -632,6 +637,18 @@ pub enum Omitted {
         record: crate::pmi::Record,
         /// What it lacks ([`PmiCause::GeneralPlaces`]).
         cause: PmiCause,
+    },
+    /// A value of a part's meshes ([`Written::mesh_validation`]): rounding may take it further off
+    /// than the accuracy asked, or than a reader compares it by. That is the area of triangles so
+    /// thin that their sides say nothing of it, and a centre by such areas. The rest is written.
+    MeshValue {
+        /// The mesh whose own value it is, by its index in [`WriteOptions::meshes`]; `None`: that
+        /// of all the part's.
+        mesh: Option<usize>,
+        /// Which value.
+        kind: crate::validation::Kind,
+        /// How far it may be off, mm² or mm; infinite where nothing is known of it.
+        error: f64,
     },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
@@ -1267,6 +1284,7 @@ fn instances(
         meshes: Vec::new(),
         accuracies: Vec::new(),
         validation: Vec::new(),
+        mesh_validation: Vec::new(),
         omitted,
         attributes: Vec::new(),
         pmi_owed: None,
@@ -1491,7 +1509,7 @@ fn instances(
             },
             cx,
         )?;
-        out.meshes.extend(meshes.items);
+        out.meshes.extend(&meshes.items);
         let left = drawn.left.iter();
         let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
         out.omitted.extend(left.map(|(mesh, cause)| {
@@ -1611,21 +1629,25 @@ fn instances(
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
             let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
-            match validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop) {
-                Ok(mut v) if validation::within(&v, accuracy) => {
-                    match validation::bounds(&bodies, cx) {
-                        Ok(Some(b)) if b.stands(accuracy) => {
-                            v.bounding_box = Some(b.corners);
-                            v.bounding_box_error = b.error;
-                        }
-                        Ok(Some(b)) => {
-                            let left = Omitted::InexactBox { error: b.error };
-                            out.omitted.push((pi, left));
-                        }
-                        Ok(None) => {}
-                        Err(e) => out.omitted.push((pi, Omitted::Box(e))),
-                    }
-                    validation::write(&mut w, &v, &name, pds, ctx)?;
+            let totals = validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop);
+            // The box rests on no integral: it stands or fails by itself.
+            let (around, no_box) = match validation::bounds(&bodies, cx) {
+                Ok(Some(b)) if b.stands(accuracy) => (Some(b), None),
+                Ok(Some(b)) => (None, Some(Omitted::InexactBox { error: b.error })),
+                Ok(None) => (None, None),
+                Err(e) => (None, Some(Omitted::Box(e))),
+            };
+            let totals = totals.map(|v| match &around {
+                Some(b) => Validation {
+                    bounding_box: Some(b.corners),
+                    bounding_box_error: b.error,
+                    ..v
+                },
+                None => v,
+            });
+            match totals {
+                Ok(v) if validation::within(&v, accuracy) => {
+                    validation::state(&mut w, &v, &name, pds, ctx)?;
                     if !v.gaps_proved {
                         out.provenance.figures();
                     }
@@ -1634,6 +1656,10 @@ fn instances(
                 Ok(v) => out.omitted.push((pi, Omitted::Inexact(v))),
                 Err(e) => out.omitted.push((pi, Omitted::Mass(e))),
             }
+            if let Some(b) = around {
+                validation::state_box(&mut w, b.corners, &name, pds, ctx)?;
+            }
+            out.omitted.extend(no_box.map(|o| (pi, o)));
             let items = validation::items::Items {
                 part: pi,
                 which: opts.item_validation,
@@ -1651,6 +1677,22 @@ fn instances(
             for _ in 0..sampled {
                 out.provenance.figures();
             }
+            out.omitted.extend(left.into_iter().map(|o| (pi, o)));
+        }
+        if let Some(accuracy) = opts.validation {
+            let meshes = validation::meshes::Meshes {
+                part: pi,
+                name: &name,
+                all: &opts.meshes,
+                items: &meshes.items,
+                rep: meshes.rep,
+                each: opts.item_validation.meshes,
+                accuracy,
+                pds,
+                ctx,
+            };
+            let (stated, left) = meshes.write(&mut w)?;
+            out.mesh_validation.extend(stated);
             out.omitted.extend(left.into_iter().map(|o| (pi, o)));
         }
         // It stays set: whatever above was not measured for it is not merely left out.

@@ -45,6 +45,7 @@ use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
+use crate::turned::{Made, Turned};
 
 mod related;
 
@@ -279,6 +280,14 @@ pub struct ProductTree {
     /// solid, shell, wire or set of the same shape that has it is. Those of construction
     /// geometry are here as well, and say so ([`PlacedMesh::construction`]).
     pub meshes: Vec<PlacedMesh>,
+    /// The shapes of an instance that a mapped item was left out of, in the order of
+    /// [`ProductTree::meshes`]: what it copies is not there, and may be a mesh. One that only
+    /// construction geometry leads to is no part of the shape, and is not counted.
+    pub lacking: Vec<LackingShape>,
+    /// The first instance at which a limit cut the meshes short, where one did. Of its meshes and
+    /// of those of the instances after it some may be missing, or placed beside the solid or set
+    /// that has them.
+    pub meshes_cut: Option<usize>,
     /// The shapes these are from, in the order met, then those only
     /// [`ProductTree::placed_layers`] are from.
     pub shapes: Vec<PartShape>,
@@ -296,6 +305,18 @@ pub struct ProductTree {
     /// representations of one shape list counted twice, so this can be less than the length of
     /// `placed` in a file with one list too.
     pub old_places: OldPlaces,
+}
+
+/// A shape of an instance that a mapped item was left out of ([`ProductTree::lacking`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LackingShape {
+    /// The instance (index into [`ProductTree::instances`]).
+    pub instance: usize,
+    /// The alternative it is, by its representation ([`PartShape::root`]); `None`: the main shape.
+    pub alternative: Option<u64>,
+    /// The first of the mapped items left out (entity id).
+    pub item: u64,
 }
 
 impl ProductTree {
@@ -458,7 +479,10 @@ fn tree_within<'a>(
         bodies: BTreeMap::new(),
         waiting: Vec::new(),
         waits: BTreeSet::new(),
+        lacks: None,
+        meshes_cut: None,
         path: Vec::new(),
+        turned: Turned::NONE,
         of: Default::default(),
         shapes: Shapes::default(),
         lengths: &lengths.meshes,
@@ -621,13 +645,22 @@ fn tree_within<'a>(
         // They had no places.
         new.clear();
     }
+    if let (Some(cut), Some(&(.., first))) = (&mut reach.meshes_cut, new.first()) {
+        // What a limit cut short is cut for these too, which stand among the others.
+        *cut = first.min(*cut);
+    }
     for (part, definition, world, instance) in new {
         let of = given(part, definition, reach.full);
         reach.again = 0;
         walk.shapes(part, &of, &world, instance, &mut lists, &mut reach);
     }
+    lists.lacking.sort_by_key(|l| l.instance);
     reach.meshes.sort_by_key(|m| m.instance);
-    let Placed { main, others } = lists;
+    let Placed {
+        main,
+        others,
+        lacking,
+    } = lists;
     let (mut placed, mut alternatives) = (Vec::new(), Vec::new());
     let mut placed_construction = Vec::new();
     let mut number = 0;
@@ -669,6 +702,12 @@ fn tree_within<'a>(
         .chain(&alternatives)
         .chain(&placed_construction);
     reach.warnings.extend(several_units(&several, all));
+    // Look-ups that did not suffice are not told apart by instance.
+    let meshes_cut = if reach.holders.short() {
+        Some(0)
+    } else {
+        reach.meshes_cut
+    };
     Ok((
         ProductTree {
             parts,
@@ -680,6 +719,8 @@ fn tree_within<'a>(
             placed_construction,
             construction,
             meshes: reach.meshes,
+            lacking,
+            meshes_cut,
             shapes: reach.shapes.met,
         },
         reach.warnings,
@@ -740,6 +781,8 @@ struct Had {
 struct Placed {
     main: Vec<(PlacedBody, bool)>,
     others: Vec<(PlacedBody, bool)>,
+    /// The shapes that lack something.
+    lacking: Vec<LackingShape>,
 }
 
 /// Representations whose items are in one place together.
@@ -903,6 +946,10 @@ struct Reach<'a> {
     left_out: BTreeMap<u64, (BTreeSet<usize>, Vec<MappedFault>)>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
+    /// The first mapped item left out of the shape being walked.
+    lacks: Option<u64>,
+    /// The first instance some meshes of which a limit may have left out.
+    meshes_cut: Option<usize>,
     /// The mapped items of each mesh placed in the shape of the instance being walked, and itself
     /// after them, with the units it is placed in by them: for each of the items that
     /// of the representation that lists it, as the file writes the target of a mapped item in it as
@@ -921,6 +968,8 @@ struct Reach<'a> {
     waits: BTreeSet<(Vec<u64>, Vec<Unit>)>,
     /// The mapped items being walked, with their units.
     path: Vec<(u64, Unit)>,
+    /// How far these may put a mesh from where the file does, in the frame of the instance.
+    turned: Turned,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
@@ -1031,6 +1080,7 @@ impl Reach<'_> {
                 self.waits.insert((key.clone(), units.clone()));
                 self.waiting.push((mesh, key, units));
             } else {
+                self.meshes_cut.get_or_insert(mesh.instance);
                 self.say(ImportWarning::MeshesLeftOut { limit });
             }
         }
@@ -1040,18 +1090,20 @@ impl Reach<'_> {
     fn place_waiting(&mut self) {
         self.waits.clear();
         for (mesh, key, units) in core::mem::take(&mut self.waiting) {
-            if self.ends(mesh.representation) {
+            if self.ends(mesh.representation, mesh.instance) {
                 return;
             }
             self.place_mesh(mesh, key, units);
         }
     }
 
-    /// Whether the walk ends before the next item, one of representation `rep` (entity id): as it
+    /// Whether the walk ends before the next item, one of representation `rep` (entity id) in
+    /// `instance`: as it
     /// has ended, or as more than [`MAX_LOOKED_AT`] items are looked at, which is said.
-    fn ends(&mut self, rep: u64) -> bool {
+    fn ends(&mut self, rep: u64, instance: usize) -> bool {
         if !self.full && self.looked_at > self.look_at {
             self.uncounted |= self.ended.is_none();
+            self.meshes_cut.get_or_insert(instance);
             self.full = true;
             self.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                 Limit::TooManyInstances {
@@ -1080,6 +1132,7 @@ impl Reach<'_> {
             self.seen.entry(key).or_default().push(units);
             self.meshes.push(mesh);
         } else {
+            self.meshes_cut.get_or_insert(mesh.instance);
             self.say(ImportWarning::MeshesLeftOut { limit });
             self.no_meshes = true;
             self.full |= self.no_bodies == [true; 2];
@@ -1090,6 +1143,14 @@ impl Reach<'_> {
     const fn no_more_bodies(&self) -> bool {
         let [main, others] = self.no_bodies;
         if self.of.1.alternative { others } else { main }
+    }
+
+    /// Notes that the shape being walked lacks what `item`, a mapped item, copies, but where only a
+    /// sketch leads to it (`sketched`).
+    fn lacks(&mut self, sketched: bool, item: Option<u64>) {
+        if !sketched {
+            self.lacks = self.lacks.or(item);
+        }
     }
 
     /// Says that mapped item `item` of representation `rep` is left out: once, wherever it is
@@ -1730,6 +1791,14 @@ impl Walk<'_> {
                 self.rep(rep, world, &mut Vec::new(), sketched, instance, out, reach);
             }
             reach.place_waiting();
+            if let Some(item) = reach.lacks.take() {
+                let root = shape.and_then(|root| self.ps.representations.get(root));
+                lists.lacking.push(LackingShape {
+                    instance,
+                    alternative: root.map(|r| r.entity),
+                    item,
+                });
+            }
         }
     }
 
@@ -1759,6 +1828,7 @@ impl Walk<'_> {
         }
         let sketched = sketched || self.constructs(rep);
         if via.len() > MAX_ASSEMBLY_DEPTH {
+            reach.lacks(sketched, via.last().copied());
             // Said of each once, as `too_deep` lets each shape come here once.
             let fault = P21Error::from(Limit::TooDeep {
                 id: r.entity,
@@ -1770,6 +1840,7 @@ impl Walk<'_> {
         }
         reach.visits += 1;
         if reach.visits > MAX_VISITS {
+            reach.meshes_cut.get_or_insert(instance);
             reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                 Limit::TooManyInstances {
                     id: r.entity,
@@ -1781,7 +1852,7 @@ impl Walk<'_> {
         let unit = reach.unit(r.entity);
         for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
             reach.looked_at += 1;
-            if reach.ends(r.entity) {
+            if reach.ends(r.entity, instance) {
                 return;
             }
             match &item.kind {
@@ -1830,15 +1901,18 @@ impl Walk<'_> {
                 }
                 ItemKind::Mapped { map, target } => {
                     let Some(m) = self.ps.maps.get(*map) else {
+                        reach.lacks(sketched, Some(item.entity));
                         continue;
                     };
                     let Some(placed) = mapped(world, target, &m.origin, item.entity) else {
+                        reach.lacks(sketched, Some(item.entity));
                         reach.leave_out(rep, item.entity, || MappedFault::NotFinite);
                         continue;
                     };
                     // A shape that nests too deep has nothing to say a second time.
                     let of = self.copies.shape(m.representation);
                     if via.len() == MAX_ASSEMBLY_DEPTH && !reach.too_deep.insert(of) {
+                        reach.lacks(sketched, Some(item.entity));
                         continue;
                     }
                     let searches = &mut reach.searches;
@@ -1858,15 +1932,27 @@ impl Walk<'_> {
                     let reps = shape.iter().map(|&r| (r, by_sketch(r)));
                     let had = reach.had_among(self.ps, Shape::Mapped(m.representation), reps);
                     let above = core::mem::replace(&mut reach.had, had);
+                    // How far those may put a mesh from its place. Without a frame nothing below
+                    // has one.
+                    let turned = if reach.no_meshes {
+                        None
+                    } else {
+                        let made = Made::frame(target).zip(Made::frame(&m.origin));
+                        made.and_then(|(to, from)| reach.turned.then(&to, Some(&from)))
+                    };
+                    let turned = turned.unwrap_or(Turned::NONE);
+                    let outer = core::mem::replace(&mut reach.turned, turned);
                     for &next in shape.iter() {
                         let sketched = sketched || by_sketch(next);
                         self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
                     reach.had = above;
+                    reach.turned = outer;
                     reach.path.pop();
                     via.pop();
                 }
                 ItemKind::Unread(why) => {
+                    reach.lacks(sketched, Some(item.entity));
                     reach.leave_out(rep, item.entity, || MappedFault::Unread(why.clone()));
                 }
                 // A mesh: `items` has no other item that holds no body.
@@ -1887,6 +1973,7 @@ impl Walk<'_> {
                             mapped_by: via.clone(),
                             world: self.sized(item.entity, r.entity, world),
                             construction: sketched,
+                            turned: reach.turned,
                         });
                     }
                 }
@@ -1988,6 +2075,12 @@ pub(crate) fn placement(p: &Placement) -> Option<Affine> {
 /// (`scale` when absent). `None` for a direction with no length, a scale of zero or not
 /// finite.
 pub(crate) fn operator(o: &Operator) -> Option<Affine> {
+    operator_axes(o).map(|(map, ..)| map)
+}
+
+/// [`operator`]'s map, its axes before they are scaled, and whether its Y is `Z` x `X` for want of
+/// one.
+pub(crate) fn operator_axes(o: &Operator) -> Option<(Affine, [Vec3; 3], bool)> {
     let z = o
         .axis3
         .map_or(Some(Vec3::Z), |a| Some(*vec(a).normalized()?))?;
@@ -2001,15 +2094,16 @@ pub(crate) fn operator(o: &Operator) -> Option<Affine> {
     )?;
     // Where nothing is left of `axis2` (or of +Y) the standard derives no Y; the pin's reader
     // (solidcore-step read.rs `operator_axes`) takes `Z` x `X`, so the item is placed.
-    let y = square(o.axis2.map_or(Vec3::new(0.0, 1.0, 0.0), vec), &[z, x])
-        .unwrap_or_else(|| z.cross(x));
+    let own = square(o.axis2.map_or(Vec3::new(0.0, 1.0, 0.0), vec), &[z, x]);
+    let y = own.unwrap_or_else(|| z.cross(x));
     let s = o.scale.unwrap_or(1.0);
     let (sx, sy, sz) = (s, o.scale2.unwrap_or(s), o.scale3.unwrap_or(s));
     if ![sx, sy, sz].iter().all(|v| v.is_finite() && *v != 0.0) {
         return None;
     }
     let origin = Point3::new(o.origin[0], o.origin[1], o.origin[2]);
-    Some(Affine::from_axes(x * sx, y * sy, z * sz, origin))
+    let map = Affine::from_axes(x * sx, y * sy, z * sz, origin);
+    Some((map, [x, y, z], own.is_none()))
 }
 
 #[cfg(test)]
