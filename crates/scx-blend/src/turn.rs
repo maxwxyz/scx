@@ -4222,12 +4222,12 @@ struct Lift {
 }
 
 impl Lift {
-    /// Where the spines cross on the lift's side, in space.
+    /// Where the mitre leaves the shared support, over the spines' crossing: the function that is
+    /// fitted, at its own start. On a touch that is not the stored spines' crossing: the gap taken
+    /// as none moves the two apart along the band by many times itself.
     fn from(&self) -> Point3 {
-        let s = &self.spines;
-        let (cx, cy) = s.centre;
-        let root = (s.major * s.major - cy * cy).max(0.0).sqrt();
-        s.origin + s.x * (cx + self.branch * root)
+        let [x, y, z] = self.eval(self.domain.min());
+        Point3::new(x, y, z)
     }
 }
 
@@ -4503,25 +4503,36 @@ fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
     ) else {
         return false;
     };
+    let left = band_left(
+        &here.ring,
+        [(near, here.point), (away, there.point)],
+        curve.point(interval.mid()),
+    );
+    !(left > body.resolution().approx().mm())
+}
+
+/// The length along `ring`'s spine that two turns leave of its band: each end of its edge with
+/// the place its mitre leaves the shared support ([`Lift::from`]), and the edge's middle, all read
+/// about the torus's axis. None or less where the two mitres meet or pass each other.
+fn band_left(ring: &Ring, [(near, from), (away, to)]: [(Point3, Point3); 2], mid: Point3) -> f64 {
     let (o, x, y) = (
-        here.ring.frame.origin(),
-        here.ring.frame.x().as_vec(),
-        here.ring.frame.y().as_vec(),
+        ring.frame.origin(),
+        ring.frame.x().as_vec(),
+        ring.frame.y().as_vec(),
     );
     let angle = |p: Point3| fmath::atan2((p - o).dot(y), (p - o).dot(x));
     let turn = |d: f64| d.rem_euclid(TAU);
     let wrap = |d: f64| (d + core::f64::consts::PI).rem_euclid(TAU) - core::f64::consts::PI;
     let (a0, a1) = (angle(near), angle(away));
-    let mid = angle(curve.point(interval.mid()));
-    // the edge's sense about the axis from `here`'s end, and its sweep
-    let (sense, sweep) = if turn(mid - a0) < turn(a1 - a0) {
+    // the edge's sense about the axis from `near`, and its sweep
+    let (sense, sweep) = if turn(angle(mid) - a0) < turn(a1 - a0) {
         (1.0, turn(a1 - a0))
     } else {
         (-1.0, turn(a0 - a1))
     };
-    let from = wrap(sense * (angle(here.point) - a0));
-    let to = sweep + wrap(sense * (angle(there.point) - a1));
-    !((to - from) * here.ring.major > body.resolution().approx().mm())
+    let from = wrap(sense * (angle(from) - a0));
+    let to = sweep + wrap(sense * (angle(to) - a1));
+    (to - from) * ring.major
 }
 
 /// Solves the turn mitre at `v` of a cylinder and a torus round on one plane support, `[a,
@@ -8014,7 +8025,13 @@ mod tests {
                     let lift = spines.lift(stored, Some(&touch), side, 4.0 * TOL).unwrap();
                     assert_eq!(lift.touch, touches, "{low}");
                     let to = lift.from();
-                    assert!((to.x - lift.branch * stored.abs()).abs() < 1e-3);
+                    // on a touch `2 sqrt(r M')`, `2 M'` the major radius and the centre's height
+                    let start = if touches {
+                        (2.0 * 2.0 * (22.0 + 18.0 - low)).sqrt()
+                    } else {
+                        (22.0_f64 * 22.0 - (18.0 - low) * (18.0 - low)).sqrt()
+                    };
+                    assert!((to.x - lift.branch * start).abs() < 1e-12, "{low}: {to:?}");
                     lift.branch
                 };
                 for way in [-1.0, 1.0] {
@@ -8024,6 +8041,73 @@ mod tests {
                 }
                 assert_eq!(branch([x, -near]), at, "{low}");
                 assert_eq!(branch([-near, x]), at, "{low}");
+            }
+        }
+    }
+
+    /// Row `PF9558`: the route reads what is left of the arc's band from the place the fitted
+    /// mitre starts, on either side of a true touch. A round of 0.01 on an arc of radius 100: a
+    /// gap of 1e-6 moves the stored spines' crossing 5e-5 along the band, ten tolerances, and a
+    /// second end a tolerance from the start is told on its right side of it.
+    #[test]
+    fn the_band_is_read_from_where_the_fitted_mitre_starts() {
+        let (r, major) = (0.01, 100.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let axis = Frame::new(Point3::new(0.0, r, r), x, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let cyl = Cylinder::new(axis, Length::from_mm(r), Sense::Forward).unwrap();
+        for low in [-1e-6, 0.0, 1e-6] {
+            let centre = Point3::new(0.0, major - r - low, r);
+            let tor = super::Ring {
+                frame: Frame::new(centre, up(), x).unwrap(),
+                major,
+                minor: r,
+            };
+            let spines = Spines::of(&cyl, &tor, &floor(), TOL).unwrap();
+            for way in [1.0, -1.0] {
+                let touch = super::Touch { runs: [x * way; 2] };
+                let xc = spines.crossing(Point3::new(way, 0.0, 0.0)).unwrap();
+                let side = Point3::new(0.0, 0.0, r);
+                let lift = spines.lift(xc, Some(&touch), side, 4.0 * TOL).unwrap();
+                assert!(lift.touch && lift.branch == way, "{low}");
+                let aim = FitAim {
+                    within: 0.5 * TOL - lift.off,
+                    degree: 3,
+                    start: None,
+                    end: None,
+                };
+                let fit = fit_within(&lift, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                assert_eq!(fit.ended, Ended::Within);
+                let start = scx_curve::Curve::Nurbs(std::sync::Arc::new(fit.curve)).point(0.0);
+                let angle = |p: Point3| {
+                    let q = p - centre;
+                    fmath::atan2(q.x, -q.y)
+                };
+                let along = |p: Point3| angle(p) * major;
+                let apart = along(lift.from()) - along(start);
+                assert!(apart.abs() < 1e-9, "{low} {way}: {apart}");
+                let stored = along(Point3::new(xc, r, r)) - along(start);
+                assert!(
+                    (stored - way * low * 50.0).abs() < 1e-6,
+                    "{low} {way}: {stored}"
+                );
+                // the arc's edge runs from the touch to 1 past the start, where a second mitre
+                // starts `left` along the band from the first, or as far before it
+                let on = |s: f64| {
+                    let (sin, cos) = fmath::sin_cos(s / major);
+                    centre + Vec3::new(major * sin, -major * cos, 0.0)
+                };
+                let touching = on(0.0);
+                let far = on(along(start) + way);
+                let mid = on(0.5 * (along(start) + way));
+                for left in [1.1 * TOL, 0.9 * TOL, 0.0, -1.1 * TOL] {
+                    let second = on(along(start) + way * left);
+                    let ends = [(touching, lift.from()), (far, second)];
+                    for ends in [ends, [ends[1], ends[0]]] {
+                        let got = super::band_left(&tor, ends, mid);
+                        assert!((got - left).abs() < 1e-9, "{low} {way}: {got}, not {left}");
+                        assert_eq!(got > TOL, left > TOL, "{low} {way} {left}");
+                    }
+                }
             }
         }
     }
