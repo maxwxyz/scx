@@ -14,7 +14,7 @@ use super::{
     Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, Vec3, step_bevel,
 };
 use crate::thin::outward_plane;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, Vertex};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, Vertex};
 use scx_curve::{Circle, Curve};
 use scx_num::{
     fmath,
@@ -230,13 +230,15 @@ pub(super) fn plan(
     {
         return None;
     }
-    // Another face of the cylinder, the bar's far side, only ever touches
-    // the strip: it bounds the same material.
+    // Another face of the cylinder with the material on the same side, as
+    // the bar's far side, is a limit of the strip and never cuts into it.
+    let inside = |g: Face<'_>| g.shell(FaceSide::Back).region().is_solid();
     let mut local = vec![f.id(), cap.id(), wall.id()];
     let bx = b.bounding_box()?;
     for g in b.faces() {
         visit()?;
         if matches!(g.surface(), Surface::Cylinder(_))
+            && inside(g) == inside(post)
             && scx_surface::same_surface(g.surface(), post.surface(), &bx, b.resolution())
         {
             local.push(g.id());

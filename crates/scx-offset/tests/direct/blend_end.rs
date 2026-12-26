@@ -3,6 +3,7 @@
 //! wall, moved along the blend: the cylinder shows beside it (PF9536).
 //! And that end moved with the flat, in either order (PF9537).
 use super::*;
+use scx_brep::op::{Proofs, Settings};
 use scx_num::fmath;
 use std::f64::consts::PI;
 
@@ -278,6 +279,111 @@ fn an_end_and_its_flat_move_together_in_either_order() {
                 assert!(off.abs() < 1e-7, "{y} {d} {faces:?}: {off}");
                 let [v, e, f] = counts(&b);
                 assert_eq!(counts(&made.body), [v + 1, e + 1, f]);
+            }
+        }
+    }
+}
+
+/// `b` with its rim at the corner of the flat at `y` cut at each angle of
+/// `cuts` from that corner. The cylinder and the bevel share the rim.
+fn split_rim(b: &Brep, y: f64, cuts: &[f64], doc: Document) -> Brep {
+    let corner = Point3::new((R * R - y * y).sqrt(), y, C);
+    let mut draft = b.edit();
+    let e = b
+        .edges()
+        .find(|e| {
+            let round = matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            );
+            round
+                && [e.start(), e.end()]
+                    .iter()
+                    .any(|v| v.point().distance(corner) < 1e-6)
+        })
+        .unwrap();
+    let scx_brep::EdgeShape::Curve { interval, .. } = e.shape() else {
+        panic!("the rim has no curve");
+    };
+    // The cut farthest off first: the piece at the corner keeps its edge
+    // where the rim starts there, and the new one is at it where it ends.
+    let first = e.start().point().distance(corner) < 1e-6;
+    let mut at = e.id();
+    for &a in cuts.iter().rev() {
+        let t = if first {
+            interval.min() + a
+        } else {
+            interval.max() - a
+        };
+        let (_, new) = draft.split_edge(at, t).unwrap();
+        if !first {
+            at = new;
+        }
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// A rim divided near the corner, and its spline twin made after that, are
+/// the same bodies: no lip by the edge next to the corner being short. The
+/// local edit and the twin refuse with geometry promotion on or off, the
+/// direct move builds the strip.
+#[test]
+fn a_divided_rim_lets_no_lip_through() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let plain = &mut plain.cx(&doc);
+    for (y, cuts) in [
+        (10.875, &[0.01][..]),
+        (10.99, &[0.01]),
+        (10.875, &[1e-3, 0.01, 0.03]),
+    ] {
+        let (b, end) = part(Part::Bar, y, false, plain);
+        let b = split_rim(&b, y, cuts, doc);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let before = valid(&b, plain);
+        for (proofs, off) in [
+            (Proofs::Prove, false),
+            (Proofs::Prove, true),
+            (Proofs::Sample, false),
+            (Proofs::Sample, true),
+        ] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(off);
+            let cx = &mut Cx::new(&doc, &settings, plain.scratch, plain.stop, plain.trace);
+            for d in [0.05, 0.2, 0.5] {
+                let by = Motion::Offset(mm(d));
+                let case = format!("{y} {cuts:?} {proofs:?} {off} {d}");
+                let made = direct::move_faces(&b, &[end], by, cx).unwrap();
+                let gain = valid(&made.body, cx) - before - strip(Part::Bar, false, d);
+                assert!(gain.abs() < 1e-7, "{case}: {gain}");
+                assert!(scx_local::move_faces(&b, &[end], by, cx).is_err(), "{case}");
+                assert!(
+                    scx_local::move_faces(&twin, &[end], by, cx).is_err(),
+                    "{case}"
+                );
+                assert!(direct::move_faces(&twin, &[end], by, cx).is_err(), "{case}");
+            }
+            let flat = b
+                .faces()
+                .find(
+                    |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().y.abs() > 0.99999),
+                )
+                .unwrap()
+                .id();
+            // The flat's corner slides along the rim, at 0.05 past the cut.
+            for faces in [[end, flat], [flat, end]] {
+                for d in [1e-4, 0.05] {
+                    let by = Motion::Offset(Length::from_mm(-d));
+                    let case = format!("{y} {cuts:?} {proofs:?} {off} {d} {faces:?}");
+                    let made = direct::move_faces(&b, &faces, by, cx)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    let gap = valid(&made.body, cx) - both_moved(y, y - d, d);
+                    assert!(gap.abs() < 1e-7, "{case}: {gap}");
+                }
             }
         }
     }

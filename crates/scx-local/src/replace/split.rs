@@ -225,7 +225,7 @@ impl Work<'_, '_> {
         // An end that leaves its corner to stop on the face behind it: no split of the corner
         // uncovers that face (row PF9536).
         for (&f, to) in &self.new {
-            if let (Some(face), Surface::Plane(to)) = (body.face(f), to)
+            if let Some(face) = body.face(f)
                 && faces.contains(&f)
                 && crate::corner_stop::uncovers_the_next(
                     body,
