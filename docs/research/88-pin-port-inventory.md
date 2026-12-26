@@ -167560,3 +167560,32 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+## PF9486 as built (12-26, area-lab-flat-corner-3): the flat corner of a filling and a cutting chamfer past a third of the arm
+
+An L outline (0,0) (30,0) (30,10) (10,10) (10,30) (0,30), 20 high; the inside upright and one top edge at its corner chamfered `d` in one
+call with `MixedChamfers::Flat`. Built to `d` 3.3333, refused from 3.33334 on (`RollWhy::Partway`) since the flat corner came in (PF7424).
+
+- **Where the flat face fits.** With the corner `V` at (10, 10, 20) its points are `A` (10, 10 - d, 20), `B` (10, 10 + d, 20) and `C`
+  (10 + d, 10, 20 - d), and it is the plane `x + z = 30`. Of the edges it could meet `A` is first, at the arm's other side: it fits for
+  every `d` below 10, the arm the cut runs along (`w sin t` with the two arms at the angle `t`). At 10 the arm's top is used up.
+- **Cause.** The trace runs each rail past an open end by twice its foot's distance and its offset: `3 d` for equal distances between
+  square faces. The cut's rail on the top so runs on from `A` over the other arm and leaves the top across its far side once `3 d` is past
+  that arm's thickness: the third, and why the limit moved with the other arm. The plan holds that as `Overflow::Leaves`, though the corner
+  ends the rail at `A`. The default corner did not meet it: it is made in two passes.
+- **Cure.** `mixed::chamfer_pair::settle` drops the leaves past the end the flat corner gives their rail (`past_a_flat_end`), and the
+  corners' routes are read again without them. The pin's rule is `leaves_past_an_end` (`p5/rails_fit.rs`): a rail that leaves past the edge's
+  end is the corner's to trim. Here the bound is the rail's own end, since `A` lies past the edge's and `C` on either side of it.
+- **A rail that leaves before its end** (an arm that narrows, a pocket across the rail) was refused with `Flat` where the default builds. The
+  chamfer is then made on its own by the crease trim, which takes one bend at a time, so the corner is the default's, with the warning
+  `NoFlatCorner::Passes`. Read from the plan before anything is built.
+- **Table** (551 bodies and sizes, each asked `Flat` and by default, 1102 answers against the base c1155d612a): the default's answers are the
+  same in every row. With `Flat` 216 refusals build, every one clean under the Full check; none that built is refused or changed. 200 of the
+  216 hold the plain closed form; the other 16 are pockets the chamfers cut or fill round, by hand, and corners left to the default.
+  - Arms 10 and 20 both ways, both outside edges; arms at 80 and 100 degrees (to 9.5; past 9.848 the default's corner); the wall
+    turned 60 to 120 degrees (to 5 at 30 and 150, refused past it by the default too); the cut at both ends of the upright, on one arm or one each; a slot's end; the nets' twin with promotion on:
+    volumes to 1e-6 of the closed form.
+  - solidcore (0b976da3bc) builds the flat face at the same sizes with the same volumes, up to and at 10, and refuses past it. At 10 exactly
+    scx refuses, with `Flat` and by default.
+- Promotion off: nets keep the default's corner with `SharpEdgeBends`, as before.
+- sampled: none new. retries: none. perf: where a rail so leaves, the routes and the flat corners are read twice; cost not measured.
+- Tests: `chamfer_pair_corner`, five new, one with the cut along an arc, whose rail is a circle.
