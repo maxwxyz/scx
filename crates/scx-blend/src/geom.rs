@@ -3602,15 +3602,14 @@ fn ready(
     // or the blend is refused as undecided, as the trace refuses it on the end (row PF8754). No
     // `RunOut`: that is tried again on planes (row PF835), which leaves the same pair of faces undecided
     if crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
-        && let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape()
+        && let Ok((curve, [from, to])) = along.curve(body)
     {
-        let mid = 0.5 * (interval.min() + interval.max());
+        let mid = 0.5 * (from + to);
         let [a, b] = blend.supports();
         let feet = [a, b].map(|s| s.surface().point(s.rail().point(mid)));
         let at = (curve.point(mid), feet);
-        let ends =
-            crate::runout::far_ends(body, &e.into(), run.faces(), at, true, tol, budget, stop)
-                .map_err(tangency_halt)?;
+        let ends = crate::runout::far_ends(body, &along, run.faces(), at, true, tol, budget, stop)
+            .map_err(tangency_halt)?;
         owed = ends.retried;
         for far in ends.value {
             // planes tell a rail on the end; a net's was refused before the trace

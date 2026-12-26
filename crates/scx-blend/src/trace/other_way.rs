@@ -133,6 +133,7 @@ impl Run {
             seam_station,
             sheet_exits,
             creased,
+            joined,
         } = self;
         if !joints.is_empty()
             || closes.iter().any(Option::is_some)
@@ -150,6 +151,7 @@ impl Run {
         };
         Some(Self {
             pieces: pieces.clone(),
+            joined: *joined,
             faces: swap(*faces),
             blend: blend.other_way(),
             spans: spans.iter().map(RailSpan::other_way).collect(),

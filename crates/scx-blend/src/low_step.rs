@@ -730,12 +730,7 @@ pub(crate) fn build(
         .warnings
         .iter()
         .partition(|w| matches!(w.entity, Entity::Edge(e) if at.edge(e).is_none()));
-    said.extend(crate::groove_tip::carried(
-        &on,
-        None,
-        &next.done.changes,
-        &out,
-    ));
+    said.extend(scx_brep::op::carried(&on, None, &next.done.changes, &out));
     // the second turn's name the edge asked
     said.extend(next.done.report.warnings.into_iter().map(|mut w| {
         if let Entity::Edge(e) = &mut w.entity
