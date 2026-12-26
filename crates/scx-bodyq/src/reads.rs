@@ -42,7 +42,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::bezier::{HomogeneousSpan, bezier_spans};
-use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve, read_as};
+use scx_surface::{Contact, CurveSurfaceHit, Surface, Turns, intersect_curve, read_as};
 
 use crate::classify::PointClass;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -885,6 +885,8 @@ pub fn face_line_hits(
     let se = f
         .uv_box()
         .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face }))?;
+    let turns = Turns::of(f.surface(), &se).map_err(|e| BodyqError::of_surface(e, face))?;
+    let se = *turns.window();
     // A procedural face is met through its net (PF1474), as `pick` meets it.
     let zone = body.resolution().zone().mm();
     let (target, _gap) = read_as(f.surface(), &se, zone, Proofs::Prove, budget, stop)
@@ -892,7 +894,7 @@ pub fn face_line_hits(
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face))?;
     let mut out = Vec::new();
-    for h in found {
+    for h in turns.hits(found) {
         if let CurveSurfaceHit::Point {
             t,
             uv,

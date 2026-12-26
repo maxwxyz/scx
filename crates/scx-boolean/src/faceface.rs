@@ -14426,6 +14426,9 @@ fn surface_crossings(
         return Ok(Vec::new());
     };
     budget.charge(1)?;
+    let turns = scx_surface::Turns::of(other.surface(), &uv)
+        .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
+    let uv = *turns.window();
     // The other face as stage 2 reads it: a procedural face no closed form takes
     // against this edge through its net, the resolution widened by the net's
     // bound (PF3573: a line touching a bent sweep's spindle wall at its end).
@@ -14442,7 +14445,8 @@ fn surface_crossings(
     };
     let hits = scx_surface::intersect_curve(e, interval, &surface, &uv, res, budget, stop)
         .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
-    Ok(hits
+    Ok(turns
+        .hits(hits)
         .into_iter()
         .filter_map(|h| match h {
             scx_surface::CurveSurfaceHit::Point {

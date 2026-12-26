@@ -87,8 +87,8 @@ use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, curve_within_nurbs,
-    intersect_curve, read_as,
+    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, Turns,
+    curve_within_nurbs, intersect_curve, read_as,
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -658,8 +658,11 @@ fn ray_meets(
     let se = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    let (target, _gap) = through_net(body, face, &se, budget, stop)?;
-    intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
+    let turns = Turns::of(face.surface(), &se).map_err(|e| face_error(e, face))?;
+    let se = turns.window();
+    let (target, _gap) = through_net(body, face, se, budget, stop)?;
+    intersect_curve(&curve, &ce, &target, se, body.resolution(), budget, stop)
+        .map(|found| turns.hits(found))
         .map_err(|e| face_error(e, face))
 }
 

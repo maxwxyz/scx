@@ -54,7 +54,7 @@ use scx_num::fmath::{atan2, sin_cos};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{CurveSurfaceHit, SurfaceJets, intersect_curve, read_as};
+use scx_surface::{CurveSurfaceHit, SurfaceJets, Turns, intersect_curve, read_as};
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -662,6 +662,8 @@ fn ray_rise(
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: f.id() }))?;
     let zone = body.resolution().zone().mm();
+    let turns = Turns::of(f.surface(), &uv_box).map_err(|e| BodyqError::of_surface(e, f.id()))?;
+    let uv_box = *turns.window();
     let (target, _) = read_as(f.surface(), &uv_box, zone, Proofs::Prove, budget, stop)
         .map_err(|e| BodyqError::of_surface(e, f.id()))?;
     let ray_err = BodyqError::Defect(BodyqDefect::Ray);
@@ -681,7 +683,7 @@ fn ray_rise(
         )
         .map_err(|e| BodyqError::of_surface(e, f.id()))?;
         let mut h = 0.0_f64;
-        for hit in found {
+        for hit in turns.hits(found) {
             if let CurveSurfaceHit::Point { t, uv, .. } = hit
                 && t > 0.0
                 && t.is_finite()
