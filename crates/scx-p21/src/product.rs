@@ -253,6 +253,39 @@ pub enum BodyKind {
     ShellBasedSurfaceModel,
     /// `FACE_BASED_SURFACE_MODEL`.
     FaceBasedSurfaceModel,
+    /// `BLOCK`.
+    Block,
+    /// `RIGHT_CIRCULAR_CYLINDER`.
+    RightCircularCylinder,
+    /// `RIGHT_CIRCULAR_CONE`.
+    RightCircularCone,
+    /// `SPHERE`.
+    Sphere,
+    /// `TORUS`.
+    Torus,
+    /// `RIGHT_ANGULAR_WEDGE`.
+    RightAngularWedge,
+}
+
+impl BodyKind {
+    /// Whether the file gives such a body by its construction alone: it has no shells, and
+    /// [`Reader::solid`](crate::part42::read::Reader::solid) reads what it is made of.
+    #[must_use]
+    pub const fn is_constructed(self) -> bool {
+        match self {
+            Self::ManifoldSolidBrep
+            | Self::BrepWithVoids
+            | Self::FacetedBrep
+            | Self::ShellBasedSurfaceModel
+            | Self::FaceBasedSurfaceModel => false,
+            Self::Block
+            | Self::RightCircularCylinder
+            | Self::RightCircularCone
+            | Self::Sphere
+            | Self::Torus
+            | Self::RightAngularWedge => true,
+        }
+    }
 }
 
 /// `REPRESENTATION_MAP`: a representation that mapped items place.
@@ -609,6 +642,12 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
         "FACETED_BREP" => Some(BodyKind::FacetedBrep),
         "SHELL_BASED_SURFACE_MODEL" => Some(BodyKind::ShellBasedSurfaceModel),
         "FACE_BASED_SURFACE_MODEL" => Some(BodyKind::FaceBasedSurfaceModel),
+        "BLOCK" => Some(BodyKind::Block),
+        "RIGHT_CIRCULAR_CYLINDER" => Some(BodyKind::RightCircularCylinder),
+        "RIGHT_CIRCULAR_CONE" => Some(BodyKind::RightCircularCone),
+        "SPHERE" => Some(BodyKind::Sphere),
+        "TORUS" => Some(BodyKind::Torus),
+        "RIGHT_ANGULAR_WEDGE" => Some(BodyKind::RightAngularWedge),
         _ => None,
     }
 }

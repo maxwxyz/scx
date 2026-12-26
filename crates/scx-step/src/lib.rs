@@ -116,6 +116,7 @@ mod read;
 mod report;
 mod shapes;
 mod skeleton;
+mod solids;
 pub mod tessellated;
 mod turned;
 pub mod units;

@@ -11,6 +11,7 @@ use scx_brep::{
 };
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
+use scx_make::MakeError;
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -247,6 +248,14 @@ pub enum BuildError {
         /// Why.
         cause: MassError,
     },
+    /// A solid the file gives by its construction (a `BLOCK`, ...) that its constructor does
+    /// not make.
+    Solid {
+        /// The solid.
+        entity: u64,
+        /// Why.
+        cause: Box<MakeError>,
+    },
     /// The import check failed to run.
     Check(CheckError),
     /// The body has more entities than a table holds.
@@ -293,6 +302,7 @@ impl BuildError {
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Unfitted { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
+            Self::Solid { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
@@ -322,6 +332,7 @@ impl BuildError {
             Self::Folded { .. } => "step_folded_faces",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
+            Self::Solid { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
             Self::Stitch(e) => e.name(),
@@ -402,6 +413,7 @@ impl fmt::Display for BuildError {
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
+            Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
             Self::Cancelled => f.write_str("STEP import cancelled"),
@@ -1153,6 +1165,7 @@ impl scx_brep::Located for BuildError {
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
+            | Self::Solid { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)
