@@ -167211,3 +167211,16 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9473 as built (12-26): the ball that fills a part names the edges it rounded
+
+- Every edge of a cube of 20 rounded by 10 is the ball since PF8765, 3811.209795 off, clean. Its result named no made face, so SolidCraft, which takes a blend that made none for
+  one that did nothing, refused it ("built no face") and then named 10 as the largest that fits. The size named is right: it builds.
+- Now each edge of a filled part has a `MadeFace` with `MadeBlend::Filled`: the ball; of a capsule the cylinder for an edge along it, the half ball for one at that end. In the rounds that end in a ball at a
+  face not rounded (PF8803, PF8908) the made faces are listed under the asked edges and asks of the part itself, not of the longer part they are built on, and an edge whose round has no length left names
+  none, as PF5591 has it at a plate's corner, but where that is every asked edge each names the nearest ball, so rounds that made a face never name none. Edges of a corner face taken whole there still may;
+  the face's `FeatureRemoved` warning says so.
+- Sizes: 9.999999 to 10.000001 are the limit (the accuracy), 9.99999 and 10.00001 are refused naming 9.99, 10.001 names 10. The sizes named build.
+- **Not cured: tilted nets not read as planes** at 10: refused (`CornerSolve`), as before; 9.9999 builds. A net counts as a plane here only where it is one to the last digit, and a tilted one is not.
+- pin (0b976da3bc): the same ball and capsule at the same sizes; it refuses 9.99999 naming 9.999 and 10.00001 naming 10.
+- Tests: `half_width.rs`, and the made faces of every case of `ball_filled.rs` and `ball_ends.rs`. sampled: none. retries: none. slow-downs: a look at each edge of a filled part, nothing elsewhere.

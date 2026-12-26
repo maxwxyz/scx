@@ -44,9 +44,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{ExactRound, Section};
 
-use crate::insert::{Blended, reported};
+use crate::insert::{Blended, MadeBlend, MadeFace, reported};
 use crate::{BlendAsk, InsertError, Size};
 
 /// Two directions whose cross product is no longer than this are one line's (the pin's).
@@ -567,8 +567,9 @@ pub(crate) fn sized(asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
 /// one's place. `None` for any other blend.
 ///
 /// The faces come from the edges and vertices the ball stood at: a capsule's cylinder from the
-/// edges along it, a ball from the corners it touches. No [`MadeFace`](crate::MadeFace) names one:
-/// no round of two supports is left, as at a corner's ball.
+/// edges along it, a ball from the corners it touches. Each asked edge has its round named
+/// ([`MadeBlend::Filled`], row `PF9473`): the ball, a capsule's cylinder for an edge along it, its
+/// half ball for one at that end.
 ///
 /// # Errors
 ///
@@ -585,8 +586,9 @@ pub(crate) fn blend(
         return Ok(None);
     };
     let mut draft = body.edit();
+    let mut rounds = Vec::new();
     for (lump, fill) in &found {
-        put(body, &mut draft, lump, *fill, cx)?;
+        rounds.extend(put(body, &mut draft, lump, *fill, cx)?);
     }
     let (out, changes) = draft
         .finish(cx.doc)
@@ -594,19 +596,40 @@ pub(crate) fn blend(
     let report = reported(&out, budget.used());
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
-        Vec::new(),
+        named(asks, &rounds),
         Vec::new(),
     )))
 }
 
-/// `lump` taken out of `draft` and the body of `fill` put in its place.
+/// A made face for each asked edge, in ask order, from the face its round lies on in `rounds`. A
+/// chain is one edge: no two edges of a convex part between planes run on smoothly.
+pub(crate) fn named(asks: &[BlendAsk], rounds: &[(EdgeId, FaceId, MadeBlend)]) -> Vec<MadeFace> {
+    asks.iter()
+        .enumerate()
+        .flat_map(|(ask, a)| a.edges.iter().map(move |&edge| (ask, edge)))
+        .enumerate()
+        .filter_map(|(chain, (ask, edge))| {
+            let (_, face, blend) = rounds.iter().find(|r| r.0 == edge)?;
+            Some(MadeFace {
+                face: *face,
+                edge,
+                chain,
+                ask,
+                blend: blend.clone(),
+            })
+        })
+        .collect()
+}
+
+/// `lump` taken out of `draft` and the body of `fill` put in its place; each of its edges with the
+/// face its round lies on.
 fn put(
     body: &Brep,
     draft: &mut scx_brep::Draft,
     lump: &Lump,
     fill: Filled,
     cx: &mut Cx<'_>,
-) -> Result<(), InsertError> {
+) -> Result<Vec<(EdgeId, FaceId, MadeBlend)>, InsertError> {
     let made = match fill {
         Filled::Ball { centre, radius } => {
             let z = lump.planes.first().map_or(Vec3::Z, |q| q.n);
@@ -670,13 +693,46 @@ fn put(
     }
     draft.remove_region(lump.region);
     let map = draft.append(&made).map_err(full)?;
+    let mut rounds = Vec::new();
     for f in made.faces() {
         let Some(id) = map.face(f.id()) else { continue };
         for origin in origins(body, lump, fill, f.surface()) {
             draft.derive(id, origin)?;
         }
+        let round = match f.surface() {
+            Surface::Sphere(s) => ExactRound::Sphere(*s),
+            Surface::Cylinder(c) => ExactRound::Cylinder(*c),
+            _ => continue,
+        };
+        let blend = MadeBlend::Filled {
+            round,
+            size: scx_surface::blend::Size::Constant(Length::from_mm(fill.radius())),
+        };
+        let edges = lump
+            .edges
+            .iter()
+            .filter(|e| lies_on(body, **e, fill, f.surface()));
+        rounds.extend(edges.map(|&e| (e, id, blend.clone())));
     }
-    Ok(())
+    Ok(rounds)
+}
+
+/// Whether the round of edge `e` is the face of `fill` on `surface`: a ball takes every edge; a
+/// capsule's cylinder those along it, whose ends are nearer different ends of it, and a half ball
+/// those at its own end.
+fn lies_on(body: &Brep, e: EdgeId, fill: Filled, surface: &Surface) -> bool {
+    let Filled::Capsule { ends: [a, b], .. } = fill else {
+        return true;
+    };
+    let Some(e) = body.edge(e) else {
+        return false;
+    };
+    let near = |p: Point3| (p - a).length() < (p - b).length();
+    let [p, q] = [e.start().point(), e.end().point()].map(near);
+    match surface {
+        Surface::Sphere(s) => p == q && p == near(s.frame().origin()),
+        _ => p != q,
+    }
 }
 
 /// The maker's cause `e`; a stop as itself.
@@ -719,16 +775,10 @@ fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Ori
             };
             corners(&|p| (p - c).length() < (p - other).length())
         }
-        (Surface::Cylinder(_), Filled::Capsule { ends: [a, b], .. }) => lump
+        (Surface::Cylinder(_), Filled::Capsule { .. }) => lump
             .edges
             .iter()
-            .filter(|e| {
-                let ends = body.edge(**e).map(|e| [e.start().point(), e.end().point()]);
-                ends.is_some_and(|[p, q]| {
-                    let near = |p: Point3| (p - a).length() < (p - b).length();
-                    near(p) != near(q)
-                })
-            })
+            .filter(|e| lies_on(body, **e, fill, surface))
             .map(|e| Origin::Edge(*e))
             .collect(),
         _ => corners(&|_| true),

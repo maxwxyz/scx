@@ -48,12 +48,35 @@ fn is(case: &str, b: &Brep, r: f64, want: f64, faces: usize) {
             vol(out)
         );
         assert_eq!(out.faces().count(), faces, "{case}");
+        if faces <= 3 {
+            every_edge_named(case, &all(b), &done);
+        }
         let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
         assert!(
             report.is_clean() && report.class == Class::Solid,
             "{case}: {report:?}"
         );
     }
+}
+
+/// Every edge of `edges` has its round named, by a face of the body on the round's own surface, once
+/// a face, under its own place in the one ask (row `PF9473`: an application that reads no made face
+/// takes the blend for one that did nothing).
+fn every_edge_named(case: &str, edges: &[EdgeId], done: &Blended) {
+    for (i, e) in edges.iter().enumerate() {
+        let mine: Vec<_> = done.made.iter().filter(|m| m.edge() == *e).collect();
+        assert!(!mine.is_empty(), "{case}: {e:?} has no face");
+        for m in mine {
+            assert_eq!((m.ask(), m.chain()), (0, i), "{case}");
+            let face = done.done.body.face(m.face()).unwrap();
+            let round = m.blend().exact().unwrap().surface();
+            assert_eq!(&round, face.surface(), "{case}: {e:?}");
+        }
+    }
+    assert!(
+        done.made.iter().all(|m| edges.contains(&m.edge())),
+        "{case}"
+    );
 }
 
 fn ball(r: f64) -> f64 {
