@@ -30,20 +30,21 @@ use std::sync::Arc;
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::{Curve, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
-use scx_num::tol::within_contact_tol;
+use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::{rounding_of_copies, within_contact_tol};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{Patch as Piece, patch_at};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 use scx_surface::patch::Patch;
+use scx_surface::{Surface, UvMap};
 
 use crate::plan::Fin;
 
@@ -83,6 +84,9 @@ const ROOM: f64 = 1.0 + 1.0 / 32.0;
 /// runs along the whole rib (as a chord's sag does toward a tangent end) and the area and
 /// volume of the faces it bounds move by it times the rib's length.
 const FIT: f64 = TANGENT_SAG * TANGENT_SAG;
+
+/// The share of the tolerance under which a correction's step has settled ([`Pair::correct`]).
+const STILL: f64 = 1e-4;
 
 /// The share of the tolerance a chord toward a tangent end may sag. The face the rib
 /// bounds thins to nothing at that end, so the area it loses is the sag along the whole
@@ -379,8 +383,8 @@ impl Pair<'_> {
             tol: self.tol,
             fin: self.fin,
         };
-        let Some((st, ..)) = Rate::along(cur, t)
-            .and_then(|lead| free.stepped(cur, &lead, t, h, false, |st| st.tangent(t)))
+        let Some((st, ..)) =
+            Rate::along(cur, t).and_then(|lead| free.stepped(cur, &lead, t, h, |st| st.tangent(t)))
         else {
             return false;
         };
@@ -449,18 +453,29 @@ impl Pair<'_> {
         self.correct_within(guess, q, t, true)
     }
 
-    /// Near a tangency the Newton system amplifies the rounding of two world
-    /// positions. Put its transverse plane through zero before evaluating the
-    /// surfaces when that rounding can consume the step's stopping threshold.
-    /// Only translate analytic frames, exactly and without remapping either
-    /// parameter. The returned state and all acceptance checks stay in world space.
-    fn correction_frame(&self, q: Point3) -> Option<[Surface; 2]> {
-        use scx_num::{eft::two_sum, math::Affine, tol::rounding_of_copies};
-        let size = q.x.abs().max(q.y.abs()).max(q.z.abs());
-        if rounding_of_copies(size).mm() < 1e-4 * self.tol {
+    /// The surfaces moved to a place near `q`, and where that place is: the frame
+    /// [`Pair::correct`] works in far from the origin. Where the two normals close up the Newton
+    /// step magnifies the rounding of the two points it subtracts, and past the length it stops
+    /// at the steps never settle. `None` where that rounding is below it, so nothing changes near
+    /// the origin, and where a surface has no exact move: a net, or a frame's origin whose
+    /// difference from the place is not a float.
+    fn beside(&self, q: Point3) -> Option<([Surface; 2], Point3)> {
+        let size = q.max_dimension();
+        if rounding_of_copies(size).mm() < STILL * self.tol {
             return None;
         }
-        let shift = Affine::translation(Point3::ORIGIN - q);
+        // Whole steps of about a millionth of the largest coordinate; a coordinate a thousand
+        // times finer than that one stays, so a frame at a small one still moves exactly.
+        let step = fmath::powi(2.0, fmath::log2(size).floor() as i32 - 20);
+        let to = |x: f64| {
+            if x.abs() < size / 1024.0 {
+                0.0
+            } else {
+                (x / step).round() * step
+            }
+        };
+        let place = Point3::new(to(q.x), to(q.y), to(q.z));
+        let by = Affine::translation(Point3::ORIGIN - place);
         let moved = |s: &Surface| {
             let o = match s {
                 Surface::Plane(p) => p.frame().origin(),
@@ -470,22 +485,22 @@ impl Pair<'_> {
                 Surface::Torus(t) => t.frame().origin(),
                 _ => return None,
             };
-            if two_sum(o.x, -q.x).1 != 0.
-                || two_sum(o.y, -q.y).1 != 0.
-                || two_sum(o.z, -q.z).1 != 0.
-            {
+            let exact = |a: f64, b: f64| two_sum(a, -b).1 == 0.0;
+            if !(exact(o.x, place.x) && exact(o.y, place.y) && exact(o.z, place.z)) {
                 return None;
             }
-            let (local, uv) = s.transformed(&shift).ok()?;
-            (uv == scx_surface::UvMap::IDENTITY).then_some(local)
+            let (near, map) = s.transformed(&by).ok()?;
+            (map == UvMap::IDENTITY).then_some(near)
         };
-        Some([moved(self.s[0])?, moved(self.s[1])?])
+        Some(([moved(self.s[0])?, moved(self.s[1])?], place))
     }
 
     /// [`Pair::correct`], held inside the domains where `bounded`; else a point outside one
     /// is taken only within the tolerance of its side ([`Pair::by_side`]): a rib's end just
     /// past an open side (the pin's `surface_plane_curve`, #23575, takes an end within its
-    /// tolerance of an open side), not one on the surface's continuation well past it.
+    /// tolerance of an open side), not one on the surface's continuation well past it. Far from
+    /// the origin the steps are taken beside the place ([`Pair::beside`]); the point they come
+    /// to is read, and judged, on the surfaces as they stand.
     fn correct_within(
         &self,
         guess: [Point2; 2],
@@ -493,18 +508,11 @@ impl Pair<'_> {
         t: Vec3,
         bounded: bool,
     ) -> Option<State> {
-        self.correct_on(self, guess, q, t, bounded)
-    }
-
-    /// Iterate in the working frame, but return a state on the original pair.
-    fn correct_on(
-        &self,
-        work: &Pair<'_>,
-        guess: [Point2; 2],
-        q: Point3,
-        t: Vec3,
-        bounded: bool,
-    ) -> Option<State> {
+        let near = self.beside(q);
+        let (work, q) = match &near {
+            Some(([a, b], place)) => (Pair { s: [a, b], ..*self }, Point3::ORIGIN + (q - *place)),
+            None => (Pair { ..*self }, q),
+        };
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
             let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
@@ -522,7 +530,7 @@ impl Pair<'_> {
                 *xi += di;
             }
             let moved = (a.su * dx[0] + a.sv * dx[1]).length();
-            if moved <= 1e-4 * self.tol && d.length() <= 1e-3 * self.tol {
+            if moved <= STILL * self.tol && d.length() <= 1e-3 * self.tol {
                 let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
                 let st = self.state(uv)?;
                 let [a, b] = st.at;
@@ -547,7 +555,6 @@ impl Pair<'_> {
         lead: &Rate,
         t: Vec3,
         h: f64,
-        relative: bool,
         tangent: impl Fn(&State) -> Option<Vec3>,
     ) -> Option<(State, Vec3, Rate, f64)> {
         let ra = cur.at[0].rates(t)?;
@@ -556,18 +563,7 @@ impl Pair<'_> {
             Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
             Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
         ];
-        let q = cur.p + t * h;
-        let st = if relative && let Some([a, b]) = self.correction_frame(q) {
-            let work = Pair {
-                s: [&a, &b],
-                dom: self.dom,
-                tol: self.tol,
-                fin: self.fin,
-            };
-            self.correct_on(&work, guess, Point3::ORIGIN, t, true)?
-        } else {
-            self.correct(guess, q, t)?
-        };
+        let st = self.correct(guess, cur.p + t * h, t)?;
         let tn = tangent(&st)?;
         let step = (st.p - cur.p).length();
         if !(t.dot(tn) > fmath::cos(CLOSE_TURN) && step <= 2.0 * h && step > 0.25 * h) {
@@ -790,6 +786,23 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Miss> {
+        // Far from the origin the whole walk is taken beside the end ([`Pair::beside`]): the gap
+        // there is read to the coordinates' rounding, and beside a tangency the cut goes off by
+        // the root of that. There is no further move from there, so this is asked once.
+        if let Some(([a, b], place)) = self.beside(end.p) {
+            let work = Pair {
+                s: [&a, &b],
+                ..*self
+            };
+            let here = |st: &State| {
+                let p = Point3::ORIGIN + (st.p - place);
+                work.state(st.uv).map(|at| State { p, ..at })
+            };
+            let (Some(cur), Some(end)) = (here(cur), here(end)) else {
+                return Ok(false);
+            };
+            return work.leads_to(&cur, &end, t, budget, stop);
+        }
         let [a, b] = end.at;
         let Some(angle) = cur.turn().map(Vec3::length) else {
             return Ok(false);
@@ -4119,7 +4132,7 @@ pub(crate) fn onward(
         budget.charge(1)?;
         stop.check()?;
         let next = Rate::along(&cur, t).and_then(|lead| {
-            let (st, tn, to, gap) = pair.stepped(&cur, &lead, t, h, false, |st| st.tangent(t))?;
+            let (st, tn, to, gap) = pair.stepped(&cur, &lead, t, h, |st| st.tangent(t))?;
             Some((st, tn, [lead, to], gap))
         });
         if let Some((st, tn, leads, gap)) = next {
@@ -4171,33 +4184,6 @@ fn march(
     len: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Rib, Miss> {
-    // Retry, declared (RD53, ScxRetry): a near-tangent solve can stall on
-    // the rounding of the placement. Preserve every completed march, including
-    // its knots. Only a declined tangent close can try local corrections, once
-    // and out of the same budget.
-    let mut walk = |relative| march_in(pair, first, last, along, land, len, budget, stop, relative);
-    match walk(false) {
-        Err(Miss::Declined) if land == Land::Close && pair.correction_frame(first.p).is_some() => {
-            let mut rib = walk(true)?;
-            rib.retried = true;
-            Ok(rib)
-        }
-        result => result,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn march_in(
-    pair: &Pair<'_>,
-    first: State,
-    last: State,
-    along: Vec3,
-    land: Land,
-    len: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-    relative: bool,
 ) -> Result<Rib, Miss> {
     let tol = pair.tol;
     let fit = FIT * tol;
@@ -4275,7 +4261,7 @@ fn march_in(
         let turned_off = land == Land::Close
             && to_end.dot(t) > 0.0
             && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN);
-        let next = pair.stepped(&cur, &lead, t, h, relative, |st| {
+        let next = pair.stepped(&cur, &lead, t, h, |st| {
             if turned_off {
                 st.direction(t, EFF_ZERO_SQRT)
             } else {
