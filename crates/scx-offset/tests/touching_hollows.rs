@@ -705,3 +705,27 @@ fn a_shared_stretch_between_splines_still_builds() {
         );
     }
 }
+
+/// Every face in, so that a hollow's corner edge and a pocket's come to one line at 0.5, while a post 0.6 wide on
+/// the top is gone at 0.3 (`PF8509`): refused by both edges, and three thousandths of a mm either side right.
+#[test]
+fn a_hollow_and_a_pocket_that_meet_while_a_post_closes_are_refused_by_both_edges() {
+    let cuts = [
+        ([20., 10., 10.], [30., 20., 35.]),
+        ([9., 21., 5.], [19., 31., 15.]),
+    ];
+    let stock = body((([0.; 3], [60., 40., 30.]), &cuts));
+    let b = union(&stock, &made(([45., 10., 29.], [45.6, 20., 36.])));
+    let every: Vec<_> = b.faces().map(|f| f.id()).collect();
+    for d in [0.497, 0.503] {
+        let w = 10. + 2. * d;
+        // past the line the two are one space, and share a corner
+        let over = f64::max(2. * d - 1., 0.);
+        let shared = over * over * (5. + 2. * d);
+        let want = (60. - 2. * d) * (40. - 2. * d) * (30. - 2. * d) - 20. * w * w - w * w * w;
+        let got = moved(&b, &every, -d).unwrap();
+        right(&format!("{d}"), &got, want + shared, &b);
+    }
+    let on = [[19., 21., 10.], [20., 20., 20.]];
+    meets("the line", moved(&b, &every, -0.5), &b, on);
+}
