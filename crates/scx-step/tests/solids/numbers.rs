@@ -21,8 +21,11 @@ const SHEET: &str = "#200=FACE_BASED_SURFACE_MODEL('sheet',(#201));
 /// The block #40.
 const BLOCK: &str = "#40=BLOCK('block',#30,1.,2.,3.);\n";
 
+/// Bodies by name or entity, each with a number.
+type Numbered<T> = Vec<(T, usize)>;
+
 /// The bodies of `got` with their numbers, and the bodies placed by the numbers of the places.
-fn numbers(got: &Import) -> (Vec<(&str, usize)>, Vec<(u64, usize)>) {
+fn numbers(got: &Import) -> (Numbered<&str>, Numbered<u64>) {
     let bodies = got.built.iter().map(|b| (&b.name[..], b.number)).collect();
     let tree = &got.read.products;
     let all = tree.placed.iter().chain(&tree.alternatives);
