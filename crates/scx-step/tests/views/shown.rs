@@ -257,7 +257,8 @@ fn a_view_shows_a_mesh_of_construction_geometry_only_where_it_maps_it() {
         s += &view(9100, e.all, "", e.context);
         s += &view(9200, e.plate, "", e.context);
         s += &view(9300, e.plate, ",#9310", e.context);
-        s += &format!(
+        write!(
+            s,
             "#9310=MAPPED_ITEM('',#9311,#9001);\n#9311=REPRESENTATION_MAP(#9001,#9320);\n\
              #9320=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#9001,#9322),#{});\n\
              #9321=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#9320);\n\
@@ -265,7 +266,8 @@ fn a_view_shows_a_mesh_of_construction_geometry_only_where_it_maps_it() {
              #9323=COMPLEX_TRIANGULATED_FACE('',#9324,3,(),$,(),((1,2,3)),());\n\
              #9324=COORDINATES_LIST('',3,((0.,0.,9.),(1.,0.,9.),(0.,1.,9.)));\n",
             e.context, e.plate
-        );
+        )
+        .unwrap();
         s
     });
     let (_, v) = views(&ex);
