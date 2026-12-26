@@ -173,6 +173,7 @@ pub fn presentation(ex: &Exchange) -> Presentation {
 /// colour of the first such style its list reaches. The first styled item of an item wins.
 pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
     let mut out = BTreeMap::new();
+    let mut long = Long::default();
     for (_, e) in ex.instances() {
         if !matches!(e.name(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM") || e.is_complex() {
             continue;
@@ -187,6 +188,7 @@ pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
         // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
         let own = search(
             ex,
+            &mut long,
             p.get(1),
             |n| n.starts_with("SURFACE_"),
             |e| match e.name() {
@@ -194,7 +196,7 @@ pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
                 _ => None,
             },
         );
-        if let Some((colour, name)) = colour(ex, own.as_ref()) {
+        if let Some((colour, name)) = colour(ex, &mut long, own.as_ref()) {
             out.insert(
                 item,
                 Style {
