@@ -141,6 +141,7 @@ mod nurbs_hits;
 mod nurbs_invert;
 mod nurbs_ray;
 mod offset;
+mod on_plane;
 mod one_plane;
 pub mod one_to_one;
 pub mod parting;
@@ -251,6 +252,7 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
+pub use on_plane::net_on_plane;
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,

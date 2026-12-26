@@ -102,6 +102,7 @@ use scx_brep::{
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -156,7 +157,10 @@ pub(super) fn option_f(
     // side (the root is concave)
     let mut planes = [(Point3::ORIGIN, Vec3::ZERO); 2];
     for (k, (w, other)) in [(*w0, m1), (*w1, m0)].into_iter().enumerate() {
-        let Some(p) = body.face(w).and_then(|f| wall_plane(f.surface(), zone)) else {
+        let Some(p) = body
+            .face(w)
+            .and_then(|f| wall_plane(f.surface(), f.net_reach(), zone))
+        else {
             return Ok(None);
         };
         let Some(out) = crate::chain::outward(body, w, Vec3::from(p.frame().z())) else {
@@ -1550,9 +1554,10 @@ fn rings(s: &Surface) -> bool {
 }
 
 /// The plane of a wall on `s`: its own, or a net's tangent plane at its domain's middle where
-/// the whole net lies within `zone` of it, by its control points ([`Plane::holds`]). `None` for
-/// any other wall.
-fn wall_plane(s: &Surface, zone: f64) -> Option<Plane> {
+/// the whole net lies within `zone` of it, as far as the wall takes it (`reach`, its face's
+/// [`scx_brep::Face::net_reach`]), by its control points ([`Plane::holds_over`]). `None` for any
+/// other wall.
+fn wall_plane(s: &Surface, reach: Option<Extent2d>, zone: f64) -> Option<Plane> {
     let net = match s {
         Surface::Plane(p) => return Some(*p),
         Surface::Nurbs(net) => net,
@@ -1563,7 +1568,7 @@ fn wall_plane(s: &Surface, zone: f64) -> Option<Plane> {
     let n = Vec3::from(s.normal(uv, [Approach::Above; 2])?);
     let hint = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
     let plane = Plane::new(Frame::new(s.point(uv), n, hint)?);
-    plane.holds(net, Length::from_mm(zone)).then_some(plane)
+    (plane.holds_over(net, &reach?, Length::from_mm(zone))).then_some(plane)
 }
 
 /// One wall's whole cut of the host: the part it is made in, the tool taken away, and the net
@@ -1949,7 +1954,6 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
 
     use scx_num::extent1d::Extent1d;
-    use scx_num::extent2d::Extent2d;
     use scx_num::frame::Sense;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -2818,7 +2822,11 @@ mod tests {
             let points = Net::new(2, 2, points).unwrap();
             let net = NurbsSurface::new(line(), line(), points, None).unwrap();
             let wall = Surface::Nurbs(std::sync::Arc::new(net));
-            assert_eq!(wall_plane(&wall, 1e-5).is_some(), flat, "{lift}");
+            let over = |to: f64| Extent2d::from_bounds(0.0, 0.0, to, to);
+            assert_eq!(wall_plane(&wall, over(1.0), 1e-5).is_some(), flat, "{lift}");
+            // run on to twice its knots, a twist stands nine times as far off
+            let on = wall_plane(&wall, over(2.0), 1e-5).is_some();
+            assert_eq!(on, lift == 0.0, "{lift}, run on");
         }
     }
 }
