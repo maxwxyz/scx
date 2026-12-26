@@ -167899,3 +167899,21 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   13.3G proved; the island inside that groove moved by 0.25 32.3G and 27.1G, 20.2G and 14.9G; a ball joined to a block 6.5M and 4.8M, 6.2M and 4.5M. One request in 100 of the ring's check is a single cell.
 - The rows are at most 36 pairs of intervals, about 1 KB: a range over two turns gives way to one turn.
 - The pin has no box of this kind to port. Tests: `reusing_arc_intervals_keeps_each_box_bit_for_bit`. sampled: none. retries: none. slow-downs: none.
+
+## PF9065 as built (12-26, area-lab-short-shelf-1): an end cut on a leaning wall's own face stops where the wall does
+
+- Case, on PF8917's shelf at `t` 0.6, `s` 2: its foot on the bottom leaves the picked edge's line by 16.7 degrees, so
+  the end is cut on the shelf's own face and `side_trim` left it alone. The shelf to 14, a chamfer of 6 took 900 for 906.48.
+- Rule (`side_trim::ends_short`): where the contact line on the wall's side meets the wall's foot, but the wall's plane
+  reaches the other contact line only past the wall that ends this one, or past the foot's end, the end is refused there
+  and built into the wall, by PF8917's route. That route keeps nothing past the last station the feet cover.
+- The next wall has to face away along the edge. Where the wall's side ends first, at the plate's far face, the blend ends
+  on the wall's plane as before: a leaning window's rim is that case, and a stop at the foot's end would put a step in it.
+  So beside the shelf to 40, whose foot runs out at the block's top at 33.3, a chamfer of 12 takes 2880, on the plane.
+- Lab `ramp_pinched_round` at its design (r 5) changes with it, from one wrong body to a nearer one: the ramp's plane now stops
+  at the block's front face, y 25, so 168.666024 goes for 167.795209. The 0.870815 between is the material kept under the
+  plane from y 14.68 to 25, by integration. Right is 186.692426 (PF6357): behind y 25 the ball still does not ride the ramp.
+- pin: 0b976da3bc gives the wrong figures (docs/12 `blend-end-runs-on-past-a-short-shelf`).
+- Tests: scx-blend `side_trim`, three: shelves to 5 and 14 on planes and nets, either side of the first size, their ends
+  square and leaning; points either side of the end; the leaning window.
+- sampled: none new. retries: none new. perf: beside a covering wall only, the edge's wedge and one bend more.
