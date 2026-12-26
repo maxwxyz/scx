@@ -1215,11 +1215,7 @@ fn arcs_keep_their_turn_wherever_they_start() {
 #[test]
 fn drawn_pmi_goes_with_its_part_into_several_files() {
     let b = block([0.0; 3], [8.0; 3]);
-    let child = |part| Child {
-        part,
-        placement: at([20.0, 0.0, 0.0]),
-        name: "",
-    };
+    let child = |part| Child::new(part, at([20.0, 0.0, 0.0]));
     let parts = [
         Part {
             name: "All",
@@ -1337,11 +1333,7 @@ fn callouts_about_nothing_are_their_part_s() {
         bodies: vec![Body::new("b", &b)],
         children: child
             .into_iter()
-            .map(|part| Child {
-                part,
-                placement: at([20.0, 0.0, 0.0]),
-                name: "",
-            })
+            .map(|part| Child::new(part, at([20.0, 0.0, 0.0])))
             .collect(),
         ..Part::default()
     };
@@ -1375,11 +1367,7 @@ fn each_part_has_its_own_global_model() {
         bodies: vec![Body::new("b", &b)],
         children: child
             .into_iter()
-            .map(|part| Child {
-                part,
-                placement: at([20.0, 0.0, 0.0]),
-                name: "",
-            })
+            .map(|part| Child::new(part, at([20.0, 0.0, 0.0])))
             .collect(),
         ..Part::default()
     };
@@ -1609,11 +1597,7 @@ fn views_of_a_part_whose_components_are_elsewhere_are_left_out() {
         Part {
             name: "Mixed",
             bodies: vec![Body::new("b", &b)],
-            children: vec![Child {
-                part: 1,
-                placement: at([20.0, 0.0, 0.0]),
-                name: "",
-            }],
+            children: vec![Child::new(1, at([20.0, 0.0, 0.0]))],
             ..Part::default()
         },
         Part {
@@ -1674,11 +1658,7 @@ fn a_view_of_a_part_s_file_shows_no_mesh_of_another() {
             ..Part::default()
         });
         parts[parent].name = "Mixed";
-        parts[parent].children = vec![Child {
-            part: peg,
-            placement: at([20.0, 0.0, 0.0]),
-            name: "",
-        }];
+        parts[parent].children = vec![Child::new(peg, at([20.0, 0.0, 0.0]))];
         let opts = WriteOptions::default()
             .with_meshes([triangle(parent)])
             .drawing(all_of(peg));
@@ -1705,11 +1685,7 @@ fn a_view_of_a_part_s_file_shows_no_mesh_of_another() {
 #[test]
 fn a_view_in_the_structure_file_shows_the_meshes_there() {
     let b = block([0.0; 3], [8.0; 3]);
-    let child = |part| Child {
-        part,
-        placement: at([20.0, 0.0, 0.0]),
-        name: "",
-    };
+    let child = |part| Child::new(part, at([20.0, 0.0, 0.0]));
     let parts = [
         Part {
             name: "All",

@@ -14,10 +14,11 @@ use super::*;
 /// plate.
 fn assembly(more: impl Fn(&Entities) -> String) -> (Exchange, Entities) {
     let b = block([0.0; 3], [4.0; 3]);
-    let child = |part, x: f64| Child {
-        part,
-        placement: Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
-        name: "",
+    let child = |part, x: f64| {
+        Child::new(
+            part,
+            Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        )
     };
     let part = |name, children, bodies| Part {
         name,

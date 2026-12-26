@@ -259,11 +259,7 @@ fn a_callout_on_a_placed_component_finds_its_instance() {
     let b = scx_make::block(&frame(0.0), v(4.0), &mut plain.cx(&doc))
         .unwrap()
         .body;
-    let child = |part, x: f64| Child {
-        part,
-        placement: frame(x),
-        name: "",
-    };
+    let child = |part, x: f64| Child::new(part, frame(x));
     let parts = [
         Part {
             name: "all",
