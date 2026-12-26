@@ -168265,3 +168265,24 @@ So the part for four oblique cuts is gone, `waves_join` with it (row PF9519). Wh
 - 52 of the 6000 requests end in a defect, not in a refusal by name: 44 `Orientation(Inward)`, 8 `Pcurves(Winds)`. The same with and without the shortcut; not looked into.
 - Tests, scx-local `loops`: PR #586's; PR #584's and `two_oblique_cuts_must_not_cross_again_after_the_joint` (PR #571), both asked of the general check now; ours, `two_oblique_cuts_stay_apart_for_most_of_a_turn` and `cuts_far_apart_in_height_can_stand_within_the_zone`. scx-offset `leaned_sector.rs` (nine bodies, volumes by quadrature).
 - sampled: none. retries: none.
+### PF9435 as built (12-26, PR #577 by voki6)
+
+**A closed edge's new section is started again at the edge's vertex where it closes somewhere else.** A ball in a cube's side with its mouth chamfered 0.1, the ball moved 0.001 to 0.099 sideways: the ball and the bevel's cone meet in one traced
+loop that closes across from the rim's vertex, and the edge was refused `ClosedTraced`.
+
+- `replace::restart_at_vertex` cuts the loop at the vertex's foot and joins its two pieces where it closed (`restarted`, the pin's `restarted_curves`). The curve is the same one but for the rounding of the inserted knot; nothing is fitted, no
+  seam and no support moves, and the edge keeps its vertex and its direction. A foot a rounding off a knot starts at the knot, where the whole arc between them is enclosed within the zone of the vertex.
+- `replace/one_visit.rs` (ours): the loop must be proved to come within two zones of the vertex on one run only, the run through its closure counted as one, with the foot proved on it. On each Bezier span the squared distance less the ball's, times the weight squared, is a polynomial; a piece is halved,
+  in the span's own share, until the Bernstein coefficients change sign at most once (Descartes' rule: then at most one crossing), and round the loop there may be one way in and one way out. A second place, a distance just reached, a loop that never leaves, 60 halvings or 4096 pieces: refused as before. The loop's two ends share a sign that is not proved only where
+  their stored numerators over weights are exactly one point; ends that only evaluate the same must both be proved, and alike. Each piece is charged and polls the stop.
+  The first guard kept every piece whose box met the ball at the ball's width, so it took a way out of 2.47 zones and back for one pass, and one of a millimetre between two knots with no double between them (both constructed, no part found).
+- Reached only where `ClosedTraced` was returned before.
+- **Table** (restart off and on, one build): the ball as a pocket and as a boss, its pole along Z and Y with two seams each, and slanted; a hole and a boss of 2 in a ring torus, a hole and a boss of 3 and a ball of 4 in a rod, five seam pairs each; moved six ways along the axes and two slanted; as made,
+  turned, turned and 9100 mm from the origin, and on nets with promotion off; Prove and Sample. Every body built before is the same to the last bit. 168 refusals are cured, all with the ball's seam clear of the mouth, each Full clean, 3.1e-10 mm3 at most
+  from an integral of its own. The torus and the rod never needed it, but for the rod's boss on nets, which stays refused.
+- Still refused, as before: `ClosedTraced` where the seams of both faces cut the loop, so that it comes in two pieces (the ball's pole in the mouth, or its seam across a boss's mouth), and on some nets; `EdgeVanishes` where the ball's seam crosses a pocket's mouth.
+- pin (0b976da3bc, every fix on, run; the pocket with its pole along Z): builds towards +X, along Y, along Z and slanted in the XZ plane, each within 5.5e-10 of the integral; refuses all of -X and the slant (-0.36, 0.48, 0.8). scx builds those, but for the last at 0.099, where the bevel has run out on one side. With the pole in the mouth the pin
+  builds towards +X, +Z, along Y and slanted in the XZ plane where the ball's seam is at the bevel's, and with the seam 77 degrees round only +X and +Y; with the ball's seam across the mouth it refuses every move.
+- Found beside it, on main and not cured here: the pocket's wall on its net, the pole in the mouth, promotion off, moved 0.002 to 0.02 along X or 0.01 along -Y, comes back as the ball's other part: 7837.545885 for 7589.364512 at 0.01, Full clean.
+- Tests: `direct::round::a_ball_moves_across_the_seam_of_its_chamfer` (the author's) and `a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie`; `replace/closure_tests.rs`: a pinched loop, a short way out and back and one with no double on it (zones 1e-9 and 1e-5, knots from 0 and from 2^52), ends that evaluate the same but stand either side of the distance, a single pass on the same knots, a rational loop, and the search's bounds.
+- sampled: none new. retries: none. slow-downs: none on a case that built.
