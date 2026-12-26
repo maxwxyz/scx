@@ -22,6 +22,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
+use crate::sc::b5::{mirror, moved};
 use crate::sc::{common, cut, mm, rel, sound, vol, with_cx};
 
 const HIGH: f64 = 5.0;
@@ -443,6 +444,26 @@ fn a_pocket_floor_names_the_size_short_of_the_bound() {
         let want = 28.0 * 20.0 * (2.0 + HIGH) - volume_of(&left, HIGH, ask);
         assert!(rel(vol(&got), want) < 1e-9, "{} vs {want}", vol(&got));
     }
+}
+
+/// Two posts rounded at the top, both a mirror's image, so that their tubes run against their
+/// frames: what they have in common is the lens rounded.
+#[test]
+fn mirrored_posts_in_common() {
+    let (_, left) = lens(10.0, THICK);
+    let ask = Blend {
+        size: 0.5,
+        round: true,
+    };
+    let post = |x: f64| {
+        let b = part(&Frame::WORLD, &[Side::Post([x, 0.0], 10.0)], HIGH, 37.0);
+        let edges = rim(&b, Point3::new(0.0, 0.0, HIGH), Vec3::Z);
+        moved(&made(&b, &edges, ask).unwrap(), &mirror(0))
+    };
+    let b = common(&post(0.0), &post(THICK));
+    sound("mirrored", &b);
+    let want = volume_of(left, HIGH, ask);
+    assert!(rel(vol(&b), want) < 1e-9, "{} vs {want}", vol(&b));
 }
 
 /// A budget spent on the way, in one of the blends or where they are intersected, is said to be, not

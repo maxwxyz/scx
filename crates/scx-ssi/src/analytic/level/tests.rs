@@ -18,17 +18,21 @@ use crate::analytic::{Contact, Intersection, IntersectionCurve, intersect};
 
 const TOL: f64 = 1e-5;
 
-/// A ring torus about a line along z, its extent the tube angles `v` all the way round, or the
-/// half turn of `u` from `seam`.
+/// A ring torus about a line along z, its extent the tube angles `v` over the angles `u` round it
+/// from `seam`.
 #[derive(Clone, Copy, Debug)]
 struct Ring {
     o: Point3,
     major: f64,
     minor: f64,
     v: [f64; 2],
+    u: [f64; 2],
     seam: f64,
     /// Whether its frame points down, so that its own tube angles run the other way.
     down: bool,
+    /// Whether it runs with its frame: one that does not is a mirror's image, and its tube angles
+    /// run against its frame's z.
+    sense: Sense,
 }
 
 impl Ring {
@@ -38,8 +42,10 @@ impl Ring {
             major,
             minor,
             v: [0.0, FRAC_PI_2],
+            u: [0.0, TAU],
             seam: 0.0,
             down: false,
+            sense: Sense::Forward,
         }
     }
 
@@ -50,17 +56,17 @@ impl Ring {
             Frame::new(self.o, up, Vec3::new(c, s, 0.0)).unwrap(),
             Length::from_mm(self.major),
             Length::from_mm(self.minor),
-            Sense::Forward,
+            self.sense,
         )
         .unwrap();
-        let [v0, v1] = if self.down {
+        let [v0, v1] = if self.down == (self.sense == Sense::Forward) {
             [-self.v[1], -self.v[0]]
         } else {
             self.v
         };
         let (lo, hi) = (
-            t.from_step(Point2::new(0.0, v0)),
-            t.from_step(Point2::new(TAU, v1)),
+            t.from_step(Point2::new(self.u[0], v0)),
+            t.from_step(Point2::new(self.u[1], v1)),
         );
         (
             Surface::Torus(t),
@@ -242,4 +248,32 @@ fn what_is_answered() {
             ..b
         }
     ));
+}
+
+/// A mirrored body's tubes stand against their frames: their tube angles run against the frame's z.
+/// The section is the one of the tubes that run with theirs, whichever of the two is mirrored.
+#[test]
+fn mirrored_tubes() {
+    let turned = |t: Ring| {
+        [false, true].into_iter().flat_map(move |down| {
+            [Sense::Forward, Sense::Reversed].map(|sense| Ring { down, sense, ..t })
+        })
+    };
+    for (r, pieces) in [(0.5, 2), (1.0, 1)] {
+        let [a, b] = rounded(10.0, 10.0, 18.0, r);
+        for (a, b) in turned(a).flat_map(|a| turned(b).map(move |b| (a, b))) {
+            let tag = format!("r {r}, {} {:?}, {} {:?}", a.down, a.sense, b.down, b.sense);
+            let found = curves(&tag, &a, &b);
+            assert_eq!(found.len(), pieces, "{tag}");
+            let top = found
+                .iter()
+                .flat_map(|c| {
+                    (0..=100)
+                        .map(|i| c.span.min() + c.span.length() * f64::from(i) / 100.0)
+                        .map(|t| c.curve.point(t).z)
+                })
+                .fold(0.0, f64::max);
+            assert!((top - 4.0 - r).abs() <= TOL, "{tag}: {top}");
+        }
+    }
 }
