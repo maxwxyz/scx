@@ -24,8 +24,9 @@
 //! **The lists.** What named a record of a net from outside is written again where it is a list: a
 //! layer, what is hidden, the styled items, and a representation of a part with free curves, which
 //! is related to the part's. Each has the records that are written and nothing else, beside the
-//! file's own lists. Such a representation keeps its context, and so do the records of a net: the
-//! units their numbers are in. What else named one, as the tolerance that was on a shape aspect,
+//! file's own lists. Such a representation is there once for each net, so that who reads the file
+//! has as many, with the relationship as their roots; it keeps its context, and so do the records
+//! of a net: the units their numbers are in. What else named one, as the tolerance that was on a shape aspect,
 //! has entities of its own in the file and does not name it any more; [`WrittenNets::unnamed`]
 //! says so.
 //!
@@ -243,7 +244,7 @@ pub struct WrittenNets {
 pub struct WrittenNet {
     /// Which.
     pub at: NetPlace,
-    /// Its root in the file written.
+    /// The record that was its root ([`Net::root`]), by its entity id in the file written.
     pub root: u64,
 }
 
@@ -386,8 +387,9 @@ struct Set<'a> {
     records: Vec<(u64, &'a Instance)>,
     /// How many of them are of nets.
     of_nets: usize,
-    /// The lists, each with the records it has.
-    lists: BTreeMap<u64, Vec<u64>>,
+    /// The lists, each with the records it has. That of a part is there for each net with some of
+    /// them, by the index of the net: together they would be one net to who reads the file.
+    lists: BTreeMap<(u64, Option<usize>), Vec<u64>>,
     unnamed: Vec<Unnamed>,
 }
 
@@ -560,6 +562,13 @@ impl<'a> Set<'a> {
             more: BTreeMap::new(),
             without: BTreeSet::new(),
         };
+        // The first net that has a record.
+        let mut first: BTreeMap<u64, usize> = BTreeMap::new();
+        for &(net, _) in &self.nets {
+            for id in kept.net(net).into_iter().flat_map(|n| &n.records) {
+                first.entry(*id).or_insert(net);
+            }
+        }
         let mut known: BTreeMap<u64, bool> = BTreeMap::new();
         for id in records.keys() {
             for by in kept.named_by(*id) {
@@ -578,7 +587,8 @@ impl<'a> Set<'a> {
                     list.is_some_and(|e| refs_of(e).all(|c| contexts.find(c, &records, &has)))
                 });
                 if again {
-                    self.lists.entry(*by).or_default().push(*id);
+                    let net = first.get(id).copied().filter(|_| kept.is_of_part(*by));
+                    self.lists.entry((*by, net)).or_default().push(*id);
                 } else {
                     self.unnamed.push(Unnamed {
                         kept: self.at,
@@ -622,7 +632,7 @@ impl<'a> Set<'a> {
             };
             w.add_distinct(with(e, |p| led(p, &lead))?)?;
         }
-        for (id, listed) in &self.lists {
+        for ((id, _), listed) in &self.lists {
             let Some(e) = self.kept.list(*id) else {
                 continue;
             };
