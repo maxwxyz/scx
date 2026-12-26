@@ -1138,6 +1138,37 @@ mod tests {
     }
 
     #[test]
+    fn a_radial_foot_is_proved_across_the_angle_cut_and_in_a_moved_frame() {
+        let mm = Length::from_mm;
+        let over = Extent1d::new(1.5 * PI, 2.5 * PI).unwrap();
+        for at in [0., 1e5, 1_099_511_627_776.] {
+            let o = Point3::new(at, -at, at);
+            let frame = Frame::from_axes(o, Vec3::Y, Vec3::Z).unwrap();
+            let c = Circle::new(frame, mm(2.), Sense::Forward).unwrap();
+            let q = |u: f64, v: f64| o + frame.x().as_vec() * u + frame.y().as_vec() * v;
+            for (u, v, on) in [
+                (1., 0., true),
+                (1., 1., true),
+                (1., -1., true),
+                (-1., 0., false),
+                (-1., 1., false),
+                (0., 1., false),
+                (0., -1., false),
+            ] {
+                assert_eq!(c.covers_radial_foot(q(u, v), &over), on, "{at} {u} {v}");
+            }
+            // One place off the plane, the least there is.
+            let p = q(1., 0.);
+            assert!(!c.covers_radial_foot(Point3::new(p.x, p.y, p.z.next_up()), &over));
+        }
+        // A frame turned by anything but quarter turns gives no evidence.
+        let turned = Vec3::new(0.6, 0.8, 0.);
+        let frame = Frame::from_axes(Point3::ORIGIN, turned, Vec3::Z).unwrap();
+        let c = Circle::new(frame, mm(2.), Sense::Forward).unwrap();
+        assert!(!c.covers_radial_foot(Point3::new(3., 4., 0.), &over));
+    }
+
+    #[test]
     fn a_circle_foot_matches_the_reference_and_its_axis_is_every_point() {
         let mut rng = Rng::new(43);
         for (i, (scale, r)) in [(1.0, 1.0), (1e3, 1e-3), (1e-3, 1e3)]
