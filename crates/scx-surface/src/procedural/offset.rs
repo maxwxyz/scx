@@ -103,7 +103,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{
-    About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Regularity,
+    About, Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Regularity,
+    SideOrigin, SmoothPole,
 };
 
 use super::ProceduralError;
@@ -151,7 +152,7 @@ pub struct Offset {
     bound: f64,
     proof: OffsetProof,
     /// The base's smooth poles, each with its factor ([`PoleFactor`]).
-    poles: Arc<[PoleFactor]>,
+    poles: Poles,
 }
 
 /// What a record states of an [`Offset`] beside its base, distance and net
@@ -465,7 +466,7 @@ impl Offset {
         let (base, poles, d) = fold_asked(base, distance, regular)?;
         fold(
             &base,
-            &poles,
+            &poles.factors,
             d,
             (regular, region),
             MAX_FOLD_PIECES,
@@ -539,8 +540,8 @@ impl Offset {
         if over == regular || net_of(&base).is_none() {
             return Ok(());
         }
-        let poles = poles_of(&base);
-        defined_past(&base, &poles, over, regular, budget, stop)
+        let poles = poles_of(&base, &over)?;
+        defined_past(&base, &poles.factors, over, regular, budget, stop)
     }
 
     /// Whether the net [`Offset::new`] fits to an offset of `base` is only continuous, its
@@ -595,7 +596,7 @@ impl Offset {
         let net = net_of(&base)
             .cloned()
             .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
-        let poles = poles_of(&base);
+        let poles = poles_of(&base, &over)?;
         Ok(Self {
             base,
             distance: d,
@@ -642,20 +643,28 @@ impl Offset {
         }
         let base = opened(base, &over);
         let seams = smooth_seams(&base, &over, d, aim)?;
-        let poles = poles_of(&base);
-        let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
+        let poles = poles_of(&base, &over)?;
+        let fold = fold(
+            &base,
+            &poles.factors,
+            d,
+            (regular, region),
+            cap,
+            budget,
+            stop,
+        )?;
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
         // on the margin cases measured under Prove (docs/research/88, "PF3139 as built"),
         // under Defer too since PF3365 ("PF3365 as built").
         if over != regular && net_of(&base).is_some() {
-            defined_past(&base, &poles, over, regular, budget, stop)?;
+            defined_past(&base, &poles.factors, over, regular, budget, stop)?;
         }
         let def = Def {
             base: &base,
             distance: d,
             place: &Affine::IDENTITY,
             flip: [false, false],
-            poles: &poles,
+            poles: &poles.factors,
         };
         let source = Source {
             seams,
@@ -786,10 +795,10 @@ impl Offset {
             }
         }
         let base = opened(base, &over);
-        let poles = poles_of(&base);
+        let poles = poles_of(&base, &over)?;
         let fold = fold(
             &base,
-            &poles,
+            &poles.factors,
             d,
             (over, &WholeBox),
             MAX_FOLD_PIECES,
@@ -801,7 +810,7 @@ impl Offset {
             distance: d,
             place: &place,
             flip: [false, false],
-            poles: &poles,
+            poles: &poles.factors,
         };
         let net = net.opened([true, true]);
         if deferred {
@@ -928,6 +937,18 @@ impl Offset {
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
+    }
+
+    /// What the definition itself rests on without proof: [`Owed::LegacyPole`] where the base has a pole
+    /// in the box only by estimate (row `PF7215`), or is an offset that rests on one. The net's bound
+    /// ([`Self::bound`], [`Self::proof`]) is its distance from the surface so defined, and says nothing
+    /// of this.
+    #[must_use]
+    pub fn rests_on(&self) -> Option<Owed> {
+        if self.poles.estimated {
+            return Some(Owed::LegacyPole);
+        }
+        self.base.rests_on()
     }
 
     /// What was proved when the offset was made.
@@ -1070,7 +1091,7 @@ impl Offset {
             distance: self.distance,
             place: &self.place,
             flip: self.flip,
-            poles: &self.poles,
+            poles: &self.poles.factors,
         }
     }
 
@@ -1253,7 +1274,7 @@ impl Offset {
         if !proved
             && !unfolded(
                 &self.base,
-                &self.poles,
+                &self.poles.factors,
                 self.distance,
                 over,
                 own(&self.over)?,
@@ -1649,11 +1670,77 @@ struct Def<'a> {
     poles: &'a [PoleFactor],
 }
 
-/// The smooth poles of a base whose points are a net ([`PoleFactor`]).
-fn poles_of(base: &Surface) -> Arc<[PoleFactor]> {
-    net_of(base)
-        .map_or_else(Vec::new, NurbsSurface::pole_factors)
-        .into()
+/// The smooth poles of an offset's base ([`poles_of`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Poles {
+    /// Each pole's factor, an estimated one's among them.
+    factors: Arc<[PoleFactor]>,
+    /// Whether the band of one read by estimate meets the box ([`SmoothPole::Estimated`]): what is
+    /// read of the offset there owes [`Owed::LegacyPole`].
+    estimated: bool,
+}
+
+/// The net the poles of a base are read on, and its smooth poles as they are known: for the offset
+/// ([`poles_of`]) and for what an offset would rest on ([`has_estimated_pole`]) alike. `None` for a base
+/// that is no net.
+fn smooth_poles_of(base: &Surface) -> Option<(&NurbsSurface<3>, Vec<SmoothPole>)> {
+    let net = net_of(base)?;
+    Some((net, net.smooth_poles()))
+}
+
+/// Whether an offset of `base` over a box that reaches it reads a pole by estimate
+/// ([`SmoothPole::Estimated`]), which only a side marked [`SideOrigin::Older`] has.
+pub(crate) fn has_estimated_pole(base: &Surface) -> bool {
+    net_of(base).is_some_and(|n| n.side_origins().contains(&SideOrigin::Older))
+        && smooth_poles_of(base)
+            .is_some_and(|(_, poles)| poles.iter().any(|p| matches!(p, SmoothPole::Estimated(_))))
+}
+
+/// The smooth poles of a base whose points are a net ([`smooth_poles_of`]), for the offset over `over`.
+///
+/// # Errors
+///
+/// [`ProceduralError::PoleUnstated`] where `over` reaches a side that is one point only to rounding
+/// and nothing says whether it is a point (row `PF7215`): the pole's normal and the short edge's own
+/// can be any angle apart.
+fn poles_of(base: &Surface, over: &Extent2d) -> Result<Poles, ProceduralError> {
+    let (mut factors, mut estimated) = (Vec::new(), false);
+    let Some((net, poles)) = smooth_poles_of(base) else {
+        return Ok(Poles {
+            factors: factors.into(),
+            estimated,
+        });
+    };
+    let have = net.domain();
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) => factors.push(p),
+            SmoothPole::Estimated(p) => {
+                let (lo, hi) = match p.across() {
+                    ParamAxis::U => (over.x_min(), over.x_max()),
+                    ParamAxis::V => (over.y_min(), over.y_max()),
+                };
+                let (a, b) = p.band();
+                estimated |= lo <= b && a <= hi;
+                factors.push(p);
+            }
+            SmoothPole::Unstated(side) => {
+                let reached = match side {
+                    Boundary::UMin => over.x_min() <= have.x_min(),
+                    Boundary::UMax => over.x_max() >= have.x_max(),
+                    Boundary::VMin => over.y_min() <= have.y_min(),
+                    Boundary::VMax => over.y_max() >= have.y_max(),
+                };
+                if reached {
+                    return Err(ProceduralError::PoleUnstated { side });
+                }
+            }
+        }
+    }
+    Ok(Poles {
+        factors: factors.into(),
+        estimated,
+    })
 }
 
 /// The one pole whose band holds the box `uv` of the base's uv, if one does.

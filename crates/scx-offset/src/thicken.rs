@@ -488,6 +488,7 @@ fn thickened(
 ) -> Result<Done<Thickened>, OffsetError> {
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(sheet_body);
     let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
     // marked on the result.

@@ -3000,7 +3000,10 @@ fn cut_off_flat_corners(
 ///   unless positive), and the point, `(sum N h~) / (sum N w~)` against the source's
 ///   `(sum N h) / (sum N w)`, is off by at most `(|e_h| + |S| |e_w|) / (w_min - E_w) <=
 ///   (2 E_h + 2 c_max E_w) / (w_min - E_w)`, `|S| <= 2 c_max` (`c_max` the largest point
-///   coordinate, `sqrt 3 < 2`): linear in the size, as the coordinates' own rounding is.
+///   coordinate, `sqrt 3 < 2`): linear in the size, as the coordinates' own rounding is;
+/// - a side of the piece that is one point `A` is written as `A` times the computed weights (row
+///   `PF7215`): its `w P` is off by `|A| E_w` and two roundings, `|A| <= 2 c_max`, so such a piece is
+///   held to `4 c_max E_w` in place of `2 c_max E_w`.
 ///
 /// Every step of the bound is rounded outward (`next_up`, `next_down`). The complete knot
 /// vectors' extents (last minus first knot, past the domain on an unclamped net),
@@ -3057,13 +3060,17 @@ pub(crate) fn restricted_within(
     let g = gamma(6 * levels + 2).next_up();
     let (e_h, e_w) = ((g * h_max).next_up(), (g * w_max.max(1.0)).next_up());
     let floor = (w_min - e_w).next_down();
-    let off = ((2.0 * e_h).next_up() + (2.0 * c_max * e_w).next_up()).next_up();
-    let bound = (off / floor).next_up();
-    let proved = scx_num::certified::above(floor, 0.0) && bound <= allow;
-    if !proved {
+    let within_allow = |poles: f64| {
+        let weights = (poles * c_max * e_w).next_up();
+        let off = ((2.0 * e_h).next_up() + weights).next_up();
+        (off / floor).next_up() <= allow
+    };
+    if !(scx_num::certified::above(floor, 0.0) && within_allow(2.0)) {
         return None;
     }
-    net.restrict_direct(within).ok()
+    let piece = net.restrict_direct(within).ok()?;
+    let poles = piece.side_origins().iter().any(|s| s.point().is_some());
+    (!poles || within_allow(4.0)).then_some(piece)
 }
 
 /// Whether every stored homogeneous coordinate of `net` (scaled to unit weight) is the

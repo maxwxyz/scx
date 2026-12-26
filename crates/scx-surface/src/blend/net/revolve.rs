@@ -178,6 +178,7 @@ impl Blend {
             &done,
             How::Certified,
             leader,
+            super::FRESH,
         )
         .map(Some)
     }

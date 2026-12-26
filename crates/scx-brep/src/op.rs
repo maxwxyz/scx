@@ -285,6 +285,23 @@ impl<'a> Cx<'a> {
         {
             self.scratch.rest_on(owed);
         }
+        self.rest_on_each(body, scx_surface::Surface::rests_on);
+    }
+
+    /// Notes that the operation may offset the faces of `body`: where one's offset rests on a pole read by
+    /// estimate ([`scx_surface::Surface::offset_rests_on`], row PF7215), the result owes its proof in
+    /// every mode, whatever the offsets decided and whether or not one is left in it.
+    pub fn rest_on_poles(&mut self, body: &Brep) {
+        self.rest_on_each(body, scx_surface::Surface::offset_rests_on);
+    }
+
+    /// Notes once what `of` says a face of `body` rests on.
+    fn rest_on_each(&mut self, body: &Brep, of: impl Fn(&scx_surface::Surface) -> Option<Owed>) {
+        if let Some(owed) = body.faces().find_map(|f| of(f.surface()))
+            && !(self.scratch.owed.iter()).any(|n| n.owed == owed && n.at.is_none())
+        {
+            self.scratch.rest_on(owed);
+        }
     }
 
     /// The decision's value where its entity is made only after the value is used (an edge
@@ -2347,6 +2364,21 @@ pub fn note_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Opti
     recorded(body, scratch, mark, true)
 }
 
+/// Keeps at body level what the definition of a face of `body` rests on without proof
+/// ([`scx_surface::Surface::rests_on`], row PF7215), and whether it was not kept yet: a surface an
+/// operation made, copied or read back owes it wherever it goes.
+fn note_definitions(body: &mut Brep) -> bool {
+    let Some(owed) = body.faces().find_map(|f| f.surface().rests_on()) else {
+        return false;
+    };
+    let note = Basis::Sampled { owed };
+    let new = !body.noted().contains(&note);
+    if new {
+        body.note(note);
+    }
+    new
+}
+
 /// [`record_owed`], or [`note_owed`] where `whole_on_body`.
 fn recorded(
     body: &mut Brep,
@@ -2354,10 +2386,11 @@ fn recorded(
     mark: OwedMark,
     whole_on_body: bool,
 ) -> Option<Vec<Warning>> {
+    let rests = note_definitions(body);
     let notes = scratch.take_pending(mark);
     let nested = scratch.settled.get(mark.settled..).unwrap_or_default();
     if notes.is_empty() && nested.is_empty() {
-        return None;
+        return rests.then(Vec::new);
     }
     for &n in nested {
         body.note(n);
@@ -2369,7 +2402,9 @@ fn recorded(
             scratch.settled.push(n.basis);
         }
         let whole = matches!(n.at, None | Some(Entity::Region(_) | Entity::Shell(_)));
-        if whole_on_body && whole && marks {
+        // recorded on an edge it would change how later operations read that edge
+        let on_body = whole_on_body || n.owed == Owed::LegacyPole;
+        if on_body && whole && marks {
             body.note(n.basis);
             continue;
         }
@@ -2987,6 +3022,25 @@ impl<C> Done<C> {
             warnings.dedup();
             self.report.warnings = warnings;
         }
+    }
+
+    /// Notes on the finished body that the offsets of `faces` of `from` it was made with rest on a pole read
+    /// by estimate, where one does ([`scx_surface::Surface::offset_rests_on`], row PF7215), and warns of it
+    /// ([`marked`]): [`Cx::rest_on_poles`] for an operation that offsets the faces it is asked and no other.
+    pub fn rest_on_poles_of(&mut self, from: &Brep, faces: impl IntoIterator<Item = FaceId>) {
+        let owed = (faces.into_iter().filter_map(|f| from.face(f)))
+            .find_map(|f| f.surface().offset_rests_on());
+        let Some(note) = owed.map(|owed| Basis::Sampled { owed }) else {
+            return;
+        };
+        if self.body.noted().contains(&note) {
+            return;
+        }
+        self.body.note(note);
+        let warnings = core::mem::take(&mut self.report.warnings);
+        let mut warnings = marked(warnings, &self.body);
+        warnings.dedup();
+        self.report.warnings = warnings;
     }
 
     /// Adds `from`'s notes to the result's ([`Brep::note_all`]) and warns of those it did

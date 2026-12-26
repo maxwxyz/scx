@@ -155,6 +155,7 @@ fn offset_unsaid(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(body);
     // A whole torus (one face) moved out past its hole is the solid's offset, its section
     // outside the axis turned, chosen by geometry before anything is built (the pin's
     // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no

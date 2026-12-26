@@ -243,4 +243,5 @@ owed_kinds! {
     RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     OneTouchHeld = 234, "one_touch_held", "none", decision;
     MissedRun = 69, "missed_run", "none", pending;
+    LegacyPole = 90, "legacy_pole", "solidcore::offset::construction::sheets::detect_pole", pending;
 }

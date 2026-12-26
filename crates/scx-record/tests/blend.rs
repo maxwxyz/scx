@@ -3279,3 +3279,76 @@ fn a_procedural_support_s_claim_is_proved_from_its_definition() {
         })
     );
 }
+
+/// Row `PF7215`: a stored blend net whose low u side is one point to rounding, in a record of format 35.
+/// The offset of the face reads its pole on that net, and what the face says its offset rests on is asked
+/// of the same net: both owe `LegacyPole`, moved too and saved again. Written in this format with no word of
+/// the side, the offset is refused by name and the face says nothing of an estimate.
+#[test]
+fn a_blend_net_of_an_older_format_owes_its_pole() {
+    let a = [31.7, -84.3, 12.9];
+    let to = [[1.0, 0.2, 0.0], [0.2, 1.0, 0.0]];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..4_u8 {
+        for d in to {
+            points.push([0, 1, 2].map(|c| a[c] + f64::from(i) * d[c]));
+            weights.push(1.0);
+        }
+    }
+    points[1][0] = points[1][0].next_up();
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    let net = NurbsSurface::from_homogeneous(
+        k(3),
+        k(1),
+        Net::new(4, 2, points).unwrap(),
+        Net::new(4, 2, weights).unwrap(),
+    )
+    .unwrap();
+    // a sampled span claims nothing of the net, so any net of its form stands
+    let net = BlendNet::from_parts(NetParts {
+        blend: square(Size::Constant(mm(0.5)), Section::Chord),
+        tolerance: 1e-6,
+        fit: NetFit::Exact,
+        joints: Vec::new(),
+        claims: vec![SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        }],
+        net,
+        revolved: None,
+        reserve: None,
+    })
+    .unwrap();
+    let face = BlendSurface::placed(net, &Affine::IDENTITY, [false, false]).unwrap();
+    let face = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+    let offset = |s: &Surface| {
+        let Surface::Procedural(p) = s else {
+            panic!("{s:?}")
+        };
+        let over = p.exact_net().unwrap().domain();
+        scx_surface::Offset::implicit(s.clone(), mm(0.25), over)
+    };
+    let refused = offset(&face);
+    assert!(
+        matches!(refused, Err(ProceduralError::PoleUnstated { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(face.offset_rests_on(), None);
+    let bytes = bin(&face);
+    let mut r = Reader::new(&bytes);
+    r.set_version(35);
+    let old = Surface::take(&mut r).unwrap();
+    r.finish().unwrap();
+    let owed = Some(scx_num::cert::Owed::LegacyPole);
+    let shift = Affine::translation(Vec3::new(-7.1, 0.3, 40.0));
+    let moved = old.transformed(&shift).unwrap().0;
+    let saved: Surface = from_bin(&bin(&old)).unwrap();
+    for (what, s) in [("read", old), ("moved", moved), ("saved", saved)] {
+        assert_eq!(s.offset_rests_on(), owed, "{what}");
+        assert_eq!(s.rests_on(), None, "{what}: the face itself is its net");
+        let o = offset(&s).unwrap();
+        assert_eq!(o.rests_on(), owed, "{what}");
+        let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+        assert_eq!((o.rests_on(), o.offset_rests_on()), (owed, owed), "{what}");
+    }
+}

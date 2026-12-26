@@ -168510,3 +168510,78 @@ sampled: none. retries: none. slow-downs: a pair of flat nets in line at an edge
 - **The plate's side moved out, every face a net** (was `GapDoesNotClose`): a replaced face's own net was never continued. `scx_local` replace, `widen`: a net of four points in a plane is continued, held to the zone over the box it is grown to (`replace/chart.rs`). A proof of the plane over the net's own domain would not do: a short last span within the zone can leave it by many past the end. Any other new net is still taken over its own domain; quadrics continued too cut a shell's walls wrong or refused them. The pin refuses the nets (`NoEffect`) and builds the plain plate at the same volumes.
 - **Left, refused by name, as on the base:** an open rim of a cone or ball whose planes are nets, where the blend reaches below where the wall leaves the side: the cone 4 from the side chamfered 2 (`geom_past_side_edge`, naming 1.667), and nearer the rim's edge (4.5, 4.9, 4.99) smaller ones and rounds too (`geom_run_out`; a ball from 4.9, chamfers also `geom_passes_over_end_face`). The analytic plate builds at the closed form (the cone's 41.308679); the pin refuses the cone's chamfer 2 at 4 on both (1.66). An open rim's planes are not put on their planes, as a closed one's are. Also the cone's rim with the seam at its very end, at any size (`blend_via_setback`, `blend_corner`).
 - **slow-downs:** the reach of a moved flat net beside a moved edge, and its longer sections; the net's points read at a reading that is slow; not measured. **sampled, retries, splits:** none.
+### PF7215, the very short side (2026-12-25): a net says which of its sides is a point
+
+- A net's side whose points agreed to `gamma(32)` was read as a pole, its normal the pole's limit. On `(x + u f(v), v, 0)`,
+  `f = 2^-48 - 2^-23 v + 4 v^2 > 0`, that limit is `-z` and the side's normal `+z`: the offset by 1 was certified at `z = -1` there.
+- The pin's #28777 cures its own such case (`x = 1`) by two tests of size, `STORED` (`gamma(8)`) and `negligible_on_side`. Neither bounds
+  the turn: the same strip at `x = 4` is within `STORED`, and `(1 + u (a + v), v, 1 + a u)`, `a = 2^-48`, passes the second with its
+  corner's normal 45 degrees from the limit. The numbers alone cannot tell a rounded pole from a tiny edge, so the net carries the answer.
+- Each side of a `NurbsSurface` has a `SideOrigin`. `Point(A)`: known from the construction, or from equal or proportional homogeneous
+  points; the side's control points are `A` and its homogeneous points `A` times the weight, rounded. Cuts, knots, degree raises, moves and
+  extensions keep it (`with_poles_of`), so a ball's octant cut again keeps its pole. `Older`: the net came from a record of format 35 or
+  older and the side is one point to `gamma(32)`. `Unstated`: nothing is known.
+- `smooth_poles` gives `Known`, `Estimated` (the pin's rule, on `Older` sides alone) or `Unstated`. `pole_factors`, and with it every
+  regularity proof, sees `Known` alone. An offset that reaches an `Unstated` smooth side is refused, `ProceduralError::PoleUnstated`,
+  implicit and fitted. Cone tips are as they were.
+- The fan of a `Known` or `Older` pole may stand off its plane by its own roundings as well as by the pin's `gamma(64)`: a small face far
+  from the origin is past that by them alone, and its normal at the pole was then read off the roundings.
+- An older file's numbers all stay, but not every answer: with that change of the plane test, 42 of the 2160 implicit offsets of old nets
+  measured, which gave a wrong point before, are now right. None that was right is lost.
+- A net made from another's numbers is made by a constructor that asks for its sides (`from_valid_parts`, `remade`, `remade_homogeneous`), so
+  no edit can leave the history out. `Older` stays on every side that survives, on the cuts left to their rounding too (`split_rounded`),
+  though the points then round onto one: the first half of `(1, 0, 0), (1, 0, 0), (1 + ulp, 0, 0)` is three equal points, and no proof.
+- Record format 36: head tag 7, `pole_points`, a word for each side. The reader takes a point if it is finite, the end is clamped, the products
+  are safe and agree to the bit, and shared corners agree; else the word is dropped, the net unchanged. `Older` is written as such, so it is
+  never made a statement by saving again, and an unmarked net of format 36 is given no guess. Every number of an older file stays.
+- What rests on an estimate owes `Owed::LegacyPole` (90) in every mode. Its net is still bounded against the offset as defined, so no
+  operation refuses it; `Surface::rests_on` says that the definition itself is an estimate. The debt shows on the result of any operation that
+  holds or may have offset such a face (a body-level note, dropped candidates included), in `Findings::unchecked`, and in the `owed` of a mass,
+  area or volume. An offset replaced by a net fitted to it leaves the note on the body, through saves and later edits. What an offset
+  would rest on is asked of the net it reads its poles on, a blend's placed one included (`Surface::offset_rests_on`).
+- A certified fit and the debt answer two questions: the fit how far the net is from the offset as defined, `rests_on` whether that
+  definition is proved. The proof functions keep their signatures and name the second question; `WallReading::rests_on` carries it.
+  No regularity or topology is proved from the estimate.
+- Dearer than the pin: a net made by a caller whose real pole is stored a rounding apart is refused an offset there. Nets read from `.sc` and
+  STEP files are not: PF8525, below.
+
+sampled: `LegacyPole`, on nets of formats up to 35 only. retries: none. slow-downs: none.
+
+### PF8525, poles that arrive apart (2026-12-25): a net from another system's file is marked where a side is a point only to rounding
+
+- Of the nets in the pin's saved bodies the difftest keeps, 432 smooth sides (11,856 nets) narrow to a point: 258 are one point exactly, 139 are
+  one point's rounded products whose quotients differ, 35 are one or two units further off, the farthest 7.1e-15 apart. The file does not say of
+  the 174 whether they are points, so after PF7215 an offset there was refused `PoleUnstated`: 14 of 17 such faces, and every shell and offset
+  of the nine bodies that hold one.
+- `scx-import-sc` (a form kept, an offset's base) and `scx-step` (after `poles_within`, an offset's basis) mark such a side `SideOrigin::Older`
+  (`with_older_sides`), as a record of format 35 is read: within the pin's `gamma(32)` (`detect_pole`), on a clamped end. A side the numbers show
+  to be one point is known as before; a wider one is an edge. No number of the file changes, so points and homogeneous points keep one relation.
+- The nine bodies again: all 17 faces, 3 shells and 6 offsets of every face build, their volumes main's to every digit printed; what main refuses
+  is refused by the same cause. The results owe `LegacyPole`, which main did not say.
+- `with_older_sides` keeps a word a side already has. Written to STEP and read again the net and its marks are the same.
+- Not taken: moving such a side onto one point and calling it known. A file's rounded products can be a very short edge's, with another normal.
+- `scx-blend`'s `products_formed` (the join of two parts of one round) makes its net with the sides of the net it is made from.
+
+sampled: `LegacyPole`, now also on nets read from `.sc` and STEP files. retries: none. slow-downs: one pass over the net's sides per net read, not
+measured.
+
+### PF7215 as built, part 3 (2026-12-24): a sharp pole moved off its axis leaves a rim
+
+- A sheet turned from a profile that meets the axis at an angle, moved away from the axis, was refused `Revolved(Apex)` by
+  `offset_sheets`. The pin offsets the whole generator (`SurfOfRevolution::create_offset_surface`), so the point becomes the circle its
+  normals sweep, and caps a point where one edge closes on itself with the ball about it (`OffsetExecutive::build_offset_of_vertex`).
+- `offset_revolved_rimmed` gives the surface with that rim, wider than the least the caller names (the body's zone). `offset_revolved`
+  still refuses it, and every other caller (shell, moved faces, a body's offset, thicken, `offset_surface`) goes through that.
+  `offset_sheets` alone asks for the rim (`Apex::Rim`) and makes its edge (`sheets/apex_rim.rs`), on a cone too, whose tip took a point.
+- Turned part of the way, the rim is open: four edges and no added face, as the pin leaves it. Turned all the way, the ball closes it as
+  a face of its own (`SheetFace::caps`). A spindle closed by two balls is a solid.
+- Areas for the profile (-10,0) (-8,4) (-5,6) (5,6) (10,4) (10,2) by 0.5 at 90, 180 and 360 degrees: 162.261452, 324.522904, 649.211642
+  by integration, scx within 1e-7 of it, the pin (c72e97cac7) 162.26145180, 324.52290360, 649.21164060. The cone (0,0) (10,5): 51.759074,
+  103.518147, 207.904610, the pin's the same to its digits. On nets the same.
+- The ball is about the source surface's own tip, not the body's vertex, which may stand off it by its reach: about the vertex the same
+  rim can close on the ball's far side (a cone (0,0) (4,3) moved 0.005, its vertex at -0.006: four times the area). The rim is held to be
+  the tip moved along the normal, within the zone; a body whose tip's edge runs elsewhere on the surface is refused `EdgeImage::OffTip`.
+- Two faces that each go half way round one tip have half a rim each, joined along their meridians; no ball is added there.
+- Moved towards the axis the sheet is refused as before: its loops are not cut where the surface is.
+
+sampled: none. retries: none. slow-downs: one more reading of a turned net for each pole's edge of a sheet moved.

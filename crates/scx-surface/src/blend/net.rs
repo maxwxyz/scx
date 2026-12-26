@@ -108,7 +108,7 @@ use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin};
 
 use super::breaks;
 use super::corrected::Off;
@@ -4643,7 +4643,17 @@ impl Blend {
                 span
             })
             .collect();
-        build(self, along, tolerance, fit, layout, &done, at.all(), how)
+        build(
+            self,
+            along,
+            tolerance,
+            fit,
+            layout,
+            &done,
+            at.all(),
+            how,
+            FRESH,
+        )
     }
 }
 
@@ -5125,7 +5135,17 @@ fn finish(
     let mut spend = Spend::new(budget, stop);
     let done = bend::bent(&tight, done, &[], &mut spend, memo)?;
     let done = cut_run_on(tight, done, &mut spend, memo)?;
-    build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
+    build(
+        blend,
+        along,
+        tolerance,
+        fit,
+        layout,
+        &done,
+        Vec::new(),
+        how,
+        FRESH,
+    )
 }
 
 /// Every piece decided, bisected where over the tolerance: the spans in order, their inner
@@ -5920,7 +5940,8 @@ fn bisect(
 
 /// The net of the decided spans, in order. Every net is made here, and its run is its
 /// first and last knots to the bit: a run they differ from in value is refused, the net
-/// then having a surface where its run has none or the other way round.
+/// then having a surface where its run has none or the other way round. `sides` is what is known of its
+/// sides: [`FRESH`], or what the net it is an edit of knew ([`BlendNet::kept_sides`]).
 #[allow(clippy::too_many_arguments)]
 fn build(
     blend: &Blend,
@@ -5931,8 +5952,10 @@ fn build(
     done: &[Laid],
     joints: Vec<NetJoint>,
     how: How,
+    sides: [SideOrigin<3>; 4],
 ) -> Result<BlendNet, NetError> {
-    let mut net = build_led(blend, along, tolerance, layout, done, how, Leader::Spine)?;
+    let leader = Leader::Spine;
+    let mut net = build_led(blend, along, tolerance, layout, done, how, leader, sides)?;
     net.fit = fit;
     net.joints = joints;
     Ok(net)
@@ -5941,6 +5964,7 @@ fn build(
 /// [`build`] for a net whose `u` runs along the spine by `leader`: the spans' `t` are `u`,
 /// and the run `along` is in spine parameters, its ends' `u` the first and last knots to the
 /// bit. With [`Leader::Spine`] the net is [`build`]'s; with no joints and an exact fit.
+#[allow(clippy::too_many_arguments)]
 fn build_led(
     blend: &Blend,
     along: Extent1d,
@@ -5949,6 +5973,7 @@ fn build_led(
     done: &[Laid],
     how: How,
     leader: Leader,
+    sides: [SideOrigin<3>; 4],
 ) -> Result<BlendNet, NetError> {
     let cols = layout.controls();
     // the degree along `u` is the spans' (one row more than it each): every span the same
@@ -5999,6 +6024,7 @@ fn build_led(
         layout,
         degree,
         done.iter().map(|s| (s.t, s.rows.as_slice())),
+        sides,
     )?;
     Ok(BlendNet {
         // what its supports stand for is proved wherever its own rails run (row PF6347)
@@ -6035,11 +6061,12 @@ fn walled_falls_back(e: &NetError) -> bool {
 
 /// The net of `spans` in order, each its run and `degree + 1` rows along `u` (the last row
 /// the next span's first): clamped, each inner span end `degree` times, the net in Bézier
-/// form along `u`.
+/// form along `u`; `sides` what is known of its sides ([`NurbsSurface::remade`]).
 fn surface_of<'a>(
     layout: Layout,
     degree: usize,
     spans: impl Iterator<Item = ([f64; 2], &'a [Vec<Hom<f64>>])>,
+    sides: [SideOrigin<3>; 4],
 ) -> Result<NurbsSurface<3>, NetError> {
     let cols = layout.controls();
     let refuse = |e| NetError::Net(e);
@@ -6074,11 +6101,12 @@ fn surface_of<'a>(
             cause,
         })
     })?;
-    NurbsSurface::from_homogeneous(
+    NurbsSurface::remade_homogeneous(
         ku,
         kv,
         Net::new(rows, cols, weighted).map_err(refuse)?,
         Net::new(rows, cols, weights).map_err(refuse)?,
+        sides,
     )
     .map_err(refuse)
 }
@@ -6420,7 +6448,7 @@ impl BlendNet {
             return Err(NetError::Parts(PartsCause::Section));
         }
         let read = |writer| {
-            let built = blend
+            let mut built = blend
                 .revolved_by(along, tolerance, writer)?
                 .ok_or(NetError::Parts(PartsCause::Section))?;
             if built.spans.len() != claims.len() {
@@ -6432,6 +6460,8 @@ impl BlendNet {
             if built.net != *net {
                 return Err(NetError::Parts(PartsCause::Spans));
             }
+            // the same numbers: the one read also has what its record says of its sides
+            built.net = net.clone();
             Ok(built)
         };
         read(revolve::Writer::Now)
@@ -6683,7 +6713,8 @@ impl BlendNet {
         }
         let removed = spans.iter().fold(0.0_f64, |m, s| m.max(s.moved));
         let rows = spans.iter().map(|s| (s.t, s.rows.as_slice()));
-        let surface = surface_of(self.layout, HERMITE_DEGREE, rows).ok()?;
+        let sides = self.kept_sides(self.along);
+        let surface = surface_of(self.layout, HERMITE_DEGREE, rows, sides).ok()?;
         Some(coarse::Coarse { surface, removed })
     }
 
@@ -7141,6 +7172,7 @@ impl BlendNet {
             &done,
             self.joints.clone(),
             self.how,
+            self.kept_sides(along),
         )
     }
 
@@ -7213,7 +7245,7 @@ impl BlendNet {
                 stop,
                 self.how,
             )
-            .map(|n| self.coarsened_as(n))
+            .map(|n| self.coarsened_as(self.in_place_of_self(n)))
     }
 
     /// [`Self::edited`] before it is coarsened.
@@ -7228,6 +7260,7 @@ impl BlendNet {
             return self
                 .blend
                 .to_nurbs_revolved(along, self.tolerance)?
+                .map(|made| self.in_place_of_self(made))
                 .ok_or(NetError::Refused);
         }
         if self.degree() != HERMITE_DEGREE {
@@ -7235,11 +7268,12 @@ impl BlendNet {
             // there, or the Hermite net where the run leaves the spine's domain)
             return self
                 .blend
-                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how);
+                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how)
+                .map(|made| self.in_place_of_self(made));
         }
         if !self.joints.is_empty() {
             // a joined net's runs are each a cut blend: built afresh over the new run
-            return self.blend.nurbs_across(
+            let made = self.blend.nurbs_across(
                 along,
                 &self.joints,
                 &[],
@@ -7249,6 +7283,7 @@ impl BlendNet {
                 stop,
                 self.how,
             );
+            return made.map(|made| self.in_place_of_self(made));
         }
         check(along, self.tolerance, self.fit)?;
         let open = self.open(along).unwrap_or(along);
@@ -7366,9 +7401,36 @@ impl BlendNet {
             &done,
             Vec::new(),
             self.how,
+            self.kept_sides(along),
         )
     }
+
+    /// What is left of what is known of the net's sides once its run is `along`: a side that is one point
+    /// only by estimate stays one ([`SideOrigin::Older`]), also where the net is built afresh from its
+    /// definition, across the run always and at an end of it that stays.
+    fn kept_sides(&self, along: Extent1d) -> [SideOrigin<3>; 4] {
+        let [u0, u1, v0, v1] = self.net.side_origins().map(SideOrigin::older);
+        let at = |same: bool, side| if same { side } else { SideOrigin::Unstated };
+        [
+            at(along.min() == self.along.min(), u0),
+            at(along.max() == self.along.max(), u1),
+            v0,
+            v1,
+        ]
+    }
+
+    /// `made`, this net's blend built again from its definition, with what this net knows of its sides.
+    fn in_place_of_self(&self, mut made: Self) -> Self {
+        let sides = self.kept_sides(made.along);
+        if sides != FRESH {
+            made.net = made.net.with_stated_sides(sides);
+        }
+        made
+    }
 }
+
+/// What is known of the sides of a net made from its definition: nothing beside its numbers.
+const FRESH: [SideOrigin<3>; 4] = [SideOrigin::Unstated; 4];
 
 #[cfg(test)]
 pub(super) mod tests;

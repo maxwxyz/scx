@@ -105,7 +105,8 @@ pub fn move_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let request = Request::Motion(by);
-    let done = edit(body, faces, request, cx)?.say_used_up(body, faces);
+    let done = offset_noted(edit(body, faces, request, cx)?, body, faces, by);
+    let done = done.say_used_up(body, faces);
     Ok(left_standing(done, body, faces, request, cx))
 }
 
@@ -630,10 +631,20 @@ impl Prepared<'_> {
         })
         .map(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
+            let done = offset_noted(done, self.body, &self.faces, by);
             let done = done.say_used_up(self.body, &picked);
             left_standing(done, self.body, &picked, Request::Motion(by), cx)
         })
     }
+}
+
+/// `done`, `faces` of `body` moved by `by`: an offset one owes what the surfaces' offsets rest on, whatever
+/// each was replaced by ([`Done::rest_on_poles_of`]).
+fn offset_noted(mut done: Done<Moved>, body: &Brep, faces: &[FaceId], by: Motion) -> Done<Moved> {
+    if matches!(by, Motion::Offset(_)) {
+        done.rest_on_poles_of(body, faces.iter().copied());
+    }
+    done
 }
 
 /// A single replacement vector must reproduce the cylinder origins.
