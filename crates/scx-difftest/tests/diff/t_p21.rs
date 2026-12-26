@@ -1209,14 +1209,34 @@ fn product_x(
     if !ps.left_out.is_empty() {
         return ProductRead::Partial;
     }
-    // scx's own last two fields, which the pin's structure has not: only those at the end, as a
+    // scx's own last four fields, which the pin's structure has not: only those at the end, as a
     // product may have any name.
     let text = format!("{ps:?}");
-    let own = format!(", placing: {:?}, left_out: [] }}", ps.placing);
+    let own = format!(
+        ", placing: {:?}, construction: {:?}, unlocated: {:?}, left_out: [] }}",
+        ps.placing, ps.construction, ps.unlocated
+    );
     let mut text = match text.strip_suffix(&own) {
         Some(shared) => format!("{shared} }}"),
-        None => panic!("ProductStructure no longer ends in `placing` and `left_out`"),
+        None => panic!("ProductStructure no longer ends in `placing` to `left_out`"),
     };
+    // So is a link's last field, whether it is one of construction geometry. All links are taken
+    // as one text, which no name in the file can be.
+    let shared = |l: &x::product::Link| {
+        let (text, own) = (
+            format!("{l:?}"),
+            format!(", construction: {} }}", l.construction),
+        );
+        match text.strip_suffix(&own) {
+            Some(shared) => format!("{shared} }}"),
+            None => panic!("Link no longer ends in `construction`"),
+        }
+    };
+    let links: Vec<String> = ps.links.iter().map(shared).collect();
+    text = text.replace(
+        &format!("links: {:?}", ps.links),
+        &format!("links: [{}]", links.join(", ")),
+    );
     // Every definition has its formation and product here, the pin's plain fields. The formation's id
     // (the revision, PF6089) and its description (scx#420) are scx's own fields: the pin's definition
     // has neither, so they are left out of the text compared.

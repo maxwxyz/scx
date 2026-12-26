@@ -1021,7 +1021,8 @@ pub fn build_body(
 }
 
 /// Reads `ex`, builds each body it lists, once, those of the layers of composite parts
-/// ([`Import::layers`]) among them, and reads each mesh it lists. A body that
+/// ([`Import::layers`]) and of its construction geometry ([`Import::construction`]) among them,
+/// and reads each mesh it lists. A body that
 /// cannot be built is [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is
 /// set: every body after that is [`BuildError::Cancelled`] without being started, and every mesh
 /// cancelled too. The report's [`raised`](crate::ImportReport::raised) holds every built body's
@@ -1061,6 +1062,7 @@ pub fn import(
     };
     let (built, unbuilt) = all(&read.bodies);
     let (layers, layers_unbuilt) = all(&read.layers);
+    let (construction, construction_unbuilt) = all(&read.construction);
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
@@ -1079,6 +1081,8 @@ pub fn import(
         meshes,
         layers,
         layers_unbuilt,
+        construction,
+        construction_unbuilt,
     })
 }
 

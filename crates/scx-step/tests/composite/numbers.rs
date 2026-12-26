@@ -96,7 +96,7 @@ fn shared() -> File {
 
 /// A plate with plies, an alternative before and one after a second shape of it, which is related
 /// to a ply's.
-fn laminate() -> File {
+fn laminate_and_shape() -> (File, u64) {
     let mut p = plate("PLY_LAMINATE", &FOUR[..2], 0.0);
     let f = &mut p.file;
     let [a, b, c, d] = f.sheets();
@@ -109,7 +109,12 @@ fn laminate() -> File {
     f.same(own, laid);
     f.alternative(p.part, first);
     f.alternative(p.part, last);
-    p.file
+    (p.file, own)
+}
+
+/// The plate alone.
+fn laminate() -> File {
+    laminate_and_shape().0
 }
 
 /// A part with an alternative before its main shape, used twice, beside a sheet of the assembly.
@@ -150,12 +155,13 @@ fn copied(main: bool, related: bool) -> File {
 }
 
 /// The entries of a tree with their lists: `P` for the parts' bodies, `A` for those of
-/// alternatives, `L` for those only the old list placed.
+/// alternatives, `C` for those of construction geometry, `L` for those only the old list placed.
 fn entries(read: &Imported) -> Vec<(char, &PlacedBody)> {
     let tree = &read.products;
     let lists = [
         ('P', &tree.placed),
         ('A', &tree.alternatives),
+        ('C', &tree.placed_construction),
         ('L', &tree.placed_layers),
     ];
     let mut all: Vec<_> = lists
@@ -256,6 +262,33 @@ fn a_layer_and_an_alternative_count_together() {
         "PALPA",
         "",
     );
+}
+
+/// A sketch beside the two counts in the same list: a sheet of its own is construction geometry,
+/// and the layer's sheet, which it lists too, stays the layer's body and has the layer's place.
+#[test]
+fn a_layer_an_alternative_and_a_sketch_count_together() {
+    let (mut f, own) = laminate_and_shape();
+    let [e] = f.sheets();
+    let sketch = f.add(format!(
+        "CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#329,#{e}),#4)"
+    ));
+    f.add(format!(
+        "(CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP()\
+        REPRESENTATION_RELATIONSHIP('','',#{own},#{sketch})SHAPE_REPRESENTATION_RELATIONSHIP())"
+    ));
+    let old: &[Old] = &[
+        (23, 61, &[]),
+        (23, 253, &[]),
+        (23, 329, &[]),
+        (23, 291, &[]),
+        (23, 367, &[]),
+        (23, e, &[]),
+    ];
+    let bodies = [61, 149, 210, 253, 329, 291, 367, e];
+    let read = as_once(&f, old, &bodies, "PACPAC", "");
+    let of = |l: &[scx_step::ImportedBody]| l.iter().any(|b| b.entity == 329);
+    assert!(of(&read.layers) && !of(&read.construction) && !of(&read.bodies));
 }
 
 /// Each instance has its places.

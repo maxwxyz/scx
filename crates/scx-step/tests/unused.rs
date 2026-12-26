@@ -18,6 +18,7 @@ use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::product::MAX_ASSEMBLY_DEPTH;
 use scx_p21::{Exchange, Param, parse};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ImportReport, ImportWarning, MAX_UNUSED, ReadOptions, SolidOrSheet, import, read};
@@ -292,8 +293,8 @@ fn a_listed_surface_is_reported() {
 }
 
 /// The surface, the curve and the face of a body that was read are used, also where the file
-/// lists them by themselves beside it; as construction geometry they are not. Those of a body
-/// that was not read count with it.
+/// lists them by themselves beside it or as construction geometry. Those of a body that was not
+/// read count with it.
 #[test]
 fn what_a_read_body_carries_is_used() {
     let plain = block();
@@ -320,28 +321,21 @@ fn what_a_read_body_carries_is_used() {
     assert_eq!(got.bodies.len(), 1);
     assert_eq!(groups(&got.report), []);
 
-    // The plane and the curve; then the face that holds both.
+    // As construction geometry they are read as that, the body's own or not.
     let sketch = "CONSTRUCTIVE_GEOMETRY_REPRESENTATION";
-    for (items, count, first) in [
-        (&[plane, curve][..], 2, plane.min(curve)),
-        (&[plane, curve, face], 1, face),
-    ] {
+    for items in [&[plane, curve][..], &[plane, curve, face]] {
         let got = read(&list(sketch, items), &ReadOptions::default()).unwrap();
-        assert_eq!(
-            groups(&got.report),
-            [("construction geometry", count, first)]
-        );
+        assert_eq!(groups(&got.report), []);
+        let listed = got.products.construction.iter().map(|i| i.entity);
+        assert_eq!(listed.collect::<Vec<_>>(), items);
     }
 
-    // A face that is used does not hide the plane on it from the construction geometry.
+    // Also beside a representation that lists a face on the same plane.
     let both = format!(
         "#9001=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});
 #9002=SHAPE_REPRESENTATION('',(#{face}),#{context});"
     );
-    assert_eq!(
-        groups(&report(&with(&plain, &both))),
-        [("construction geometry", 1, plane)]
-    );
+    assert_eq!(groups(&report(&with(&plain, &both))), []);
 
     // A second body, which no representation lists, is not read: its surface, listed by itself,
     // counts with it.
@@ -385,9 +379,12 @@ fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
         let plane = e.params()[2].as_ref_id().unwrap();
         let shape = the(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION");
         let context = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+        let part = the(&ex, "PRODUCT_DEFINITION_SHAPE");
         for (sketch, other) in [(10_001, 10_002), (10_002, 10_001)] {
+            // One that is the part's own shape is not read as construction geometry.
             let sketch = format!(
-                "#{sketch}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});"
+                "#{sketch}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});
+#10003=SHAPE_DEFINITION_REPRESENTATION(#{part},#{sketch});"
             );
             let alone = ("construction geometry", 1, plane);
             for (record, expected) in [
@@ -572,15 +569,6 @@ fn a_listed_curve_counts_with_what_holds_it() {
             ),
             ("curves", 1, 33),
         ),
-        // A construction sketch of it.
-        (
-            "#18,#30",
-            format!(
-                "{line}\n{}\n#32=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#31),#14);",
-                set(31, 30)
-            ),
-            ("construction geometry", 1, 31),
-        ),
     ] {
         assert_eq!(
             groups(&report(&part(items, &records))),
@@ -590,9 +578,40 @@ fn a_listed_curve_counts_with_what_holds_it() {
     }
 }
 
+/// A curve listed by itself that a construction sketch holds is read with the sketch.
+#[test]
+fn a_listed_curve_of_a_construction_sketch_is_read() {
+    let records = "#30=POLYLINE('',(#15,#16));
+#31=GEOMETRIC_CURVE_SET('',(#30));
+#32=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#31),#14);";
+    assert_eq!(groups(&report(&part("#18,#30", records))), []);
+}
+
+/// The construction geometry `items`, in a sketch #50 that is not read: the part maps it by its
+/// item #101, through more representations than are followed.
+fn too_deep(items: &str) -> String {
+    let maps: String = (0..=MAX_ASSEMBLY_DEPTH)
+        .map(|k| {
+            let [item, map, rep] = [101, 102, 103].map(|id| id + 3 * k);
+            let next = rep + 1;
+            let source = if k < MAX_ASSEMBLY_DEPTH { rep } else { 50 };
+            format!(
+                "#{item}=MAPPED_ITEM('',#{map},#18);
+#{map}=REPRESENTATION_MAP(#18,#{source});
+#{rep}=SHAPE_REPRESENTATION('',(#{next}),#14);\n"
+            )
+        })
+        .collect();
+    format!(
+        "#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',({items}),#14);
+{maps}"
+    )
+}
+
 /// Geometry and topology hold whatever they refer to (ISO 10303-42), link by link: each item
 /// #40 reaches the others its construction geometry lists beside it only through the records
-/// written with it, and all of them are one.
+/// written with it, and all of them are one. Where the construction geometry is read, it takes
+/// what the part lists by itself with it.
 #[test]
 fn a_listed_item_holds_all_it_is_made_of() {
     // A point, a direction, a curve and a surface to be held, a vertex and an edge to hold by.
@@ -792,10 +811,8 @@ fn a_listed_item_holds_all_it_is_made_of() {
         ),
     ] {
         let group = |listed: &str| {
-            let records = format!(
-                "{PARTS}\n{records}\n#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',({listed}),#14);"
-            );
-            let got = report(&part("#18", &records));
+            let records = format!("{PARTS}\n{records}\n{}", too_deep(listed));
+            let got = report(&part("#18,#101", &records));
             let [(what, count, first)] = groups(&got)[..] else {
                 panic!("{records}");
             };
@@ -809,6 +826,14 @@ fn a_listed_item_holds_all_it_is_made_of() {
         );
         // A point that is not its own is one beside it.
         assert_eq!(group(&format!("#40,#19,{listed}")), (2, 19), "{records}");
+        // Nothing says where a bare `PLACEMENT` places, so that mapped item is left out.
+        if records.contains("MAPPED_ITEM") {
+            continue;
+        }
+        let sketch =
+            format!("{PARTS}\n{records}\n#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#40),#14);");
+        let got = report(&part(&format!("#18,{listed}"), &sketch));
+        assert_eq!(groups(&got), [], "{listed} of {records}");
     }
 }
 
@@ -835,9 +860,10 @@ fn a_view_and_a_symbol_hold_their_frames() {
             "#30=CARTESIAN_POINT('',(1.,2.,3.));
 #31=CARTESIAN_POINT('',(4.,5.,6.));
 {records}
-#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30,#31),#14);"
+{}",
+            too_deep("#30,#31")
         );
-        let got = report(&part("#18", &records));
+        let got = report(&part("#18,#101", &records));
         assert_eq!(groups(&got), [(group, 1, 40)]);
     }
 }
@@ -861,38 +887,43 @@ fn a_tessellated_item_does_not_hide_the_exact_one() {
         [("surfaces", 1, 30), ("tessellated shapes", 1, 40)]
     );
     let placed = "#30=CARTESIAN_POINT('',(1.,2.,3.));
-#31=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30),#14);
 #40=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#41)REPRESENTATION_ITEM('')TESSELLATED_GEOMETRIC_SET(())TESSELLATED_ITEM());
 #41=AXIS2_PLACEMENT_3D('',#30,$,$);";
+    // The set holds the point of its placement, also where a sketch lists it: one record.
+    let placed = format!("{placed}\n{}", too_deep("#30"));
     assert_eq!(
-        groups(&report(&part("#18", placed))),
+        groups(&report(&part("#18,#101", &placed))),
         [("tessellated shapes", 1, 40)]
     );
     // One that the part's shape lists is read (row PF8841), and is no unused record that the point
     // could count with: what is listed as construction geometry is reported, used or not.
     assert_eq!(
-        groups(&report(&part("#18,#40", placed))),
+        groups(&report(&part("#18,#40,#101", &placed))),
         [("construction geometry", 1, 30)]
     );
 }
 
 /// What stands in a representation that is only there to be placed counts with the item that
 /// places it. One a product or another representation has as well is a shape of its own, and
-/// what it lists counts for itself.
+/// what it lists counts for itself. What a construction sketch places is read with the sketch.
 #[test]
 fn what_a_mapped_item_places_counts_with_it() {
-    let mapped = |source: &str| {
+    let mapped = |source: &str, holder: &str| {
         format!(
             "#30=POLYLINE('',(#15,#16));
 #31={source}('',(#18,#30),#14);
 #32=REPRESENTATION_MAP(#18,#31);
 #33=MAPPED_ITEM('',#32,#18);
-#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14);"
+#34={holder};"
         )
     };
-    let shape = mapped("SHAPE_REPRESENTATION");
-    let sketch = mapped("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
-    let one = ("construction geometry", 1, 33);
+    let [listed, sketched] = [
+        "SHAPE_REPRESENTATION",
+        "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
+    ];
+    let callout = "DRAUGHTING_CALLOUT('',(#33))";
+    let (shape, sketch) = (mapped(listed, callout), mapped(sketched, callout));
+    let one = ("drawn annotations", 1, 34);
     // Mapped again: the polyline by the map #32, that by #36.
     let twice = shape.replace("(#33)", "(#37)")
         + "\n#35=SHAPE_REPRESENTATION('',(#33),#14);
@@ -900,14 +931,14 @@ fn what_a_mapped_item_places_counts_with_it() {
 #37=MAPPED_ITEM('',#36,#18);";
     // A representation that places itself.
     let ring = shape.replace("(#18,#30)", "(#18,#30,#33)");
-    for (records, group) in [
-        (&shape, one),
-        (&sketch, one),
-        (&twice, ("construction geometry", 1, 37)),
-        (&ring, one),
-    ] {
+    for (records, group) in [(&shape, one), (&sketch, one), (&twice, one), (&ring, one)] {
         let got = report(&part("#18", records));
         assert_eq!(groups(&got), [group], "{records}");
+    }
+
+    for source in [listed, sketched] {
+        let records = mapped(source, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14)");
+        assert_eq!(groups(&report(&part("#18", &records))), [], "{records}");
     }
 
     // Placed by the part itself: no unused item holds the polyline.
@@ -922,9 +953,30 @@ fn what_a_mapped_item_places_counts_with_it() {
     ] {
         let own = report(&part("#18", &format!("{shape}\n{link}")));
         assert_eq!(groups(&own), [one, ("curves", 1, 30)], "{link}");
-        let own = report(&part("#18", &format!("{sketch}\n{link}")));
-        assert_eq!(groups(&own), [("construction geometry", 2, 30)], "{link}");
     }
+    let own = format!("{sketch}\n#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);");
+    let own = report(&part("#18", &own));
+    assert_eq!(groups(&own), [("construction geometry", 1, 30), one]);
+}
+
+/// A sketch reads the point it maps, and the mesh beside the point is read as a mesh: neither is
+/// reported.
+#[test]
+fn a_mesh_a_sketch_maps_beside_a_point_is_read() {
+    let records = "#30=CARTESIAN_POINT('',(1.,2.,3.));
+#31=SHAPE_REPRESENTATION('',(#30,#40),#14);
+#32=REPRESENTATION_MAP(#18,#31);
+#33=MAPPED_ITEM('',#32,#18);
+#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14);
+#35=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#34);
+#40=COMPLEX_TRIANGULATED_SURFACE_SET('',#41,3,(),(),((1,2,3)),());
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));";
+    let got = read(&exchange(&part("#18", records)), &ReadOptions::default()).unwrap();
+    let listed = got.products.construction.iter().map(|i| i.entity);
+    assert_eq!(listed.collect::<Vec<_>>(), [30, 40]);
+    let meshes = got.meshes.iter().map(|m| m.entity);
+    assert_eq!(meshes.collect::<Vec<_>>(), [40]);
+    assert_eq!(groups(&got.report), []);
 }
 
 /// Records that name or point at others do not hide them: an identifier its callout, an
@@ -1001,21 +1053,20 @@ fn a_ring_of_records_belongs_to_what_holds_it() {
     assert_eq!(groups(&report(&part("#18", &shared))), [("curves", 3, 33)]);
 }
 
-/// What a constructive geometry representation lists is construction geometry, sets of
-/// curves included, but not its placements; what of it a set holds counts with the set.
+/// What a constructive geometry representation lists is read as construction geometry
+/// (`construction.rs`), and a curve set's curves with it: nothing of it is unused.
 #[test]
-fn construction_geometry_is_a_group_of_its_own() {
+fn construction_geometry_is_read() {
     let records = "#30=PLANE('datum plane',#18);
 #31=POLYLINE('',(#15,#16));
 #32=GEOMETRIC_CURVE_SET('sketch',(#31));
 #33=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('supplemental geometry',(#18,#30,#31,#32,#35),#14);
 #34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('supplemental geometry','',#20,#33);
 #35=CARTESIAN_POINT('datum point',(5.,5.,5.));";
-    // The plane, the set with its curve, and the point.
-    assert_eq!(
-        groups(&report(&part("#18", records))),
-        [("construction geometry", 3, 30)]
-    );
+    let got = read(&exchange(&part("#18", records)), &ReadOptions::default()).unwrap();
+    assert_eq!(groups(&got.report), []);
+    let listed = got.products.construction.iter().map(|i| i.entity);
+    assert_eq!(listed.collect::<Vec<_>>(), [18, 30, 31, 32, 35]);
 }
 
 /// A part's file (#35), with all that is said of it, is one of its external files. Not used are a

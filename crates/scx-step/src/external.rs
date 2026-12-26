@@ -658,8 +658,8 @@ fn format<'a>(ex: &All<'a>, rep: u64) -> Option<&'a str> {
 /// Each representation of `structure` that a plain relationship joins to others, with the first
 /// of them: the shapes the walk of the bodies finds from any one of them (`Walk::closure`), here
 /// found for all in one pass, since a hostile file may ask about every one.
-fn joined(structure: &ProductStructure) -> BTreeMap<u64, u64> {
-    let links = plain_links(structure);
+fn joined(ex: &All<'_>, structure: &ProductStructure) -> BTreeMap<u64, u64> {
+    let links = plain_links(|e| ex.get(e), structure);
     let entity = |r: usize| structure.representations.get(r).map(|r| r.entity);
     let mut first_of: BTreeMap<u64, u64> = BTreeMap::new();
     for start in 0..links.len() {
@@ -772,7 +772,7 @@ pub(crate) fn fill(
     // Representations joined by plain relationships are one shape, so each stands for all it is
     // joined to.
     if !defining.is_empty() {
-        let same = joined(structure);
+        let same = joined(ex, structure);
         for reps in defining.values_mut().chain(shapes.values_mut()) {
             *reps = reps
                 .iter()

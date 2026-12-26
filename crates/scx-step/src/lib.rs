@@ -34,6 +34,12 @@
 //!   without one is taken only where it is named, on a part, with one text, and is not listed
 //!   where it is not.
 //!
+//! - **Construction geometry** ([`ProductTree::construction`]) is a list of its own for each
+//!   part: the surfaces, curves, points and axes a file keeps beside a part's shape, each with
+//!   its entity id and its placement ([`ConstructionItem`]). None of it is a body. One that was
+//!   read as a body before keeps the number it had, and so do the bodies after it
+//!   ([`Imported::numbered`]).
+//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -82,6 +88,7 @@ pub mod attributes;
 mod build;
 pub mod carriers;
 pub mod composite;
+mod construction;
 mod error;
 pub mod external;
 mod geom;
@@ -105,6 +112,7 @@ pub mod validation;
 pub mod write;
 
 pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
+pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
 pub use error::StepError;
 pub use import::{
     Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
