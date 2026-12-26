@@ -11,14 +11,16 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::*;
 
-/// Where along x the body is, and a height whose product with [`light`] rounds to 0. At 0 nothing
-/// is lost, but a reader has to do with the weight.
-const LOST: [(f64, f64); 5] = [
-    (0.0, 2e-5),
-    (0.0, -3e-5),
-    (0.0, 0.0),
-    (FAR, 2e-5),
-    (FAR, -3e-5),
+/// Where along x the body is, and how far off it along x and above it the control points are:
+/// what a product with [`light`] loses. At 0 nothing is lost, but a reader has to do with the
+/// weight.
+const LOST: [(f64, [f64; 2]); 6] = [
+    (0.0, [0.0, 2e-5]),
+    (0.0, [0.0, -3e-5]),
+    (0.0, [0.0, 0.0]),
+    (FAR, [0.0, 2e-5]),
+    (FAR, [0.0, -3e-5]),
+    (FAR, [1.0 / 65536.0, 0.0]),
 ];
 
 /// 2^35 mm, where 3e-5 mm is four roundings. The reader takes no coordinate of 1e9 mm or more, so
@@ -54,7 +56,7 @@ fn far(a: V, b: V) -> f64 {
 /// what the file states, and the block is read back.
 #[test]
 fn an_edge_of_little_weight_ends_at_its_vertices_in_the_file() {
-    for (x, height) in LOST {
+    for (x, [by, height]) in LOST {
         let body = block([x, 0.0, 0.0], [5.0; 3]);
         let on = |p: Point3| p.y == 0.0 && p.z == 0.0;
         let mut edges = body.edges();
@@ -64,7 +66,7 @@ fn an_edge_of_little_weight_ends_at_its_vertices_in_the_file() {
             panic!("no curve")
         };
         let (a, b) = (interval.min(), interval.max());
-        let net = [edge.start(), edge.end()].map(|v| [v.point().x, 0.0, height]);
+        let net = [edge.start(), edge.end()].map(|v| [v.point().x + by, 0.0, height]);
         let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
         let weights = vec![light(); 2];
         let spline = NurbsCurve::new(knots, net.to_vec(), Some(weights)).unwrap();
@@ -86,7 +88,7 @@ fn an_edge_of_little_weight_ends_at_its_vertices_in_the_file() {
             assert_eq!(points.len(), 2);
             for (p, v) in points.into_iter().zip(ends) {
                 let off = far(p, v);
-                assert!(off <= says, "{x} {height}: {off} mm, {says} stated");
+                assert!(off <= says, "{x} {by} {height}: {off} mm, {says} stated");
             }
             if x == 0.0 {
                 let (_, imp) = read_back(&text);
@@ -101,19 +103,22 @@ fn an_edge_of_little_weight_ends_at_its_vertices_in_the_file() {
 /// file's surface is the flat one its edges, its vertices and its stated area are of.
 #[test]
 fn a_surface_of_little_weight_is_the_one_the_file_states_the_area_of() {
-    for (x, height) in LOST {
+    for (x, [by, height]) in LOST {
         let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let net = [
+        let mut net = [
             [x, 0.0, 0.0],
             [x, 10.0, 0.0],
             [x + 10.0, 0.0, 0.0],
-            [x + 10.0, 10.0, height],
+            [x + 10.0, 10.0, 0.0],
         ];
+        let corners = net;
+        net[3] = [x + 10.0 + by, 10.0, height];
         let points = Net::new(2, 2, net.to_vec()).unwrap();
         let weights = Net::new(2, 2, vec![light(); 4]).unwrap();
         let s = NurbsSurface::new(knots(), knots(), points, Some(weights)).unwrap();
         let body = run(|cx| scx_make::nurbs_sheet(s, None, cx)).unwrap().body;
-        assert!(body.vertices().all(|v| v.point().z == 0.0));
+        let at = |c: &V| body.vertices().any(|v| v.point() == Point3::from(*c));
+        assert!(corners.iter().all(at));
         for w in both_ways(&body) {
             let (face, says) = (w.faces[0][0][0].1, w.uncertainty);
             if x == 0.0 {
@@ -128,9 +133,9 @@ fn a_surface_of_little_weight_is_the_one_the_file_states_the_area_of() {
             let rows = spline[2].as_list().unwrap();
             let points: Vec<V> = rows.iter().flat_map(|row| listed(&ex, row)).collect();
             assert_eq!(points.len(), 4);
-            for (p, [x, y, _]) in points.into_iter().zip(net) {
-                let off = far(p, [x, y, 0.0]);
-                assert!(off <= says, "{x} {height}: {off} mm, {says} stated");
+            for (p, corner) in points.into_iter().zip(corners) {
+                let off = far(p, corner);
+                assert!(off <= says, "{x} {by} {height}: {off} mm, {says} stated");
             }
             if x == 0.0 {
                 let (_, imp) = read_back(&text);

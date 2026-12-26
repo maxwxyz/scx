@@ -61,15 +61,19 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
 }
 
 /// The control points `P` of a rational spline as its points are evaluated, or `None` where they
-/// are that already: each coordinate to four roundings of itself, twice what a product and a
-/// quotient that keep their digits are off. It is asked of every coordinate alone: beside one of
-/// 2^35 mm, 2e-5 mm is a rounding, and it may still be what a product of little weight lost.
+/// are written as they are.
 ///
 /// The kernel keeps `P` and the rounded products `H = w P`, and evaluates from `H`. With little
 /// weight a product runs out of digits, and `H / w` is any distance from `P`: 2e-5 mm at a
 /// weight of 2^-1060, 0.4 mm at 2^-1074. A file of such a `P` is of another shape than the body,
 /// off its own vertices and with another area than it states, so there `H / w` is written (as
-/// the pin writes every point).
+/// the pin writes every point): of each coordinate alone, wherever `H` is below the least normal
+/// number, or 0, and `H / w` is not `P`. How far off it is does not count: 2^35 mm and 2^-16
+/// lose the 2^-16, less than four roundings of the whole and more than a file states.
+///
+/// An `H` with all its digits is a rounding or so off, and `P` stays. Not where the two are four
+/// roundings apart, or half the zone, which one rounding is from 2^36 mm on: with half the zone
+/// at most on each axis the point is within the zone.
 fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Option<Vec<[f64; 3]>> {
     const ROUNDINGS: f64 = 4.0 * f64::EPSILON;
     let mut moved = false;
@@ -79,7 +83,9 @@ fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Opt
             let mut p = *p;
             for (p, h) in p.iter_mut().zip(h) {
                 let q = h / w;
-                if (q - *p).abs() > ROUNDINGS * p.abs() {
+                let lost = h.abs() < f64::MIN_POSITIVE && q != *p;
+                let near = (ROUNDINGS * p.abs()).min(0.5 * ZONE_DEFAULT);
+                if lost || (q - *p).abs() > near {
                     *p = q;
                     moved = true;
                 }
@@ -500,14 +506,14 @@ mod tests {
     }
 
     /// The control points written are the given ones wherever a product with the weight keeps its
-    /// digits, at any size of either, and the evaluated ones where it lost them.
+    /// digits, and the evaluated ones where it lost them.
     #[test]
     fn control_points_are_written_as_given_until_the_weight_loses_them() {
         let of = |points: &[[f64; 3]], w: f64| {
             let h: Vec<[f64; 3]> = points.iter().map(|p| p.map(|x| x * w)).collect();
             evaluated(points, &h, &vec![w; points.len()])
         };
-        for size in [1e-9, 1.0, 1e9, 1e140] {
+        for size in [1e-9, 1.0, 1e9] {
             let points = [[0.1, 0.2, 0.3], [-0.7, 1.1, 1e-17]].map(|p| p.map(|x| x * size));
             for w in [1e-280, 1e-3, 0.7, 1.0 / 3.0, 3.0, 1e150] {
                 assert_eq!(of(&points, w), None, "{size} {w}");
@@ -521,6 +527,34 @@ mod tests {
         assert_eq!(of(&lost, light), Some(kept.to_vec()));
         let near = of(&[[5.0, 0.4, 0.6]], least);
         assert_eq!(near, Some(vec![[5.0, 0.0, 1.0]]));
+        // Less than four roundings of the coordinate itself (t2, 1305P).
+        let far = f64::from_bits((1023 + 35) << 52);
+        let own = of(&[[far + 1.0 / 65536.0, 0.0, 0.0]], light);
+        assert_eq!(own, Some(vec![[far, 0.0, 0.0]]));
+    }
+
+    /// From 2^36 mm on one rounding is more than the zone, at any weight: the points written are
+    /// the evaluated ones to half of it on each axis.
+    #[test]
+    fn far_control_points_are_written_within_the_zone_of_the_evaluated_ones() {
+        let mut moved = 0;
+        for power in 34..45 {
+            let far = f64::from_bits((1023 + power) << 52);
+            for k in 1..200 {
+                let x = far * (1.0 + 1e-3 * f64::from(k));
+                let w = 0.9;
+                let p = [x, -x, 1.0];
+                let h = p.map(|x| x * w);
+                let written = evaluated(&[p], &[h], &[w]);
+                let of = written.as_ref().map_or(p, |v| v[0]);
+                for (x, h) in of.iter().zip(h) {
+                    assert!((x - h / w).abs() <= 0.5 * ZONE_DEFAULT, "{power} {k}");
+                }
+                moved += usize::from(written.is_some());
+                assert!(power >= 35 || written.is_none(), "{power} {k}");
+            }
+        }
+        assert!(moved > 0);
     }
 
     /// What a coordinate lost is found beside one of any size, on each axis, in a curve and in a

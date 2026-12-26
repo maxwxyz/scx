@@ -1533,19 +1533,20 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
     // reader takes no body that far out, so there the file alone is looked at.
     let light = f64::from_bits(1 << 14);
     let far = (1_u64 << 35) as f64;
-    for (x, height) in [
-        (0.0, 2e-5),
-        (0.0, -3e-5),
-        (0.0, 0.0),
-        (far, 2e-5),
-        (far, -3e-5),
+    for (x, by, height) in [
+        (0.0, 0.0, 2e-5),
+        (0.0, 0.0, -3e-5),
+        (0.0, 0.0, 0.0),
+        (far, 0.0, 2e-5),
+        (far, 0.0, -3e-5),
+        (far, 1.0 / 65536.0, 0.0),
     ] {
         let knots = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
         let net = [
             [x, 0.0, 0.0],
             [x, 10.0, 0.0],
             [x + 10.0, 0.0, 0.0],
-            [x + 10.0, 10.0, height],
+            [x + 10.0 + by, 10.0, height],
         ];
         let points = Net::new(2, 2, net.to_vec()).unwrap();
         let weights = Net::new(2, 2, vec![light; 4]).unwrap();
@@ -1561,7 +1562,7 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
         let scx_brep::EdgeShape::Curve { interval, .. } = edge.geometry().shape else {
             panic!("no curve")
         };
-        let ends = [edge.start(), edge.end()].map(|v| [v.point().x, 0.0, height]);
+        let ends = [edge.start(), edge.end()].map(|v| [v.point().x + by, 0.0, height]);
         let over = knots(interval.min(), interval.max());
         let spline = NurbsCurve::new(over, ends.to_vec(), Some(vec![light; 2])).unwrap();
         let curve = scx_curve::Curve::Nurbs(Arc::new(spline));
@@ -1577,7 +1578,7 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
             for p in curves.iter().chain(&surfaces) {
                 let off = |v: &V| (0..3).map(|i| (p[i] - v[i]).abs()).fold(0.0, f64::max);
                 let off = vertices.iter().map(off).fold(f64::INFINITY, f64::min);
-                assert!(off <= says, "{x} {height}: {off} mm, {says} stated");
+                assert!(off <= says, "{x} {by} {height}: {off} mm, {says} stated");
             }
             if x == 0.0 {
                 let back = import_text(&text);
