@@ -563,16 +563,16 @@ fn properties_alone_that_share_a_list_do_not_multiply() {
     const N: u64 = 20_000;
     let items: Vec<String> = (0..N).map(|k| format!("#{}", 200_000 + k)).collect();
     let mut entities = format!("#90=REPRESENTATION('',({}),#5);\n", items.join(","));
-    for k in 0..N {
-        entities += &format!(
+    entities.extend((0..N).map(|k| {
+        format!(
             "#{}=REAL_REPRESENTATION_ITEM('',{k}.);\n#{}=PROPERTY_DEFINITION('n{k}','',#12);\n\
              #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#90);\n",
             200_000 + k,
             300_000 + k,
             400_000 + k,
             300_000 + k
-        );
-    }
+        )
+    }));
     let ex = file(MM, &entities);
     let limits = Limits {
         attributes: usize::MAX,

@@ -555,8 +555,8 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The points of `COORDINATES_LIST` or point cloud `id`, each of three numbers within the range at `mm`
-    /// millimetres per unit.
+    /// The points of `COORDINATES_LIST` or point cloud `id`, each of three numbers within the range
+    /// at `mm` millimetres per unit.
     fn sound(&mut self, id: u64, mm: f64) -> Result<&'a [Param]> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let points = match cloud::listed(self.ex, id) {

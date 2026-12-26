@@ -473,9 +473,9 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The attribute property `#id` states alone, whose parameters are `p`: a named one with a value
-    /// on what an attribute may be on, whose name no other reader looks for. What is not one is not
-    /// listed: nothing says that it was meant as an attribute.
+    /// The attribute property `#id` states alone, whose parameters are `p`: a named one with a
+    /// value on what an attribute may be on, which no other reader looks for and which is no check.
+    /// What is not one is not listed: nothing says that it was meant as an attribute.
     fn alone(&mut self, id: u64, p: &'a [Param]) {
         let name = text(p, 0);
         let found = Found {
@@ -519,7 +519,8 @@ impl<'a> Reader<'a> {
         self.take(&found, &on);
     }
 
-    /// Whether representation `#rep` says a value, looked through once: many properties may share it.
+    /// Whether representation `#rep` says a value, looked through once: many properties may share
+    /// it.
     fn valued(&mut self, rep: u64) -> Valued {
         let ex = self.ex;
         *self.valued.entry(rep).or_insert_with(|| {

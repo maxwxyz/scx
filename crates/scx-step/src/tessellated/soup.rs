@@ -121,7 +121,8 @@ pub struct TessellatedCurve {
 pub struct TessellatedPoints {
     /// The `TESSELLATED_POINT_SET`, `TESSELLATED_VERTEX` or `POINT_CLOUD_DATASET`.
     pub entity: u64,
-    /// The wire, set, `POINT_CLOUD_SUPERDATASET` or `SCAN_3D_MODEL` that lists it (entity id); itself where it is the item.
+    /// The wire, set, `POINT_CLOUD_SUPERDATASET` or `SCAN_3D_MODEL` that lists it (entity id);
+    /// itself where it is the item.
     pub within: u64,
     /// The exact vertex a tessellated one stands for, where the file gives one.
     pub link: Option<u64>,

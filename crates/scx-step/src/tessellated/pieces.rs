@@ -159,11 +159,14 @@ impl Form {
             | (Self::Clouds | Self::Scan, Self::Cloud)
             | (Self::Scan, Self::Clouds) => Some(true),
             // A cloud is no tessellated item.
-            (
-                Self::Set,
-                Self::Other | Self::CubicEdge | Self::Cloud | Self::Clouds | Self::Scan,
-            ) => None,
-            (Self::Set, _) => Some(true),
+            (Self::Set, form)
+                if !matches!(
+                    form,
+                    Self::Other | Self::CubicEdge | Self::Cloud | Self::Clouds | Self::Scan
+                ) =>
+            {
+                Some(true)
+            }
             _ => None,
         }
     }
