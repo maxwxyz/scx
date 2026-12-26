@@ -56,7 +56,7 @@ The last two rows are for comparison and are not among the 15.
 - In the second table "built" means that `scx_check::check` with `Scope::Full` has no findings and nothing undecided. "Check open" means no findings, but one or two questions undecided.
 - Of the 15 constant G2 rounds the check is clean for 9 and leaves one question undecided for 4. For the 2 leaning tees I stopped it after 400 s. All constant circle rounds are clean.
 - I measured the rails of four of the G2 rounds with `CrossSection` (tee and half tee 10, 5, half bore 10, 5 and the block). `scx_bodyq::continuity` proves G2 on each of them with a curvature tolerance of 1e-4 per mm. The largest curvature jump is 9.4e-6 per mm. With a circle section it is 1 to 2 per mm.
-- The circle section with a varying `CrossSection` law is refused in two cases only, the ones with `OverflowsSideEdge` and `RunOut`. These two and `FoldUndecided` are questions of their own. I did not look into them.
+- The circle section with a varying `CrossSection` law is refused in two cases only, the ones with `OverflowsSideEdge` and `RunOut`. These two and `FoldUndecided` are questions of their own, and I did not look for their causes. One of them looks wrong to me: the half tee 20, 6 builds with a constant radius of 1 and of 3, but is refused from 1 to 1.1 with "a radius below 9.9999e-1 mm fits" (circle, `RollingBall`).
 
 ## Where
 
