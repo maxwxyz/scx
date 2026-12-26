@@ -8631,3 +8631,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): with the block 255.221267 at 11 and 233.164800 at 12; without it 42.933333 and 46.933333. At 10 it is right (500) on both. It carries the turned side on through the part as a wall over the face, and keeps all the chamfer would take behind it.
 - scx took 10.933333 and 11.933333 with the block until PF8833, and was wrong at exactly 10 as well; both are now right.
 - Row: PF8833. Evidence: crates/scx-blend/tests/side_trim.rs.
+### `step-higher-usage-adds-a-part`
+
+**A STEP record that names one placement of a part several levels down puts the part in once more, and the part of a usage written as several types is loose beside its assembly.**
+- Input: (a) Top has Sub, Sub has one plate, and a `SPECIFIED_HIGHER_USAGE_OCCURRENCE` names that plate from Top. (b) An assembly with a screw, the usage one instance of `ASSEMBLY_COMPONENT_USAGE`, `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` with count 4.
+- Truth: (a) one plate; (b) the screw in its assembly, four of it (ISO 10303-44; PDM schema usage guide 4.3, §4.1.2 and §4.2.1.1).
+- solidcore (pin 0b976da3bc, read, not run): its import (`step_in/mod.rs`) takes every such record as a usage, so (a) has two plates; it takes an instance by its first type and reads the parts from that record, which has none, so (b) has no usage.
+- scx (PF9412): both right, and a warning that four are meant and one is placed.
+- Evidence: crates/scx-step/tests/usages.rs. Row: PF9412.
