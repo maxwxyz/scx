@@ -166,6 +166,36 @@ fn a_knot_crease_can_minimise_without_a_stationary_foot() {
 }
 
 #[test]
+fn a_ridge_in_squared_distance_excludes_both_spans() {
+    // At (1/2,1/2,2) above z=|2u-1|, half the squared-distance
+    // slope in u is 5u+3/2 on the left and 5u-13/2 on the right.
+    // Distance decreases away from the crease. A joined range
+    // contains zero even though the minima are on the outer rim.
+    let s = trough(true);
+    for patch in [&s, &s.swapped()] {
+        let body = sheet(patch, None);
+        let face = body.faces().next().unwrap();
+        let run = |work: &mut Budget| {
+            excludes_interior_minimum(
+                face,
+                Point3::new(0.5, 0.5, 2.),
+                Length::from_mm(2.5),
+                work,
+                &Stop::new(),
+            )
+        };
+        let mut work = Budget::unlimited();
+        assert!(run(&mut work).unwrap());
+        // One call, four uses, five breakpoints and two single-piece cells.
+        assert_eq!(work.used(), 12);
+        assert!(matches!(
+            run(&mut Budget::new(11)),
+            Err(BodyqError::Exhausted { .. })
+        ));
+    }
+}
+
+#[test]
 fn only_the_missing_pole_in_the_axial_direction_can_be_excluded() {
     use scx_num::frame::{Frame, Sense};
     let make = |sense| scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(2.), sense).unwrap();
@@ -188,4 +218,137 @@ fn only_the_missing_pole_in_the_axial_direction_can_be_excluded() {
         p,
         Extent2d::from_bounds(0., 0., 1., 1.).unwrap()
     ));
+}
+
+fn prove_cut(s: &NurbsSurface<3>, p: Point3, through: f64) {
+    let test = |body: &Brep, work: &mut Budget, stop: &Stop| {
+        excludes_interior_minimum(
+            body.faces().next().unwrap(),
+            p,
+            Length::from_mm(through),
+            work,
+            stop,
+        )
+    };
+    let stop = Stop::new();
+    let full = sheet(s, None);
+    assert!(!test(&full, &mut Budget::unlimited(), &stop).unwrap());
+    let cut = sheet(s, Extent2d::from_bounds(0.375, 0.375, 0.625, 0.625));
+    let mut work = Budget::unlimited();
+    assert!(test(&cut, &mut work, &stop).unwrap());
+    let cost = work.used();
+    assert!(test(&cut, &mut Budget::new(cost), &stop).unwrap());
+    assert!(matches!(
+        test(&cut, &mut Budget::new(cost - 1), &stop),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    stop.set();
+    assert!(matches!(
+        test(&cut, &mut Budget::unlimited(), &stop),
+        Err(BodyqError::Cancelled)
+    ));
+}
+
+#[test]
+fn a_hole_can_exclude_the_only_minimum_on_a_knot_crease() {
+    // At the bottom of z=|2x-1| both u-slopes are nonzero. The
+    // retained interior after cutting has no local minimum.
+    let s = trough(true);
+    for patch in [&s, &s.swapped()] {
+        prove_cut(patch, Point3::new(0.5, 0.5, -0.125), 0.25);
+    }
+}
+
+#[test]
+fn a_rational_corner_requires_all_four_incident_spans() {
+    let k = KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap();
+    let a = [0_f64, 0.5, 1.];
+    let points = a
+        .into_iter()
+        .flat_map(|x| a.map(|y| [x, y, (x - 0.5).abs() + (y - 0.5).abs()]))
+        .collect();
+    let weights = vec![1., 1., 1., 1., 1.5, 1., 1., 1., 1.];
+    let s = NurbsSurface::new(
+        k.clone(),
+        k,
+        Net::new(3, 3, points).unwrap(),
+        Some(Net::new(3, 3, weights).unwrap()),
+    )
+    .unwrap();
+    // Each quadrant is a rational parametrisation of one planar
+    // ramp. The unique closest point is their common vertex.
+    prove_cut(&s, Point3::new(0.5, 0.5, -0.125), 0.25);
+}
+
+#[test]
+fn seventh_degree_rational_patch_with_a_retained_or_removed_foot() {
+    let u = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
+    let v = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+    // A symmetric net. At (1/2,1/2) the paired u,v
+    // products give the exact x,y midpoint by reflection.
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for x in [0_f64, 0.125, 0.25, 0.375, 0.625, 0.75, 0.875, 1.] {
+        for y in [0_f64, 0.5, 1.] {
+            let middle = (x - 0.5).abs() == 0.125 && y == 0.5;
+            points.push([x, y, if middle { 1. } else { 0. }]);
+            weights.push(if middle { 1.5 } else { 1. });
+        }
+    }
+    let s = NurbsSurface::new(
+        u,
+        v,
+        Net::new(8, 3, points).unwrap(),
+        Some(Net::new(8, 3, weights).unwrap()),
+    )
+    .unwrap();
+    // The two raised controls have product-basis mass
+    // 2 * 35/128 * 1/2 = 35/128. Thus z = (3*35)/(256+35).
+    prove_cut(&s, Point3::new(0.5, 0.5, 105. / 291.), 1. / 64.);
+}
+
+#[test]
+fn adjacent_knots_are_enclosed_without_passing_a_second_line() {
+    let lo = 0.5_f64;
+    let hi = lo.next_up();
+    let lines = [lo.next_down(), lo, hi, hi.next_up()];
+    assert_eq!(neighbour(lo, hi, &lines, true), Some((lo.next_down(), lo)));
+    assert_eq!(neighbour(lo, hi, &lines, false), Some((hi, hi.next_up())));
+    assert_eq!(
+        neighbour(-0., lo, &[0.], true),
+        Some((0_f64.next_down(), 0.))
+    );
+    assert_eq!(neighbour(lo, hi, &[hi], true), None);
+    assert_eq!(neighbour(lo, hi, &[lo], false), None);
+}
+
+#[test]
+fn a_degree_one_grid_checks_only_the_downhill_neighbour() {
+    let a = [0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.];
+    let k = KnotVector::new(1, [vec![0.], a.to_vec(), vec![1.]].concat()).unwrap();
+    let points = a.into_iter().flat_map(|x| a.map(|y| [x, y, 0.])).collect();
+    let s = NurbsSurface::new(k.clone(), k, Net::new(9, 9, points).unwrap(), None).unwrap();
+    let body = sheet(&s, None);
+    let face = body.faces().next().unwrap();
+    // For either sign, the u slope alone excludes every cell. Eight
+    // cells touch the downhill outer rim and need no adjacent piece.
+    for x in [-1., 2.] {
+        let run = |work: &mut Budget| {
+            excludes_interior_minimum(
+                face,
+                Point3::new(x, -1., 1.),
+                Length::from_mm(4.),
+                work,
+                &Stop::new(),
+            )
+        };
+        let mut work = Budget::unlimited();
+        assert!(run(&mut work).unwrap());
+        assert_eq!(work.used(), 1 + 4 + 18 + 64 + 56);
+        assert!(run(&mut Budget::new(work.used())).unwrap());
+        assert!(matches!(
+            run(&mut Budget::new(work.used() - 1)),
+            Err(BodyqError::Exhausted { .. })
+        ));
+    }
 }

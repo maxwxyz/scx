@@ -29,7 +29,7 @@ gives (S − p) · Sᵤ and (S − p) · Sᵥ. A closed UV cell is resolved if a
 one of these tests succeeds.
 
 - An interval lower bound on distance exceeds the radius.
-- Either derivative interval excludes zero.
+- Either derivative interval excludes zero and the crease check below passes.
 - The entire cell is proved outside by the face's pcurve enclosures.
 
 A centre sample cannot stand in for the last test. Subdivide unresolved
@@ -38,9 +38,29 @@ The point and first derivatives come from `Surface::jet1_over`.
 `Face::cell_sides` shares trim enclosures within the query.
 
 For a clamped nonperiodic spline the initial cells are all nonempty knot
-span pairs. The trim cover must fit the domain. The proof refuses internal
-knot multiplicity at least the degree, since a crease may minimise distance
-without either one-sided derivative vanishing. The degree limit is three.
+span pairs. The trim cover must fit the domain. Degrees through seven in
+each direction fit the stack tables for interval partials. Reject a copy
+carrying a different surface's formula, and internal multiplicity above
+the degree. A knot of multiplicity equal to the degree keeps the surface
+continuous but may give a crease.
+
+At a retained local minimum on such a knot the one-sided derivatives of
+squared distance in that direction must satisfy D₋ ≤ 0 ≤ D₊. If a cell's
+slope is strictly positive, descent is toward its lower end. A crease
+at its upper end cannot hold a minimum because D₋ is positive there.
+At a lower crease check that the adjoining slope is also strictly
+positive. Reverse the ends and signs for a strictly negative slope.
+A range containing zero cannot exclude a minimum in this direction.
+
+The neighbouring strip extends one representable step across the knot.
+No further knot can lie strictly inside it. Along a transverse crease
+the two pieces agree on the same curve, so the tangential derivative
+agrees too. This holds separately for each one-sided derivative at a
+crossing. The cell therefore needs at most three pieces, its own and
+one per direction. Only the original cell enters the trim test. Each
+jet piece costs ⌈((p + 1)(q + 1))² / 256⌉ units, the Bernstein pair count
+in multiples of a bicubic piece, rounded up.
+
 For a sphere the initial cell is the face's UV cover in a bounded longitude
 window. On a coordinate axis through the centre the only possible interior
 minimum is the nearer pole. Strict exclusion of that latitude by the cover
@@ -257,3 +277,66 @@ ellipse, an oblique wall and planar caps. At (7/4, 0, 1) the rim is
 1/4 mm away. The nearer wall gives signed distance −√2/8 mm. This
 case needs the stationary check when inversion lands near the trim.
 The examples still assume a correct nearest point on each rim edge.
+
+## Full knot multiplicity and higher degrees
+
+The test in `scx-hybrid/tests/rational.rs` changes the two caps of the
+rational saddle to degree one in u, with a knot at 1/2. It reuses the
+nets, weights and perimeter. The signed distance at (1.5, 1.03125, 1.25)
+is still exactly −1/32 mm. The body-query tests also cover a V-shaped
+crease, a crossing of two rational creases and a degree (7, 2) peak, each
+with and without a hole over the closest point.
+
+On the unit square with z = |2u − 1| the point (1/2, 1/2, 2) sees a
+ridge in squared distance at u = 1/2. A joined slope range over both
+sides contains zero. With a 2.5 mm radius the previous check at
+`1460d1048` stayed inconclusive after 174 units. The directional test
+excludes both spans in 12 units, also with u and v exchanged.
+The same surface viewed from (1/2, 1/2, −1/8) still retains the trough
+minimum unless the hole removes it. On a flat degree-one unit square
+with eight equal spans per axis, query (−1, −1, 1) and radius 4 mm, the
+cost of exclusion falls from 507 to 143 units. Both versions spend
+23 on setup. The old one reads 484 pieces and the new one reads 64
+cells and 56 neighbouring strips.
+
+A separate experiment compared signed queries against 41ae8df60. For
+four more saddle variants take degree (p, 2), m equal clamped spans in u
+with internal multiplicity p, and one span in v. In both caps use rows
+i = 0…mp and columns j = 0…2. Set x = 1 + i/(mp), y = 1 + j/2 and z = xy
+on top, xy − 3/4 below. The weight is 1.5 at (⌊mp/2⌋, 1) and 1 elsewhere.
+The other STEP entities are unchanged.
+
+For each STEP solid take 128 Halton triples (bases 2, 3, 5 from index 1),
+centre each coordinate by subtracting 1/2 and map to two sets of queries.
+Use the solid's field box expanded about its centre by a factor of 1.2.
+Also offset one `span_points` anchor by the centred triple times 0.002
+of the longest original box side. Pick the zero-based anchor by the
+floor of the same index's base-7 value times the number of anchors.
+Allow 50 million units per query. Both runs used the same coordinates.
+
+The first crease implementation (`1460d1048`) joined the slope ranges.
+Replaying all 2,304 probes with the directional test preserved every
+answer and undecided reason. Work fell for 250 probes and rose for
+none. Total work went from 1,657,208 to 1,653,928 units. These counts
+measure charged work, without a timing comparison.
+
+| Input | Answered before / 256 | Answered after / 256 | Work before | Work, joined | Work, directional |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Degree one test | 177 | 256 | 117035 | 134693 | 134229 |
+| p = 2, m = 2 | 182 | 256 | 120687 | 141467 | 140982 |
+| p = 4, m = 1 | 182 | 256 | 133899 | 163953 | 163953 |
+| p = 7, m = 1 | 182 | 256 | 151411 | 193479 | 193479 |
+| p = 7, m = 2 | 182 | 256 | 153711 | 195233 | 193851 |
+| AP203 moon_buggy | 148 | 166 | 418112 | 454161 | 453212 |
+| AP203 bull | 237 | 237 | 48159 | 48159 | 48159 |
+| AP203 filler | 160 | 160 | 143098 | 143098 | 143098 |
+| AP203 piston | 140 | 140 | 182965 | 182965 | 182965 |
+
+The last four inputs are from the [STEP Tools AP203 samples](https://www.steptools.com/docs/stpfiles/ap203/index.html),
+each named file with extension `.stp`. These counts apply to this branch's
+reader and acceptance checks. Every previous answer was unchanged. For
+the added answers a separate import with CadQuery 2.6.1 and OCP 7.8.1.1
+used the minimum over the faces for magnitude and solid classification
+for sign. All signs agreed. The largest signed-distance difference was
+below 3.80e−15 mm for the 375 saddle additions and 5.96e−13 mm for the
+18 AP203 additions. These samples give no general accuracy guarantee.
