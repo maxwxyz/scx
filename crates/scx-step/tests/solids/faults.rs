@@ -369,3 +369,44 @@ fn an_area_of_very_many_edges() {
     };
     assert_eq!((what, count), (Counted::Uses, 1_000 * 1_001));
 }
+
+/// A long spline that many edges of a face run against counts for each of them: turning it makes
+/// all its points anew.
+#[test]
+fn a_long_spline_turned_very_often() {
+    const POINTS: u64 = 20_000;
+    const TIMES: u64 = 210;
+    let refs =
+        |ids: std::ops::Range<u64>| ids.map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
+    let mut records = String::new();
+    for k in 0..POINTS {
+        let at = [k as f64 * 1e-3, (k % 2) as f64, 0.0];
+        records += &format!("#{}=CARTESIAN_POINT('',{});\n", 10_000 + k, list(at));
+    }
+    for k in 0..TIMES {
+        records += &format!("#{}=ORIENTED_EDGE('',*,*,#73,.F.);\n", 1_000 + k);
+    }
+    let last = 10_000 + POINTS - 1;
+    let inner = refs(10_000..10_000 + POINTS);
+    let (ones, knots) = (
+        vec!["1"; POINTS as usize - 2].join(","),
+        (1..POINTS - 1)
+            .map(|k| format!("{k}."))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    records += &format!(
+        "#70=VERTEX_POINT('',#10000);\n#71=VERTEX_POINT('',#{last});
+#72=B_SPLINE_CURVE_WITH_KNOTS('',1,({inner}),.UNSPECIFIED.,.F.,.F.,(2,{ones},2),(0.,{knots},{}.),.UNSPECIFIED.);
+#73=EDGE_CURVE('',#70,#71,#72,.T.);
+#74=EDGE_LOOP('',({}));
+#75=FACE_OUTER_BOUND('',#74,.T.);
+",
+        POINTS - 1,
+        refs(1_000..1_000 + TIMES)
+    );
+    let record = format!(
+        "EXTRUDED_FACE_SOLID('',#41,#55,30.);\n{records}#41=FACE_SURFACE('',(#75),#51,.T.)"
+    );
+    assert_eq!(unbuilt(&swept(&record, AS_IT_IS)), "too_many_items");
+}

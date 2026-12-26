@@ -584,16 +584,7 @@ impl<'a> Work<'a> {
             for segment in self.list(id, name, 1)? {
                 let (same, parent) = parent_of(self.ex, segment)?;
                 let parent = self.pieces(parent, reader, made, near, depth + 1, cx)?;
-                self.follow(parent.len())?;
-                if !same {
-                    // Turning a spline makes it anew.
-                    self.follow(parent.iter().map(|p| weight(bounded::made_of(p))).sum())?;
-                }
-                if same {
-                    out.extend(parent.iter().cloned());
-                } else {
-                    out.extend(parent.iter().rev().map(CurvePiece::turned));
-                }
+                self.run(&parent, same, &mut out)?;
             }
             return Ok(out);
         }
@@ -649,6 +640,19 @@ impl<'a> Work<'a> {
                 why.at(id)
             })
         })
+    }
+
+    /// Adds `pieces` to `out`, run as they are or, not `up`, the other way, and counts them first.
+    fn run(&mut self, pieces: &[CurvePiece], up: bool, out: &mut Vec<CurvePiece>) -> Made<()> {
+        self.follow(pieces.len())?;
+        if up {
+            out.extend(pieces.iter().cloned());
+        } else {
+            // Turning a spline makes it anew.
+            self.follow(pieces.iter().map(|p| weight(bounded::made_of(p))).sum())?;
+            out.extend(pieces.iter().rev().map(CurvePiece::turned));
+        }
+        Ok(())
     }
 
     /// The point of the vertex at `index` of the edge `id`.
@@ -763,13 +767,12 @@ pub(crate) fn pieces(
     };
     let (near, mut made, mut out) = (near(context), Pieces::new(), Vec::new());
     for &Bound { entity: id, up } in bounds {
-        let of = work
+        let done = work
             .follow(1)
             .and_then(|()| work.pieces(id, &mut source, &mut made, near, 0, cx))
-            .and_then(|of| work.follow(of.len()).map(|()| of));
-        match of {
-            Ok(of) if up => out.extend(of.iter().cloned()),
-            Ok(of) => out.extend(of.iter().rev().map(CurvePiece::turned)),
+            .and_then(|of| work.run(&of, up, &mut out));
+        match done {
+            Ok(()) => {}
             Err(Fault::Of(why) | Fault::Deep(why)) => return Err(why),
             Err(Fault::Full) => {
                 let limit = Limit::TooManyItems {
