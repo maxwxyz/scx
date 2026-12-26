@@ -4096,6 +4096,77 @@ fn the_return_preserves_the_volume_of_the_spherical_recess() {
     }
 }
 
+/// Row `PF8543` (PR #414): a pocket's side pushed 0.01 past the end of an elliptic hole, the block
+/// turned and far from the origin. The side's edges cross the hole's wall at a grazing angle,
+/// which was undecided there and refused. By hand: the stock less the push's 30 a unit, and
+/// the ellipse's segment past the side, already gone, given back.
+#[test]
+fn a_pocket_opens_a_distant_elliptic_hole_as_it_does_at_home() {
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment, Sense::Forward};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    for (radius, y, scale) in [(2.5, 10., 1.), (3.75, 12., 1.), (3.75, 12., 10.)] {
+        let p = Point2::new;
+        let arc = |ends| Segment::ellipse(p(0., 0.), Vec2::new(radius, 0.), 0.8, ends, Forward);
+        let (l, r) = (p(-radius, 0.), p(radius, 0.));
+        let region = Region::new(vec![arc([r, l]), arc([l, r])], vec![], doc.resolution()).unwrap();
+        let at = frame(22., y, 0.);
+        let span = scx_make::Span::new(mm(-1.), mm(6.));
+        let tool = scx_make::extrude(&region, &at, span, cx).unwrap().body;
+        let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let id = channel_wall(&b, Vec3::X, 14.);
+        let placed = |k: f64| {
+            let mut placed = b.edit();
+            for map in [
+                Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap(),
+                Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.45).unwrap(),
+                Affine::translation(Vec3::new(630_000., -220_500., 693_000.) * k),
+            ] {
+                placed.transform(&map, &doc).unwrap();
+            }
+            placed.finish(&doc).unwrap().0
+        };
+        // just nearer and just farther than where the hole's wall is enclosed about its own point
+        let out_there = |b: &Brep| {
+            b.faces()
+                .any(|f| matches!(f.surface(), Surface::Nurbs(n) if n.far_out()))
+        };
+        let (mut near, mut over) = (0., 16.);
+        while over - near > 1e-3 * near {
+            let k = 0.5 * (near + over);
+            if out_there(&placed(k)) {
+                over = k;
+            } else {
+                near = k;
+            }
+        }
+        assert!(near > 0.01 && over < 16., "{near} {over}");
+        let push = 8. - radius + 0.01;
+        let c: f64 = 1. - 0.01 / radius;
+        let segment = 0.8
+            * radius
+            * radius
+            * (scx_num::fmath::acos(c) - c * scx_num::vector3d::sqrt(1. - c * c));
+        let want = valid(&b, cx) - push * 30. + 5. * segment;
+        for k in [1., near, over] {
+            let far = placed(k);
+            let out = direct::move_faces(&far, &[id], Motion::Offset(mm(-push * scale)), cx)
+                .unwrap_or_else(|e| panic!("{radius} x{scale} at {k}: {e:?}"));
+            no_tool(&out.changes);
+            let got = valid(&out.body, cx) / (scale * scale * scale);
+            assert!(
+                (got - want).abs() < 1e-6 * k.max(1.),
+                "{radius} x{scale} at {k}: {got} {want}"
+            );
+        }
+    }
+}
+
 mod vanish;
 // A pointed saddle joins two cylindrical rounds of opposite convexity.
 // Restoring only the round on the moving support changes the saddle.
