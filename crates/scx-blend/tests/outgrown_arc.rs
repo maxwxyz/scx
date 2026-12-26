@@ -228,8 +228,8 @@ fn a_round_past_the_arcs_on_both_sides_rolls_on_both_faces_beyond() {
     }
 }
 
-/// A chamfer of 10 along the faces builds here and one of 17 is refused, naming 1.49, the arc's
-/// height read as a ball's: a size that builds, not the largest, and the refusal says no more.
+/// A chamfer of 10 along the faces builds here and one of 25, longer than the sides, is refused,
+/// naming a size that builds, not the largest, and the refusal says no more.
 #[test]
 fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
     let body = prism();
@@ -237,7 +237,7 @@ fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
     let chamfer = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert!(taken(&body, edge, chamfer(10.0), proofs).is_ok());
-        let refused = taken(&body, edge, chamfer(17.0), proofs).unwrap_err();
+        let refused = taken(&body, edge, chamfer(25.0), proofs).unwrap_err();
         let InsertError::TooLarge { fits, .. } = refused else {
             panic!("{proofs:?}: {refused:?}");
         };

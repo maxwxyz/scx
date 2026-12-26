@@ -8629,4 +8629,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a prism 10 high on a 20 x 20 square whose corner at the origin is cut by an arc r 5 about (5, 3), tangent to `x = 0` at height 3, its edge at (1, 0) chamfered 5; the same with an arc r 1 about (1, 0.6), its edge at (0.2, 0) chamfered 2, 2.5 and 5.
 - Truth: each foot the distance asked from the edge along its face (ruling D59): the arc's length and then straight on. The section's area by a polygon of 3000 points on the arc: r 5 at 5 takes 133.912472.
 - solidcore (pin d917cbe37f, every upstream fix on): it takes 490.4376 there, a triangle of legs 10 (body 3500.000000), and triangles of legs 4, 5 and 10 on the smaller arc (bodies 3920, 3875, 3500), all `valid`. The offset is read at the edge's wedge of 127 degrees and rolled into the right angle past the arc. By 10 on both it is refused `TooLarge`.
-- scx: 133.912472 at 5, along the faces. From about 2.5 of the arc's radius it is refused, its first station finding no foot past half the arc's circle.
+- scx: 133.912472 at 5, along the faces, and right at every size to the sides' length (rows PF9047, PF9405).
+
+### `chamfer-past-tangent-arcs-on-both-sides`
+
+**An equal chamfer that runs past an arc on each side of its edge is cut at other distances than asked, a sliver of the right cut from 3 on arcs of 2, and from 4 it is refused.**
+
+- Input: a prism 10 high on a 20 x 20 square whose corner at the origin is cut by two arcs r 2, about (2, 1.2) and (1.2, 2), each tangent to a side; the edge where they meet, at (0.2435, 0.2435), chamfered equally. Each arc holds 0.9973 from the edge.
+- Truth: each foot the distance asked from the edge along its face (ruling D59), the arc's length and then straight on: 1.0160 taken at 0.5 (on the arcs, by a polygon of 8000 points), and in closed form past them 5.1266 at 1, 22.1537 at 2, 49.1808 at 3 and 133.2352 at 5.
+- solidcore (pin 0b976da3bc): 1.0221 at 0.5 (its straight distances, `chamfer-section-chord-setback`), 5.1579 at 1, 7.9485 at 2 and 7.4523 at 3, all `valid`; at 4, 5, 6 and 8 `TooLarge`.
+- scx: right at every size to the sides' length (row PF9405; before, 4.7 to 5.13 came out as slivers).

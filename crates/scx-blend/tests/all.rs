@@ -68,6 +68,7 @@ mod chamfer_notched_loop;
 mod chamfer_offsets;
 mod chamfer_on_arc;
 mod chamfer_pair_corner;
+mod chamfer_past_arcs;
 mod chamfer_past_rounds;
 mod chamfer_past_slivers;
 mod chamfer_patch;
