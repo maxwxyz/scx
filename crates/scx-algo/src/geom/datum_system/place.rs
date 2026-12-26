@@ -53,9 +53,21 @@ impl Way {
             .sub(&other.scaled(&self.dot(other)))
     }
 
-    /// Itself over `by`, each part rounded once.
+    /// Itself over `by`, each part converted out of its exact sums once.
     fn over(&self, by: &Expansion) -> Vec3 {
         Vec3::from_array([0, 1, 2].map(|i| self.part(i).quotient(by)))
+    }
+
+    /// The cosine of its angle to `v`: 0 only where they are exactly square.
+    pub(super) fn cosine(&self, v: UnitVec3) -> f64 {
+        let one = Expansion::of(1.0);
+        self.dot(&Self::of(*v)).quotient(&one) / self.over(&one).length()
+    }
+
+    /// The sine of its angle to `v`: 0 only where they are exactly parallel.
+    pub(super) fn sine(&self, v: UnitVec3) -> f64 {
+        let one = Expansion::of(1.0);
+        self.cross(&Self::of(*v)).over(&one).length() / self.over(&one).length()
     }
 
     #[allow(clippy::indexing_slicing)] // three parts, and every caller counts to three
@@ -85,7 +97,7 @@ impl Place {
         }
     }
 
-    /// The point in the coordinates `base` is given in, rounded once.
+    /// The point in the coordinates `base` is given in, converted once.
     pub(super) fn in_world(&self, base: Point3) -> Point3 {
         let whole = Way::of(base.to_vec()).scaled(&self.over);
         let sum = Way([0, 1, 2].map(|i| self.from.part(i).add(whole.part(i))));
@@ -93,13 +105,13 @@ impl Place {
     }
 
     /// The way here from `other`, times both divisors.
-    fn way_from(&self, other: &Self) -> Way {
+    pub(super) fn way_from(&self, other: &Self) -> Way {
         self.from
             .scaled(&other.over)
             .sub(&other.from.scaled(&self.over))
     }
 
-    /// The way here from `other`, rounded once.
+    /// The way here from `other`, converted once.
     pub(super) fn from(&self, other: &Self) -> Vec3 {
         self.way_from(other).over(&self.over.mul(&other.over))
     }
@@ -124,7 +136,7 @@ impl Place {
         self.crossing(way, at, way)
     }
 
-    /// The way here from the line through `on` along `way`, square to it, rounded once.
+    /// The way here from the line through `on` along `way`, square to it, converted once.
     pub(super) fn off(&self, on: &Self, way: &Way) -> Vec3 {
         let square = self.way_from(on).square_to(way);
         square.over(&self.over.mul(&on.over).mul(&way.dot(way)))

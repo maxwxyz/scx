@@ -90,7 +90,7 @@
 //! # Far from the world's origin, and far given points
 //!
 //! The places are worked out exactly from the numbers given, as seen from the first reference's
-//! given point, and rounded once at the end. So where the part lies in the world changes the
+//! given point, and converted out of exact sums once, at the end. So where the part lies in the world changes the
 //! origin by no more than the rounding of its own coordinates, and nothing else. A plane or an
 //! axis given by a point far along it gives the frame a near point gives.
 //!
@@ -98,7 +98,8 @@
 //! plane or an axis some 1e-4 off. Where that is more than the linear tolerance at the place the
 //! reference is read, or a tilt is as small as it over an extent where that counts, the reference
 //! is refused with [`DatumError::PlaceLost`] and no other frame is given for it. Directions along
-//! the world's axes are exact, and so is a list with a linear tolerance of 0 taken to be.
+//! the world's axes are exact, and so is the way between two points. With a linear tolerance of 0
+//! every number given is taken as exact.
 //!
 //! [`three_planes`]: super::datum::three_planes
 
@@ -416,8 +417,14 @@ struct Seated {
     /// Its origin.
     origin: Place,
     free: Free,
-    /// The line the origin may still move along or turn about: z, or the shift that is left.
+    /// The line the origin may still move along or turn about, as the references give it and not
+    /// as the frame's unit axis rounds it: z, or the shift that is left.
     way: Way,
+    /// z as a unit direction, for the tilts: a reference's own to the bit, or the rounded way
+    /// between two points.
+    z: UnitVec3,
+    /// Whether z is the way between two points, which no rounding of a direction leaves unsure.
+    by_points: bool,
     /// The axis that gives x by its place while a shift along z is left: what takes the shift
     /// moves the origin, and with it where that place is read.
     beside: Option<(Place, UnitVec3)>,
@@ -551,17 +558,28 @@ impl Over<'_> {
     fn parallel(&self, u: UnitVec3, v: UnitVec3) -> DatumResult<bool> {
         self.is_none(u.cross(*v).length())
     }
+
+    /// Whether `v` is square to `way`.
+    fn square(&self, way: &Way, v: UnitVec3) -> DatumResult<bool> {
+        self.is_none(way.cosine(v))
+    }
 }
 
 /// The first reference seated.
 fn seat_first(given: &Given) -> DatumResult<Seated> {
     let here = Point3::ORIGIN;
-    let (axes, free) = match &given.reference {
-        DatumReference::Plane(plane) => (*plane, Free::Plane),
-        DatumReference::Axis(axis) => (plane_from_normal(here, *axis.direction)?, Free::Axis),
-        DatumReference::Point(_) => (plane_from_axes(here, Vec3::X, Vec3::Y)?, Free::Point),
+    let (axes, z, free) = match &given.reference {
+        DatumReference::Plane(plane) => (*plane, plane.z(), Free::Plane),
+        DatumReference::Axis(axis) => {
+            let z = axis.direction;
+            (plane_from_normal(here, *z)?, z, Free::Axis)
+        }
+        DatumReference::Point(_) => {
+            let axes = plane_from_axes(here, Vec3::X, Vec3::Y)?;
+            (axes, axes.z(), Free::Point)
+        }
     };
-    seat(axes, given.at.clone(), free)
+    seat(axes, z, given.at.clone(), free)
 }
 
 /// `reference` seated on what `seated` leaves; `None` where it takes nothing.
@@ -576,26 +594,34 @@ fn seat_next(seated: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
     }
 }
 
-/// A frame of these axes at `origin` that leaves `free`, along or about its z.
-fn seat(axes: Frame, origin: Place, free: Free) -> DatumResult<Seated> {
+/// A frame of these axes at `origin` that leaves `free`, along or about its z. `z` is that axis
+/// as its reference gives it: making it unit once more for the frame may change its last bits.
+fn seat(axes: Frame, z: UnitVec3, origin: Place, free: Free) -> DatumResult<Seated> {
     check_finite(&[origin.in_world(Point3::ORIGIN)], &[])?;
     Ok(Seated {
-        way: Way::of(*axes.z()),
         axes,
         origin,
         free,
+        way: Way::of(*z),
+        z,
+        by_points: false,
         beside: None,
     })
 }
 
-/// [`seat`], where the reference takes something.
-fn leaves(axes: Frame, origin: Place, free: Free) -> DatumResult<Option<Seated>> {
-    seat(axes, origin, free).map(Some)
+/// [`seat`] with only the turn about `z` left.
+fn turns(axes: Frame, z: UnitVec3, origin: Place) -> DatumResult<Option<Seated>> {
+    seat(axes, z, origin, Free::Turn).map(Some)
 }
 
-/// [`leaves`] with the shift along the line of `way`.
+/// [`seat`] with nothing left.
+fn fixes(axes: Frame, origin: Place) -> DatumResult<Option<Seated>> {
+    seat(axes, axes.z(), origin, Free::Nothing).map(Some)
+}
+
+/// [`seat`] with the shift along the line of `way` left.
 fn slides(axes: Frame, origin: Place, along: Axis, way: Way) -> DatumResult<Option<Seated>> {
-    let seated = seat(axes, origin, Free::Shift(along))?;
+    let seated = seat(axes, axes.z(), origin, Free::Shift(along))?;
     Ok(Some(Seated { way, ..seated }))
 }
 
@@ -611,7 +637,7 @@ fn axes_along(z: UnitVec3, x: UnitVec3) -> DatumResult<Frame> {
 
 /// The second reference after a plane, z = 0 of `first`.
 fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
-    let (normal, at) = (first.axes.z(), &reference.at);
+    let (normal, at) = (first.z, &reference.at);
     match &reference.reference {
         DatumReference::Plane(second) => {
             if over.parallel(normal, second.z())? {
@@ -628,7 +654,7 @@ fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<O
         }
         DatumReference::Axis(axis) => {
             let way = Way::of(*axis.direction);
-            if over.is_none(normal.dot(*axis.direction))? {
+            if over.square(&first.way, axis.direction)? {
                 let on = met(at.crossing(&first.way, &first.origin, &first.way))?;
                 let line = way.square_to(&first.way);
                 let origin = met(on.foot(&line, &first.origin))?;
@@ -637,42 +663,41 @@ fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<O
             }
             let origin = met(at.crossing(&way, &first.origin, &first.way))?;
             if over.parallel(normal, axis.direction)? {
-                leaves(first.axes, origin, Free::Turn)
+                turns(first.axes, normal, origin)
             } else {
-                let axes = axes_toward(normal, axis.direction)?;
-                leaves(axes, origin, Free::Nothing)
+                fixes(axes_toward(normal, axis.direction)?, origin)
             }
         }
         DatumReference::Point(_) => {
             let origin = met(at.crossing(&first.way, &first.origin, &first.way))?;
-            leaves(first.axes, origin, Free::Turn)
+            turns(first.axes, normal, origin)
         }
     }
 }
 
 /// The second reference after an axis, z of `first`.
 fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
-    let (z, at) = (first.axes.z(), &reference.at);
+    let (z, at) = (first.z, &reference.at);
     match &reference.reference {
         DatumReference::Plane(plane) => {
             let normal = plane.z();
-            if over.is_none(z.dot(*normal))? {
+            if over.square(&first.way, normal)? {
                 let axes = axes_toward(z, normal)?;
                 let origin = first.origin.clone();
                 return slides(axes, origin, Axis::Z, first.way.clone());
             }
             let origin = met(first.origin.crossing(&first.way, at, &Way::of(*normal)))?;
             if over.parallel(z, normal)? {
-                leaves(axes_toward(z, plane.x())?, origin, Free::Turn)
+                turns(axes_toward(z, plane.x())?, z, origin)
             } else {
-                leaves(axes_toward(z, normal)?, origin, Free::Nothing)
+                fixes(axes_toward(z, normal)?, origin)
             }
         }
         DatumReference::Axis(second) => {
             let direction = second.direction;
             if !over.parallel(z, direction)? {
                 let origin = nearest(first, reference, direction)?;
-                return leaves(axes_toward(z, direction)?, origin, Free::Nothing);
+                return fixes(axes_toward(z, direction)?, origin);
             }
             if is_lost(reference.unsure(&first.origin), over.tol) {
                 return Err(DatumError::PlaceLost);
@@ -680,11 +705,8 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
             let Some(x) = beside(first, at, direction, &first.origin, over.tol)? else {
                 return Ok(None);
             };
-            let seated = seat(
-                axes_along(z, x)?,
-                first.origin.clone(),
-                Free::Shift(Axis::Z),
-            )?;
+            let origin = first.origin.clone();
+            let seated = seat(axes_along(z, x)?, z, origin, Free::Shift(Axis::Z))?;
             Ok(Some(Seated {
                 beside: Some((at.clone(), direction)),
                 ..seated
@@ -693,8 +715,8 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
         DatumReference::Point(_) => {
             let origin = met(first.origin.foot(&first.way, at))?;
             match toward(at, &origin, &first.way, over.tol)? {
-                None => leaves(first.axes, origin, Free::Turn),
-                Some(x) => leaves(axes_along(z, x)?, origin, Free::Nothing),
+                None => turns(first.axes, z, origin),
+                Some(x) => fixes(axes_along(z, x)?, origin),
             }
         }
     }
@@ -704,47 +726,53 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
 fn on_point(origin: &Place, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
     let (here, at) = (Point3::ORIGIN, &reference.at);
     match &reference.reference {
-        DatumReference::Plane(plane) => leaves(*plane, origin.clone(), Free::Turn),
+        DatumReference::Plane(plane) => turns(*plane, plane.z(), origin.clone()),
         DatumReference::Axis(axis) => {
             let direction = axis.direction;
             if is_lost(reference.unsure(origin), over.tol) {
                 return Err(DatumError::PlaceLost);
             }
             match toward(origin, at, &Way::of(*direction), over.tol)? {
-                None => leaves(
+                None => turns(
                     plane_from_normal(here, *direction)?,
+                    direction,
                     origin.clone(),
-                    Free::Turn,
                 ),
                 // the way from the axis to the point, turned round
-                Some(from) => leaves(axes_along(direction, -from)?, origin.clone(), Free::Nothing),
+                Some(from) => fixes(axes_along(direction, -from)?, origin.clone()),
             }
         }
         DatumReference::Point(_) => {
-            let way = at.from(origin);
-            if way.length() <= over.tol.linear.mm() {
+            let off = at.from(origin);
+            if off.length() <= over.tol.linear.mm() {
                 return Ok(None);
             }
-            let axes = plane_from_normal(here, *unit_or_no_direction(way)?)?;
-            leaves(axes, origin.clone(), Free::Turn)
+            // the unit direction is for the frame and the tilts alone: rounded, it would pass
+            // beside a third point on the line of these two
+            let z = unit_or_no_direction(off)?;
+            let seated = seat(plane_from_normal(here, *z)?, z, origin.clone(), Free::Turn)?;
+            Ok(Some(Seated {
+                way: at.way_from(origin),
+                by_points: true,
+                ..seated
+            }))
         }
     }
 }
 
 /// The third reference where only the turn about z of `second` is left: it gives x.
 fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
-    let (origin, z) = (&second.origin, second.axes.z());
+    let (origin, z) = (&second.origin, second.z);
     let given = &reference.reference;
     // x along the part of `direction` square to z
-    let by_direction =
-        |direction: UnitVec3| leaves(axes_toward(z, direction)?, origin.clone(), Free::Nothing);
+    let by_direction = |direction: UnitVec3| fixes(axes_toward(z, direction)?, origin.clone());
     let x = match given {
         DatumReference::Plane(plane) if over.parallel(z, plane.z())? => None,
         DatumReference::Plane(plane) => return by_direction(plane.z()),
         DatumReference::Point(_) => {
             // what is off by z's own rounding at that height
             let foot = met(origin.foot(&second.way, &reference.at))?;
-            if is_lost(foot.unsure(origin, z, false), over.tol) {
+            if !second.by_points && is_lost(foot.unsure(origin, z, false), over.tol) {
                 return Err(DatumError::PlaceLost);
             }
             toward(&reference.at, origin, &second.way, over.tol)?
@@ -768,7 +796,7 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
     };
     match x {
         None => Ok(None),
-        Some(x) => leaves(axes_along(z, x)?, origin.clone(), Free::Nothing),
+        Some(x) => fixes(axes_along(z, x)?, origin.clone()),
     }
 }
 
@@ -776,14 +804,9 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
 /// and x where that is the place of an axis there.
 fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
     let (axes, at) = (&second.axes, &reference.at);
-    let along = match second.free {
-        Free::Shift(Axis::X) => axes.x(),
-        Free::Shift(Axis::Y) => axes.y(),
-        _ => axes.z(),
-    };
     let origin = match &reference.reference {
         DatumReference::Plane(plane) => {
-            if over.is_none(along.dot(*plane.z()))? {
+            if over.square(&second.way, plane.z())? {
                 return Ok(None);
             }
             met(second
@@ -791,7 +814,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResul
                 .crossing(&second.way, at, &Way::of(*plane.z())))?
         }
         DatumReference::Axis(axis) => {
-            if over.parallel(along, axis.direction)? {
+            if over.is_none(second.way.sine(axis.direction))? {
                 return Ok(None);
             }
             nearest(second, reference, axis.direction)?
@@ -799,7 +822,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResul
         DatumReference::Point(_) => met(second.origin.foot(&second.way, at))?,
     };
     let Some((place, direction)) = &second.beside else {
-        return leaves(*axes, origin, Free::Nothing);
+        return fixes(*axes, origin);
     };
     // It was past the tolerance where the first axis is given. Half of that is asked for here, so
     // that rounding cannot take the place of an axis at the tolerance's edge: one with less has
@@ -812,7 +835,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResul
         Some(x) => axes_along(axes.z(), x)?,
         None => axes_toward(axes.z(), *direction)?,
     };
-    leaves(axes, origin, Free::Nothing)
+    fixes(axes, origin)
 }
 
 /// A place the caller has decided from the tolerances to exist: no second angle is asked for, and
@@ -840,9 +863,9 @@ fn beside(
     origin: &Place,
     tol: &Tolerances,
 ) -> DatumResult<Option<UnitVec3>> {
-    let z = Way::of(*seated.axes.z());
-    let place = met(at.crossing(&Way::of(*direction), origin, &z))?;
-    toward(&place, origin, &z, tol)
+    let z = &seated.way;
+    let place = met(at.crossing(&Way::of(*direction), origin, z))?;
+    toward(&place, origin, z, tol)
 }
 
 /// The way from the line through `on` along `way` to `point`, square to the line; `None` for a

@@ -633,3 +633,122 @@ fn an_exact_tolerance_decides_exactly() {
     let refused = DatumSystemError::TakesNothing { reference: 1 };
     assert_eq!(datum_system(&parallel, &exact), Err(refused));
 }
+
+/// 2^40.
+const POW_40: f64 = 1_099_511_627_776.0;
+
+fn exact() -> Tolerances {
+    Tolerances {
+        linear: Length::ZERO,
+        ..tol()
+    }
+}
+
+/// The way between two points is theirs, not its rounded unit direction: with a linear tolerance
+/// of 0 a third point on their line fixes nothing, near or far, and one that is off it by a last
+/// place of one coordinate stops the turn, with x the way it is off.
+#[test]
+fn a_third_point_on_the_line_of_two_fixes_nothing_exactly() {
+    let refused = DatumSystemError::TakesNothing { reference: 2 };
+    let mut count = 0;
+    for (a, b, c) in (0..512).map(|i| (i % 8, i / 8 % 8, i / 64)) {
+        if (a, b, c) == (0, 0, 0) {
+            continue;
+        }
+        let way = v(f64::from(a), f64::from(b), f64::from(c));
+        let two = [point(0.0, 0.0, 0.0), DatumReference::Point(way.to_point())];
+        for by in [2.0, 3.0, -5.0, 0.5, POW_40] {
+            let on = way * by;
+            let list = [two[0], two[1], DatumReference::Point(on.to_point())];
+            assert_eq!(datum_system(&list, &exact()), Err(refused), "{way:?} {by}");
+            assert_eq!(datum_system(&list, &tol()), Err(refused), "{way:?} {by}");
+            count += 1;
+        }
+        // one last place up in x, y or z, where that is not along the way
+        let on = way * 2.0;
+        for (unit, at) in [(X, on.x), (Y, on.y), (Z, on.z)] {
+            if at == 0.0 || way.cross(unit) == Vec3::ZERO {
+                continue;
+            }
+            let off = on + unit * (at.next_up() - at);
+            let list = [two[0], two[1], DatumReference::Point(off.to_point())];
+            let got = datum_system(&list, &exact()).expect("a point off the line");
+            assert_eq!(got.left, Motions::NONE, "{way:?} {unit:?}");
+            assert_eq!(got.taken[2], Motions::of(&[Motion::Turn(Axis::Z)]));
+            let square = unit * way.dot(way) - way * way.dot(unit);
+            assert_near(*got.frame.x(), square / square.length(), 1e-14);
+            assert_eq!(
+                datum_system(&list, &tol()),
+                Err(refused),
+                "{way:?} {unit:?}"
+            );
+        }
+    }
+    assert_eq!(count, 511 * 5);
+}
+
+/// No direction is rounded there, so a third point far along the line of two is not lost.
+#[test]
+fn a_far_third_point_by_the_line_of_two_is_not_lost() {
+    let far = v(1.0, 2.0, 6.0) * POW_40;
+    let third = DatumReference::Point((far + v(2.0, -1.0, 0.0)).to_point());
+    let list = [point(0.0, 0.0, 0.0), point(1.0, 2.0, 6.0), third];
+    let got = system(&list);
+    assert_eq!(got.left, Motions::NONE);
+    assert_near(*got.frame.x(), v(2.0, -1.0, 0.0) / 5.0_f64.sqrt(), 1e-14);
+}
+
+/// An axis's direction counts to the bit as it is given, and is not made unit once more: with a
+/// linear tolerance of 0 what is given on it, along it or square to it is.
+#[test]
+fn a_given_direction_is_taken_to_the_bit() {
+    let takes_nothing = |reference| Err(DatumSystemError::TakesNothing { reference });
+    let get = |list: &[DatumReference]| datum_system(list, &exact());
+    let turn = Motions::of(&[Motion::Turn(Axis::Z)]);
+    let mut remade = 0;
+    for (a, b, c) in (0..512).map(|i| (i % 8, i / 8 % 8, i / 64)) {
+        let Ok(line) = Line::new(Point3::ORIGIN, v(f64::from(a), f64::from(b), f64::from(c)))
+        else {
+            continue;
+        };
+        let d = line.direction;
+        let (own, start) = (DatumReference::Axis(line), point(0.0, 0.0, 0.0));
+        let on = (*d * 4.0).to_point();
+        let along = Line {
+            origin: on,
+            direction: d,
+        };
+        let (on, along) = (DatumReference::Point(on), DatumReference::Axis(along));
+        let square = plane_from_normal(Point3::ORIGIN, *d).expect("a plane");
+        remade += usize::from(square.z() != d);
+
+        assert_eq!(get(&[own, on]).expect("a system").left, turn, "{d:?}");
+        assert_eq!(get(&[own, along]), takes_nothing(1), "{d:?}");
+        assert_eq!(get(&[start, own]).expect("a system").left, turn, "{d:?}");
+        assert_eq!(get(&[start, own, on]), takes_nothing(2), "{d:?}");
+        assert_eq!(get(&[start, own, along]), takes_nothing(2), "{d:?}");
+        assert_eq!(get(&[own, on, along]), takes_nothing(2), "{d:?}");
+    }
+    assert!(remade > 0, "no direction shows the difference");
+}
+
+/// The shift two planes leave runs along the line where they meet, exactly: a third plane with the
+/// normal of either holds it, and fixes nothing with a linear tolerance of 0.
+#[test]
+fn a_third_plane_along_the_line_of_two_fixes_nothing_exactly() {
+    let refused = DatumSystemError::TakesNothing { reference: 2 };
+    let normals = (0..125)
+        .map(|i| [i % 5, i / 5 % 5, i / 25].map(f64::from))
+        .filter(|n| *n != [0.0; 3]);
+    let first = plane(Point3::ORIGIN, v(1.0, 2.0, 6.0));
+    let mut count = 0;
+    for n in normals {
+        let second = plane(p(1.0, 0.0, 0.0), Vec3::from_array(n));
+        for third in [first, second] {
+            let list = [first, second, third];
+            assert_eq!(datum_system(&list, &exact()), Err(refused), "{n:?}");
+            count += 1;
+        }
+    }
+    assert_eq!(count, 124 * 2);
+}
