@@ -37,7 +37,7 @@ The start is not especially bad. Of 9164 pairs of cones with round numbers and r
 | 3 | 5.6515e-9 | 2.5270e-8 |
 | 4 | 1.2357e-14 | 2.3093e-14 |
 
-The start has the heights right and the angles wrong. The first step corrects the angles and moves the heights off by 2.7393e-3, an error of second order. The second step moves them back by the same length. The rule sees a step that is not shorter and returns the point before it, with 1.7e-3 of residual left. The unknowns have different units (turns and mm), so the angle's own first step, 2.3e-3 turns or 0.8 mm, does not show in the length.
+The start has the heights right and the angles wrong. The first step corrects the angles and moves the heights off by 2.7393e-3, an error of second order. The second step moves them back by the same length. The rule sees a step that is not shorter and returns the point before it, with 1.7e-3 of residual left. The unknowns have different units (turns and mm), so the first step of the angles, about 2e-3 turns or 0.8 mm at the distance of the centre, does not show in the length.
 
 The doc comment of `Settle::Step` names this weakness for a second step that is longer than the first.
 
