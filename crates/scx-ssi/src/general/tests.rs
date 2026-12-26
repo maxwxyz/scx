@@ -1018,6 +1018,7 @@ mod rim_sliver;
 mod rim_start;
 mod rim_stray;
 mod rim_tacnode;
+mod rim_to_apex;
 mod rim_touch;
 mod rims;
 mod saddles;

@@ -1514,6 +1514,73 @@ fn an_end_on_a_pole_stays_at_the_poles_own_copy_in_the_extent() {
     assert_eq!((vs[0].q, vs[0].residual), (end.q, end.residual));
 }
 
+/// A cone of half angle 45 degrees with its apex at `at`, `z` its axis, over the nappe `v` up to 0.
+fn nappe(at: Point3, z: Vec3) -> (Surface, Extent2d) {
+    let x = if z.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+    let f = Frame::new(at - z * 4.0, z, x - z * z.dot(x)).unwrap();
+    let r = Length::from_mm(4.0);
+    let c = scx_surface::Cone::new(f, r, -core::f64::consts::FRAC_PI_4, Sense::Forward).unwrap();
+    let apex = c.pole().v;
+    let fe = Extent2d::from_bounds(0.0, apex.min(0.0), 1.0, apex.max(0.0)).unwrap();
+    (Surface::Cone(c), fe)
+}
+
+/// Row PF9329: a vertex 4e-13 off a cone's apex, said to be on the crossing and its foot the apex
+/// with whatever `u`, is cut there with the `u` of the vertex beside it, where the curve ends and
+/// where it goes on up the ruling opposite. One whose foot is 1e-9, 1e-6 or 1e-4 of the way up a
+/// ruling keeps its own `u` and bound.
+#[test]
+fn a_foot_at_an_apex_takes_the_branchs_own_ruling() {
+    let far = Point3::new(1e6, -1e6, 1e6);
+    let tilted = Vec3::new(0.6, 0.48, 0.64);
+    for (at, z) in [
+        (Point3::ORIGIN, Vec3::Z),
+        (Point3::ORIGIN, tilted),
+        (far, Vec3::Z),
+        (far, tilted),
+    ] {
+        let (fs, fe) = nappe(at, z);
+        let apex = super::field_poles(&fs)[0].v;
+        let ns = Surface::Plane(Plane::new(Frame::WORLD));
+        let o = out(&ns, &fe, &fs, &fe);
+        let periods = [Some(1.0), None];
+        let up = |u: f64, h: f64| {
+            let mut v = on_horn(&fs, Point2::new(u, apex * (1.0 - h)));
+            v.err = 0.0;
+            v
+        };
+        for u in [0.0, 0.1, 0.5, 0.9] {
+            let mut end = up(u, 0.0);
+            end.p += z * 4e-13;
+            let mut vs = [up(0.25, 0.5), end, up(0.75, 0.5)];
+            super::reach_poles(&fs, &mut vs);
+            assert!(
+                (vs[1].p - at).length() <= vs[1].err,
+                "{at:?} {u}: {:?}",
+                vs[1]
+            );
+            assert_eq!((vs[0].err, vs[2].err), (0.0, 0.0));
+            let (a, _, into) = super::seam_cut(&o, &vs[0], &vs[1], periods, 0.0).unwrap();
+            let (_, b, on) = super::seam_cut(&o, &vs[1], &vs[2], periods, 0.0).unwrap();
+            assert_eq!((into, on), (super::NodeKind::Pole, super::NodeKind::Pole));
+            assert_eq!((a.q.x, b.q.x), (0.25, 0.75), "{at:?} {u}");
+            // Read from the other end too.
+            let (_, b, _) = super::seam_cut(&o, &vs[1], &vs[0], periods, 0.0).unwrap();
+            assert_eq!(b.q.x, 0.25, "{at:?} {u}");
+        }
+        for h in [1e-9, 1e-6, 1e-4] {
+            let mut vs = [up(0.25, 0.5), up(0.45, h), up(0.7, 0.5)];
+            let beside = vs[1];
+            super::reach_poles(&fs, &mut vs);
+            assert_eq!(vs[1].q, beside.q);
+            // 4e-9 mm up a ruling is within the rounding of a place 1e6 away.
+            if h > 1e-9 || at == Point3::ORIGIN {
+                assert_eq!(vs[1].err, 0.0, "{at:?} {h}");
+            }
+        }
+    }
+}
+
 /// A chord through a pole is cut there at the pole's copy in the extent on both sides, and
 /// where the extent holds none the residual says how far the feet given are off.
 #[test]

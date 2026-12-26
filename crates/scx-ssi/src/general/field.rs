@@ -3667,6 +3667,7 @@ fn runs_from(
             placed.push(first);
         }
     }
+    reach_poles(out.fs, &mut placed);
     if !closed {
         ends_at_poles(out.fs, out.fe, out.bar, &mut placed);
     }
@@ -4185,6 +4186,27 @@ fn pole_v(pole: &Pole, near: f64, period: Option<f64>, fe: &Extent2d) -> Option<
         .into_iter()
         .filter(|v| (fe.y_min()..=fe.y_max()).contains(v))
         .min_by(|a, b| (a - near).abs().total_cmp(&(b - near).abs()))
+}
+
+/// Widens the bound of each vertex whose foot is a pole of the field side to the foot's distance.
+/// There every `u` names one point, so the foot's `u` is only what the search fell on, and whether
+/// the chord is cut at the pole is read off the bound ([`ends_at_poles`], [`pole_on`]). A run along
+/// a net's side is bounded across that side alone, by nothing where the side is a ruling, though
+/// it ends `4e-13` past the apex: it kept a `u` a quarter turn off, and its image was then as far
+/// off as the ruling is long (row PF9329). A foot is the pole where its point is, within the
+/// rounding of the two places; one told from it, however near, keeps its bound and its own `u`.
+fn reach_poles(fs: &Surface, vs: &mut [Placed]) {
+    let poles = field_poles(fs);
+    for v in vs {
+        let foot = fs.point(v.q);
+        let at_pole = |pole: &Pole| {
+            let size = v.p.max_dimension().max(pole.point.max_dimension()).max(1.0);
+            (foot - pole.point).length() <= up(gamma(16) * size)
+        };
+        if poles.iter().any(at_pole) {
+            v.err = v.err.max(foot_off(fs, v.q, v.p));
+        }
+    }
 }
 
 /// Gives the end vertices of an open chain that lie on a pole of the field side within their
