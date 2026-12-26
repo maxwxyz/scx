@@ -10151,7 +10151,9 @@ impl Ctx<'_> {
         };
         let face = self.body.face(f).ok_or(general)?;
         let raw = face.uv_box().ok_or(general)?;
-        let end = self.end_box(f, face.surface(), raw, p, at, self.rib_reach(), budget)?;
+        let met = self.rails_meet(surface, re, face.surface(), p, budget)?;
+        let reach = self.rib_reach();
+        let end = self.end_box(f, face.surface(), raw, [p, met], at, reach, budget)?;
         // an end face the blend uncovers more of: the rib may stand past the face's old box
         // between rail ends that lie in it (row PF6102), so both the cut and the march run in
         // the box taken past it
@@ -11036,6 +11038,60 @@ impl Ctx<'_> {
         Err(general)
     }
 
+    /// Where the rails of the round `surface` (over `re`) that end at `p` meet the bounded end surface
+    /// `fs`, each run on along its own tangent: a rail end stands off `fs` by what its trace is held
+    /// to, and the net's cut by `fs` leaves the net at the rail there, not at `p`. The round is tangent
+    /// to the wall `fs` ends on, so its cut grazes that side, and one that leaves by it short of the
+    /// rail's crossing stops short by the root of the step (row `PF9123`: a rail end 8.4e-7 off a flat
+    /// crosses it 1.4e-7 past its side, and the cut stopped 3.3e-4 short). `p` itself for an
+    /// unbounded `fs`, whose cut runs on, and for a rail that crosses it further off than the rib's reach.
+    ///
+    /// perf: PF9123: two feet and two derivatives for each rail end on a net or procedural end surface
+    fn rails_meet(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        fs: &Surface,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<[Point3; 2], GeomError> {
+        if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return Ok(p);
+        }
+        let feet = match self.rib_feet(surface, re, fs, p, budget) {
+            Ok(feet) => feet,
+            Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+            Err(_) => None,
+        };
+        let Some((_, [(_, [a, ea]), (_, [b, eb])])) = feet else {
+            return Ok(p);
+        };
+        let b = crate::rib_march::turned_to(surface, a, b);
+        let Some(section) = crate::rib_march::section_of(surface, re, a, b) else {
+            return Ok(p);
+        };
+        let reach = self.rib_reach();
+        let mut met = p;
+        for (q, (at, on)) in met.iter_mut().zip([(a, ea), (b, eb)]) {
+            let sides = [Approach::Above; 2];
+            let jet = surface.jet::<1>(at, sides);
+            let rail = if section == 0 {
+                jet.get(0, 1)
+            } else {
+                jet.get(1, 0)
+            };
+            let (Some(rail), Some(n)) = (rail, fs.normal(on, sides)) else {
+                continue;
+            };
+            let n = n.as_vec();
+            let step = rail * ((fs.point(on) - *q).dot(n) / rail.dot(n));
+            if step.length() <= reach {
+                *q += step;
+            }
+        }
+        Ok(met)
+    }
+
     /// The box end face `f`'s cut is traced over where a rail end `p` lies past the face's
     /// uv box `raw` (row `PT10c`): the box grown over both rail ends' feet and padded, with
     /// a NURBS or procedural surface continued over it ([`scx_surface::extend`], the same
@@ -11048,13 +11104,16 @@ impl Ctx<'_> {
     /// `at` toward the rail end, so there its foot is the one a walk that way comes to, and the net is
     /// carried on once, as far as that foot ([`walked`], rows PF8900 and PF9053). Where no such walk is shown,
     /// the foot on the net stands.
+    ///
+    /// `met`: where the rails meet the surface itself ([`Self::rails_meet`]). One past the box takes
+    /// the cut there too, with both rail ends in it.
     #[allow(clippy::too_many_arguments)]
     fn end_box(
         &self,
         f: FaceId,
         fs: &Surface,
         raw: Extent2d,
-        p: [Point3; 2],
+        [p, met]: [[Point3; 2]; 2],
         at: Option<VertexId>,
         reach: f64,
         budget: &mut Budget,
@@ -11140,7 +11199,21 @@ impl Ctx<'_> {
             x.min() <= a.x && a.x <= x.max() && y.min() <= a.y && a.y <= y.max()
         };
         if !far && feet.iter().all(|&a| inside(a)) {
-            return Ok(None);
+            for (slot, (&q, on)) in feet.iter_mut().zip(p.iter().zip(met)) {
+                if q == on {
+                    continue;
+                }
+                let foot = match fs.invert(on, Some(*slot), None, budget, self.stop) {
+                    Ok(i) => i.into_foot().at,
+                    Err(cause) => return off(cause),
+                };
+                let past = past_side(fs, foot, on);
+                let foot = nearest_turn(fs, foot, raw.mid());
+                *slot = Point2::new(foot.x + past.x, foot.y + past.y);
+            }
+            if feet.iter().all(|&a| inside(a)) {
+                return Ok(None);
+            }
         }
         // the feet on the continued surface, where a rail end was off the domain
         if far {
