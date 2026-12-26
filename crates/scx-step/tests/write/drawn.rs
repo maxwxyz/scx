@@ -558,7 +558,7 @@ fn records(
 fn says<I>(pmi: &Pmi<I>, record: Record) -> String {
     match record {
         Record::Datum(k) => pmi.datums[k].letters.clone(),
-        Record::Dimension(k) => format!("{}", pmi.dimensions[k].value),
+        Record::Dimension(k) => format!("{:?}", pmi.dimensions[k].value),
         Record::Tolerance(k) => {
             let t = &pmi.tolerances[k];
             format!("{:?} {}", t.kind, t.value_mm)
@@ -907,7 +907,7 @@ fn a_placeholder_left_out_is_not_counted() {
 fn a_callout_whose_record_is_left_out_stays_as_drawn() {
     let (b, mut pmi, all) = everything();
     let Dimension { value, .. } = &mut pmi.dimensions[2];
-    *value = 0.0;
+    *value = Some(0.0);
     let record = Record::Dimension(2);
     let place = |mut c: Callout| {
         c.placeholder.clone_from(&all.callouts[0].placeholder);

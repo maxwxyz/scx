@@ -310,13 +310,10 @@ fn a_part_in_inches_and_one_in_millimetres_each_keep_their_unit_and_decimals() {
             revision: "",
             bodies: vec![],
             children: (1..=parts.len())
-                .map(|part| Child {
-                    part,
-                    placement: at([50.0 * part as f64, 0.0, 0.0]),
-                    name: "",
-                })
+                .map(|part| Child::new(part, at([50.0 * part as f64, 0.0, 0.0])))
                 .collect(),
             pmi: Pmi::default(),
+            ..Part::default()
         }];
         all.extend(parts.iter().zip(names).map(|((body, pmi), name)| Part {
             name,
@@ -325,6 +322,7 @@ fn a_part_in_inches_and_one_in_millimetres_each_keep_their_unit_and_decimals() {
             bodies: vec![Body::new("Block", body)],
             children: vec![],
             pmi: pmi.clone(),
+            ..Part::default()
         }));
         let opts = WriteOptions::default().without_validation();
         let w = run(|cx| write(&all, 0, &opts, cx)).unwrap();

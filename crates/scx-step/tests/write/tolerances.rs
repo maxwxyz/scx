@@ -708,12 +708,9 @@ fn an_affected_plane_on_a_part_without_a_body_is_left_out() {
         bodies,
         children,
         pmi,
+        ..Part::default()
     };
-    let child = Child {
-        part: 1,
-        placement: at([0.0; 3]),
-        name: "",
-    };
+    let child = Child::new(1, at([0.0; 3]));
     let pmi = pmi_of(vec![
         all_over(vec![AffectedPlane::Line {
             from: [0.0; 3],
@@ -789,13 +786,10 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
         revision: "",
         bodies: vec![],
         children: (1..=cases.len())
-            .map(|part| Child {
-                part,
-                placement: at([50.0 * part as f64, 0.0, 0.0]),
-                name: "",
-            })
+            .map(|part| Child::new(part, at([50.0 * part as f64, 0.0, 0.0])))
             .collect(),
         pmi: Pmi::default(),
+        ..Part::default()
     }];
     for (name, datum, modifiers) in &cases {
         let reference = DatumRef {
@@ -820,6 +814,7 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
                 }],
                 ..Pmi::default()
             },
+            ..Part::default()
         });
     }
     let opts = WriteOptions::default().without_validation();

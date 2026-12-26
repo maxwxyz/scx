@@ -1399,7 +1399,7 @@ fn what_rests_on_a_record_left_out_goes_with_it() {
         (
             some,
             some_left.clone(),
-            vec![(t(0), Omission::DatumTarget), (g(1), bad)],
+            vec![(t(0), Omission::DatumTarget), (g(1), bad.clone())],
         ),
         (
             none_left,
@@ -1413,7 +1413,10 @@ fn what_rests_on_a_record_left_out_goes_with_it() {
         (
             ring,
             only_flat(),
-            vec![(Record::Dimension(0), radius), (t(0), Omission::Datum)],
+            vec![
+                (Record::Dimension(0), radius.clone()),
+                (t(0), Omission::Datum),
+            ],
         ),
         (
             stated.clone(),
@@ -1489,7 +1492,10 @@ fn a_distance_to_a_centre_is_written() {
     let why = Omission::Location(Location::Centre);
     assert_eq!(
         left,
-        [(Record::Dimension(0), why), (Record::Dimension(1), why)]
+        [
+            (Record::Dimension(0), why.clone()),
+            (Record::Dimension(1), why)
+        ]
     );
 }
 
