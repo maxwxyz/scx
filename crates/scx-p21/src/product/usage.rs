@@ -159,12 +159,29 @@ pub(super) struct Ends {
     pub(super) child: usize,
 }
 
+/// The definitions (entity ids) that some `PRODUCT_DEFINITION_RELATIONSHIP` relates: the relating
+/// one, then the related one.
+fn related(ex: &Exchange) -> BTreeSet<(u64, u64)> {
+    let ends = |e: &Instance| {
+        let is = e.has("PRODUCT_DEFINITION_RELATIONSHIP")
+            || e.has("MAKE_FROM_USAGE_OPTION")
+            || is_usage(e);
+        let p = is.then(|| attributes(e))?;
+        Some((p.get(3)?.as_ref_id()?, p.get(4)?.as_ref_id()?))
+    };
+    ex.instances().filter_map(|(_, e)| ends(e)).collect()
+}
+
 /// `upper_usage` and `next_usage` (entity ids) of higher usage `#id`, which make one path from its
-/// assembly to its component; whether the upper one does so itself is not asked.
+/// assembly to its component (ISO 10303-44, `WR2` to `WR5`); whether the upper one does so itself
+/// is not asked. `WR4` lets one more relationship lead from the assembly of the next usage to the
+/// component of the upper one: no such path is followed, and the fault says so. `joined` keeps
+/// [`related`], once asked for.
 fn combined(
     ex: &Exchange,
     usages: &BTreeMap<u64, Ends>,
     faults: &Faults,
+    joined: &mut Option<BTreeSet<(u64, u64)>>,
     id: u64,
     of: Ends,
 ) -> Result<[u64; 2]> {
@@ -178,6 +195,13 @@ fn combined(
     if below.kind == OccurrenceKind::SpecifiedHigherUsage {
         return Err(not_a(ex, next, "a usage one level down"));
     }
+    if below.kind != OccurrenceKind::NextAssemblyUsage {
+        return Err(not_a(ex, next, "NEXT_ASSEMBLY_USAGE_OCCURRENCE"));
+    }
+    if above.kind == OccurrenceKind::AssemblyComponentUsage {
+        let expected = "NEXT_ASSEMBLY_USAGE_OCCURRENCE or SPECIFIED_HIGHER_USAGE_OCCURRENCE";
+        return Err(not_a(ex, upper, expected));
+    }
     if above.parent != of.parent {
         return Err(bad(id, 3, "the assembly its upper usage is in"));
     }
@@ -185,7 +209,14 @@ fn combined(
         return Err(bad(id, 4, "the component of its next usage"));
     }
     if above.child != below.parent {
-        let expected = "a usage in the component of its upper usage";
+        let end = |usage: u64, at: usize| attributes(ex.get(usage)?).get(at)?.as_ref_id();
+        let joined = joined.get_or_insert_with(|| related(ex));
+        let bridged = end(next, 3).zip(end(upper, 4));
+        let expected = if bridged.is_some_and(|ends| joined.contains(&ends)) {
+            "a usage in the component of its upper usage itself, not in one related to it"
+        } else {
+            "a usage in the component of its upper usage"
+        };
         return Err(bad(id, at + 1, expected));
     }
     Ok([upper, next])
@@ -201,12 +232,13 @@ pub(super) fn higher(
 ) -> BTreeMap<u64, [u64; 2]> {
     let is_higher = |e: &Ends| e.kind == OccurrenceKind::SpecifiedHigherUsage;
     let mut out = BTreeMap::new();
+    let mut joined = None;
     // The higher usages that wait for the one above them, by that; and those decided, each with
     // what is wrong with it.
     let mut waiting: BTreeMap<u64, Vec<(u64, [u64; 2])>> = BTreeMap::new();
     let mut decided: Vec<(u64, Option<P21Error>)> = Vec::new();
     for (&id, &ends) in usages.iter().filter(|(_, e)| is_higher(e)) {
-        match combined(ex, usages, faults, id, ends) {
+        match combined(ex, usages, faults, &mut joined, id, ends) {
             Ok(two @ [upper, _]) if usages.get(&upper).is_some_and(is_higher) => {
                 waiting.entry(upper).or_default().push((id, two));
             }

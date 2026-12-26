@@ -133,6 +133,40 @@ fn a_place_of_a_higher_usage_is_used_where_there_is_no_other() {
     );
 }
 
+/// Two higher usages may not name one placement. Both are named, and their places are used only where
+/// they are the same.
+#[test]
+fn a_placement_named_twice_has_no_place_of_one_of_them() {
+    let second = |x: &str| {
+        let own = format!(
+            "#961=SPECIFIED_HIGHER_USAGE_OCCURRENCE('again','','',#12,#34,$,#197,#206);\n\
+             #962=CARTESIAN_POINT('',({x},0.,0.));#963=AXIS2_PLACEMENT_3D('',#962,$,$);\n\
+             #964=PRODUCT_DEFINITION_SHAPE('','',#961);\n\
+             #965=ITEM_DEFINED_TRANSFORMATION('','',#40,#963);\n\
+             #966=(REPRESENTATION_RELATIONSHIP('','',#191,#19)\
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#965)\
+             SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+             #967=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#966,#964);\n#900="
+        );
+        replaced(&with_own_place(901), "#900=", &own)
+    };
+    let twice = ImportWarning::PlacementNamedTwice {
+        usages: vec![211, 961],
+    };
+    for (x, place) in [("7.", Some(shifted(7.0, 0.0))), ("8.", None)] {
+        let got = read_text(&drop_line(&second(x), "#210="));
+        let plate = &got.products.instances[2];
+        assert_eq!(plate.world.placed(), place.as_ref());
+        assert_eq!(got.report.warnings, std::slice::from_ref(&twice));
+    }
+    let both = read_text(&second("8."));
+    assert_eq!(tree(&both), tree(&read_text(HIGHER)));
+    let not_used = ImportWarning::OwnPlacesNotUsed {
+        usages: vec![211, 961],
+    };
+    assert_eq!(both.report.warnings, [not_used, twice]);
+}
+
 /// The layers of a laminate are taken out of the assembly, and the higher usage that stands after
 /// theirs still names the two usages it names.
 #[test]
@@ -178,6 +212,15 @@ fn the_other_bodies_keep_their_old_numbers() {
     let got = read_text(&second);
     assert_eq!(numbers(&got), [(Some(206), 0), (Some(950), 2)]);
     assert_eq!(got.products.old_places, OldPlaces::Counted(3));
+    // So it does where the higher usage names no path and is left out, with a place or without.
+    let plain = "#950=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Plate:2','','',#12,#34,$);\n#211=";
+    for text in [HIGHER.to_owned(), with_own_place(901)] {
+        let broken = replaced(&text, "$,#197,#206)", "$,#197,#197)");
+        let got = read_text(&replaced(&broken, "#211=", plain));
+        assert_eq!(got.products.instances.len(), 4);
+        assert_eq!(numbers(&got), [(Some(206), 0), (Some(950), 2)]);
+        assert_eq!(got.products.old_places, OldPlaces::Counted(3));
+    }
     // The screw's body was the root's. A second usage of it had none.
     let second = replaced(
         QUANTIFIED,

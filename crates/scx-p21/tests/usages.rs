@@ -309,6 +309,76 @@ fn a_broken_higher_usage_loses_no_root() {
     assert_eq!(tree(&s), ["Sub"]);
 }
 
+/// The next usage is a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, and the upper one that or a higher one: one
+/// that has a quantity too is, a plain usage or one that has no more than a quantity is not.
+#[test]
+fn a_higher_usage_stands_on_next_assembly_usages() {
+    type Write<'a> = &'a dyn Fn(u64, u64, u64) -> String;
+    const NEXT: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
+    let quantity = "#90=MEASURE_WITH_UNIT(COUNT_MEASURE(4),$);";
+    let plain =
+        |id: u64, p: u64, c: u64| format!("#{id}=ASSEMBLY_COMPONENT_USAGE('','','',#{p},#{c},$);");
+    let counted = |id: u64, p: u64, c: u64| {
+        format!("#{id}=QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('','','',#{p},#{c},$,#90);")
+    };
+    let both = |id: u64, p: u64, c: u64| {
+        format!(
+            "#{id}=(ASSEMBLY_COMPONENT_USAGE($){NEXT}()\
+             PRODUCT_DEFINITION_RELATIONSHIP('','','',#{p},#{c})PRODUCT_DEFINITION_USAGE()\
+             QUANTIFIED_ASSEMBLY_COMPONENT_USAGE(#90));"
+        )
+    };
+    let next = |id: u64, p: u64, c: u64| usage(id, "", p, c);
+    let uppers: [(Write<'_>, bool); 4] = [
+        (&next, true),
+        (&both, true),
+        (&plain, false),
+        (&counted, false),
+    ];
+    for (upper, upper_is) in uppers {
+        for (below, below_is) in uppers {
+            let data = quantity.to_owned()
+                + &upper(100, 10, 20)
+                + &below(110, 20, 30)
+                + &higher(120, 10, 30, (100, 110));
+            let s = structure(&["Top", "Sub", "Plate"], &data);
+            assert_eq!(s.instances().nodes.len(), 3, "{data}");
+            let path = s.occurrences.iter().any(|o| o.higher.is_some());
+            assert_eq!(path, upper_is && below_is, "{data}");
+            assert_eq!(s.left_out.is_empty(), path, "{data}");
+        }
+    }
+}
+
+/// A path that goes on in another definition, which a relationship leads to, is allowed and not
+/// followed: that is said, and in other words than where nothing relates the two.
+#[test]
+fn a_path_over_a_relationship_is_said_not_to_be_followed() {
+    let data = usage(100, "Sub:1", 10, 20)
+        + &usage(110, "Plate:1", 40, 30)
+        + &higher(120, 10, 30, (100, 110));
+    let relates =
+        |a: u64, b: u64| format!("#130=PRODUCT_DEFINITION_RELATIONSHIP('','','',#{a},#{b});");
+    let none = "a usage in the component of its upper usage";
+    let one = "a usage in the component of its upper usage itself, not in one related to it";
+    for (more, expected) in [
+        (String::new(), none),
+        (relates(20, 40), none),
+        (relates(40, 20), one),
+    ] {
+        let s = structure(
+            &["Top", "Sub", "Plate", "Sub, revised"],
+            &(data.clone() + &more),
+        );
+        assert_eq!(s.left_out, [param(120, 7, expected).within(120)]);
+        assert_eq!(s.occurrences.len(), 2);
+        assert_eq!(
+            tree(&s),
+            ["Top", "Top/Sub:1", "Sub, revised", "Sub, revised/Plate:1"]
+        );
+    }
+}
+
 /// Thousands of them, one below the other, end.
 #[test]
 fn a_chain_of_broken_higher_usages_is_walked_once() {

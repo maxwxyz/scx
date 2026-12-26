@@ -167189,17 +167189,19 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 ## PF9412 as built (2026-12-26): higher usages and usages with a quantity in STEP (PR #573, #560)
 
 **A `SPECIFIED_HIGHER_USAGE_OCCURRENCE` names one placement of a part several levels down and is no node of the tree; a usage written as several types is read by its types; a quantity stays with its usage.** Before, the first put the part in once more, and the second was
-refused (`BadParam`) and its part became a root. The pin has both faults. Read by ISO 10303-44's rules for the two usages (`upper`, `next`) and the PDM schema usage guide 4.3, §4.1.2 and §4.2.1.1.
+refused (`BadParam`) and its part became a root. The pin has both faults. Read of ISO 10303-44's `specified_higher_usage_occurrence`: the direct path, `WR2` to `WR5`, with `next` a `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `upper` that or another higher one; and the PDM schema usage guide 4.3, §4.1.2.1, one node with its quantity.
+Not followed: the one connecting relationship `WR4` allows between the two usages (said, in `left_out`).
 
 - `Occurrence::higher` has the two usages. One that is no path from its assembly to its part is in `left_out`, as is one that stands on such a one or on itself in a circle. Each is decided once.
 - **A broken one still places its part where nothing else brings that into the tree** (`usage::sole`): its assembly is in the tree and has the part, by what the file says. Without this a part whose own usage names a missing assembly was in no tree, and one with no other usage lost the place the
   higher usage gives it. Never one that would take a root below itself. Linear in the usages.
 - **The place a higher usage has of its own** (a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` on it) is used where the usages on the way give none (`OwnPlaces`), else it is named (`ImportWarning::OwnPlacesNotUsed`): the two are not compared.
+  Several that name one placement, which `UR1` forbids, are named (`ImportWarning::PlacementNamedTwice`), and a place of theirs is used only where all give the same.
 - `Use::quantity`: the number, whether it counts pieces, the unit. A quantity that cannot be read has no number, and is not taken for one piece. `ImportWarning::OtherAmounts` names the usages that are not for one piece, as the tree has the part once for each.
   A count in a unit with a factor (a dozen) is no number of pieces. Volume, area and centroid of an assembly above one are `NotChecked` (`Why::Incomplete`).
 - A laminate's layers taken out of the assembly renumber the usages a higher one names (`composite::parts`).
 - **Old body numbers** (`PlacedBody::number`, PF9229) stay: `products::once_read` gives the structure as it was read before, a higher usage one more child and the part of a usage of several types a root, and the old list is walked on that.
-  Not for a higher usage that is left out because its part is elsewhere in the tree. perf: a second walk of the bodies for a file with these records.
+  A higher usage that is left out keeps its place in that list too, and gets no node. perf: one more pass over the instances and a second walk of the bodies for a file with these records.
 - The writer writes neither record. A file read and written again has the tree and the places, not the quantities and the names.
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-p21/tests/usages.rs`, `scx-step/tests/usages.rs`, `validation_assembly::of_a_usage_of_several_pieces_no_centre_is_compared`.

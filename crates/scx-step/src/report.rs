@@ -213,6 +213,13 @@ pub enum ImportWarning {
         /// The records (entity ids), in id order; at least one.
         usages: Vec<u64>,
     },
+    /// Several `SPECIFIED_HIGHER_USAGE_OCCURRENCE`s name one placement of a part, where only one
+    /// may (ISO 10303-44, `UR1`). Where a place of theirs is needed and they do not give the same,
+    /// none is used.
+    PlacementNamedTwice {
+        /// All such records (entity ids), in id order; at least two.
+        usages: Vec<u64>,
+    },
     /// Part of the assembly was not walked and is left out, the rest read (the pin's kernel
     /// walk, which warns and goes on): a use of a part that cycles back to itself
     /// (`EntityCause::Cycle`) or nests past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), on the
@@ -423,6 +430,12 @@ impl core::fmt::Display for ImportWarning {
             Self::OwnPlacesNotUsed { usages } => write!(
                 f,
                 "{} record(s) give one placement of a part several levels down a place of its own (first #{}): it is placed by its assemblies instead",
+                usages.len(),
+                usages.first().copied().unwrap_or_default(),
+            ),
+            Self::PlacementNamedTwice { usages } => write!(
+                f,
+                "{} records name a placement several levels down that another of them names too (first #{}): where they give it different places, none is used",
                 usages.len(),
                 usages.first().copied().unwrap_or_default(),
             ),
