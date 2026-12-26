@@ -14,7 +14,7 @@ use scx_num::{
     units::Length,
     vector3d::{Point3 as P, Vec3 as V},
 };
-use scx_surface::{Surface, blend::Section};
+use scx_surface::{Cylinder, Surface, blend::Section};
 
 fn smooth(body: &Brep, count: usize) -> bool {
     let rails = body
@@ -74,9 +74,15 @@ fn edit_an_end_or_the_middle_of_an_open_fillet_chain() {
 }
 
 fn rounded(omit: Option<V>, radius: f64, cx: &mut Cx<'_>) -> Brep {
+    rounded_to(10., omit, radius, cx)
+}
+
+/// The block from -`half` to `half` along X and from -10 to 10 along Y and Z, its top edges
+/// rounded but for the one towards `omit`.
+fn rounded_to(half: f64, omit: Option<V>, radius: f64, cx: &mut Cx<'_>) -> Brep {
     let count = if omit.is_some() { 3 } else { 4 };
-    let fr = Frame::new(P::new(-10., -10., -10.), V::Z, V::X).unwrap();
-    let cube = scx_make::block(&fr, [Length::from_mm(20.); 3], cx)
+    let fr = Frame::new(P::new(-half, -10., -10.), V::Z, V::X).unwrap();
+    let cube = scx_make::block(&fr, [2. * half, 20., 20.].map(Length::from_mm), cx)
         .unwrap()
         .body;
     let edges = cube
@@ -88,9 +94,10 @@ fn rounded(omit: Option<V>, radius: f64, cx: &mut Cx<'_>) -> Brep {
         })
         .filter(|e| {
             !omit.is_some_and(|axis| {
-                [e.start(), e.end()]
-                    .iter()
-                    .all(|v| (v.point() - P::ORIGIN).dot(axis) == 10.)
+                [e.start(), e.end()].iter().all(|v| {
+                    let far = if axis == V::X { half } else { 10. };
+                    (v.point() - P::ORIGIN).dot(axis) == far
+                })
             })
         })
         .map(scx_brep::Edge::id)
@@ -481,5 +488,45 @@ fn a_round_between_upright_ones_moves_with_either_support() {
         };
         let got = volume(&done.body) - before;
         assert!((got - more).abs() < 1e-6, "{got} for {more}");
+    }
+}
+
+/// The side towards -Y goes out by 0.3 mm with its round, whose axis is asked for a little beside
+/// the one that touches the side and the lid, and a little out of parallel with them. The two
+/// add up at one end of the round: past the zone together, no body has a round that far off, and
+/// within it the round is built touching both.
+#[test]
+fn a_round_asked_beside_its_contact_and_turned_keeps_to_one_zone() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let r = 4.;
+    for half in [10., 900.] {
+        let b = rounded_to(half, Some(V::X), r, cx);
+        for (beside, turn) in [(9.99e-6, 9e-9), (4e-6, 5e-9)] {
+            for sign in [1., -1.] {
+                let mut with = moved_with_round(&b, V::Y * -1., r, V::Y * -0.3);
+                let Surface::Cylinder(c) = &with[1].1 else {
+                    panic!()
+                };
+                let o = P::new(0., -6.3, 6.) - V::Y * beside;
+                let d = V::X + V::Y * (sign * turn);
+                let at = Frame::new(o, d, V::Z).unwrap();
+                with[1].1 = Surface::Cylinder(Cylinder::new(at, c.radius(), c.sense()).unwrap());
+                let made = scx_offset::direct::replace_faces(&b, &with, cx);
+                if beside > 5e-6 {
+                    assert!(made.is_err(), "{half} {sign}");
+                    continue;
+                }
+                let done = made.unwrap();
+                check(&done.body, 3, cx);
+                let round = one(done.changes.faces.kept(with[1].0));
+                for u in done.body.face(round).unwrap().uses() {
+                    let p = u.start().point();
+                    let off = (p - o).cross(at.z().as_vec()).length() - r;
+                    assert!(off.abs() <= 1e-5, "{half} {sign}: {off} at {p:?}");
+                }
+            }
+        }
     }
 }
