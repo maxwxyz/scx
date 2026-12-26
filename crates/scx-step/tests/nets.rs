@@ -879,6 +879,75 @@ fn free_curves_that_are_read_are_anchors() {
     assert!(of_file.low_level().get(900_104).is_some());
 }
 
+/// 1,000 sets of 1,000 points come to the bound of an import, and the names count too: with one of
+/// 255 letters in each set the last set is given, with 256 none of its points. A net on a point of
+/// it ends there in the first case, and has the record in the second: the point is on one side.
+#[test]
+fn a_point_that_an_import_does_not_reach_is_in_the_net() {
+    let file = |letters: usize| {
+        let mut records = requirement(90001, "#930999").replace("@rep", "#900101");
+        let sets: Vec<String> = (0..1000).map(|i| format!("#{}", 920_000 + i)).collect();
+        let shared: String = (0..999).map(|i| format!("#{},", 910_000 + i)).collect();
+        records += &format!(
+            "#900101=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',({}),@context);
+#900102=SHAPE_REPRESENTATION_RELATIONSHIP('','',@rep,#900101);\n",
+            sets.join(",")
+        );
+        for i in 0..999 {
+            records += &format!("#{}=CARTESIAN_POINT('',({i}.,0.,0.));\n", 910_000 + i);
+        }
+        let name = "n".repeat(letters);
+        for i in 0..1000 {
+            let (set, point) = (920_000 + i, 930_000 + i);
+            records += &format!("#{set}=GEOMETRIC_CURVE_SET('',({shared}#{point}));\n");
+            records += &format!("#{point}=CARTESIAN_POINT('{name}',({i}.,1.,0.));\n");
+        }
+        beside(&records)
+    };
+    for (letters, given) in [(255, true), (256, false)] {
+        let ex = file(letters);
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let import = scx_step::import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+        let points = import.curves.iter().flat_map(|s| &s.points);
+        let made = points.filter(|p| p.entity == 930_999).count();
+        assert_eq!(made, usize::from(given), "{letters}");
+        let nets = nets::read(&ex, &ReadOptions::default(), &Limits::default()).unwrap();
+        let net = nets
+            .iter()
+            .find(|n| n.records().contains(&900_013))
+            .unwrap();
+        assert_eq!(net.anchors().contains(&930_999), given, "{letters}");
+        assert_eq!(net.records().contains(&930_999), !given, "{letters}");
+        assert_eq!(nets.low_level().get(930_999).is_some(), !given, "{letters}");
+        let anchor = given.then_some(Anchor::Curves(930_999));
+        assert_eq!(nets.anchor(930_999), anchor, "{letters}");
+    }
+}
+
+/// A list that ends in what is no reference counts each time it is named: 5,000 times 1,000 is
+/// over the bound, which the import says.
+#[test]
+fn a_malformed_list_that_is_named_often_counts() {
+    let edges = "@edge,".repeat(999);
+    let ex = beside(&format!(
+        "#900001=EDGE_BASED_WIREFRAME_MODEL('',({}#900002));
+#900002=CONNECTED_EDGE_SET('',({edges}$));
+#900003=EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION('',(#900001),@context);
+#900004=SHAPE_REPRESENTATION_RELATIONSHIP('','',@rep,#900003);",
+        "#900002,".repeat(4999)
+    ));
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let import = scx_step::import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+    let warnings = &import.read.report.warnings;
+    let full = |w: &&ImportWarning| matches!(w, ImportWarning::CurvesLeftOut { .. });
+    assert_eq!(warnings.iter().filter(full).count(), 1, "{warnings:?}");
+    nets_of(&ex);
+}
+
 /// What relates two faces is one net that ends at both.
 #[test]
 fn a_relation_of_two_faces_ends_at_both() {

@@ -323,7 +323,7 @@ pub enum Anchor {
     Body(u64),
     /// A mesh, by [`ListedMesh::entity`](crate::ListedMesh::entity).
     Mesh(u64),
-    /// An `ADVANCED_FACE` of a body.
+    /// An `ADVANCED_FACE` or a `FACE_SURFACE` of a body.
     Face(u64),
     /// An `EDGE_CURVE` of a body.
     Edge(u64),
@@ -336,7 +336,9 @@ pub enum Anchor {
     Construction(u64),
     /// Free curves and points of a part: the set, by
     /// [`PlacedCurves::entity`](crate::curves::PlacedCurves::entity), or a curve or point of it. A
-    /// set that has more than these is unused as a whole, and in a net.
+    /// set that has more than these is unused as a whole, and in a net. A curve or point that an
+    /// import with default settings does not make ([`CurveSet`](crate::curves::CurveSet)) is no
+    /// anchor: a net on it has its record.
     Curves(u64),
     /// A dimension, a tolerance, a datum or a datum target.
     Pmi {

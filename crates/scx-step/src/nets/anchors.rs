@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_num::budget::Stop;
 use scx_p21::{Exchange, Instance, Param};
 
 use super::{Anchor, PartRecord, UseRecord};
@@ -97,9 +100,7 @@ pub(super) fn of(ex: &Exchange, whole: &Whole) -> BTreeMap<u64, Anchor> {
             put(set.entity, Anchor::Curves(set.entity));
         }
     }
-    // The curves and points of a set have ids the caller knows too.
-    let sets = read.curves.iter().filter(|s| listed.contains(&s.entity));
-    for id in curves::elements(ex, sets) {
+    for id in made_of_curves(ex, whole) {
         put(id, Anchor::Curves(id));
     }
     for i in &read.products.construction {
@@ -142,4 +143,23 @@ pub(super) fn of(ex: &Exchange, whole: &Whole) -> BTreeMap<u64, Anchor> {
         }
     }
     out
+}
+
+/// The curves and points that an import gives of the sets of curves, by the ids the caller knows.
+/// One that it does not make, or does not come to before its bound, is a record like another: a
+/// net on it has it.
+fn made_of_curves(ex: &Exchange, whole: &Whole) -> Vec<u64> {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    // perf: makes the curves as an import does. What that gives depends on what each curve and
+    // each name before it costs, so no shorter walk knows it.
+    let (sets, _) = curves::make(ex, &whole.read.curves, &mut cx);
+    let listed = &whole.taken.listed;
+    let sets = sets.iter().filter(|s| listed.contains(&s.entity));
+    let ids = sets.flat_map(|s| {
+        let curves = s.curves.iter().map(|c| c.entity);
+        curves.chain(s.points.iter().map(|p| p.entity))
+    });
+    ids.collect()
 }

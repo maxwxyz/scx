@@ -168082,6 +168082,8 @@ Not a port: scx's own, by maxwxyz, on PF9434.
 - **What the import reads since PF9229 and PF9183 is an anchor too:** an item of construction geometry and the representation that lists it (`Anchor::Construction`), a set of free curves that is read whole and its curves,
   edges and points (`Anchor::Curves`, the ids of `FreeCurve` and `FreePoint`), and the bodies of construction geometry (`Anchor::Body`). A net that names one ends there and has no copy of it. A free surface, and a set with one in it,
   are still unused and in the nets. The export writes neither, so step 3 has no new item for them. Faces, edges and vertices are anchors of their own kinds: a `FileItem` can be several faces together now.
+- **A curve or point is an anchor where an import makes it, and only there (t2 1314V).** An import's bound on free curves counts lists, long names and the pieces of curves in the order of the sets, so a shorter walk took a point for read that the import
+  no longer came to: it was on neither side. `nets::read` now makes the curves as an import with default settings does. A malformed list counts before it is read, for the import too.
 - A file that ended early or has ANCHOR or REFERENCE sections is marked (`Nets::source`); a record a net is missing may be explained by that. Signatures are not taken along.
 - Limits: nets, records and bytes, with the report's total still told (`Nets::reported`). A record is looked at once for nothing; each net that needs it again pays for its values. No recursion.
 - **What a link is about** (`unused/subjects.rs`) was compared with the four published AP242 schemas, attribute by attribute. The two `CONTEXT_DEPENDENT_ACTION_` relationships are about their first end (one named the second, one was not

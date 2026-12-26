@@ -333,32 +333,6 @@ struct Work<'a> {
     followed: usize,
 }
 
-/// The curves, edges and points of `sets` that are read, by the ids that [`FreeCurve::entity`] and
-/// [`FreePoint::entity`] give, as far as an import goes through them.
-pub(crate) fn elements<'a>(
-    ex: &Exchange,
-    sets: impl Iterator<Item = &'a ImportedCurves>,
-) -> Vec<u64> {
-    let mut work = Work {
-        ex,
-        styles: BTreeMap::new(),
-        readers: BTreeMap::new(),
-        followed: 0,
-    };
-    let mut held = Vec::new();
-    for set in sets {
-        // One that does not read whole has the elements found before.
-        if matches!(work.held(set, &mut held), Err(Fault::Full)) {
-            break;
-        }
-    }
-    let ids = held.into_iter().filter_map(|h| match h {
-        Held::Curve(id) | Held::Edge(id) | Held::Polygon(id) | Held::Point(id, _) => Some(id),
-        Held::Other(..) => None,
-    });
-    ids.collect()
-}
-
 /// One thing a set holds.
 enum Held {
     /// A curve.
@@ -387,9 +361,10 @@ impl<'a> Work<'a> {
     fn list(&mut self, id: u64, name: &'static str, index: usize) -> Made<Vec<u64>> {
         let e = get(self.ex, id)?;
         let p = e.record(name).ok_or_else(|| wrong(e, id, name))?;
-        let list = refs(id, p, index)?;
-        self.follow(list.len())?;
-        Ok(list)
+        // Before it is read: one that fails at its end is gone through each time it is named.
+        let len = p.get(index).and_then(Param::as_list).map_or(0, <[_]>::len);
+        self.follow(len)?;
+        Ok(refs(id, p, index)?)
     }
 
     /// The set `set`, and whether [`MAX_CURVES`] ended it.
