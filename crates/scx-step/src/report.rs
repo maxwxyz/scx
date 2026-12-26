@@ -8,6 +8,10 @@ use scx_p21::units::{UndefinedPrefix, UnitKind, Units};
 
 use crate::units::MissingUnits;
 
+/// The most letters of an entity name the text of a warning shows: every name of AP242 is shorter
+/// (the longest has 85), and a file may hold one of any length.
+const MAX_NAME_SHOWN: usize = 100;
+
 /// The gap an accuracy was raised to enclose (research 74 §6.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -272,7 +276,7 @@ pub enum ImportWarning {
     /// and [`views::read`](crate::views::read) read them for a caller who asks.
     Unused {
         /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
-        /// this crate has no word for.
+        /// this crate has no word for, in full: the text of the warning shortens a very long one.
         what: String,
         /// How many there are; at least one.
         count: usize,
@@ -510,7 +514,15 @@ impl core::fmt::Display for ImportWarning {
                 )
             }
             Self::Unused { what, count, first } => {
-                write!(f, "not used: {what}, {count} record(s), first #{first}")
+                f.write_str("not used: ")?;
+                match what.char_indices().nth(MAX_NAME_SHOWN) {
+                    Some((cut, _)) => {
+                        let (shown, all) = (what.get(..cut).unwrap_or(""), what.chars().count());
+                        write!(f, "{shown}... (a name of {all} letters)")?;
+                    }
+                    None => f.write_str(what)?,
+                }
+                write!(f, ", {count} record(s), first #{first}")
             }
             Self::UnusedInAll { groups, records } => write!(
                 f,
