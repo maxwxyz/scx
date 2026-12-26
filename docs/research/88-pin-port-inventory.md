@@ -167560,3 +167560,38 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+## PF9477 as built (2026-12-26): a groove's flank is carried on where its rim ends on the flank's own side
+
+- The case: a triangle coil cut from a ball, both rims chamfered. Swept from the triangle (its flanks are screws) every size from 0.3 to 0.001 was refused with "a tangential contact is not traced"; the same body read from
+  STEP (its flanks are nets) built.
+- The cause, printed at the tip: the run's limit is right (-2.5008 for a crossing at -1.675), but the flank had not been carried on, so no section past the tip had a foot and the rail stopped at 0. Two rules each left it out.
+  An end where another asked edge meets was not looked at at all: that is PF4648's rule for nets, whose own polynomial goes on there, and a sweep has none past its domain. And only the sides the run mostly goes toward were
+  carried on (PF5521): the rim goes along the coil, 0.117 of it across, and ends on the flank's side, the crease at the bottom.
+- The rule now (`trace.rs` `defined_past`): as before for a round. For a chamfer held along its walls, an end where another asked edge meets counts too, and a sweep's side is carried on also where the end itself stands on it and the
+  run leaves over it. As far as the run is asked to go, the first-order crossing included; one domain at most. A side across the run that the end does not stand on stays (the screw blade's flank at its major tip).
+- Why a held chamfer alone: each of its feet is measured along the wall, so past the wall's side it has no section. A ball rolls on against the side itself. Tried for rounds as well: the rounds of this groove (one rim and both, 0.1 to 1) and
+  of a twisted hole's rim came out the same to nine digits, and under Prove the hole's was lost ("the station's series is not enclosed", also lab `twisted_star_sweeps` `cap_twisted_prove`): the wall carried on has a knot
+  line where it ended, and the rails' proof does not cross one on a sweep.
+- The pin extends every base surface both ways by half its domain or by its reach (`FilletSolver::domain_extension`), with no such choice. Its body here is wrong all the same (docs/12 `coil-groove-rim-chamfer-tapered-setback`).
+- A shared rail that ends before the other blend's is refused in words of its own (`CornerError::RailShort`, `blend_corner_solve`): whose rail, where it ends and how far short. It was given as the intersector's `Untraced`,
+  though no intersector had run.
+- Removed, both rims, Sample, against an integral made without the kernel (right to `d^4`):
+
+  | d | integral | swept body, before | swept body | STEP body, before and now |
+  |---|---|---|---|---|
+  | 0.3 | 7.504246 | refused | 7.501499 | 7.501567 |
+  | 0.1 | 0.834496 | refused | 0.834461 | 0.834462 |
+  | 0.01 | 0.00834723 | refused | 0.00834727 | 0.00834730 |
+  | 0.001 | 0.0000834743 | refused | 0.0000834781 | 0.0000834815 |
+
+  What is left at 0.3 and 0.1 is 0.34 d^4 on both. The swept body builds larger sizes too, refused before: 20.801909 at 0.5 (integral 20.821403), 53.068954 at 0.8 (53.180598), 82.686187 at 1 (82.934932),
+  118.688091 at 1.2 (119.158778), 184.445421 at 1.5 (185.448691) and 324.427943 at 2 (326.982476). What is left falls evenly, from 0.31 d^4 to 0.16 d^4, across 1.35, from where the body has 7 faces and not 5.
+- Left: the STEP body is refused from 0.5 up, before and now (0.5: an edge shorter than its accuracy; 0.8: its rail ends 1.68 mm short, now said so; 1 to 1.5: the mitre is not traced; 2: two rail ends apart).
+- Under a Prove check the four pairs of a flank and a chamfer stay undecided on the swept body, the intersector reading no screw; Sample lists them (`Owed::CrossPairs`), as for the round. On the STEP body at 0.05 Prove leaves the
+  two flanks undecided in one cell at the crease (9e-6), before and now; at 0.3, 0.1 and 0.01 nothing. One rim alone of the swept body, 0.3, was refused (BL35) and takes 3.738252.
+- The same fault on another sweep: the end rim of a hole through a twisted rod (scx-blend `twisted_walls`), its four edges chamfered, was refused in both modes with the same words. It takes 0.314991 at 0.2 in both, and 2.062236
+  at 0.5; an integral made the same way gives 0.315020 and 2.063390, 0.018 d^4 off both times.
+- Controls, the same to every digit before and after: a round of 0.3 on both rims; the coil itself, one and two edges, chamfered and rounded 0.2; the screw blade, chamfer 0.5, rounds 0.5, 1.5 and 2.4, and 2.5 refused as before. A
+  groove running out through a cylinder's flat ends is refused before and after (BL10).
+- Tests: scx-paths `coil_groove_ball`; scx-blend `twisted_walls`, the rim chamfered; scx-step `coil_groove_tip_chamfer`, its two ignored tests on and held to the integral.

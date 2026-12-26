@@ -7912,6 +7912,17 @@ pub enum CornerError {
         /// The side face.
         face: FaceId,
     },
+    /// The rail of the blend on `edge`, on the face it shares with the other blend at the
+    /// corner, ends before it reaches the other's (row `PF9477`): the corner has no crossing
+    /// to be closed from.
+    RailShort {
+        /// The edge whose blend's rail it is.
+        edge: EdgeId,
+        /// Where that rail ends.
+        end: Point3,
+        /// How far from there the crossing looked for lies, in mm.
+        short: f64,
+    },
     /// Two chamfers turned into each other at both ends, whose turns' crossings on a closed
     /// face lie past each other round it, or within the room their rails are read to (row `PF1992`,
     /// `turns_passed`): the strip they cut from it laps itself.
@@ -8030,6 +8041,12 @@ impl fmt::Display for CornerError {
             Self::SideCutOffFace { .. } => {
                 f.write_str("the side-face turn's cut starts off the side face (row PF1631)")
             }
+            Self::RailShort { end, short, .. } => write!(
+                f,
+                "the blend's rail on the face the two share ends at ({}, {}, {}), {short} mm \
+                 short of where it would cross the other blend's (row PF9477)",
+                end.x, end.y, end.z
+            ),
             Self::TurnsPassed { .. } => f.write_str(
                 "the turns at the two ends of the chamfers pass each other round their closed \
                  face (row PF1992)",
@@ -10650,6 +10667,7 @@ impl scx_brep::Located for CornerError {
             | Self::Leaves { edge }
             | Self::RibOffRound { edge }
             | Self::ChamferOnNet { edge, .. } => edge.loci(),
+            Self::RailShort { edge, end, .. } => [edge.loci(), end.loci()].concat(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
             Self::SplitEndOffSupport { face }
