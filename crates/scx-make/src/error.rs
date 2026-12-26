@@ -274,9 +274,10 @@ pub enum Refusal {
         /// The later part's fraction of the path.
         second: f64,
     },
-    /// A plain sweep runs into itself: its path comes back, and the walls of two of its pieces
-    /// that are not next to each other cross at `at`, or touch there where what touches cannot
-    /// be joined into a solid (issue 638, `sweep::walls::crossing`).
+    /// A plain sweep runs into itself and is not one solid: its path comes back, and the walls of
+    /// two of its pieces that are not next to each other cross at `at` where the pieces cannot be
+    /// united (a loop with no corner between the two, a section with a hole), or touch there
+    /// along a line (issue 638, `sweep::walls::crossing`).
     PiecesMeet {
         /// The earlier path piece.
         first: usize,

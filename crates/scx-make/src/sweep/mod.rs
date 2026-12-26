@@ -2283,7 +2283,7 @@ fn screwed(
 ///   start in, PF5046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
 ///   meet, at the first piece that does; [`Refusal::PiecesMeet`] when two pieces that are not
-///   next to each other cross, along a path with a corner or a closed one;
+///   next to each other cross and cannot be united, or touch along a line;
 ///   [`Refusal::ShortPiece`] for a piece whose edge
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
 ///   closed path that doubles back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],

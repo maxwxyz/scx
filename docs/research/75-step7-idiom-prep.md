@@ -2644,8 +2644,9 @@ Decisions, with cases for and against:
   that comes back near itself). The pin does not check it either; a later check would be a
   distance between non-adjacent pieces' tubes. Checked since issue 638 for a region square to a
   path with a corner or a closed one (`sweep::walls::crossing`): two pieces whose hulls are not
-  shown apart have their finished walls asked by the body check's crossing test, and a proved
-  crossing is `Refusal::PiecesMeet` with the two pieces and the place.
+  shown apart have their finished walls asked by the body check's crossing test. After a proved
+  crossing the path is cut at every corner and the runs united; where that cannot be done it is
+  `Refusal::PiecesMeet` with the two pieces and the place.
 
 Pin shapes designed out: per-piece bodies plus copy and global stitch; the planar path's Boolean
 union per piece and SSI per mitre; `cap: bool` (open paths always have caps and closed ones none;

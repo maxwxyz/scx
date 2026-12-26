@@ -4467,11 +4467,13 @@ fn a_twisted_skin_round_a_smooth_closed_path_is_cut_at_its_creases() {
     }
 }
 
-/// Issue 638: a point path that comes back through its first leg, square, is refused by its two
-/// legs and the place, for a round bar and a square one 2 across: the place lies on the skins of
-/// both legs. Lifted 4 over the first leg, the same path builds, its area times its length.
+/// Issue 638: a point path that comes back through its first leg, square, is one body, what the two
+/// legs share in it once: `16 / 3` for a round bar and 2 by 2 by 2 for a square one, 2 across.
+/// Lifted 4 over the first leg, the same path is its area times its length. A tube is refused by
+/// the two legs and a place on a skin of each, its own or its bore's, as one's wall would stand in
+/// the other's bore.
 #[test]
-fn a_point_path_that_crosses_itself_is_refused_with_the_place() {
+fn a_point_path_that_crosses_itself_is_united() {
     let square_bar = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
     let points = |up: f64| PointPath {
         pieces: vec![PathPiece::Polyline(vec![
@@ -4483,25 +4485,30 @@ fn a_point_path_that_crosses_itself_is_refused_with_the_place() {
         ])],
     };
     let at = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
-    let length = 50.0 + fmath::hypot(10.0, 4.0);
-    for (name, bar, area) in [("disc", circle(1.0), PI), ("square", square_bar, 4.0)] {
-        let got = sweep(&bar, &at, &points(0.0), Shape::PLAIN);
-        let Err(PathSweepCause::Make(MakeError::Refused(Refusal::PiecesMeet {
-            first,
-            second,
-            at: place,
-        }))) = got
-        else {
-            panic!("{name}: {got:?}");
-        };
-        assert_eq!((first, second), (0, 3), "{name}");
-        let reach = |across: f64| match name {
-            "disc" => fmath::hypot(across, place.z),
-            _ => across.abs().max(place.z.abs()),
-        };
-        near(reach(place.y), 1.0, 1e-5, name);
-        near(reach(place.x - 10.0), 1.0, 1e-5, name);
-        let (body, ..) = sweep(&bar, &at, &points(4.0), Shape::PLAIN).unwrap();
-        near(volume(&body), area * length, 1e-9, name);
+    for (name, bar, area, shared) in [
+        ("disc", circle(1.0), PI, 16.0 / 3.0),
+        ("square", square_bar, 4.0, 8.0),
+    ] {
+        for (up, shared) in [(0.0, shared), (4.0, 0.0)] {
+            let (body, ..) = sweep(&bar, &at, &points(up), Shape::PLAIN).unwrap();
+            let length = 50.0 + fmath::hypot(10.0, up);
+            near(volume(&body), area * length - shared, 1e-9, name);
+        }
+    }
+    let ring = |r| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+    let tube = Region::new(ring(1.0), vec![ring(0.5)], doc().resolution()).unwrap();
+    let got = sweep(&tube, &at, &points(0.0), Shape::PLAIN);
+    let Err(PathSweepCause::Make(MakeError::Refused(Refusal::PiecesMeet {
+        first,
+        second,
+        at: place,
+    }))) = got
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!((first, second), (0, 3));
+    for across in [place.y, place.x - 10.0] {
+        let r = fmath::hypot(across, place.z);
+        assert!((r - 1.0).abs().min((r - 0.5).abs()) <= 1e-5, "{r}");
     }
 }

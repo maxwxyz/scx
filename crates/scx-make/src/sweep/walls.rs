@@ -148,12 +148,13 @@ type Snaps = BTreeSet<(usize, usize)>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SweepFaces {
     /// Every face of the cap at the path's start, its front facing back along the path;
-    /// empty for a closed path. One face, except where the sweep is several solids (a lone
+    /// empty for a closed path, and where the path comes back over its start and the cap lies
+    /// inside the body (issue 638). One face, except where the sweep is several solids (a lone
     /// bend the profile reaches past, swept by its two sides, module `bent`: each side's cap)
     /// or a union splits the cap (PF3238).
     pub start: Vec<FaceId>,
     /// Every face of the cap at the path's end, its front facing on along it, as `start`;
-    /// empty for a closed path.
+    /// empty for a closed path, and where the path ends inside the body.
     pub end: Vec<FaceId>,
     /// The walls, `[piece][loop][segment]`: each path piece's in order (the pieces of a run
     /// of collinear lines all name the run's one wall); loop 0 is the

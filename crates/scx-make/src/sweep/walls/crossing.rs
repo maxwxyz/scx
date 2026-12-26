@@ -4,8 +4,10 @@
 //! The walls carry the profile piece by piece and hold two neighbouring pieces apart at their
 //! joint. Nothing there looks at two pieces that are not neighbours: a path of lines that comes
 //! back and crosses its own first leg gives one closed body whose legs run through each other,
-//! its volume counting the crossing twice. This module finds such a pair and refuses it by its
-//! two pieces and the place ([`Refusal::PiecesMeet`]).
+//! its volume counting the crossing twice. This module finds such a pair and names its two
+//! pieces and the place ([`Refusal::PiecesMeet`]). The sweep is then cut at every corner and its
+//! runs united (`cornered::parted`), what two of them share one volume of the body; the refusal
+//! stands where that cannot be done.
 //!
 //! - **Which pieces are asked** ([`Back::near`]). Each piece is held in a convex hull: the
 //!   profile placed at its two ends (on the mitre planes, or square to the path), and for an
@@ -16,9 +18,10 @@
 //!   apart, as it does for a closed path's lines (`cornered`, PF4042), so legs that only touch
 //!   are not asked. Most paths end here, having paid for a box per piece.
 //! - **What decides** ([`Back::crossed`]). The walls of the pieces left are asked by the body
-//!   check's own test ([`scx_check::faces_cross_pairs`]) whether they cross. So a sweep is
-//!   refused only where the full check finds its walls faulty, and by a proof: a pair of walls
-//!   the test leaves undecided, or runs out of [`PAIR_WORK`] on, refuses nothing.
+//!   check's own test ([`scx_check::faces_cross_pairs`]) whether they cross. So a sweep that
+//!   built is united or refused only where the full check finds its walls faulty, and by a
+//!   proof: a pair of walls the test leaves undecided, or runs out of [`PAIR_WORK`] on, counts
+//!   as clear.
 //!
 //! It reads the finished walls, so it holds for each way a run's walls are made: a corner's
 //! mitre, a vertex turned in place on an axis, a run cut back to its mitre planes (`cornered`).

@@ -1,20 +1,22 @@
 // Written for solidcorex. Apache-2.0.
-//! A plain sweep whose path comes back through what it swept (issue 638): refused by its two
-//! pieces and the place where their walls cross ([`Refusal::PiecesMeet`]), and built, at its
-//! section's area times the path's length, wherever two pieces only pass each other.
+//! A plain sweep whose path comes back through what it swept (issue 638): the legs are united, or
+//! refused by the two pieces and the place where their walls cross ([`Refusal::PiecesMeet`]), and
+//! two pieces that only pass each other build as before.
 //!
 //! The section is 2 across (a disc of radius 1, a square of side 2), its centroid on the path,
 //! so each expected number is its area times the length of the centre line (Pappus; a mitre
-//! takes from one leg what it gives the other). A place is judged by the two bars alone: a point
-//! where the skins of two bars cross lies on both skins.
+//! takes from one leg what it gives the other), less what the legs share, once: where two cross
+//! square, `16 / 3` for the round bar (two unit cylinders) and 2 by 2 by 2 for the square one. A
+//! place is judged by the two bars alone: a point where the skins of two bars cross lies on both
+//! skins.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, sweep};
+use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, sweep};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -36,6 +38,12 @@ const CROSSES: [[f64; 3]; 5] = [
 
 fn doc() -> Document {
     Document::default()
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings) = (doc(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
 /// The two sections, 2 across, by name and area.
@@ -121,8 +129,21 @@ fn bend(centre: [f64; 3], start: [f64; 3], angle: f64, left: bool, placed: &Plac
     }
 }
 
+/// What two bars of the section share where they cross square.
+fn shared(section: &str) -> f64 {
+    match section {
+        "disc" => 16.0 / 3.0,
+        _ => 8.0,
+    }
+}
+
 /// The section square to the path at its start, its first axis square to the drawing's plane.
-fn swept(section: &Region, pieces: &[Piece], placed: &Placed) -> Result<Brep, MakeError> {
+fn made(
+    section: &Region,
+    pieces: &[Piece],
+    placed: &Placed,
+    proofs: Proofs,
+) -> Result<Made<SweepFaces>, MakeError> {
     let at = match pieces[0] {
         Piece::Line { from, .. } => from,
         Piece::Arc { start, .. } => start,
@@ -131,14 +152,11 @@ fn swept(section: &Region, pieces: &[Piece], placed: &Placed) -> Result<Brep, Ma
     let along = pieces[0].tangents().unwrap().0.as_vec();
     let plane = Frame::new(at, along, placed.axes[2]).unwrap();
     let path = Path::new(pieces, doc().resolution()).unwrap();
-    sweep(
-        section,
-        &plane,
-        &path,
-        &PLAIN,
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .map(|m| m.body)
+    under(proofs, |cx| sweep(section, &plane, &path, &PLAIN, cx))
+}
+
+fn swept(section: &Region, pieces: &[Piece], placed: &Placed) -> Result<Brep, MakeError> {
+    made(section, pieces, placed, Proofs::Sample).map(|m| m.body)
 }
 
 /// The two pieces and the place, read back in the drawing.
@@ -164,14 +182,21 @@ fn measured(b: &Brep) -> f64 {
     .value
 }
 
-/// The full check finds nothing, and the volume is `want` to one part in 1e8.
-fn assert_builds(got: Result<Brep, MakeError>, want: f64, what: &str) {
-    let b = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
-    let found =
-        scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
-    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-    let v = measured(&b);
-    assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+/// The sweep builds under both proof modes, the full check finds nothing, and the volume is `want`
+/// to one part in 1e8.
+fn assert_builds(section: &Region, pieces: &[Piece], placed: &Placed, want: f64, what: &str) {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let what = format!("{what}, {proofs:?}");
+        let b = made(section, pieces, placed, proofs)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        let found = under(proofs, |cx| {
+            scx_check::check(&b, cx, scx_check::Scope::Full).unwrap()
+        });
+        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+        let v = measured(&b);
+        assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+    }
 }
 
 /// How far a point `across` the drawing's plane and `up` from it lies from the centre line of a
@@ -188,18 +213,119 @@ fn assert_on_skin(section: &str, across: f64, up: f64, what: &str) {
     assert!((r - 1.0).abs() <= 1e-5, "{what}: {r} from the centre line");
 }
 
-/// The issue's path: legs 0 and 3 cross, and the place is on the skins of both.
+/// The issue's path: legs 0 and 3 cross, and what they share is in the body once.
 #[test]
-fn a_path_that_crosses_itself_is_refused_with_the_place() {
-    for (name, section, _) in &sections() {
+fn legs_that_cross_are_united() {
+    for (name, section, area) in &sections() {
+        for placed in &placements() {
+            assert_builds(
+                section,
+                &legs(&CROSSES, placed),
+                placed,
+                area * 60.0 - shared(name),
+                &format!("{name}, {}", placed.name),
+            );
+        }
+    }
+}
+
+/// Ten rows 50 long, 3 apart, and a last leg back through them all.
+#[test]
+fn a_leg_through_many_is_united_with_each() {
+    let mut at = vec![[0.0; 3]];
+    for i in 0..10 {
+        let (x, y) = (if i % 2 == 0 { 50.0 } else { 0.0 }, 3.0 * f64::from(i));
+        at.extend([[x, y, 0.0], [x, y + 3.0, 0.0]]);
+    }
+    at.extend([[25.0, 30.0, 0.0], [25.0, -5.0, 0.0]]);
+    let placed = &placements()[0];
+    for (name, section, area) in &sections() {
+        let length = 10.0 * 53.0 + 25.0 + 35.0;
+        assert_builds(
+            section,
+            &legs(&at, placed),
+            placed,
+            area * length - 10.0 * shared(name),
+            name,
+        );
+    }
+}
+
+/// The last leg ends inside the first, on its centre line: half of what two crossing legs share
+/// is in both, and the body has no face of the end cap.
+#[test]
+fn a_path_that_ends_inside_its_first_leg_is_united() {
+    let mut at = CROSSES;
+    at[4][1] = 0.0;
+    for (name, section, area) in &sections() {
         for placed in &placements() {
             let what = format!("{name}, {}", placed.name);
-            let got = swept(section, &legs(&CROSSES, placed), placed);
-            let (first, second, [x, y, z]) = meeting(got, placed, &what);
-            assert_eq!((first, second), (0, 3), "{what}");
-            assert_on_skin(name, y, z, &what);
-            assert_on_skin(name, x - 10.0, z, &what);
+            let pieces = legs(&at, placed);
+            let want = area * 50.0 - 0.5 * shared(name);
+            assert_builds(section, &pieces, placed, want, &what);
+            let faces = made(section, &pieces, placed, Proofs::Sample)
+                .unwrap()
+                .faces;
+            assert!(faces.end.is_empty() && faces.start.len() == 1, "{what}");
         }
+    }
+}
+
+/// A leg that runs along beside the first, 0.1 into it: the square bar's wall there lies inside
+/// the first leg, 11 long to the outer side of its corner, 0.1 deep and 2 high.
+#[test]
+fn a_leg_beside_the_first_and_into_it_is_united() {
+    let [_, (_, square, _)] = sections();
+    let at = [
+        [0.0; 3],
+        [20.0, 0.0, 0.0],
+        [20.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [10.0, 1.9, 0.0],
+        [0.0, 1.9, 0.0],
+    ];
+    for placed in &placements() {
+        assert_builds(
+            &square,
+            &legs(&at, placed),
+            placed,
+            4.0 * (50.0 + 8.1) - 11.0 * 0.1 * 2.0,
+            placed.name,
+        );
+    }
+}
+
+/// A round tube's crossing is refused, as one leg's wall would stand in the other's bore: legs 0
+/// and 3, at a place on a skin of each, its own or its bore's. The error says where, in its words and as a locus.
+#[test]
+fn a_tube_that_crosses_itself_is_refused_with_the_place() {
+    use scx_brep::{Located, Locus};
+    let circle = |r, sense| vec![Segment::circle(Point2::new(0.0, 0.0), r, sense)];
+    let tube = Region::new(
+        circle(1.0, Sense::Forward),
+        vec![circle(0.5, Sense::Forward)],
+        doc().resolution(),
+    )
+    .unwrap();
+    for placed in &placements() {
+        let got = || swept(&tube, &legs(&CROSSES, placed), placed);
+        let (first, second, [x, y, z]) = meeting(got(), placed, placed.name);
+        assert_eq!((first, second), (0, 3), "{}", placed.name);
+        for across in [y, x - 10.0] {
+            let r = fmath::hypot(across, z);
+            assert!((r - 1.0).abs().min((r - 0.5).abs()) <= 1e-5, "{r}");
+        }
+        let e = got().unwrap_err();
+        let MakeError::Refused(Refusal::PiecesMeet { at, .. }) = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(e.name(), "pieces_meet");
+        assert_eq!(e.loci(), vec![Locus::Point(at)]);
+        let said = e.to_string();
+        assert!(
+            said.contains("path piece 0") && said.contains("path piece 3"),
+            "{said}"
+        );
     }
 }
 
@@ -215,7 +341,9 @@ fn legs_a_thousandth_apart_build() {
                 placed,
             );
             assert_builds(
-                swept(section, &returns, placed),
+                section,
+                &returns,
+                placed,
                 area * (40.0 + d),
                 &format!("{what}, back"),
             );
@@ -232,7 +360,9 @@ fn legs_a_thousandth_apart_build() {
                 placed,
             );
             assert_builds(
-                swept(section, &beside, placed),
+                section,
+                &beside,
+                placed,
                 area * (20.0 + 10.0 + 10.0 + (10.0 - d) + 10.0),
                 &format!("{what}, beside"),
             );
@@ -265,7 +395,7 @@ fn legs_that_touch_are_refused_with_the_place_or_build() {
             "{what}: {y} {z}"
         );
         let what = format!("square, {}", placed.name);
-        assert_builds(swept(&square, &returns, placed), 21.0 * 4.0 * 2.0, &what);
+        assert_builds(&square, &returns, placed, 21.0 * 4.0 * 2.0, &what);
     }
 }
 
@@ -284,11 +414,7 @@ fn legs_that_overlap_between_close_corners_are_united() {
         &[[0.0; 3], [20.0, 0.0, 0.0], [20.0, d, 0.0], [0.0, d, 0.0]],
         placed,
     );
-    assert_builds(
-        swept(&square, &returns, placed),
-        21.0 * (2.0 + d) * 2.0,
-        "square",
-    );
+    assert_builds(&square, &returns, placed, 21.0 * (2.0 + d) * 2.0, "square");
     let v = measured(&swept(&disc, &returns, placed).unwrap());
     let half = 0.5 * d;
     let high = 2.0 * (1.0 - half * half).sqrt();
@@ -301,7 +427,9 @@ fn legs_that_overlap_between_close_corners_are_united() {
 }
 
 /// Two legs that cross only seen from above build: the last leg passes over the first, their
-/// walls 0.001 apart or more. Two that run into each other by as little as 2e-5 are refused.
+/// walls 0.001 apart or more. Two that run into each other, by as little as 2e-5, are united:
+/// what two round bars `h` apart share is `4 sqrt(1 - z^2) sqrt(1 - (z - h)^2)` over the heights
+/// `z` both hold (`16 / 3` at `h = 0`).
 #[test]
 fn legs_that_pass_over_each_other_build() {
     // up on the second leg, so the last lies `h` over the first
@@ -322,26 +450,49 @@ fn legs_that_pass_over_each_other_build() {
         for h in [2.001, 4.0] {
             let length = 20.0 + fmath::hypot(10.0, h) + 10.0 + 20.0;
             assert_builds(
-                swept(&disc, &over(h, placed), placed),
+                &disc,
+                &over(h, placed),
+                placed,
                 PI * length,
                 &format!("disc {h} over, {}", placed.name),
             );
         }
         // the square turns on the slanting leg, so it is given room
         assert_builds(
-            swept(&square, &over(4.0, placed), placed),
+            &square,
+            &over(4.0, placed),
+            placed,
             4.0 * (20.0 + fmath::hypot(10.0, 4.0) + 10.0 + 20.0),
             &format!("square over, {}", placed.name),
         );
-        for h in [2.0 - 2e-5, 1.9] {
-            let what = format!("disc {h} over, {}", placed.name);
-            let got = swept(&disc, &over(h, placed), placed);
-            let (first, second, [x, y, z]) = meeting(got, placed, &what);
-            assert_eq!((first, second), (0, 3), "{what}");
-            assert_on_skin("disc", y, z, &what);
-            assert_on_skin("disc", x - 10.0, z - h, &what);
+        for h in [2.0 - 2e-5, 1.9, 0.5] {
+            let length = 20.0 + fmath::hypot(10.0, h) + 10.0 + 20.0;
+            assert_builds(
+                &disc,
+                &over(h, placed),
+                placed,
+                PI * length - lens_across(h),
+                &format!("disc {h} over, {}", placed.name),
+            );
         }
     }
+}
+
+/// What two unit cylinders share, their axes square to each other and `h` apart: the integral of
+/// [`legs_that_pass_over_each_other_build`] over `z = h / 2 + w sin(u)`, `w = 1 - h / 2`, whose
+/// integrand is smooth and periodic, so the midpoint rule converges past any power.
+fn lens_across(h: f64) -> f64 {
+    let w = 1.0 - 0.5 * h;
+    let n = 400;
+    let step = PI / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let (sin, cos) = fmath::sin_cos(step * (f64::from(i) + 0.5) - FRAC_PI_2);
+            // 1 - z^2 and 1 - (z - h)^2 with their zeros at the ends taken out
+            let (up, down) = (w * (1.0 + sin), w * (1.0 - sin));
+            4.0 * (down * (2.0 - down) * up * (2.0 - up)).sqrt() * w * cos * step
+        })
+        .sum()
 }
 
 /// A smooth loop after a corner: 30 along, three quarters round a circle of radius 10, and back
@@ -367,7 +518,9 @@ fn a_loop_after_a_corner_is_refused_where_it_crosses() {
             assert_on_skin(name, x + 10.0, z, &what);
             // stopped 0.001 short of the first line's wall
             assert_builds(
-                swept(section, &at(1.001), placed),
+                section,
+                &at(1.001),
+                placed,
                 area * (20.0 + 30.0 + 15.0 * PI + 10.0 - 1.001),
                 &format!("{what}, short of it"),
             );
@@ -399,8 +552,9 @@ fn a_loop_beside_a_corner_on_an_arc_is_refused_where_it_crosses() {
 }
 
 /// Closed paths: a figure of eight of lines and arcs is refused at its crossing, whose two lines
-/// run through the origin at a right angle. A closed path of lines alone is united where it
-/// crosses, as before, and one that does not cross builds.
+/// run through the origin at a right angle, as it has no corner to cut it at. One of lines alone
+/// is united where it crosses, as before, and so is one with a bend whose legs cross between
+/// corners. One that does not cross builds.
 #[test]
 fn closed_paths_that_cross_are_refused_or_united() {
     for (name, section, area) in &sections() {
@@ -438,16 +592,17 @@ fn closed_paths_that_cross_are_refused_or_united() {
                 [0.0; 3],
             ];
             assert_builds(
-                swept(section, &legs(&frame, placed), placed),
+                section,
+                &legs(&frame, placed),
+                placed,
                 area * 80.0,
                 &format!("{what}, a frame"),
             );
         }
-        // lines alone that cross at (10, 0, 0): the legs are united there, what the square bars
-        // share, 2 by 2 by 2, counted once
-        if *name == "square" {
-            let placed = &placements()[0];
-            let crossing = [
+        for placed in &placements() {
+            let what = format!("{name}, {}", placed.name);
+            // lines alone that cross at (10, 0, 0), then the same closed by a half circle
+            let lines = [
                 [0.0; 3],
                 [20.0, 0.0, 0.0],
                 [20.0, 10.0, 0.0],
@@ -457,41 +612,63 @@ fn closed_paths_that_cross_are_refused_or_united() {
                 [0.0; 3],
             ];
             assert_builds(
-                swept(section, &legs(&crossing, placed), placed),
-                area * 80.0 - 8.0,
-                "square, closed lines",
+                section,
+                &legs(&lines, placed),
+                placed,
+                area * 80.0 - shared(name),
+                &format!("{what}, closed lines"),
+            );
+            let mut bent = legs(&lines[..5], placed);
+            bent.push(bend([5.0, -10.0, 0.0], lines[4], PI, false, placed));
+            bent.extend(legs(&lines[5..], placed));
+            assert_builds(
+                section,
+                &bent,
+                placed,
+                area * (70.0 + 5.0 * PI) - shared(name),
+                &format!("{what}, closed by a bend"),
             );
         }
     }
 }
 
 /// A round spring drawn as 72 legs of ten degrees, two turns of radius 20: 2.05 up a turn its
-/// walls keep clear, 1.9 up a turn they run into each other. A leg's length is its chord's
-/// `40 sin 5 deg` and its rise.
+/// walls keep clear, 1.9 up a turn the second turn runs into the first all along and is united
+/// with it. A leg's length is its chord's `40 sin 5 deg` and its rise; what the turns share is the
+/// lens of two unit circles over one turn, to a thousandth of it: at the spring's two ends the
+/// square caps and the mitres of the turn beside them part by a wedge.
 #[test]
-fn a_spring_of_short_legs_builds_until_its_turns_meet() {
+fn a_spring_of_short_legs_builds_when_its_turns_meet() {
     let [(_, disc, _), _] = sections();
     let placed = &placements()[0];
-    let spring = |rise: f64| -> Vec<[f64; 3]> {
-        (0..=72)
+    let spring = |rise: f64| -> Vec<Piece> {
+        let at: Vec<[f64; 3]> = (0..=72)
             .map(|i| {
                 let (sin, cos) = fmath::sin_cos(PI / 18.0 * f64::from(i));
                 [20.0 * cos, 20.0 * sin, rise / 36.0 * f64::from(i)]
             })
-            .collect()
+            .collect();
+        legs(&at, placed)
     };
-    let leg = fmath::hypot(40.0 * fmath::sin(PI / 36.0), 2.05 / 36.0);
+    let chord = 40.0 * fmath::sin(PI / 36.0);
+    let leg = |rise: f64| fmath::hypot(chord, rise / 36.0);
     assert_builds(
-        swept(&disc, &legs(&spring(2.05), placed), placed),
-        PI * 72.0 * leg,
+        &disc,
+        &spring(2.05),
+        placed,
+        PI * 72.0 * leg(2.05),
         "2.05 a turn",
     );
-    let got = swept(&disc, &legs(&spring(1.9), placed), placed);
-    let (first, second, _) = meeting(got, placed, "1.9 a turn");
-    assert!(
-        first == 0 && (35..=37).contains(&second),
-        "{first} {second}"
-    );
+    let body = swept(&disc, &spring(1.9), placed).unwrap();
+    let found = under(Proofs::Sample, |cx| {
+        scx_check::check(&body, cx, scx_check::Scope::Full).unwrap()
+    });
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    let half = 0.5 * 1.9 * chord / leg(1.9);
+    let lens = 2.0 * fmath::acos(half) - 2.0 * half * (1.0 - half * half).sqrt();
+    let share = 36.0 * leg(1.9) * lens;
+    let (v, want) = (measured(&body), PI * 72.0 * leg(1.9) - share);
+    assert!((v - want).abs() <= 1e-3 * share, "{v} for {want}");
 }
 
 /// A bend as tight as its section allows, drawn as legs of ten degrees at radius 1.1, and a
@@ -507,7 +684,9 @@ fn tight_bends_build() {
         }));
         at.push([2.2, -10.0, 0.0]);
         assert_builds(
-            swept(section, &legs(&at, placed), placed),
+            section,
+            &legs(&at, placed),
+            placed,
             area * (20.0 + 18.0 * 2.2 * fmath::sin(PI / 36.0)),
             &format!("{name}, short legs"),
         );
@@ -516,28 +695,11 @@ fn tight_bends_build() {
         turn.push(bend([20.0, r, 0.0], [20.0, 0.0, 0.0], PI, true, placed));
         turn.extend(legs(&[[20.0, 2.0 * r, 0.0], [5.0, 2.0 * r, 0.0]], placed));
         assert_builds(
-            swept(section, &turn, placed),
+            section,
+            &turn,
+            placed,
             area * (20.0 + 20.0 + PI * r + 15.0),
             &format!("{name}, a U-turn"),
         );
     }
-}
-
-/// The error says where, in its words and as a locus.
-#[test]
-fn the_refusal_names_its_place() {
-    use scx_brep::{Located, Locus};
-    let [(_, disc, _), _] = sections();
-    let placed = &placements()[0];
-    let e = swept(&disc, &legs(&CROSSES, placed), placed).unwrap_err();
-    let MakeError::Refused(Refusal::PiecesMeet { at, .. }) = e else {
-        panic!("{e:?}");
-    };
-    assert_eq!(e.name(), "pieces_meet");
-    assert_eq!(e.loci(), vec![Locus::Point(at)]);
-    let said = e.to_string();
-    assert!(
-        said.contains("path piece 0") && said.contains("path piece 3"),
-        "{said}"
-    );
 }

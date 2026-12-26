@@ -2320,7 +2320,35 @@ pub(super) fn plain(
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    swept(Profile::Region(profile), joins, plane, path, cx)
+    swept(Profile::Region(profile), joins, plane, path, false, cx)
+}
+
+/// The plain sweep of `profile`, placed in `plane`, along `path`, two pieces of which cross
+/// (`refused`, [`Refusal::PiecesMeet`]): cut at every corner and the runs united, as round a
+/// closed path of lines that crosses itself ([`lines_cross`], PF4042), so what two runs share is
+/// one volume of the body (issue 638).
+///
+/// # Errors
+///
+/// `refused` where the runs are not united: a run crosses itself (a loop of lines and arcs with
+/// no corner in it), the section has a hole (one bar's wall would stand in the other's bore), a
+/// corner is not cut by its mitre on a path with an arc ([`Taken::IfMitred`]), or a run or the
+/// union is refused. [`MakeError::Stopped`] when the caller stopped.
+pub(super) fn parted(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    refused: MakeError,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    if !profile.holes().is_empty() || path.corners().next().is_none() {
+        return Err(refused);
+    }
+    match swept(Profile::Region(profile), joins, plane, path, true, cx) {
+        Err(e) if !matches!(e, MakeError::Stopped(_)) => Err(refused),
+        made => made,
+    }
 }
 
 /// The open sweep's walls of the chain `profile`, placed in `plane`, along `path`, a path
@@ -2335,7 +2363,7 @@ pub(super) fn open(
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    swept(Profile::Chain(profile), joins, plane, path, cx)
+    swept(Profile::Chain(profile), joins, plane, path, false, cx)
 }
 
 /// One run as it is swept: its given pieces, the route with its leads, the frame it starts
@@ -2454,12 +2482,14 @@ fn square_meets(
     Ok(out)
 }
 
+/// [`plain`] or [`open`]; `part`: every corner is cut, whatever the section ([`parted`]).
 #[allow(clippy::too_many_lines)]
 fn swept(
     profile: Profile<'_>,
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
+    part: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
@@ -2468,7 +2498,7 @@ fn swept(
     // a closed path started inside a piece is swept as from its first corner, the piece
     // whole, so the result does not depend on where the path starts (PF4039, module `started`)
     if let Some(r) = started::restarted(path, plane, res)? {
-        let made = swept(profile, joins, &r.plane, &r.path, cx).map_err(|e| r.error(e))?;
+        let made = swept(profile, joins, &r.plane, &r.path, part, cx).map_err(|e| r.error(e))?;
         return Ok(Made {
             body: made.body,
             faces: r.named(made.faces),
@@ -2482,6 +2512,18 @@ fn swept(
         Profile::Chain(_) => false,
     };
     let (mut meet, meet_taken) = match profile {
+        Profile::Region(_) if part => {
+            // each line is its own run, so a path of lines has every corner cut by its mitre
+            let lines = path
+                .joints()
+                .all(|(p, _, _)| matches!(p, Piece::Line { .. }));
+            let taken = if mirror || lines {
+                Taken::Sure
+            } else {
+                Taken::IfMitred
+            };
+            (vec![true; path.joints().count()], taken)
+        }
         Profile::Region(r) if path.corners().next().is_some() => {
             meets_cut(r, plane, path, res, mirror)?
         }
