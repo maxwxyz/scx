@@ -167888,3 +167888,40 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9719 as built (2026-12-26): a round along a groove floor's end comes out on the ramp past it
+
+A groove's hollow floor (radius 5) runs on smoothly into a flat ramp, and the floor's end in the wall beside it is
+picked alone. The round runs on past the joint: the ball rolls on along the floor's cylinder carried on and leaves the
+solid through the ramp's plane, as main did at the sizes it had right, and as the pin does. PF9234 will make the default
+stop square at the joint. Picking the ramp's edge too is a different body: it rounds that edge up to the top (at a radius
+of 2, 26.096 taken in place of 11.437).
+
+- **Cause.** The rail on the wall crosses the ramp's plane twice: before the joint, on the plane carried back inside
+  the wall, and past it, on the ramp's own edge. `runout::search` scans from as far inside the vertex as the trace ran
+  past it. At some sizes that took in the first crossing and the trace had not reached the second: the round ended at the
+  first, a clean closed body with too much material, and `runout::run_on` did not trace further.
+- **Rule.** Where the side edge runs straight on from the rounded edge (`runout::straight_on`), the rail's end is on that
+  edge. A crossing behind the vertex neither ends the round nor stops the trace from running on; with no other the end
+  is refused. PF8781 has the same law in closed form for a rail on a circle, PF8269 for a rail traced past its face.
+- **Where it stops.** "Straight on" is a sine of 1e-9 between the two edges, and their own rounding. A side edge that
+  leaves at a wider angle keeps the first crossing. Main was wrong inside that tolerance alone, in what was run: the ramp
+  turned by 1.7e-9 rad and more was refused at radii of 1.5, 2 and 2.5. Set 0.001 to 30 degrees flatter than the floor's end
+  (24 bodies), it builds the same with this rule as with a wider one, any side edge on the rail's side, in 21; no volume from
+  outside the kernel was made for those. The other 3 are refused, and built by the wider one (PF9824), which also builds
+  a body with a touch left undecided at a boss broken 0.001 off its tangent point (PF6455).
+- **A body main had wrong.** PF3352's corner of 15 degrees, a round of 0.02 beside a turn of 0.05: the round stopped 0.041
+  short of its edge's end, on the turn's surface carried back, and took 7.4424e-5 where its plain section over the edge
+  is 7.5962e-5. Its test held that body. It is refused now (`PastSideEdge`), and the test asks for that volume or a refusal.
+- **Sizes found wrong.** The floor's end in a disc's wall of radius 18: 1.415 to 2.7 at a ramp of 60 degrees (1.9 was
+  refused), 1.5 and 2 at 45, 0.5 and 2 at 80, where 1 and 1.5 were right. In a flat wall slanted to the groove, 3 at 60.
+
+| ramp | radius | taken before | now | integral along the ball's path |
+|---|---|---|---|---|
+| 60 | 1.4 | 4.804043 | 4.804043 | 4.8037 |
+| 60 | 1.5 | 2.076221 | 5.662041 | 5.6617 |
+| 60 | 2 | 3.489465 | 11.436863 | 11.4362 |
+| 60 | 2.5 | 5.189319 | 20.230537 | 20.2295 |
+| 80 | 0.5 | 0.423843 | 0.657904 | 0.6578 |
+
+- **Owed.** The same body written as nets, at 2.5, was wrong and is now refused (PF9785).
