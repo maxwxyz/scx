@@ -242,13 +242,13 @@ fn offsets_at(a: &Support, b: &Support, fa: f64, fb: f64, (s, c): (f64, f64)) ->
 }
 
 /// Whether another point stands off `a` and `b` by the same offsets as the point `r_a` off `a` at
-/// the foot `fa` (an arc length), nearer the edge, or so near as far that rounding hides which
-/// (row `PF9405`). A curve at a constant distance from a circle is a circle and from a line a
-/// line, so two of them meet in two points, each the other's mirror image in the line through the
-/// circles' centres, or square to the line through the circle's centre. The offsets alone do not
-/// say which is meant, and a solve started at the edge finds the nearer: two arcs of 2 that meet
-/// at the edge cross again 5.136 of arc on, and the offsets of the feet 5 round them are those of
-/// the feet 0.136 round.
+/// the foot `fa` (an arc length), nearer the edge, or so near as far that rounding of the
+/// comparison hides which (row `PF9405`). A curve at a constant distance from a circle is a
+/// circle and from a line a line, so two of them meet in two points, each the other's mirror
+/// image in the line through the circles' centres, or square to the line through the circle's
+/// centre. The offsets alone do not say which is meant, and a solve started at the edge finds the
+/// nearer: two arcs of 2 that meet at the edge cross again 5.136 of arc on, and the offsets of
+/// the feet 5 round them are those of the feet 0.136 round.
 ///
 /// With `(s, c)` the wedge's sine and cosine and `k_a`, `k_b` the bends, the mirror is
 /// `n . x = s`, `n = (k_b + k_a c, k_a s)` in `a`'s frame (either centre put in shows it, and a bend
@@ -256,14 +256,9 @@ fn offsets_at(a: &Support, b: &Support, fa: f64, fb: f64, (s, c): (f64, f64)) ->
 /// `4 s (n . p - s) / |n|^2` in the square. So `n . p` is held against `s`: no centre is formed,
 /// which may be so far off that the point's own place is lost in it.
 fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
-    let bend = |f: &Support| {
-        if f.kappa.abs() < STRAIGHT {
-            0.0
-        } else {
-            f.kappa
-        }
-    };
-    let (ka, kb) = (bend(a), bend(b));
+    // each bend as it is: `Support::point` keeps one under `STRAIGHT` too, and a long foot is moved by
+    // it more than rounding hides
+    let (ka, kb) = (a.kappa, b.kappa);
     if ka == 0.0 && kb == 0.0 {
         return false;
     }
@@ -271,7 +266,9 @@ fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
     let (x, y) = (p.dot(a.t), p.dot(a.m));
     let (s, c) = (a.t.cross(b.t), a.t.dot(b.t));
     let past = (kb + ka * c) * x + ka * s * y - s;
-    // what the terms above may be off by: a few roundings of each, the wedge's own among them
+    // what comparing the point as computed may be off by: a few roundings of each term, the wedge's
+    // own among them. It does not enclose the solve that gave `ra`, ill set where the normals at the
+    // feet are near parallel
     let unclear = 16.0 * f64::EPSILON * (1.0 + (ka.abs() + kb.abs()) * (x.abs() + y.abs()));
     past > -unclear
 }
@@ -1710,6 +1707,14 @@ mod tests {
                     );
                 }
             }
+        }
+        // bends of 5e-13 and 1e-5: the point is 1.19e-8 past the line (in `n . p - s`), its image
+        // 2.4e-3 mm off and nearer. Without the smaller bend it would be 9.0e-9 short
+        let (kappa, d) = ([5e-13, 1e-5], [93_203.908_1, 119_999.998]);
+        for (kappa, d) in [(kappa, d), ([kappa[1], kappa[0]], [d[1], d[0]])] {
+            let [ra, _] = fits(1.2, kappa, Asked::Distances(d));
+            let [a, b] = supports(1.2, kappa);
+            assert!(twin_nearer(&a, &b, d[0], ra), "{kappa:?} {d:?}");
         }
     }
 
