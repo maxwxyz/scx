@@ -2375,8 +2375,10 @@ mod tests {
             .with_period(ParamAxis::U)
             .unwrap()
         };
-        let far = scx_num::fmath::powi(2.0, 45) - 2.0;
-        for from in [0.0, far, -far] {
+        let (out, far) = [34, 45].map(|n| scx_num::fmath::powi(2.0, n)).into();
+        for from in [0.0, out, -out, far - 2.0, 2.0 - far] {
+            // whether the uv box loses what runs past the cut
+            let lost = from.abs() > out;
             let said = |past_cut: f64| {
                 let part =
                     Extent2d::from_bounds(from + 22.0 / 64.0, 0.0, from + 1.0 + past_cut, 3.0)
@@ -2396,9 +2398,12 @@ mod tests {
                 "to the cut, from {from}"
             );
             let (ends, over) = said(3.0 / 256.0);
-            assert_eq!(ends == from + 1.0, from != 0.0, "the uv box's end");
+            assert_eq!(ends == from + 1.0, lost, "the uv box's end, from {from}");
+            // the way that folds is refused, or, where the parameters' own rounding leaves no proof
+            // of it, owed: never clear, as it is to the cut and as the other way is
+            let folds = if lost { Ok(true) } else { Err(()) };
             assert!(
-                over.contains(&Err(())) && over.contains(&Ok(false)),
+                over.contains(&folds) && over.contains(&Ok(false)),
                 "past the cut, from {from}: {over:?}"
             );
         }
