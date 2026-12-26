@@ -168404,6 +168404,7 @@ where the log's net has stopped at the wall. Three faults, on one family of bodi
   (`EdgesOverlap` in the full check) and nothing warns. Those bodies are not sound, whatever their volume. The same on main.
 Refused by scx and built by the pin, held by the tests to be no wrong body: a crease at an inside corner, moved or drafted (#39690); a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621); an end beside a law round with a corner (#39879).
 Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The end beside a law round (#39879) is PF9350. The crease at an inside corner (#39690) is PF9348 below.
+Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The crease at an inside corner (#39690) and the end beside a law round (#39879) are PF9348 and PF9350 below.
 
 ### Second part
 
@@ -169378,3 +169379,9 @@ The pin's #39690 (`first_cut_from_far_end`, `by_turns`). Four faces meet at a co
 Tests: `crates/scx-offset/tests/crease_at_a_corner.rs`, against closed forms.
 
 Open, as before: a wall whose other end meets an outside crease, on a body with a curved face or by the direct move, is pushed out as a prism and leaves a lip past the crease; beside a cylinder, the second wall and the end face over the first moved together give a body a little short.
+
+## PF9350 as built (12-26)
+
+The pin's #39879. A round with a radius law beside a moved end, its own faces staying, was refused (`Blend(Size)`). It comes off and is asked again as recorded (`scx_offset::blends`, `law_kept`, `law_run_on`): at every station of the edge the value it had there, its end pieces run on by their own polynomials where the edge is longer now and cut where it is shorter (`law_wall::cut_to`). The pin keeps the round and extends its net, bounding the reach on that net; a round beside a moved face is taken off and put back everywhere else in scx, so this one is too, and past its old end it is a rolled round, not a net's extension. Refused by name: a law read along its edge's arc length, a law whose control values run to zero on the longer edge or that rounding leaves unknown there by more than the zone (every rounding of the extension is enclosed), an edge whose stations are not the old ones, and an end moved together with a piece of the round or a ball in its corner, since the run comes off whole.
+
+A law asked from the end its edge runs to is stored against the spine; it is read the spine's way here (an arc's rim is such a one). Where the round itself moves, that law stays refused as before. Tests: `crates/scx-offset/tests/sc_repin_c32_offset.rs`, by what a cut leaves and by the part between the old ends.

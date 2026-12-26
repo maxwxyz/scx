@@ -19,12 +19,12 @@ use scx_check::{Class, Scope};
 use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, asin, atan2, cos, hypot, sin, tan};
+use scx_num::fmath::{acos, asin, atan2, cos, hypot, powi, sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Thicken, offset_faces, thicken};
+use scx_offset::{Join, OffsetError, Thicken, offset_faces, thicken};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
@@ -1393,6 +1393,243 @@ fn a_bent_sheet_with_holes_through_its_bend_moves_as_if_drilled_after() {
 
 // ---- #39879: a round whose radius law has a corner ---------------------------------------
 
+/// `b` with a round along its edge at `p`, its cross-section's radius a B-spline of `degree` along
+/// the edge from its end of least x.
+fn law_rounded(b: &Brep, p: P, degree: usize, knots: &[f64], radii: &[f64]) -> Brep {
+    law_rounded_as(LawRound::CrossSection, b, p, (degree, knots, radii))
+}
+
+/// The same with the round's other reading of the law too.
+fn law_rounded_as(
+    round: LawRound,
+    b: &Brep,
+    p: P,
+    (degree, knots, radii): (usize, &[f64], &[f64]),
+) -> Brep {
+    let e = edge(b, p);
+    let [from, to] = {
+        let e = b.edge(e).unwrap();
+        [e.start(), e.end()]
+    };
+    let from = if from.point().x < to.point().x {
+        from.id()
+    } else {
+        to.id()
+    };
+    let radii: Vec<_> = radii.iter().map(|&r| mm(r)).collect();
+    let law = EdgeLaw::bspline(Measure::Radius, round, degree, knots, &radii, from).unwrap();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    blended(b, &[ask])
+}
+
+/// A law's name, degree, knots and values, and the radius it gives at `x`.
+type LawCase<'a> = (&'a str, usize, &'a [f64], &'a [f64], &'a dyn Fn(f64) -> f64);
+
+/// The ends of a block 40 x 20 x 12 with a round of radius `r(x)` along a top edge moved, one or
+/// both, past the corner of the law and out (row PF9350): the law runs on as it was, so each
+/// section still lacks (1 - pi/4) r(x)^2.
+/// The same with the round's law of the second degree.
+#[test]
+fn a_rounds_law_runs_on_as_it_was_where_an_end_beside_it_moves() {
+    let (l, w, h) = (40.0, 20.0, 12.0);
+    let bent = |x: f64| {
+        let k = x / l;
+        if k < 0.5 {
+            6.0 * (1.0 - 2.0 * k) + 3.0 * 2.0 * k
+        } else {
+            3.0 * (2.0 - 2.0 * k) + 2.0 * (2.0 * k - 1.0)
+        }
+    };
+    let bowed = |x: f64| {
+        let k = x / l;
+        3.0 * (1.0 - k) * (1.0 - k) + 5.0 * 2.0 * k * (1.0 - k) + 4.0 * k * k
+    };
+    let laws: [LawCase<'_>; 2] = [
+        (
+            "bent",
+            1,
+            &[0.0, 0.0, 0.5, 1.0, 1.0],
+            &[6.0, 3.0, 2.0],
+            &bent,
+        ),
+        (
+            "bowed",
+            2,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[3.0, 5.0, 4.0],
+            &bowed,
+        ),
+    ];
+    let mut table = Table::default();
+    for (name, degree, knots, radii, r) in laws {
+        let b = law_rounded(
+            &block([0.0; 3], [l, w, h]),
+            [l / 2.0, 0.0, h],
+            degree,
+            knots,
+            radii,
+        );
+        let volume = |x0: f64, x1: f64| {
+            let cuts: Vec<f64> = (0..=200)
+                .map(|i| x0 + (x1 - x0) * f64::from(i) / 200.0)
+                .chain((x0 < l / 2.0 && x1 > l / 2.0).then_some(l / 2.0))
+                .collect();
+            let mut cuts = cuts;
+            cuts.sort_by(f64::total_cmp);
+            w * h * (x1 - x0) - (1.0 - PI / 4.0) * simpson(|x| r(x) * r(x), &cuts)
+        };
+        table.near(name, &Ok(b.clone()), volume(0.0, l), 1e-7, None);
+        let ends = [[0.0, 0.8 * w, 0.4 * h], [l, 0.8 * w, 0.4 * h]];
+        for [d0, d1] in [
+            [0.0, 1.0],
+            [0.0, 4.0],
+            [0.0, -1.0],
+            [0.0, -15.0],
+            [0.0, -25.0],
+            [1.5, 0.0],
+            [-10.0, 0.0],
+            [-23.0, 0.0],
+            [2.0, 3.0],
+            [-3.0, -4.0],
+            [2.0, -21.0],
+        ] {
+            let asks: Vec<_> = ends
+                .iter()
+                .zip([d0, d1])
+                .filter(|(_, d)| *d != 0.0)
+                .map(|(&p, d)| (face(&b, p), mm(d)))
+                .collect();
+            let want = volume(-d0, l + d1);
+            // the corner's faces go where the end passes it
+            let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+                .map(|d| d.body)
+                .map_err(|e| format!("{e:?}"));
+            table.near(&format!("{name} by {d0}, {d1}"), &made, want, 1e-7, None);
+            if d0 == 0.0 {
+                let made = shifted(&b, &[asks[0].0], [d1, 0.0, 0.0]);
+                table.near(&format!("{name} shifted by {d1}"), &made, want, 1e-7, None);
+            }
+        }
+    }
+    table.done();
+}
+
+/// An end moved together with a face of the round beside it, on either side of the corner of its
+/// law, or the ball in that corner: the round comes off whole, so the other move has no place in it.
+/// It was built as if only the end was asked.
+#[test]
+fn an_end_and_a_part_of_the_law_round_beside_it_are_not_moved_as_the_end_alone() {
+    let law = (1, &[0.0, 0.0, 0.5, 1.0, 1.0][..], &[6.0, 3.0, 2.0][..]);
+    let mut wrong = Vec::new();
+    for round in [LawRound::CrossSection, LawRound::RollingBall] {
+        let b = law_rounded_as(
+            round,
+            &block([0.0; 3], [40.0, 20.0, 12.0]),
+            [20.0, 0.0, 12.0],
+            law,
+        );
+        let run: Vec<_> = b
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(run.len() >= 2);
+        for x in [0.0, 40.0] {
+            let end = face(&b, [x, 16.0, 4.8]);
+            for &part in &run {
+                for d in [0.3, -0.5] {
+                    let mut asks = [(end, mm(1.0)), (part, mm(d))];
+                    for _ in 0..2 {
+                        asks.reverse();
+                        let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx));
+                        match made {
+                            Err(OffsetError::Unsupported(_)) => {}
+                            other => wrong.push(format!(
+                                "{round:?}, {x} and {part:?} by {d}: {:?}",
+                                other.map(|d| vol(&d.body))
+                            )),
+                        }
+                    }
+                }
+                if let Ok(b) = shifted(
+                    &b,
+                    &[end, part],
+                    [if x > 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0],
+                ) {
+                    wrong.push(format!("{round:?}, {x} and {part:?} shifted: {}", vol(&b)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A straight law of the third degree, its values 2 + i 2^-36, run on by 65536 of its lengths:
+/// straight still. It was wrong by 223.68, its polynomial split far outside its span.
+#[test]
+fn a_straight_law_stays_straight_however_far_its_end_moves() {
+    let l = 0.125;
+    let radii = [0.0, 1.0, 2.0, 3.0].map(|i| 2.0 + i * powi(2.0, -36));
+    let b = law_rounded(
+        &block([0.0; 3], [l, 8.0, 8.0]),
+        [l / 2.0, 0.0, 8.0],
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &radii,
+    );
+    let mut table = Table::default();
+    for d in [1.0, 64.0, 8192.0] {
+        let (a, z) = (
+            2.0 - 3.0 * d / l * powi(2.0, -36),
+            2.0 + 3.0 * powi(2.0, -36),
+        );
+        let want = (l + d) * (64.0 - (1.0 - PI / 4.0) * (a * a + a * z + z * z) / 3.0);
+        let made = moved(&b, &[face(&b, [0.0, 6.0, 4.0])], d);
+        table.near(&format!("by {d}"), &made, want, 1e-9, None);
+    }
+    table.done();
+}
+
+/// The same beside a round along an arc: a quarter of a cylinder whose rim has the law, an end of
+/// it moved. In, it is what a cut leaves; out, the part between its old ends stays as it was.
+#[test]
+fn a_rounds_law_round_an_arc_runs_on_where_an_end_beside_it_moves() {
+    let quarter = op(
+        &cylinder([0.0; 3], 20.0, 10.0),
+        &block([0.0, 0.0, -1.0], [30.0, 30.0, 12.0]),
+        BooleanOp::Intersect,
+    );
+    let mid = 20.0 * cos(PI / 4.0);
+    let knots = [0.0, 0.0, 0.5, 1.0, 1.0];
+    let b = law_rounded(&quarter, [mid, mid, 10.0], 1, &knots, &[4.0, 2.5, 2.0]);
+    let above = |b: &Brep, y: f64| {
+        let keep = block([-50.0, y, -50.0], [100.0; 3]);
+        vol(&op(b, &keep, BooleanOp::Intersect))
+    };
+    let mut table = Table::default();
+    let end = face(&b, [8.0, 0.0, 4.0]);
+    for d in [-6.0, -1.0, 1.0, 3.0] {
+        let made = moved(&b, &[end], d);
+        if d < 0.0 {
+            table.near(&format!("by {d}"), &made, above(&b, -d), 1e-7, None);
+        } else {
+            let whole = made.as_ref().map_or(1.0, vol);
+            table.near(&format!("by {d}"), &made, whole, 1e-7, None);
+            if let Ok(made) = &made {
+                let (got, was) = (above(made, 0.0), vol(&b));
+                if (got - was).abs() > 1e-7 * was {
+                    table.wrong.push(format!("by {d}: WRONG {got} for {was}"));
+                }
+            }
+        }
+    }
+    table.done();
+}
+
 /// Four boxes with a variable round along one top edge, its middle radius off the straight line
 /// between its ends'. Each end moved in leaves what a cut leaves; moved out, the part between the
 /// old ends stays as it was.
@@ -1406,33 +1643,12 @@ fn an_end_beside_a_variable_round_with_a_corner_in_its_law_moves() {
         ([39.92, 45.11, 21.9], [3.21, 2.057, 0.8]),
     ] {
         let [l, w, h] = size;
-        let b = block([0.0; 3], size);
-        let e = edge(&b, [l / 2.0, 0.0, h]);
-        let from = {
-            let e = b.edge(e).unwrap();
-            if e.start().point().x < l / 2.0 {
-                e.start()
-            } else {
-                e.end()
-            }
-            .id()
-        };
-        let law = EdgeLaw::bspline(
-            Measure::Radius,
-            LawRound::CrossSection,
+        let b = law_rounded(
+            &block([0.0; 3], size),
+            [l / 2.0, 0.0, h],
             1,
             &[0.0, 0.0, 0.5, 1.0, 1.0],
-            &radii.map(mm),
-            from,
-        )
-        .unwrap();
-        let b = blended(
-            &b,
-            &[BlendAsk {
-                edges: vec![e],
-                size: Size::law(law),
-                section: Section::Circle,
-            }],
+            &radii,
         );
         let between = |b: &Brep, x0: f64, x1: f64| {
             let keep = block([x0, -100.0, -100.0], [x1 - x0, 300.0, 300.0]);
@@ -1446,10 +1662,10 @@ fn an_end_beside_a_variable_round_with_a_corner_in_its_law_moves() {
                 let faces = Some(b.faces().count());
                 if d < 0.0 {
                     let [x0, x1] = if far { [0.0, l + d] } else { [-d, l] };
-                    table.open(&what, &made, between(&b, x0, x1), faces);
+                    table.case(&what, &made, between(&b, x0, x1), faces);
                 } else {
                     let want = made.as_ref().map_or(1.0, vol);
-                    table.open(&what, &made, want, faces);
+                    table.case(&what, &made, want, faces);
                     if let Ok(made) = &made {
                         let (got, was) = (between(made, 0.0, l), vol(&b));
                         if (got - was).abs() > 1e-8 * was {
