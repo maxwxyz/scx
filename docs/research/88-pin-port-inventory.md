@@ -167186,3 +167186,7 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+
+## PF9432 as built (2026-12-26)
+A face replacement whose round is asked off its support by less than the tolerance is built again. PF8112 (3417bc1c6a) made a touch line give way to the crossing beside it unless the faces' extents hold the whole strip; `scx_local` passes its work box as the extent, so the edge got the crossing, which its ends do not lie on (`GapDoesNotClose`, `NoCurve`). `section_over` now asks for the touch line (`Beyond::untold`) where the two faces touched along the edge before the edit; PF8112's rule stands everywhere else. No retry.
