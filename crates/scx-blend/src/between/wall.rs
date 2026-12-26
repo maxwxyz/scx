@@ -6,7 +6,7 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
-use scx_bodyq::{Nearest, closest_to_point};
+use scx_bodyq::closest_to_point;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -16,8 +16,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface};
 
-use super::BetweenError;
 use super::lid::{self, Ground, Leaves, Lid};
+use super::{BetweenError, LEAST_ZONES};
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
@@ -329,7 +329,7 @@ impl<'a> Wall<'a> {
     }
 
     /// The face of this wall the contact line at `contact` starts on at the filling's `lower`
-    /// end: the one it runs on just above it, whichever faces the wall is parted into.
+    /// end ([`first_face`]), whichever faces the wall is parted into.
     pub(super) fn face_at(
         &self,
         body: &Brep,
@@ -338,27 +338,50 @@ impl<'a> Wall<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<FaceId, BetweenError> {
-        if let [one] = self.faces {
-            return Ok(*one);
-        }
         let from = (lower.lid.as_ref()).map_or(lower.height, |lid| lid.height(contact));
-        // clear of an edge at the end itself, which may lie a zone off it
-        let clear = body.resolution().zone().mm() * 8.0;
-        let at = seat.at(contact, from + clear);
-        match closest_to_point(body, self.faces, &[], at, budget, stop) {
-            Ok(Some(Nearest {
-                member: Entity::Face(face),
-                ..
-            })) => Ok(face),
-            Err(e) if e.kind() == ErrorKind::Cancelled => Err(BetweenError::Stopped),
-            Err(e) if e.kind() == ErrorKind::Exhausted => Err(BetweenError::Exhausted(Exhausted {
-                limit: budget.limit(),
-            })),
-            _ => Err(BetweenError::Definition),
-        }
+        let above = from + body.resolution().zone().mm() * LEAST_ZONES;
+        let line = [from, above].map(|h| seat.at(contact, h));
+        first_face(body, self.faces, line, budget, stop)
     }
 }
 
+/// The face of `faces`, those of one wall, that a contact line starts on at `start` and runs on
+/// along: of the faces that reach the start to a zone, the one nearest to `above`, a point of
+/// the line farther up. So an edge at the start itself, which may lie a zone off it, is passed,
+/// and a face that starts above the start is not taken, however near it is.
+fn first_face(
+    body: &Brep,
+    faces: &[FaceId],
+    [start, above]: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceId, BetweenError> {
+    if let [one] = faces {
+        return Ok(*one);
+    }
+    let mut nearest = |of: &[FaceId], p: Point3| {
+        closest_to_point(body, of, &[], p, budget, stop)
+            .map_err(|e| match e.kind() {
+                ErrorKind::Cancelled => BetweenError::Stopped,
+                ErrorKind::Exhausted => BetweenError::Exhausted(Exhausted {
+                    limit: budget.limit(),
+                }),
+                _ => BetweenError::Definition,
+            })?
+            .ok_or(BetweenError::Definition)
+    };
+    let start = nearest(faces, start)?.point;
+    let mut reach = Vec::with_capacity(faces.len());
+    for face in faces {
+        if nearest(&[*face], start)?.distance <= body.resolution().zone() {
+            reach.push(*face);
+        }
+    }
+    match nearest(&reach, above)?.member {
+        Entity::Face(face) => Ok(face),
+        _ => Err(BetweenError::Definition),
+    }
+}
 /// Whether `face`'s cylinder `c` is `wall` within [`STRAY`] of the resolution, over the length
 /// of the face.
 fn same_cylinder(body: &Brep, face: FaceId, wall: &Cylinder, c: &Cylinder) -> bool {
@@ -680,7 +703,7 @@ pub(super) fn reach(
             }
         }
     }
-    let least = crate::between::LEAST_ZONES * zone;
+    let least = LEAST_ZONES * zone;
     let fills = |[lo, hi]: &&[f64; 2]| common.len() > 1 || hi - lo > least;
     let Some(&heights) = common.first().filter(fills) else {
         // an edge that parts a wall is named before the walls are called apart
@@ -738,9 +761,71 @@ pub(super) fn reach(
     // two ends that close in on each other leave no filling all across the gap
     let ends = [&reach.lower, &reach.upper].map(|l| (l.height, l.lid.as_ref()));
     if let Some(lid) = ends.iter().find_map(|(_, lid)| *lid)
-        && !lid::clear(ground, ends, super::LEAST_ZONES * zone)
+        && !lid::clear(ground, ends, LEAST_ZONES * zone)
     {
         return Err(lid.refused());
     }
     Ok(reach)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_boolean::{Tool, split_faces};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// A wall parted at heights near the start, 10: just above it, a zone and a half, where the
+    /// line starts below the edge; at it, or half a zone off, where it starts above; and at it
+    /// and again just above, where it starts between the two.
+    #[test]
+    fn the_first_face_reaches_the_start_and_runs_on_from_it() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let level = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), up, x).unwrap();
+        let [r, h] = [15.0, 40.0].map(Length::from_mm);
+        let whole = (scx_make::cylinder(&level(0.0), r, h, &mut cx).unwrap()).body;
+        let zone = whole.resolution().zone().mm();
+        let start = 10.0;
+        for (cuts, first) in [
+            (vec![1.5], 0),
+            (vec![6.0], 0),
+            (vec![0.0], 1),
+            (vec![0.5], 1),
+            (vec![-0.5], 1),
+            (vec![0.0, 6.0], 1),
+        ] {
+            let walls = |b: &Brep| -> Vec<FaceId> {
+                b.faces()
+                    .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                    .map(scx_brep::Face::id)
+                    .collect()
+            };
+            let mut b = whole.clone();
+            for z in &cuts {
+                let plane = Surface::Plane(Plane::new(level(start + z * zone)));
+                let tools = [Tool::Surface(&plane)];
+                b = split_faces(&b, &walls(&b), &tools, &mut cx).unwrap().body;
+            }
+            let faces = walls(&b);
+            assert_eq!(faces.len(), cuts.len() + 1, "{cuts:?}");
+            let line = [start, start + LEAST_ZONES * zone].map(|z| Point3::new(12.0, 9.0, z));
+            let on = first_face(&b, &faces, line, &mut Budget::unlimited(), &stop).unwrap();
+            // how many of the faces lie below it
+            let foot = |f: FaceId| {
+                let uses = b.face(f).unwrap().uses();
+                uses.map(|u| u.edge().start().point().z)
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let below = faces.iter().filter(|f| foot(**f) < foot(on)).count();
+            assert_eq!(below, first, "{cuts:?}");
+        }
+    }
 }

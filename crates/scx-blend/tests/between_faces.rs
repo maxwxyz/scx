@@ -1241,13 +1241,17 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
     let (r, d) = ([15.0, 15.0], 40.0);
     // the first wall runs from 0 to 40, the second from 10 to 30, where the rounds start
     let whole = linked(r, d, [[0.0, 40.0], [10.0, 30.0]]);
-    for (cuts, lean) in [
-        (vec![5.0, 20.0], 0.0),
-        (vec![10.0], 0.0),
-        (vec![9.99], 0.0),
-        (vec![4.0, 6.0, 8.0, 25.0], 0.0),
+    let zone = whole.resolution().zone().mm();
+    // the last of each: how far above their start the rounds' face is read here
+    for (cuts, lean, up) in [
+        (vec![5.0, 20.0], 0.0, 1e-3),
+        (vec![10.0], 0.0, 1e-3),
+        (vec![9.99], 0.0, 1e-3),
+        (vec![4.0, 6.0, 8.0, 25.0], 0.0, 1e-3),
         // at 13.6 where the one round starts and at 6.4 where the other does
-        (vec![10.0], 0.4),
+        (vec![10.0], 0.4, 1e-3),
+        // just above the start
+        (vec![5.0, 10.0 + 6.0 * zone], 0.0, 3.0 * zone),
     ] {
         let what = format!("{cuts:?} {lean}");
         let b = cuts
@@ -1267,7 +1271,7 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
             );
             for (m, y) in out.made.iter().zip([front, -front]) {
                 // the contact lies at (12, 9), three fifths of the way to the ball's centre
-                let start = p3(12.0, y, 10.0 + 1e-3);
+                let start = p3(12.0, y, 10.0 + up);
                 let on = scx_bodyq::closest_to_point(
                     &b,
                     &walls(&b, [0.0, 0.0], r[0]),
