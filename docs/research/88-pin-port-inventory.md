@@ -167573,8 +167573,13 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   whatever else could make up for it. By type this is not known: the list of what is left out has no types.
 - A property named by two associations is read twice. It is counted once, and the second time only as one the file may count, so it does not
   stand in for one that was lost.
-- An attribute the file has in several groups is read in the first by id. The numbers of those groups, and how many the part has, are not judged
-  when they are not the ones found.
+- An attribute the file has in several groups is read in the first by id. Each of those groups may have it or not, so its number may be one off
+  for each such attribute and no more. The part has at least the groups that are there whichever ones are meant, and at most all that can be come
+  to (`validation/group_range.rs`); a number outside of that differs, and so does a short one where an attribute was lost for certain. The least
+  is a bound: of attributes that may share groups one is counted. A file made to have more ways than four times its entities gets `Why::TooMany`.
+- A group that states how many attributes it has and has none that is read is answered too.
+- Numbers of PMI are answered for each entity they are stated of, also where a part's definition and its shapes share one representation. One
+  stated of an occurrence is `Why::NotOfAPart`.
 - The number a file states of a group (`group user attributes`) is no attribute: where the group has a general property too, `attributes::read`
   gave it as a whole number of the group's name. The group's other values are read as before.
 - Groups in each other are followed for as many steps as the file has entities. The order of the entities in the file changes no answer.

@@ -12,13 +12,14 @@
 //! What counts is what [`crate::attributes::read`] gives, so an attribute it leaves out shows as
 //! a number that is short.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
-use super::outcome::Kind;
-use super::outcome::{On, Why};
+use super::group_range::{Member, Range};
+use super::outcome::{Kind, On, Why};
 use super::{Judged, Unread, count, counted, is_definition, is_occurrence, item_name, shape_of};
 use crate::attributes::{Attribute, Item, LeftOut, On as Place, Read, Reason, Value, filled};
 
@@ -197,8 +198,11 @@ struct Seen {
     values: BTreeSet<(u64, u64)>,
     /// The attributes whose groups were gone through: one can have several values.
     grouped: BTreeSet<u64>,
-    /// The first group each of their properties is in.
-    properties: BTreeMap<u64, Option<u64>>,
+    /// Their properties, each with the groups it may be in.
+    properties: BTreeMap<u64, Member>,
+    /// The parts for which the file leaves open in which group something is, and the first
+    /// attribute it is so for.
+    tangled: BTreeMap<u64, u64>,
     /// The groups counted, which can have several members: by the definition, or by the general
     /// property and the part.
     groups: BTreeSet<(u64, Option<u64>)>,
@@ -269,7 +273,7 @@ fn other(ex: &Exchange, id: u64) -> Kinds {
 /// the file has its own number of attributes. A general property can be the group of many parts and
 /// have such a definition on each. One without any is a group of each part all the same.
 #[derive(Default)]
-struct Groups {
+pub(super) struct Groups {
     /// Each property, general or of an element, to the groups that decompose into it.
     above: BTreeMap<u64, Vec<u64>>,
     /// Each `PROPERTY_DEFINITION` to its `GENERAL_PROPERTY`, by the first association.
@@ -326,6 +330,24 @@ impl Groups {
         of(own).chain(general.into_iter().flat_map(of))
     }
 
+    /// The groups that property `#own` may be in at part `#part`, the one the reader takes first;
+    /// one can come twice.
+    pub(super) fn around(
+        &self,
+        ex: &Exchange,
+        own: u64,
+        general: Option<u64>,
+        part: Option<u64>,
+    ) -> impl Iterator<Item = u64> {
+        self.all(own, general)
+            .map(move |group| self.at(ex, group, own, part))
+    }
+
+    /// The general property of property `#own`.
+    pub(super) fn general(&self, own: u64) -> Option<u64> {
+        self.general.get(&own).copied()
+    }
+
     /// What group `#group` of property `#own` is at part `#part`: its definition, or its general
     /// property where the file has no definition of it there.
     fn at(&self, ex: &Exchange, group: u64, own: u64, part: Option<u64>) -> u64 {
@@ -335,6 +357,11 @@ impl Groups {
             .copied()
             .unwrap_or(group)
     }
+}
+
+/// Whether group `#group` counts at part `#part` and at no other: it is defined there, or nowhere.
+pub(super) fn is_at(ex: &Exchange, group: u64, part: u64) -> bool {
+    element_of(ex, group).is_none_or(|id| part_of(ex, id) == Some(part))
 }
 
 /// What property `#id` is of.
@@ -366,7 +393,7 @@ type Association = (u64, u64, Option<u64>);
 
 /// How sure it is that a file counts an attribute.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Counted {
+pub(super) enum Counted {
     /// It was read.
     Read,
     /// It was read, or is known, as something else, and the file may count it.
@@ -383,18 +410,19 @@ pub(super) struct Attributes {
     more: BTreeMap<(u64, AttributeCount), Loose>,
     /// And in those of any part: attributes of parts the file does not say.
     anywhere: BTreeMap<AttributeCount, Loose>,
-    /// Those read as real numbers that the file may count as whole ones, by part.
-    whole: BTreeMap<u64, Loose>,
-    /// The numbers from which the reader lost an attribute for certain.
-    lost: BTreeSet<(u64, AttributeCount)>,
-    /// The groups, and the parts with groups, for which the file names two groups for one
-    /// attribute; and the attribute.
-    tangled: BTreeMap<u64, u64>,
+    /// Those counted in a number that the file may not count there: read as real numbers and whole
+    /// ones to the file, or in a group and to the file in another.
+    fewer: BTreeMap<(u64, AttributeCount), Loose>,
+    /// How many attributes the reader lost of each number for certain.
+    lost: BTreeMap<(u64, AttributeCount), u64>,
+    /// How many groups each part may have for which the file leaves that open; `None`: more than
+    /// were gone through.
+    ranges: BTreeMap<u64, Option<Range>>,
     /// Whether not all groups were counted: general properties in each other can make many groups
     /// of each of many parts.
     cut: bool,
-    /// Whether not all of `tangled` were found.
-    cut_tangled: bool,
+    /// Whether not all the groups an attribute may be in were gone through.
+    cut_members: bool,
     /// The definitions of the file's groups.
     heads: BTreeSet<u64>,
 }
@@ -407,11 +435,11 @@ impl Attributes {
             counts: BTreeMap::new(),
             more: BTreeMap::new(),
             anywhere: BTreeMap::new(),
-            whole: BTreeMap::new(),
-            lost: BTreeSet::new(),
-            tangled: BTreeMap::new(),
+            fewer: BTreeMap::new(),
+            lost: BTreeMap::new(),
+            ranges: BTreeMap::new(),
             cut: false,
-            cut_tangled: false,
+            cut_members: false,
             heads: core::mem::take(&mut groups.heads),
         };
         let Some(read) = read else { return out };
@@ -427,6 +455,19 @@ impl Attributes {
         for left in &read.left_out {
             out.leave(ex, left, &groups, &mut seen);
         }
+        let mut members: BTreeMap<u64, Vec<&Member>> = BTreeMap::new();
+        for member in seen.properties.values() {
+            if let Some(part) = member.part.filter(|part| seen.tangled.contains_key(part)) {
+                members.entry(part).or_default().push(member);
+            }
+        }
+        // So many groups may be gone through in all: more come of a file made to have them.
+        let mut steps = ex.len().saturating_mul(4);
+        for (&part, &entity) in &seen.tangled {
+            let of = members.get(&part).map_or(&[][..], Vec::as_slice);
+            let range = Range::new(ex, &groups, part, entity, of, &mut steps);
+            out.ranges.insert(part, range);
+        }
         out
     }
 
@@ -438,6 +479,17 @@ impl Attributes {
             None => self.anywhere.entry(count).or_default(),
         };
         loose.add(entity, values);
+    }
+
+    /// Takes note that the file may not count one that is counted in number `count` of `#of`.
+    fn less(&mut self, of: u64, count: AttributeCount, entity: u64) {
+        self.fewer.entry((of, count)).or_default().add(entity, 1);
+    }
+
+    /// Takes note of one the reader lost from number `count` of `#of`.
+    fn lose(&mut self, of: u64, count: AttributeCount) {
+        let n = self.lost.entry((of, count)).or_default();
+        *n = n.saturating_add(1);
     }
 
     fn one(&mut self, of: u64, count: AttributeCount) {
@@ -470,7 +522,7 @@ impl Attributes {
         if whole {
             self.loosen(part, AttributeCount::Integer, a.entity, 1);
             if let (Some(part), true) = (part, first) {
-                self.whole.entry(part).or_default().add(a.entity, 1);
+                self.less(part, AttributeCount::Real, a.entity);
             }
         }
         let mut each = kinds.iter().copied();
@@ -529,7 +581,9 @@ impl Attributes {
                 self.loosen(part, count, left.entity, values);
             }
         } else if let (Some(part), 1) = (part, kinds.len()) {
-            self.lost.extend(kinds.iter().map(|&count| (part, count)));
+            for &count in &kinds {
+                self.lose(part, count);
+            }
         }
         if seen.grouped.insert(left.entity) {
             self.group(ex, (left.entity, own, general), part, sure, groups, seen);
@@ -547,26 +601,16 @@ impl Attributes {
         groups: &Groups,
         seen: &mut Seen,
     ) {
-        let mut above = self.above(ex, (entity, own, general), part, groups, seen, true);
-        // Of two associations of one property the file may count one.
-        let before = seen.properties.get(&own).copied();
-        let again = before.is_some();
-        seen.properties.entry(own).or_insert(above);
-        if again && before != Some(above) {
-            for of in [before.flatten(), above, part].into_iter().flatten() {
-                self.tangled.entry(of).or_insert(entity);
-            }
-        }
-        if let Some(group) = above {
-            match sure {
-                Counted::Read if !again => self.one(group, AttributeCount::InGroup),
-                Counted::Lost => {
-                    self.lost.insert((group, AttributeCount::InGroup));
-                }
-                _ => self.loosen(Some(group), AttributeCount::InGroup, entity, 1),
-            }
-        }
-        while let Some(group) = above {
+        let around = self.around(ex, (own, general), part, groups, seen);
+        self.member((entity, own), part, sure, &around, seen);
+        // Of a part the file does not say all the groups count that it may be in: any part may
+        // have them. Of another the first, and `Range` has the rest.
+        let on = |around: Vec<u64>| {
+            let most = if part.is_some() { 1 } else { usize::MAX };
+            around.into_iter().take(most)
+        };
+        let mut next: Vec<u64> = on(around).collect();
+        while let Some(group) = next.pop() {
             if seen.steps >= ex.len() {
                 self.cut = true;
                 return;
@@ -574,51 +618,117 @@ impl Attributes {
             seen.steps += 1;
             let defined = element_of(ex, group).is_some();
             if !seen.groups.insert((group, part.filter(|_| !defined))) {
-                return;
+                continue;
             }
             match (part, sure) {
                 (Some(part), Counted::Read) => self.one(part, AttributeCount::Groups),
-                (Some(part), Counted::Lost) => {
-                    self.lost.insert((part, AttributeCount::Groups));
-                }
+                (Some(part), Counted::Lost) => self.lose(part, AttributeCount::Groups),
                 (None, Counted::Lost) => {}
                 _ => self.loosen(part, AttributeCount::Groups, entity, 1),
             }
-            let general = groups.general.get(&group).copied();
-            above = self.above(ex, (entity, group, general), part, groups, seen, false);
+            let around = self.around(ex, (group, groups.general(group)), part, groups, seen);
+            if let (Some(part), true) = (part, around.len() > 1) {
+                seen.tangled.entry(part).or_insert(entity);
+            }
+            next.extend(on(around));
         }
     }
 
-    /// The group that property `own` is in at `part`. Where the file names several, the first, and
-    /// which of them has it is not certain: neither for the groups, if it is the attribute itself
-    /// (`direct`), nor for how many the part has.
-    fn above(
+    /// Counts the attribute `entity`, whose property `#own` may be in the groups `around`, in
+    /// their numbers of attributes: in the first if it was read. Where the file names several, or
+    /// has the property twice, each may have it, and none has it for certain.
+    fn member(
+        &mut self,
+        (entity, own): (u64, u64),
+        part: Option<u64>,
+        sure: Counted,
+        around: &[u64],
+        seen: &mut Seen,
+    ) {
+        const COUNT: AttributeCount = AttributeCount::InGroup;
+        let first = around.first().copied();
+        let mut options: BTreeSet<Option<u64>> = around.iter().copied().map(Some).collect();
+        if options.is_empty() {
+            options.insert(None);
+        }
+        let of = match seen.properties.entry(own) {
+            Entry::Vacant(new) => {
+                match (around, sure) {
+                    (&[group], Counted::Read) => self.one(group, COUNT),
+                    (&[group], Counted::Lost) => self.lose(group, COUNT),
+                    (&[group, ref others @ ..], Counted::Read) => {
+                        self.one(group, COUNT);
+                        self.less(group, COUNT, entity);
+                        for &other in others {
+                            self.loosen(Some(other), COUNT, entity, 1);
+                        }
+                    }
+                    _ => {
+                        for &group in around {
+                            self.loosen(Some(group), COUNT, entity, 1);
+                        }
+                    }
+                }
+                new.insert(Member {
+                    part,
+                    sure,
+                    first,
+                    options,
+                })
+            }
+            // Of two associations of one property the file may count one, or both.
+            Entry::Occupied(earlier) => {
+                let of = earlier.into_mut();
+                for &group in around {
+                    self.loosen(Some(group), COUNT, entity, 1);
+                }
+                if let (1, Some(group), true) = (of.options.len(), of.first, of.options != options)
+                {
+                    match of.sure {
+                        Counted::Read => self.less(group, COUNT, entity),
+                        Counted::Lost => {
+                            if let Some(n) = self.lost.get_mut(&(group, COUNT)) {
+                                *n = n.saturating_sub(1);
+                            }
+                            self.loosen(Some(group), COUNT, entity, 1);
+                        }
+                        Counted::Perhaps => {}
+                    }
+                }
+                of.options.append(&mut options);
+                of
+            }
+        };
+        if let (Some(part), true) = (part, of.options.len() > 1) {
+            seen.tangled.entry(part).or_insert(entity);
+        }
+    }
+
+    /// The groups that property `own` may be in at `part`, each once: the one the reader takes
+    /// comes first.
+    fn around(
         &mut self,
         ex: &Exchange,
-        (entity, own, general): Association,
+        (own, general): (u64, Option<u64>),
         part: Option<u64>,
         groups: &Groups,
         seen: &mut Seen,
-        direct: bool,
-    ) -> Option<u64> {
-        let mut all = groups
-            .all(own, general)
-            .map(|group| groups.at(ex, group, own, part));
-        let first = all.next()?;
-        for other in all {
-            if seen.steps >= ex.len() {
-                (self.cut, self.cut_tangled) = (true, true);
-                break;
-            }
-            seen.steps += 1;
-            if other != first {
-                let two = [first, other].into_iter().filter(|_| direct);
-                for of in two.chain(part) {
-                    self.tangled.entry(of).or_insert(entity);
+    ) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut known = BTreeSet::new();
+        for group in groups.around(ex, own, general, part) {
+            if !out.is_empty() {
+                if seen.steps >= ex.len() {
+                    (self.cut, self.cut_members) = (true, true);
+                    break;
                 }
+                seen.steps += 1;
+            }
+            if known.insert(group) {
+                out.push(group);
             }
         }
-        Some(first)
+        out
     }
 
     /// The groups' definitions.
@@ -630,7 +740,6 @@ impl Attributes {
     /// the one found is no difference where attributes the file may count another way make up for
     /// it, unless the reader lost one of just that number.
     pub(super) fn judged(&self, of: u64, count: AttributeCount, stated: u64) -> Judged {
-        let grouped = matches!(count, AttributeCount::Groups | AttributeCount::InGroup);
         if count == AttributeCount::Groups && self.cut {
             return Judged::Skipped(Why::TooMany);
         }
@@ -639,30 +748,42 @@ impl Attributes {
         if stated == found {
             return differs;
         }
-        if count == AttributeCount::InGroup && self.cut_tangled {
+        if count == AttributeCount::InGroup && self.cut_members {
             return Judged::Skipped(Why::TooMany);
         }
-        if let (true, Some(&entity)) = (grouped, self.tangled.get(&of)) {
-            return Judged::Skipped(Why::Attribute { entity });
+        let anywhere = self.anywhere.get(&count).copied();
+        let anywhere = anywhere.filter(|_| count != AttributeCount::InGroup);
+        let anywhere = anywhere.unwrap_or_default();
+        let range = self.ranges.get(&of);
+        if let Some(range) = range.filter(|_| count == AttributeCount::Groups) {
+            let Some(range) = range else {
+                return Judged::Skipped(Why::TooMany);
+            };
+            let may = if stated < found {
+                stated >= range.least
+            } else {
+                !range.lost && stated <= range.most.saturating_add(anywhere.values)
+            };
+            let entity = range.entity;
+            return if may {
+                Judged::Skipped(Why::Attribute { entity })
+            } else {
+                differs
+            };
         }
+        let of = (of, count);
+        let lost = self.lost.get(&of).copied().unwrap_or(0);
         let loose = if stated < found {
-            let whole = self.whole.get(&of);
-            whole
-                .filter(|_| count == AttributeCount::Real)
-                .copied()
-                .unwrap_or_default()
-        } else if self.lost.contains(&(of, count)) {
+            // The file counts those the reader lost: they make up for some it counts elsewhere.
+            let mut fewer = self.fewer.get(&of).copied().unwrap_or_default();
+            fewer.values = fewer.values.saturating_sub(lost);
+            fewer
+        } else if lost > 0 {
             Loose::default()
         } else {
-            let anywhere = self.anywhere.get(&count);
-            let anywhere = anywhere.filter(|_| count != AttributeCount::InGroup);
-            let mut loose = self.more.get(&(of, count)).copied().unwrap_or_default();
-            if let Some(&Loose {
-                values,
-                first: Some(first),
-            }) = anywhere
-            {
-                loose.add(first, values);
+            let mut loose = self.more.get(&of).copied().unwrap_or_default();
+            if let Some(first) = anywhere.first {
+                loose.add(first, anywhere.values);
             }
             loose
         };

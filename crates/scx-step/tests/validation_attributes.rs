@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use scx_p21::Exchange;
@@ -1141,4 +1141,224 @@ fn shared_numbers_of_pmi_records_end() {
     }
     let answers = report(&exchange(&entities)).answers;
     assert_eq!(answers.last().unwrap().outcome, not(Why::TooMany));
+}
+
+/// Numbers of PMI go by the shape they are on: what the part's definition or a second shape of it
+/// states of the same representation is answered for itself, whichever comes first. The same shape
+/// with the same representation again is one statement.
+#[test]
+fn pmi_numbers_that_share_a_representation_are_each_answered() {
+    let first = property(
+        900,
+        "pmi validation property",
+        13,
+        &[("number of datums", "1.")],
+    );
+    let datums = Kind::Pmi(Count::Datums);
+    let part = On::Part(PART);
+    // The property #950 on `target`, whose representation is #901's, by the link `link`.
+    let answers = |link: u64, target: u64| {
+        let ex = exchange(&format!(
+            "{first}#14=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+             #46=PRODUCT_DEFINITION_SHAPE('','',#44);\n\
+             #950=PROPERTY_DEFINITION('pmi validation property','',#{target});\n\
+             #{link}=PROPERTY_DEFINITION_REPRESENTATION(#950,#901);\n"
+        ));
+        let mut answers: Vec<_> = report(&ex)
+            .answers
+            .into_iter()
+            .map(|a| (a.property, a.on, a.kind, a.outcome))
+            .collect();
+        answers.sort_by_key(|a| a.0);
+        answers
+    };
+    let own = (Some(900), part, datums, off(1, 0));
+    for link in [952, 899] {
+        for (target, on, outcome) in [
+            (12, part, not(Why::Unsupported)),
+            (14, part, off(1, 0)),
+            (44, On::Occurrence(44), not(Why::NotOfAPart)),
+            (46, On::Occurrence(44), not(Why::NotOfAPart)),
+        ] {
+            let other = (Some(950), on, datums, outcome);
+            assert_eq!(answers(link, target), [own, other], "#{target} by #{link}");
+        }
+        assert_eq!(answers(link, 13).len(), 1);
+    }
+}
+
+fn decomposes(id: u64, group: u64, member: u64) -> String {
+    format!("#{id}=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#{group},#{member});\n")
+}
+
+fn group(id: u64, n: u64) -> String {
+    let n = format!("{n}.");
+    property(id, "g", PART, &[("group user attributes", &n)])
+}
+
+fn groups_of_part(n: u64) -> String {
+    stated(PART, &[("user attribute groups", &format!("{n}."))])
+}
+
+/// One attribute in two groups gives each at most one attribute, and the part one group or two. A
+/// number past that is a difference, on either side.
+#[test]
+fn an_attribute_in_two_groups_explains_no_more_than_itself() {
+    let may = not(Why::Attribute { entity: 105 });
+    let answers = |[a, b, of_part]: [u64; 3]| {
+        let entities = text(100, PART)
+            + &group(200, a)
+            + &group(220, b)
+            + &decomposes(260, 200, 101)
+            + &decomposes(261, 220, 101)
+            + &groups_of_part(of_part);
+        let backwards: String = entities.lines().rev().flat_map(|l| [l, "\n"]).collect();
+        let of = |entities: &str| {
+            let mut groups = of_groups(entities);
+            groups.sort_by_key(|a| (a.0, a.1));
+            [groups[1].2, groups[2].2, groups[0].2]
+        };
+        assert_eq!(of(&entities), of(&backwards));
+        of(&entities)
+    };
+    let right = Outcome::Matches;
+    assert_eq!(answers([90, 90, 99]), [off(90, 1), off(90, 0), off(99, 1)]);
+    assert_eq!(answers([2, 2, 3]), [off(2, 1), off(2, 0), off(3, 1)]);
+    assert_eq!(answers([0, 1, 2]), [may; 3]);
+    assert_eq!(answers([1, 0, 1]), [right; 3]);
+    assert_eq!(answers([1, 1, 0]), [right, may, off(0, 1)]);
+}
+
+/// The reader takes one attribute of three, so two are lost. #110 is in the group of #100 alone and
+/// #120 in one of two others: the first group is short for certain, the others may be. The first
+/// may not have fewer either, and a group of a lost attribute alone is missing from the part.
+#[test]
+fn a_lost_attribute_is_a_difference_beside_one_in_two_groups() {
+    let limits = Limits {
+        attributes: 1,
+        ..Limits::default()
+    };
+    let answers = |entities: &str| {
+        let mut said = said(&within(&exchange(entities), &limits));
+        said.retain(|a| matches!(a.1, Of::Groups | Of::InGroup));
+        said.sort_by_key(|a| (a.0, a.1));
+        said.into_iter().map(|a| a.2).collect::<Vec<_>>()
+    };
+    let three = text(100, PART) + &text(110, PART) + &text(120, PART);
+    let shared = decomposes(262, 220, 121) + &decomposes(263, 240, 121);
+    let may = not(Why::Attribute { entity: 125 });
+    let numbers = group(200, 2) + &group(220, 1) + &group(240, 1) + &groups_of_part(3);
+    let both = decomposes(260, 200, 101) + &decomposes(261, 200, 111);
+    let entities = three.clone() + &numbers + &both + &shared;
+    assert_eq!(answers(&entities), [may, off(2, 1), may, may]);
+
+    // #110 in a group of its own: that one is lost for certain.
+    let apart = decomposes(260, 200, 101) + &decomposes(261, 280, 111);
+    let numbers = group(200, 1) + &group(280, 1) + &group(220, 0) + &groups_of_part(3);
+    let entities = three + &numbers + &group(240, 0) + &apart + &shared;
+    let right = Outcome::Matches;
+    assert_eq!(
+        answers(&entities),
+        [off(3, 1), right, right, right, off(1, 0)]
+    );
+}
+
+/// Whichever of some groups each attribute is in, or if it is in several, the part's number of
+/// groups is one that comes out: every such number passes, and one past the most differs. Checked
+/// against all ways there are, for some hundred small webs of groups, circles among them.
+#[test]
+fn every_number_of_groups_that_can_be_passes_and_none_past_them() {
+    let mut state = 7_u64;
+    let mut random = move |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % n
+    };
+    let (mut open, mut low, mut slack) = (0, 0, 0);
+    for _ in 0..150 {
+        // Nodes 0 to 2 are attributes, 3 to 7 groups; each has up to two groups it may be in.
+        let above: Vec<BTreeSet<usize>> = (0..8)
+            .map(|k: usize| {
+                let most = if k < 3 { 1 + random(2) } else { random(3) };
+                let ids = (0..most).map(|_| 3 + usize::try_from(random(5)).unwrap());
+                ids.filter(|&g| g != k).collect()
+            })
+            .collect();
+        // Every node picks one of its groups or all of them.
+        let ways: Vec<Vec<BTreeSet<usize>>> = above
+            .iter()
+            .map(|of| {
+                let mut ways: Vec<BTreeSet<usize>> = of.iter().map(|&g| [g].into()).collect();
+                if ways.len() != 1 {
+                    ways.push(of.clone());
+                }
+                ways
+            })
+            .collect();
+        let mut can = BTreeSet::new();
+        for mut way in 0..ways.iter().map(Vec::len).product::<usize>() {
+            let picked: Vec<&BTreeSet<usize>> = ways
+                .iter()
+                .map(|w| {
+                    let k = way % w.len();
+                    way /= w.len();
+                    &w[k]
+                })
+                .collect();
+            let mut groups = BTreeSet::new();
+            let mut next: Vec<usize> = picked[..3].iter().copied().flatten().copied().collect();
+            while let Some(g) = next.pop() {
+                if groups.insert(g) {
+                    next.extend(picked[g]);
+                }
+            }
+            can.insert(groups.len());
+        }
+        let id = |k: usize| 100 + 20 * u64::try_from(k).unwrap();
+        let mut entities = String::new();
+        for k in 0..3 {
+            entities += &text(id(k), PART);
+        }
+        for k in 3..8 {
+            entities += &property(id(k), "g", PART, &[]);
+        }
+        for (k, of) in above.iter().enumerate() {
+            let own = if k < 3 { id(k) + 1 } else { id(k) };
+            for (n, &g) in of.iter().enumerate() {
+                entities += &decomposes(500 + 10 * id(k) + u64::try_from(n).unwrap(), id(g), own);
+            }
+        }
+        let (least, most) = (*can.first().unwrap(), *can.last().unwrap());
+        for n in 0..8 {
+            let n_stated = u64::try_from(n).unwrap();
+            let ex = exchange(&(entities.clone() + &groups_of_part(n_stated)));
+            let answer = said(&report(&ex))[0].2;
+            let differs = matches!(answer, Outcome::Differs { .. });
+            if can.contains(&n) {
+                assert!(!differs, "{n} of {can:?}: {above:?}");
+            } else if n > most {
+                assert!(differs, "{n} of {can:?}: {above:?}");
+            } else if n < least {
+                low += 1;
+                slack += usize::from(!differs);
+            }
+            open += usize::from(matches!(answer, Outcome::NotChecked { .. }));
+        }
+    }
+    // The least is a bound and not always reached.
+    assert!(open > 100 && slack * 20 <= low, "{open} {slack} of {low}");
+}
+
+/// A group whose attributes the file does not name in a way that is read has a number that
+/// differs, and one that says it has none matches.
+#[test]
+fn a_group_without_an_attribute_that_is_read_is_answered() {
+    assert_eq!(
+        of_groups(&(group(200, 2) + &group(220, 0))),
+        [
+            (On::Group(200), Of::InGroup, off(2, 0)),
+            (On::Group(220), Of::InGroup, Outcome::Matches),
+        ]
+    );
 }

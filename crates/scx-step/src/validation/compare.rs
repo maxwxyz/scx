@@ -18,8 +18,9 @@ use super::outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 use super::pmi::{self, Records};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Sum,
-    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, judged, judged_box,
-    judged_of_part, properties, properties_that, scalar, shape_of, solid, totals,
+    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, is_occurrence, judged,
+    judged_box, judged_of_part, named, properties, properties_that, scalar, shape_of, solid,
+    totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -173,9 +174,10 @@ impl Family {
     ];
 }
 
-/// An item as something has it: of what, in which representation, whose context has the units
+/// An item as something has it: of what (and of which entity, where the answer goes by that), in
+/// which representation, whose context has the units
 /// of its points, and the item. What several properties have in common is answered for once.
-type Shared = (On, Option<u64>, u64);
+type Shared = (On, Option<u64>, Option<u64>, u64);
 
 /// The answers so far, and what they were made from.
 struct Comparison<'a> {
@@ -572,9 +574,10 @@ impl<'a> Comparison<'a> {
         Ok((Kind::Attributes(count), judged))
     }
 
-    /// What item `#item` of a property of part shape `#shape` says of its PMI.
-    fn pmi(&self, shape: Option<u64>, item: u64) -> Result<(Kind, Judged), Unread<'a>> {
+    /// What item `#item` of a property of `#shape`, that of `on`, says of its PMI.
+    fn pmi(&self, on: On, shape: Option<u64>, item: u64) -> Result<(Kind, Judged), Unread<'a>> {
         let (count, n) = pmi::stated(self.ex, item)?;
+        let shape = shape.filter(|_| matches!(on, On::Part(_)));
         let judged = match (&self.pmi, shape) {
             (None, _) => Judged::Skipped(Why::NoPmi),
             (Some(records), Some(shape)) => records.judged(self.ex, shape, count, n),
@@ -584,33 +587,54 @@ impl<'a> Comparison<'a> {
     }
 
     /// The answers for how many attributes the file says each of its groups has, where that is
-    /// stated of the group's own definition.
+    /// stated of the group's own definition. One that has no attribute the reader finds is a group
+    /// by that number alone.
     fn groups(&mut self, walk: &mut Walk) {
+        let kind = Kind::Attributes(AttributeCount::InGroup);
+        // Anything else there is a value of the group, and none of its attributes'.
+        let of_group = |ex, item| match attributes::stated(ex, item) {
+            Ok((AttributeCount::InGroup, _)) => true,
+            Err(Unread::Value(k)) => k == kind,
+            _ => false,
+        };
+        let numbers: BTreeSet<u64> = self
+            .ex
+            .instances()
+            .map(|(id, _)| id)
+            .filter(|&id| of_group(self.ex, id))
+            .collect();
+        if numbers.is_empty() {
+            return;
+        }
+        // Most representations have none: each is looked through once.
+        let mut lists: BTreeMap<Option<u64>, Vec<u64>> = BTreeMap::new();
         let heads = self.attributes.heads();
-        let of_groups = properties_that(self.ex, |id, _| heads.contains(&id));
+        let of_groups = properties_that(self.ex, |id, p| {
+            heads.contains(&id) || !named(p.first(), attributes::NAME)
+        });
         let mut seen = BTreeSet::new();
         for property in &of_groups {
-            for item in property.items.unwrap_or(&[]) {
+            let list = lists.entry(property.representation).or_insert_with(|| {
+                let items = property.items.unwrap_or(&[]).iter();
+                let items = items.filter_map(Param::as_ref_id);
+                items.filter(|item| numbers.contains(item)).collect()
+            });
+            for &item in &*list {
                 if !walk.step() {
                     return;
                 }
-                let Some(item) = item.as_ref_id() else {
+                if !seen.insert((property.id, item)) {
                     continue;
-                };
-                // Anything else there is a value of the group, and none of its attributes'.
-                let kind = Kind::Attributes(AttributeCount::InGroup);
+                }
                 let on = On::Group(property.id);
                 let outcome: Said = match self.attributes(on, item) {
-                    Ok((k, judged)) if k == kind => judged.into(),
-                    Err(Unread::Value(k)) if k == kind => Outcome::NotChecked {
+                    Ok((_, judged)) => judged.into(),
+                    Err(_) => Outcome::NotChecked {
                         why: Why::Unreadable { entity: item },
                     }
                     .into(),
-                    _ => continue,
                 };
-                if seen.insert((property.id, item)) {
-                    self.answer(on, kind, Some((property, Some(item))), outcome);
-                }
+                self.answer(on, kind, Some((property, Some(item))), outcome);
             }
         }
     }
@@ -637,11 +661,13 @@ impl<'a> Comparison<'a> {
         let of = |of| match family {
             Family::Assembly | Family::Pmi if is_definition(self.ex, of) => Some(On::Part(of)),
             Family::Attributes => attributes::on(self.ex, of),
+            Family::Pmi if is_occurrence(self.ex, of) => Some(On::Occurrence(of)),
             _ => shape_of(self.ex, of),
         };
         let on = property.of.and_then(of).unwrap_or(On::Other(property.of));
         // What a file states of a single PMI record is `crate::pmi::elements`'.
-        let of_a_record = |of| self.ex.get(of).is_some() && !matches!(on, On::Part(_));
+        let of_a_record =
+            |of| self.ex.get(of).is_some() && !matches!(on, On::Part(_) | On::Occurrence(_));
         if family == Family::Pmi && property.of.is_some_and(of_a_record) {
             return;
         }
@@ -670,6 +696,8 @@ impl<'a> Comparison<'a> {
             Family::Mesh => (&Kind::TESSELLATED, Kind::MeshBox),
             _ => (&Kind::GEOMETRIC, Kind::BoundingBox),
         };
+        // PMI is counted by the shape it is on: a part can have several, and its definition none.
+        let target = property.of.filter(|_| family == Family::Pmi);
         let mut all_refer = true;
         for item in items {
             if !walk.step() {
@@ -683,13 +711,13 @@ impl<'a> Comparison<'a> {
                 all_refer = false;
                 continue;
             };
-            if !seen.insert((on, property.representation, item)) {
+            if !seen.insert((on, target, property.representation, item)) {
                 continue;
             }
             let read = match family {
                 Family::Assembly => self.structural(on, property, item),
                 Family::Attributes => self.attributes(on, item),
-                Family::Pmi => self.pmi(property.of, item),
+                Family::Pmi => self.pmi(on, property.of, item),
                 Family::Geometry | Family::Mesh => {
                     match figure(self.ex, item, property.length, kinds, &mut self.scales) {
                         Ok((kind, Value::Point(corner))) if kind.is_box() => {

@@ -55,6 +55,7 @@ use crate::units::scaled;
 mod assembly;
 mod attributes;
 mod compare;
+mod group_range;
 mod items;
 mod limits;
 mod meshes;
