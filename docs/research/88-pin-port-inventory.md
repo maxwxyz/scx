@@ -168612,3 +168612,18 @@ sampled: none. retries: none. slow-downs: one more reading of a turned net for e
 - Cost, whole test files in instructions, with PF9032's first form on top: eight that march or round nets moved by 0.02 % at most
   (before the narrow pieces and the limits were added).
 - sampled: no new site. retries: none. splits: none.
+### PF9358 as built (12-26), PR #565
+
+A chamfer or round along a slot's rim whose legs run beside smooth edges into rounded corners, with the flat strip left between narrower than the blend. Three causes, all in scx-blend: `overflow.rs` took a side that ends on an end face at one end and is rolled over by the next link at the other for a strip (`SliverEnds::Strip` now, from the topology); `trace.rs` read the asked sizes on the faces rolled onto; and a march out of an open end across a sharp edge ended both rails at the first exit (`AfterExit`, read from the edge crossed).
+
+**Pin** (d917cbe37f): refuses these shapes ("larger than the faces beside its edges allow"), so this is beyond it.
+
+**Size table**, against an integral over the front view written apart from the tests' own (rounds: what no ball inside the solid covers; chamfers: the chord between the set-backs, the front one run along the section): 1,460 cases, strips 0.02 to 2.5, legs leaning by -0.05 to 0.05, corners rounded out and in, slots open at the foot, closed and bent, through and blind, planes and nets, turned, Prove and Sample, `KeepEdges` and `RollPast`.
+- Head builds 352 that main refuses; the 325 whose rim is picked whole take the integral's volume to 5e-6 of it, and the 27 picked on one side were not compared with it.
+- What main builds, head builds the same. No refusal became a wrong body.
+- One new body (strip 0.2, leaning by 0.01, turned, round of 0.5, Prove) has one face pair the full check leaves undecided.
+- Still refused: bent slots whose wide leg runs on to a narrow one, closed slots, and a smooth edge that runs on past the leg's end face.
+
+The edge rolled over is smooth, so it is none that `KeepEdges` keeps and nothing is said, as for the strips and slivers main builds.
+
+`sampled:` no new site. `retries:` none. `slow-downs:` one edge lookup where a rail measured over the face it rolled off leaves toward an open end; not measured alone.
