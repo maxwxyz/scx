@@ -377,6 +377,7 @@ impl Pair<'_> {
             s: self.s,
             dom: [None; 2],
             tol: self.tol,
+            fin: self.fin,
         };
         let Some((st, ..)) =
             Rate::along(cur, t).and_then(|lead| free.stepped(cur, &lead, t, h, |st| st.tangent(t)))
@@ -789,8 +790,9 @@ impl Pair<'_> {
     /// `b`'s own place. Two lines or more, or a motion not enclosed, always count.
     ///
     /// The step is at the cut of a net that repeats, whose end rows need not be equal
-    /// ([`NurbsSurface::cut_gap`]), and at a knot past full multiplicity, where no bound of it is
-    /// known: no partial has it in it. An end of the run that stands on such a line reads the row
+    /// ([`NurbsSurface::cut_gap`]: over the other parameter's domain; past an open end of that,
+    /// where the net is its end piece carried on and the rows part further, no bound is known), and
+    /// at a knot past full multiplicity, where none is either: no partial has it in it. An end of the run that stands on such a line reads the row
     /// above it, so a run that comes to it from below takes the step though it crosses nothing, and
     /// that line counts too, where the step is more than a place is found to.
     ///
@@ -812,7 +814,10 @@ impl Pair<'_> {
             let over = [(a.x, b.x), (a.y, b.y)].map(|(a, b)| Ivl::new(a.min(b), a.max(b)));
             // one reading for both axes, made where one asks it
             let mut speeds: Option<Option<[f64; 2]>> = None;
-            for (axis, a, b) in [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)] {
+            for (axis, across, a, b) in [
+                (ParamAxis::U, ParamAxis::V, a.x, b.x),
+                (ParamAxis::V, ParamAxis::U, a.y, b.y),
+            ] {
                 let Some(lines) = lines_within(net, axis, (a.min(b), a.max(b))) else {
                     return Ok(None);
                 };
@@ -822,6 +827,8 @@ impl Pair<'_> {
                 let (mut met, mut step) = (lines.crossed, 0.0);
                 for (line, cut) in lines.stepped {
                     let gap = cut.then(|| net.cut_gap(axis)).flatten();
+                    // rows equal to the bit go on alike past an end; others part as they go on
+                    let gap = gap.filter(|gap| *gap == 0.0 || !past_end(net, across, over));
                     let gap = gap.unwrap_or(f64::INFINITY);
                     if met.contains(&line) {
                         step = gap;
@@ -866,7 +873,9 @@ impl Pair<'_> {
     /// branches close in on the end on either side of one line, as `y = x^2` and `y = -x^2`, the
     /// tangent alone comes down midway between them. A step across a net's knots must find the cut
     /// on each piece between them too, at its middle, and at each line: it may end on one side of
-    /// a knot line and another start on the other.
+    /// a knot line and another start on the other. Those are samples: a cut found on each side of a
+    /// line does not show that the two are one, least of all where the net takes a step there
+    /// ([`Lines::stepped`]), which the walk does not refuse by its size.
     ///
     /// Where the surfaces no longer resolve a direction before that, its last three places are
     /// asked, by how far their tangents pass the end. A cut that ends there in contact of any order
@@ -1190,6 +1199,16 @@ const MOST_LINES: usize = 256;
 /// ([`RootLimits::DEFAULT`]), so on a wider piece the places read are where they are meant to
 /// within a hundredth of its width.
 const NARROW: f64 = 1.0 / (1_u64 << 36) as f64;
+
+/// Whether the range `over`, in both parameters, runs past an open end of `net` along `axis`.
+fn past_end(net: &NurbsSurface<3>, axis: ParamAxis, [u, v]: [Ivl; 2]) -> bool {
+    let (d0, d1) = net.knot_vector(axis).ends();
+    let on = match axis {
+        ParamAxis::U => u,
+        ParamAxis::V => v,
+    };
+    net.period(axis).is_none() && !(on.lo >= d0 && on.hi <= d1)
+}
 
 /// A net's lines along one parameter over a range of it ([`lines_within`]).
 struct Lines {
@@ -6108,8 +6127,8 @@ mod tests {
     /// long it ended on the straight part: either way the bow was passed over. From the bow's end
     /// of the shorter cut no step over 5e-9 fits, so at that tolerance the march refuses.
     ///
-    /// Not held here: the longer cut marched from its straight end. The steps grow there to an
-    /// eighth of the cut, and the last lands past the bow whatever the first was.
+    /// The longer cut marched from its straight end, where the last step would land past the bow
+    /// whatever the first was, is row `PF8995`'s (`a_step_does_not_pass_over_a_bow_between_two_knots`).
     #[test]
     fn a_first_step_does_not_pass_over_a_bow_beside_its_end() {
         for (l, q, tol, back) in [
@@ -6777,6 +6796,55 @@ mod tests {
                             usize::from(step && over),
                             "{gap} {cut} {a} {b}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review 1316N: the last row of a net that repeats is `2e-8` off its first at the end of a
+    /// piece `1e-8` long, and `1e-7` past that end, where the piece is carried on, eleven times that.
+    /// A run over the cut there takes a step [`NurbsSurface::cut_gap`] does not count; inside the
+    /// domain it does. With the rows equal nothing parts. The same with the parameters exchanged.
+    #[test]
+    fn a_step_at_a_cut_is_not_bounded_past_an_open_end() {
+        for gap in [2e-8, 0.0] {
+            let v = [0.0, 0.99999999, 1.0];
+            let rows = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+            let points = rows
+                .iter()
+                .enumerate()
+                .flat_map(|(i, [x, y])| {
+                    let last = if i == 4 { gap } else { 0.0 };
+                    [(v[0], 0.0), (v[1], 0.0), (v[2], last)].map(|(z, off)| [1e6 + x, y + off, z])
+                })
+                .collect();
+            let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let kv = KnotVector::new(1, [&v[..1], &v[..], &v[2..]].concat()).unwrap();
+            let ring = NurbsSurface::new(ku, kv, Net::new(5, 3, points).unwrap(), None).unwrap();
+            let ring = ring.with_period(ParamAxis::U).unwrap();
+            for (net, swapped) in [(ring.clone(), false), (ring.swapped(), true)] {
+                let ring = Surface::Nurbs(Arc::new(net));
+                let pair = Pair {
+                    s: [&ring, &ring],
+                    dom: [None, None],
+                    tol: 5e-6,
+                    fin: None,
+                };
+                for (a, b, over) in [
+                    (-1e-9, 1e-9, true),
+                    (1e-9, -1e-9, true),
+                    (-1e-9, 0.0, true),
+                    (0.0, -1e-9, true),
+                    (0.0, 1e-9, false),
+                    (1e-9, 0.0, false),
+                ] {
+                    for (v, past) in [(0.5, false), (1.0, false), (1.0000001, true)] {
+                        let at = |u: f64| if swapped { [v, u] } else { [u, v] };
+                        let run = [a, b].map(|u| [Point2::new(at(u)[0], at(u)[1]); 2]);
+                        let lines = lines_of(&pair, run, 0.0).unwrap();
+                        let count = usize::from(gap > 0.0 && past && over);
+                        assert_eq!(lines.len(), count, "{gap} {swapped} {a} {b} {v}");
                     }
                 }
             }

@@ -167947,12 +167947,14 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
     kink of 1e-5), so the far end alone lost right bodies there. An estimate, at the slope the fin starts with; the fin may
     also stop at the span read, before the cut is back.
 - A step across a net's knots must find the cut on each piece between them, at its middle, and at each line, its feet on the
-  piece meant: a strip narrower than the step, or one raised row (review 1313F), is not passed over. These are samples, no proof
-  that the cut is one between them.
+  piece meant: a strip narrower than the step, or one raised row (review 1313F), is not passed over. These are samples: a cut
+  found on each side of a line does not certify that it runs on across it, and where the net jumps there (a repeating net's cut) the
+  size of the jump is not asked on a step. In the last stretch, where the end is foretold, any counted line is a no.
 - A knot line counts for nothing only where it is the one line met along its axis and the run stands off it, by the most the
   surface moves along that axis over the pieces met (enclosed), by no more than a place is found to (a hundredth of the tolerance)
   at both ends, or a ten thousandth at the end itself. The step a net that repeats takes at its cut is added (`cut_gap`; review
-  1314P), and a run that comes to stand on such a cut takes it too. The pieces read and the places asked at lines are the march's
+  1314P), and a run that comes to stand on such a cut takes it too. That bound is over the other parameter's domain: past an open end
+  of it the cut always counts, unless the end rows are equal to the bit (review 1316N). The pieces read and the places asked at lines are the march's
   work: charged to its budget, its stop polled.
 - Tests (`rib_march`): `a_close_does_not_join_two_branches` (a crossing on another line, and a touch on two others,
   `z = 200 x (x - 1e-4) y`; both ways along), `a_close_joins_its_own_branch`,
