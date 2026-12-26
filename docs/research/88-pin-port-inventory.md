@@ -49081,14 +49081,14 @@ sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs:
 sampled: none. retries: none. slow-downs: none new (slice 1's +7.1% on crossings_on_a_procedural_face stands; its `// perf:` comment now sits at `space_meets`). solidcore bugs: none. pin-shape: none.
 ## boolean47 port slice 1 as built (PF1654, 12-06): a rim grazing a block side a hair inside its tangent, bridged to the corner
 
-**Cases.** scx-boolean `tangent_block`: the union of the cylinder r 12.5 (height 50) and the block 50 x (25 - d) x 25 standing `d` inside the cylinder\x27s tangent plane y = -12.5 (the pin\x27s #20421 rig, `a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane`). Main refused `Defect(LooseSpan{operand 0, edge 0})` at d = 9e-6, 9.9e-6 and 1e-5 and built every other standoff tried (0 to 1e-4 and -1e-7 to -1e-4).
+**Cases.** scx-boolean `tangent_block`: the union of the cylinder r 12.5 (height 50) and the block 50 x (25 - d) x 25 standing `d` inside the cylinder's tangent plane y = -12.5 (the pin's #20421 rig, `a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane`). Main refused `Defect(LooseSpan{operand 0, edge 0})` at d = 9e-6, 9.9e-6 and 1e-5 and built every other standoff tried (0 to 1e-4 and -1e-7 to -1e-4).
 
-**Cause.** The cylinder\x27s bottom rim lies on the block\x27s bottom face from the tangent corner round to where it crosses the side\x27s bottom edge y = -(12.5 - d) at x = sqrt(25 d) (0.015 mm at 9e-6), a grazing crossing. Stage 2\x27s window opens there, a hair past the block\x27s corner (0, -(12.5 - d)), which the merge holds on the rim (within reach). `bridged` carries such an open end to the corner when the gap stays within the reach of the side\x27s edge: `conic_off_line` reads it exactly, but gave up when a foot fell before the segment\x27s start, and `cos(3 pi / 2)` puts the corner\x27s foot 2.3e-15 before it. The fallback, the ends\x27 distance plus the gap\x27s sagitta, read d + 2.25e-6, past the reach from 9e-6 on; the gap\x27s true greatest distance from the edge is d.
+**Cause.** The cylinder's bottom rim lies on the block's bottom face from the tangent corner round to where it crosses the side's bottom edge y = -(12.5 - d) at x = sqrt(25 d) (0.015 mm at 9e-6), a grazing crossing. Stage 2's window opens there, a hair past the block's corner (0, -(12.5 - d)), which the merge holds on the rim (within reach). `bridged` carries such an open end to the corner when the gap stays within the reach of the side's edge: `conic_off_line` reads it exactly, but gave up when a foot fell before the segment's start, and `cos(3 pi / 2)` puts the corner's foot 2.3e-15 before it. The fallback, the ends' distance plus the gap's sagitta, read d + 2.25e-6, past the reach from 9e-6 on; the gap's true greatest distance from the edge is d.
 
-**Built.** `conic_off_line` bounds the distance from the segment, not the line: a foot past an end by `e` adds `e` in quadrature (`sqrt(r^2 + e^2)`, exact for that point). `bridged` takes the smaller of that bound and the sagitta bound (both bound the gap). Closed forms, nothing sampled; no tolerance change; no retry. No pin function is ported (scx\x27s own stage-3 bridge); the pin builds these unions (its own joins are the difftest `fillets_pin_tests` cases).
+**Built.** `conic_off_line` bounds the distance from the segment, not the line: a foot past an end by `e` adds `e` in quadrature (`sqrt(r^2 + e^2)`, exact for that point). `bridged` takes the smaller of that bound and the sagitta bound (both bound the gap). Closed forms, nothing sampled; no tolerance change; no retry. No pin function is ported (scx's own stage-3 bridge); the pin builds these unions (its own joins are the difftest `fillets_pin_tests` cases).
 
-- Tests: scx-boolean `tangent_block::a_block_a_hair_off_a_cylinders_tangent_plane_joins_it` (18 standoffs, both sides of the reach, each class Solid at the closed form `pi R^2 H + L (2R - d) T - (pi R^2 / 2 - segment / 2) T` within 1e-9); scx-blend `hair_off_end` gains its 9e-6 and 1e-5 rows (the round builds at the pin\x27s closed form). None removed. t_rig (whole, server lane): passes, identical to rig_count.txt.
-- Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
+- Tests: scx-boolean `tangent_block::a_block_a_hair_off_a_cylinders_tangent_plane_joins_it` (18 standoffs, both sides of the reach, each class Solid at the closed form `pi R^2 H + L (2R - d) T - (pi R^2 / 2 - segment / 2) T` within 1e-9); scx-blend `hair_off_end` gains its 9e-6 and 1e-5 rows (the round builds at the pin's closed form). None removed. t_rig (whole, server lane): passes, identical to rig_count.txt.
+- Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex's end face is the 1.1e-5 sliver of the block's x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
 - sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
 
 ## PF1598 blend-split-e2 port slice 2 as built (12-06): a rail stopped on its own face past the end
@@ -167941,3 +167941,63 @@ there since PF7705. The solid was right. Three causes, one after the other:
 - Tests: scx-blend `split_seam::a_chamfer_the_seam_meets_beside_its_corner_is_one`, `split_seam::a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one`,
   `seam_at_joint::a_rim_chamfer_under_a_ridge_goes_on_past_the_sides_cut`; `trace::tests::a_rim_bends_as_one_over_a_seam_only_where_the_wall_s_curvature_runs_on`,
   `geom::groups::tests::at_a_corner_only_the_seam_s_trace_takes_a_held_chamfer_s_place`; the lab's `chamfer_2_76_ring_seam_69_nurbs` without its waiver.
+## PF7022 as built (2026-12-24): two chamfers at one level, in a thin lens
+
+Two parallel rods sunk a hair into each other, both chamfered at one level. The lens of their walls closes on the two chamfers. With 45 degree
+chamfers and a depth `d` it closes `d / 2` past the rims, and its curve is at most `d / sqrt 2` from either rim.
+
+Body by body, 2,160 operations (45 degree, flat and steep chamfers, depths 1e-5 to 1e-3, seams across the lens, both orders):
+
+| | main (with PF7236) | now |
+|---|---|---|
+| right in volume, valid, nothing found | 1,066 | 2,160 |
+| of them Full clean | 1,050 | 1,924 |
+| wrong volume, invalid or flagged | 218 | 0 |
+| no body | 876 | 0 |
+| right on main and not now, or clean and not now | | 0 |
+
+
+- **The walls' one decision holds past both rims** (`OwnCrossings::closing`, `closes_past`): the two chamfers cross in one curve from line to line,
+  on the far side of both rims all the way. The walk round a face reads the side of a rim and that curve from there, not from their
+  directions at a vertex the merge made of two places.
+- **Two chamfers' own edges by one crossing** (`meets_past_both`, `Contact::closing`). Where the two seams face each other, each edge crosses
+  the other chamfer within the resolution of the other's corner. The corners are apart from the walls, so no vertex test answered and the crossing
+  was lost: the curve was not cut and the walk did not close (`pcurve_loop_winds`, 60 bodies, 6 of them right on main). It is one place; where
+  the corners themselves are farther apart than the resolution, the place is on the curve and records both.
+- **A lens with a chain on one side** (`build::lens::chain_lens`). A chamfer's face between its rim and the curve is thinner than the resolution
+  where the lens is thin. It was collapsed only as two edges; where the other chamfer's edge cuts the curve, one side is a chain, and the
+  check found it (`EdgeAlongChain`, 200 bodies). Same test, the chain kept. The lens ends on the curve, the part named as taken out.
+  This holds for any face of a result, not only at a chamfer. The bar is each pair's own: the one edge and an edge of the chain by the
+  wider of their two reaches, a corner of the chain by the narrower of those either side of it, so one loose edge lends nothing to the
+  rest. The one edge is cut at the chain's corners and each part made one with the edge beside it: every edge and corner of the
+  chain has it in its history and takes on a mark it carried, and a `ChainedLensDropped` warning for each edge names the two.
+- **The check** (`scx_check::loops`, `stored`): a run of one edge beside another is told from a contact by how much more the gap opens than
+  the coordinates' rounding. That rounding was bounded for lines, circles, ellipses and NURBS curves only; two chamfers cross in a
+  hyperbola, and 7 clean bodies became undecided. Hyperbolas and parabolas have the bound now.
+- **Left open**: 236 of the 2,160 are right and undecided: common parts and differences 1e-5 deep, where two edges stand exactly the resolution apart,
+  and thin common parts whose rim and curve, or whose two walls at the rim, the check cannot tell apart. None was clean on main.
+- **Tests.** `seam_in_lens::two_chamfers_at_one_level_close_the_lens_on_each_other`, a row for each way the edges meet the curve, with closed-form volumes;
+  `lens_chain`, thin faces of an operand, with loose edges, marks and history;
+  scx-check `loops_cross::a_touch_is_no_overlap_wherever_an_open_conic_is_split`.
+- **Cost** (instructions, the operation alone, release, against the same tree without PF7022). 64 pins across the walls of a plate's 64 holes, no lens:
+  the union 345.0 M to 346.1 M (+0.3 %), the difference 429.1 M to 430.6 M (+0.4 %); under Sample 619.4 M to 620.1 M and 694.7 M to 696.3 M.
+  Pins clear of the holes, less the plate: 139.15 M to 139.18 M. Two crossed bores: 789.2 M to 787.5 M. Two 45 degree chamfers sunk 1.2e-5, the
+  closing case: 38.0 M, 39.8 M under Sample; without PF7022 it ends in a defect after 41.0 M and 27.6 M. The pin was not measured.
+- sampled: none. retries: none. No pin function was ported.
+
+## PF7907 as built (2026-12-24): the lost bodies of two flat chamfers sunk about 2e-5 are tested
+
+- **Case.** Two rods of radius 5 sunk `2e-5` into each other, each with a cone from 5 to 2 over 0.3 from one level, one seam in the lens's
+  middle. PF7023 with PF7302 (`ccb06d644d`) had all 12 operations refused as `SpreadPastCoincidence`; its parent builds them. At
+  `2.01e-5` the same 12, at `2.02e-5` six as `ShorterThanResolution`.
+- **Cause.** The seam goes up its cone from a corner `2e-6` under the other cone and crosses it `1.005e-5` on, then passes the other rim as far
+  on again. `contact::on_face` now adds that crossing as a hit of its own, told from the corner by its place on the edge. Stage 3 joins
+  contacts by the midpoints of their members, `0.99e-5` apart here, so the crossing chained the corner to the rim, `2.01e-5` from it.
+- **Cure.** PF7022's: the lens closes on the two cones there. This row adds no code. Dropping a crossing whose midpoint is the corner's cured 24 of
+  the 30 alone and changed no result on top of PF7022.
+- **Counts**, flat chamfers, 13 depths from `1.5e-5` to `6e-5`, 1,248 operations, Prove: with PF7022 all have the right volume and nothing found by the Full
+  check, 28 undecided.
+- The same merge flagged 8 unions of a steep chamfer (5 to 4.5 over 2, sunk `1.2e-5`) with a plain rod ending where the lens closes or a tenth past
+  (`VertexNotManifold`), by another way. With PF7021 and PF7022 they are clean.
+- Tests: `sunk_chamfers`, seven depths from `1.9e-5` to `2.1e-5`, six operations, two lengths, Prove and Sample: closed-form volumes, Full clean.
+- sampled: none. retries: none. slow-downs: none.
