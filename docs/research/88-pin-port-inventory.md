@@ -156527,8 +156527,14 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
   round rolled past by default; the wider ones ask for `RollPast` now, their sizes unchanged.
 - A side past the edge's end that turns out from it by up to 10 degrees does not end the kept round (row PF9250, 12-25): it ends square at the vertex, on
   planes and nets. Since this row a net side there was read as an end wall and the round cut on its plane: on an edge 10 long and a top 10 wide, 11 took 37.77 at 5
-  degrees and 67.80 at 10, for 254.9616, the check clean. On planes the strip was put before the side in place of behind it, and refused (`KeptEdge`). Turned in, or in line, is as it was. A side whose normal is not read at the
-  vertex is told by its two edges there and the outward side of the face beside them; where neither shows its turn the round kept is refused (`SideUnread`).
+  degrees and 67.80 at 10, for 254.9616, the check clean. On planes the strip was put before the side in place of behind it, and refused (`KeptEdge`).
+- So does one that turns in by up to 10 degrees, or goes on in line, straight or as an arc (row PF9187, 12-26; Brett D166), and no reading of the side is needed. Beside a straight side
+  turned in 5.7 degrees the kept round went on over it on its plane, the check clean and nothing said: on a top 10 wide, 11 took 370.949667 for 254.961634. Past an arc no plane was read, so the round
+  rolled past the far edge and said so. It reached down to 10.00002 since PF8630 (311.500871 for 214.602695), which keeps the far edge a hair past the width; before that a round was kept from
+  about 10.014 on, where the ball passes the edge by the tolerance. Asked to roll past, nothing changes.
+  - pin (solidcore 0.68, in SolidCraft): 218.865662 at 10.1, 254.961634 at 11, 291.126814 at 12, the same kept bodies; it refuses 10.00002 and 10.001.
+  - Tests: scx-blend `kept_far_edge::a_kept_round_ends_square_beside_a_straight_side_turned_in`, and beside an arc; `net_walls_sized` held 393.05 beside a side turned in as right.
+  - sampled: none new. retries: none. slow-downs: none (it reads less).
 
 
 ## PF7889 as built, first landing (2026-12-24): a pole a face passes twice is one pole

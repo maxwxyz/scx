@@ -1361,12 +1361,12 @@ fn two_feet_on_a_crowded_lip_leave_each_other_no_room() {
     }
 }
 
-/// A plate whose picked edge ends on an arc turned in by 0 or 5 degrees, its top 10 wide: no plane is
-/// read at that end, so a kept round wider than the top rolls past the top's far edge there, and
-/// says so on exact faces as on nets (it said so on nets alone). The body is the one rolling past
-/// builds, which asks for no edge to be kept and says nothing.
+/// A plate whose picked edge ends on an arc turned in by 0 or 5 degrees, its top 10 wide: a kept round wider
+/// than the top ends square at the edge's end (Brett D166), so it keeps the top's far edge there as anywhere,
+/// on exact faces as on nets, and has nothing to say: it takes the kept section times the edge's 10. (It
+/// rolled past the far edge there, as no plane is read at that end.)
 #[test]
-fn a_round_that_ends_on_an_arc_says_it_rolled_past_on_exact_faces_too() {
+fn a_kept_round_that_ends_on_an_arc_keeps_its_far_edge_on_exact_faces_and_nets() {
     let mut cases = Cases::default();
     for turned in [0.0_f64, 5.0] {
         let (t, back) = (turned.to_radians(), 15.885_280_65);
@@ -1384,22 +1384,48 @@ fn a_round_that_ends_on_an_arc_says_it_rolled_past_on_exact_faces_too() {
         let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
         for (on, b) in [("exact", &exact), ("nets", &nets)] {
             let e = edge_at(b, [0.0, 5.0, 20.0]);
-            for r in [10.1, 11.0, 15.0] {
-                let made = |edge_overflow| {
-                    let opts = BlendOptions {
-                        edge_overflow,
-                        ..BlendOptions::default()
-                    };
-                    blended(b, e, Size::Radius(mm(r)), &opts)
-                };
+            for r in [10.1_f64, 11.0, 15.0] {
                 let what = format!("in {turned}, {on}, round {r}");
-                let (past, said) = made(EdgeOverflow::RollPast).unwrap();
-                assert_eq!(said, [], "{what}, rolled past");
-                let took = vol(b) - vol(&past);
-                let kept = made(EdgeOverflow::KeepEdges);
-                cases.took(&what, b, kept, took, &[NotHonoured::EdgeRolledPast]);
+                let kept = blended(b, e, Size::Radius(mm(r)), &keeping());
+                cases.took(&what, b, kept, 10.0 * kept_section(r), &[]);
             }
         }
     }
     cases.done();
+}
+
+/// Row `PF9187`: beside a side turned in by up to 10 degrees past the picked edge's end, a round wider than
+/// the top 10 wide, or than the wall 10 high, keeps that face's far edge and ends square, from a hair past
+/// the width on: the kept section times the edge's 10. It went on over the side with nothing said, 311.500871
+/// at 10.00002 for 214.602695 and 370.949667 at 11 for 254.961634.
+#[test]
+fn a_kept_round_ends_square_beside_a_straight_side_turned_in() {
+    let mut cases = Cases::default();
+    for (w, h) in [(10.0, 20.0), (20.0, 10.0)] {
+        for turned in [0.5_f64, 5.71, 9.9] {
+            let far = [5.0 * fmath::tan(turned.to_radians()), 15.0];
+            let outer = polygon(&[[0.0, 0.0], [w, 0.0], [w, 15.0], far, [0.0, 10.0]]);
+            let exact = extrude_xy(outer, Vec::new(), 0.0, h);
+            let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+            for (on, b) in [("exact", &exact), ("nets", &nets)] {
+                let e = edge_at(b, [0.0, 5.0, h]);
+                for r in [10.00002_f64, 10.001, 10.1, 11.0, 14.0] {
+                    let what = format!("{w} by {h}, in {turned}, {on}, round {r}");
+                    let kept = blended(b, e, Size::Radius(mm(r)), &keeping());
+                    cases.took(&what, b, kept, 10.0 * kept_section(r), &[]);
+                }
+            }
+        }
+    }
+    cases.done();
+}
+
+/// The section a round of `r` wider than a face 10 wide takes, kept on that face's far edge: the ball
+/// stands on the other face and on that edge, its centre `off` past it. That is the centre's height
+/// over the 10 of the face less the area under the arc.
+fn kept_section(r: f64) -> f64 {
+    let off = r - 10.0;
+    let level = (r * r - off * off).sqrt();
+    let under = 0.5 * (r * r * (core::f64::consts::FRAC_PI_2 - fmath::asin(off / r)) - off * level);
+    10.0 * level - under
 }
