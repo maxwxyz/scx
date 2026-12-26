@@ -167662,7 +167662,7 @@ Not a port: scx's own, by maxwxyz, on PF8559.
 - **For the walks and the links to documents, a record many others refer to has its names read once** (`Kinds::traits`; what representations list by itself is PF9528, below): each reference to one outside the group read them again, an unknown name of any length or a record of up to 64 types (t2 1310A). `a_shared_record_is_classified_once` counts it. 100,000 records on one of 20,000 letters: 1,065M instructions, 8,385M before; 100,000 tessellated sets on it: 1,263M, 11,824M before and 11,731M on main.
 - An entity name of more than 100 letters is shortened in the warning's text, with its length and the first record; `ImportWarning::Unused::what` has it in full, and two such names stay two entries.
 - `PRESENTATION_STYLE_BY_CONTEXT` is in "textures and other styles": its colour is read, but as the item's for every context, so where it applies is lost.
-- **The names (D154).** Provenance: ISO's list of short names (`short_names.rs`), and the author's list of the four editions, compared with the published schemas. The full list stands in `crates/scx-p21/src/short_names.rs`, `crates/scx-step/tests/data/ap242_entity_names.txt` and
+- **The names (D154).** Provenance: ISO's list of short names (`short_names.rs`), and the author's list of the four editions, compared with the published schemas. The full list stands in `crates/scx-p21/src/short_names.rs`, `crates/scx-step/src/unused/ap242_entities.txt` and
   `crates/scx-step/src/unused/kinds.rs`. A new edition changes the three together, and if ISO objects all three are concerned.
 - At the join with the PMI of a part (PF9212) and its free curves (PF9183): what those read stands in `KNOWN` and in no group (two `GEOMETRIC_TOLERANCE_WITH_DEFINED_..._UNIT`, `TOLERANCE_ZONE_DEFINITION`, `DEFAULT_TOLERANCE_TABLE`, `VERTEX_SHELL`, `FACE_BASED_SURFACE_MODEL` and others).
 - **PF9528: an item that many representations list by itself has its names read once for each kind of list** (`Kinds::place`), as construction geometry or as a free curve or surface. `an_item_of_many_lists_is_looked_at_once` counts it.
@@ -168371,3 +168371,28 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
   `a_run_over_a_cut_that_steps_crosses_it`, `the_pieces_a_run_is_read_over_are_charged`, `a_close_does_not_step_over_a_strip_the_cut_ends_at`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
 - The pin joins two branches too (docs/12 `surface-march-joins-two-branches`).
 - sampled: no new site; the rib stays owed what it was. retries: none. splits: none.
+## PF9499 as built (2026-12-26): the unused records of a file as nets with anchors (PR #585, #561 step 2)
+
+Not a port: scx's own, by maxwxyz, on PF9434.
+- **`scx_step::nets::read` gives what the import report counts as nets.** A net is a root record with all it refers to, and the links that say something about one of these, down to the anchors: the records
+  the import did use, each given as the part, the occurrence, the body, the face, the edge or the PMI record the caller knows. Every record the report counts is in a net or in one that `left_out` names; no net has another
+  within it; what several need is held once.
+- **The type is this crate's own (t2 1310F, D171).** `Nets` and `Net` have private storage and methods. What is promised is the groups, their references and their anchors. `Nets::low_level` lends the records as an
+  `Exchange`, whose form follows scx-p21. There is no second tree of attributes.
+- **Not promised:** a saved fragment is no STEP model of its own, as its anchors are outside it, and entity ids mean something in their file only. Saving, restoring and writing back are step 3.
+- **What the import reads since PF9229 and PF9183 is an anchor too:** an item of construction geometry and the representation that lists it (`Anchor::Construction`), a set of free curves that is read whole and its curves,
+  edges and points (`Anchor::Curves`, the ids of `FreeCurve` and `FreePoint`), and the bodies of construction geometry (`Anchor::Body`). A net that names one ends there and has no copy of it. A free surface, and a set with one in it,
+  are still unused and in the nets. The export writes neither, so step 3 has no new item for them. Faces, edges and vertices are anchors of their own kinds: a `FileItem` can be several faces together now.
+- **A curve or point is an anchor where an import makes it, and only there (t2 1314V).** An import's bound on free curves counts lists, long names and the pieces of curves in the order of the sets, so a shorter walk took a point for read that the import
+  no longer came to: it was on neither side. `nets::read` now makes the curves as an import with default settings does. A malformed list counts before it is read, for the import too.
+- A file that ended early or has ANCHOR or REFERENCE sections is marked (`Nets::source`); a record a net is missing may be explained by that. Signatures are not taken along.
+- Limits: nets, records and bytes, with the report's total still told (`Nets::reported`). A record is looked at once for nothing; each net that needs it again pays for its values. No recursion.
+- **What a link is about** (`unused/subjects.rs`) was compared with the four published AP242 schemas, attribute by attribute. The two `CONTEXT_DEPENDENT_ACTION_` relationships are about their first end (one named the second, one was not
+  there); 26 kinds were added that inherit or declare the same attribute as listed ones. A kind that is not there is a net of its own, so nothing is lost by it.
+- **The editions** stand in `unused/ap242_entities.txt`, the one list of AP242's entity names of this crate beside its groups, which a test held already: first and last edition, where not all four have the entity. Compared with the four
+  schemas: no difference. The terms are those of PF9434 (D154).
+- Measured before the rebase on PF9229 and PF9183, on 693 STEP files (33 NIST, vendors, our tests): `read` is unchanged, field by field, and `import` builds the same bodies with the same report. 33 files have nets, 4,155 in all; none is over a limit, none has a missing record, and each file's records written and read again are equal.
+  The most held is 31,335 of 46,100 records (NIST `ctc_02` AP203: one saved view with its whole drawing). `nets::read` is a second read and more: about 130 ms for the slowest NIST file that `read` takes 15 ms for, as 214 nets share its drawing.
+  Hostile files of 100,000 and 200,000 records (chain, ring, star, links on one record, 5,000 records shared by all) end in 0.2 to 3.8 s on a busy machine, and the instructions double with the size (star: 5,422M and 11,270M with parsing and writing).
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-step` `nets`, and those in `unused/editions.rs` and `unused/subjects.rs`.
