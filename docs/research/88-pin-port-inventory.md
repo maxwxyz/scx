@@ -167762,3 +167762,16 @@ is refused by name (`OffItsTurn`).
 Case: a half torus (30, 8) with a notch of radius 0.7 in its outer rim, both rims and the notch's arc rounded, on nets:
 refused at 0.72, 0.8, 0.88 and 1.0, now Full clean with the exact body's volume
 (`a_notched_half_torus_s_twin_rounds_past_the_rim_s_seam`).
+## PF9467 as built (12-26, PR #579): a bevel's radial end moves along a flat, and back to the barrel
+
+- A round bar with a flat, one arc of its end chamfered: the chamfer ends at the flat in a small plane on a radius. That plane moved into the bar: at its old corner flat, barrel, cone and plane met. The corner stays on the first three, and a
+  new one stands on flat, plane and cone. The inside test held the old corner against the whole plane and refused.
+- `Work::bevel_stop` (`replace/split.rs`) admits the split for one shape: a cylinder, a cone and two planes in this order round the corner, the axes one, both planes along the axis, the moved one parallel to where it was, on a radius
+  before, the only face moved, and the distance from the axis rising along the ridge up to the barrel. All is read from the faces before any edge is built.
+- The way back: the ridge, a branch of a hyperbola that itself does not move, closes on the corner that stayed (`replace/flip.rs`). The third face at an edge's end is read by one function (`corner`) for this and for the flips. Other hyperbolas are passed over, as before.
+- **Side of the solid** (ours): the planes' stored normals were taken as outward. A plane cut by a tool is stored the other way, and the way back was refused there. The sides are read from the solid now; a hollow of the same shape is the same case.
+- Measured, 2,026 moves of such a plane, 1,674 of them beside main (sizes, both ends, seam, twelve places up to 1e6 off and 100 times larger, the plane turned off its radius, the flat leaning, a bore, spline faces, Prove and Sample): 1,064 first moves are built that main refuses, and the 304 main builds are the same. Every volume of a move into the
+  bar is within 1e-10 of the integral (1e-8 at 1e6 off), Full clean; a way back to the contact has the corners and edges of the body before. A bar 1,000 times larger is not clean before the move, on main too.
+- Refused by name, as on main: spline faces, a bore, a plane turned by 1e-5 or more about the corner's line, a flat leaning by 1e-12 to 1e-7. The way back is refused also past the middle of the flat, after a move of two resolutions, where a tool left a second corner on the end's rim, and when it stops 5e-6 to 5e-5 beside the contact.
+- Not touched: the plane moved the other way, away from the bevel, runs the flat and the cone on past the barrel, a lip outside the bar (radius 11.087 on 11 at 0.5). Main does so too; solidcore refuses it, `Status(1001)`.
+- Tests: scx-offset `direct/taper.rs`, three. sampled: none. retries: none. slow-downs: none; the check is asked only where the inside tests disagree, or a fixed hyperbola closes.
