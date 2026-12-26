@@ -31,6 +31,7 @@ use scx_surface::{
     BlendSurface, Cone, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
 };
 
+use super::crest::{Crest, crested};
 use super::track::{Run, Track};
 use super::wall::Seat;
 use super::{BetweenError, one};
@@ -49,7 +50,7 @@ const FINE: f64 = 1e-2;
 
 /// How far past its last section a round's net runs, as a share of the run: its edges on the end
 /// planes then lie inside the net.
-const PAST: f64 = 0.02;
+pub(super) const PAST: f64 = 0.02;
 
 /// Two knots of a path nearer than this share of its run are one, as those of walls with one lean
 /// are but for their rounding. A net's error grows with the square of the way from a knot, so
@@ -64,6 +65,8 @@ pub(super) enum Rounds {
     One { track: Track, cut: [bool; 2] },
     /// One in front and one behind.
     Two([Track; 2]),
+    /// One in front and one behind that meet in a ridge over the gap.
+    Crest(Crest),
 }
 
 impl Rounds {
@@ -71,6 +74,7 @@ impl Rounds {
     fn of(&self, half: usize) -> (Track, Run) {
         match self {
             Self::One { track, .. } => (*track, Run::Over),
+            Self::Crest(c) => (c.track, Run::Over),
             Self::Two([front, behind]) => (
                 if half == 0 { *front } else { *behind },
                 Run::Half { behind: half == 1 },
@@ -89,7 +93,7 @@ impl Rounds {
     fn corners(&self, half: usize, [low, high]: [f64; 2]) -> Option<Vec<f64>> {
         let halves: &[usize] = match self {
             Self::One { .. } => &[0, 1],
-            Self::Two(_) => &[half],
+            Self::Two(_) | Self::Crest(_) => &[half],
         };
         let mut out = Vec::with_capacity(8);
         for &half in halves {
@@ -104,7 +108,7 @@ impl Rounds {
     }
 
     /// The point at the height `z` of the arc at `s` in front or behind.
-    fn level_point(&self, half: usize, s: f64, z: f64) -> Option<Vec3> {
+    pub(super) fn level_point(&self, half: usize, s: f64, z: f64) -> Option<Vec3> {
         let (track, run) = self.of(half);
         let p = track.level_point(run, s, z)?;
         let mirrored = run == Run::Over && half == 1;
@@ -120,12 +124,13 @@ impl Rounds {
         match self {
             Self::One { cut, .. } => *one(cut, i),
             Self::Two(_) => true,
+            Self::Crest(c) => c.cut(i),
         }
     }
 }
 
 /// Where the contacts with A and with B are on a section's arc.
-const END: [f64; 2] = [1.0, -1.0];
+pub(super) const END: [f64; 2] = [1.0, -1.0];
 
 /// The filling as a body of its own.
 pub(super) struct Filling {
@@ -151,33 +156,33 @@ pub(super) struct Shop<'a> {
 }
 
 /// A round's net as a surface, and what its edges need of it.
-struct Sheet {
-    surface: Surface,
-    blend: Blend,
+pub(super) struct Sheet {
+    pub(super) surface: Surface,
+    pub(super) blend: Blend,
     /// The net's bound: how far it is from the round's definition.
-    bound: f64,
+    pub(super) bound: f64,
     /// The rails on A and on B, by the run's parameter, and the net's `v` they are at.
-    rails: [(Curve, f64); 2],
+    pub(super) rails: [(Curve, f64); 2],
     /// Whether the surface's front faces the ball.
-    front: Sense,
+    pub(super) front: Sense,
 }
 
 /// The parts of the body, as they are added.
 #[derive(Default)]
-struct Parts {
-    points: Vec<Point3>,
-    edges: Vec<RegionEdge>,
-    faces: Vec<RegionFace>,
-    fronts: Vec<Sense>,
+pub(super) struct Parts {
+    pub(super) points: Vec<Point3>,
+    pub(super) edges: Vec<RegionEdge>,
+    pub(super) faces: Vec<RegionFace>,
+    pub(super) fronts: Vec<Sense>,
 }
 
 impl Parts {
-    fn point(&mut self, p: Point3) -> usize {
+    pub(super) fn point(&mut self, p: Point3) -> usize {
         self.points.push(p);
         self.points.len() - 1
     }
 
-    fn edge(&mut self, curve: Curve, over: Extent1d, ends: [usize; 2]) -> usize {
+    pub(super) fn edge(&mut self, curve: Curve, over: Extent1d, ends: [usize; 2]) -> usize {
         self.edges.push(RegionEdge {
             curve,
             over,
@@ -189,7 +194,7 @@ impl Parts {
 
     /// `edges` as one loop, each run on from the end of the one before; their pcurves are added
     /// after.
-    fn ring(&self, edges: &[usize]) -> Option<Vec<(usize, Sense)>> {
+    pub(super) fn ring(&self, edges: &[usize]) -> Option<Vec<(usize, Sense)>> {
         let (&first, rest) = edges.split_first()?;
         let mut left = rest.to_vec();
         let mut out = vec![(first, Sense::Forward)];
@@ -218,15 +223,20 @@ pub(super) fn filling(
     rounds: &Rounds,
     levels: [f64; 2],
 ) -> Result<Filling, BetweenError> {
+    if let Rounds::Crest(crest) = rounds {
+        return crested(shop, crest, levels);
+    }
     let mut parts = Parts::default();
     let lost = || BetweenError::Definition;
     let halves: &[usize] = match rounds {
         Rounds::One { .. } => &[0],
-        Rounds::Two(_) => &[0, 1],
+        _ => &[0, 1],
     };
     let mut sheets = Vec::with_capacity(halves.len());
     for &half in halves {
-        sheets.push(sheet(shop, rounds, half, levels)?);
+        let over = reach(rounds, half, levels).ok_or_else(lost)?;
+        let corners = rounds.corners(half, levels).ok_or_else(lost)?;
+        sheets.push(sheet(shop, rounds.of(half), over, &corners)?);
     }
     let sheet_of = |half: usize| sheets.get(half).or_else(|| sheets.first());
     // the corners, by level, half and side
@@ -263,7 +273,7 @@ pub(super) fn filling(
                 add(0, at(1, 0)?, at(1, 1)?)?;
                 add(0, at(0, 1)?, at(0, 0)?)?;
             }
-            Rounds::Two(_) => {
+            _ => {
                 add(0, at(0, 0)?, at(0, 1)?)?;
                 add(1, at(1, 0)?, at(1, 1)?)?;
             }
@@ -304,7 +314,7 @@ pub(super) fn filling(
             let [Some(a), Some(b)] = [0, 1].map(|i| along_wall(shop, rounds, (half, i), z)) else {
                 return Err(lost());
             };
-            let curve = through(&across, unit, shop.fine(), [a, b])?;
+            let curve = through(&across, unit, shop.fine(), [Some(a), Some(b)])?;
             let ends = [corner(l, half, 0)?, corner(l, half, 1)?];
             out.push((parts.edge(curve, unit, ends), half));
         }
@@ -327,7 +337,7 @@ pub(super) fn filling(
             else {
                 return Err(lost());
             };
-            let curve = through(&along, over, shop.fine(), [a, b])?;
+            let curve = through(&along, over, shop.fine(), [Some(a), Some(b)])?;
             let ends = [corner(1, 1, i)?, corner(1, 0, i)?];
             high.push((parts.edge(curve, over, ends), i));
         }
@@ -398,7 +408,7 @@ pub(super) fn filling(
                 flats.push((1, [vec![arc(1, i)?], only(&high, i)].concat()));
             }
         }
-        Rounds::Two(_) => {
+        _ => {
             flats.push((1, [vec![arc(1, 0)?, arc(1, 1)?], all(&high)].concat()));
         }
     }
@@ -449,14 +459,14 @@ impl Rounds {
     fn count(&self) -> usize {
         match self {
             Self::One { .. } => 1,
-            Self::Two(_) => 2,
+            _ => 2,
         }
     }
 }
 
 impl Parts {
     /// A use of `edge` within `bound` of its surface, which the edge states too.
-    fn lies(
+    pub(super) fn lies(
         &mut self,
         edge: usize,
         sense: Sense,
@@ -479,7 +489,7 @@ impl Parts {
 }
 
 /// An edge's record: its curve is proved within `bound` of the surfaces it lies on.
-fn on_surfaces(bound: f64) -> Option<Arc<Recorded>> {
+pub(super) fn on_surfaces(bound: f64) -> Option<Arc<Recorded>> {
     let bound = Length::from_mm(round_up(bound));
     Some(Arc::new(Recorded {
         acc: Accuracy::new(bound)?,
@@ -494,17 +504,17 @@ fn on_surfaces(bound: f64) -> Option<Arc<Recorded>> {
 
 impl Shop<'_> {
     /// The point at `p` of the seat's coordinates.
-    fn at(&self, p: Vec3) -> Point3 {
+    pub(super) fn at(&self, p: Vec3) -> Point3 {
         self.seat.at(Point2::new(p.x, p.y), p.z)
     }
 
     /// How near the fits of closed forms are held.
-    fn fine(&self) -> f64 {
+    pub(super) fn fine(&self) -> f64 {
         self.doc.resolution().zone().mm() * FINE
     }
 
     /// The pcurve of `edge` on `surface` and its proved distance.
-    fn pcurve(
+    pub(super) fn pcurve(
         &mut self,
         parts: &Parts,
         edge: usize,
@@ -536,7 +546,7 @@ impl Shop<'_> {
 }
 
 /// The line across the net's `u` at `v`.
-fn row(v: f64) -> Option<Curve2> {
+pub(super) fn row(v: f64) -> Option<Curve2> {
     Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0))
         .ok()
         .map(Curve2::Line)
@@ -557,7 +567,7 @@ fn on_wall(surface: &Surface, p: Point3) -> Option<[f64; 2]> {
 
 /// The circle of side `i`'s wall at the height `z`, and the part of it between the contacts in
 /// front and behind that faces the other wall, counter-clockwise.
-fn circle(
+pub(super) fn circle(
     shop: &Shop<'_>,
     rounds: &Rounds,
     (i, z): (usize, f64),
@@ -595,24 +605,24 @@ fn circle(
 
 /// The direction along the circle of side `i`'s wall at the height `z`, where the round of
 /// `half` leaves it: the round touches the wall, so its own curve at that height starts so.
-fn along_wall(shop: &Shop<'_>, rounds: &Rounds, (half, i): (usize, usize), z: f64) -> Option<Vec3> {
+pub(super) fn along_wall(shop: &Shop<'_>, rounds: &Rounds, (half, i): (usize, usize), z: f64) -> Option<Vec3> {
     let foot = rounds.level_point(half, *one(&END, i), z)?;
     let apart = rounds.of(half).0.apart;
     let out = Vec2::new(foot.x - if i == 0 { 0.0 } else { apart }, foot.y).normalized()?;
     Some(shop.seat.y * out.x - shop.seat.x * out.y)
 }
 
-/// The curve through `f` over `over`, along the lines `ends` at its ends, refined until it is
-/// within `aim` of `f` between the places it is fitted at.
+/// The curve through `f` over `over`, along the lines `ends` at its ends where they are given,
+/// refined until it is within `aim` of `f` between the places it is fitted at.
 ///
-/// Its ends are where it touches a circle of a wall. Off by an angle `a` there, it would cross
-/// that circle a second time about `2 a` radii farther on, which a Boolean reads as a corner of
-/// its own.
-fn through(
+/// An end with a line is where it touches a circle of a wall. Off by an angle `a` there, it would
+/// cross that circle a second time about `2 a` radii farther on, which a Boolean reads as a corner
+/// of its own.
+pub(super) fn through(
     f: &dyn Fn(f64) -> Option<Point3>,
     over: Extent1d,
     aim: f64,
-    ends: [Vec3; 2],
+    ends: [Option<Vec3>; 2],
 ) -> Result<Curve, BetweenError> {
     let step = (over.max() - over.min()) / 1024.0;
     // the derivative from five places on the inside, kept to the line
@@ -624,21 +634,27 @@ fn through(
         }
         Some((line * (d / (12.0 * step))).to_array())
     };
-    let slopes = slope(over.min(), step, ends[0]).zip(slope(over.max(), -step, ends[1]));
+    let lost = || BetweenError::Definition;
+    let mut slopes = [None; 2];
+    let starts = [(over.min(), step), (over.max(), -step)];
+    for ((out, line), (at, step)) in slopes.iter_mut().zip(ends).zip(starts) {
+        if let Some(line) = line {
+            *out = Some(slope(at, step, line).ok_or_else(lost)?);
+        }
+    }
     let g = |t: f64| f(t).map(|p| p.to_vec().to_array());
-    slopes
-        .and_then(|(a, b)| fitted(&g, over, aim, Some([a, b])))
+    fitted(&g, over, aim, slopes)
         .map(|c| Curve::Nurbs(Arc::new(c)))
-        .ok_or(BetweenError::Definition)
+        .ok_or_else(lost)
 }
 
 /// The interpolant of `f` over `over`, with `ends` its derivatives there where they are known,
 /// on twice as many spans until it is within `aim` of `f` at two places inside every span.
-fn fitted<const N: usize>(
+pub(super) fn fitted<const N: usize>(
     f: &dyn Fn(f64) -> Option<[f64; N]>,
     over: Extent1d,
     aim: f64,
-    ends: Option<[[f64; N]; 2]>,
+    ends: [Option<[f64; N]>; 2],
 ) -> Option<NurbsCurve<N>> {
     let at = |k: f64, n: usize| {
         let t = k / n as f64;
@@ -650,10 +666,7 @@ fn fitted<const N: usize>(
         let mut ts: Vec<f64> = (0..=n).map(|k| at(k as f64, n)).collect();
         *ts.last_mut()? = over.max();
         let data: Vec<[f64; N]> = ts.iter().map(|&t| f(t)).collect::<Option<_>>()?;
-        let [start, end] = match ends {
-            Some([a, b]) => [End::Tangent { d1: a }, End::Tangent { d1: b }],
-            None => [End::Point, End::Point],
-        };
+        let [start, end] = ends.map(|d| d.map_or(End::Point, |d1| End::Tangent { d1 }));
         let curve = interpolate(&data, &ts, DEGREE, &start, &end)
             .ok()?
             .into_curve()
@@ -676,17 +689,15 @@ fn fitted<const N: usize>(
     None
 }
 
-/// The round of `half` as a surface: the ball's [`Blend`] along its path between the heights
-/// `levels`, and its certified net.
-fn sheet(
+/// A round's definition: the ball's [`Blend`] along `run` of its path over `over`, with a knot of
+/// the path at each of `corners`.
+pub(super) fn rolled(
     shop: &mut Shop<'_>,
-    rounds: &Rounds,
-    half: usize,
-    levels: [f64; 2],
-) -> Result<Sheet, BetweenError> {
+    (track, run): (Track, Run),
+    over: Extent1d,
+    corners: &[f64],
+) -> Result<Blend, BetweenError> {
     let lost = || BetweenError::Definition;
-    let (track, run) = rounds.of(half);
-    let over = reach(rounds, half, levels).ok_or_else(lost)?;
     let stations = |p: f64| track.station(run, p);
     // the centre's path; it only leads, each section is solved square to it
     let seat = *shop.seat;
@@ -697,13 +708,13 @@ fn sheet(
     };
     let [first, last] = [over.min(), over.max()].map(|p| stations(p).map(|s| turned(s.along)));
     let ends = [first.ok_or_else(lost)?, last.ok_or_else(lost)?];
-    let mut spine = fitted(&centre, over, shop.fine(), Some(ends)).ok_or_else(lost)?;
+    let mut spine = fitted(&centre, over, shop.fine(), ends.map(Some)).ok_or_else(lost)?;
     // The net is the ball's own round at the knots of its path and within its bound between them.
     // Where it stands on a circle of a wall it touches that circle: off by `e` there, it would
     // meet the circle again about `sqrt(2 e r)` farther on, past the resolution for an `e` far
     // below it. So the path has a knot at each such place.
     let near = (over.max() - over.min()) * BESIDE;
-    for p in rounds.corners(half, levels).ok_or_else(lost)? {
+    for &p in corners {
         let beside = |k: &f64| (k - p).abs() <= near;
         if !spine.knots().iter().any(beside) {
             spine = spine.insert_knot(p, 1).map_err(|_| lost())?;
@@ -715,18 +726,30 @@ fn sheet(
         // Newton starts a section's feet here and solves them, so the resolution will do. `u` has a
         // jump in its second derivative at each quarter turn, which a finer fit would only chase
         let aim = shop.doc.resolution().zone().mm();
-        let rail = fitted(&contact, over, aim, None).ok_or_else(lost)?;
+        let rail = fitted(&contact, over, aim, [None; 2]).ok_or_else(lost)?;
         let rail = Curve2::Nurbs(Arc::new(rail));
         supports.push(Support::new(Arc::new(surface.clone()), Side::Front, rail));
     }
     let supports: [Support; 2] = supports.try_into().map_err(|_| lost())?;
-    let blend = Blend::new(
+    Blend::new(
         supports,
         Curve::Nurbs(Arc::new(spine)),
         Size::Constant(Length::from_mm(track.size)),
         Section::Circle,
     )
-    .map_err(|_| lost())?;
+    .map_err(|_| lost())
+}
+
+/// A round as a surface: its definition ([`rolled`]) and that one's certified net.
+pub(super) fn sheet(
+    shop: &mut Shop<'_>,
+    (track, run): (Track, Run),
+    over: Extent1d,
+    corners: &[f64],
+) -> Result<Sheet, BetweenError> {
+    let lost = || BetweenError::Definition;
+    let stations = |p: f64| track.station(run, p);
+    let blend = rolled(shop, (track, run), over, corners)?;
     let tol = shop.doc.resolution().net_goal().mm();
     if !blend
         .balls_fold(over, tol, [false; 2], shop.stop)?

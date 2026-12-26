@@ -30,6 +30,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Cylinder, Surface};
 
+use super::crest::Crest;
 use super::section::Pair;
 use super::sheet::{Rounds, Shop, filling};
 use super::track::{Flank, Run, Track};
@@ -614,7 +615,10 @@ fn rounds(
     }
     let saddle = front.saddle();
     if let Some(c) = front.crossing(gap.lowest_centre(front.size, low), saddle) {
-        return Err(ridge(c.x, c.z));
+        let cut = [0, 1].map(|i| front.foot_height(i, saddle) > high);
+        return Crest::read(*front, [low, high], cut)
+            .map(Rounds::Crest)
+            .ok_or_else(|| ridge(c.x, c.z));
     }
     let over = front.station(Run::Over, 0.0).ok_or(BetweenError::NoBall)?;
     // A ball that would touch a cone past its tip is refused here too: over the gap the path turns
@@ -705,6 +709,7 @@ pub(super) fn fill(
     let rounds = rounds(&gap, sizes, &asked, levels, zone)?;
     let halves = match (&rounds, asked.halves) {
         (Rounds::Two(_), halves) => halves?.to_vec(),
+        (Rounds::Crest(_), halves) => vec![halves.map_or(first, |h| h[0]); 6],
         (Rounds::One { .. }, halves) => vec![halves.map_or(first, |h| h[0])],
     };
     let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
