@@ -20,7 +20,7 @@ use scx_p21::{Exchange, P21Error, Param};
 use scx_planar::{CurveRegion, regions_in_frame};
 
 use crate::build::MAX_BOUNDS;
-use crate::curves::{self, Bound};
+use crate::curves::{self, Bound, MAX_CURVES};
 use crate::geom::{frame, point, vec};
 use crate::import::{AreaFault, BuildError};
 use crate::skeleton::{boolean, fail, get, reference, refs, wrong};
@@ -114,6 +114,10 @@ fn of_face(ex: &Exchange, id: u64, p: &[Param]) -> Result<Vec<Bound>, P21Error> 
 
 /// Lists in `out` what the loop of the face bound `id` is made of. A loop of one vertex bounds
 /// nothing of a plane.
+///
+/// A face can list one long loop in many bounds, so a loop is counted before it is read: a face of
+/// more than [`MAX_CURVES`] in all, which is not built ([`curves::pieces`]), takes no memory for
+/// them.
 fn of_loop(ex: &Exchange, id: u64, out: &mut Vec<Bound>) -> Result<(), P21Error> {
     let e = get(ex, id)?;
     let p = e
@@ -131,6 +135,11 @@ fn of_loop(ex: &Exchange, id: u64, out: &mut Vec<Bound>) -> Result<(), P21Error>
     let p = e
         .record("EDGE_LOOP")
         .ok_or_else(|| wrong(e, entity, "EDGE_LOOP").within(id))?;
+    let own = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
+    let count = out.len().saturating_add(own);
+    if count > MAX_CURVES {
+        return Err(too_many(entity, Counted::Uses, count, MAX_CURVES));
+    }
     for oriented in refs(entity, p, 1)? {
         let e = get(ex, oriented)?;
         // (name, edge_start, edge_end, edge_element, orientation)
@@ -150,15 +159,15 @@ fn of_loop(ex: &Exchange, id: u64, out: &mut Vec<Bound>) -> Result<(), P21Error>
 fn listed(id: u64, p: &[Param], index: usize) -> Result<Vec<u64>, P21Error> {
     let count = p.get(index).and_then(Param::as_list).map_or(0, <[_]>::len);
     if count > MAX_BOUNDS {
-        return Err(too_many(id, count, MAX_BOUNDS));
+        return Err(too_many(id, Counted::Bounds, count, MAX_BOUNDS));
     }
     refs(id, p, index)
 }
 
-fn too_many(id: u64, count: usize, limit: usize) -> P21Error {
+fn too_many(id: u64, what: Counted, count: usize, limit: usize) -> P21Error {
     P21Error::Exhausted(Limit::TooManyItems {
         id,
-        what: Counted::Bounds,
+        what,
         count,
         limit,
     })
@@ -206,7 +215,7 @@ impl Area {
         let pieces = curves::pieces(ex, context, &self.bounds, cx)?;
         let loops = curves::chains(&pieces, curves::near(context));
         if loops > MAX_LOOPS {
-            return Err(too_many(self.entity, loops, MAX_LOOPS).into());
+            return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
         }
         let pieces: Vec<(Curve, Extent1d)> =
             pieces.into_iter().map(|p| (p.curve, p.range)).collect();
