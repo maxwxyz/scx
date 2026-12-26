@@ -8664,10 +8664,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **A chamfer or a round whose end is cut on a leaning shelf's own face is cut there past the shelf's end too.**
 
 - Input: a block x -30..60, y 0..30, z 0..20 with a shelf on its side (y -5..0, x from -30 to 5 or 14) above the plane `z = 0.6 x - 2 y`; the bottom's edge at y = 0 from x = 0 to 60 chamfered or rounded.
-- Truth, an integral over the section: each point is kept up to the station where the shelf's plane leaves it, and not past the shelf's end. Shelf to 14: chamfer 6 takes 906.48, round 6 412.0413. Shelf to 5: chamfer 3 takes 251.25, round 3 109.7062.
+- Truth, an integral over the section: each point is kept up to the station where the shelf's plane leaves it, and not past the wall that ends the shelf. Shelf to 14: chamfer 6 takes 906.48, round 6 412.0413. Shelf to 5: chamfer 3 takes 251.25, round 3 109.7062.
 - solidcore (0b976da3bc, every fix on, run): 900, 411.769984, 247.5 and 109.413744, with no error: the end lies on the shelf's plane over the whole section, so a wedge under it is left past the shelf's end. Right up to the size where the plane reaches the shelf's end on the bottom (4.2 and 1.5).
+- Not wrong: 2880 and 1440 for the sizes 12 beside a shelf to 40 (row PF9696). Its foot runs out at the block's top, at x = 33.3, with no wall facing along the edge there, so the shelf's plane closes the end as in a plain mitre. An earlier table of ours expected 2888.8889 and 1440.1958, from a stop at the foot's end.
 - scx did the same until PF9065.
-- Row: PF9065. Evidence: crates/scx-blend/tests/side_trim.rs, `an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does`.
+- Row: PF9065, PF9696. Evidence: crates/scx-blend/tests/side_trim.rs, `an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does`, `a_shelf_that_runs_out_at_the_part_s_top_carries_its_plane_on`.
 ### `patch-of-two-rounds-stands-out-past-the-chamfer`
 
 **Two rounds and a chamfer at one corner, asked in one kernel call, are closed by a patch that stands out past the chamfer's plane.**

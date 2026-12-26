@@ -168450,3 +168450,21 @@ A box joined with a ball of radius 12 beside its edge, the edge rounded 11: refu
 - What stays open is the check's own limit at the closed form's volume. For the spline walls a proof that two extruded nets are pieces of one curve gets to the shared surface, but the boundary beside the seam then scores up to the allowance and no further, because a foot at the rim of a net tells no side.
 - pin: right on the analytic ball; nets not asked.
 - Tests: scx-blend `round_into_a_ball::a_domes_net_is_not_carried_past_its_pole`.
+
+## PF9696 as built (12-26, area-lab-shelf-rule-2): a foot that runs out at the part's far face ends no blend
+
+- No kernel change: the row's expected values were mistaken. Beside PF8917's shelf to 40 (`t` 0.6, `s` 2, block 20 high) a chamfer
+  of 12 takes 2880 and a round 1440, as built and as solidcore 0b976da3bc gives; 2888.8889 and 1440.1958 came from an integral that stopped
+  the shelf at its foot's end, x 33.3.
+- **What ends a wall is a return**: a face adjoining the foot's end at a re-entrant turn and facing along the run. Its
+  continued plane must cut the section; the face itself need never touch the blend. A top skin parallel to the run is none.
+- **Why not the foot's end**: a side turned from the edge by 0.18 ends a chamfer of 5 on its plane, 634.259 with its foot straight up. Leaned by
+  0.01 over 20 it takes 634.249; a stop at the foot's end would take 749.875, a step in every slightly drafted pocket.
+  Lean and turn run on from there to the shelf with the same faces and edges, so no rule at the foot's end parts the two.
+- **The step where a return disappears.** Block 14 high, chamfer 12: the foot runs out at `14 / 0.6` = 23.3333, and a return at `T`, `20 <= T < 14 / 0.6`,
+  takes `(24 - 0.6 T)^3 / 7.2` more than 2880. Below 20 the excess reaches the other side of the triangle too and the cubic is too much: at
+  `T` 0 it would be 1920, where `72 * 60 - 2880` = 1440 is all there is. It tends to 138.88889 as the return shrinks to nothing, and past it there is no more. It follows
+  from using the faces that meet there; there is no least size of wall. At 6 the plane leaves the section at 20, and there is no step.
+- Under 10 degrees between the edge and the next one the end is a smooth one, square to the edge (BL10), and PF8917's stop at the
+  stations covered belongs to that end. The difference is there with no lean at all: 750 at a turn of 0.17, 634.259 at 0.18.
+- Tests: scx-blend `side_trim`, three: the shelf to 40 on planes and nets, the mitre and its lean, both sides of the return's disappearance.
