@@ -13,9 +13,10 @@
 //! A Boolean opens such a line only where both its ends are free (`PF8542`), and these end inside a
 //! wall (`PF9030`).
 
+use scx_brep::need::reach as recorded_reach;
 use scx_brep::op::Done;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, Origin, ShellId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::tol::zone_reach_3d;
 use scx_num::units::Length;
@@ -161,9 +162,55 @@ fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64, far: f64) -> bool
     same_ends(s, r, within) || (near && together(s, r, zone, within))
 }
 
-/// Whether what `made` holds twice, its edges `now`, is what `body` held there, its edges `was`: neither edge has
-/// changed; or the two of `body` are shown to touch, and over the whole stretch the two of `made` share. Two that only
-/// may have touched there excuse nothing.
+/// Whether the edges `s` and `r` of `b` are shown to stand clear of one another: their curves, from hulls with their
+/// rounding ([`Curve::proved_apart`]), and their ends, by more than the check's reach at the widest accuracy recorded on any
+/// of them. The allowance of [`reach`] has no side; this has, so a curve that bows away is clear.
+fn clear(
+    b: &Brep,
+    s: &Straight,
+    r: &Straight,
+    zone: f64,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let (Some(e), Some(f)) = (b.edge(s.id), b.edge(r.id)) else {
+        return Ok(false);
+    };
+    let (
+        EdgeShape::Curve {
+            curve: c,
+            interval: x,
+        },
+        EdgeShape::Curve {
+            curve: d,
+            interval: y,
+        },
+    ) = (e.shape(), f.shape())
+    else {
+        return Ok(false);
+    };
+    let [p, q] = [e, f].map(|e| [e.start(), e.end()]);
+    let held = p.iter().chain(&q).map(|v| v.accuracy());
+    let held = held.chain([e.accuracy(), f.accuracy()]);
+    let held = held.map(|a| recorded_reach(a, b.resolution()));
+    let held = held.fold(zone, f64::max);
+    let far = zone_reach_3d(Length::from_mm(held), s.size().max(r.size()) + zone);
+    let far = far.mm().next_up();
+    let mut ends = p
+        .iter()
+        .flat_map(|a| q.iter().map(|b| a.point().distance(b.point())));
+    if !ends.all(|d| d > far) {
+        return Ok(false);
+    }
+    match c.proved_apart(*x, d, *y, Length::from_mm(far), stop) {
+        Ok(apart) => Ok(apart),
+        Err(CurveError::Stopped) => Err(OffsetError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether what `made` holds twice, its edges `now`, is what `body` held there, its edges `was`: the two run on the
+/// curves they ran on, or the two of `body` are shown to touch; and the stretch the two of `made` share is no longer than
+/// the one the two of `body` shared. Two that only may have touched, on other curves now, excuse nothing.
 fn was_there(
     body: &Brep,
     was: [&Straight; 2],
@@ -175,14 +222,13 @@ fn was_there(
     if p.id == q.id || !held_twice(body, p, q, zone, reach(p, q, zone)) {
         return false;
     }
+    // the same curve, on whatever stretch of it
     let same = |was: &Straight, now: &Straight| {
-        let [a, b] = [body.edge(was.id), made.edge(now.id)].map(|e| e.map(Edge::shape));
-        a.is_some() && a == b
+        let shapes = [body.edge(was.id), made.edge(now.id)].map(|e| e.map(Edge::shape));
+        matches!(shapes, [Some(EdgeShape::Curve { curve: a, .. }), Some(EdgeShape::Curve { curve: b, .. })] if a == b)
     };
-    if same(p, s) && same(q, r) {
-        return true;
-    }
-    if !held_twice(body, p, q, zone, sure(p, q, zone)) {
+    let stay = same(p, s) && same(q, r);
+    if !stay && !held_twice(body, p, q, zone, sure(p, q, zone)) {
         return false;
     }
     let [lo, hi] = share(p, q);
@@ -193,7 +239,8 @@ fn was_there(
 }
 
 /// That no two straight edges of the join `done` of `body` are [`held_twice`]. Two that `body`
-/// held twice are its own ([`was_there`]); two that only shared a stretch there are not. The work is charged to `budget` and added
+/// held twice are its own ([`was_there`]); two that only shared a stretch there are not. Asked only of two that are not
+/// shown [`clear`] in the result. The work is charged to `budget` and added
 /// to the report.
 ///
 /// # Errors
@@ -257,7 +304,10 @@ pub(crate) fn apart<K>(
             asked += 1;
             let mut pair = [s.id, r.id];
             pair.sort_unstable();
-            if first.is_none_or(|f| pair < f) && held_twice(made, s, r, zone, reach(s, r, zone)) {
+            if first.is_none_or(|f| pair < f)
+                && held_twice(made, s, r, zone, reach(s, r, zone))
+                && !clear(made, s, r, zone, stop)?
+            {
                 let had = [s.id, r.id].map(|e| straight(body, from(e)?, zone));
                 if !matches!(&had, [Some(p), Some(q)] if was_there(body, [p, q], made, [s, r], zone))
                 {

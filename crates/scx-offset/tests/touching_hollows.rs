@@ -538,7 +538,8 @@ fn found(name: &str, b: &Brep) -> Vec<String> {
 }
 
 /// A hollow a zone and a half off the pocket's corner edge is clear of it, also where its own edge there is a
-/// spline whose hull leaves that open. Moved onto the line it is refused; another face still moves.
+/// spline whose hull leaves that open. Moved onto the line it is refused; other faces still move, also those that make one
+/// of the two edges longer or shorter.
 #[test]
 fn a_gap_that_only_may_have_been_a_touch_excuses_none() {
     for (gap, bow) in [
@@ -559,11 +560,42 @@ fn a_gap_that_only_may_have_been_a_touch_excuses_none() {
             &up,
             [[7.0, 4.0, 7.0], [x, 4.0, 4.85]],
         );
-        let wide = moved(&b, &[at(&b, [33.0, 20.0, 4.0])], 1.0);
-        let wide = wide.unwrap_or_else(|e| panic!("{name}, the block wider: {e:?}"));
-        assert!(found(&name, &wide).is_empty(), "{name}");
-        let want = left(([0.0; 3], [34.0, 27.0, 9.0]), &cuts, None);
-        assert!((vol(&wide) - want).abs() < 1e-3, "{name}: {}", vol(&wide));
+        // moves that leave the gap as it is, though all but the first change one of the two edges
+        let pocket = |floor: f64| ([7.0, -5.0, floor], POCKET.1);
+        let [wider, higher] = [[34.0, 27.0, 9.0], [33.0, 27.0, 9.5]].map(|hi| ([0.0; 3], hi));
+        let lower = ([4.0; 3], [x, 8.0, 5.5]);
+        for (what, face, d, block, now) in [
+            ("the block wider", [33.0, 20.0, 4.0], 1.0, wider, cuts),
+            ("the block higher", [20.0, 20.0, 9.0], 0.5, higher, cuts),
+            (
+                "the pocket's floor up",
+                [8.0, 3.0, 5.0],
+                0.2,
+                block,
+                [cuts[0], pocket(5.2)],
+            ),
+            (
+                "the pocket's floor down",
+                [8.0, 3.0, 5.0],
+                -0.2,
+                block,
+                [cuts[0], pocket(4.8)],
+            ),
+            (
+                "the hollow's top down",
+                [5.5, 6.0, 5.7],
+                0.2,
+                block,
+                [lower, POCKET],
+            ),
+        ] {
+            let name = format!("{name}, {what}");
+            let got = moved(&b, &[at(&b, face)], d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(found(&name, &got).is_empty(), "{name}");
+            // the bow takes less than 1e-3 mm3 from the walls beside it
+            let want = left(block, &now, None);
+            assert!((vol(&got) - want).abs() < 1e-3, "{name}: {}", vol(&got));
+        }
     }
 }
 
@@ -613,6 +645,40 @@ fn a_touch_the_part_came_with_is_kept_and_not_made_longer() {
             [[7.0, 4.0, 7.0], [x, 4.0, 4.85]],
         );
     }
+}
+
+/// A pocket's edge and a hollow's bowed towards it, 0.85 of a zone apart at the nearest: moves that leave both curves
+/// where they are and the stretch between them no longer still build. The pocket sunk deeper along it is refused.
+#[test]
+fn a_near_pair_that_stays_is_kept_and_not_made_longer() {
+    let x = 7.0 - 1.05e-5;
+    let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+    let up = body((block, &cuts));
+    let b = bowed(&up, edge_at(&up, [x, 4.0, 4.85]), -2e-6);
+    let floor = at(&b, [8.0, 3.0, 5.0]);
+    let higher = ([0.0; 3], [33.0, 27.0, 9.5]);
+    let shallow = ([7.0, -5.0, 5.2], POCKET.1);
+    for (name, face, d, block, pocket) in [
+        (
+            "the block higher",
+            at(&b, [20.0, 20.0, 9.0]),
+            0.5,
+            higher,
+            POCKET,
+        ),
+        ("the pocket's floor up", floor, 0.2, block, shallow),
+    ] {
+        let got = moved(&b, &[face], d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let want = left(block, &[cuts[0], pocket], None);
+        assert!((vol(&got) - want).abs() < 1e-3, "{name}: {}", vol(&got));
+    }
+    let line = [[7.0, 4.0, 7.0], [x, 4.0, 4.85]];
+    meets(
+        "the pocket's floor down",
+        moved(&b, &[floor], -0.2),
+        &up,
+        line,
+    );
 }
 
 /// Between spline walls too, two edges of one shell that share a stretch and no end are two: a pocket's
