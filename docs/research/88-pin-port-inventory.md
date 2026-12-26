@@ -167896,7 +167896,13 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   vertices on its rims from about 11000 mm out, and one pick on the rim was blended on its own piece, in silence.
 - #607 joins where both angles evaluate to one point to the bit. Of 1610 joins missed, 630 did. The gap itself, along
   the arc, was at most 0.171 of the rounding of copies in every one, so `trims_run_on` reads that instead:
-  `rounding_of_copies` of the vertex and the circle's centre, at most the zone. Both outer ends stay.
+  `rounding_of_copies` of the vertex and the circle's centre, at most the zone. The gap is the turn between the two
+  directions, its rounding included, not the angles' difference less a multiple of the stored `TAU`, which is 2.4e-16
+  short a turn (review 1317C: 2^34 turns apart, a gap of 1.17e-5 read 0.92e-5 and joined past the zone).
+- `a`'s outer end stays, and `b`'s too unless whole turns are added to it. An end so moved is held to its own vertex,
+  within the same limit there, so a chain of joins can't add its roundings up; else the trims stay apart. These limits
+  are the added rule's. Where `run_on` takes two trims it moves the outer end by their mismatch, at most 1e-12 of the
+  angle, as before.
 - That the two are one place is not the rule's to find: the vertex is one already, no other edge ends at it
   (`join_edges`), the circle is one record and the two bound the same faces (`join_plan`).
 - Table: a block 10 x 10 x 4, its bore's radius 0.05, 1 or 3.5, 16 places from 0 to 900000 mm, 3 frames, 4
@@ -167908,10 +167914,34 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   other is told as merged into it, so a pick saved on either finds the whole rim.
 - pin: `rejoined-bore-rims-left-in-pieces` in docs/12: it keeps the vertices at every place.
 - retries: `trims_run_on` is asked where `run_on` finds no run: the same question, with the gap read as a length.
-- Left: 22 of the 1920 (11000 and from 660000 mm, one frame) keep one vertex more, as on main. The rim's last two trims
-  close it, and their angles pass a whole turn by rounding, 3e-11 to 1e-10, where `run_on` allows 1e-12 of a turn: 18 on
-  the branch for one circle in two frames, 4 here.
 - Tests: scx-boolean `build::circle_join_tests::far_trims_*`, `joins::a_rim_keeps_the_vertex_the_seam_ends_at`,
   `a_rim_between_two_faces_keeps_its_vertices`, `a_rejoined_rim_is_every_arc_it_was`,
   `a_real_gap_between_the_parts_keeps_the_rims_vertices`, `a_distant_bore_gets_its_whole_rims_back` (#607's); scx-blend
   `far_bore_rim::one_pick_blends_a_rejoined_bores_whole_rim`.
+
+### PF9750 as built (12-26): a rim's last two pieces close it as one whole turn
+
+- Fault: 22 of the 1920 unions above kept one vertex. The last two pieces' angles passed a turn by 3e-11 to 1e-10,
+  where `run_on` allows 1e-12 of a turn whatever slack the join itself has: 18 on one circle written in two frames, 4 on
+  two trims of one.
+- `closed_run`: where the outer ends are one vertex, they are held to the limit the pieces join by (the rounding of
+  copies at that vertex for two trims, the two edges' own coincidence for two frames), and the run is one whole turn.
+  The same whether the angles pass the turn or fall short of it: two parts with a gap of 1e-6 gave rims up to 4e-5 short
+  of a turn before, and with an overlap of 1e-6 kept a vertex more.
+- `circles_run_on` moved the outer end by the gap at the shared vertex, up to the coincidence, and a chain would add
+  those gaps up. Each outer end stays where its own piece has it now, so the closing reads its own vertex alone.
+- Tables, base 1fd30f20f3 against the two rows together; 1920 unions each, 16 places, 3 frames, 4 bores, 5 seams, both
+  orders; every body clean in a Full check, before and after:
+
+  | parts | whole rims, before | now | more vertices than before |
+  |---|---|---|---|
+  | two, sharing a wall | 1218 | 1920 | 0 |
+  | four, three cuts across the bore | 671 | 1920 | 0 |
+  | two, overlapping by 5e-10 | 0 | 1176 | 0 |
+  | two, overlapping by 1e-6 | 0 | 12 | 0 |
+  | two, 1e-6 apart | 12 | 12 | 0 |
+
+- Not changed: two trims of one circle with a real gap over the rounding stay apart, while two copies of it in two frames
+  join up to the coincidence. Ellipses and other curves are not widened.
+- Tests: scx-boolean `build::circle_join_tests::the_last_two_trims_of_a_far_rim_are_one_turn`,
+  `pieces_of_two_frames_close_a_rim_and_keep_their_ends`, `joins::a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding`.
