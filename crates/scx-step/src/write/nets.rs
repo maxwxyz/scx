@@ -53,7 +53,8 @@ use crate::nets::{Anchor, Net, Nets, PartRecord, PmiEntity, UseRecord, editions}
 use crate::pmi::{FileItem, Item, On, Record, Tolerance};
 use crate::unused::{ap242, refs as named_in};
 
-/// The nets of one file that was read, and what their anchors are now.
+/// The nets of one file that was read, and what their anchors are now. The nets can be those that
+/// a caller saved ([`Nets::to_text`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeptNets {
     nets: Arc<Nets>,
@@ -95,14 +96,21 @@ impl KeptNets {
 
     // What the write asks of the nets, all of it.
 
-    /// The nets to write, with their index.
-    fn nets(&self) -> impl Iterator<Item = (usize, &Net)> {
-        let nets = self.nets.nets.iter().enumerate();
-        nets.filter(|(n, _)| !self.dropped.contains(n))
+    /// The nets to write, by index.
+    fn to_write(&self) -> impl Iterator<Item = usize> {
+        (0..self.nets.nets.len()).filter(|net| !self.dropped.contains(net))
     }
 
-    fn net(&self, at: usize) -> Option<&Net> {
-        self.nets.nets.get(at)
+    fn root_of(&self, net: usize) -> Option<u64> {
+        self.nets.nets.get(net).map(|n| n.root)
+    }
+
+    fn records_of(&self, net: usize) -> &[u64] {
+        self.nets.nets.get(net).map_or(&[], |n| &n.records)
+    }
+
+    fn anchors_of(&self, net: usize) -> &[u64] {
+        self.nets.nets.get(net).map_or(&[], |n| &n.anchors)
     }
 
     /// The record `id` of a net.
@@ -287,7 +295,7 @@ impl<'a> Given<'a> {
     /// All nets of `kept`.
     pub fn all(kept: &'a [KeptNets]) -> Self {
         let sets = kept.iter().enumerate();
-        let sets = sets.map(|(k, kept)| (k, kept, kept.nets().map(|(n, _)| n).collect()));
+        let sets = sets.map(|(k, kept)| (k, kept, kept.to_write().collect()));
         Self {
             sets: sets.collect(),
             alone: None,
@@ -349,9 +357,10 @@ pub(super) fn share<'a>(
             (record, by.map(about).fold(About::Nothing, About::and))
         });
         let listed: BTreeMap<u64, About> = listed.collect();
-        for (n, net) in set.nets() {
-            let named = net.records.iter().filter_map(|id| listed.get(id).copied());
-            let all = net.anchors.iter().map(about).chain(named);
+        for n in set.to_write() {
+            let records = set.records_of(n).iter();
+            let named = records.filter_map(|id| listed.get(id).copied());
+            let all = set.anchors_of(n).iter().map(about).chain(named);
             match all.fold(About::Nothing, About::and) {
                 About::Part(part) if own.contains(&part) => {
                     let file = files.entry(part).or_default();
@@ -464,7 +473,7 @@ impl<'a> Held<'a> {
     pub fn part(&self, at: NetPlace) -> Option<usize> {
         let set = self.sets.binary_search_by_key(&at.kept, |s| s.at);
         let kept = self.sets.get(set.ok()?)?.kept;
-        let mut anchors = kept.net(at.net)?.anchors.iter();
+        let mut anchors = kept.anchors_of(at.net).iter();
         let part = anchors.find_map(|a| kept.item(*a)?.part())?;
         Some(if self.alone == Some(part) { 0 } else { part })
     }
@@ -551,8 +560,8 @@ impl<'a> Set<'a> {
     /// that named one, with their contexts. `has` says whether the file can have a record.
     fn settle(&mut self, has: impl Fn(&Instance) -> bool) {
         let kept = self.kept;
-        let of = |net: &(usize, Editions)| kept.net(net.0).map(|n| n.records.iter());
-        let mut open: Vec<u64> = self.nets.iter().filter_map(of).flatten().copied().collect();
+        let of = |net: &(usize, Editions)| kept.records_of(net.0);
+        let mut open: Vec<u64> = self.nets.iter().flat_map(of).copied().collect();
         let mut records: BTreeMap<u64, &'a Instance> = BTreeMap::new();
         while let Some(id) = open.pop() {
             if let Some(e) = kept.record(id).filter(|_| !records.contains_key(&id)) {
@@ -569,7 +578,7 @@ impl<'a> Set<'a> {
         // The first net that has a record.
         let mut first: BTreeMap<u64, usize> = BTreeMap::new();
         for &(net, _) in &self.nets {
-            for id in kept.net(net).into_iter().flat_map(|n| &n.records) {
+            for id in kept.records_of(net) {
                 first.entry(*id).or_insert(net);
             }
         }
@@ -686,8 +695,7 @@ impl<'a> Set<'a> {
                 kept: self.at,
                 net: *net,
             };
-            let root = self.kept.net(*net);
-            if let Some(root) = root.and_then(|n| number(n.root)) {
+            if let Some(root) = self.kept.root_of(*net).and_then(number) {
                 out.nets.push(WrittenNet { at, root });
             }
         }
@@ -751,8 +759,8 @@ fn look(
     names: &HashSet<&'static str, FixedState>,
     there: &mut Anchors<'_, '_>,
 ) -> Vec<Looked> {
-    let nets = nets.iter().filter_map(|n| kept.net(*n));
-    let mut ids: Vec<u64> = nets.flat_map(|n| &n.records).copied().collect();
+    let of = |net: &usize| kept.records_of(*net);
+    let mut ids: Vec<u64> = nets.iter().flat_map(of).copied().collect();
     ids.sort_unstable();
     ids.dedup();
     let mut known: BTreeMap<u64, Option<NetCause>> = BTreeMap::new();
@@ -813,10 +821,10 @@ fn has_form(e: &Instance) -> bool {
 
 /// The editions that have the net `net` of `kept`, or why it is not written in any.
 fn editions_of(kept: &KeptNets, net: usize, looked: &[Looked]) -> Result<Editions, NetCause> {
-    let net = kept.net(net).ok_or(NetCause::NoEdition)?;
+    let own_root = kept.root_of(net).ok_or(NetCause::NoEdition)?;
     let mut editions = Some((Ap242Edition::First, Ap242Edition::Fourth));
     let mut root = false;
-    for id in &net.records {
+    for id in kept.records_of(net) {
         let at = looked.binary_search_by_key(id, |l| l.id).ok();
         let missing = NetCause::Missing { record: *id };
         let record = at.and_then(|at| looked.get(at)).ok_or(missing)?;
@@ -825,10 +833,10 @@ fn editions_of(kept: &KeptNets, net: usize, looked: &[Looked]) -> Result<Edition
         }
         let both = editions.zip(record.editions);
         editions = both.map(|(a, b)| (a.0.max(b.0), a.1.min(b.1)));
-        root |= *id == net.root;
+        root |= *id == own_root;
     }
     if !root {
-        return Err(NetCause::Missing { record: net.root });
+        return Err(NetCause::Missing { record: own_root });
     }
     let some = editions.filter(|(first, last)| first <= last);
     some.ok_or(NetCause::NoEdition)

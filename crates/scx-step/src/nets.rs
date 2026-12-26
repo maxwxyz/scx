@@ -34,8 +34,9 @@
 //! reader of this crate gives as well, as an attribute with a value it reads and another it does
 //! not.
 //!
-//! A caller that keeps them hands them to the next write with what each anchor is then
-//! ([`KeptNets`](crate::write::KeptNets)).
+//! A caller saves them with its design as a text ([`Nets::to_text`]), which has the anchors and
+//! which file it was ([`Nets::file`]) with the records, and hands them to the next write with what
+//! each anchor is then ([`KeptNets`](crate::write::KeptNets)).
 //!
 //! [`read`] is a call of its own, which reads the file again; an import that does not ask for the
 //! nets does nothing for them.
@@ -43,6 +44,7 @@ mod about;
 mod anchors;
 pub(crate) mod editions;
 mod graph;
+mod saved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -55,6 +57,7 @@ use crate::pmi::{self, FileItem};
 use crate::read::{ReadOptions, read_with};
 use crate::unused::Kinds;
 use graph::{Graph, Room};
+pub use saved::{FileId, LoadError};
 
 /// How much [`read`] gives. What is over it is in [`Nets::left_out`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,9 @@ impl Default for Limits {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Nets {
+    /// The file the entity ids are of: [`FileId::of`] gives the same for it again. That of no file
+    /// where there are no nets.
+    pub file: FileId,
     /// The records of all nets, each once, as the file has them: under its header, in one DATA
     /// section. They refer to the anchors, which are not among them, so this is no complete file.
     /// Empty where there are no nets.
@@ -261,7 +267,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, 
     let anchors = anchors::of(ex, &whole);
     let graph = Graph::new(ex, &kinds, &whole, unused, &used, anchors);
     let mut room = Room::new(limits);
-    let mut out = Nets::default();
+    let mut out = Nets {
+        file: FileId::of(ex),
+        ..Nets::default()
+    };
     for root in graph.roots() {
         match graph.net(root, &mut room) {
             Ok(net) => out.nets.push(net),
