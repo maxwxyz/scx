@@ -725,6 +725,21 @@ impl March<'_, '_> {
                                 && self.on_a_line(v)
                                 && self.moved(v, k, axis, at).is_none_or(|d| d > bar)
                         };
+                        // An open run's end stays where its rim put it, at the point its curve
+                        // meets the rest of the body in. Where putting its parameter on the line
+                        // would move its foot past that bar, the span ran to a point off the curve
+                        // and never passed, split down to the resolution there, and the points
+                        // turned back and forth over those splits (row PF9234: the end of a round's
+                        // cut 5e-7 from the net's knot at the round's own end). Such an end keeps its
+                        // parameter too, and its span runs over the line, as after a cut that found no
+                        // vertex. The lines nearer the span's middle are cut before this one.
+                        let holds = |j: usize, v: &Vert| {
+                            solved
+                                && !closed
+                                && (j == 0 || j + 1 == vs.len())
+                                && v.node.is_none()
+                                && self.moved(v, k, axis, at).is_none_or(|d| d > bar)
+                        };
                         // An inner vertex already on a knot line of the other family (or the
                         // other surface) that the solved cut lands within the resolution of is
                         // one point with the cut (points within it are one point): it is
@@ -843,6 +858,10 @@ impl March<'_, '_> {
                             // parameter is put there and the spans it ends are proved again,
                             // never a span of no length (research 80 `OF3n`).
                             Some(m) if (m.p - a.p).length() <= self.res => {
+                                if holds(i, &a) {
+                                    out_s.push(Span { knots: false, ..*s });
+                                    continue;
+                                }
                                 let Some(next) = s.snap(0, k, axis) else {
                                     // A second such cut of this end in this family
                                     // did not hold: the cut failed (`Span::snap`).
@@ -870,6 +889,10 @@ impl March<'_, '_> {
                                 out_s.push(next);
                             }
                             Some(m) if (b.p - m.p).length() <= self.res => {
+                                if holds(i + 1, &b) {
+                                    out_s.push(Span { knots: false, ..*s });
+                                    continue;
+                                }
                                 let Some(next) = s.snap(1, k, axis) else {
                                     // A second such cut of this end in this family
                                     // did not hold: the cut failed (`Span::snap`).
