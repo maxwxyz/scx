@@ -1889,6 +1889,7 @@ fn a_centre_of_two_faces_states_the_area_of_both() {
             },
             Tolerance::new(ToleranceKind::SurfaceProfile, 0.8, vec![]),
         ]),
+        ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
     let stated = elements::stated(&w.into_parts().0.exchange);
