@@ -18,7 +18,8 @@ use scx_brep::op::Done;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, Origin, ShellId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::tol::zone_reach_3d;
+use scx_num::extent1d::Extent1d;
+use scx_num::tol::{rounding_of_copies, zone_reach_3d};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
@@ -162,12 +163,28 @@ fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64, far: f64) -> bool
     same_ends(s, r, within) || (near && together(s, r, zone, within))
 }
 
-/// Whether the edges `s` and `r` of `b` are shown to stand clear of one another: their curves, from hulls with their
-/// rounding ([`Curve::proved_apart`]), and their ends, by more than the check's reach at the widest accuracy recorded on any
-/// of them. The allowance of [`reach`] has no side; this has, so a curve that bows away is clear.
+/// Whether the edges `s` and `r` of `b` are shown to stand clear of one another ([`piece_clear`], all of `s`). The
+/// allowance of [`reach`] has no side; this has, so a curve that bows away is clear.
 fn clear(
     b: &Brep,
     s: &Straight,
+    r: &Straight,
+    zone: f64,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let Some(EdgeShape::Curve { interval, .. }) = b.edge(s.id).map(Edge::shape) else {
+        return Ok(false);
+    };
+    piece_clear(b, s, *interval, r, zone, stop)
+}
+
+/// Whether the piece `over` of the edge `s` of `b` is shown to stand clear of its edge `r`: the curves, from hulls with
+/// their rounding ([`Curve::proved_apart`]), and their ends, by more than the check's reach at the widest accuracy
+/// recorded on any of them.
+fn piece_clear(
+    b: &Brep,
+    s: &Straight,
+    over: Extent1d,
     r: &Straight,
     zone: f64,
     stop: &Stop,
@@ -195,47 +212,107 @@ fn clear(
     let held = held.fold(zone, f64::max);
     let far = zone_reach_3d(Length::from_mm(held), s.size().max(r.size()) + zone);
     let far = far.mm().next_up();
-    let mut ends = p
-        .iter()
-        .flat_map(|a| q.iter().map(|b| a.point().distance(b.point())));
+    // the ends of `s` that are ends of the piece
+    let ends = [over.min() <= x.min(), over.max() >= x.max()];
+    let ends = ends.iter().zip(&p).filter(|(at, _)| **at);
+    let mut ends = ends.flat_map(|(_, a)| q.iter().map(|b| a.point().distance(b.point())));
     if !ends.all(|d| d > far) {
         return Ok(false);
     }
-    match c.proved_apart(*x, d, *y, Length::from_mm(far), stop) {
+    match c.proved_apart(over, d, *y, Length::from_mm(far), stop) {
         Ok(apart) => Ok(apart),
         Err(CurveError::Stopped) => Err(OffsetError::Stopped),
         Err(_) => Ok(false),
     }
 }
 
-/// Whether what `made` holds twice, its edges `now`, is what `body` held there, its edges `was`: the two run on the
-/// curves they ran on, or the two of `body` are shown to touch; and the stretch the two of `made` share is no longer than
-/// the one the two of `body` shared. Two that only may have touched, on other curves now, excuse nothing.
+/// Whether the edges `now` of `made` run on the curves the edges `was` of `body` ran on, and come near one another only
+/// where those did: two lines, wherever they end; otherwise each piece of either curve that its edge did not have is
+/// shown clear of the other edge ([`piece_clear`]). What is left is a piece of the one against a piece of the other that
+/// `body` had both. Another piece of the same spline may run elsewhere over the same stretch of the line between its ends.
+fn run_on(
+    body: &Brep,
+    was: [&Straight; 2],
+    made: &Brep,
+    now: [&Straight; 2],
+    zone: f64,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let mut lines = true;
+    let mut fresh = Vec::new();
+    for (i, (old, new)) in was.iter().zip(now).enumerate() {
+        let shapes = [body.edge(old.id), made.edge(new.id)].map(|e| e.map(Edge::shape));
+        let [
+            Some(EdgeShape::Curve {
+                curve: a,
+                interval: x,
+            }),
+            Some(EdgeShape::Curve {
+                curve: b,
+                interval: y,
+            }),
+        ] = shapes
+        else {
+            return Ok(false);
+        };
+        if a != b {
+            return Ok(false);
+        }
+        lines &= matches!(b, Curve::Line(_));
+        let before = Extent1d::new(y.min(), y.max().min(x.min()));
+        let after = Extent1d::new(y.min().max(x.max()), y.max());
+        for (piece, end) in [(before, x.min()), (after, x.max())] {
+            // an end found again is off by rounding: a piece no longer than that is the old end
+            let near = rounding_of_copies(new.size()).mm();
+            let rounded = |p: Extent1d| {
+                let end = b.point(end);
+                let hull = b.hull_points(p.min(), p.max());
+                hull.is_some_and(|(on, by)| on.iter().all(|q| q.distance(end) + 2. * by <= near))
+            };
+            fresh.extend(
+                piece
+                    .filter(|p| p.min() < p.max() && !rounded(*p))
+                    .map(|p| (i, p)),
+            );
+        }
+    }
+    if lines {
+        return Ok(true);
+    }
+    let [s, r] = now;
+    for (i, piece) in fresh {
+        let (on, other) = if i == 0 { (s, r) } else { (r, s) };
+        if !piece_clear(made, on, piece, other, zone, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether what `made` holds twice, its edges `now`, is what `body` held there, its edges `was`: the two [`run_on`], or
+/// the two of `body` are shown to touch; and the stretch the two of `made` share is no longer than the one the two of
+/// `body` shared. Two that only may have touched, and run elsewhere now, excuse nothing.
 fn was_there(
     body: &Brep,
     was: [&Straight; 2],
     made: &Brep,
     now: [&Straight; 2],
     zone: f64,
-) -> bool {
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     let [[p, q], [s, r]] = [was, now];
     if p.id == q.id || !held_twice(body, p, q, zone, reach(p, q, zone)) {
-        return false;
+        return Ok(false);
     }
-    // the same curve, on whatever stretch of it
-    let same = |was: &Straight, now: &Straight| {
-        let shapes = [body.edge(was.id), made.edge(now.id)].map(|e| e.map(Edge::shape));
-        matches!(shapes, [Some(EdgeShape::Curve { curve: a, .. }), Some(EdgeShape::Curve { curve: b, .. })] if a == b)
-    };
-    let stay = same(p, s) && same(q, r);
-    if !stay && !held_twice(body, p, q, zone, sure(p, q, zone)) {
-        return false;
+    if !held_twice(body, p, q, zone, sure(p, q, zone)) && !run_on(body, was, made, now, zone, stop)?
+    {
+        return Ok(false);
     }
     let [lo, hi] = share(p, q);
     let [a, b] = s.ends;
     let along = (b - a) * (1. / a.distance(b));
     let new = share(s, r).map(|t| on(p, a + along * t).1);
-    new.iter().all(|&t| lo - zone <= t && t <= hi + zone)
+    Ok(new.iter().all(|&t| lo - zone <= t && t <= hi + zone))
 }
 
 /// That no two straight edges of the join `done` of `body` are [`held_twice`]. Two that `body`
@@ -309,8 +386,11 @@ pub(crate) fn apart<K>(
                 && !clear(made, s, r, zone, stop)?
             {
                 let had = [s.id, r.id].map(|e| straight(body, from(e)?, zone));
-                if !matches!(&had, [Some(p), Some(q)] if was_there(body, [p, q], made, [s, r], zone))
-                {
+                let kept = match &had {
+                    [Some(p), Some(q)] => was_there(body, [p, q], made, [s, r], zone, stop)?,
+                    _ => false,
+                };
+                if !kept {
                     first = Some(pair);
                 }
             }
@@ -347,4 +427,146 @@ pub(crate) fn of_faces(body: &Brep, faces: &[FaceId], line: [Point3; 2]) -> [Opt
         return [None; 2];
     }
     pair
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, UseGeom};
+    use scx_check::Scope;
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// The edge of `b` with its middle at `p`.
+    fn edge_at(b: &Brep, p: Point3) -> EdgeId {
+        let mid = |e: &Edge<'_>| {
+            let [u, v] = [e.start().point(), e.end().point()];
+            u + (v - u) * 0.5
+        };
+        let found = b.edges().find(|e| mid(e).distance(p) < 1e-3);
+        found.map(Edge::id).unwrap()
+    }
+
+    /// `b` with its edge `id` on the piece `on` of `curve`, which has the same ends, its images in both faces with it.
+    fn put(b: &Brep, id: EdgeId, curve: &Curve, on: [f64; 2]) -> Brep {
+        let to = Extent1d::new(on[0], on[1]).unwrap();
+        let mut d = b.clone().into_draft();
+        d.edge_mut(id).unwrap().shape = EdgeShape::Curve {
+            curve: curve.clone(),
+            interval: to,
+        };
+        for f in b.faces() {
+            let uses = d.face_mut(f.id()).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == id) {
+                let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                    panic!("a use without a curve");
+                };
+                let [a, z] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                let along = (z - a) * (1. / to.length());
+                *curve = Curve2::Line(Line2::new(a - along * to.min(), along).unwrap());
+                *interval = to;
+            }
+        }
+        d.finish_unoriented(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// Two pieces of one spline between the same two ends: one bows away from the pocket's edge, the other towards it.
+    /// An edge moved from the first to the second is not the edge it was, whichever comes first on the spline and
+    /// whichever edge is named first; each is its own, also beside a pocket's edge that only grows above it, or whose end
+    /// is found again off by rounding (review 1320F).
+    #[test]
+    fn another_piece_of_the_same_spline_is_another_edge() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut made = |lo: [f64; 3], hi: [f64; 3]| {
+            let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+            let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm);
+            scx_make::block(&at, size, cx).unwrap().body
+        };
+        let x = 7. - 1.2e-5;
+        let hollow = made([4.; 3], [x, 8., 5.7]);
+        let pocket = made([7., -5., 5.], [11., 4., 20.]);
+        let blocks = [9., 9.5].map(|top| made([0.; 3], [33., 27., top]));
+        let [low, high] = blocks.map(|b| {
+            [&hollow, &pocket].into_iter().fold(b, |b, c| {
+                boolean(&b, c, BooleanOp::Subtract, cx).unwrap().body
+            })
+        });
+        let own = edge_at(&low, Point3::new(x, 4., 4.85));
+        let e = low.edge(own).unwrap();
+        let [p, q] = [e.start().point(), e.end().point()];
+        let mid = p + (q - p) * 0.5;
+        let by = |d: f64| mid + Vec3::X * d;
+        let bent = |d: f64| {
+            let on = [p, by(-d), q, by(-1.), p, by(d), q].map(|p| [p.x, p.y, p.z]);
+            let knots = vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 3.];
+            let knots = KnotVector::new(2, knots).unwrap();
+            let spline = NurbsCurve::new(knots, on.to_vec(), None).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(spline))
+        };
+        let own_high = edge_at(&high, Point3::new(x, 4., 4.85));
+        let zone = low.resolution().zone().mm();
+        let stop = Stop::new();
+        let pair = |b: &Brep, top: f64| {
+            let ids = [
+                edge_at(b, Point3::new(x, 4., 4.85)),
+                edge_at(b, Point3::new(7., 4., 0.5 * (5. + top))),
+            ];
+            ids.map(|id| straight(b, id, zone).unwrap())
+        };
+        let kept = |was: (&Brep, f64), now: (&Brep, f64)| {
+            let ([p, q], [s, r]) = (pair(was.0, was.1), pair(now.0, now.1));
+            assert!(held_twice(was.0, &p, &q, zone, reach(&p, &q, zone)));
+            assert!(held_twice(now.0, &s, &r, zone, reach(&s, &r, zone)));
+            let kept = was_there(was.0, [&p, &q], now.0, [&s, &r], zone, &stop).unwrap();
+            let swapped = was_there(was.0, [&q, &p], now.0, [&r, &s], zone, &stop).unwrap();
+            assert_eq!(kept, swapped);
+            kept
+        };
+        // turned, since the check does not see so slight a touch along the axes
+        let axis = Vec3::new(1., 2., 0.5) * (1. / 5.25_f64.sqrt());
+        let turn = Affine::rotation(Point3::new(1., 2., 3.), axis, 0.7).unwrap();
+        let mut touches = |b: &Brep| {
+            let mut d = b.edit();
+            d.transform(&turn, &doc).unwrap();
+            let f = scx_check::check(&d.finish(&doc).unwrap().0, cx, Scope::Full).unwrap();
+            assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+            !f.list.is_empty()
+        };
+        for (d, first, last) in [(6e-6, [0., 1.], [2., 3.]), (-6e-6, [2., 3.], [0., 1.])] {
+            let spline = bent(d);
+            let [away, near] = [first, last].map(|on| put(&low, own, &spline, on));
+            let taller = [first, last].map(|on| put(&high, own_high, &spline, on));
+            let [s, r] = pair(&away, 9.);
+            assert!(clear(&away, &s, &r, zone, &stop).unwrap());
+            let [s, r] = pair(&near, 9.);
+            assert!(!clear(&near, &s, &r, zone, &stop).unwrap());
+            assert!(!touches(&away) && touches(&near));
+            assert!(!kept((&away, 9.), (&near, 9.)));
+            for (b, t) in [&away, &near].into_iter().zip(&taller) {
+                assert!(kept((b, 9.), (b, 9.)));
+                assert!(kept((b, 9.), (t, 9.5)));
+                // an end found again, off by as much as was seen on a turned body
+                let (id, more) = (edge_at(t, Point3::new(7., 4., 7.25)), t.clone());
+                let Some(EdgeShape::Curve { curve, interval }) = more.edge(id).map(Edge::shape)
+                else {
+                    panic!("an edge without a curve");
+                };
+                let on = [interval.min() - f64::EPSILON, interval.max()];
+                assert!(kept((t, 9.5), (&put(t, id, curve, on), 9.5)));
+            }
+        }
+    }
 }

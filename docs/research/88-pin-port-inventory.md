@@ -166124,7 +166124,9 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
     its two long edges are not one.
   - What the input already had is excused by `was_there`, a check of its own, since the allowances that find a touch cannot also show an old one: a clear
     hollow 1.5 zones off, its edge there a spline bowed 0.45 of a zone away, was moved onto the line with nothing said (review 1309S). A pair is excused where both edges
-    run on the curves they ran on, or where the old two are shown to touch, the allowances taken from the zone; and in both only where the stretch the new two share is no longer.
+    run on the curves they ran on and every piece of them that is new is shown clear of the other edge (two lines need no showing), or where the old two are shown to touch,
+    the allowances taken from the zone; and in both only where the stretch the new two share is no longer. The same spline alone is not enough: another piece of it
+    may bow the other way between the same two ends (review 1320F).
     A touch the input had that a move makes longer is refused; before, it was built.
   - Before that is asked, the two edges of the result are shown `clear` where they can be: hulls apart by more than the zone and the rounding (`Curve::proved_apart`),
     and so their ends. The allowance above has no side, so a curve bowed away from the pocket read as near it, and seven moves that left the gap alone were
