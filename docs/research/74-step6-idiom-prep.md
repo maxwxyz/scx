@@ -16451,13 +16451,15 @@ an import.
   one text of a part). The practice names the general property as what tells an attribute from other
   properties (section 5.3), so the names of the practices' checks and of what another reader takes
   are none, and a value another reader gives (a material's, a ply's, a general tolerance's class) is
-  not given twice. One that is not an attribute by this rule is not listed either.
+  not given twice. A check is told by the description too: NIST's `nist_stc_09` names 331 of them
+  `volume of #4613` and the like, described as `geometric validation property`. One that is not an
+  attribute by this rule is not listed either.
 - **What another reader takes** is told by the property's own whole name, as those readers tell it:
   `geometric validation property`, `pmi validation property`, `semantic text`. A name that only ends
   like these, or stands on the general property alone, is a user's.
 - **A unit** is an entity of a unit type. A value that names another entity for its unit is listed.
 - **A material** is left to `material::read` only where that gives all the property's values, which
-  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  the reader itself says (`material::Given`). One on a face, in an aspect without a representation,
   with a value that is neither a name nor a density, or with another name or density than the one
   its target keeps stays an attribute. Aspects may share one long list of solids, so
   `material::read` takes up to four items for each entity of the file from these lists; a material

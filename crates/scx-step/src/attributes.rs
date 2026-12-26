@@ -10,10 +10,11 @@
 //!   `PROPERTY_DEFINITION_REPRESENTATION` gives the value;
 //! - a `PROPERTY_DEFINITION` alone, which older files use. Nothing marks it as an attribute, so
 //!   it is one only where it is named and says a value (a text, a number, a measure) of something
-//!   an attribute may be on, and where its name is not one that another reader looks for (a
-//!   validation property's, a note's, a document's) or that the practices give to a check of the
-//!   file (`attribute validation property`). A value that another reader gives (a material's name
-//!   and density, the thickness of a ply, the class of the general tolerances) is not given again.
+//!   an attribute may be on, where its name is not one that another reader looks for (a note's, a
+//!   document's), and where neither its name nor its description is one that the practices give to
+//!   a check of the file (`geometric validation property`). A value that another reader gives (a
+//!   material's name and density, the thickness of a ply, the class of the general tolerances) is
+//!   not given again.
 //!
 //! The value is a text, an integer, a real, yes or no, or a measure with its unit ([`Value`]); a
 //! length and an angle are converted as the geometry is. Attributes come in groups by a
@@ -69,13 +70,15 @@ const CHECKS: [&str; 2] = [
     "tessellated validation property",
 ];
 
-/// The names of the other properties a reader takes that has no list of what it took: a property
-/// alone of one of them is no attribute.
-const ALONE: [&str; 3] = [
+/// The names of the other validation properties of the practices: alone, such a property is no
+/// attribute.
+const ALONE: [&str; 2] = [
     "assembly validation property",
     "composite validation property",
-    "document property",
 ];
+
+/// The name of what a document says of itself, which is no attribute alone.
+const OF_DOCUMENT: &str = "document property";
 
 /// How much of a file's attributes [`read`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,6 +357,12 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     known.any(|n| name.eq_ignore_ascii_case(n))
 }
 
+/// Whether `name` is that of a validation property of the recommended practices.
+fn is_check(name: &str) -> bool {
+    let mut names = VALIDATION.iter().chain(&CHECKS).chain(&ALONE);
+    names.any(|n| name.eq_ignore_ascii_case(n))
+}
+
 /// Whether a representation says a value.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Valued {
@@ -476,8 +485,12 @@ impl<'a> Reader<'a> {
             general: None,
         };
         let trimmed = self.trimmed(id, name);
-        let known = |names: &[&str]| names.iter().any(|n| trimmed.eq_ignore_ascii_case(n));
-        if trimmed.is_empty() || known(&CHECKS) || known(&ALONE) {
+        // Some writers name each check as they like and say in the description that it is one.
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case(OF_DOCUMENT)
+            || is_check(trimmed)
+            || is_check(text(p, 1).trim())
+        {
             return;
         }
         let reps = self.representations(&found);

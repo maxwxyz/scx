@@ -499,7 +499,12 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
             "REPRESENTATION('',(#162)",
             "REPRESENTATION('default tolerances',(#162)",
         )
-        + &alone(170, "document property", PART, "STEP AP242");
+        + &alone(170, "document property", PART, "STEP AP242")
+        // Named as the writer likes, and said to be a check in the description.
+        + &number(180, "volume of #20")
+            .replace("'volume of #20',''", "'volume of #20','geometric validation property'")
+        + &number(190, "number of views")
+            .replace("'number of views',''", "'number of views','PMI validation property'");
     let ex = file(MM, &entities);
     let read = whole(&ex);
     let found: Vec<_> = read.iter().map(|a| (a.entity, a.item, &a.value)).collect();
@@ -507,6 +512,48 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
     let material = &scx_step::material::read(&ex)[0];
     assert_eq!(material.name.as_deref(), Some("X5CrNi18-10"));
     assert!((material.density.unwrap() - 7.9).abs() < 1e-12);
+}
+
+/// The STEP files of the repository's tests have properties without a general one (what a file
+/// states of its geometry, a part number given a second time), and none of them is an attribute:
+/// each is read already.
+#[test]
+fn no_property_of_the_test_files_is_read_a_second_time() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let mut folders = vec![
+        crates.join("scx-step/tests/data"),
+        crates.join("scx-difftest/tests/data"),
+    ];
+    let (mut files, mut named) = (0, 0);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|x| x != "step") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Some of the files are there because they do not parse.
+            let Ok(parsed) = scx_p21::parse(&text) else {
+                continue;
+            };
+            files += 1;
+            let of = |e: &scx_p21::exchange::Instance| {
+                let name = e.record("PROPERTY_DEFINITION")?.first()?.as_str()?;
+                (!name.is_empty()).then_some(())
+            };
+            let ex = &parsed.exchange;
+            named += ex.instances().filter_map(|(_, e)| of(e)).count();
+            assert_eq!(all(ex), Read::default(), "{path:?}");
+        }
+    }
+    // As many as there were when this was written, so that it does not pass on nothing.
+    assert!(files >= 140 && named >= 79, "{files} files, {named} named");
 }
 
 /// Properties alone that share one long list, or one name, are looked through in time, and give no
