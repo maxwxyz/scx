@@ -138,13 +138,18 @@ fn closest_on(
     best.ok_or(BodyqError::Defect(BodyqDefect::NoEdgeBox { edge }))
 }
 
-/// The point of edge `edge`'s curve over its interval nearest `p` (the foot in closed form on
-/// every analytic curve, else an end), with its parameter. One unit of work for the foot.
+/// The point of edge `edge`'s curve over its interval nearest `p`, with its parameter.
+/// One unit for the foot, plus one for an ellipse whose whole-curve foot is off
+/// the arc. An outside parabola or hyperbola foot adds the point solver's
+/// work. This search uses conic coordinates and scales its tolerance to
+/// the query and nearer end. The returned point and distance still round
+/// in the body's frame. A NURBS edge adds the span and search costs.
 ///
 /// # Errors
 ///
 /// Refused for an edge the body does not have, a collapsed edge or a `p` that is not finite;
-/// Unsupported for a NURBS curve the inversion does not take; Exhausted.
+/// Unsupported for a NURBS curve the inversion does not take or if the
+/// open-conic solver cannot resolve the retained arc. Exhausted or Cancelled.
 pub fn edge_closest_point(
     body: &Brep,
     edge: EdgeId,
@@ -175,13 +180,14 @@ fn edge_nearest(
 }
 
 /// How far `p` is from edge `edge`: the least distance to its curve over its interval, the
-/// foot in closed form on every analytic curve and the two end vertices (a collapsed edge is
-/// its vertex). One unit of work for the foot.
+/// foot and the two end vertices (a collapsed edge is its vertex). Work as
+/// for [`edge_closest_point`].
 ///
 /// # Errors
 ///
 /// Refused for an edge the body does not have or a `p` that is not finite; Unsupported for a
-/// NURBS curve the inversion does not take; Exhausted.
+/// NURBS curve the inversion does not take or if the open-conic solver cannot resolve the
+/// retained arc of a parabola or hyperbola; Exhausted or Cancelled.
 pub fn edge_distance(
     body: &Brep,
     edge: EdgeId,
