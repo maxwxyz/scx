@@ -166025,3 +166025,13 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - Truth: each volume integrated in the test from the walls' equations; the ring's by the pin's closed forms. The pin run at 0b976da3bc on the ring, tube and ball bodies agrees wherever it builds (docs/12 `ring-rounded-at-its-open-end-refused-at-odd-walls` for five it refuses).
 - Tests: `crates/scx-offset/tests/shell_step_curved_sides.rs`: the ring, a tube's end between cylinders, a cone or a ball outside, a sloping top (ellipses), a split top.
 - sampled: none. retries: none. slow-downs: not measured (only edges refused before reach the new search).
+
+## PF9303 as built (12-26), slice 2: a seam's end passed on its rim
+
+- **Before:** a cup with a notch in its rim, beside the wall's seam. The inset moves the notch's corner past the seam. The seam's end stood on an arc of the rim that is then gone, and the replacement was refused (`SeamPassed`). A wall whose seam stands alone was then turned clear of the notch and the replacement run again. The wall's seam of a cup with a rounded bottom stands on the round's and is not turned, so the four walls asked were refused.
+- **Now** (`scx_local::replace::seam_end`): the seam stays where it is, and its end goes on along the outline of its face. The rim's two arcs become one from the corner that passed, and the edge the seam now meets (the notch's floor, or the rim where a notch shrinks) is cut there. So too where the seam stood at the notch's corner, and where the corner lands on the seam. Decided from the moved curves and corners before anything is built.
+- pin `periodic_boundary_end`, `reconstruct_periodic_boundaries` -> `Work::seam_ends`, `seam_end::build` (replaced). Traced at 0b976da3bc with the seam 10 degrees from the notch: the four walls ask `periodic_boundary_end`, and no boundary plan is applied. The pin goes through the offset twice, its seams turned in between (`seams_clear_of_loops`), and builds on the second. Here no seam is turned for them.
+- A seam that meets its outline more than once, or that leaves its face whole, is refused as before.
+- Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
+- Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches; upright and turned, both proof modes, promotion on and off.
+- sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
