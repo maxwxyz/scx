@@ -1,0 +1,73 @@
+From 9393b57ff0b8c9d59c6ad9defdfebe5ce7ed0580 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 19:40:31 +0000
+Subject: [PATCH] scx-blend: a wall parted just above its lower end names the
+ face the round starts on (665)
+
+The face was looked up 8 zones above the end, so an edge nearer than that gave
+the face above it. It is looked up 2 zones above the end now.
+
+Part of issue 610.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/scx-blend/src/between/wall.rs    |  5 +++--
+ crates/scx-blend/tests/between_faces.rs | 18 +++++++++++-------
+ 2 files changed, 14 insertions(+), 9 deletions(-)
+
+diff --git a/crates/scx-blend/src/between/wall.rs b/crates/scx-blend/src/between/wall.rs
+index 481038c37c..132cc40728 100644
+--- a/crates/scx-blend/src/between/wall.rs
++++ b/crates/scx-blend/src/between/wall.rs
+@@ -342,8 +342,9 @@ impl<'a> Wall<'a> {
+             return Ok(*one);
+         }
+         let from = (lower.lid.as_ref()).map_or(lower.height, |lid| lid.height(contact));
+-        // clear of an edge at the end itself, which may lie a zone off it
+-        let clear = body.resolution().zone().mm() * 8.0;
++        // clear of an edge at the end itself, which may lie a zone off it, and no farther: the
++        // wall may be parted again just above it
++        let clear = body.resolution().zone().mm() * 2.0;
+         let at = seat.at(contact, from + clear);
+         match closest_to_point(body, self.faces, &[], at, budget, stop) {
+             Ok(Some(Nearest {
+diff --git a/crates/scx-blend/tests/between_faces.rs b/crates/scx-blend/tests/between_faces.rs
+index 8d9b7e1e13..8c5e7a038b 100644
+--- a/crates/scx-blend/tests/between_faces.rs
++++ b/crates/scx-blend/tests/between_faces.rs
+@@ -1241,13 +1241,17 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
+     let (r, d) = ([15.0, 15.0], 40.0);
+     // the first wall runs from 0 to 40, the second from 10 to 30, where the rounds start
+     let whole = linked(r, d, [[0.0, 40.0], [10.0, 30.0]]);
+-    for (cuts, lean) in [
+-        (vec![5.0, 20.0], 0.0),
+-        (vec![10.0], 0.0),
+-        (vec![9.99], 0.0),
+-        (vec![4.0, 6.0, 8.0, 25.0], 0.0),
++    let zone = whole.resolution().zone().mm();
++    // the last of each: how far above their start the rounds' face is read here
++    for (cuts, lean, up) in [
++        (vec![5.0, 20.0], 0.0, 1e-3),
++        (vec![10.0], 0.0, 1e-3),
++        (vec![9.99], 0.0, 1e-3),
++        (vec![4.0, 6.0, 8.0, 25.0], 0.0, 1e-3),
+         // at 13.6 where the one round starts and at 6.4 where the other does
+-        (vec![10.0], 0.4),
++        (vec![10.0], 0.4, 1e-3),
++        // just above the start
++        (vec![5.0, 10.0 + 6.0 * zone], 0.0, 3.0 * zone),
+     ] {
+         let what = format!("{cuts:?} {lean}");
+         let b = cuts
+@@ -1267,7 +1271,7 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
+             );
+             for (m, y) in out.made.iter().zip([front, -front]) {
+                 // the contact lies at (12, 9), three fifths of the way to the ball's centre
+-                let start = p3(12.0, y, 10.0 + 1e-3);
++                let start = p3(12.0, y, 10.0 + up);
+                 let on = scx_bodyq::closest_to_point(
+                     &b,
+                     &walls(&b, [0.0, 0.0], r[0]),
+-- 
+2.43.0
+
