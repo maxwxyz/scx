@@ -665,6 +665,67 @@ fn swapped_sides_and_points() {
     );
 }
 
+/// The filling needs its floor, and nothing it would close or swallow unseen.
+#[test]
+fn a_hole_a_pin_and_a_short_plate_are_named() {
+    let pair = issue();
+    let b = pair.body([30.0; 2], true);
+    let rod = |r: f64, [lo, hi]: [f64; 2]| frustum([30.0, 1.0, lo], [r, r], hi - lo, 0.0);
+    let short = {
+        let mut out = block([-60.0, -60.0, -10.0], [120.0, 0.0, 0.0]);
+        for x in [0.0, 60.0] {
+            out = union(&out, &frustum([x, 0.0, 0.0], [25.0, 10.0], 30.0, 0.0));
+        }
+        out
+    };
+    for (what, b) in [
+        ("a hole through", cut(&b, &rod(1.5, [-20.0, 5.0]))),
+        ("a blind hole", cut(&b, &rod(1.5, [-3.0, 5.0]))),
+        ("the plate's end", short),
+    ] {
+        let e = refused(&b, &[ask(&pair.sides(&b), 14.0)]);
+        assert!(matches!(e, BetweenError::NoFloor { .. }), "{what}: {e:?}");
+    }
+    // the filling is 7.3 high in the middle
+    let pin = union(&b, &rod(1.5, [-1.0, 5.0]));
+    let e = refused(&pin, &[ask(&pair.sides(&pin), 14.0)]);
+    let BetweenError::InTheWay { face } = e else {
+        panic!("{e:?}");
+    };
+    let on_pin = |p: Point3| (p.x - 30.0).hypot(p.y - 1.0) < 1.5 + 1e-6;
+    let mut uses = pin.face(face).unwrap().uses();
+    assert!(uses.all(|u| on_pin(u.edge().start().point())));
+}
+
+/// A groove round a boss leaves two stretches of height to choose from.
+#[test]
+fn a_groove_is_named_where_the_ball_passes_it() {
+    let pair = issue();
+    let b = pair.body([30.0; 2], true);
+    let groove = |x: f64, [lo, hi]: [f64; 2]| {
+        let rod = |r: f64, lo: f64, hi: f64| frustum([x, 0.0, lo], [r, r], hi - lo, 0.0);
+        cut(&b, &cut(&rod(30.0, lo, hi), &rod(8.0, lo - 1.0, hi + 1.0)))
+    };
+    for x in [0.0, 60.0] {
+        // the ball leaves the walls 15.04 high
+        let parted = groove(x, [6.0, 9.0]);
+        let [one, two] = pair.sides(&parted);
+        for sides in [[one.clone(), two.clone()], [two, one]] {
+            let e = refused(&parted, &[ask(&sides, 14.0)]);
+            let BetweenError::WallCut { edge } = e else {
+                panic!("{x}: {e:?}");
+            };
+            let z = parted.edge(edge).unwrap().start().point().z;
+            assert!((z - 6.0).abs() < 1e-9 || (z - 9.0).abs() < 1e-9, "{x}: {z}");
+        }
+        let above = groove(x, [18.0, 20.0]);
+        let out = run(&above, &[ask(&pair.sides(&above), 14.0)]).unwrap();
+        full_clean(out.body(), "a groove above");
+        let want = pair.volume([14.0; 2], [0.0, 30.0]);
+        close(vol(out.body()) - vol(&above), want, 2e-6, "a groove above");
+    }
+}
+
 /// Three bosses in a row: the second gap starts from a wall the first filling has cut.
 #[test]
 fn two_gaps_in_one_call() {
