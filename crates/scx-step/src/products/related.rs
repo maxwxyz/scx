@@ -112,6 +112,12 @@ impl Related {
         self.looked_at.fetch_add(more, Ordering::Relaxed);
     }
 
+    /// How many have been looked at.
+    #[cfg(test)]
+    pub(super) fn looked(&self) -> usize {
+        self.looked_at.load(Ordering::Relaxed)
+    }
+
     #[cfg(not(test))]
     #[allow(clippy::unused_self)]
     pub(crate) const fn looked_at(&self, _: usize) {}

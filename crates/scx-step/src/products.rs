@@ -2368,9 +2368,9 @@ FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;
         let walk = walk(&ps, &related);
         let given = shapes::given(&ps, &ps.definitions[0], walk.related, walk.alternatives);
         assert_eq!(given.len(), MANY);
+        assert_eq!(related.looked(), MANY);
         assert_eq!(construction::items(&walk, &ex).0.len(), 1);
-        let steps = walk.steps.into_inner();
-        assert!((MANY..10 * MANY).contains(&steps), "{steps} steps");
+        assert_eq!(related.looked(), 2 * MANY);
     }
 
     /// A walk of `ps`, `related` with what is one shape in it.

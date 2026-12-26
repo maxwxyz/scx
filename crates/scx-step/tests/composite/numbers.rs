@@ -507,7 +507,9 @@ fn face_based_models_beside_an_alternative_and_a_layer_come_last() {
     let (plain, _) = laminate_and_shape();
     let was = plain.imported();
     let old = numbered(&was);
-    assert_eq!(old.len(), 4);
+    let places = old.len();
+    // The numbers have no gap, so what comes after them starts at their count.
+    assert_eq!(old.last().unwrap().2, places - 1);
     let bodies = [&was.bodies, &was.layers].map(|l| l.len()).iter().sum();
     for (maps, sheets) in [(1, MODELS), (11, MAX_PLACED), (10_000, MAX_PLACED)] {
         let (mut f, own) = laminate_and_shape();
@@ -522,9 +524,9 @@ fn face_based_models_beside_an_alternative_and_a_layer_come_last() {
         let read = f.imported();
         assert_eq!(read.products.old_places, was.products.old_places);
         let now = numbered(&read);
-        assert_eq!(now[..4], old, "{maps} maps");
-        assert_eq!(now.len(), 4 + sheets, "{maps} maps");
-        for (n, &(list, body, number)) in now.iter().enumerate().skip(4) {
+        assert_eq!(now[..places], old, "{maps} maps");
+        assert_eq!(now.len(), places + sheets, "{maps} maps");
+        for (n, &(list, body, number)) in now.iter().enumerate().skip(places) {
             assert_eq!((list, number), ('P', n), "{maps} maps");
             assert!(models.contains(&body), "{maps} maps");
         }
