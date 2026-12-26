@@ -548,6 +548,42 @@ fn tops_on_a_ball() {
     }
 }
 
+/// A ball and a cylinder across that end short of the walls' far sides, or of a box round both
+/// walls alone: they close the gap where they cover it.
+#[test]
+fn tops_on_a_ball_or_cylinder_no_wider_than_the_gap_needs() {
+    for (g, r) in [
+        (STD, 36.0),
+        (STD, 30.0),
+        (OTHERS[0], 36.0),
+        (OTHERS[1], 32.0),
+    ] {
+        let x = g.1 / 2.0;
+        let ball = ball([x, 0.0, 0.0], r, [0.0, 0.0, 1.0]);
+        let f = frame(
+            p3(x, -80.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let bar = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(160.0), cx))
+            .unwrap()
+            .body;
+        let over_bar = |at: f64, _: f64| (r * r - fmath::powi(at - x, 2)).sqrt();
+        for (what, tool, added) in [
+            (
+                "ball",
+                &ball,
+                over_section(g, on_ball([x, 0.0, 0.0], r, true)),
+            ),
+            ("cylinder", &bar, over_section(g, over_bar)),
+        ] {
+            let what = format!("{g:?} {what} {r}");
+            let b = stood(&posts(g, [-5.0, 80.0]).map(|p| common(&p, tool)));
+            built_by(&b, &asks(&b, g), g, added, 1e-8, &what);
+        }
+    }
+}
+
 /// A dish cut into both tops.
 #[test]
 fn tops_on_a_dish() {

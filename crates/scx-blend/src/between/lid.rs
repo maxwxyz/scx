@@ -256,43 +256,27 @@ impl Quadric {
         self.lead < 0.0
     }
 
-    /// The least and greatest middle of the roots over `over`, and of the distance from it to
-    /// either; `None` where a line along the axes over `over` misses the quadric.
-    fn spread(&self, over: &Extent2d) -> Option<[[f64; 2]; 2]> {
-        let c = Point2::new(self.centre.x, self.centre.y);
-        let (lo, hi) = (over.min() - c, over.max() - c);
-        let corners = [[lo.x, lo.y], [lo.x, hi.y], [hi.x, lo.y], [hi.x, hi.y]];
-        // a quadratic form is least and greatest over a box at a corner, at the turning point of
-        // a side, or at its centre
-        let (qx, qy) = (
-            self.bend * self.axis.x * self.axis.x - self.lead,
-            self.bend * self.axis.y * self.axis.y - self.lead,
-        );
-        let cross = self.bend * self.axis.x * self.axis.y;
-        let turns = [
-            [lo.x, -cross * lo.x / qy],
-            [hi.x, -cross * hi.x / qy],
-            [-cross * lo.y / qx, lo.y],
-            [-cross * hi.y / qx, hi.y],
-            [0.0, 0.0],
-        ];
-        let within = |[x, y]: &[f64; 2]| lo.x <= *x && *x <= hi.x && lo.y <= *y && *y <= hi.y;
-        let range = |values: &mut dyn Iterator<Item = f64>| {
-            values.fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], v| {
-                [l.min(v), h.max(v)]
-            })
+    /// The least and greatest middle of the roots over the section of `ground`, and of the
+    /// distance from it to either; `None` where a line along the axes there misses the quadric.
+    /// The surface may end short of the section elsewhere: only the filling is cut by it.
+    fn spread(&self, ground: &Ground) -> Option<[[f64; 2]; 2]> {
+        let range = |f: &dyn Fn(Point2) -> f64| {
+            ground
+                .arcs()
+                .map(|arc| [arc.least(f), -arc.least(|p| -f(p))])
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], [a, b]| {
+                    [l.min(a), h.max(b)]
+                })
         };
-        let middle = range(
-            &mut corners
-                .iter()
-                .map(|&[x, y]| self.roots(c + Vec2::new(x, y)).0),
-        );
-        let [least, most] = range(
-            &mut corners
-                .iter()
-                .chain(turns.iter().filter(|t| within(t)))
-                .map(|&[x, y]| self.square([x * x, x * y, y * y])),
-        );
+        // the middle is linear, so least and greatest on the outline; and so is the discriminant,
+        // a quadratic form, or at its centre, taken in wherever that may be in the section
+        let middle = range(&|p| self.roots(p).0);
+        let [mut least, mut most] = range(&|p| self.roots(p).1);
+        let centre = Point2::new(self.centre.x, self.centre.y);
+        if ground.over.contains_point(centre, 0.0) {
+            let there = self.square([0.0; 3]);
+            (least, most) = (least.min(there), most.max(there));
+        }
         ((least > 0.0 || self.one_root()) && most.is_finite()).then(|| {
             [
                 middle,
@@ -379,7 +363,7 @@ impl Form {
 /// How far the filling is made past a lid it is cut by.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Past {
-    /// The height the filling is made to: past the lid all over the ground.
+    /// The height the filling is made to: past the lid all over its section.
     pub(super) to: f64,
     /// Where a quadric's other root lies on the filling's side of this one: the height it comes
     /// nearest to, and one that parts the two roots, where one does.
@@ -403,7 +387,7 @@ pub(super) struct Lid {
 
 impl Lid {
     /// The surface of `face`, across the wall's `edge` through `on`, as a lid; `None` where it
-    /// is no plane or quadric that lies across the walls all over `ground`.
+    /// is no plane or quadric that lies across the walls all over the section of `ground`.
     pub(super) fn read(
         body: &Brep,
         seat: &Seat,
@@ -414,7 +398,7 @@ impl Lid {
         let by = body.face(face)?.surface();
         let (form, normal_up) = Form::of(by, seat, Some(on))?;
         if let Form::Round(q) = &form {
-            q.spread(&ground.over)?;
+            q.spread(ground)?;
         }
         let (front, _) = material(body, face)?;
         Some(Self {
@@ -470,7 +454,7 @@ impl Lid {
             }
             Form::Round(q) => q,
         };
-        let [[low, high], [least, most]] = q.spread(over)?;
+        let [[low, high], [least, most]] = q.spread(ground)?;
         if q.one_root() {
             let to = if upper { high + most } else { low - most };
             return Some(Past {
