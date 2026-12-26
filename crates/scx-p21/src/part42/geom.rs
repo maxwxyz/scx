@@ -467,7 +467,8 @@ pub enum Surface {
     },
 }
 
-/// A solid that a file gives by its construction, not by its faces: a primitive of ISO 10303-42.
+/// A solid that a file gives by its construction, not by its faces: a primitive of ISO 10303-42,
+/// or a plane area swept along a line or round an axis.
 ///
 /// Sizes are above zero and in millimetres, angles in radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -529,4 +530,32 @@ pub enum Solid {
         /// `ltx`: from zero to below `x`.
         ltx: f64,
     },
+    /// `EXTRUDED_AREA_SOLID` and `EXTRUDED_FACE_SOLID`: a plane area swept along a line.
+    Extruded {
+        /// The area.
+        swept: Swept,
+        /// `extruded_direction` as written (not normalised).
+        direction: P3,
+        /// `depth`: how far the area is moved, along that direction and not square to its plane.
+        depth: f64,
+    },
+    /// `REVOLVED_AREA_SOLID` and `REVOLVED_FACE_SOLID`: a plane area turned about an axis in its
+    /// plane.
+    Revolved {
+        /// The area.
+        swept: Swept,
+        /// `axis`: the area turns right-handed about its direction.
+        axis: Axis1,
+        /// `angle`: from above zero to 2π, exactly that for the whole turn.
+        angle: f64,
+    },
+}
+
+/// What a solid is swept from (entity ids).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swept {
+    /// The `CURVE_BOUNDED_SURFACE` that a `SWEPT_AREA_SOLID` names.
+    Area(u64),
+    /// The `FACE_SURFACE` that a `SWEPT_FACE_SOLID` names.
+    Face(u64),
 }

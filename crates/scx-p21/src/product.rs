@@ -265,6 +265,14 @@ pub enum BodyKind {
     Torus,
     /// `RIGHT_ANGULAR_WEDGE`.
     RightAngularWedge,
+    /// `EXTRUDED_AREA_SOLID`.
+    ExtrudedAreaSolid,
+    /// `EXTRUDED_FACE_SOLID`.
+    ExtrudedFaceSolid,
+    /// `REVOLVED_AREA_SOLID`.
+    RevolvedAreaSolid,
+    /// `REVOLVED_FACE_SOLID`.
+    RevolvedFaceSolid,
 }
 
 impl BodyKind {
@@ -283,7 +291,11 @@ impl BodyKind {
             | Self::RightCircularCone
             | Self::Sphere
             | Self::Torus
-            | Self::RightAngularWedge => true,
+            | Self::RightAngularWedge
+            | Self::ExtrudedAreaSolid
+            | Self::ExtrudedFaceSolid
+            | Self::RevolvedAreaSolid
+            | Self::RevolvedFaceSolid => true,
         }
     }
 }
@@ -648,6 +660,10 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
         "SPHERE" => Some(BodyKind::Sphere),
         "TORUS" => Some(BodyKind::Torus),
         "RIGHT_ANGULAR_WEDGE" => Some(BodyKind::RightAngularWedge),
+        "EXTRUDED_AREA_SOLID" => Some(BodyKind::ExtrudedAreaSolid),
+        "EXTRUDED_FACE_SOLID" => Some(BodyKind::ExtrudedFaceSolid),
+        "REVOLVED_AREA_SOLID" => Some(BodyKind::RevolvedAreaSolid),
+        "REVOLVED_FACE_SOLID" => Some(BodyKind::RevolvedFaceSolid),
         _ => None,
     }
 }

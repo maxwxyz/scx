@@ -495,7 +495,7 @@ pub(crate) fn read_with(
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
             let planned = match &context {
-                Ok(c) if kind.is_constructed() => solids::plan(ex, item.entity, c.units),
+                Ok(c) if kind.is_constructed() => solids::plan(ex, item.entity, c),
                 _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
             };
             plan(

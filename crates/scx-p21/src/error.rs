@@ -315,6 +315,8 @@ pub enum Counted {
     /// The edge uses of a body's faces: a loop's own, once for each time a face it bounds is
     /// listed with it.
     Uses,
+    /// The curves round an area, and the pieces they are made into.
+    Curves,
 }
 
 impl fmt::Display for Counted {
@@ -327,6 +329,7 @@ impl fmt::Display for Counted {
             Self::Points => "points",
             Self::Bounds => "bounds",
             Self::Uses => "edge uses",
+            Self::Curves => "curves and pieces of curves",
         })
     }
 }
@@ -772,6 +775,15 @@ pub enum InvalidValue {
     SolidWedge,
     /// A solid's placement with a direction of no length, or a reference direction along its axis.
     SolidPlacement,
+    /// A solid of revolution whose angle is not above zero, or more than a whole turn.
+    SolidTurn,
+    /// A solid's area with no boundary of its own: none listed, more than one outer one, or an
+    /// implicit one on a plane, which has none.
+    SolidBoundary,
+    /// An area extruded along its own plane.
+    SolidDirection,
+    /// An area turned about an axis that is not in its plane.
+    SolidAxis,
 }
 
 impl InvalidValue {
@@ -809,6 +821,10 @@ impl InvalidValue {
             Self::SolidTorus => "solid_torus",
             Self::SolidWedge => "solid_wedge",
             Self::SolidPlacement => "solid_placement",
+            Self::SolidTurn => "solid_turn",
+            Self::SolidBoundary => "solid_boundary",
+            Self::SolidDirection => "solid_direction",
+            Self::SolidAxis => "solid_axis",
         }
     }
 }
@@ -854,6 +870,15 @@ impl fmt::Display for InvalidValue {
             Self::SolidPlacement => {
                 "a solid's placement whose directions are too short or along one another"
             }
+            Self::SolidTurn => {
+                "a solid of revolution whose angle is not above zero or more than a whole turn"
+            }
+            Self::SolidBoundary => {
+                "a solid's area with no boundary, more than one outer one, or an implicit one on a \
+                 plane"
+            }
+            Self::SolidDirection => "an area extruded along its own plane",
+            Self::SolidAxis => "an area turned about an axis that is not in its plane",
         })
     }
 }
@@ -1068,6 +1093,10 @@ mod tests {
             EntityCause::Invalid(InvalidValue::SolidTorus),
             EntityCause::Invalid(InvalidValue::SolidWedge),
             EntityCause::Invalid(InvalidValue::SolidPlacement),
+            EntityCause::Invalid(InvalidValue::SolidTurn),
+            EntityCause::Invalid(InvalidValue::SolidBoundary),
+            EntityCause::Invalid(InvalidValue::SolidDirection),
+            EntityCause::Invalid(InvalidValue::SolidAxis),
         ];
         let errors: Vec<P21Error> = limits
             .into_iter()

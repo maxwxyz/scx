@@ -16,8 +16,8 @@ publish.workspace = true
 # makes (74 §29). SP2b adds nurbs and nurbs-surface: a file's B-spline surface becomes a
 # `Surface::Nurbs` only through their `KnotVector`, `Net` and `NurbsSurface` (74 §38).
 # scx-bodyq gives the tight box the writer states of a part. scx-make makes the solids a file
-# gives by their construction (`BLOCK`, ..., issue 562); the writer's tests make their bodies with
-# it too (SP3, 74 §64).
+# gives by their construction (`BLOCK`, ..., issue 562), and scx-planar the regions some of them
+# are swept from; the writer's tests make their bodies with both too (SP3, 74 §64; SP5, 74 §67).
 [dependencies]
 scx-algo = { path = "../scx-algo" }
 scx-bodyq = { path = "../scx-bodyq" }
@@ -31,6 +31,7 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-p21 = { path = "../scx-p21" }
+scx-planar = { path = "../scx-planar" }
 scx-repair = { path = "../scx-repair" }
 scx-ssi = { path = "../scx-ssi" }
 scx-stitch = { path = "../scx-stitch" }
@@ -49,8 +50,6 @@ scx-blend = { path = "../scx-blend" }
 scx-local = { path = "../scx-local" }
 # SolidCraft's STEP tests (PF3018 B17, B19): bodies read back mesh closed.
 scx-tess = { path = "../scx-tess" }
-# SP5 (74 §67): lofts give the freeform bodies the B-spline tests write and read back.
-scx-planar = { path = "../scx-planar" }
 # A read body saves and reads back (rows PF1509, PF1510).
 scx-record = { path = "../scx-record" }
 # A shelled body written and read back (repin-c20, #33292).

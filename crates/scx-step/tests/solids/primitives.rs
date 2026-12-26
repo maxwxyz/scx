@@ -6,9 +6,10 @@ use std::f64::consts::PI;
 use super::*;
 
 fn row(record: &str, faces: usize, volume: f64, area: f64, centroid: [f64; 3]) -> Row {
+    let records = format!("#40={};", record.replace("NAME", NAME));
     Row {
-        record: record.to_owned(),
-        more: String::new(),
+        what: record.to_owned(),
+        records: Box::new(move |_| records.clone()),
         faces,
         volume,
         area,

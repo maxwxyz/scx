@@ -2068,18 +2068,15 @@ fn solid_refusals_say_why() {
         solid("CSG_SOLID('',#4)", MM).unwrap_err(),
         unsupported(9, "CSG_SOLID")
     );
-    let wrong = |found: &str, expected| {
+    let wrong = |id, found: &str| {
         let why = EntityCause::WrongType {
-            expected,
+            expected: "AXIS2_PLACEMENT_3D",
             found: found.into(),
         };
-        within(
-            &[9],
-            P21Error::entity(if found == "BLOCK" { 9 } else { 5 }, why),
-        )
+        P21Error::entity(id, why)
     };
     let own = solid("BLOCK('',#9,1.,1.,1.)", MM).unwrap_err();
-    assert_eq!(own, wrong("BLOCK", "AXIS2_PLACEMENT_3D"));
+    assert_eq!(own, wrong(9, "BLOCK"));
     let other = solid("BLOCK('',#5,1.,1.,1.)", MM).unwrap_err();
-    assert_eq!(other, wrong("AXIS1_PLACEMENT", "AXIS2_PLACEMENT_3D"));
+    assert_eq!(other, within(&[9], wrong(5, "AXIS1_PLACEMENT")));
 }

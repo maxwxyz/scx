@@ -406,7 +406,7 @@ impl<'a> Geometry<'a> {
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         self.charge_plan(id, e)?;
         let plan = if kind.is_constructed() {
-            solids::plan(self.ex, id, resolved.units)?
+            solids::plan(self.ex, id, &resolved)?
         } else {
             skeleton::body(self.ex, id, kind, self.opts.closed_models)?
         };

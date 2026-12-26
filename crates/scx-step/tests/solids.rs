@@ -14,8 +14,12 @@
 
 #[path = "solids/faults.rs"]
 mod faults;
+#[path = "solids/files.rs"]
+mod files;
 #[path = "solids/primitives.rs"]
 mod primitives;
+#[path = "solids/swept.rs"]
+mod swept;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -124,7 +128,6 @@ impl Place {
     /// #30, the placement with both axes; #31, with z alone; #32, its location; and #33, #34, its
     /// directions.
     fn records(self) -> String {
-        let list = |v: [f64; 3]| format!("({:?},{:?},{:?})", v[0], v[1], v[2]);
         let (at, z, x) = (list(self.at), list(self.z), list(self.x));
         format!(
             "#30=AXIS2_PLACEMENT_3D('',#32,#33,#34);
@@ -138,6 +141,12 @@ impl Place {
 
     /// Where the point `p` of its own frame is, in the file's unit.
     fn point(self, p: [f64; 3]) -> [f64; 3] {
+        let d = self.direction(p);
+        [0, 1, 2].map(|k| self.at[k] + d[k])
+    }
+
+    /// The direction `p` of its own frame.
+    fn direction(self, p: [f64; 3]) -> [f64; 3] {
         let unit = |v: [f64; 3]| {
             let l = v.iter().map(|c| c * c).sum::<f64>().sqrt();
             v.map(|c| c / l)
@@ -148,8 +157,13 @@ impl Place {
             z[2] * x[0] - z[0] * x[2],
             z[0] * x[1] - z[1] * x[0],
         ];
-        [0, 1, 2].map(|k| self.at[k] + p[0] * x[k] + p[1] * y[k] + p[2] * z[k])
+        [0, 1, 2].map(|k| p[0] * x[k] + p[1] * y[k] + p[2] * z[k])
     }
+}
+
+/// Three numbers as a file lists them.
+fn list(v: [f64; 3]) -> String {
+    format!("({:?},{:?},{:?})", v[0], v[1], v[2])
 }
 
 /// The assembly `whole` of `part` twice: at (100, 0, 0), and a quarter turn about z, 50 up.
@@ -225,17 +239,20 @@ fn measure(b: &Brep) -> Mass {
 }
 
 /// A solid and what it has to be, in the file's unit and in the frame it is placed in.
-#[derive(Clone, Debug)]
 struct Row {
-    /// Its record, with `NAME` for the name, and #30 to #34 of its [`Place`].
-    record: String,
-    /// The records it needs beside that.
-    more: String,
+    /// What it is.
+    what: String,
+    /// Its record #40 with [`NAME`] for the name, and those it needs beside that and #30 to #34 of
+    /// its [`Place`].
+    records: Box<dyn Fn(Place) -> String>,
     faces: usize,
     volume: f64,
     area: f64,
     centroid: [f64; 3],
 }
+
+/// The name of the solid of a [`Row`].
+const NAME: &str = "the body";
 
 /// How far a measure may be from its formula, relative to it: the integration's 1e-11 and the
 /// roundings of a body a few inches from the origin.
@@ -251,11 +268,10 @@ fn near(got: f64, want: f64, size: f64, what: &str) {
 /// Reads `row` in each unit, plain and turned, alone and in an assembly: one body, red and with
 /// its name, as large as it has to be and where, and no finding of the full check.
 fn holds(row: &Row) {
-    let what = &row.record;
-    let record = row.record.replace("NAME", "the body");
+    let what = &row.what;
     for unit in [Unit::Mm, Unit::Inch] {
         for place in [PLAIN, TURNED] {
-            let records = format!("{}#40={record};\n{}{RED}", place.records(), row.more);
+            let records = format!("{}{}\n{RED}", place.records(), (row.records)(place));
             let alone = part(unit, "#40", &records);
             let twice = part(unit, "#40", &format!("{records}{TWICE}"));
             for (text, whole) in [(alone, false), (twice, true)] {
@@ -273,7 +289,7 @@ fn holds(row: &Row) {
                 let [b] = &got.built[..] else {
                     panic!("{what}: {} bodies", got.built.len());
                 };
-                assert_eq!((b.entity, &b.name[..]), (40, "the body"), "{what}");
+                assert_eq!((b.entity, &b.name[..]), (40, NAME), "{what}");
                 assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
                 assert_eq!((&b.notes[..], &b.raised[..]), (&[][..], &[][..]), "{what}");
                 let looks = scx_step::presentation::presentation(&ex);
