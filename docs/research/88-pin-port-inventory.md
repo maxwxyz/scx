@@ -167592,6 +167592,6 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
 - Ours on top of the PR: which attributes may make up for which number, what the reader lost, attributes given twice or in several groups, the
   walk by id, and the number of PMI records counted once for each part. Not taken from it: its text that a named edition 1 keeps the checks of
   sizes and tolerances (PF8712, D153 have it otherwise).
-- Not compared: `geometric set user attributes`, the names and values of attributes, and the numbers of notes, which no reader here has yet
-  (#425): they are `Why::Unsupported`.
+- The numbers of notes (#454) are compared with the others, as `pmi::counts::check` counts them: both take them from one count (`Figures`).
+- Not compared: `geometric set user attributes`, and the names and values of attributes.
 - Tests: `scx-step` `tests/validation_attributes.rs`, `tests/write/attributes.rs`.

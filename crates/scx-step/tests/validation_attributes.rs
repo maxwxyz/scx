@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use scx_p21::Exchange;
 use scx_step::attributes::{self, Limits, Measure, Quantity, Unit, Value as Said};
 use scx_step::pmi::counts::Count;
-use scx_step::pmi::{self, Datum, Item, On as PmiOn, Pmi};
+use scx_step::pmi::{self, Datum, Item, Note, NoteOn, On as PmiOn, Pmi};
 use scx_step::validation::AttributeCount as Of;
 use scx_step::validation::{Found, Kind, On, Outcome, Report, Value, Why, compare};
 use scx_step::write::{Attribute, Body, Child, Part, WriteOptions};
@@ -746,6 +746,7 @@ fn the_numbers_of_pmi_records_are_compared() {
         bodies: vec![Body::new("b", &b)],
         pmi: Pmi {
             datums: vec![datum("A", faces[0]), datum("B", faces[1])],
+            notes: vec![Note::new("Deburr", NoteOn::Part)],
             ..Pmi::default()
         },
         ..Part::default()
@@ -760,18 +761,22 @@ fn the_numbers_of_pmi_records_are_compared() {
         answers.collect::<Vec<_>>()
     };
     let answers = compared(&text);
-    assert_eq!(answers.len(), Count::WRITTEN.len());
+    let written = Count::WRITTEN.len() + Count::OF_NOTES.len();
+    assert_eq!(answers.len(), written);
     assert!(
         answers.iter().all(|a| a.1 == Outcome::Matches),
         "{answers:?}"
     );
-    let changed = text.replace("'number of datums',2.", "'number of datums',3.");
-    assert_ne!(changed, text);
-    let differ: Vec<_> = compared(&changed)
-        .into_iter()
-        .filter(|a| a.1 != Outcome::Matches)
-        .collect();
-    assert_eq!(differ, [(Count::Datums, off(3, 2))]);
+    for (count, read) in [(Count::Datums, 2), (Count::NotesOnPart, 1)] {
+        let item = |n| format!("'{}',{n}.", count.name());
+        let changed = text.replace(&item(read), &item(3));
+        assert_ne!(changed, text);
+        let differ: Vec<_> = compared(&changed)
+            .into_iter()
+            .filter(|a| a.1 != Outcome::Matches)
+            .collect();
+        assert_eq!(differ, [(count, off(3, read))]);
+    }
 
     let name = "pmi validation property";
     let counts = [("number of datums", "0."), ("number of views", "4.")];

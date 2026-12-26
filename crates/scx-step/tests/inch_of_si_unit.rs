@@ -28,7 +28,7 @@ use scx_step::pmi::{
     Dimension, Item, Limits, Location, Measured, On, Pmi, Skip, Tolerance, ToleranceKind, Zone,
     read as read_pmi,
 };
-use scx_step::validation::{Outcome, Quantity, read as read_validation, unit_name};
+use scx_step::validation::{Outcome, Quantity, compare, read as read_validation, unit_name};
 use scx_step::write::{Body, Material, Part, WriteOptions};
 use scx_step::{ReadOptions, StepError, import, material};
 use scx_surface::Surface;
@@ -218,8 +218,8 @@ struct Figures {
 
 fn figures(text: &str) -> Figures {
     let ex = scx_p21::parse(text).unwrap().exchange;
-    let pmi = read_pmi(&ex);
-    let pmi = pmi.parts.first().and_then(|p| {
+    let records = read_pmi(&ex);
+    let pmi = records.parts.first().and_then(|p| {
         let d = p.pmi.dimensions.first()?;
         let Some(Limits::Deviations { upper, lower }) = d.limits else {
             return None;
@@ -250,7 +250,9 @@ fn figures(text: &str) -> Figures {
     } else {
         let o = open(text);
         assert_eq!(o.measured.len(), 1);
-        (Some(o.measured[&0].volume), Some(o.compare().outcome()))
+        // The file states the numbers of its PMI records too.
+        let report = compare(&o.ex, &o.found().pmi(&records));
+        (Some(o.measured[&0].volume), Some(report.outcome()))
     };
     Figures {
         volume: built,
