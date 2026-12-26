@@ -6,7 +6,12 @@
 //! vertex where an edge passes a pole within it. Each moves a rim's vertex, or gives the rim
 //! another edge, and the room there was between the rims as written is not the room there is then:
 //! an edge of 1 um left out can move the end of the next by ten times that. So the seam stays
-//! wherever one of these steps could touch a rim, whether or not it would.
+//! wherever one of these steps is found near a rim, whether or not it would touch it.
+//!
+//! This is a cautious rule of the writer, held by round trips, and no proof for every reader. A foot
+//! on a spline, and so a distance to one, is within an allowance that grows with the coordinates;
+//! an edge is asked over the interval the body has, where a reader takes the feet of the written
+//! vertices; and of a neighbour on another ball it is the face as the body has it that is asked.
 
 use std::collections::BTreeSet;
 
@@ -44,9 +49,9 @@ fn any_close(mut points: Vec<Point3>, wide: f64) -> bool {
 }
 
 impl Item<'_> {
-    /// Whether every reader whose allowance and resolution are at most `wide` mm has the `rims` of
-    /// `face`, on `ball`, with the vertices and edges the file gives them, and asks no other face
-    /// about them (module docs). `seam` holds the edges the file is not to have.
+    /// Whether a reader whose allowance and resolution are at most `wide` mm is expected to have the
+    /// `rims` of `face`, on `ball`, with the vertices and edges the file gives them, and to ask no
+    /// other face about them (module docs). `seam` holds the edges the file is not to have.
     ///
     /// - No vertex of a rim is joined to another: no two of them are within `wide`, nor the two of
     ///   any other edge that ends at one.
@@ -123,7 +128,7 @@ impl Item<'_> {
             .all(|&q| self.far(q, (curve, over), 2.0 * wide))
     }
 
-    /// Whether one of two edges is somewhere certainly farther than `by` from the other.
+    /// Whether one of two edges is somewhere found farther than `by` from the other.
     fn apart(&mut self, a: (&Curve, Extent1d), b: (&Curve, Extent1d), by: f64) -> bool {
         PLACES.iter().any(|&k| {
             [(a, b), (b, a)].into_iter().any(|((c, over), other)| {
@@ -132,7 +137,7 @@ impl Item<'_> {
         })
     }
 
-    /// Whether every point of an edge is farther than `by` from `p`; not where that is not plain.
+    /// Whether every point of an edge is farther than `by` from `p`; not where that is not found.
     fn far(&mut self, p: Point3, (curve, over): (&Curve, Extent1d), by: f64) -> bool {
         let (budget, stop) = &mut self.search;
         let Ok(found) = curve.invert_within(p, Some(&over), budget, stop) else {

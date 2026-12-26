@@ -488,6 +488,36 @@ fn a_ball_with_holes_nearly_touching_has_a_way_between_them() {
     }
 }
 
+/// Two flats one above the other, each rim with its vertices where it crosses the seam. Where the
+/// nearest two of those are within a hundred times the resolution, a coarser reader makes one of
+/// them, though no edge that is written joins them and every edge at them is long: the file has the
+/// seam. Just past that it has not; nor where the rims are as near, but beside the seam, and their
+/// vertices are not.
+#[test]
+fn rims_with_vertices_nearly_touching_have_the_seam_written() {
+    let (z, r, half) = ([0.0, 0.0, 1.0], 10.0, 0.4_f64);
+    let zone = doc().resolution().zone().mm();
+    for (gaps, turn, want) in [(90.0, 0.0, 0), (110.0, 0.0, 1), (90.0, 0.2, 1)] {
+        let up = half + 0.5 * gaps * zone / r;
+        let flats = [up, -up].map(|up| {
+            let out = fmath::cos(up);
+            Cut::Flat {
+                way: [
+                    out * fmath::cos(turn),
+                    out * fmath::sin(turn),
+                    fmath::sin(up),
+                ],
+                at: r * fmath::cos(half),
+            }
+        });
+        let what = format!("rims {gaps} resolutions apart, {turn} from the seam");
+        let (body, volume, area) = cut_ball(z, X, r, &flats);
+        let text = written(&body, "Ball").into_parts().0.text;
+        let (ex, _) = reads_as(&text, 3, volume, area, &what);
+        assert_eq!(boundaries(&ex)[0], want, "{what}");
+    }
+}
+
 /// A flat whose rim passes a pole. Through the pole, the pole is on no side of the rim; just beside
 /// it, the rim may run more than a quarter turn round the pole between two of the points a reader
 /// follows it by, and be taken for one that runs round it. Both have the seam written, and so has a
