@@ -496,6 +496,36 @@ pub fn delete_faces(
     delete_faces_within(body, faces, &BTreeMap::new(), cx)
 }
 
+/// Whether another face of `body` stands where a deletion of `faces` together would heal: its
+/// box meets the box over `faces`, both read in the frame the heal is held in, and it shares no
+/// edge with them. [`delete_faces`] closes such a gap only under a certificate for that face, so
+/// a caller that may choose its route reads this first. A read: nothing is deleted, and an
+/// answer of `true` does not say the deletion would refuse. A face with no box, or not in
+/// `body`, is `true`.
+#[must_use]
+pub fn stands_in_reach(body: &Brep, faces: &[FaceId]) -> bool {
+    let held = Held::of(body, faces);
+    let zone = body.resolution().zone().mm();
+    let reach = faces.iter().try_fold(None::<Extent3d>, |over, &f| {
+        let b = held.face(body.face(f)?, zone)?;
+        Some(Some(over.map_or(b, |o| o.union(b))))
+    });
+    let Some(reach) = reach else { return true };
+    let Some(reach) = reach else { return false };
+    let mut known: BTreeSet<FaceId> = faces.iter().copied().collect();
+    for &f in faces {
+        if let Some(face) = body.face(f) {
+            known.extend(face.uses().flat_map(|u| u.edge().fins()).map(|n| n.face));
+        }
+    }
+    body.faces().any(|f| {
+        !known.contains(&f.id())
+            && held
+                .face(f, zone)
+                .is_none_or(|b| !b.are_disjoint(&reach, 0.0))
+    })
+}
+
 /// [`delete_faces`] at the extended closure's automatic distance alone
 /// ([`Distances::Automatic`]): for the operations built on a deletion (a round junction's or a
 /// blend's removal, a pass, a draft's rim), whose pin routes do not retry shorter distances.
