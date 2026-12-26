@@ -23,11 +23,11 @@ use scx_num::fmath::{acos, asin, atan2, cos, hypot, sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_offset::{Join, Thicken, draft_faces, offset_faces, thicken};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, Thicken, offset_faces, thicken};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
-use scx_surface::{Plane, Surface};
 
 type P = [f64; 3];
 
@@ -298,157 +298,11 @@ impl Table {
     }
 }
 
-// ---- #39690: a crease at an inside corner ------------------------------------------------
-
-/// The corner's x and that of every crease; the part's far end and its back.
-const S: f64 = 20.0;
-const END: f64 = 40.0;
-const BACK: f64 = 30.0;
-
-/// The height over `base` at `x` of a face with the slope `left` before the crease and `right`
-/// after it.
-fn height(base: f64, [left, right]: [f64; 2], x: f64) -> f64 {
-    base + (x - S) * if x < S { left } else { right }
-}
-
-/// Walls y = 0 (x < 20) and y = `slope` (x - 20) in front, y = 30 behind, between a lower face
-/// through z = 0 and an upper one through z = 40 at x = 20 with the slopes `lower` and `upper`.
-fn creased(slope: f64, lower: [f64; 2], upper: [f64; 2]) -> Brep {
-    let far = slope * (END - S);
-    let plan = [[0.0, 0.0], [S, 0.0], [END, far], [END, BACK], [0.0, BACK]];
-    let mut side = Vec::new();
-    for x in [-5.0, S, END + 5.0] {
-        if x != S || lower[0] != lower[1] {
-            side.push([x, height(0.0, lower, x)]);
-        }
-    }
-    for x in [END + 5.0, S, -5.0] {
-        if x != S || upper[0] != upper[1] {
-            side.push([x, height(40.0, upper, x)]);
-        }
-    }
-    op(
-        &extruded(polygon(&plan), &at([0.0; 3]), -60.0, 100.0),
-        &extruded(polygon(&side), &upright(), -100.0, 100.0),
-        BooleanOp::Intersect,
-    )
-}
-
 /// Simpson's rule, exact on each piece where `f` is a cubic.
 fn simpson(f: impl Fn(f64) -> f64, cuts: &[f64]) -> f64 {
     cuts.windows(2)
         .map(|w| (w[1] - w[0]) / 6.0 * (f(w[0]) + 4.0 * f((w[0] + w[1]) / 2.0) + f(w[1])))
         .sum()
-}
-
-/// The volume of [`creased`] with its two front walls moved out by `out`.
-fn creased_volume(slope: f64, lower: [f64; 2], upper: [f64; 2], out: [f64; 2]) -> f64 {
-    let second = out[1] * hypot(1.0, slope);
-    let front = |x: f64| {
-        let (a, b) = (-out[0], slope * (x - S) - second);
-        if slope < 0.0 { a.min(b) } else { a.max(b) }
-    };
-    let corner = S + (second - out[0]) / slope;
-    let section = |x: f64| (BACK - front(x)) * (height(40.0, upper, x) - height(0.0, lower, x));
-    simpson(section, &[0.0, S.min(corner), S.max(corner), END])
-}
-
-/// Each wall of a corner moved out and in, at an inside and an outside corner, under an upper
-/// face that dips or peaks there and over a flat or a creased lower one: the creases stay.
-#[test]
-fn a_crease_at_a_corner_stays_when_a_wall_beside_it_moves() {
-    let flat = [0.0, 0.0];
-    let ends = [
-        (flat, [-0.3, 0.4]),
-        (flat, [0.0, 0.5]),
-        (flat, [0.3, -0.4]),
-        ([0.5, -0.25], flat),
-        ([-0.5, 0.25], flat),
-        ([1.0, -1.0], [0.6, 0.0]),
-        ([0.4, -0.2], [-0.2, 0.7]),
-    ];
-    let mut table = Table::default();
-    for slope in [-0.5, 0.5] {
-        for (lower, upper) in ends {
-            let b = creased(slope, lower, upper);
-            for d in [-1.5, -0.3, 0.3, 1.5] {
-                for (wall, out) in [[d, 0.0], [0.0, d]].into_iter().enumerate() {
-                    let on = [[10.0, 0.0, 20.0], [30.0, 10.0 * slope, 20.0]][wall];
-                    // open (`TopologyChanges`) where the crease and the walls' edge are both inside
-                    // edges: inside and outside edges by turns at the corner
-                    let by_turns = slope < 0.0 && (upper[1] > upper[0] || lower[1] < lower[0]);
-                    let ask = if by_turns { Table::open } else { Table::case };
-                    ask(
-                        &mut table,
-                        &format!("slope {slope}, {lower:?} {upper:?}, wall {wall} by {d}"),
-                        &moved(&b, &[face(&b, on)], d),
-                        creased_volume(slope, lower, upper, out),
-                        Some(b.faces().count()),
-                    );
-                }
-            }
-        }
-    }
-    // the upper face's steep half, carried on to the walls' new corner, lies below the lower face
-    let (lower, upper) = (flat, [-2.9, 0.1]);
-    let b = creased(-0.5, lower, upper);
-    table.open(
-        "steep, by 9",
-        &moved(&b, &[face(&b, [10.0, 0.0, 20.0])], 9.0),
-        creased_volume(-0.5, lower, upper, [9.0, 0.0]),
-        None,
-    );
-    table.done();
-}
-
-/// The first wall drafted 3 degrees each way about z = 0 at an inside corner where both end
-/// faces change slope. At (x, z) the front is the lower of `t z` and the other wall's
-/// `w = -(x - 20) / 2`; its integral over the height at x is a square in x between the crease
-/// and where their crossing passes an end face.
-#[test]
-fn a_crease_at_a_corner_stays_when_a_wall_beside_it_is_drafted() {
-    let (slope, lower, upper) = (-0.5, [0.4, -0.2], [-0.2, 0.7]);
-    let b = creased(slope, lower, upper);
-    let mut table = Table::default();
-    for angle in [3.0_f64.to_radians(), -3.0_f64.to_radians()] {
-        let wall = face(&b, [10.0, 0.0, 20.0]);
-        let neutral = Plane::new(at([0.0; 3]));
-        let made = with_cx(|cx| draft_faces(&b, &[wall], &neutral, UnitVec3::Z, angle, cx))
-            .map(|d| d.body)
-            .map_err(|e| format!("{e:?}"));
-        // whichever way the draft leans, the volume is one of the two; the sign is the draft's
-        let want = |t: f64| {
-            let section = |x: f64| {
-                let (low, high) = (height(0.0, lower, x), height(40.0, upper, x));
-                let w = slope * (x - S);
-                let c = (w / t).clamp(low, high);
-                let front = if t > 0.0 {
-                    t * (c * c - low * low) / 2.0 + w * (high - c)
-                } else {
-                    w * (c - low) + t * (high * high - c * c) / 2.0
-                };
-                BACK * (high - low) - front
-            };
-            let mut cuts = vec![0.0, S, END];
-            for (base, slopes) in [(0.0, lower), (40.0, upper)] {
-                for (k, half) in slopes.into_iter().zip([0.0..S, S..END]) {
-                    let x = S + t * base / (slope - t * k);
-                    if half.contains(&x) {
-                        cuts.push(x);
-                    }
-                }
-            }
-            cuts.sort_by(f64::total_cmp);
-            simpson(section, &cuts)
-        };
-        table.open(
-            &format!("drafted {angle}"),
-            &made,
-            want(tan(angle)),
-            Some(b.faces().count()),
-        );
-    }
-    table.done();
 }
 
 // ---- #37519: a round beside the moved face -----------------------------------------------

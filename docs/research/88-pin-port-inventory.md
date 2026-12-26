@@ -166020,7 +166020,7 @@ Ported:
   The drill of each hole runs past all that the hole's own cylinder takes of the ring (`Slab::stretch`), not past where the bore's axis falls on it: on a plate 0.002 thick with a bore of radius 1600 a wall leaning by 5e-6 put the drill wholly off the plate. A leaning section's length over round counts against the tolerance (`Slab::upright`).
 - #38892, `scx_local::swept`: the foot of a boss on the wall beside a moved plane is no foot where the plane crosses a rail along which a round is tangent to that wall. The round was left whole, thinning to nothing along the rail; the move is now refused (`PassesEnd`). The pin refuses by its own reason, `RoundPastEdge`. A sharp leg, or a rail the plane does not cross, builds as before. Whether the plane crosses the edge is proved on every kind of curve (`Curve::heights_over`: closed forms on a line, a circle and an ellipse, hulls on the rest), and an edge not proved to miss the plane counts as crossed. Whether the edge is a rail is proved along all of it (`tangent_all_along`); beside a swept or an offset face, which that proof cannot read, it is read at stations and owed (`Owed::TangentSampled`), whichever way it comes out.
 
-Refused by scx and built by the pin, held by the tests to be no wrong body: a crease at an inside corner, moved or drafted (#39690); a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621); an end beside a law round with a corner (#39879).
+Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The end beside a law round (#39879) is PF9350. The crease at an inside corner (#39690) is PF9348 below.
 
 ### Second part
 
@@ -166031,3 +166031,16 @@ The new pin was run on every body of the first part: right on all of them but tw
 - PF9309: the point of a used-up wall's notice lies on the finished body also where the wall ends at a round that goes with it.
 - Right already (`crates/scx-surfacing/tests/sc_repin_c32_sheets.rs`): the hollow top of a slot as a sheet (#38617), a steep bump (#37507), a top on a flat net (#37929), a plate's top with a cubic side as a sheet (#38647), 36 chamfers moved at once (#38657). A top moved past the floor is refused, without naming the edge that closes, which the pin does (#35392).
 - Open: the end stopped inside an open round with a pier behind it (`PassesEnd`), and the face offset of a body on nets short of the round's foot (`TopologyChanges`), which the direct move builds; `patch_edges` refuses a cover over a slot in a hollow top (`FlatCorner` at the half circles), so #38617's own patches were not reached. #38101 (speed) not asked.
+
+## PF9348 as built (12-26)
+
+The pin's #39690 (`first_cut_from_far_end`, `by_turns`). Four faces meet at a corner, one or two of them move, and the four planes no longer meet in one point: the corner becomes an edge between two opposite faces. Which two follows from the kinds of the four edges.
+
+- Inside and outside edges by turns (an inside corner of two walls under a top that dips there): two solids are bounded by the moved planes. The one taken has each inside edge run on to the last plane it reaches, so the crease stays and no face passes it. It is the union of the two faces at one inside edge, intersected with that at the other; its new corners stand outside every plane they are not on.
+- One edge unlike three (#28040): only the winding route had it. The replacement has it too now, which a draft and a direct move need.
+- Where: `scx_local::replace::split` (`corner_sides`; `curved_sides` where a face is curved or on a net) and `scx_offset::planar::by_turns`. Nothing is tried twice, and nothing is sampled.
+- Before, plane bodies were refused, but bodies on nets and beside a cylinder were built the other way, a face run on past the crease, without a word.
+
+Tests: `crates/scx-offset/tests/crease_at_a_corner.rs`, against closed forms.
+
+Open, as before: a wall whose other end meets an outside crease, on a body with a curved face or by the direct move, is pushed out as a prism and leaves a lip past the crease; beside a cylinder, the second wall and the end face over the first moved together give a body a little short.

@@ -1082,12 +1082,12 @@ fn canonical(pl: Pl) -> (Vec3, f64) {
 #[derive(Debug, Clone, Copy)]
 enum Split {
     /// The default corners: three faces, faces on parallel planes, or four round a corner
-    /// whose edges mix in any other way than one unlike three (whose corners close up only
+    /// whose edges mix in any other way than one unlike three or by turns (whose corners close up only
     /// where the moved planes still meet in one point; else the raw offset is not closed
     /// and the change of topology is refused).
     Kept,
     /// Four faces round a convex or concave corner, or round one whose four edges are one
-    /// unlike three: the two named, opposite at the corner, become neighbours along a new
+    /// unlike three or inside and outside by turns: the two named, opposite at the corner, become neighbours along a new
     /// edge.
     Joins(FaceId, FaceId),
 }
@@ -1174,7 +1174,9 @@ fn split(v: scx_brep::Vertex<'_>, ins: &[In], tol: f64) -> Split {
         && !planes
             .iter()
             .all(|p| ends.iter().all(|q| side(p.n.dot(*q) - p.h)));
-    if !convex && !concave {
+    // With its edges inside and outside edges by turns the corners stand outside every plane they
+    // are not on, as at a concave corner.
+    if !convex && !concave && !by_turns(&pairs, &planes, &ends, tol) {
         return mixed(v, &edges, &pairs, &planes, tol);
     }
     // The faces opposite each other share no edge at the corner: (a, c) and (b, d).
@@ -1208,6 +1210,27 @@ fn split(v: scx_brep::Vertex<'_>, ins: &[In], tol: f64) -> Split {
     } else {
         Split::Joins(a, c)
     }
+}
+
+/// Whether the edges at a corner of four plane faces, `pairs` their faces and `ends` their far
+/// ends, are inside and outside edges by turns (the pin's solidcraft#39608, an inside corner of two
+/// walls under a top that dips where they meet): each edge leaves to one side of both planes it
+/// is off, two opposite edges behind them and the other two before them. Near it the body is the
+/// union of the two faces at one concave edge, intersected with that at the other, and so is the
+/// moved body in the moved half-spaces: each concave edge runs on to the last plane it reaches,
+/// so the creases stay as they were.
+fn by_turns(pairs: &[(FaceId, FaceId)], planes: &[In], ends: &[Vec3], tol: f64) -> bool {
+    let kind = |(&(x, y), end): (&(FaceId, FaceId), &Vec3)| {
+        let mut off = planes.iter().filter(|p| p.id != x && p.id != y);
+        let mut side = || off.next().map(|p| p.n.dot(*end) - p.h);
+        let (s, t) = (side()?, side()?);
+        (s.abs() > tol && t.abs() > tol && (s < 0.0) == (t < 0.0)).then_some(((x, y), s < 0.0))
+    };
+    let Some(kinds) = pairs.iter().zip(ends).map(kind).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let concave: Vec<_> = kinds.iter().filter(|k| k.1).map(|k| k.0).collect();
+    matches!(concave.as_slice(), [(a, b), (c, d)] if a != c && a != d && b != c && b != d)
 }
 
 /// How a corner of four plane faces parts when one of its edges is unlike the other three

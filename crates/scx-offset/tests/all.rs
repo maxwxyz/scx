@@ -25,6 +25,7 @@ mod closed_shell_no_cavity;
 mod coil_end;
 mod cone_offset_wall;
 mod cone_top_notch;
+mod crease_at_a_corner;
 mod crevice_parting;
 mod crossing_lenses;
 mod crossing_loops;

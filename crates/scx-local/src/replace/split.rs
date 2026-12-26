@@ -18,6 +18,20 @@
 //! inside it, a pyramid's apex, or outside, a pocket's floor). Neither or both, and the gap
 //! goes on to the cap ([`super::cap`]) or its refusal.
 //!
+//! **Inside and outside edges at one vertex** (row PF9348, the pin's `first_cut_from_far_end`).
+//! Where the edges are not all of one kind, the new corners stand on other sides of the planes
+//! ([`corner_sides`]), the kinds read from the sides the edges leave to:
+//!
+//! - One edge `e_i` unlike three (#28040): with that edge concave the body is
+//!   `F_{i+2} ∩ F_{i+3} ∩ (F_i ∪ F_{i+1})`, so its corners are inside the first two and
+//!   outside the last two; with it convex the body is the complement of such a one.
+//! - Inside and outside edges by turns (solidcraft#39608: an inside corner of two walls under a top
+//!   that dips where they meet). The planes moved apart bound two solids here, one with the
+//!   concave edges run on to the last plane they reach and one with the convex ones. It is the
+//!   first: the body is the union of the two faces at one concave edge, intersected with that at
+//!   the other, so each crease runs on as it was and no face passes the crease beside it. Its
+//!   corners are outside every plane they are not on.
+//!
 //! Every point is three planes' meet in closed form, held on each within the tolerance,
 //! and the new edge is the line between them: nothing is sampled.
 //!
@@ -44,10 +58,11 @@
 //! section (replace's own, over the corners' box) through both corners, run from `A` to
 //! `B`.
 //!
-//! With a curved face, a corner is inside a face where it stands past the tolerance below
-//! the face's outward normal at its foot, as the pin's `inside_surf` reads every face: an
-//! edge off a round may leave on either side of its continued surface, so the edges' far
-//! ends tell nothing. That test counts only on the face's own side of an edge at the vertex
+//! With a curved face the kind of the corner (below) is read from the directions the edges
+//! leave in, where each leaves both faces it is off at an angle. Else a corner is inside a face
+//! where it stands past the tolerance below the face's outward normal at its foot, as the pin's
+//! `inside_surf` reads every face: an edge off a round may leave on either side of its continued
+//! surface, so the edges tell nothing. That test counts only on the face's own side of an edge at the vertex
 //! across which the two faces are tangent (proved all along within `TANGENT_ANGLE`): a face
 //! continued past its tangent edge is not the body there, its tangent neighbour is. The
 //! face's side comes from its old normal and its old edge directions at the vertex, the
@@ -75,8 +90,8 @@
 //! the face it is off, joined by the two faces' own section ([`Work::given_split`]).
 
 use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, Origin, UseGeom, VertexId,
-    VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, Fin, Origin, UseGeom,
+    VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
@@ -147,6 +162,54 @@ impl Flat {
     /// How far `x` stands from the plane, along its normal.
     fn height(self, x: Point3) -> f64 {
         self.n.dot(x.to_vec()) - self.d
+    }
+}
+
+/// The side of each of the four planes round a vertex on which the new corners off it stand
+/// (module docs), from the sides `off` its edges `i + 1` and `i + 2` leave to; `None` where the
+/// edges are of no kind the module docs name. A side is 1 where the plane has no material, if
+/// `solid`; else no more is known than that a plane's two sides differ.
+fn corner_sides(off: [[f64; 2]; 4], solid: bool) -> Option<[f64; 4]> {
+    let same = |s: [f64; 2]| s[0] == s[1];
+    if off.iter().all(|&s| same(s)) {
+        return Some(off.map(|s| s[0]));
+    }
+    if !solid {
+        return None;
+    }
+    let [a, b, c, d] = off;
+    if !same(a) && b == [a[1], a[0]] && c == a && d == b {
+        return Some([1.0; 4]);
+    }
+    // One edge `e_i` unlike three.
+    (0..4).find_map(|i| {
+        let mut turned = off;
+        turned.rotate_left(i);
+        let [a, b, c, d] = turned;
+        let s = c[0];
+        let one = same(c) && d == c && a == [-s, s] && b == [s, -s];
+        one.then(|| {
+            let mut side = [-s, -s, s, s];
+            side.rotate_right(i);
+            side
+        })
+    })
+}
+
+/// The direction edge `e` of `body` leaves vertex `v` in, to unit length.
+fn leaving(body: &Brep, v: VertexId, e: EdgeId) -> Option<Vec3> {
+    let g = body.edge(e)?.geometry();
+    let EdgeShape::Curve { curve, interval } = &g.shape else {
+        return None;
+    };
+    if g.ends[0] == v {
+        curve
+            .tangent_dir(interval.min(), Approach::Above)
+            .map(scx_num::math::UnitVec3::as_vec)
+    } else {
+        curve
+            .tangent_dir(interval.max(), Approach::Below)
+            .map(|d| -d.as_vec())
     }
 }
 
@@ -239,33 +302,39 @@ impl Work<'_, '_> {
             if let Some(split) = self.saddle(v, &new, reach, &at, &edge, &edges)? {
                 return Ok(Some(split));
             }
-            // Each plane's cone side: the side both edges off it leave to.
-            let mut side: Vec<f64> = Vec::new();
-            for (i, s) in new.iter().enumerate() {
+            let (out, solid) = self.outward(v, &faces)?;
+            // The side of each plane its two edges off it leave to, 1 for that one.
+            let mut off = [[0.0; 2]; 4];
+            for (i, ((s, off), out)) in new.iter().zip(&mut off).zip(out).enumerate() {
                 let Side::Flat(f) = s else {
                     return Ok(None);
                 };
                 // The edges off face `i`: `i + 1` and `i + 2`.
-                let mut sign = 0.0;
-                for j in [i + 1, i + 2] {
+                for (j, off) in [i + 1, i + 2].into_iter().zip(off) {
                     let e = edge(j)?;
                     let Some(&(_, _, far)) = round.iter().find(|r| r.0 == e) else {
                         return Ok(None);
                     };
                     let h = f.n.dot(far - old);
-                    if h.abs() <= self.tol || sign * h < 0.0 {
+                    if h.abs() <= self.tol {
                         return Ok(None);
                     }
-                    sign = h.signum();
+                    *off = out * h.signum();
                 }
-                side.push(sign);
             }
+            let Some(side) = corner_sides(off, solid) else {
+                return Ok(None);
+            };
+            let side: Vec<f64> = side.iter().zip(out).map(|(s, o)| s * o).collect();
             return self.flat_corners(v, &new, &side, &at, &edge, &edges);
         }
-        // With a curved face, inside is below every face's outward normal, as the pin's
-        // `inside_surf` reads it: an edge off a round may leave on either side of its
-        // continued surface, so the edges tell nothing.
-        let side = [-1.0; 4];
+        // With a curved face the edges' directions at the vertex tell the corner's kind, where
+        // each leaves both faces it is off at an angle. Else inside is below every face's outward
+        // normal, as the pin's `inside_surf` reads it: an edge off a round may leave on either
+        // side of its continued surface, so the edges tell nothing.
+        let side = self
+            .curved_sides(v, old, &faces, &edges)?
+            .unwrap_or([-1.0; 4]);
         let mut found: Option<(usize, Point3, Point3)> = None;
         let mut pairs: Vec<(usize, Point3, Point3)> = Vec::new();
         for k in 0..2 {
@@ -540,6 +609,61 @@ impl Work<'_, '_> {
         self.planned(v, k, a, b, at, edge, edges)
     }
 
+    /// Each of `faces`' sides with no material on it, 1 along its normal and -1 against it, and
+    /// whether every one has material on just one side.
+    fn outward(&self, v: VertexId, faces: &[FaceId]) -> Result<([f64; 4], bool), LocalError> {
+        let mut out = [1.0; 4];
+        let mut solid = true;
+        for (&f, out) in faces.iter().zip(&mut out) {
+            let f = self.body.face(f).ok_or_else(|| absent(v.into()))?;
+            let full = |s| f.shell(s).region().is_solid();
+            match (full(FaceSide::Front), full(FaceSide::Back)) {
+                (false, true) => {}
+                (true, false) => *out = -1.0,
+                _ => solid = false,
+            }
+        }
+        Ok((out, solid))
+    }
+
+    /// [`corner_sides`] of a vertex at `old` with a curved face, each along that face's normal,
+    /// from the directions its edges leave in and the old faces' normals there. `None` where an
+    /// edge leaves a face it is off within `TANGENT_ANGLE`, or the corner is of no kind.
+    fn curved_sides(
+        &mut self,
+        v: VertexId,
+        old: Point3,
+        faces: &[FaceId],
+        edges: &[EdgeId],
+    ) -> Result<Option<[f64; 4]>, LocalError> {
+        let (out, solid) = self.outward(v, faces)?;
+        let mut off = [[0.0; 2]; 4];
+        for (i, ((&f, off), out)) in faces.iter().zip(&mut off).zip(out).enumerate() {
+            let s = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+            let s = s.surface().clone();
+            let (uv, _) = self.foot(&s, old)?;
+            let Some(n) = s.normal(uv, [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            for (j, off) in [i + 1, i + 2].into_iter().zip(off) {
+                let e = edges.get(j % 4).ok_or_else(|| absent(v.into()))?;
+                let Some(h) = leaving(self.body, v, *e).map(|d| n.as_vec().dot(d)) else {
+                    return Ok(None);
+                };
+                if h.abs() <= TANGENT_ANGLE {
+                    return Ok(None);
+                }
+                *off = out * h.signum();
+            }
+        }
+        Ok(corner_sides(off, solid).map(|mut side| {
+            for (s, o) in side.iter_mut().zip(out) {
+                *s *= o;
+            }
+            side
+        }))
+    }
+
     /// The split of a saddle (module docs; `reach` the farthest edge end from `v`): of the four
     /// faces round `v`, two opposite ones `F_{k+1}` and `F_{k+3}` lie on one plane faced
     /// opposite ways, their new planes parallel and moved apart (each corner outside the
@@ -713,22 +837,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
         // The edges' directions off the old vertex, and the old face's normal there.
-        let leaving = |e: EdgeId| -> Option<Vec3> {
-            let g = body.edge(e)?.geometry();
-            let EdgeShape::Curve { curve, interval } = &g.shape else {
-                return None;
-            };
-            if g.ends[0] == v {
-                curve
-                    .tangent_dir(interval.min(), Approach::Above)
-                    .map(scx_num::math::UnitVec3::as_vec)
-            } else {
-                curve
-                    .tangent_dir(interval.max(), Approach::Below)
-                    .map(|d| -d.as_vec())
-            }
-        };
-        let (Some(t_old), Some(d_old)) = (leaving(e), leaving(other)) else {
+        let (Some(t_old), Some(d_old)) = (leaving(body, v, e), leaving(body, v, other)) else {
             return Ok(None);
         };
         let s_old = body
