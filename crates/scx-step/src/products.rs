@@ -231,7 +231,8 @@ pub struct PlacedBody {
     /// geometry places as well has it before that. A body that had no place, as those of a part
     /// that only construction geometry copies, has a number past them
     /// ([`ProductTree::old_places`]), and those of a `FACE_BASED_SURFACE_MODEL` or a solid by
-    /// construction (`BLOCK`, ...), which were not read once, come after all others. So no two of a file have the same.
+    /// construction (`BLOCK`, ...), which were not read once, come after all others. So no two of
+    /// a file have the same.
     pub number: usize,
 }
 
@@ -261,8 +262,8 @@ impl Default for OldPlaces {
 ///
 /// The order is the file's, and deterministic: roots in definition order, each instance
 /// followed by its occurrences' instances in occurrence order, bodies by instance, then by
-/// representation id, then by item order, those of the kinds that were not read once ([`PlacedBody::number`]) after the
-/// others.
+/// representation id, then by item order, those of the kinds that were not read once
+/// ([`PlacedBody::number`]) after the others.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProductTree {
     /// Every definition, in definition entity order.

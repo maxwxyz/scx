@@ -4,6 +4,8 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::fmath::{asinh, cos, hypot, sin};
+
 use super::*;
 
 /// The records of an area or a face drawn in the x, y plane of a [`Place`], from #100 on.
@@ -182,7 +184,7 @@ const Y: ([f64; 2], [f64; 2]) = ([0.0, 0.0], [0.0, 1.0]);
 /// The direction at 60 degrees to the plane, leaning to x.
 fn leaning() -> [f64; 3] {
     let a = 60.0f64.to_radians();
-    [a.cos(), 0.0, a.sin()]
+    [cos(a), 0.0, sin(a)]
 }
 
 fn row(
@@ -267,18 +269,18 @@ fn a_rectangle_straight_down() {
 /// is 30 sin 60 high.
 #[test]
 fn a_rectangle_at_an_angle() {
-    let sin = 60.0f64.to_radians().sin();
-    let volume = 6000.0 * sin;
+    let sin60 = sin(60.0f64.to_radians());
+    let volume = 6000.0 * sin60;
     assert!((volume - 5196.152).abs() < 1e-3);
     // The sides along x lean with the direction; those along y are square to it.
-    let area = 400.0 + 2.0 * 300.0 * sin + 2.0 * 600.0;
+    let area = 400.0 + 2.0 * 300.0 * sin60 + 2.0 * 600.0;
     for way in [1.0, -1.0] {
         let along = leaning().map(|c| c * way);
         let records = move |mut d: Draft| {
             let of = d.rectangle(0.0, [10.0, 20.0]);
             d.extruded(EXTRUDED, of, along, 30.0)
         };
-        let at = [5.0 + 7.5 * way, 10.0, 15.0 * sin * way];
+        let at = [5.0 + 7.5 * way, 10.0, 15.0 * sin60 * way];
         holds(&row("at an angle", records, 6, [volume, area], at));
     }
 }
@@ -326,15 +328,15 @@ fn a_hole() {
 /// area is the length of the ellipse they show along the direction times the depth.
 #[test]
 fn a_disc() {
-    let sin = 60.0f64.to_radians().sin();
-    let shown = TAU * 5.0 * round(|t| (sin * t.sin()).hypot(t.cos()));
+    let sin60 = sin(60.0f64.to_radians());
+    let shown = TAU * 5.0 * round(|t| hypot(sin60 * sin(t), cos(t)));
     for (along, area, volume, at) in [
         (UP, 300.0 * PI, 750.0 * PI, [0.0, 0.0, 15.0]),
         (
             leaning(),
             shown * 30.0,
-            750.0 * PI * sin,
-            [7.5, 0.0, 15.0 * sin],
+            750.0 * PI * sin60,
+            [7.5, 0.0, 15.0 * sin60],
         ),
     ] {
         let records = move |mut d: Draft| {
@@ -372,7 +374,7 @@ fn an_ellipse() {
         let of = d.in_curve(ellipse);
         d.extruded(EXTRUDED, of, UP, 30.0)
     };
-    let length = TAU * round(|t| (6.0 * t.sin()).hypot(3.0 * t.cos()));
+    let length = TAU * round(|t| hypot(6.0 * sin(t), 3.0 * cos(t)));
     let want = [540.0 * PI, 36.0 * PI + length * 30.0];
     holds(&row("an ellipse", records, 3, want, [0.0, 0.0, 15.0]));
 }
@@ -395,7 +397,7 @@ fn a_spline() {
     };
     // y = 2x - x²/5, whose slope falls from 2 to -2: an arc is (s √(1+s²) + asinh s) / 2 in the
     // slope s, and 5/2 long in x for each of it.
-    let length = 2.5 * (2.0 * 5.0f64.sqrt() + 2.0f64.asinh());
+    let length = 2.5 * (2.0 * 5.0f64.sqrt() + asinh(2.0));
     let flat = 100.0 / 3.0;
     let want = [flat * 3.0, 2.0 * flat + (10.0 + length) * 3.0];
     holds(&row("a spline", records, 4, want, [5.0, 2.0, 1.5]));
@@ -480,9 +482,9 @@ fn a_part_of_a_turn() {
         // The first moment of the ring's sector, over its area.
         let moment = (1000.0 - 125.0) / 3.0 / (75.0 / 2.0 * angle) * x.signum();
         let at = [
-            moment * angle.sin(),
+            moment * sin(angle),
             10.0,
-            -way * moment * (1.0 - angle.cos()),
+            -way * moment * (1.0 - cos(angle)),
         ];
         holds(&row("a part of a turn", records, 6, want, at));
     }

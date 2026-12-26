@@ -302,7 +302,7 @@ fn holds(row: &Row) {
                 // Its size and place.
                 assert_eq!(b.body.faces().count(), row.faces, "{what}");
                 let (m, mm) = (measure(&b.body), unit.mm());
-                let (volume, area) = (row.volume * mm.powi(3), row.area * mm.powi(2));
+                let (volume, area) = (row.volume * mm * mm * mm, row.area * mm * mm);
                 near(m.volume, volume, volume, &format!("{what}: volume"));
                 near(m.area, area, area, &format!("{what}: area"));
                 let centre = place.point(row.centroid).map(|c| c * mm);

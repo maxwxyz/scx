@@ -178,7 +178,7 @@ impl Area {
         let n = self.frame.z().as_vec();
         let along = axis
             .direction
-            .map_or(Some(Vec3::Z), |d| vec(d).normalized().map(|d| d.as_vec()))?;
+            .map_or(Some(Vec3::Z), |d| Some(vec(d).normalized()?.as_vec()))?;
         let (at, lean) = (point(axis.origin), along.dot(n));
         let off = (at - self.frame.origin()).dot(n);
         // `NaN` is neither.

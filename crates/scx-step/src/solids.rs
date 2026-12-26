@@ -4,10 +4,10 @@
 //! axis (`EXTRUDED_AREA_SOLID`, ...).
 //!
 //! `scx-make` makes each of them, so what is here only says how the sizes and the placement of
-//! the file are those of its constructors, and [`area`] what region is swept. The read decides what the data alone does
-//! ([`read()`]): a body with a fault there is [`Skipped`](crate::Skipped) with it. The build
-//! ([`build()`]) makes the body, in the document's resolution, and a body it cannot make is
-//! [`Unbuilt`](crate::Unbuilt).
+//! the file are those of its constructors, and [`area`] says what region is swept. The read decides
+//! what the data alone does ([`read()`]): a body with a fault there is [`Skipped`](crate::Skipped)
+//! with it. The build ([`build()`]) makes the body, in the document's resolution, and a body it
+//! cannot make is [`Unbuilt`](crate::Unbuilt).
 //!
 //! Such a body has no shell, face, edge or vertex in the file: [`ImportedBody::shells`] is empty,
 //! and so are the entities of its [`Built`](crate::Built).

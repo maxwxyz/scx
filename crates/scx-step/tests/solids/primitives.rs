@@ -3,6 +3,8 @@
 
 use std::f64::consts::PI;
 
+use scx_num::fmath;
+
 use super::*;
 
 fn row(record: &str, faces: usize, volume: f64, area: f64, centroid: [f64; 3]) -> Row {
@@ -35,7 +37,7 @@ fn a_cylinder() {
 /// base is 12 from there against the axis.
 #[test]
 fn a_cone() {
-    let half = (5.0f64 / 12.0).atan();
+    let half = fmath::atan(5.0 / 12.0);
     let record = format!("RIGHT_CIRCULAR_CONE('NAME',#31,12.,0.,{half:?})");
     holds(&row(&record, 2, 100.0 * PI, 90.0 * PI, [0.0, 0.0, -9.0]));
 }
@@ -44,7 +46,7 @@ fn a_cone() {
 /// centre of the smaller face.
 #[test]
 fn a_truncated_cone() {
-    let half = (1.0f64 / 3.0).atan();
+    let half = fmath::atan(1.0 / 3.0);
     let record = format!("RIGHT_CIRCULAR_CONE('NAME',#31,9.,2.,{half:?})");
     // h (R² + 2Rr + 3r²) / 4 (R² + Rr + r²) above the base.
     let up = 9.0 * (25.0 + 20.0 + 12.0) / (4.0 * (25.0 + 10.0 + 4.0));
