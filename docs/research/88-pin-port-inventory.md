@@ -169962,3 +169962,25 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+
+## PF9220 as built (12-26)
+
+A lip thinner than the wall under an open side: scx kept the lip and left the side wall beside it thinner than asked, without a word. It says so now (`WarningKind::ThinBesideOpening`). No body changes.
+
+- The bound. Lip 0.25 wide and 2.4 high, bar 5 high, wall 0.4, the opening's slope `s`. The wall's inset meets the opening at 2.4 + 0.15 / s, and the cavity ends at 4.6. They meet in the cavity from `s` = 0.15 / 2.2 = 0.0682 on. Below that, at no lean and leaning the other way too, a whole wall would close the opening. So the 0.066 to 0.07 of the row is geometry, and nothing asks for an angle.
+- How thin. Beside the lip's top moved in, the side wall is 0.25 - 0.4 s thick for `s` above 0, 0.25 otherwise. The row's 0.026 was counted from the lip's 0.25, not from the 0.4 asked: no lean at all has a wall 0.15 thinner than asked.
+- What is said: the lip's top, the thinnest wall square to the side face, and the largest wall that is whole, the lesser of the lip's width and 0.25 / (1 + s). The thinnest is left out where its place is not over that face.
+- How it is known: `strip::opening::thin_lips` reads the section from the planes, then asks the finished body whether the cavity comes down to the lip's top moved in. It holds for every route the shell took.
+- An opening that leans far out over the lip (slope -0.4, wall 0.4, bar 3 high) leaves the lip's top facing the right way, and the wall is still as thin as the lip at its foot: said too.
+- Within a zone of the bound itself the lip is kept while the meeting lies less than a zone deeper than the cavity's far end. The warning goes with the body as it was built.
+- One direction: the strip's three planes were asked to run along one direction to rounding (1.4e-14), which planes read back from nets on a body turned in space miss by a little, so a lip there could go unsaid (it did at the slope 0.001). They may part by the zone over the strip's length now, and so may the walls beside the opening.
+- A chamfered outer edge under a wall it does not survive: the wall square to the chamfer may be a little thinner than asked where the opening leans (lip 0.25, chamfer 0.1, wall 0.2, slope 0.08: 0.1964). Said too.
+- Nets: a net that is a plane is read as one, and the figures are the planes'. With geometry promotion off the shell of such a lip is refused, as before.
+- A lip whose outer edge is rounded or chamfered is refused at a wall thicker than the lip, at every lean, as before.
+- Not covered: a lip under an opening that is no plane (a ring under an open cone or spline). A ring 0.25 wide under an open cylinder is refused at walls 0.3 to 0.5.
+- 0.0682 to 0.104 stays refused by the lip's name. The wall would end on the opening, but without the lip's top its side and the opening meet at 2.4 - 0.25 / s, under the bar's foot. A right body exists, a slit (180.7024 at 0.07, by hand); the pin does not build it either.
+- pin 0b976da3bc: refuses every one below the bound that was run (docs/12 `shell-thin-lip-under-an-opening-refused`).
+- Tests: `scx-offset` `lip_under_lean` (6), upright and turned, planes and nets, Prove and Sample.
+- retries: none. sampled: none. pin-shape: none. slow-downs: one more pass over the faces of a shell with an open face; closest points only at a thin lip.
+- Old against new: 60 leans past the bound at three walls on a turned body, planes and nets (360 shells), had no wrong body on the base either (0.07 to 0.49, walls 0.3 to 0.5).
