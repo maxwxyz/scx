@@ -266,7 +266,7 @@ impl Fill {
 
     /// Whether a face on `surface`, held by the box with `corners`, is clear of the heal.
     fn clears(&self, surface: &Surface, corners: &[Vec3<Ivl>], tol: f64) -> bool {
-        let near = self.rails - self.give - tol;
+        let near = self.short_of(self.rails, tol);
         self.inside(surface, corners, tol) == Some(true)
             || corners
                 .iter()
@@ -311,7 +311,12 @@ impl Fill {
             }
             _ => boxed,
         };
-        Some(reach < within - self.give - tol)
+        Some(reach < self.short_of(within, tol))
+    }
+
+    /// `d` less what the round's end gives and `tol`, rounded down.
+    fn short_of(&self, d: f64, tol: f64) -> f64 {
+        (Ivl::from(d) - Ivl::from(self.give) - Ivl::from(tol)).lo
     }
 }
 
@@ -481,8 +486,9 @@ mod tests {
     }
 
     /// A round that ends on a kept cylinder, along either sense of its axis: read where the axis
-    /// is square to one of the planes' normals, to rounding too. Not where a normal strictly
-    /// between the two is square to it, however little both lean, nor along the round's own axis.
+    /// is square to one of the planes' normals, to rounding too: a lean of -1e-16 can admit a normal
+    /// between the two, and is read, with room to spare. Not where one normal leans against the
+    /// other by more than the room allows, however little both lean, nor along the round's own axis.
     #[test]
     fn a_cylinder_the_round_ends_on_has_no_normal_between_the_planes() {
         let inner = Surface::Cylinder(cylinder([0.0; 3], [0.0, 0.0, 1.0], 9.0));
