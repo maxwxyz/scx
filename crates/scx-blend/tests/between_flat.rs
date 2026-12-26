@@ -16,7 +16,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size};
+use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, MadeBetween, Size};
 use scx_brep::op::Outcome;
 use scx_brep::{Brep, FaceId, Located};
 use scx_num::error::ErrorKind;
@@ -628,7 +628,7 @@ fn a_boss_between_two_flat_walls() {
     let added = 60.0 * (half(15.0, 25.0, 10.0) + half(15.0, 25.0, 8.0));
     close(vol(out.body()) - vol(&b), added, 1e-9, "two walls");
     assert_eq!(
-        out.made.iter().map(|m| m.ask()).collect::<Vec<_>>(),
+        out.made.iter().map(MadeBetween::ask).collect::<Vec<_>>(),
         [0, 0, 1, 1]
     );
     // so large that they meet on the boss
