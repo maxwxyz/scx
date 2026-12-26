@@ -580,3 +580,50 @@ fn the_degree_seven_peak_is_retained_only_on_the_uncut_patch() {
     assert_eq!(result.distance.lower(), cap);
     assert_eq!(result.distance.upper(), cap);
 }
+
+/// Seeded points over the unit square less its middle quarter, whose distance is a formula: each
+/// bracket holds it, at every cap, and a witness is a place of the face as near as it says.
+#[test]
+fn brackets_hold_the_distance_to_a_square_with_a_hole() {
+    use scx_num::fmath::hypot;
+    let k = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let ps = vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]];
+    let s = NurbsSurface::new(k.clone(), k, Net::new(2, 2, ps).unwrap(), None).unwrap();
+    let body = sheet(&s, Extent2d::from_bounds(0.25, 0.25, 0.75, 0.75));
+    let face = body.faces().next().unwrap();
+    let mut seed = 20_261_226_u64;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 40) as f64 / 16_777_216.
+    };
+    let mut capped = 0;
+    for _ in 0..200 {
+        let p = Point3::new(2. * next() - 0.5, 2. * next() - 0.5, next());
+        let cap = 0.25 + next();
+        let past = |x: f64| (x - x.clamp(0., 1.)).abs();
+        let within = |x: f64| (x - 0.25).min(0.75 - x);
+        let flat = if within(p.x) > 0. && within(p.y) > 0. {
+            within(p.x).min(within(p.y))
+        } else {
+            hypot(past(p.x), past(p.y))
+        };
+        let want = hypot(flat, p.z).min(cap);
+        let got = bracket(&body, p, cap, 1e-3);
+        let d = got.distance;
+        assert!(
+            d.lower() <= want + 1e-12 && want <= d.upper() + 1e-12,
+            "{p:?} {want} {d:?}"
+        );
+        match got.witness {
+            Some(uv) => {
+                assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+                let q = face.surface().point(uv);
+                assert!((q - p).dot(q - p).sqrt() <= d.upper() + 1e-12);
+            }
+            None => capped += 1,
+        }
+    }
+    assert!((20..180).contains(&capped), "{capped}");
+}

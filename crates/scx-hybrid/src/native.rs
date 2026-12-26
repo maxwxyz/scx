@@ -240,24 +240,11 @@ impl BrepSolid {
                     && face
                         .net_reach()
                         .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
+                    && support::net_beyond(n, p, hit.point, budget, stop)?
                 {
-                    // Both accessors borrow the same optional rational net.
-                    let weighted = n
-                        .weighted_points()
-                        .zip(n.weights())
-                        .map(|(h, r)| (h.points(), r.points()));
-                    if support::control_hull(
-                        n.points().points(),
-                        weighted,
-                        p,
-                        hit.point,
-                        budget,
-                        stop,
-                    )? {
-                        continue;
-                    }
+                    continue;
                 }
-                // perf: up to 8192 cells of the face, each charged, where
+                // perf: up to 8192 cells of the face, each charged by its degree, where
                 // the query was undecided at once before.
                 let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
                 // Near also took the rim search. A foot in the trim band

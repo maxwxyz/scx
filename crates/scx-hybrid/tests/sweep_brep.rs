@@ -10,6 +10,7 @@ use scx_hybrid::{
 use scx_make::{Span, Turn};
 use scx_num::{
     budget::{Budget, Stop},
+    fmath::hypot,
     frame::{Frame, Sense},
     units::Length,
     vector2d::{Point2, Vec2},
@@ -205,5 +206,71 @@ fn procedural_revolution_has_a_usable_distant_box() -> Result<(), String> {
         segment(&body, Q(6., -4., 0.), Q(6., 4., 0.), 0.125)?,
         Separation::Unresolved(wall.id())
     );
+    Ok(())
+}
+
+/// The least distance from the segment `a b` to the solid of revolution about Z whose half
+/// section holds `(r, z)` at the distance `off`: the least over 2,001 places, less their spacing.
+fn clearance(a: Point3, b: Point3, off: impl Fn(f64, f64) -> f64) -> f64 {
+    let d = b - a;
+    let least = (0..=2000).map(|i| {
+        let q = a + d * (f64::from(i) / 2000.);
+        off(hypot(q.x, q.y), q.z)
+    });
+    least.fold(f64::INFINITY, f64::min) - d.dot(d).sqrt() / 4000.
+}
+
+/// Seeded sweeps past a whole ball, a cone with its tip and a ring, told apart by the solids'
+/// own formulas: a separated sweep has a true gap, and one with a wide gap is separated.
+#[test]
+fn separated_sweeps_have_a_true_gap() -> Result<(), String> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(50_000_000);
+    let mut cx = plain.cx(&doc);
+    let ball = scx_make::sphere(&Frame::WORLD, MM(2.), &mut cx).map_err(explain)?;
+    let cone = scx_make::cone(&Frame::WORLD, [MM(2.), MM(0.)], MM(3.), &mut cx).map_err(explain)?;
+    let ring = scx_make::torus(&Frame::WORLD, MM(3.), MM(1.), &mut cx).map_err(explain)?;
+    let in_ball = |r: f64, z: f64| hypot(r, z) - 2.;
+    // the cone's slant from (2, 0) to (0, 3), and its base
+    let in_cone = |r: f64, z: f64| {
+        let t = ((2. - r) * 2. + z * 3.) / 13.;
+        let slant = hypot(r - 2. + 2. * t.clamp(0., 1.), z - 3. * t.clamp(0., 1.));
+        let base = hypot((r - 2.).max(0.), z);
+        let inside = z >= 0. && 3. * r + 2. * z <= 6.;
+        slant.min(base) * if inside { -1. } else { 1. }
+    };
+    let in_ring = |r: f64, z: f64| hypot(r - 3., z) - 1.;
+    let offs: [&dyn Fn(f64, f64) -> f64; 3] = [&in_ball, &in_cone, &in_ring];
+    let mut seed = 20_261_226_u64;
+    let mut next = |wide: f64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        wide * ((seed >> 40) as f64 / 8_388_608. - 1.)
+    };
+    for (body, off) in [ball.body, cone.body, ring.body].iter().zip(offs) {
+        let solid = checked(body, Document::default())?;
+        let (mut apart, mut wide) = (0, 0);
+        for _ in 0..200 {
+            let a = Q(next(6.), next(6.), next(6.));
+            let b = Q(next(6.), next(6.), next(6.));
+            let r = 0.75 + next(0.5);
+            let gap = clearance(a, b, off) - r;
+            let anchored = segment(&solid, a, b, r)?;
+            if anchored == Separation::Separated {
+                assert!(gap > -0.01, "{a:?} {b:?} {r} {gap}");
+                apart += 1;
+            } else if gap > 0.05 {
+                assert_eq!(
+                    anchored,
+                    Separation::NoExteriorAnchor,
+                    "{a:?} {b:?} {r} {gap}"
+                );
+                wide += 1;
+            }
+        }
+        eprintln!("{apart} separated, {wide} with a gap and no anchor");
+        assert!(apart >= 40);
+    }
     Ok(())
 }
