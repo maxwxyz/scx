@@ -125,14 +125,15 @@ pub(super) fn ridged(
     // the ridge between the nets, and the curves on the lower plane
     let unit = extent(0.0, 1.0)?;
     let [(from, a), (to, b)] = [0, 1].map(|i| one(&shores, i).knee);
-    let ridge = |t: f64| Some(shop.at(crest.over(a + (b - a) * t)?));
-    let ridge = through(&ridge, unit, shop.fine(), [None; 2])?;
+    let seat = shop.seat;
+    let ridge = |t: f64| Some(seat.place(crest.over(a + (b - a) * t)?));
+    let ridge = through(shop, &ridge, unit, [None; 2])?;
     let ridge = parts.edge(ridge, unit, [from, to]);
     let mut bottom = Vec::with_capacity(4);
     for (half, main) in mains.iter_mut().enumerate() {
-        let across = |t: f64| Some(shop.at(rounds.level_point(half, 1.0 - 2.0 * t, low)?));
+        let across = |t: f64| Some(seat.place(rounds.level_point(half, 1.0 - 2.0 * t, low)?));
         let ends = [0, 1].map(|i| along_wall(shop, &rounds, (half, i), low));
-        let curve = through(&across, unit, shop.fine(), ends)?;
+        let curve = through(shop, &across, unit, ends)?;
         let ends = [0, 1].map(|i| *one(&one(&shores, i).low, half));
         let edge = parts.edge(curve, unit, ends);
         main.panel.edges.extend([(ridge, None), (edge, None)]);
@@ -394,16 +395,16 @@ impl Build<'_, '_> {
         from: f64,
         ends: [usize; 2],
     ) -> Result<usize, BetweenError> {
-        let (shop, high) = (&*self.shop, self.high);
+        let (seat, high) = (self.shop.seat, self.high);
         let rounds = Rounds::Crest(*self.crest);
         let to = *one(&END, i);
         let curve = |t: f64| {
             let at = rounds.level_point(half, from + (to - from) * t, high)?;
-            Some(shop.at(at))
+            Some(seat.place(at))
         };
-        let along = along_wall(shop, &rounds, (half, i), high).ok_or_else(lost)?;
+        let along = along_wall(self.shop, &rounds, (half, i), high).ok_or_else(lost)?;
         let unit = extent(0.0, 1.0)?;
-        let curve = through(&curve, unit, shop.fine(), [None, Some(along)])?;
+        let curve = through(self.shop, &curve, unit, [None, Some(along)])?;
         Ok(self.parts.edge(curve, unit, ends))
     }
 
@@ -419,21 +420,23 @@ impl Build<'_, '_> {
         let Top::Plane { foot, .. } = *one(&crest.ends, i) else {
             return Err(lost());
         };
-        let shop = &*self.shop;
+        let seat = self.shop.seat;
         let curve = |p: f64| {
             let at = if p >= foot {
                 crest.at(p, *one(&END, i))?
             } else {
                 crest.at(p, crest.track.arc_at_level(p, i, high)?)?
             };
-            Some(shop.at(to_half(half, at)))
+            Some(seat.place(to_half(half, at)))
         };
         // where it runs into the wall it touches the wall's circle
         let along = (to >= foot)
-            .then(|| along_wall(shop, &Rounds::Crest(*crest), (half, i), high).ok_or_else(lost))
+            .then(|| {
+                along_wall(self.shop, &Rounds::Crest(*crest), (half, i), high).ok_or_else(lost)
+            })
             .transpose()?;
         let over = extent(from, to)?;
-        let curve = through(&curve, over, shop.fine(), [None, along])?;
+        let curve = through(self.shop, &curve, over, [None, along])?;
         Ok(self.parts.edge(curve, over, ends))
     }
 
@@ -467,16 +470,16 @@ impl Build<'_, '_> {
         let arc = iso(front, ParamAxis::U, 0.0)?;
         let arc = self.parts.edge(arc, over, [peak, tip]);
         // The ridge leaves its tip with the square of `p`: by `p` it would stand still there.
-        let shop = &*self.shop;
+        let seat = self.shop.seat;
         let ridge = |t: f64| {
             let p = join * t.sqrt();
-            Some(shop.at(crest.in_plane(p, crest.meets(p, i)?)?))
+            Some(seat.place(crest.in_plane(p, crest.meets(p, i)?)?))
         };
         let unit = extent(0.0, 1.0)?;
-        let ridge = through(&ridge, unit, shop.fine(), [None; 2])?;
+        let ridge = through(self.shop, &ridge, unit, [None; 2])?;
         // `t` as near as moves a point by the fits' own aim: the ridge falls by `join^2` over it
         // and runs sideways by about as much as the ball is large
-        let aim = shop.fine() / (join * join + crest.track.size);
+        let aim = self.shop.fine() / (join * join + crest.track.size);
         let line = root_line(join, aim).ok_or_else(lost)?;
         let ridge = self.parts.edge(ridge, unit, [tip, knee]);
         for wing in wings {
@@ -490,16 +493,17 @@ impl Build<'_, '_> {
     /// A wing: the round's own surface beside the wall of side `i`, in front (`half` 0) or
     /// behind, over the sections `over`, from its contact with the wall to the crest.
     fn wing(
-        &self,
+        &mut self,
         (i, half): (usize, usize),
         over: Extent1d,
     ) -> Result<NurbsSurface<3>, BetweenError> {
         /// The knots of a section: two arcs of three control points each.
         const KNOTS: [f64; 8] = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
         const ALONG: usize = 5;
+        let (seat, crest) = (self.shop.seat, self.crest);
         let points = |p: f64| -> Option<[f64; 4 * ALONG]> {
-            let station = self.crest.track.station(Run::Over, p)?;
-            let (from, to) = (*one(&END, i), self.crest.meets(p, i)?);
+            let station = crest.track.station(Run::Over, p)?;
+            let (from, to) = (*one(&END, i), crest.meets(p, i)?);
             let quarter = 0.25 * (to - from);
             let out = 1.0 / fmath::cos(station.half * quarter);
             let mut row = [0.0; 4 * ALONG];
@@ -511,13 +515,14 @@ impl Build<'_, '_> {
                 if k + 1 == ALONG || p == 0.0 {
                     at.y = 0.0;
                 }
-                let [x, y, z] = self.shop.at(to_half(half, at)).to_vec().to_array();
+                let [x, y, z] = seat.place(to_half(half, at)).to_vec().to_array();
                 let weight = 1.0 / reach;
                 *point = [x * weight, y * weight, z * weight, weight];
             }
             Some(row)
         };
-        let net = fitted(&points, over, self.shop.fine(), [None; 2]).ok_or_else(lost)?;
+        let aim = self.shop.fine();
+        let net = fitted(self.shop, &points, over, aim, [None; 2])?;
         let rows = net.points().len();
         let all = || net.points().iter().flat_map(|r| r.as_chunks::<4>().0);
         let weights = Net::new(rows, ALONG, all().map(|[_, _, _, w]| *w).collect());
