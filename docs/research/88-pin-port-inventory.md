@@ -168482,6 +168482,7 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
 - **Checked** against one integral of the side's area over the depth: sizes 0.1 to 18, turned, mirrored, the far side, a pocket's floor, two arcs both ways, Sample and Prove, each to the ninth figure and Full clean. Nothing the base builds is lost or changed. Chamfers built before and are the same.
 - **Left.** Two sizes in one ask (2 and 3) are refused as before, 1 and 5 build and are right. Edges that cross 5e-6 deep, or stop 5e-6 short, are refused as before.
 - solidcore refuses all of it on purpose (docs/12, `rounds-on-edges-that-touch`). Tests: `touching_edges`.
+
 ## PF9670 as built (12-26): a lens two net rods share across a knot line is found under Sample
 
 - **What was wrong.** Two rods stored as nets that cross share a small closed lens. Where its deepest place lies on a knot line of the walls (a quarter line of a rod), the section
