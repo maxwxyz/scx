@@ -193,7 +193,8 @@ fn section([l, r]: [f64; 2]) -> Vec<[f64; 2]> {
 /// chamfered by about half its width in one call: past 5 the two planes cross in a ridge under the
 /// old top, by a hair as by much. Between about 5.000005 and 5.000013 each contact line stands one to
 /// two resolutions from the other's, and the second cut was refused (row `PF9472`), with walls that
-/// lean unlike for the order of the cuts too.
+/// lean unlike for the order of the cuts too. The picks are given in both orders: cuts of one slope
+/// keep the order asked.
 #[test]
 fn two_chamfers_a_hair_past_half_the_width_meet_in_a_ridge() {
     let a = fmath::tan(20f64.to_radians());
@@ -213,12 +214,16 @@ fn two_chamfers_a_hair_past_half_the_width_meet_in_a_ridge() {
         for (at, p) in places() {
             let b = prism(&section(lean), 10.0, &p);
             let tops = edges_at(&b, &[p.put([5.0, 0.0, 0.0]), p.put([5.0, 10.0, 0.0])]);
+            let turned: Vec<EdgeId> = tops.iter().rev().copied().collect();
+            assert_ne!(tops, turned);
             for &d in &sizes {
                 let size = Size::Chamfer(Chamfer::Equal(mm(d)));
                 let want = (10.0 * taken(d, lean), 1e-6, 7);
-                for u in UNDER {
-                    let case = format!("{name} {at} {d}");
-                    takes(&case, &b, core::slice::from_ref(&tops), &size, u, want);
+                for (order, picks) in [("as listed", &tops), ("reversed", &turned)] {
+                    for u in UNDER {
+                        let case = format!("{name} {at} {d} {order}");
+                        takes(&case, &b, core::slice::from_ref(picks), &size, u, want);
+                    }
                 }
             }
         }
