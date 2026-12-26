@@ -17,7 +17,8 @@
 //! unused where the read neither
 //! took nor skipped it (its representation belongs to no product). So is a tessellated item
 //! that is no mesh of the read and no part of one, and a name given to a shape, unless it marks
-//! an alternative of a part that has another. A curve or surface a shape
+//! an alternative of a part that has another. The line a tolerance's affected plane is given by,
+//! whose shape the PMI read has, is not listed. A curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id. Such a curve or a set of curves is read where it is of a part's shape
 //! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the
@@ -51,9 +52,8 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
-use crate::pmi::{NOTE_PROPERTY, is_note, standard_documents};
-
 use crate::attributes;
+use crate::pmi::{NOTE_PROPERTY, is_note, plane_lines, standard_documents};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -323,6 +323,9 @@ impl<'a> Kinds<'a> {
             of_notes: BTreeSet::new(),
         };
         kinds.place();
+        for line in plane_lines(ex) {
+            kinds.placed.remove(&line);
+        }
         kinds
     }
 

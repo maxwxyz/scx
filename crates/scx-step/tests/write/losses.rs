@@ -4,7 +4,7 @@
 //! entities .
 
 use super::*;
-use scx_step::pmi::{FrameIds, Loss, Partial, RecordIds};
+use scx_step::pmi::{DatumModifier, FrameIds, Loss, Partial, RecordIds, ToleranceModifier};
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
 /// and a size (#50), all read whole.
@@ -47,9 +47,24 @@ ENDSEC;
 END-ISO-10303-21;
 ";
 
+/// [`changed`] by two changes.
+pub(super) fn changed_twice(a: (&str, &str), b: (&str, &str), more: &str) -> Read {
+    let mut text = TEXT.to_owned();
+    for (old, new) in [a, b] {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text = text.replacen(old, new, 1);
+    }
+    let (data, end) = text.rsplit_once("ENDSEC;").unwrap();
+    read_pmi(
+        &parse(&format!("{data}{more}\nENDSEC;{end}"))
+            .unwrap()
+            .exchange,
+    )
+}
+
 /// [`TEXT`] with `old` as `new` (it has `old` once; an empty one changes nothing) and the
 /// entities `more`, read.
-fn changed(old: &str, new: &str, more: &str) -> Read {
+pub(super) fn changed(old: &str, new: &str, more: &str) -> Read {
     let mut text = TEXT.to_owned();
     if !old.is_empty() {
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -85,8 +100,8 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         word: word.into(),
         value_mm,
     };
-    let unit = |area: Option<&str>, second_mm| Loss::UnitBasis {
-        size_mm: Some(25.0),
+    let unit = |size_mm, area: Option<&str>, second_mm| Loss::UnitBasis {
+        size_mm,
         area: area.map(str::to_owned),
         second_mm,
     };
@@ -96,31 +111,32 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
     };
     #[rustfmt::skip]
     let cases = [
-        // Modifiers of a tolerance (Table 14), a second material one too.
-        (modifiers, "((.MAXIMUM_MATERIAL_REQUIREMENT.,.FREE_STATE.))POS", "",
-            lost(43, Loss::Modifier(word("FREE_STATE")))),
+        // A second material modifier of a tolerance (the others are in `tolerances.rs`, as is all
+        // else that a record holds).
         (modifiers, "((.LEAST_MATERIAL_REQUIREMENT.,.MAXIMUM_MATERIAL_REQUIREMENT.))POS", "",
             lost(43, Loss::Modifier(word("MAXIMUM_MATERIAL_REQUIREMENT")))),
-        // Its other records.
-        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#6)POSITION_TOLERANCE()", "",
-            lost(43, unit(None, None))),
-        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT(.CIRCULAR.,$)\
+        // A unit that is no length, or whose sizes do not make its area.
+        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT($)POSITION_TOLERANCE()", "",
+            lost(43, unit(None, None, None))),
+        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT(.CIRCULAR.,#7)\
             GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#6)POSITION_TOLERANCE()", "",
-            lost(43, unit(Some("CIRCULAR"), None))),
-        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT(.RECTANGULAR.,#7)\
+            lost(43, unit(Some(25.0), Some("CIRCULAR"), Some(12.0)))),
+        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT(.RECTANGULAR.,$)\
             GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#6)POSITION_TOLERANCE()", "",
-            lost(43, unit(Some("RECTANGULAR"), Some(12.0)))),
-        (position, "POSITION_TOLERANCE()UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE(#6)", "",
-            lost(43, Loss::Disposition { displacement_mm: Some(25.0) })),
-        (position, "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE(#6)POSITION_TOLERANCE()", "",
-            lost(43, Loss::MaximumTolerance { value_mm: Some(25.0) })),
+            lost(43, unit(Some(25.0), Some("RECTANGULAR"), None))),
+        (position, "POSITION_TOLERANCE()UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE($)", "",
+            lost(43, Loss::Disposition { displacement_mm: None })),
+        // An upper limit that is not above the value.
+        (position, "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE(#40)POSITION_TOLERANCE()", "",
+            lost(43, Loss::MaximumTolerance { value_mm: Some(0.1) })),
         (position, "POSITION_TOLERANCE()SOME_TOLERANCE(#6)", "",
             lost(43, Loss::Entity(word("SOME_TOLERANCE")))),
         // Its zone.
-        ("", "", "#60=PROJECTED_ZONE_DEFINITION(#45,(),#22,#6);", lost(43, projected(Some(25.0)))),
         ("", "", "#60=PROJECTED_ZONE_DEFINITION(#45,(),#22,$);", lost(43, projected(None))),
-        ("", "", "#60=(PROJECTED_ZONE_DEFINITION(#22,#6)TOLERANCE_ZONE_DEFINITION(#45,()));",
+        // From no feature.
+        ("", "", "#60=(PROJECTED_ZONE_DEFINITION($,#6)TOLERANCE_ZONE_DEFINITION(#45,()));",
             lost(43, projected(Some(25.0)))),
+        // With the form of a cylinder.
         ("", "", "#60=NON_UNIFORM_ZONE_DEFINITION(#45,());", lost(43, Loss::NonUniformZone)),
         ("", "", "#60=RUNOUT_ZONE_DEFINITION(#45,(),$);",
             lost(43, Loss::Entity(word("RUNOUT_ZONE_DEFINITION")))),
@@ -136,13 +152,10 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         ("TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)",
             "DIRECTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,.PARALLEL.)", "",
             lost(43, Loss::Entity(word("DIRECTED_TOLERANCE_ZONE")))),
-        // Its datum references (Table 15).
-        (datum, "(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.),\
-            SIMPLE_DATUM_REFERENCE_MODIFIER(.TRANSLATION.))", "",
-            lost(43, on_datum("TRANSLATION", None))),
+        // Its datum references (Table 15): a value that is none.
         (datum, "(#60,SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
-            "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.CIRCULAR_OR_CYLINDRICAL.,#6);",
-            lost(43, on_datum("CIRCULAR_OR_CYLINDRICAL", Some(25.0)))),
+            "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.CIRCULAR_OR_CYLINDRICAL.,$);",
+            lost(43, on_datum("CIRCULAR_OR_CYLINDRICAL", None))),
         // A dimension's value (Tables 5 to 8).
         (nominal, noted, "#60=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','statistical');",
             lost(50, Loss::DimensionNote(word("statistical")))),
@@ -177,8 +190,8 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         let mut parts = got.parts;
         if new.starts_with("((.LEAST") {
             let t = &mut parts[0].pmi.tolerances[0];
-            assert_eq!(t.material, Some(Material::Least));
-            t.material = Some(Material::Maximum);
+            assert_eq!(t.modifiers, [ToleranceModifier::LeastMaterial]);
+            t.modifiers = vec![ToleranceModifier::MaximumMaterial];
         }
         assert_eq!(parts, whole.parts, "{new} {more}");
     }
@@ -305,14 +318,14 @@ fn a_frame_below_another_has_its_own_entries() {
     let frame = |record: &str| {
         format!(
             "#60=(GEOMETRIC_TOLERANCE('low','',#40,#20)\
-GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.TANGENT_PLANE.)){record});
+{record}SOME_TOLERANCE(#6));
 #61=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#43,#60);"
         )
     };
-    let tangent = Loss::Modifier("TANGENT_PLANE".into());
+    let other = Loss::Entity("SOME_TOLERANCE".into());
     let got = changed("", "", &frame("POSITION_TOLERANCE()"));
     assert_eq!(got.skipped, vec![]);
-    assert_eq!(got.partial, vec![lost(60, tangent.clone())]);
+    assert_eq!(got.partial, vec![lost(60, other.clone())]);
     assert_eq!(got.parts[0].pmi.tolerances[0].lower.len(), 1);
 
     let got = changed("", "", &frame(""));
@@ -328,68 +341,28 @@ GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.TANGENT_PLANE.)){record});
             Skipped {
                 entity: 60,
                 why: kind(),
-                lost: vec![tangent],
+                lost: vec![other],
             },
         ]
     );
     assert_eq!(got.partial, vec![]);
 }
 
-/// The zone names of RP 4.1 Table 13: the ones of a cylinder or a circle are Ø, those of a
-/// sphere SØ, those between lines or surfaces a width. Any other name is one entry, and the zone
-/// is said to be unknown, not a width.
+/// A zone form is the zone of its name: each of RP 4.1 Table 13's (in `tolerances.rs`), and any
+/// other as it is, whatever blanks are around it. Where there is no form to read, or two zones,
+/// that is one entry.
 #[test]
-fn a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said() {
-    let other = |name: &str| Some(Loss::ZoneForm(name.to_owned()));
-    let cases = [
-        ("cylindrical or circular", Zone::Diameter, None),
-        ("within a circle", Zone::Diameter, None),
-        ("within a cylinder", Zone::Diameter, None),
-        ("Within a Cylinder ", Zone::Diameter, None),
-        ("spherical", Zone::SphericalDiameter, None),
-        ("within a sphere", Zone::SphericalDiameter, None),
-        ("between two concentric circles", Zone::Width, None),
-        ("between two equidistant curves", Zone::Width, None),
-        ("between two coaxial cylinders", Zone::Width, None),
-        ("between two equidistant surfaces", Zone::Width, None),
-        (
-            "between two parallel circles on a conical surface",
-            Zone::Width,
-            None,
-        ),
-        (
-            "between two parallel circles of the same diameter",
-            Zone::Width,
-            None,
-        ),
-        (
-            "between two equidistant complex lines or two parallel straight lines",
-            Zone::Width,
-            None,
-        ),
-        (
-            "between two equidistant complex surfaces or two parallel planes",
-            Zone::Width,
-            None,
-        ),
-        (
-            "between two non-equidistant complex surfaces or two non-parallel planes",
-            Zone::Width,
-            Some(Loss::NonUniformZone),
-        ),
-        ("non uniform", Zone::Unknown, Some(Loss::NonUniformZone)),
+fn a_zone_forms_name_is_its_zone_and_a_missing_one_is_said() {
+    for (name, zone) in [
+        ("Within a Cylinder ", Zone::WithinCylinder),
         // Said to have no name, which is not the same as a name that is not given (below).
-        ("", Zone::Unknown, None),
-        ("unknown", Zone::Unknown, None),
-        ("within a cone", Zone::Unknown, other("within a cone")),
-        ("some other zone", Zone::Unknown, other("some other zone")),
-    ];
-    for (name, zone, loss) in cases {
+        ("", Zone::Unknown),
+        ("unknown", Zone::Unknown),
+        (" some other zone", Zone::Named("some other zone".into())),
+    ] {
         let got = changed("cylindrical or circular", name, "");
-        assert_eq!(got.skipped, vec![], "{name}");
+        assert_eq!((got.skipped, got.partial), (vec![], vec![]), "{name}");
         assert_eq!(got.parts[0].pmi.tolerances[0].zone, zone, "{name}");
-        let want: Vec<Partial> = loss.into_iter().map(|l| lost(43, l)).collect();
-        assert_eq!(got.partial, want, "{name}");
     }
     // A zone whose form is not there, and a tolerance of two zones of different shapes: the
     // last is kept, as it was, and the other said.
@@ -449,22 +422,19 @@ fn datums_of_the_same_letters_are_told_apart_by_their_entity() {
     }
 }
 
-/// The modifiers of a common datum's own references are said with the datum each is on.
+/// The modifiers of a common datum's own references are held with the datum each is on.
 #[test]
-fn a_common_datums_modifiers_are_said_with_their_datum() {
+fn a_common_datums_modifiers_are_with_their_datum() {
     let got = changed(
         "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
         "COMMON_DATUM_LIST((#60,#61)),$",
         "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
 #61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)));",
     );
-    assert_eq!(got.skipped, vec![]);
-    let free = Loss::DatumModifier {
-        letters: "A".into(),
-        word: "FREE_STATE".into(),
-        value_mm: None,
-    };
-    assert_eq!(got.partial, vec![lost(43, free)]);
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    let datums = &got.parts[0].pmi.tolerances[0].datums[0].0;
+    let modifiers: Vec<_> = datums.iter().map(|d| d.modifiers.as_slice()).collect();
+    assert_eq!(modifiers, [&[][..], &[DatumModifier::FreeState]]);
 }
 
 /// A common datum's compartment has no record of a modifier of its own, so the tolerance is
@@ -652,7 +622,7 @@ fn a_written_file_has_no_entry_and_the_entries_come_along_onto_the_bodies() {
 
     let read = changed(
         "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS",
-        "((.FREE_STATE.))POS",
+        "((.FREE_STATE.))SOME_TOLERANCE(#6)POS",
         "#60=ANGULAR_SIZE(#20,'cone angle',.SMALL.);",
     );
     assert_eq!((read.skipped.len(), read.partial.len()), (1, 1));
@@ -831,7 +801,10 @@ fn what_is_listed_is_bounded_by_the_file() {
         &format!("(({}))POS", words.join(",")),
         "",
     );
+    // The record holds the first 64, whatever their words, and 64 more are listed.
+    assert_eq!(got.parts[0].pmi.tolerances[0].modifiers.len(), 64);
     assert_eq!(got.partial.len(), 65);
+    assert_eq!(got.partial[0], lost(43, Loss::Modifier("W64".into())));
     assert_eq!(got.partial[64], lost(43, Loss::More));
 
     let name = "é".repeat(5000);
@@ -839,8 +812,8 @@ fn what_is_listed_is_bounded_by_the_file() {
     let want = Loss::ZoneForm("é".repeat(200));
     assert_eq!(got.partial, vec![lost(43, want)]);
 
-    // 300 frames on one datum system of 50 modifiers.
-    let words: Vec<String> = (0..50)
+    // 300 frames on one datum system of 50 modifiers more than a record holds.
+    let words: Vec<String> = (0..114)
         .map(|k| format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.W{k}.)"))
         .collect();
     let frames: Vec<String> = (100..400)
@@ -862,7 +835,7 @@ fn what_is_listed_is_bounded_by_the_file() {
 /// The figures of one NIST file.
 #[derive(Debug, Default, PartialEq)]
 struct Figures {
-    /// Tolerance modifiers but the material ones, projected zones, unit bases, dispositions.
+    /// Tolerance modifiers, projected zones, unit bases, dispositions.
     tolerances: [usize; 4],
     /// Dimension modifiers, value ranges, value qualifiers, tolerance principles.
     dimensions: [usize; 4],
@@ -876,10 +849,10 @@ struct Figures {
 type Row = (&'static str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]);
 
 /// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
-/// records do not hold, one by one, and nothing else. The figures of the tolerances, the
+/// records do not hold, one by one, and nothing else. The figures of the
 /// dimension modifiers, the notes and the callouts are those of scx issue 421, counted from the
-/// files' text; what was skipped before is skipped still, and the records read stay (their
-/// numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
+/// files' text. Of the tolerances nothing is left (issue 423): `tolerances.rs` has what the records
+/// hold of them. The records read are the sums of those of (their numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
 /// Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
 #[test]
 fn the_nist_files_say_what_the_records_do_not_hold() {
@@ -894,23 +867,23 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     #[rustfmt::skip]
     const WANT: [Row; 17] = [
         ("ctc_01", [0, 0, 0, 0], [0, 2, 0, 0], [0, 23], [0, 0, 4, 0]),
-        ("ctc_02", [0, 0, 0, 3], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
-        ("ctc_03", [0, 0, 1, 0], [0, 0, 0, 0], [0, 29], [0, 0, 1, 0]),
-        ("ctc_04", [0, 1, 0, 0], [0, 0, 0, 0], [4, 27], [1, 0, 0, 0]),
+        ("ctc_02", [0, 0, 0, 0], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
+        ("ctc_03", [0, 0, 0, 0], [0, 0, 0, 0], [0, 29], [0, 0, 1, 0]),
+        ("ctc_04", [0, 0, 0, 0], [0, 0, 0, 0], [4, 27], [1, 0, 0, 0]),
         ("ctc_05", [0, 0, 0, 0], [1, 0, 0, 0], [0, 22], [0, 0, 0, 0]),
         ("ftc_06", [0, 0, 0, 0], [1, 0, 0, 0], [7, 67], [0, 0, 0, 1]),
-        ("ftc_07", [1, 4, 1, 0], [1, 1, 0, 0], [15, 53], [0, 0, 0, 1]),
+        ("ftc_07", [0, 0, 0, 0], [1, 1, 0, 0], [15, 53], [0, 0, 0, 0]),
         // The model with its drawn PMI as triangles alone.
         ("ftc_08_asme1_ap242-e1-tg", [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0, 0]),
-        ("ftc_08_asme1_ap242-e2", [8, 0, 0, 0], [0, 0, 0, 0], [11, 52], [0, 0, 0, 0]),
-        ("ftc_09", [2, 4, 0, 0], [0, 0, 0, 0], [3, 62], [0, 0, 0, 0]),
-        ("ftc_10", [0, 3, 1, 0], [0, 0, 0, 0], [18, 91], [0, 0, 0, 1]),
-        ("ftc_11", [4, 0, 0, 0], [0, 0, 3, 0], [6, 14], [0, 0, 0, 0]),
+        ("ftc_08_asme1_ap242-e2", [0, 0, 0, 0], [0, 0, 0, 0], [11, 52], [0, 0, 0, 0]),
+        ("ftc_09", [0, 0, 0, 0], [0, 0, 0, 0], [3, 62], [0, 0, 0, 0]),
+        ("ftc_10", [0, 0, 0, 0], [0, 0, 0, 0], [18, 91], [0, 0, 0, 0]),
+        ("ftc_11", [0, 0, 0, 0], [0, 0, 3, 0], [6, 14], [0, 0, 0, 0]),
         ("stc_06", [0, 0, 0, 0], [1, 0, 0, 0], [1, 82], [0, 0, 0, 0]),
-        ("stc_07", [1, 8, 1, 0], [3, 32, 0, 4], [4, 102], [0, 12, 0, 0]),
-        ("stc_08", [8, 0, 0, 0], [0, 0, 0, 0], [3, 44], [0, 0, 0, 1]),
-        ("stc_09", [0, 4, 0, 0], [0, 0, 0, 0], [3, 58], [0, 0, 0, 0]),
-        ("stc_10", [0, 3, 1, 0], [0, 0, 0, 0], [19, 68], [0, 0, 0, 0]),
+        ("stc_07", [0, 0, 0, 0], [3, 32, 0, 4], [4, 102], [0, 0, 0, 0]),
+        ("stc_08", [0, 0, 0, 0], [0, 0, 0, 0], [3, 44], [0, 0, 0, 1]),
+        ("stc_09", [0, 0, 0, 0], [0, 0, 0, 0], [3, 58], [0, 0, 0, 0]),
+        ("stc_10", [0, 0, 0, 0], [0, 0, 0, 0], [19, 68], [0, 0, 0, 0]),
     ];
     assert_eq!(files.len(), WANT.len(), "{files:?}");
     let mut words = std::collections::BTreeMap::<String, usize>::new();
@@ -988,29 +961,18 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         }
         all.push((short, got));
     }
-    assert_eq!(kept, [102, 262, 348, 21]);
+    assert_eq!(kept, [102, 262, 360, 21]);
     let words: Vec<(&str, usize)> = words.iter().map(|(w, n)| (w.as_str(), *n)).collect();
     assert_eq!(
         words,
         [
-            ("FREE_STATE", 14),
-            ("SEPARATE_REQUIREMENT", 2),
-            ("STATISTICAL_TOLERANCE", 2),
-            ("TANGENT_PLANE", 6),
             ("continuous feature", 2),
             ("controlled radius", 2),
             ("statistical", 3),
         ]
     );
-    // Three read against the files' own lines: the zone of ctc_04's #18891 projects by 50 mm
-    // (#18897), its #19921 is a size as an angle, and ftc_07's flatness #14257 holds for each
-    // circle of 1 inch.
+    // Read against the file's own line: ctc_04's #19921 is a size as an angle.
     let of = |short: &str| &all.iter().find(|f| f.0 == short).unwrap().1;
-    let projected = Loss::ProjectedZone {
-        definition: 18897,
-        length_mm: Some(50.0),
-    };
-    assert_eq!(of("ctc_04").partial, vec![lost(18891, projected)]);
     let angular = |s: &&Skipped| matches!(s.why, Skip::Kind(_));
     assert_eq!(
         of("ctc_04").skipped.iter().find(angular),
@@ -1020,12 +982,6 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
             lost: vec![],
         })
     );
-    let circle = Loss::UnitBasis {
-        size_mm: Some(25.4),
-        area: Some("CIRCULAR".into()),
-        second_mm: None,
-    };
-    assert!(of("ftc_07").partial.contains(&lost(14257, circle)));
 }
 
 /// What records share is gone through for each of them only as long as the work stays within 16
@@ -1093,7 +1049,10 @@ fn lists_that_many_records_share_are_not_gone_through_for_each() {
     ];
     for (old, new, more) in cases {
         let got = changed(old, &new, &more);
-        assert_eq!(got.skipped, vec![], "{old}");
+        // A record's own copy of a long datum system comes out of the read's room.
+        let past: Vec<u64> = got.skipped.iter().map(|s| s.entity).collect();
+        assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyItems));
+        assert_eq!(!past.is_empty(), old == "(#41)", "{old}");
         let entities = |text: &str| text.lines().filter(|l| l.starts_with('#')).count();
         let most = 16 * (entities(TEXT) + entities(&more) + 1024);
         let cut: Vec<u64> = got
@@ -1102,7 +1061,8 @@ fn lists_that_many_records_share_are_not_gone_through_for_each() {
             .filter(|p| p.lost == Loss::More)
             .map(|p| p.entity)
             .collect();
-        let whole = (1000..2000).filter(|id| !cut.contains(id)).count();
+        let whole = (1000..2000).filter(|id| !cut.contains(id) && !past.contains(id));
+        let whole = whole.count();
         assert!(
             whole > 0 && whole * MANY <= most,
             "{old}: {whole} of {most}"
@@ -1123,41 +1083,23 @@ fn many_records_on_what_a_drawing_shares_have_each_loss() {
     let got = changed(
         "(#43),#44",
         &format!("(#43,{}),#44", refs.join(",")),
-        &format!("{more}#60=PROJECTED_ZONE_DEFINITION(#45,(),#22,#6);"),
+        &format!("{more}#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#7);"),
     );
-    let want: Vec<Partial> = std::iter::once(43)
-        .chain(ids)
-        .map(|id| {
-            lost(
-                id,
-                Loss::ProjectedZone {
-                    definition: 60,
-                    length_mm: Some(25.0),
-                },
-            )
-        })
-        .collect();
+    let offset = || Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into());
+    let entities = std::iter::once(43).chain(ids);
+    let want: Vec<Partial> = entities.map(|id| lost(id, offset())).collect();
     assert_eq!(got.partial, want);
 }
 
-/// A projected zone with an offset is one projected zone, with its length, and one entry for the
-/// offset, whether the definition is a complex instance (each record with its own attributes) or
-/// a simple one.
+/// A projected zone with an offset is one projected zone of the record, with its length, and one
+/// entry for the offset, whether the definition is a complex instance (each record with its own
+/// attributes) or a simple one.
 #[test]
 fn a_projected_zone_with_an_offset_is_one_projected_zone() {
-    let want = [
-        lost(
-            43,
-            Loss::ProjectedZone {
-                definition: 60,
-                length_mm: Some(25.0),
-            },
-        ),
-        lost(
-            43,
-            Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into()),
-        ),
-    ];
+    let want = [lost(
+        43,
+        Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into()),
+    )];
     for more in [
         "#60=(PROJECTED_ZONE_DEFINITION(#22,#6)PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#7)\
 TOLERANCE_ZONE_DEFINITION(#45,()));",
@@ -1166,6 +1108,11 @@ TOLERANCE_ZONE_DEFINITION(#45,()));",
         let got = changed("", "", more);
         assert_eq!(got.skipped, vec![], "{more}");
         assert_eq!(got.partial, want, "{more}");
+        let [projected] = &got.parts[0].pmi.tolerances[0].projected[..] else {
+            panic!("{more}")
+        };
+        assert_eq!(projected.length_mm, 25.0);
+        assert_eq!(projected.from, [FileItem::Face(12)]);
     }
 }
 
@@ -1173,7 +1120,7 @@ TOLERANCE_ZONE_DEFINITION(#45,()));",
 /// one [`Loss::More`] for each datum, as for any other record.
 #[test]
 fn datums_of_the_same_letters_are_within_the_bound_of_the_file() {
-    let words: Vec<String> = (0..50)
+    let words: Vec<String> = (0..114)
         .map(|k| format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.W{k}.)"))
         .collect();
     let mut more: Vec<String> = (100..400)
@@ -1306,10 +1253,14 @@ fn a_name_is_the_same_with_any_number_of_blanks_around_it() {
         let n = blanks.len();
         let got = changed(form, &of("within a cylinder"), "");
         assert_eq!(got.partial, vec![], "{n}");
-        assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::Diameter, "{n}");
+        assert_eq!(
+            got.parts[0].pmi.tolerances[0].zone,
+            Zone::WithinCylinder,
+            "{n}"
+        );
         let got = changed(form, &of("within a cone"), "");
-        let cone = Loss::ZoneForm("within a cone".into());
-        assert_eq!(got.partial, vec![lost(43, cone)], "{n}");
+        assert_eq!(got.partial, vec![], "{n}");
+        assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::WithinCone, "{n}");
         let named = |name: &str| format!("SHAPE_DIMENSION_REPRESENTATION({},", of(name));
         assert_eq!(changed(value, &named(""), "").partial, vec![], "{n}");
         let principle = Loss::TolerancePrinciple("independency".into());
@@ -1422,19 +1373,14 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
         changed(&compartment, &complex(kind, "#32", held), ""),
         whole
     );
-    let translation = lost(
-        43,
-        Loss::DatumModifier {
-            letters: "A".into(),
-            word: "TRANSLATION".into(),
-            value_mm: None,
-        },
-    );
+    // The modifiers of each reference of the tolerance's one compartment.
+    let held_by = |got: &Read| -> Vec<Vec<DatumModifier>> {
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let datums = &got.parts[0].pmi.tolerances[0].datums[0].0;
+        datums.iter().map(|d| d.modifiers.clone()).collect()
+    };
     let got = changed(&compartment, &complex(kind, "#32", moved), "");
-    assert_eq!(
-        (&got.skipped, &got.partial),
-        (&vec![], &vec![translation.clone()])
-    );
+    assert_eq!(held_by(&got), [vec![DatumModifier::Translation]]);
     let got = changed(
         &compartment,
         &complex(kind, "COMMON_DATUM_LIST((#60,#61))", "$"),
@@ -1443,7 +1389,8 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
             complex("DATUM_REFERENCE_ELEMENT", "#32", moved)
         ),
     );
-    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![translation]));
+    let want = [vec![DatumModifier::Translation], vec![]];
+    assert_eq!(held_by(&got), want);
     assert_eq!(referred(&got), (vec!["A", "A"], &[32, 32][..]));
     // The one datum system of a simple tolerance, without its list.
     let got = changed("", "", "#60=PERPENDICULARITY_TOLERANCE('','',#40,#20,#42);");
@@ -1997,7 +1944,7 @@ fn a_material_modifier_is_held_or_said() {
             [] => tolerance.datums[0]
                 .0
                 .iter()
-                .filter_map(|d| d.material)
+                .filter_map(DatumRef::material)
                 .collect(),
             [s] => {
                 assert_eq!((s.entity, &s.why), (43, &Skip::DatumReference));
@@ -2032,7 +1979,7 @@ fn a_material_modifier_is_held_or_said() {
         for (words, material, rest) in [
             (&[M][..], max, &[][..]),
             (&[L], least, &[]),
-            (&[T, L], least, &[T]),
+            (&[T, L], least, &[]),
             (&[M, L, M], max, &[L]),
         ] {
             let rest = rest.iter().map(|w| ("A".to_owned(), (*w).to_owned()));
@@ -2072,7 +2019,7 @@ fn a_material_modifier_is_held_or_said() {
     ] {
         let two = format!("GEOMETRIC_TOLERANCE_WITH_MODIFIERS(({own}))");
         let got = changed(frame, &two, "");
-        assert_eq!(got.parts[0].pmi.tolerances[0].material, Some(material));
+        assert_eq!(got.parts[0].pmi.tolerances[0].modifiers, [material.into()]);
         assert_eq!(got.partial, [lost(43, Loss::Modifier(other.into()))]);
     }
 }

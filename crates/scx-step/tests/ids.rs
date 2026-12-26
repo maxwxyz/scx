@@ -843,7 +843,7 @@ fn identifiers_come_onto_the_imported_bodys_faces_and_edges() {
 /// identifier of the last is still on the last.
 #[test]
 fn an_identifier_stays_on_its_record_when_an_earlier_one_is_left_out() {
-    use scx_step::pmi::{On, Pmi, Tolerance, ToleranceKind, Zone};
+    use scx_step::pmi::{On, Pmi, Tolerance, ToleranceKind};
     use scx_step::write::{Part, write};
     let doc = Document::default();
     let at = Frame::new(
@@ -857,17 +857,15 @@ fn an_identifier_stays_on_its_record_when_an_earlier_one_is_left_out() {
         .unwrap()
         .body;
     let tolerances = block.faces().take(3).enumerate().map(|(k, f)| Tolerance {
-        kind: ToleranceKind::Flatness,
         name: format!("T{k}"),
-        value_mm: 0.1,
-        zone: Zone::Width,
-        material: None,
-        datums: vec![],
-        items: vec![On {
-            body: 0,
-            item: Item::Face(f.id()),
-        }],
-        lower: vec![],
+        ..Tolerance::new(
+            ToleranceKind::Flatness,
+            0.1,
+            vec![On {
+                body: 0,
+                item: Item::Face(f.id()),
+            }],
+        )
     });
     let part = Part {
         name: "p",

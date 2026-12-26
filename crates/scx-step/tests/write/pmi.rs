@@ -29,6 +29,8 @@ mod ids;
 mod left_out;
 #[path = "losses.rs"]
 mod losses;
+#[path = "tolerances.rs"]
+mod tolerances;
 
 /// The face of `b` on the plane `axis = v`.
 pub(super) fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
@@ -103,14 +105,11 @@ pub(super) fn tol(
     items: Vec<On>,
 ) -> Tolerance<On> {
     Tolerance {
-        kind,
         name: name.into(),
-        value_mm,
         zone,
-        material,
+        modifiers: material.into_iter().map(Into::into).collect(),
         datums,
-        items,
-        lower: Vec::new(),
+        ..Tolerance::new(kind, value_mm, items)
     }
 }
 
@@ -121,8 +120,8 @@ fn to(letters: &str, material: Option<Material>) -> Compartment {
 
 pub(super) fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
-        letters: letters.into(),
-        material,
+        modifiers: material.into_iter().map(Into::into).collect(),
+        ..DatumRef::new(letters)
     }
 }
 
@@ -359,23 +358,30 @@ pub(super) fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
 /// The same of the part `part`.
 fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
     let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
-        Ok(match o.item {
-            Item::Face(f) => w.faces[part][o.body]
+        Ok(match &o.item {
+            &Item::Face(f) => w.faces[part][o.body]
                 .iter()
                 .filter(|x| x.0 == f)
                 .map(|x| FileItem::Face(x.1))
                 .collect(),
-            Item::Centre(f) => w.faces[part][o.body]
+            &Item::Centre(f) => w.faces[part][o.body]
                 .iter()
                 .filter(|x| x.0 == f)
                 .map(|x| FileItem::Centre(x.1))
                 .collect(),
-            Item::Edge(e) => w.edges[part][o.body]
+            Item::CentreOf(faces) => vec![FileItem::CentreOf(
+                faces
+                    .iter()
+                    .flat_map(|f| w.faces[part][o.body].iter().filter(move |x| x.0 == *f))
+                    .map(|x| x.1)
+                    .collect(),
+            )],
+            &Item::Edge(e) => w.edges[part][o.body]
                 .iter()
                 .filter(|x| x.0 == e)
                 .map(|x| FileItem::Edge(x.1))
                 .collect(),
-            Item::Vertex(v) => w.vertices[part][o.body]
+            &Item::Vertex(v) => w.vertices[part][o.body]
                 .iter()
                 .filter(|x| x.0 == v)
                 .map(|x| FileItem::Vertex(x.1))
@@ -497,26 +503,27 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
     // Each imported item named by the file entity it came from.
     let (to_file, _) = back.map(|o: &On| -> Result<Vec<FileItem>, ()> {
         let b = &imp.built[o.body];
-        Ok(match o.item {
-            Item::Face(f) => b
+        Ok(match &o.item {
+            &Item::Face(f) => b
                 .faces
                 .iter()
                 .filter(|x| x.1 == f)
                 .map(|x| FileItem::Face(x.0))
                 .collect(),
-            Item::Centre(f) => b
+            Item::CentreOf(_) => unreachable!("none is written here"),
+            &Item::Centre(f) => b
                 .faces
                 .iter()
                 .filter(|x| x.1 == f)
                 .map(|x| FileItem::Centre(x.0))
                 .collect(),
-            Item::Edge(e) => b
+            &Item::Edge(e) => b
                 .edges
                 .iter()
                 .filter(|x| x.1 == e)
                 .map(|x| FileItem::Edge(x.0))
                 .collect(),
-            Item::Vertex(v) => b
+            &Item::Vertex(v) => b
                 .vertices
                 .iter()
                 .filter(|x| x.1 == v)
@@ -609,15 +616,17 @@ fn an_applications_own_items_come_back_from_a_file_as_they_were() {
     let mut names = BTreeMap::<On, String>::new();
     let (mine, left) = given.map(|o| -> Result<Vec<String>, ()> {
         let n = names.len();
-        let name = names.entry(*o).or_insert_with(|| format!("item {n}"));
+        let name = names
+            .entry(o.clone())
+            .or_insert_with(|| format!("item {n}"));
         Ok(vec![name.clone()])
     });
     assert_eq!(left, vec![]);
-    let item: BTreeMap<&str, On> = names.iter().map(|(o, n)| (n.as_str(), *o)).collect();
+    let item: BTreeMap<&str, On> = names.iter().map(|(o, n)| (n.as_str(), o.clone())).collect();
 
     let (to_write, left) = mine.map(|n| {
         item.get(n.as_str())
-            .map(|o| vec![*o])
+            .map(|o| vec![o.clone()])
             .ok_or_else(|| n.clone())
     });
     assert_eq!(left, vec![]);
@@ -633,17 +642,20 @@ fn an_applications_own_items_come_back_from_a_file_as_they_were() {
             let single = Pmi {
                 datums: vec![Datum {
                     letters: "A".into(),
-                    items: vec![*o],
+                    items: vec![o.clone()],
                 }],
                 ..Pmi::default()
             };
-            (on_file(&w, &single).datums[0].items[0], n)
+            (on_file(&w, &single).datums[0].items[0].clone(), n)
         })
         .collect();
     assert_eq!(of_file.len(), names.len());
-    let (back, left) = got.parts[0]
-        .pmi
-        .map(|i| of_file.get(i).map(|n| vec![(*n).clone()]).ok_or(*i));
+    let (back, left) = got.parts[0].pmi.map(|i| {
+        of_file
+            .get(i)
+            .map(|n| vec![(*n).clone()])
+            .ok_or_else(|| i.clone())
+    });
     assert_eq!(left, vec![]);
     assert_eq!(back, mine);
 }
@@ -1014,7 +1026,7 @@ fn plane_dimensions_are_written_on_their_faces_edges_and_vertices() {
             dim(
                 Measured::Size {
                     size: Size::Diameter,
-                    items: vec![hole_face],
+                    items: vec![hole_face.clone()],
                 },
                 12.0,
                 diameter,
@@ -1581,7 +1593,7 @@ fn refusals() -> Vec<Case> {
         (
             Box::new(|p| {
                 if let Measured::Distance { from, to, .. } = &mut p.dimensions[4].measured {
-                    to.push(from[0]);
+                    to.push(from[0].clone());
                 }
             }),
             Record::Dimension(4),
@@ -1781,8 +1793,8 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
     };
     // What is read of each file (datums, dimensions, tolerances, datum targets), so a reading
     // lost shows.
-    // The rest is skipped for a cause the record cannot hold: a centre derived from several
-    // faces, no value or no items in the file (research 100, slices 3-4, 7-9).
+    // The rest is skipped for a cause the record cannot hold: no value or no items in the file
+    // (research 100, slices 3-4, 7-9, 13).
     const READ: [(&str, [usize; 4]); 16] = [
         ("ctc_01", [3, 8, 6, 0]),
         ("ctc_02", [6, 7, 22, 9]),
@@ -1790,13 +1802,13 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         ("ctc_04", [8, 9, 7, 0]),
         ("ctc_05", [2, 6, 10, 2]),
         ("ftc_06", [6, 24, 27, 6]),
-        ("ftc_07", [5, 17, 26, 0]),
+        ("ftc_07", [5, 17, 27, 0]),
         ("ftc_08", [11, 10, 33, 0]),
         ("ftc_09", [8, 22, 31, 0]),
-        ("ftc_10", [11, 26, 39, 4]),
+        ("ftc_10", [11, 26, 40, 4]),
         ("ftc_11", [2, 6, 4, 0]),
         ("stc_06", [6, 17, 25, 0]),
-        ("stc_07", [3, 45, 12, 0]),
+        ("stc_07", [3, 45, 22, 0]),
         ("stc_08", [8, 7, 29, 0]),
         ("stc_09", [8, 22, 27, 0]),
         ("stc_10", [9, 27, 37, 0]),
@@ -1955,7 +1967,7 @@ fn every_size_name_of_the_table_writes_and_reads_back() {
         dimensions: sizes
             .iter()
             .map(|&(size, _)| {
-                let items = vec![face];
+                let items = vec![face.clone()];
                 dim(Measured::Size { size, items }, 10.0, None, None, None)
             })
             .collect(),
@@ -2431,9 +2443,9 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
             .collect::<Vec<_>>()
     };
     assert_eq!(only(&of("stc_06").2), []);
-    // The files that state composite tolerances agree with the relationships read, but stc_07,
-    // whose figure is short the 2 relationships of frames it skips (a centre of two faces).
-    for short in ["ctc_04", "ftc_06", "ftc_07", "stc_06", "stc_08"] {
+    // The files that state composite tolerances agree with the relationships read, stc_07 with
+    // those of its frames on a centre of two faces too.
+    for short in ["ctc_04", "ftc_06", "ftc_07", "stc_06", "stc_07", "stc_08"] {
         assert!(
             of(short)
                 .2
@@ -2448,13 +2460,6 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
             .iter()
             .all(|r| r.2.iter().all(|m| m.count != Count::DatumTargets))
     );
-    let stc_07: Vec<_> = of("stc_07")
-        .2
-        .iter()
-        .filter(|m| m.count == Count::CompositeTolerances)
-        .collect();
-    assert_eq!(stc_07.len(), 1);
-    assert!(stc_07[0].accounted());
     assert!(of("ctc_03").2.iter().all(counts::Mismatch::accounted));
     // Six of the 16 files state no PMI count at all.
     assert_eq!(report.iter().filter(|r| r.1 == 0).count(), 6);
@@ -2688,8 +2693,8 @@ fn every_location_name_of_the_tables_writes_and_reads_back() {
             .map(|&(location, _)| {
                 let measured = Measured::Distance {
                     location,
-                    from: vec![from],
-                    to: vec![to],
+                    from: vec![from.clone()],
+                    to: vec![to.clone()],
                 };
                 dim(measured, 40.0, None, None, None)
             })
@@ -2855,7 +2860,7 @@ fn composite_relationships_that_do_not_chain_are_skipped_with_their_frames() {
             Zone::Width,
             None,
             vec![],
-            vec![face],
+            vec![face.clone()],
         );
         t.lower = lower;
         t
@@ -3301,7 +3306,7 @@ fn a_datum_target_in_a_unit_of_no_stated_size_of_its_own_is_left_out() {
     let pmi = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
-            items: vec![bottom],
+            items: vec![bottom.clone()],
         }],
         targets: vec![Target {
             datum: "A".into(),
@@ -3492,7 +3497,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
             "1",
             TargetShape::Point,
             frame([10.0, 10.0, 0.0], down, [1.0, 0.0, 0.0]),
-            vec![bottom],
+            vec![bottom.clone()],
             None,
         ),
         placed(
@@ -3500,7 +3505,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
             "2",
             TargetShape::Line { length: 12.0 },
             frame([20.0, 10.0, 0.0], down, [1.0, 0.0, 0.0]),
-            vec![bottom],
+            vec![bottom.clone()],
             None,
         ),
         placed(
@@ -3508,7 +3513,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
             "3",
             TargetShape::Circle { diameter: 6.0 },
             frame([10.0, 20.0, 0.0], down, [1.0, 0.0, 0.0]),
-            vec![bottom],
+            vec![bottom.clone()],
             None,
         ),
         placed(
@@ -3516,7 +3521,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
             "4",
             TargetShape::CircularCurve { diameter: 5.0 },
             frame([30.0, 20.0, 0.0], down, [1.0, 0.0, 0.0]),
-            vec![bottom],
+            vec![bottom.clone()],
             Some([1.0, 0.0, 0.0]),
         ),
         placed(
@@ -3527,7 +3532,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
                 width: 4.0,
             },
             tilt,
-            vec![bottom],
+            vec![bottom.clone()],
             None,
         ),
         placed(

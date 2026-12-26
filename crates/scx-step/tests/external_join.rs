@@ -571,12 +571,12 @@ fn an_identifier_is_in_the_file_of_what_it_stands_on() {
     let on = [
         vec![Target::Product { part: 2 }],
         vec![Target::Occurrence { part: 0, child: 0 }],
-        vec![on_pin],
-        vec![on_brick, Target::Version { part: 2 }],
+        vec![on_pin.clone()],
+        vec![on_brick.clone(), Target::Version { part: 2 }],
         vec![Target::Body { part: 3, body: 0 }],
         // On things of two files, on a vertex, and one UUID on two parts.
-        vec![on_brick, on_pin],
-        vec![of(3, corner.item)],
+        vec![on_brick.clone(), on_pin],
+        vec![of(3, corner.item.clone())],
         vec![of(2, edge)],
         vec![of(3, face(&pin))],
     ];
@@ -609,8 +609,13 @@ fn an_identifier_is_in_the_file_of_what_it_stands_on() {
     let repeated = |k: usize| IdCause::Repeated {
         uuid: ids.identifiers[k].uuid.clone(),
     };
-    let apart = IdCause::NotWritten { target: on_brick };
-    let vertex = |part| IdCause::Vertex { part, on: corner };
+    let apart = IdCause::NotWritten {
+        target: on_brick.clone(),
+    };
+    let vertex = |part| IdCause::Vertex {
+        part,
+        on: corner.clone(),
+    };
     // The parts with files are the root, the brick and the pin, each part 0 of its own.
     let plans = planned.parts.iter().map(|p| &p.plan);
     let files = f.parts.iter().map(|p| &p.written).zip(plans);

@@ -33,13 +33,25 @@ use crate::pmi::{
 /// The first edition of AP242 that holds a record of a part's PMI.
 pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Ap242Edition;
 
-/// Edition 1 holds every record there is, but for a note on a tolerance or an ordinary size: the
-/// note is a property on that record's entity, which takes one only from edition 2 on
-/// ([`super::ON_A_RECORD`]). A composite tolerance is one record, so it needs what the latest of
-/// its frames does.
+/// Edition 1 holds every datum, dimension, target and general tolerance there is, and a tolerance by
+/// what it says ([`super::tolerance::first`]), whatever it is on. A composite tolerance is one
+/// record, so it needs what the latest of its frames does. A note on a tolerance or an ordinary size
+/// is a property on that record's entity, which takes one only from edition 2 on
+/// ([`super::ON_A_RECORD`]).
 pub(crate) fn first(pmi: &Pmi<On>, record: Record) -> Ap242Edition {
-    let Record::Note(k) = record else {
-        return Ap242Edition::First;
+    let of = |all: &[Tolerance<On>], k: usize| {
+        let frames = all.get(k).map_or_else(Vec::new, Tolerance::frames);
+        let firsts = frames.into_iter().map(super::tolerance::first);
+        firsts.max().unwrap_or(Ap242Edition::First)
+    };
+    let k = match record {
+        Record::Tolerance(k) => return of(&pmi.tolerances, k),
+        Record::Overall(k) => return of(&pmi.overall, k),
+        Record::Unspecified(k) => return of(&pmi.unspecified, k),
+        Record::Datum(_) | Record::Dimension(_) | Record::Target(_) | Record::General(_) => {
+            return Ap242Edition::First;
+        }
+        Record::Note(k) => k,
     };
     match pmi.notes.get(k).map(|n| &n.on) {
         Some(NoteOn::Record(
@@ -155,17 +167,30 @@ impl<'p> Records<'p> {
 
 /// One record of a part's PMI, to be looked at.
 #[derive(Clone, Copy)]
-pub(super) enum One<'p> {
+pub(super) enum One<'p, 'r> {
     Datum(&'p Datum<On>),
     Dimension(&'p Dimension<On>),
     Target(&'p Target<On>),
     Tolerance(&'p Tolerance<On>),
     /// One of the whole part.
     Overall(&'p Tolerance<On>),
-    /// One of the faces without a tolerance of their own, with its index.
-    Unspecified(usize, &'p Tolerance<On>),
+    /// One of the faces without a tolerance of their own, with those faces ([`Records::rest`]).
+    Unspecified(&'p Tolerance<On>, &'r [On]),
     General(&'p General),
     Note(&'p Note<On>),
+}
+
+impl One<'_, '_> {
+    /// That the rules of `edition` are not against it: they are of tolerances alone.
+    fn fits(self, edition: Ap242Edition) -> Check {
+        let (t, rest) = match self {
+            Self::Tolerance(t) | Self::Overall(t) => (t, &[][..]),
+            Self::Unspecified(t, rest) => (t, rest),
+            _ => return Ok(()),
+        };
+        let mut frames = t.frames().into_iter();
+        frames.try_for_each(|t| super::tolerance::edition_fits(t, t.items_or(rest), edition))
+    }
 }
 
 pub(crate) type Check = Result<(), PmiCause>;
@@ -248,18 +273,25 @@ impl<'p> Held<'p> {
     }
 
     /// Leaves out the records that a file in the edition `taken` does not hold, `first` saying
-    /// which each of `pmi` needs.
+    /// which each of `pmi` needs, and those that edition's rules are against, though an earlier
+    /// one holds them.
     pub fn within(&mut self, pmi: &Pmi<On>, first: First<'_>, taken: &Taken) {
-        self.sift(|record, _| match first(pmi, record) {
-            first if taken.holds(first) => Ok(()),
+        self.sift(|record, one| match first(pmi, record) {
+            first if taken.holds(first) => one.fits(taken.edition),
             first => Err(PmiCause::Edition { first }),
         });
+    }
+
+    /// Leaves out the records that the rules of the first edition to hold them are against: no
+    /// file has them, so they are not to take one to that edition.
+    pub fn within_own(&mut self, pmi: &Pmi<On>, first: First<'_>) {
+        self.sift(|record, one| one.fits(first(pmi, record)));
     }
 
     /// Leaves out the records `own` gives a cause for, in the order they are written, and those
     /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets,
     /// tolerances and the notes on them.
-    pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p>) -> Check) {
+    pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p, '_>) -> Check) {
         let Self { records, left } = self;
         let mut lost = Lost::default();
         pass(&mut records.datums, left, Record::Datum, |record, d| {
@@ -325,7 +357,8 @@ impl<'p> Held<'p> {
                 let Record::Unspecified(k) = record else {
                     return Ok(());
                 };
-                own(record, One::Unspecified(k, t)).and_then(|()| datums(t))
+                let rest = records.rest.get(k).map_or(&[][..], Vec::as_slice);
+                own(record, One::Unspecified(t, rest)).and_then(|()| datums(t))
             },
         );
         pass(&mut records.general, left, Record::General, |record, g| {
@@ -393,6 +426,22 @@ impl<'p> Held<'p> {
             self.unruly()
                 .map(|(record, cause)| Omitted::Rule { record, cause }),
         );
+        for (record, datum, word) in self.modifiers_left_out() {
+            out.push(Omitted::Modifier {
+                record,
+                datum: datum.map(str::to_owned),
+                word: word.to_owned(),
+            });
+        }
         out
+    }
+
+    /// The modifiers of the tolerances that write which no edition of AP242 has, each with the
+    /// letters of the datum reference it is of.
+    pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
+        self.records.every_tolerance().flat_map(|(record, t)| {
+            let left = super::tolerance::unwritten(t).into_iter();
+            left.map(move |(datum, word)| (record, datum, word))
+        })
     }
 }

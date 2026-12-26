@@ -148,7 +148,17 @@ fn a_dimension_of_nothing_is_left_out_of_three_and_named() {
 fn a_tolerance_to_a_datum_left_out_is_left_out_too() {
     let b = [block([0.0; 3], [40.0, 30.0, 10.0])];
     let side = on(0, Item::Face(plane(&b[0], 0, 40.0)));
-    let frame = |kind, name, datums| tol(kind, name, 0.1, Zone::Width, None, datums, vec![side]);
+    let frame = |kind, name, datums| {
+        tol(
+            kind,
+            name,
+            0.1,
+            Zone::Width,
+            None,
+            datums,
+            vec![side.clone()],
+        )
+    };
     let pmi = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
@@ -385,7 +395,7 @@ fn a_record_on_any_edge_or_vertex_is_written_or_listed() {
             let pmi = Pmi {
                 datums: vec![Datum {
                     letters: "A".into(),
-                    items: vec![on(0, item)],
+                    items: vec![on(0, item.clone())],
                 }],
                 ..Pmi::default()
             };
@@ -603,7 +613,7 @@ fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
             Zone::Width,
             None,
             vec![],
-            vec![top],
+            vec![top.clone()],
         )
     };
     let mut deep = frame();

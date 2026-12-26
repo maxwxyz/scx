@@ -331,7 +331,6 @@ impl<X: Clone> Moved<X> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tolerance::Zone;
     use super::*;
 
     /// A note keeps to its record where records before it are left out, goes with the record's
@@ -401,14 +400,8 @@ mod tests {
     #[test]
     fn a_face_missing_or_named_twice_is_reported() {
         let tolerance = |items: Vec<u8>, lower: Vec<Tolerance<u8>>| Tolerance {
-            kind: ToleranceKind::Flatness,
-            name: String::new(),
-            value_mm: 0.1,
-            zone: Zone::Width,
-            material: None,
-            datums: Vec::new(),
-            items,
             lower,
+            ..Tolerance::new(ToleranceKind::Flatness, 0.1, items)
         };
         let pmi = Pmi {
             tolerances: vec![tolerance(vec![1], vec![tolerance(vec![2], vec![])])],

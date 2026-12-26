@@ -493,7 +493,8 @@ pub struct Written {
     /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
-    /// not keep a rule of the schema ([`Omitted::Rule`]), the drawn PMI, and its validation properties:
+    /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers no edition has
+    /// ([`Omitted::Modifier`]), the drawn PMI, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
     /// could not be measured, then the values of its meshes that are not known well enough. After
     /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
@@ -567,6 +568,17 @@ pub enum Omitted {
         given: usize,
         /// How many of them are in the file.
         written: usize,
+    },
+    /// A modifier of a tolerance that is in the file, or of one of its datum references, by a word
+    /// that no edition of AP242 has ([`PmiCause::UnknownModifier`]): the file says the tolerance
+    /// without it.
+    Modifier {
+        /// The tolerance, also where the modifier is of a frame below it.
+        record: crate::pmi::Record,
+        /// The letters of the datum reference; none for the tolerance's own modifier.
+        datum: Option<String>,
+        /// The modifier's word.
+        word: String,
     },
     /// A persistent identifier or a relationship between two ([`WriteOptions::ids`]). Its part is
     /// that of the first item it was to stand on, or the root where that names no part given.
@@ -1176,13 +1188,24 @@ fn instances(
             record: *record,
             cause: cause.clone(),
         }),
+        None if opts.unwritable == OnUnwritable::Refuse => match held.modifiers_left_out().next() {
+            Some((record, _, word)) => Err(WriteError::Pmi {
+                part,
+                record,
+                cause: PmiCause::UnknownModifier {
+                    word: word.to_owned(),
+                },
+            }),
+            None => Ok(()),
+        },
         _ => Ok(()),
     };
     let mut needs = Needs::default();
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
     for &pi in &order {
         if let Some(p) = parts.get(pi) {
-            let checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            let mut checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            checked.within_own(&p.pmi, first);
             refused(pi, &checked)?;
             pmi::needs(pi, &p.pmi, &checked.records, first, &mut needs);
             held.insert(pi, checked);

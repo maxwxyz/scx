@@ -5,13 +5,14 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, FaceId};
-use scx_surface::Surface;
+use scx_brep::Brep;
 
 use super::super::Body;
 use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
+use super::centre;
 use super::records::{Check, Held, One};
+use super::tolerance::Toleranced;
 use crate::pmi::{
     Applies, Cell, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi,
     Qualifier, Record, Target, TargetKind, TargetShape, Tolerance,
@@ -35,7 +36,6 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         let rest = |t: &Tolerance<On>| pmi.untoleranced(&faces, t.kind);
         out.records.rest = pmi.unspecified.iter().map(rest).collect();
     }
-    let rest: Vec<bool> = out.records.rest.iter().map(|r| !r.is_empty()).collect();
     let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
         bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
@@ -64,7 +64,7 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         One::Tolerance(t) => seen.tolerance(t, Bare::Nothing),
         One::Overall(t) if !t.items.is_empty() => Err(PmiCause::OverallItems),
         One::Overall(t) => seen.tolerance(t, Bare::Part),
-        One::Unspecified(k, t) => seen.tolerance(t, Bare::Rest(rest.get(k) == Some(&true))),
+        One::Unspecified(t, rest) => seen.tolerance(t, Bare::Rest(rest)),
         One::General(g) => general(g),
         One::Note(n) => seen.note(n),
     });
@@ -73,25 +73,26 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
 
 /// What a frame without items is on.
 #[derive(Clone, Copy)]
-enum Bare {
+enum Bare<'a> {
     /// Nothing: it needs items.
     Nothing,
     /// The whole part.
     Part,
-    /// The faces without a tolerance of its type, if there are any and it may have them.
-    Rest(bool),
+    /// The faces without a tolerance of its type; none where there are none, or where it may not
+    /// have them.
+    Rest(&'a [On]),
 }
 
 /// That `on` has an entity in the file: every face of the part's `bodies` has, and the edges and
 /// vertices its faces' loops run on, which each body has with it.
-pub(crate) fn written(bodies: &[(&Brep, Named)], on: On) -> Check {
-    let not = || PmiCause::NotWritten { item: on };
+pub(crate) fn written(bodies: &[(&Brep, Named)], on: &On) -> Check {
+    let not = || PmiCause::NotWritten { item: on.clone() };
     let (b, named) = bodies.get(on.body).ok_or_else(not)?;
-    let written = match on.item {
-        Item::Face(f) => b.face(f).is_some(),
-        Item::Edge(e) => named.edges.contains(&e),
-        Item::Vertex(v) => named.vertices.contains(&v),
-        Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+    let written = match &on.item {
+        Item::Face(f) => b.face(*f).is_some(),
+        Item::Edge(e) => named.edges.contains(e),
+        Item::Vertex(v) => named.vertices.contains(v),
+        Item::Centre(_) | Item::CentreOf(_) => return Err(PmiCause::CentreNotAlone),
     };
     if written { Ok(()) } else { Err(not()) }
 }
@@ -119,35 +120,18 @@ impl<'p> Seen<'_, 'p> {
         if items.is_empty() {
             return Err(PmiCause::NoItems);
         }
-        items.iter().try_for_each(|on| written(&self.bodies, *on))
+        items.iter().try_for_each(|on| written(&self.bodies, on))
     }
 
-    /// The items of a feature, or the lone centre of a cylinder face.
+    /// The items of a feature, or centres and nothing else.
     fn feature(&self, items: &[On]) -> Check {
-        match items {
-            [
-                On {
-                    body,
-                    item: Item::Centre(face),
-                },
-            ] => self.cylinder(*body, *face),
-            _ => self.items(items),
+        if !centre::only(items) {
+            return self.items(items);
         }
-    }
-
-    fn cylinder(&self, body: usize, face: FaceId) -> Check {
-        let on = On {
-            body,
-            item: Item::Face(face),
-        };
-        let (b, _) = self
-            .bodies
-            .get(body)
-            .ok_or(PmiCause::NotWritten { item: on })?;
-        match b.face(face).map(scx_brep::Face::surface) {
-            Some(Surface::Cylinder(_)) => Ok(()),
-            _ => Err(PmiCause::NotACylinder { item: on }),
-        }
+        items.iter().try_for_each(|on| {
+            let brep = self.bodies.get(on.body).map(|b| b.0);
+            centre::of(brep, on).map(|_| ())
+        })
     }
 
     /// `letters` for a datum of their own.
@@ -312,16 +296,16 @@ impl<'p> Seen<'_, 'p> {
     /// that one has none either: below a frame with a list it needs a list too. And only one of
     /// that frame's type: the frames of a composite tolerance refine one characteristic (RP 4.1
     /// §6.9.9), and another type leaves out other faces, which would be taken for its own.
-    fn tolerance(&self, t: &Tolerance<On>, bare: Bare) -> Check {
+    fn tolerance(&self, t: &Tolerance<On>, bare: Bare<'_>) -> Check {
         self.frame(t, bare)?;
         let mut stack = vec![(t, bare)];
         while let Some((above, bare)) = stack.pop() {
             let bare = match bare {
-                Bare::Rest(any) => Bare::Rest(any && above.items.is_empty()),
+                Bare::Rest(_) if !above.items.is_empty() => Bare::Rest(&[]),
                 bare => bare,
             };
             for lower in &above.lower {
-                if matches!(bare, Bare::Rest(true))
+                if matches!(bare, Bare::Rest(rest) if !rest.is_empty())
                     && lower.items.is_empty()
                     && lower.kind != above.kind
                 {
@@ -337,7 +321,22 @@ impl<'p> Seen<'_, 'p> {
         Ok(())
     }
 
-    fn frame(&self, t: &Tolerance<On>, bare: Bare) -> Check {
+    fn frame(&self, t: &Tolerance<On>, bare: Bare<'_>) -> Check {
+        if let Some(c) = t.contradiction() {
+            return Err(PmiCause::Contradiction(c));
+        }
+        let on = match bare {
+            Bare::Nothing => Toleranced::Feature,
+            Bare::Part if t.items.is_empty() => Toleranced::Part,
+            Bare::Part => Toleranced::Feature,
+            Bare::Rest(rest) => Toleranced::Group(t.items_or(rest)),
+        };
+        super::tolerance::modifiers_fit(t, on)?;
+        // A plane lies beside the representation of a body, and one without a face has none.
+        let shown = |b: &(&Brep, Named)| b.0.faces().next().is_some();
+        if !t.affected_planes.is_empty() && !self.bodies.iter().any(shown) {
+            return Err(PmiCause::NoItems);
+        }
         if t.datums.len() > 3 {
             return Err(PmiCause::TooManyDatums);
         }
@@ -350,14 +349,26 @@ impl<'p> Seen<'_, 'p> {
         if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
             return Err(PmiCause::NotALength { value: t.value_mm });
         }
-        match bare {
-            Bare::Part | Bare::Rest(true) if t.items.is_empty() => {}
-            // Each is an aspect of its own in the group.
-            Bare::Rest(_) if !t.items.is_empty() => {
-                t.items.iter().try_for_each(|on| self.feature(&[*on]))?;
+        match on {
+            Toleranced::Part => {}
+            // The faces the caller gives none for are the part's own, each of which is written.
+            Toleranced::Group(rest) if t.items.is_empty() && !rest.is_empty() => {}
+            // Each element is an aspect of its own in the group.
+            Toleranced::Group(items) if !items.is_empty() => {
+                let mut members = t.members(items).into_iter();
+                members.try_for_each(|element| self.feature(element))?;
             }
-            _ => self.feature(&t.items)?,
+            Toleranced::Feature | Toleranced::Group(_) => self.feature(&t.items)?,
         }
+        // A zone may project from a feature that names nothing.
+        let mut from = t.projected.iter().map(|p| &p.from);
+        from.try_for_each(|f| {
+            if f.is_empty() {
+                Ok(())
+            } else {
+                self.feature(f)
+            }
+        })?;
         for c in &t.datums {
             let mut letters = BTreeSet::new();
             if c.0.is_empty() || !c.0.iter().all(|d| letters.insert(&d.letters)) {

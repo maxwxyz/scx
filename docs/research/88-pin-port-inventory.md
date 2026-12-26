@@ -167604,3 +167604,14 @@ Not a port: scx's own, by maxwxyz. The pin reads neither entity.
 - Ours, so that what was read before stays: bodies of such models are numbered after all others, those of alternatives included, and have a limit of their own at `MAX_PLACED`; one whose units do not read is skipped with that cause and refuses no file; it does not decide which shape of a part is the main one, and a shape without a length unit borrows none from it, nor from a set of curves.
 - Ours too: `PlacedCurves::alternative`; a spline counts towards `MAX_CURVES` by its control points each time it is made, and a long name by its length; a stopped import leaves a set out whole.
 - Limits: the writer writes no free curves. A closed face-based model that is written is a `SHELL_BASED_SURFACE_MODEL` of a closed shell, as any closed surface, which the default `ClosedModels::Solids` reads as a solid. Whether the segments of a composite curve meet is not checked. An `EDGE_CURVE` of a body on a `TRIMMED_CURVE` of sense `.F.` is built on the other arc, as before.
+### PF9212 as built (12-25, PR #467): complete geometric tolerances
+
+A part's geometric tolerances are read and written with all they say (research 100, slice 19): modifiers, zones with their projections and planes, units, shift, upper limit, all over, centres of several faces. What the landing added to the PR:
+
+- A datum system is shared by what it refers to, not by its name: the datum `A-B` and the common datum of `A` and `B` are two.
+- An item that two elements share is in the items of each. One element of several centres does not write; it would read back as an element for each.
+- A tolerance to another part's datum is skipped where its own part has a datum of the same letters, and so is a lower frame on another part. NIST's ftc_09 #11143 names another part's datums, whose letters its own part lacks, and is read as before.
+- The items of all features of a read are within 64 times the file's entities and 1024. Before, any number of tolerances could each copy one feature of thousands of faces.
+- NIST AP242 files: tolerances 348 to 360 of 362, dimensions, datums and targets as before.
+- A datum is of the part whose feature, size or target establishes it, whichever part it says it is of itself. The lists of the datum systems come out of the same room as the features: 400 tolerances to one system of 400 references read as 160,400 datums before.
+- A modifier that no edition of AP242 has is held, and left out of a file and listed (`Omitted::Modifier`); it asked for edition 4 before, whose enumeration lacks it.
