@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The end of a blend round a cylinder, where a flat stops the cylinder's
 //! wall, moved along the blend: the cylinder shows beside it (PF9536).
+//! And that end moved with the flat, in either order (PF9537).
 use super::*;
 use scx_num::fmath;
 use std::f64::consts::PI;
@@ -223,5 +224,61 @@ fn a_flat_never_runs_on_past_the_bar() {
         let made = direct::move_faces(&bored, &[end], Motion::Offset(mm(0.2)), cx).unwrap();
         let off = valid(&made.body, cx) - before - strip(Part::Bar, false, 0.2);
         assert!(off.abs() < 1e-7, "{off}");
+    }
+}
+
+/// The bar with its flat at `y`, less the bevel from the plane `d` short
+/// of the radial one at the corner of the flat at `was`.
+fn both_moved(was: f64, y: f64, d: f64) -> f64 {
+    let cut = |h: f64| R * R * fmath::acos(h / R) - h * (R * R - h * h).sqrt();
+    let bar = 17. * (PI * R * R - cut(y) - cut(9.));
+    let corner = fmath::asin(was / R);
+    // From the end's plane or the flat, whichever the radius meets first.
+    let first = |r: f64| {
+        fmath::asin(-d / r).max(if y < r {
+            corner - fmath::asin(y / r)
+        } else {
+            -9.
+        })
+    };
+    let last = |r: f64| corner + PI - fmath::acos(9. / r);
+    let layer = |r: f64| r * (r - (R - C)) * (last(r) - first(r));
+    // Where the end's plane meets the flat, the one bound takes over from the other.
+    let (s, c) = fmath::sin_cos(corner);
+    let kink = fmath::hypot((c * y - d) / s, y).clamp(R - C, R);
+    let ease = |a: f64, b: f64| {
+        simpson(0., 1., |t| {
+            let r = a + (b - a) * t * t;
+            layer(r) * 2. * t * (b - a)
+        })
+    };
+    bar - ease(R - C, kink) - ease(kink, R)
+}
+
+/// The end and the flat moved into the bar by one call give one body,
+/// whichever is named first.
+#[test]
+fn an_end_and_its_flat_move_together_in_either_order() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for y in [10.99, 10.875] {
+        let (b, end) = part(Part::Bar, y, false, cx);
+        let flat = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().y.abs() > 0.99999))
+            .unwrap()
+            .id();
+        assert!((valid(&b, cx) - both_moved(y, y, 0.)).abs() < 1e-7);
+        for d in [0.02, 0.05, 0.1] {
+            let by = Length::from_mm(-d);
+            for faces in [[end, flat], [flat, end]] {
+                let made = direct::move_faces(&b, &faces, Motion::Offset(by), cx).unwrap();
+                let off = valid(&made.body, cx) - both_moved(y, y - d, d);
+                assert!(off.abs() < 1e-7, "{y} {d} {faces:?}: {off}");
+                let [v, e, f] = counts(&b);
+                assert_eq!(counts(&made.body), [v + 1, e + 1, f]);
+            }
+        }
     }
 }
