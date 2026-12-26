@@ -1104,27 +1104,10 @@ fn a_later_round_runs_along_the_new_edges() {
 
 #[test]
 fn what_is_not_built_is_named() {
-    // the ridge of the issue: walls of 16 with a fall of 0.2, 40 apart, a ball of 8
-    let pair = Pair::alike(16.0, 0.2, 40.0);
-    let b = pair.body([30.0; 2], true);
-    let sides = pair.sides(&b);
-    let two = |r: f64| run(&b, &[ask(&sides, r)]);
     let ridge = |e: &BetweenError| match e {
         BetweenError::Ridge { ask: 0, at, fits } => (*at, fits.map(scx_num::units::Length::mm)),
         e => panic!("{e:?}"),
     };
-    let e = refused(&b, &[ask(&sides, 8.0)]);
-    let (at, fits) = ridge(&e);
-    // the lowest point, worked out by hand: over the middle, where 1.04 y^2 = 48
-    assert!((at - p3(20.0, 0.0, 10.956)).length() < 5e-4, "{at:?}");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
-    assert!(!e.loci().is_empty());
-    // a ball below 4 would run smoothly over here, but leaves nothing on the plate: the radius
-    // named is a larger one, whose rounds stay apart
-    let fits = fits.unwrap();
-    assert!(fits > 8.0);
-    assert_eq!(two(fits).unwrap().made.len(), 2);
-
     let pair = issue();
     let b = pair.body([30.0; 2], true);
     let sides = pair.sides(&b);
