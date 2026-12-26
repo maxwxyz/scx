@@ -100,7 +100,7 @@ fn a_round_on_a_groove_floors_end_runs_out_on_the_ramp_at_every_size() {
 
 /// The floor's end and the ramp's edge run straight on where the sine between them is within 1e-9. Just
 /// inside that, either way, the round comes out on the ramp as at a smooth joint, which the turn
-/// changes by less than 1e-7 of the volume (5.661_68, by midpoint sums good to 2e-4). Just outside it may be refused, and is never cut short.
+/// changes by less than 1e-7 of the volume (5.66168, by midpoint sums good to 2e-4). Just outside it may be refused, and is never cut short.
 #[test]
 fn a_ramp_turned_a_hair_from_its_groove_floor_never_cuts_the_round_short() {
     for (kink, inside) in [(5e-10, true), (-5e-10, true), (2e-9, false), (-2e-9, false)] {

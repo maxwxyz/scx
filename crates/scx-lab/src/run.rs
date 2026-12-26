@@ -911,6 +911,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 owed: BTreeSet::new(),
                 warnings: BTreeSet::new(),
                 rounds: BTreeSet::new(),
+                set_back: Vec::new(),
             })
         }
         Some(Node::Pushed(p)) => {
