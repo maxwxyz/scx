@@ -51,6 +51,11 @@ const READ: usize = 129;
 /// How many heights the material between two rounds is measured at.
 const HEIGHTS: usize = 17;
 
+/// How far above the filling's lower end, in zones, the face a round starts on is read. An edge
+/// at the end itself may lie a zone off it, and a body does not tell two edges apart that are
+/// nearer than two: each is known to a zone.
+const ABOVE_END: f64 = 2.0;
+
 /// Whether a side of the gap is, or holds, a cone.
 pub(super) fn is_tapered(body: &Brep, sides: &[Vec<FaceId>; 2]) -> bool {
     let cone = |f: &FaceId| {
@@ -424,8 +429,7 @@ impl Gap {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<[FaceId; 2], BetweenError> {
-        // clear of an edge at the end itself, which may lie a zone off it
-        let above = low + body.resolution().zone().mm() * LEAST_ZONES;
+        let above = low + body.resolution().zone().mm() * ABOVE_END;
         let mut on = |wall: &Wall<'_>, i: usize| {
             if let [one] = wall.faces {
                 return Ok(*one);
