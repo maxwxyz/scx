@@ -28,11 +28,12 @@
 //! whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
 //! three annotations and three curve sets ([`Kinds::held`]). A record that only says something
-//! about others ([`POINTERS`]), as a quality report, a requirement or a name does, holds records of
-//! its own group alone.
+//! about others ([`POINTERS`], [`ABOUT`]), as a quality report, a requirement or a name does, holds
+//! records of its own group alone.
 //!
 //! A `GENERAL_PROPERTY` is reported only where [`crate::attributes`] does not come to it: that
-//! reader goes by the associations, and lists itself what it leaves out of those.
+//! reader goes by the associations, and lists itself what it leaves out of those. An identifier
+//! given to documents alone is not reported ([`IDENTIFIERS`]): it goes with them.
 //!
 //! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
 //! validation or material, by name), a point a shape representation lists (a centroid for
@@ -48,10 +49,11 @@ use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
 use crate::attributes;
+use crate::external;
 use crate::pmi::standard_documents;
 use crate::report::ImportWarning;
 use crate::tessellated;
-use kinds::{GROUPS, HELPERS, KNOWN, POINTERS};
+use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
 
 /// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.
 pub const MAX_UNUSED: usize = 100;
@@ -178,6 +180,15 @@ const THROUGH: [&str; 33] = [
     "VIEW_VOLUME",
 ];
 
+/// The kinds that give a record an identifier, their last attribute the records that have it. The
+/// readers take a document's from them, its file and version; one of anything else, as the number
+/// a customer has for a part, is not read.
+const IDENTIFIERS: [&str; 3] = [
+    "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT",
+    "APPLIED_IDENTIFICATION_ASSIGNMENT",
+    "SAME_AS_EXTERNAL_ITEM_ASSIGNMENT",
+];
+
 /// The group of an unused record: a named one, or its kind's own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group<'a> {
@@ -274,6 +285,8 @@ struct Kinds<'a> {
     table: HashMap<&'static str, Option<usize>, FixedState>,
     /// The groups of [`GROUPS`] that are [`POINTERS`], by index.
     pointers: BTreeSet<usize>,
+    /// [`ABOUT`].
+    about: HashSet<&'static str, FixedState>,
     /// [`CURVES`], [`SURFACES`] and [`THROUGH`]: asked of every reference a walk meets.
     geometry: HashSet<&'static str, FixedState>,
     /// The records whose place says what they are.
@@ -282,7 +295,8 @@ struct Kinds<'a> {
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
     /// The documents that are read, for a standard by the PMI read or as a part's external file,
-    /// and the general properties that the attribute reader takes ([`attributes::taken`]).
+    /// the general properties that the attribute reader takes ([`attributes::taken`]), and the
+    /// identifiers of documents ([`IDENTIFIERS`]).
     read: BTreeSet<u64>,
     /// The laminate tables that are read, their layers and what gives those.
     layers: BTreeSet<u64>,
@@ -299,12 +313,15 @@ impl<'a> Kinds<'a> {
                 pointers.insert(i);
             }
         }
+        let mut about = HashSet::with_hasher(FixedState);
+        about.extend(ABOUT.iter().copied());
         let mut geometry = HashSet::with_hasher(FixedState);
         geometry.extend(CURVES.iter().chain(&SURFACES).chain(&THROUGH).copied());
         let mut kinds = Self {
             ex,
             table,
             pointers,
+            about,
             geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
@@ -323,8 +340,11 @@ impl<'a> Kinds<'a> {
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
         let mut properties = false;
-        for (_, e) in self.ex.instances() {
+        for (id, e) in self.ex.instances() {
             properties |= e.has("GENERAL_PROPERTY");
+            if self.names_documents(e) {
+                self.read.insert(id);
+            }
             if let Some(map) = e.record("REPRESENTATION_MAP") {
                 self.mapped.extend(map.get(1).and_then(Param::as_ref_id));
             }
@@ -369,6 +389,19 @@ impl<'a> Kinds<'a> {
         }
     }
 
+    /// Whether `e` gives an identifier to documents and to nothing else.
+    fn names_documents(&self, e: &Instance) -> bool {
+        let Some(own) = IDENTIFIERS.iter().find_map(|k| e.record(k)) else {
+            return false;
+        };
+        let items = own.last().and_then(Param::as_list).unwrap_or(&[]);
+        let document = |p: &Param| {
+            let item = p.as_ref_id().and_then(|id| self.ex.get(id));
+            item.is_some_and(|e| external::document(e).is_some())
+        };
+        !items.is_empty() && items.iter().all(document)
+    }
+
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
     /// serves others.
     fn group(&self, id: u64, e: &'a Instance, taken: &BTreeSet<u64>) -> Option<Group<'a>> {
@@ -404,6 +437,14 @@ impl<'a> Kinds<'a> {
         })
     }
 
+    /// The one group whose records an instance of `records` holds, where it only says something
+    /// about others.
+    fn only_own(&self, records: &[Record]) -> Option<usize> {
+        let about = |r: &Record| self.about.contains(r.name.as_str());
+        self.of_table(records)
+            .filter(|g| self.pointers.contains(g) || records.iter().any(about))
+    }
+
     /// The group of [`GROUPS`] that the kinds of `records` stand in, the first where they stand in
     /// several.
     fn of_table(&self, records: &[Record]) -> Option<usize> {
@@ -414,10 +455,10 @@ impl<'a> Kinds<'a> {
     /// The records that belong to a record of `unused`, by the references from it down.
     ///
     /// An unknown kind holds nothing by itself: what it refers to may be what it only points
-    /// at. A record of [`POINTERS`], as an `ID_ATTRIBUTE`, which names the record it refers to,
-    /// holds only what is of its own group. Of records that refer to one another in a ring, the
-    /// first stays outside, unless something outside the ring holds it. A body belongs to nothing:
-    /// it is reported wherever it stands.
+    /// at. A record of [`POINTERS`] or [`ABOUT`], as an `ID_ATTRIBUTE`, which names the record it
+    /// refers to, holds only what is of its own group. Of records that refer to one another in a
+    /// ring, the first stays outside, unless something outside the ring holds it. A body belongs to
+    /// nothing: it is reported wherever it stands.
     ///
     /// What a body is made of (`used`) belongs to the body. Only construction geometry holds
     /// through it, as a face listed so holds its plane; a set that names a body's face does not
@@ -472,7 +513,7 @@ impl<'a> Kinds<'a> {
                 // A tessellated item holds tessellated items, its coordinates and its placement;
                 // the exact shape it names is the one it stands for (`geometric_link`).
                 let mesh = records.iter().any(|r| tessellated::is_name(&r.name));
-                let own = self.of_table(records).filter(|g| self.pointers.contains(g));
+                let own = self.only_own(records);
                 let inside = |r: &Record| {
                     !mesh
                         || tessellated::is_name(&r.name)

@@ -167186,3 +167186,19 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+
+## PF9434 as built (2026-12-26): what an import names as unused goes by a list, not by a name's ending (PR #576, #561 step 1, #427)
+
+Not a port: scx's own, by maxwxyz, on PF8559.
+- **Every one of the 2,417 entities of AP242 Editions 1 to 4 is read, in a named group or in `HELPERS`** (`unused/kinds.rs`), which `every_entity_of_ap242_stands_somewhere` holds. Before, a kind that ends in `_RELATIONSHIP`, `_ASSIGNMENT`, `_ROLE` and four more was silent whatever it says.
+  Any other kind is given by its entity name, also with such an ending; a unit is not, as the unit readers name one they cannot read. The list of names was compared with the four published schemas: the same 2,417.
+- **A record that only says something about others holds only records of its own group**: whole groups (`POINTERS`), and single kinds of the groups that do hold their content (`ABOUT`, ours). Without `ABOUT` an effectivity or a change that names a free curve or a requirement hid it, which main reports.
+- **Ours, content that was still silent:** an identifier given to anything but documents (`APPLIED_IDENTIFICATION_ASSIGNMENT`, `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT`, `SAME_AS_EXTERNAL_ITEM_ASSIGNMENT`: a customer's part number stands in the link itself), a date without a time (`APPLIED_DATE_ASSIGNMENT`),
+  a `CHARACTERIZED_LOCATION_OBJECT`, and a `HYBRID_BREP_SHAPE_REPRESENTATION` with its assignments, whose other surfaces nothing reads and which main names.
+- `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it (PF9412 moves it to `KNOWN`).
+- Silent on purpose and worth knowing: a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts, a property without a `GENERAL_PROPERTY`, points and placements a shape representation lists.
+- Cost: linear. 100,000 records in a chain, a ring or a star take up to twice main's instructions for the whole read (1,639M for 868M at worst), as grouped records are walked and unknown ones were not; under half a second.
+- The entity names stand here too now, besides `short_names.rs` (D154).
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-step` `unused` and the tests in `unused/kinds.rs`.

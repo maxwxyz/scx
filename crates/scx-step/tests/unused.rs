@@ -971,6 +971,10 @@ fn what_a_user_has_a_word_for_is_given_under_it() {
         ),
         ("ASSEMBLY_JOINT('','',#8,.T.)", "joints and bonds"),
         (
+            "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('','','',#7,#7,$,$)",
+            "other uses of parts",
+        ),
+        (
             "NEUTRAL_SKETCH_REPRESENTATION('',(#15),#14)",
             "sketches, parameters and construction steps",
         ),
@@ -1028,6 +1032,77 @@ fn what_a_user_has_a_word_for_is_given_under_it() {
             "{record}"
         );
     }
+}
+
+/// The number a customer has for a part and a date a part has are its own content: both links say
+/// it themselves. The version of a document goes with the document, which is one entry.
+#[test]
+fn an_identifier_or_a_date_of_a_part_is_reported() {
+    let role = "#30=IDENTIFICATION_ROLE('alias',$);";
+    for (records, group) in [
+        (
+            "#31=APPLIED_IDENTIFICATION_ASSIGNMENT('4711',#30,(#5));",
+            "names and identifiers",
+        ),
+        (
+            "#31=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('4711',#30,#32,(#5,#33));
+#32=EXTERNAL_SOURCE(IDENTIFIER('a customer'));
+#33=DOCUMENT_FILE('a.pdf','','',#34,'',$);
+#34=DOCUMENT_TYPE('');",
+            "names and identifiers",
+        ),
+        (
+            "#31=APPLIED_DATE_ASSIGNMENT(#32,#33,(#5));
+#32=CALENDAR_DATE(2026,1,2);
+#33=DATE_ROLE('release');",
+            "administrative data",
+        ),
+    ] {
+        let report = report(&part("#18", &format!("{role}{records}")));
+        assert!(groups(&report).contains(&(group, 1, 31)), "{records}");
+    }
+    let records = "#31=APPLIED_IDENTIFICATION_ASSIGNMENT('2',#30,(#33));
+#33=DOCUMENT_FILE('a.pdf','','',#34,'',$);
+#34=DOCUMENT_TYPE('');";
+    assert_eq!(
+        groups(&report(&part("#18", &format!("{role}{records}")))),
+        [("documents", 1, 33)]
+    );
+}
+
+/// The other surfaces a boundary representation of mixed exact and tessellated faces names for
+/// them have no reader: the representation is one entry, with all its assignments.
+#[test]
+fn a_hybrid_shape_is_one_surface_model() {
+    let records = "#30=HYBRID_BREP_SHAPE_REPRESENTATION('',(#31,#32),#14,$,#20);
+#31=HYBRID_BREP_VERTEX_ASSIGNMENT('',#33,(#15));
+#32=HYBRID_BREP_VERTEX_ASSIGNMENT('',#33,(#16));
+#33=VERTEX_POINT('',#15);";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("surface models", 1, 30)]
+    );
+}
+
+/// A link of a group that holds its content holds only that group: what an effectivity, a change
+/// or a supply is about is reported beside it.
+#[test]
+fn an_assignment_does_not_hide_what_it_is_about() {
+    let records = "#30=POLYLINE('',(#15,#16));
+#31=EFFECTIVITY('from 10');
+#32=APPLIED_EFFECTIVITY_ASSIGNMENT(#31,(#30,#33));
+#33=REQUIREMENT_ASSIGNMENT(#8,$);
+#34=CHANGE_GROUP('','');
+#35=CURRENT_CHANGE_ELEMENT_ASSIGNMENT(#34,(#30));";
+    assert_eq!(
+        groups(&report(&part("#18,#30", records))),
+        [
+            ("curves", 1, 30),
+            ("product configurations", 1, 32),
+            ("administrative data", 1, 35),
+            ("requirements and evidence", 1, 33),
+        ]
+    );
 }
 
 /// A link between what is read or reported by itself is silent; one of a kind AP242 does not have

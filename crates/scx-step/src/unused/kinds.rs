@@ -243,7 +243,16 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("geometric sets", &["GEOMETRIC_SET"]),
-    ("surface models", &["FACE_BASED_SURFACE_MODEL"]),
+    (
+        "surface models",
+        &[
+            "FACE_BASED_SURFACE_MODEL",
+            "HYBRID_BREP_EDGE_ASSIGNMENT",
+            "HYBRID_BREP_FACE_ASSIGNMENT",
+            "HYBRID_BREP_SHAPE_REPRESENTATION",
+            "HYBRID_BREP_VERTEX_ASSIGNMENT",
+        ],
+    ),
     (
         "constructed solids",
         &[
@@ -488,6 +497,8 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
         "names and identifiers",
         &[
             "AGGREGATE_ID_ATTRIBUTE",
+            "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT",
+            "APPLIED_IDENTIFICATION_ASSIGNMENT",
             "APPLIED_NAME_ASSIGNMENT",
             "APPLIED_PROJECT_GROUP_NAME_ASSIGNMENT",
             "DESCRIPTION_ATTRIBUTE",
@@ -496,6 +507,7 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "MULTI_LANGUAGE_ATTRIBUTE_ASSIGNMENT",
             "NAME_ASSIGNMENT",
             "NAME_ATTRIBUTE",
+            "SAME_AS_EXTERNAL_ITEM_ASSIGNMENT",
             "UUID_ATTRIBUTE_WITH_APPROXIMATE_LOCATION",
             "UUID_PROVENANCE",
         ],
@@ -590,6 +602,7 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "ACTION_STATUS",
             "ADDRESS",
             "ADD_ELEMENT",
+            "APPLIED_DATE_ASSIGNMENT",
             "APPROVAL",
             "CERTIFICATION",
             "CHANGE",
@@ -597,6 +610,7 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "CHANGE_ELEMENT_SEQUENCE",
             "CHANGE_GROUP",
             "CHANGE_REQUEST",
+            "CHARACTERIZED_LOCATION_OBJECT",
             "CONTRACT",
             "CURRENT_CHANGE_ELEMENT_ASSIGNMENT",
             "DATE_AND_TIME",
@@ -980,6 +994,7 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "PRODUCT_DEFINITION_REFERENCE_WITH_LOCAL_REPRESENTATION",
             "PRODUCT_DEFINITION_SPECIFIED_OCCURRENCE",
             "PROMISSORY_USAGE_OCCURRENCE",
+            "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE",
             "RECTANGULAR_ARRAY_PLACEMENT_GROUP_COMPONENT",
             "TRANSFORMATION_WITH_DERIVED_ANGLE",
             "USAGE_ASSOCIATION",
@@ -2007,6 +2022,54 @@ pub(super) const POINTERS: &[&str] = &[
     "formulas",
 ];
 
+/// The kinds of the other groups that only say something about records with a place of their own,
+/// as an effectivity assigned to a requirement or two features that fit: each holds only records of
+/// its own group, as one of [`POINTERS`] does.
+pub(super) const ABOUT: &[&str] = &[
+    "ACTION_HAPPENING",
+    "ACTION_REQUEST_SOLUTION",
+    "ACTION_STATUS",
+    "APPLIED_DATE_ASSIGNMENT",
+    "APPLIED_EFFECTIVITY_ASSIGNMENT",
+    "APPLIED_INEFFECTIVITY_ASSIGNMENT",
+    "ASSEMBLY_COMPONENT_USAGE_SUBSTITUTE",
+    "CHANGE_ELEMENT_SEQUENCE",
+    "CLASS_USAGE_EFFECTIVITY_CONTEXT_ASSIGNMENT",
+    "COMPOSITE_MATERIAL_DESIGNATION",
+    "CONFIGURED_EFFECTIVITY_ASSIGNMENT",
+    "CONSTITUENT_SHAPE_ASPECT",
+    "CURRENT_CHANGE_ELEMENT_ASSIGNMENT",
+    "DATUM_SYSTEM_FOR_COMPOSITE_GROUP_ELEMENT",
+    "DESIGN_MAKE_FROM_RELATIONSHIP",
+    "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
+    "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
+    "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_EXTERNAL_IMAGE_PLACEMENT",
+    "DRAUGHTING_SPECIFICATION_REFERENCE",
+    "DRAUGHTING_TITLE",
+    "GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE",
+    "ITEM_LINK_MOTION_RELATIONSHIP",
+    "KINEMATIC_LINK_REPRESENTATION_ASSOCIATION",
+    "KINEMATIC_PROPERTY_DEFINITION_REPRESENTATION",
+    "KINEMATIC_PROPERTY_MECHANISM_REPRESENTATION",
+    "KINEMATIC_PROPERTY_TOPOLOGY_REPRESENTATION",
+    "LINK_MOTION_RELATIONSHIP",
+    "MAKE_FROM_FEATURE_RELATIONSHIP",
+    "PARTIAL_DOCUMENT_WITH_STRUCTURED_TEXT_REPRESENTATION_ASSIGNMENT",
+    "PATTERN_OFFSET_MEMBERSHIP",
+    "PATTERN_OMIT_MEMBERSHIP",
+    "PREVIOUS_CHANGE_ELEMENT_ASSIGNMENT",
+    "PRODUCT_DEFINITION_FORMATION_RELATIONSHIP",
+    "PRODUCT_DEFINITION_KINEMATICS",
+    "PRODUCT_DEFINITION_RELATIONSHIP_KINEMATICS",
+    "PRODUCT_DEFINITION_SUBSTITUTE",
+    "PRODUCT_GROUP_MEMBERSHIP",
+    "PRODUCT_RELATIONSHIP",
+    "SHAPE_FEATURE_DEFINITION_FIT_RELATIONSHIP",
+    "SHAPE_FEATURE_FIT_RELATIONSHIP",
+    "SUPPLIED_PART_RELATIONSHIP",
+    "TOLERANCE_ZONE_DEFINITION",
+];
+
 /// The kinds a reader of this crate takes, those that only hold, link or describe others
 /// (points, styles, representations, dates), and the supertypes a complex instance names
 /// beside its own kind. None is reported; what stands in one and is not used is reported for
@@ -2229,7 +2292,6 @@ pub(super) const KNOWN: &[&str] = &[
     "PRODUCT_RELATED_PRODUCT_CATEGORY",
     "PROPERTY_DEFINITION",
     "PROPERTY_DEFINITION_REPRESENTATION",
-    "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE",
     "QUASI_UNIFORM_CURVE",
     "QUASI_UNIFORM_SURFACE",
     "RATIONAL_B_SPLINE_CURVE",
@@ -2313,7 +2375,7 @@ pub(super) const KNOWN: &[&str] = &[
 /// The kinds that only link, place, measure or hold other records, name their role, or are the
 /// supertypes a value of several types names beside its own. None is reported. A link stands here
 /// where what it links is reported or read by itself; one that says something of its own, as which
-/// requirement a part has, stands in a group.
+/// requirement a part has or by which number a customer knows it, stands in a group.
 pub(super) const HELPERS: &[&str] = &[
     "ABSORBED_DOSE_MEASURE_WITH_UNIT",
     "ABSORBED_DOSE_UNIT",
@@ -2338,15 +2400,12 @@ pub(super) const HELPERS: &[&str] = &[
     "APPLIED_CERTIFICATION_ASSIGNMENT",
     "APPLIED_CONTRACT_ASSIGNMENT",
     "APPLIED_DATE_AND_TIME_ASSIGNMENT",
-    "APPLIED_DATE_ASSIGNMENT",
     "APPLIED_DESCRIPTION_TEXT_ASSIGNMENT",
     "APPLIED_DESCRIPTION_TEXT_ASSIGNMENT_RELATIONSHIP",
     "APPLIED_DIRECTED_ACTION_ASSIGNMENT",
     "APPLIED_DOCUMENT_USAGE_CONSTRAINT_ASSIGNMENT",
     "APPLIED_EVENT_OCCURRENCE_ASSIGNMENT",
-    "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT",
     "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT_RELATIONSHIP",
-    "APPLIED_IDENTIFICATION_ASSIGNMENT",
     "APPLIED_LOCATION_ASSIGNMENT",
     "APPLIED_LOCATION_REPRESENTATION_ASSIGNMENT",
     "APPLIED_ORGANIZATIONAL_PROJECT_ASSIGNMENT",
@@ -2380,7 +2439,6 @@ pub(super) const HELPERS: &[&str] = &[
     "CHANGE_COMPOSITION_RELATIONSHIP",
     "CHANGE_GROUP_ASSIGNMENT",
     "CHARACTERIZED_CHAIN_BASED_ITEM_WITHIN_REPRESENTATION",
-    "CHARACTERIZED_LOCATION_OBJECT",
     "CHARACTERIZED_OBJECT_RELATIONSHIP",
     "CHARACTER_GLYPH_FONT_USAGE",
     "CHARACTER_GLYPH_STYLE_OUTLINE",
@@ -2484,10 +2542,6 @@ pub(super) const HELPERS: &[&str] = &[
     "GEOMETRY_TO_TOPOLOGY_MODEL_ASSOCIATION",
     "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT",
     "GLOBAL_UNIT_ASSIGNED_CONTEXT",
-    "HYBRID_BREP_EDGE_ASSIGNMENT",
-    "HYBRID_BREP_FACE_ASSIGNMENT",
-    "HYBRID_BREP_SHAPE_REPRESENTATION",
-    "HYBRID_BREP_VERTEX_ASSIGNMENT",
     "IDENTIFICATION_ASSIGNMENT",
     "IDENTIFICATION_ASSIGNMENT_RELATIONSHIP",
     "IDENTIFICATION_DEPENDENT_PRODUCT_DEFINITION_EXCHANGE_CONTEXT",
@@ -2616,7 +2670,6 @@ pub(super) const HELPERS: &[&str] = &[
     "RESISTANCE_UNIT",
     "ROLE_ASSOCIATION",
     "ROW_REPRESENTATION_ITEM",
-    "SAME_AS_EXTERNAL_ITEM_ASSIGNMENT",
     "SECURITY_CLASSIFICATION_ASSIGNMENT",
     "SHAPE_ASPECT_ASSOCIATIVITY",
     "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
@@ -2737,12 +2790,20 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?}");
     }
 
-    /// No group's name stands twice, and [`POINTERS`] names groups.
+    /// No group's name stands twice, [`POINTERS`] names groups, and [`ABOUT`] kinds of the others.
     #[test]
     fn a_pointer_is_a_group() {
         let mut names: Vec<&str> = GROUPS.iter().map(|(name, _)| *name).collect();
         assert!(POINTERS.iter().all(|p| names.contains(p)));
         names.sort_unstable();
         assert!(names.windows(2).all(|w| w[0] != w[1]));
+        assert!(ABOUT.is_sorted());
+        for kind in ABOUT {
+            let group = GROUPS.iter().find(|(_, kinds)| kinds.contains(kind));
+            assert!(
+                group.is_some_and(|(name, _)| !POINTERS.contains(name)),
+                "{kind}"
+            );
+        }
     }
 }
