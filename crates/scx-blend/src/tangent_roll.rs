@@ -57,6 +57,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -228,9 +229,11 @@ pub(crate) fn decide(
     let contact = match middle {
         At::Contact(c) => *c,
         // no ball of the size touches both faces' surfaces at the middle (one larger than the
-        // cylinder it would roll inside, or standing still): it may touch the faces beyond
-        At::None => {
-            past_unmet(
+        // cylinder it would roll inside, or standing still), or none was solved: it may touch
+        // the faces beyond
+        At::None | At::Unsolved => {
+            let unsolved = matches!(middle, At::Unsolved);
+            let past = past_unmet(
                 body,
                 e,
                 size,
@@ -240,34 +243,20 @@ pub(crate) fn decide(
                 &candidates,
                 budget,
                 stop,
-            )?
-            .into_iter()
-            .for_each(|u| u.taken(&mut out));
-            return Ok(out);
-        }
-        At::Unsolved
-            if let Some(u) = past_unmet(
-                body,
-                e,
-                size,
-                section,
-                tolerance,
-                &faces,
-                &candidates,
-                budget,
-                stop,
-            )? =>
-        {
-            u.taken(&mut out);
-            return Ok(out);
-        }
-        // the middle's section not solved: no side rolls (the pin's sections stop at a
-        // section they cannot solve, `sides_wholly_off`). That answer owes the pin's swallow
-        // (RD11) only where it rests on it: a face with candidates whose contact is on it, or
-        // decided to have none, at another section rolls nothing whatever the middle reads
-        // perf: up to SAMPLES station solves per face with candidates, only where the middle
-        // section is not solved (row PF1495)
-        At::Unsolved => {
+            )?;
+            if let Some(u) = past.owing(&mut out.retried) {
+                u.taken(&mut out);
+                return Ok(out);
+            }
+            if !unsolved {
+                return Ok(out);
+            }
+            // the middle's section not solved: no side rolls (the pin's sections stop at a
+            // section they cannot solve, `sides_wholly_off`). That answer owes the pin's swallow
+            // (RD11) only where it rests on it: a face with candidates whose contact is on it, or
+            // decided to have none, at another section rolls nothing whatever the middle reads
+            // perf: up to SAMPLES station solves per face with candidates, only where the middle
+            // section is not solved (row PF1495)
             for (&f, found) in faces.iter().zip(&candidates) {
                 if found.is_empty() {
                     continue;
@@ -453,16 +442,12 @@ impl Unmet {
 /// so the sections square to the edge do not cross `F` to reach it (the upright side of a corner
 /// round under the round of its rim: the ball stands still there and is the corner's to build).
 ///
-/// `F` is then wholly between the rails. In a section square to the edge let the ball's foot on
-/// `B` lie `p > 0` past the far edge, `F` an arc of radius `q` turning by `a` from there to the
-/// edge. The square of the distance from the ball's centre to `F`, less the ball's own, is
-/// `p^2 + 2 q p sin a - 2 q (r - q) (1 - cos a)`: `p^2` at the far edge, no less than 0 at the
-/// asked edge (which lies on `O`, that the ball only touches), and between the two a sinusoid
-/// that rises first, so nowhere less than at its ends. The ball does not cut into `F`.
+/// `F` is then between the rails, and the ball must clear it. That is shown for one shape only
+/// ([`clears_arc`]); every other roll rests on the sections it was read at ([`ROLL_BASIS`]): the
+/// trace proves the rail on `B`, and says nothing of a bulge of `F` between two sections.
 ///
-/// Where the faces are prismatic along the edge ([`prismatic_direction`]) every section is the
-/// middle's, and the trace proves the rail on `B`. Elsewhere the sections are sampled
-/// ([`ROLL_BASIS`]).
+/// What the reads swallowed goes with the answer ([`Owed::PinRetry`]), a trial's that failed
+/// too: it left the choice to a later one.
 ///
 /// # Errors
 ///
@@ -480,10 +465,10 @@ fn past_unmet(
     candidates: &[Vec<(EdgeId, FaceId)>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Unmet>, PlanError> {
+) -> Result<Retried<Option<Unmet>>, PlanError> {
     // a chamfer is held from the edge along its faces, whatever ball touches them
     let (Size::Radius(r), Section::Circle) = (size, section) else {
-        return Ok(None);
+        return Ok(Retried::clean(None));
     };
     let r = r.mm();
     let ends = |x: EdgeId| body.edge(x).map(scx_brep::Edge::ends);
@@ -510,6 +495,7 @@ fn past_unmet(
     let [a, b] = [sides(0), sides(1)];
     let alone = a.iter().chain(&b).map(|&s| vec![s]);
     let both = a.iter().flat_map(|&s| b.iter().map(move |&t| vec![s, t]));
+    let mut retried = None;
     for sides in alone.chain(both) {
         if sides
             .iter()
@@ -517,25 +503,132 @@ fn past_unmet(
         {
             continue;
         }
-        if carried_past(
+        let trial = carried_past(
             body, e, size, r, tolerance, &sides, faces, candidates, budget, stop,
-        )? {
-            // two faces the same all along one direction
-            let straight = |x: FaceId, y: FaceId| {
-                body.face(x)
-                    .zip(body.face(y))
-                    .is_some_and(|(x, y)| prismatic_direction(x.surface(), y.surface()).is_some())
+        )?;
+        if let Some(middle) = trial.owing(&mut retried) {
+            let proved = match (sides.as_slice(), faces) {
+                (&[side], &[x, y]) => {
+                    let kept = if side.off == x { y } else { x };
+                    arc_cleared(body, side, kept, &middle, tolerance)
+                }
+                _ => false,
             };
-            let sampled = !(matches!(faces, &[x, y] if straight(x, y))
-                && sides.iter().all(|s| straight(s.off, s.onto)));
-            return Ok(Some(Unmet { sides, sampled }));
+            return Ok(Retried {
+                value: Some(Unmet {
+                    sides,
+                    sampled: !proved,
+                }),
+                retried,
+            });
         }
     }
-    Ok(None)
+    Ok(Retried {
+        value: None,
+        retried,
+    })
+}
+
+/// [`clears_arc`] of the ball at `contact`, rolled over on `side`, `kept` the other face: whether
+/// it clears the face rolled off all along the edge.
+fn arc_cleared(
+    body: &Brep,
+    side: RolledOver,
+    kept: FaceId,
+    contact: &crate::trace::Contact,
+    tolerance: Length,
+) -> bool {
+    let line = |e: EdgeId| body.edge(e).map(|e| [e.start().point(), e.end().point()]);
+    let foot = (contact.faces.iter())
+        .position(|f| *f == side.onto)
+        .and_then(|j| contact.station.feet().get(j).copied());
+    let (Some(off), Some(onto), Some(kept), Some(edge), Some(far), Some(foot)) = (
+        body.face(side.off),
+        body.face(side.onto),
+        body.face(kept),
+        line(side.edge),
+        line(side.far),
+        foot,
+    ) else {
+        return false;
+    };
+    let Some(uv) = off.uv_enclosure() else {
+        return false;
+    };
+    clears_arc(
+        [off.surface(), onto.surface(), kept.surface()],
+        [uv.x_min(), uv.x_max()],
+        [edge, far],
+        [contact.station.centre(), foot],
+        tolerance.mm(),
+    )
+}
+
+/// Whether a ball that touches the planes `B` and `O` of `[F, B, O]` is proved clear of `F` all
+/// along the asked edge. `F` is an arc of a cylinder, over `u` of it, between the lines
+/// `[edge, far]`: the asked edge, where it meets `O`, and the far one, where `B` is tangent to it.
+/// The ball is its centre and its foot on `B`.
+///
+/// One direction, the cylinder's axis, must run along both lines and lie in both planes, so
+/// that every section square to the edge is the same. (Two faces at a time are not enough: a
+/// plane holds many directions, and may stand between cylinders on two of them.) There let the
+/// ball have radius `r` and its foot lie `p > 0` past the far edge, away from the arc, and the
+/// arc have radius `q`, its centre on the ball's side of `B`, and turn by `a < pi` to the edge.
+/// The square of the distance from the ball's centre to the arc's point at `x`, less the ball's
+/// own, is `p^2 + 2 q p sin x - 2 q (r - q) (1 - cos x)`. Where `r <= q` no term is under 0.
+/// Else it is `p^2` at the far edge, no less than 0 at the asked one (it lies on `O`, a plane
+/// the ball only touches), and between the two a sinusoid that starts upward over less than half
+/// its period, so nowhere less than at its ends.
+fn clears_arc(
+    [f, b, o]: [&Surface; 3],
+    u: [f64; 2],
+    [edge, far]: [[Point3; 2]; 2],
+    [centre, foot]: [Point3; 2],
+    tol: f64,
+) -> bool {
+    let (Surface::Cylinder(c), Surface::Plane(b), Surface::Plane(o)) = (f, b, o) else {
+        return false;
+    };
+    let g: Vec3 = *c.frame().z();
+    let along = |[p, q]: [Point3; 2]| (q - p).cross(g).length() <= tol;
+    let holds = |p: &scx_surface::Plane| p.frame().z().dot(g).abs() <= ROUNDING;
+    if !(along(edge) && along(far) && holds(b) && holds(o)) {
+        return false;
+    }
+    // in the section: `n` from `B` to the ball, `w` along `B`; the arc's centre `q` over the far
+    // edge on the ball's side
+    let normal: Vec3 = *b.frame().z();
+    let n = if (centre - foot).dot(normal) < 0.0 {
+        -normal
+    } else {
+        normal
+    };
+    let w = n.cross(g);
+    let q = c.radius().mm();
+    let (axis, [edge, _], [far, _]) = (c.frame().origin(), edge, far);
+    let tangent = ((axis - foot).dot(n) - q).abs() <= tol && (axis - far).dot(w).abs() <= tol;
+    // the edge past the far one along `B`, and the foot on the other side of it
+    let past = (edge - far).dot(w);
+    let clear = (far - foot).dot(w) * past.signum();
+    if !(tangent && past.abs() > tol && clear > 0.0) {
+        return false;
+    }
+    // the arc runs from the one line to the other by less than half its circle
+    let ends = u.map(|u| c.point(Point2::new(u, 0.0)));
+    let on = |p: Point3, line: Point3| {
+        let d = p - line;
+        d.dot(n).abs().max(d.dot(w).abs()) <= tol
+    };
+    let [a, z] = ends;
+    let spans = on(a, far) && on(z, edge) || on(a, edge) && on(z, far);
+    spans && u[1] - u[0] < core::f64::consts::PI * q
 }
 
 /// Whether the ball of radius `r` on edge `e`, rolled over on `sides`, is carried by the faces it
-/// then touches at every one of the pin's sections ([`past_unmet`]).
+/// then touches at every one of the pin's sections ([`past_unmet`]): its contact at the middle where it
+/// is, `None` where not. A step of the trial that fails (the edge not read, a section not solved,
+/// a face the foot cannot be read against) is not carried and owes [`Owed::PinRetry`], as in
+/// [`carried`]; a section decided to have no ball owes nothing.
 ///
 /// # Errors
 ///
@@ -552,14 +645,14 @@ fn carried_past(
     candidates: &[Vec<(EdgeId, FaceId)>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
-    let read_err = |cause: TraceError| match cause {
-        TraceError::Exhausted(x) => PlanError::Exhausted(x),
-        TraceError::Stopped => PlanError::Stopped,
-        cause => PlanError::Read { edge: e, cause },
+) -> Result<Retried<Option<crate::trace::Contact>>, PlanError> {
+    // a step of the trial failed
+    let failed = Retried {
+        value: None,
+        retried: Some(Owed::PinRetry),
     };
     let Ok((_, [a, z])) = curve_of(body, e) else {
-        return Ok(false);
+        return Ok(failed);
     };
     let Some((ball, measured)) =
         crate::insert::edge_ball(body, e, r, budget, stop).map_err(|cause| match cause {
@@ -567,10 +660,10 @@ fn carried_past(
             _ => PlanError::Stopped,
         })?
     else {
-        return Ok(false);
+        return Ok(failed);
     };
     let Ok(reading) = measured.reading else {
-        return Ok(false);
+        return Ok(failed);
     };
     let at: Vec<Option<f64>> = core::iter::once(None)
         .chain(
@@ -581,7 +674,8 @@ fn carried_past(
         .collect();
     let rims = crate::closed::Rims::new(body).rolled(sides.to_vec());
     let mut found = Vec::with_capacity(at.len());
-    crate::trace::contacts_along(
+    let mut unsolved = false;
+    let asked = crate::trace::contacts_along(
         body,
         &[e],
         e,
@@ -597,32 +691,49 @@ fn carried_past(
                 found.push(*c);
                 true
             }
-            At::None | At::Unsolved => false,
+            At::None => false,
+            At::Unsolved => {
+                unsolved = true;
+                false
+            }
         },
-    )
-    .map_err(read_err)?;
+    );
+    let asked = match asked {
+        Ok(asked) => asked,
+        Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(failed),
+    };
+    if unsolved {
+        return Ok(failed);
+    }
+    // not carried, by a section that was read
+    let not = Retried {
+        value: None,
+        retried: asked,
+    };
     if found.len() != at.len() {
-        return Ok(false);
+        return Ok(not);
     }
     for (i, c) in found.iter().enumerate() {
         for (k, &f) in ball.faces.iter().enumerate() {
             let side = sides.iter().find(|s| s.off == f);
             let on = side.map_or(f, |s| s.onto);
             let Some(j) = c.faces.iter().position(|g| *g == on) else {
-                return Ok(false);
+                return Ok(not);
             };
             let (Some(&uv), Some(&foot), Some(face)) = (
                 c.station.uv().get(j),
                 c.station.feet().get(j),
                 body.face(on),
             ) else {
-                return Ok(false);
+                return Ok(not);
             };
             if side.is_none() {
                 // the face kept: its foot on its own side of the edge
                 let into = reading.into.get(k).copied().unwrap_or(Vec3::ZERO);
                 if i == 0 && (foot - reading.p).dot(into) <= tolerance.mm() {
-                    return Ok(false);
+                    return Ok(not);
                 }
                 // past a smooth far edge of its own it rolls over too, with the other side
                 let smooth = faces
@@ -630,20 +741,30 @@ fn carried_past(
                     .zip(candidates)
                     .any(|(&g, found)| g == f && !found.is_empty());
                 let grow = c.station.bound() + tolerance.mm();
-                if smooth && !on_face(body, e, face, uv, foot, grow, budget, stop)?.value {
-                    return Ok(false);
+                if smooth {
+                    let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
+                    if !held.value {
+                        return Ok(Retried {
+                            value: None,
+                            retried: held.retried.or(asked),
+                        });
+                    }
                 }
                 continue;
             }
             let grow = c.station.bound() + tolerance.mm();
-            if !on_face(body, e, face, uv, foot, grow, budget, stop)?.value {
-                return Ok(false);
+            let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
+            if !held.value {
+                return Ok(Retried {
+                    value: None,
+                    retried: held.retried.or(asked),
+                });
             }
             if i > 0 {
                 continue;
             }
             let (Some(n), Some(uv_box)) = (face.surface().normal(uv, ABOVE), face.uv_box()) else {
-                return Ok(false);
+                return Ok(not);
             };
             let d = if (c.station.centre() - foot).dot(n.as_vec()) > 0.0 {
                 r
@@ -653,11 +774,14 @@ fn carried_past(
             let surface = crate::geom::exact_net(face.surface())
                 .map_or_else(|| face.surface().clone(), |(net, _)| net);
             if !offset_unfolded(&surface, d, uv_box, budget, stop)? {
-                return Ok(false);
+                return Ok(not);
             }
         }
     }
-    Ok(true)
+    Ok(Retried {
+        value: found.into_iter().next(),
+        retried: asked,
+    })
 }
 
 /// Whether `a` and `b` are planes that are not parallel: every edge between them is sharp,
@@ -1313,7 +1437,7 @@ fn revolved_off(
     let local = |p: Point3| {
         let d = p - o;
         let (px, py) = (d.dot(x), d.dot(y));
-        (scx_num::fmath::hypot(px, py), scx_num::fmath::atan2(py, px))
+        (fmath::hypot(px, py), fmath::atan2(py, px))
     };
     let period = TAU * radius;
     let arcs = Arcs::turn(period);
@@ -1753,7 +1877,7 @@ fn unfolded_on(surface: &Surface, d: f64, [ua, ub, va, vb]: [f64; 4]) -> Unfolde
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use core::f64::consts::PI;
     use scx_num::frame::{Frame, Sense};
@@ -2182,5 +2306,45 @@ mod tests {
         }
         let d = decided(&rim, foot, 1.0);
         assert!(d.rolled.is_empty() && d.sampled.is_empty(), "{d:?}");
+    }
+
+    /// The arc of 5 of `tests/outgrown_arc.rs` under a ball of 8 is cleared; not where the edge, or
+    /// a plane, runs another way than the arc's axis (a plane holds both), where the other face
+    /// is a cylinder, or where the face is the rest of the arc's circle.
+    #[test]
+    fn an_arc_is_cleared_along_one_direction_of_all_three_faces() {
+        let p = Point3::new;
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let frame = |o, n, u| Frame::new(o, n, u).unwrap();
+        let plane = |o, n, u| Surface::Plane(scx_surface::Plane::new(frame(o, n, u)));
+        let round = |o, n, u, r| {
+            Surface::Cylinder(
+                Cylinder::new(frame(o, n, u), Length::from_mm(r), Sense::Forward).unwrap(),
+            )
+        };
+        let arc = round(p(5.0, 3.0, 0.0), z, x, 5.0);
+        let (wall, floor) = (plane(p(0.0, 0.0, 0.0), x, z), plane(p(0.0, 0.0, 0.0), y, z));
+        let edge = [p(1.0, 0.0, 0.0), p(1.0, 0.0, 10.0)];
+        let far = [p(0.0, 3.0, 0.0), p(0.0, 3.0, 10.0)];
+        let ball = [p(8.0, 8.0, 5.0), p(0.0, 8.0, 5.0)];
+        // from the wall's line, straight across from the centre, down to the edge
+        let Surface::Cylinder(c) = &arc else { panic!() };
+        let [a, b] = [PI, PI + fmath::atan2(3.0, 4.0)].map(|t| c.arcs().parameter(t));
+        let turn = [a, b];
+        let clear = |f: [&Surface; 3], u, lines| clears_arc(f, u, lines, ball, 1e-6);
+        assert!(clear([&arc, &wall, &floor], turn, [edge, far]));
+        let across = [p(1.0, 0.0, 0.0), p(1.0, 10.0, 0.0)];
+        assert!(!clear([&arc, &wall, &floor], turn, [across, far]));
+        let tilted = plane(p(1.0, 0.0, 0.0), Vec3::new(0.0, 0.8, 0.6), x);
+        assert!(!clear([&arc, &wall, &tilted], turn, [edge, far]));
+        let crossing = round(p(1.0, -4.0, 0.0), x, z, 4.0);
+        assert!(!clear([&arc, &wall, &crossing], turn, [edge, far]));
+        // the rest of the circle: from the edge up and over to the wall
+        let rest = [b, a + 10.0 * PI];
+        assert!(!clear([&arc, &wall, &floor], rest, [edge, far]));
     }
 }

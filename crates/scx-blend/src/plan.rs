@@ -2940,6 +2940,9 @@ pub struct Plan {
     /// Its piece touches that net along its rail up to the End's plane, and nothing proves the
     /// two apart beside it: the body owes that.
     touch_owed: bool,
+    /// Row `PF9047`: the proof owed where a side of [`Self::rolled_over`] was decided at the
+    /// sections of its edge ([`crate::tangent_roll::Decided::sampled`]), whatever was retried.
+    rolls_owed: Option<Owed>,
 }
 
 /// What a pass of one blend meets of the blend's other passes: there the two are the corner
@@ -2970,6 +2973,11 @@ impl Plan {
     /// Whether a round's piece touches a net at a smooth End unproved (the field's words).
     pub(crate) const fn touch_owed(&self) -> bool {
         self.touch_owed
+    }
+
+    /// The proof a roll-over decided at sections owes (the field's words).
+    pub(crate) const fn rolls_owed(&self) -> Option<Owed> {
+        self.rolls_owed
     }
 
     /// Whether a blend's end at `v` was read on `face`, a cylinder whose arc, side edge `x`,
@@ -3917,6 +3925,7 @@ fn plan_body(
     // Row PF80: the sides of the asked edges that roll over a smooth far edge onto the face
     // beyond (the `tangent_roll` module docs); the trace puts their supports there.
     let (mut rolled_over, mut folded) = (Vec::new(), Vec::new());
+    let mut rolls_owed = None;
     for &e in &order {
         let Some(a) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
             continue;
@@ -3924,6 +3933,9 @@ fn plan_body(
         let decided =
             crate::tangent_roll::decide(body, e, &a.size, a.section, tolerance, budget, stop)?;
         retried = retried.or(decided.retried);
+        if !decided.sampled.is_empty() {
+            rolls_owed = crate::tangent_roll::ROLL_BASIS.owed();
+        }
         rolled_over.extend(decided.rolled);
         folded.extend(decided.folded);
     }
@@ -5084,6 +5096,7 @@ fn plan_body(
         meets: earlier.ends.to_vec(),
         ends_owed,
         touch_owed,
+        rolls_owed,
     };
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {

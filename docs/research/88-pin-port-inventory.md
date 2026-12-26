@@ -167040,9 +167040,12 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
 - **Cure.** `tangent_roll::past_unmet`, the pin's `supports_past_unmet_strip`: with no contact at the middle, the ball is solved on
   the face beyond each smooth far edge and the other face. It rolls where its foot is on that face at the pin's sections, the face's
   offset does not fold, and its foot on the face kept is on that face's side of the edge (on the face where it has a smooth far
-  edge too). The pin asks planes and rolls one side;
-  here any faces that carry the ball, and both sides where neither rolls alone. That the ball does not cut into the arc is shown in
-  the function's doc for an arc of a circle. Off prismatic faces the roll is sampled, `Owed::RollSections`, as before.
+  edge too). The pin asks planes and rolls one side; here any faces that carry the ball, and both sides where neither rolls alone.
+- **What is owed.** That the ball clears the face rolled off is proved for one shape (`clears_arc`): an arc of a cylinder, under half
+  a turn, from a plane tangent to it to the asked edge on another plane, the axis along both lines and in both planes. Every other
+  roll owes `Owed::RollSections`, and the body and the report say so. Before, the plan dropped that mark for every roll-over read at
+  sections; one corpus row says it now (`pt-a424ae5842aa9378#0`, the pin's volume to 1e-12). What a trial's reads swallowed is owed
+  apart (`Owed::PinRetry`), a failed trial's too.
   A far edge that ends on the asked edge is left out: the sections do not cross the face to reach it. (The rim of a corner round, the
   round as large as the corner: the ball stands still there, and rolling it lost eight corpus builds under Sample.)
 - **The size named.** A size named has been built, but `TooLarge` said "it builds up to" it and `IntoThePart` "the largest size that

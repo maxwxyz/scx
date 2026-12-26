@@ -13,14 +13,14 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -85,6 +85,12 @@ fn vol(b: &Brep) -> f64 {
 
 /// What the blend takes off, its body a clean solid.
 fn taken(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<f64, InsertError> {
+    let out = blended(body, edge, size, proofs)?.done.body;
+    Ok(vol(body) - vol(&out))
+}
+
+/// The blend, its body a clean solid.
+fn blended(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<Blended, InsertError> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -102,13 +108,11 @@ fn taken(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<f64, I
             section,
         }],
         &mut cx,
-    )?
-    .done
-    .body;
-    let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    )?;
+    let report = scx_check::check(&out.done.body, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{report:?}");
-    Ok(vol(body) - vol(&out))
+    Ok(out)
 }
 
 /// The round's area past r 3.
@@ -139,11 +143,9 @@ fn a_round_past_the_arc_beside_its_edge_rolls_on_the_side_beyond() {
     }
 }
 
-/// An arc on each side of the edge, the second the first's mirror image in `x = y`: at 3.9 a ball
-/// that touches one side and the other arc's cylinder touches that past the arc, and only the
-/// two sides together carry it.
-#[test]
-fn a_round_past_the_arcs_on_both_sides_rolls_on_both_faces_beyond() {
+/// The prism with the arc's mirror image in `x = y` on the other side of the edge, the edge, and
+/// its place `(t, t)`.
+fn between_arcs() -> (Brep, EdgeId, f64) {
     let q = Point2::new;
     // the arcs meet where (t - 5)^2 + (t - 3)^2 = 25
     let t = 4.0 - 0.5 * 46.0_f64.sqrt();
@@ -157,6 +159,58 @@ fn a_round_past_the_arcs_on_both_sides_rolls_on_both_faces_beyond() {
     ];
     let body = upright_prism(segments);
     let edge = edge_on(&body, |p| fmath::hypot(p.x - t, p.y - t) < 1e-6);
+    (body, edge, t)
+}
+
+/// Where the ball was read at sections, the body and the report say so in both modes; on the
+/// prism's own faces the arc is proved cleared, and nothing is owed. What a failed trial swallowed
+/// is owed beside that, by itself.
+#[test]
+fn a_roll_read_at_sections_is_owed_and_a_proved_one_is_not() {
+    let prism = prism();
+    let net = scx_bodyq::nurbs_twin(&prism, &[]).unwrap().body;
+    let (two, between, _) = between_arcs();
+    let cases = [
+        ("prism", &prism, upright(&prism), false),
+        ("net", &net, upright(&net), true),
+        ("two arcs", &two, between, true),
+    ];
+    for (name, body, edge, sampled) in cases {
+        for r in [4.5, 8.0] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{name} r {r} {proofs:?}");
+                let out = blended(body, edge, Size::Radius(mm(r)), proofs).unwrap();
+                let noted: Vec<_> = (out.done.body.noted().iter())
+                    .filter_map(Basis::owed)
+                    .collect();
+                let warned = |owed: Owed| {
+                    (out.done.report.warnings.iter())
+                        .any(|w| w.kind == WarningKind::Sampled { owed })
+                };
+                assert_eq!(
+                    noted.contains(&Owed::RollSections),
+                    sampled,
+                    "{what}: {noted:?}"
+                );
+                assert_eq!(warned(Owed::RollSections), sampled, "{what}");
+                let retried = noted.contains(&Owed::PinRetry);
+                assert!(name == "two arcs" || !retried, "{what}: {noted:?}");
+                // a trial on one side alone was not solved, and left the choice to the two
+                assert!(
+                    name != "two arcs" || r > 5.0 || retried,
+                    "{what}: {noted:?}"
+                );
+            }
+        }
+    }
+}
+
+/// An arc on each side of the edge, the second the first's mirror image in `x = y`: at 3.9 a ball
+/// that touches one side and the other arc's cylinder touches that past the arc, and only the
+/// two sides together carry it.
+#[test]
+fn a_round_past_the_arcs_on_both_sides_rolls_on_both_faces_beyond() {
+    let (body, edge, t) = between_arcs();
     // below x = y the second arc's: the triangle (0, 0) (3, 0) (t, t) less the segment
     let half = fmath::asin(0.1 * fmath::hypot(3.0 - t, t));
     let gone = 2.0 * (1.5 * t - 12.5 * (2.0 * half - fmath::sin(2.0 * half)));
