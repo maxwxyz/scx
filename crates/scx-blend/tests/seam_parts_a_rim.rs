@@ -29,9 +29,19 @@ fn within<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// `lean` degrees off it, their seams where the frames' x directions put them (`turn` degrees
 /// round the leaning rod); every edge between the two blended by `size`.
 fn blended(
+    rods: (f64, f64, f64),
+    how: (Size, Section),
+    proofs: Proofs,
+) -> Result<(Class, f64, usize), String> {
+    picked(rods, how, proofs, false)
+}
+
+/// [`blended`], its edges picked in the opposite order with `back`.
+fn picked(
     (rb, lean, turn): (f64, f64, f64),
     (size, section): (Size, Section),
     proofs: Proofs,
+    back: bool,
 ) -> Result<(Class, f64, usize), String> {
     let doc = Document::default();
     let mm = Length::from_mm;
@@ -59,7 +69,7 @@ fn blended(
         let v = q - o;
         ((v - dir * v.dot(dir)).length() - rb).abs() < 1e-7
     };
-    let edges: Vec<EdgeId> = body
+    let mut edges: Vec<EdgeId> = body
         .edges()
         .filter(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
@@ -70,6 +80,9 @@ fn blended(
         })
         .map(scx_brep::Edge::id)
         .collect();
+    if back {
+        edges.reverse();
+    }
     let ask = BlendAsk {
         edges,
         size,
@@ -151,4 +164,26 @@ fn a_round_wider_than_the_rod_is_the_same_wherever_the_seam_is() {
     let (parted, whole) = (at(90.0), at(180.0));
     assert_eq!((parted.0, parted.2), (Class::Solid, whole.2));
     assert!((parted.1 - whole.1).abs() < 1e-6, "{parted:?} {whole:?}");
+}
+
+/// The seam 0.21 and 0.25 from the rim's corner, either side of the length its two parts are
+/// joined up to (twice the size), and the edges picked in either order: the same solid.
+#[test]
+fn joined_or_not_and_picked_either_way_the_round_is_the_same() {
+    for turn in [74.0, 70.0] {
+        for (proofs, back) in [
+            (Proofs::Sample, false),
+            (Proofs::Sample, true),
+            (Proofs::Prove, true),
+        ] {
+            let rods = (0.49, 15.0, turn);
+            let (class, v, faces) = picked(rods, round(0.11), proofs, back).unwrap();
+            assert_eq!(
+                (class, faces),
+                (Class::Solid, 7),
+                "{turn} {proofs:?} {back}"
+            );
+            assert!((v - 21.052_627_389).abs() < 1e-6, "{turn} {back}: {v}");
+        }
+    }
 }

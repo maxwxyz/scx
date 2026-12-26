@@ -167071,5 +167071,10 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   has the same faces and edges and the same volume to 6e-7 (Prove 3.5e-7). Lean 15: 21.0526270 for 21.0526274 by quadrature;
   lean 16: 20.9099763 for 20.9099763; the same with the seam at 0, 90, 180 and 270 degrees. The pin has eight faces there, the
   round cut at the seam; seven here.
+- **Measured again on main 0e7e87b547**, with the rule on the seam's own vertex and the net's cut read by its axis: the same 270 answers and
+  240 more at 0.01, 0.3, 0.4 and 0.6 (Prove and Sample). None built before is refused, 50 are newly built (18 and 32), the bodies built
+  before have the same faces and edges and volumes to 6e-7. The nets under Sample give the same bodies, nine of them listing a later link's `TraceAtSeam`.
+- **A valley that closes to a point beside its seam**: two spindles 45 degrees apart, a seam 0.41 from the point their walls are tangent at,
+  rounded 0.5: two links, and the solid is right to 2e-6 against an integral over the ball's centres with no kernel in it.
 - **Lines that moved:** `pt-72731fcb88060fbd#0` and `pt-7985d5007c939fb5#0` name `TraceAtSeam` under Sample where they named
   `ThreeTwoRib`: a line names the first debt alone, and a later link's is now on the run (PF9143). Their volumes meet the pin's.

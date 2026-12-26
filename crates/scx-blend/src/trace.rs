@@ -13105,7 +13105,11 @@ fn lapped_along(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<ParamAxis> {
 /// pcurves are more than half the domain apart on; `None` for an edge held once.
 fn cut_by(face: scx_brep::Face<'_>, n: &NurbsSurface<3>, x: EdgeId) -> Option<ParamAxis> {
     let [u, v] = apart_along(face, n, x)?;
-    (u.then_some(ParamAxis::U)).or(v.then_some(ParamAxis::V))
+    match (u, v) {
+        (true, _) => Some(ParamAxis::U),
+        (false, true) => Some(ParamAxis::V),
+        _ => None,
+    }
 }
 
 /// Whether the two pcurves of the edge `x`, which the loops of `face` hold twice, are more than half
