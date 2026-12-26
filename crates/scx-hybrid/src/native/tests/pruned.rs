@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The face index against the full scan far from the origin, and what a face's box must hold.
 use super::*;
+use scx_num::cert::{Basis, Recorded};
+use scx_num::units::Accuracy;
+use std::sync::Arc;
 
 fn blocks(at: f64) -> Result<BrepSolid, Error> {
     let doc = Document::default();
@@ -51,9 +54,80 @@ fn a_far_query_answers_as_the_full_scan() -> Result<(), Error> {
     Ok(())
 }
 
+/// Three cubes of side 2. A corner of the first, (0, 2, 2), stands `corner` out along x, past
+/// that cube's face boxes. Its edges' lines are moved 9e-6 along x. The second cube's near side
+/// is at `second`, between the box's end and the corner.
+fn loose_corner(corner: f64, second: f64, record: Option<f64>) -> Result<BrepSolid, Error> {
+    let doc = Document::default();
+    let cube = |x: f64, y: f64| {
+        let frame = Frame::from_axes(Point3::new(x, y, 0.), Axis::X, Axis::Z)
+            .map_err(|_| Error::Invalid)?;
+        scx_make::block(
+            &frame,
+            [Length::from_mm(2.); 3],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .map(|m| m.body)
+        .map_err(|_| Error::Invalid)
+    };
+    let first = cube(-2., 0.)?;
+    let record = match record {
+        None => None,
+        Some(mm) => Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).ok_or(Error::Invalid)?,
+            basis: Basis::Measured,
+        })),
+    };
+    let at = Point3::new(0., 2., 2.);
+    let v = first.vertices().find(|v| v.point() == at);
+    let v = v.ok_or(Error::Defect)?.id();
+    let mut draft = first.edit();
+    for e in first.edges().filter(|e| e.ends().contains(&v)) {
+        let edge = draft.edge_mut(e.id()).ok_or(Error::Defect)?;
+        if let scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(line),
+            ..
+        } = &mut edge.shape
+        {
+            let o = line.origin();
+            let o = Point3::new(o.x + 9e-6, o.y, o.z);
+            *line = scx_curve::Line::new(o, line.direction()).map_err(|_| Error::Defect)?;
+        }
+        edge.accuracy.clone_from(&record);
+    }
+    let vertex = draft.vertex_mut(v).ok_or(Error::Defect)?;
+    vertex.point = Point3::new(corner, 2., 2.);
+    vertex.accuracy = record;
+    let (first, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+    let (second, third) = (cube(second - 2., 6.)?, cube(-100., 0.)?);
+    let (all, _) =
+        scx_brep::compound(&[&first, &second, &third], &doc).map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(all)
+}
+
+/// From 2e7 mm along x the loose corner is the nearest place, and the index finds it as the
+/// scan does: within the resolution, and with accuracy records of 0.005 mm.
+#[test]
+fn a_corner_outside_its_faces_own_boxes_is_not_skipped() -> Result<(), Error> {
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let p = Point3::new(2e7, 2., 2.);
+    for (corner, second, record) in [(28e-6, 26e-6, None), (0.0075, 0.00503, Some(0.005))] {
+        let mut solid = loose_corner(corner, second, record)?;
+        assert!(solid.index.is_some());
+        let fast = solid.closest_with(p, &mut work, &stop)?;
+        solid.index = None;
+        let all = solid.closest_with(p, &mut work, &stop)?;
+        assert_eq!(all.point, Point3::new(corner, 2., 2.));
+        assert_eq!(fast, all);
+    }
+    Ok(())
+}
+
 /// The block's top as a net that ends short of x = 1, the trim running on over the net's
-/// continuation. A strip within the zone is held by the face's grown box. A longer one is no
-/// finished body, so no box can miss it.
+/// continuation by a straight strip. One within the zone is held by the face's grown box, and
+/// one of two zones is refused when the body is finished. This says nothing of a trim that
+/// leaves the net only between the places finishing samples.
 #[test]
 fn a_box_holds_a_face_past_the_end_of_its_net() -> Result<(), Error> {
     use scx_num::extent2d::Extent2d;

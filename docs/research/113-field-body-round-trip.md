@@ -94,8 +94,9 @@ Past 10⁶⁰ mm the index takes the scan, and so refuses where the scan does.
 
 **Read.** A finished, immutable `BrepSolid` with more than 16 faces builds
 the same SCX box tree when every trimmed face has a conservative box.
-These boxes include the face, edge and vertex accuracy records and model
-resolution. A node contains at least one boundary point. Its outward radius
+Each box joins the face's own box with those of its edges and their end
+vertices, each grown by its accuracy record and the model resolution.
+A vertex may stand outside its face's own box. A node contains at least one boundary point. Its outward radius
 about the query therefore bounds the nearest distance from above. Update
 the upper bound on every retained box. Skip a box only when a downward
 rounded separating-axis gap strictly exceeds this bound. The gap test is
@@ -120,10 +121,12 @@ fixtures. The threshold is a heuristic. Overlapping boxes can cost more
 than a scan and the work remains linear in the worst case.
 
 A box is skipped only when its gap clears the bound by more than the rounding of a computed
-distance at that place, so a query far from the body ties as the full scan does. A trim may run
-past the open end of a net by no more than its recorded accuracy and the zone, or the body is
-refused when it is finished. `Face::bounding_box` is grown by that much. A face left out is not
-inverted, so it cannot refuse the query either.
+distance at that place, so a query far from the body ties as the full scan does. A face
+left out is not inverted, so it cannot refuse the query either.
+
+A trim may run past the open end of a net. Finishing a body checks at sampled places that it
+does so by no more than its recorded accuracy and the zone, and `Face::bounding_box` is grown
+by that much. Nothing bounds an excursion between those places.
 
 ## Spherical meridians
 

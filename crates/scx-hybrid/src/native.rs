@@ -94,10 +94,7 @@ impl BrepSolid {
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
-        let boxes = body
-            .faces()
-            .map(Face::bounding_box)
-            .collect::<Option<Vec<_>>>();
+        let boxes = body.faces().map(index::cover).collect::<Option<Vec<_>>>();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
@@ -177,8 +174,8 @@ impl BrepSolid {
         for (i, face) in self.body.faces().enumerate() {
             scx_field::charge(budget, stop, 1)?;
             let id = face.id();
-            // The box includes the trimmed surface, its rim and their
-            // recorded accuracies. An unrelated ambiguous inverse on a
+            // The box includes the trimmed surface, its edges, their end
+            // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
                 && let Some(b) = self.boxes.as_ref().and_then(|boxes| boxes.get(i))
