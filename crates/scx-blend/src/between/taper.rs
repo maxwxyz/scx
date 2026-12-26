@@ -36,8 +36,8 @@ use super::track::{Flank, Run, Track};
 use super::wall::{Cut, CutKind, End, Level, Reach, Read, Rim, STRAY, Seat, Strip};
 use super::wall::{material, rim, turned_out};
 use super::{
-    BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, operand_origins, placed,
-    radius, rounds_asked, shared_edge, united,
+    BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, one, operand_origins,
+    placed, radius, rounds_asked, shared_edge, united,
 };
 use crate::MadeBlend;
 
@@ -158,9 +158,8 @@ struct Wall<'a> {
 
 /// Points on the edges of `face`: their starts.
 fn starts(body: &Brep, face: FaceId) -> Vec<Point3> {
-    body.face(face)
-        .map(|f| f.uses().map(|u| u.edge().start().point()).collect())
-        .unwrap_or_default()
+    let uses = body.face(face).into_iter().flat_map(scx_brep::Face::uses);
+    uses.map(|u| u.edge().start().point()).collect()
 }
 
 /// The cylinder or cone `face` is on, and whether its normal points away from the axis.
@@ -330,7 +329,7 @@ impl Gap {
                     let z = self.seat.height(c.frame().origin());
                     let strip = self.strip(tracks, i, z);
                     // past the saddle the wall is still read towards the other one
-                    let on = strip.unwrap_or(Strip {
+                    let on = strip.unwrap_or_else(|| Strip {
                         centre,
                         radius: self.flanks.get(i).map_or(f64::NAN, |f| f.at(z)),
                         contacts: [centre; 2],
@@ -401,12 +400,7 @@ impl Gap {
 
     /// The heights both walls stand over under the balls of `tracks`. A wall whose upper end is
     /// not under them has none.
-    fn levels(
-        &self,
-        reads: [&Read; 2],
-        tracks: &[Track; 2],
-        zone: f64,
-    ) -> Result<[f64; 2], BetweenError> {
+    fn levels(reads: [&Read; 2], tracks: &[Track; 2], zone: f64) -> Result<[f64; 2], BetweenError> {
         let stretches = reads.map(|read| {
             let mut heights: Vec<f64> = Vec::new();
             for r in &read.rims {
@@ -486,7 +480,8 @@ impl Gap {
 
 /// The ask of the smaller ball, the one in front where they are alike.
 fn smaller_of(asks: [usize; 2], sizes: [f64; 2]) -> usize {
-    asks[usize::from(sizes[1] < sizes[0])]
+    let [front, behind] = sizes;
+    *one(&asks, usize::from(behind < front))
 }
 
 /// The shares of a ball's radius a smaller one is sought at for a refusal, and how much wider
@@ -523,7 +518,10 @@ fn rounds(
     // the least radius for `ask`, the other round as asked, that leaves material at the bottom
     let fits = |ask: usize| {
         let open = |r: f64| {
-            let [f, b] = [0, 1].map(|i| gap.track(if asks[i] == ask { r } else { sizes[i] }));
+            let [f, b] = [0, 1].map(|i| {
+                let asked = *one(&asks, i) == ask;
+                gap.track(if asked { r } else { *one(&sizes, i) })
+            });
             let apart = [&f, &b].iter().all(|t| t.saddle_floor() > low + least);
             apart && f.thickness(&b, halves, low).is_some_and(|[t, _]| t > least)
         };
@@ -628,11 +626,11 @@ fn rounds(
         if (foot - high).abs() <= least {
             return Err(BetweenError::Grazes {
                 ask: asks[0],
-                at: gap.middle(over.feet[i].x, foot),
+                at: gap.middle(one(&over.feet, i).x, foot),
             });
         }
         *cut = foot > high;
-        let flank = gap.flanks[i];
+        let flank = *one(&gap.flanks, i);
         if flank.at(foot) <= least {
             let tip = flank.radius / flank.fall;
             return Err(BetweenError::PastTip {
@@ -709,7 +707,7 @@ pub(super) fn fill(
         gap.over(body, wall_b, &tracks, 1),
     ];
     let [read_a, read_b] = &reads;
-    let levels = gap.levels([read_a, read_b], &tracks, zone)?;
+    let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
     let rounds = rounds(&gap, sizes, &asked, levels, zone)?;
     let halves = match (&rounds, asked.halves) {
         (Rounds::Two(_), halves) => halves?.to_vec(),
@@ -735,7 +733,8 @@ pub(super) fn fill(
     let before = budget.used();
     let away = |i: usize| {
         let x = gap.seat.x * -gap.axis(i).1;
-        walls[i].round.seamed(x).ok_or(BetweenError::Definition)
+        let wall = &one(&walls, i).round;
+        wall.seamed(x).ok_or(BetweenError::Definition)
     };
     let mut shop = Shop {
         seat: &gap.seat,
@@ -768,15 +767,15 @@ pub(super) fn fill(
         let on = |i: usize| {
             let contact = gap
                 .strip(&tracks, i, levels[0])
-                .map(|s| s.contacts[half] - s.centre);
+                .map(|s| *one(&s.contacts, half) - s.centre);
             let angle = contact.map_or(0.0, |d| fmath::atan2(d.y, d.x));
-            let face = reads[i]
+            let face = one(&reads, i)
                 .rims
                 .iter()
                 .rev()
                 .find(|r| r.height <= levels[0] + zone && r.covers(angle))
                 .map(|r| r.face);
-            face.or_else(|| walls[i].faces.first().copied())
+            face.or_else(|| one(&walls, i).faces.first().copied())
                 .ok_or(BetweenError::NoFaces)
         };
         out.push(MadeBetween {

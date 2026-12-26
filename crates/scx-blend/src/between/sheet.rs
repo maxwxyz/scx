@@ -29,9 +29,9 @@ use scx_surface::{
     BlendSurface, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
 };
 
-use super::BetweenError;
 use super::track::{Run, Track};
 use super::wall::Seat;
+use super::{BetweenError, one};
 use crate::insert::use_bound;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, fronted_region};
 
@@ -74,7 +74,7 @@ impl Rounds {
     /// The parameter, along the run of `half`, at which its rail on side `i` stands at `z`.
     fn rail_at(&self, half: usize, i: usize, z: f64) -> Option<f64> {
         let (track, run) = self.of(half);
-        let p = track.at_level(run, END[i.min(1)], z)?;
+        let p = track.at_level(run, *one(&END, i), z)?;
         Some(if run == Run::Over && half == 1 { -p } else { p })
     }
 
@@ -93,7 +93,7 @@ impl Rounds {
     /// Whether the filling ends on the upper plane at side `i`.
     pub(super) fn cut(&self, i: usize) -> bool {
         match self {
-            Self::One { cut, .. } => cut[i.min(1)],
+            Self::One { cut, .. } => *one(cut, i),
             Self::Two(_) => true,
         }
     }
@@ -206,29 +206,30 @@ pub(super) fn filling(
     let sheet_of = |half: usize| sheets.get(half).or_else(|| sheets.first());
     // the corners, by level, half and side
     let mut corners = [[[None; 2]; 2]; 2];
-    for (l, &z) in levels.iter().enumerate() {
-        for half in 0..2 {
-            for i in 0..2 {
+    for (l, (z, halves)) in levels.into_iter().zip(&mut corners).enumerate() {
+        for (half, sides) in halves.iter_mut().enumerate() {
+            for (i, (s, corner)) in END.into_iter().zip(sides).enumerate() {
                 if l == 0 || rounds.cut(i) {
-                    let at = rounds.level_point(half, END[i], z).ok_or_else(lost)?;
-                    corners[l][half][i] = Some(parts.point(shop.at(at)));
+                    let at = rounds.level_point(half, s, z).ok_or_else(lost)?;
+                    *corner = Some(parts.point(shop.at(at)));
                 }
             }
         }
     }
-    let corner = |l: usize, half: usize, i: usize| corners[l][half][i].ok_or_else(lost);
+    let corner =
+        |l: usize, half: usize, i: usize| one(one(one(&corners, l), half), i).ok_or_else(lost);
     // the rails, side by side: `(edge, half)`
     let mut rails: [Vec<(usize, usize)>; 2] = [Vec::new(), Vec::new()];
     for (i, out) in rails.iter_mut().enumerate() {
         let mut add = |half: usize, from: (f64, usize), to: (f64, usize)| {
-            let curve = &sheet_of(half).ok_or_else(lost)?.rails[i].0;
+            let (curve, _) = one(&sheet_of(half).ok_or_else(lost)?.rails, i);
             let over = Extent1d::new(from.0, to.0).ok_or_else(lost)?;
             let edge = parts.edge(curve.clone(), over, [from.1, to.1]);
             out.push((edge, half));
             Ok::<(), BetweenError>(())
         };
         let at = |half: usize, l: usize| -> Result<(f64, usize), BetweenError> {
-            let p = rounds.rail_at(half, i, levels[l]).ok_or_else(lost)?;
+            let p = rounds.rail_at(half, i, *one(&levels, l)).ok_or_else(lost)?;
             Ok((p, corner(l, half, i)?))
         };
         match rounds {
@@ -245,38 +246,37 @@ pub(super) fn filling(
     }
     // the walls' circles at both levels
     let mut arcs = [[None; 2]; 2];
-    for l in 0..2 {
-        for i in 0..2 {
+    for (l, (z, sides)) in levels.into_iter().zip(&mut arcs).enumerate() {
+        for (i, (s, arc)) in END.into_iter().zip(sides).enumerate() {
             if l == 0 || rounds.cut(i) {
-                let feet = [0, 1].map(|half| rounds.level_point(half, END[i], levels[l]));
+                let feet = [0, 1].map(|half| rounds.level_point(half, s, z));
                 let [Some(front), Some(behind)] = feet else {
                     return Err(lost());
                 };
                 let (curve, over) =
-                    circle(shop, rounds, (i, levels[l]), [front, behind]).ok_or_else(lost)?;
+                    circle(shop, rounds, (i, z), [front, behind]).ok_or_else(lost)?;
                 // counter-clockwise about the axes, A's runs from behind to in front
-                let ends = if i == 0 { [1, 0] } else { [0, 1] };
-                let ends = [corner(l, ends[0], i)?, corner(l, ends[1], i)?];
-                arcs[l][i] = Some(parts.edge(curve, over, ends));
+                let [from, to] = if i == 0 { [1, 0] } else { [0, 1] };
+                let ends = [corner(l, from, i)?, corner(l, to, i)?];
+                *arc = Some(parts.edge(curve, over, ends));
             }
         }
     }
-    let arc = |l: usize, i: usize| arcs[l][i].ok_or_else(lost);
+    let arc = |l: usize, i: usize| one(one(&arcs, l), i).ok_or_else(lost);
     // the rounds' curves on the planes: `(edge, half)`
     let mut low = Vec::with_capacity(2);
     let mut high = Vec::with_capacity(2);
     let unit = Extent1d::new(0.0, 1.0).ok_or_else(lost)?;
     for half in 0..2 {
-        for (l, out) in [&mut low, &mut high].into_iter().enumerate() {
+        for (l, (z, out)) in levels.into_iter().zip([&mut low, &mut high]).enumerate() {
             if l == 1 && matches!(rounds, Rounds::One { .. }) {
                 continue;
             }
             let across = |t: f64| {
-                let p = rounds.level_point(half, 1.0 - 2.0 * t, levels[l])?;
+                let p = rounds.level_point(half, 1.0 - 2.0 * t, z)?;
                 Some(shop.at(p))
             };
-            let [Some(a), Some(b)] = [0, 1].map(|i| along_wall(shop, rounds, (half, i), levels[l]))
-            else {
+            let [Some(a), Some(b)] = [0, 1].map(|i| along_wall(shop, rounds, (half, i), z)) else {
                 return Err(lost());
             };
             let curve = through(&across, unit, shop.fine(), [a, b])?;
@@ -286,19 +286,19 @@ pub(super) fn filling(
     }
     if let Rounds::One { track, .. } = rounds {
         // each from behind to in front, along the wall it keeps to
+        let [_, z] = levels;
         for i in (0..2).filter(|&i| rounds.cut(i)) {
-            let end = rounds.rail_at(0, i, levels[1]).ok_or_else(lost)?;
+            let end = rounds.rail_at(0, i, z).ok_or_else(lost)?;
             let over = Extent1d::new(-end, end).ok_or_else(lost)?;
             let along = |p: f64| {
                 let s = if p.abs() >= end {
-                    END[i]
+                    *one(&END, i)
                 } else {
-                    track.arc_at_level(p, i, levels[1])?
+                    track.arc_at_level(p, i, z)?
                 };
                 Some(shop.at(track.station(Run::Over, p)?.on_arc(s)))
             };
-            let [Some(a), Some(b)] =
-                [1, 0].map(|half| along_wall(shop, rounds, (half, i), levels[1]))
+            let [Some(a), Some(b)] = [1, 0].map(|half| along_wall(shop, rounds, (half, i), z))
             else {
                 return Err(lost());
             };
@@ -315,13 +315,17 @@ pub(super) fn filling(
     for (half, sheet) in sheets.iter().enumerate() {
         let one = matches!(rounds, Rounds::One { .. });
         let pick = |v: &[(usize, usize)]| if one { all(v) } else { only(v, half) };
-        let edges = [pick(&low), pick(&rails[0]), pick(&high), pick(&rails[1])].concat();
-        let on_rail = |e: usize| (0..2).find(|&i| rails[i].iter().any(|r| r.0 == e));
+        let [rail_a, rail_b] = &rails;
+        let edges = [pick(&low), pick(rail_a), pick(&high), pick(rail_b)].concat();
+        let on_rail = |e: usize| {
+            let mut sides = rails.iter().zip(&sheet.rails);
+            sides.find(|(r, _)| r.iter().any(|r| r.0 == e))
+        };
         let ring = parts.ring(&edges).ok_or_else(lost)?;
         let mut uses = Vec::with_capacity(ring.len());
         for (edge, sense) in ring {
             let (pcurve, bound) = match on_rail(edge) {
-                Some(i) => (row(sheet.rails[i].1).ok_or_else(lost)?, sheet.bound),
+                Some((_, (_, v))) => (row(*v).ok_or_else(lost)?, sheet.bound),
                 None => shop.pcurve(&parts, edge, &sheet.surface)?,
             };
             uses.push(parts.lies(edge, sense, pcurve, bound)?);
@@ -333,31 +337,32 @@ pub(super) fn filling(
         parts.fronts.push(sheet.front);
     }
     // the walls: the filling is outside them
-    for i in 0..2 {
-        let surface = shop.walls[i].clone();
+    for (i, (surface, rails)) in shop.walls.iter().zip(&rails).enumerate() {
         let mut edges = vec![arc(0, i)?];
-        edges.extend(all(&rails[i]));
+        edges.extend(all(rails));
         if rounds.cut(i) {
             edges.push(arc(1, i)?);
         }
         let ring = parts.ring(&edges).ok_or_else(lost)?;
         let mut uses = Vec::with_capacity(ring.len());
         for (edge, sense) in ring {
-            let on_rail = rails[i].iter().find(|r| r.0 == edge);
-            uses.push(match on_rail.and_then(|r| sheet_of(r.1)) {
-                None => RegionUse {
+            let on_rail = rails.iter().any(|r| r.0 == edge);
+            uses.push(if on_rail {
+                let (pcurve, bound) = shop.pcurve(&parts, edge, surface)?;
+                parts.lies(edge, sense, pcurve, bound)?
+            } else {
+                RegionUse {
                     edge,
                     sense,
                     pcurve: None,
                     bound: None,
-                },
-                Some(_) => {
-                    let (pcurve, bound) = shop.pcurve(&parts, edge, &surface)?;
-                    parts.lies(edge, sense, pcurve, bound)?
                 }
             });
         }
-        parts.faces.push(RegionFace { surface, uses });
+        parts.faces.push(RegionFace {
+            surface: surface.clone(),
+            uses,
+        });
         parts.fronts.push(Sense::Reversed);
     }
     // the planes, each facing out of the filling
@@ -374,7 +379,7 @@ pub(super) fn filling(
     }
     for (l, edges) in &flats {
         let z = if *l == 0 { -shop.seat.z } else { shop.seat.z };
-        let origin = shop.at(Vec3::new(0.0, 0.0, levels[*l]));
+        let origin = shop.at(Vec3::new(0.0, 0.0, *one(&levels, *l)));
         let frame = Frame::new(origin, z, shop.seat.x).ok_or_else(lost)?;
         let uses = parts.ring(edges).ok_or_else(lost)?;
         parts.faces.push(RegionFace {
@@ -570,7 +575,7 @@ fn circle(
 /// The direction along the circle of side `i`'s wall at the height `z`, where the round of
 /// `half` leaves it: the round touches the wall, so its own curve at that height starts so.
 fn along_wall(shop: &Shop<'_>, rounds: &Rounds, (half, i): (usize, usize), z: f64) -> Option<Vec3> {
-    let foot = rounds.level_point(half, END[i], z)?;
+    let foot = rounds.level_point(half, *one(&END, i), z)?;
     let apart = rounds.of(half).0.apart;
     let out = Vec2::new(foot.x - if i == 0 { 0.0 } else { apart }, foot.y).normalized()?;
     Some(shop.seat.y * out.x - shop.seat.x * out.y)
@@ -673,12 +678,11 @@ fn sheet(
     let ends = [first.ok_or_else(lost)?, last.ok_or_else(lost)?];
     let spine = fitted(&centre, over, shop.fine(), Some(ends)).ok_or_else(lost)?;
     let mut supports = Vec::with_capacity(2);
-    for i in 0..2 {
-        let surface = shop.walls[i].clone();
-        let contact = |p: f64| on_wall(&surface, shop.at(stations(p)?.feet[i]));
+    for (i, surface) in shop.walls.iter().enumerate() {
+        let contact = |p: f64| on_wall(surface, shop.at(*one(&stations(p)?.feet, i)));
         let rail = fitted(&contact, over, shop.fine(), None).ok_or_else(lost)?;
         let rail = Curve2::Nurbs(Arc::new(rail));
-        supports.push(Support::new(Arc::new(surface), Side::Front, rail));
+        supports.push(Support::new(Arc::new(surface.clone()), Side::Front, rail));
     }
     let supports: [Support; 2] = supports.try_into().map_err(|_| lost())?;
     let blend = Blend::new(

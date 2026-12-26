@@ -26,6 +26,7 @@ use scx_brep::op::Outcome;
 use scx_brep::{Brep, Document, FaceId, Located};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -50,7 +51,7 @@ struct Pair {
 fn gauss(n: usize) -> Vec<[f64; 2]> {
     (0..n)
         .map(|i| {
-            let mut x = scx_num::fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
+            let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
             let mut d = 1.0;
             for _ in 0..100 {
                 let (mut p, mut q) = (1.0, 0.0);
@@ -145,7 +146,7 @@ impl Pair {
         // how far the filling reaches in front of the walls and of the plane
         let deep = |x: f64| {
             let wall = [x, self.apart - x].into_iter().enumerate();
-            let wall = wall.map(|(i, d)| (self.at(i, z).powi(2) - d * d).max(0.0).sqrt());
+            let wall = wall.map(|(i, d)| (self.at(i, z) * self.at(i, z) - d * d).max(0.0).sqrt());
             self.edge(r, x, z) - wall.fold(0.0, f64::max)
         };
         // the contacts' places along x, and where the walls end
@@ -258,14 +259,14 @@ impl Pair {
         [0, 1].map(|i| {
             let axis = [0.0, self.apart][i];
             let on = |p: Point3| {
-                let r = (p.x - axis).hypot(p.y);
+                let r = fmath::hypot(p.x - axis, p.y);
                 p.z >= -1e-9 && (r - self.at(i, p.z)).abs() < 1e-6
             };
             let found: Vec<FaceId> = b
                 .faces()
                 .filter(|f| matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)))
                 .filter(|f| f.uses().all(|u| on(u.edge().start().point())))
-                .map(|f| f.id())
+                .map(scx_brep::Face::id)
                 .collect();
             assert!(!found.is_empty(), "wall {i} of {self:?}");
             found
@@ -279,7 +280,7 @@ fn frustum(base: [f64; 3], radii: [f64; 2], height: f64, seam: f64) -> Brep {
     let frame = Frame::new(
         p3(base[0], base[1], base[2]),
         Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(scx_num::fmath::cos(turn), scx_num::fmath::sin(turn), 0.0),
+        Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
     )
     .unwrap();
     with_cx(|cx| scx_make::cone(&frame, radii.map(mm), mm(height), cx))
@@ -457,7 +458,7 @@ fn straight_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
         let (p, q) = (a + r, b + r);
         let x = (p * p - q * q + d * d) / (2.0 * d);
         let y = (p * p - x * x).sqrt();
-        let (at_a, at_b) = (y.atan2(x), y.atan2(d - x));
+        let (at_a, at_b) = (fmath::atan2(y, x), fmath::atan2(y, d - x));
         d * y / 2.0 - (a * a * at_a + b * b * at_b + r * r * (PI - at_a - at_b)) / 2.0
     };
     half(balls[0]) + half(balls[1])
@@ -692,7 +693,7 @@ fn a_hole_a_pin_and_a_short_plate_are_named() {
     let BetweenError::InTheWay { face } = e else {
         panic!("{e:?}");
     };
-    let on_pin = |p: Point3| (p.x - 30.0).hypot(p.y - 1.0) < 1.5 + 1e-6;
+    let on_pin = |p: Point3| fmath::hypot(p.x - 30.0, p.y - 1.0) < 1.5 + 1e-6;
     let mut uses = pin.face(face).unwrap().uses();
     assert!(uses.all(|u| on_pin(u.edge().start().point())));
 }
@@ -739,7 +740,7 @@ fn two_gaps_in_one_call() {
             Surface::Cone(c) => (c.frame().origin().x - x).abs() < 1e-9,
             _ => false,
         };
-        b.faces().filter(at).map(|f| f.id()).collect()
+        b.faces().filter(at).map(scx_brep::Face::id).collect()
     };
     let [p, q, s] = [0.0, 60.0, 120.0].map(wall);
     let asks = [
@@ -758,8 +759,8 @@ fn two_gaps_in_one_call() {
 /// filling and both walls at the height `z`, by the angle the face makes with the plane there.
 fn rim_volume(pair: &Pair, r: f64, z: f64, size: f64) -> f64 {
     let section = |out_of_plane: f64| {
-        let half = 0.5 * (PI / 2.0 + scx_num::fmath::asin(out_of_plane));
-        size * size * (1.0 / scx_num::fmath::tan(half) - (PI / 2.0 - half))
+        let half = 0.5 * (PI / 2.0 + fmath::asin(out_of_plane));
+        size * size * (1.0 / fmath::tan(half) - (PI / 2.0 - half))
     };
     let mut sum = 0.0;
     let mut feet = [0.0; 2];
@@ -769,7 +770,7 @@ fn rim_volume(pair: &Pair, r: f64, z: f64, size: f64) -> f64 {
         let axis = [0.0, pair.apart][i];
         let inward = if i == 0 { x } else { axis - x };
         // the wall's own arc, away from the gap
-        let turn = 2.0 * (PI - y2.sqrt().atan2(inward));
+        let turn = 2.0 * (PI - fmath::atan2(y2.sqrt(), inward));
         *foot = axis + (x - axis) * pair.at(i, z) / pair.reach(i, r, h);
         let fall = pair.fall[i];
         sum += turn * pair.at(i, z) * section(fall / (1.0 + fall * fall).sqrt());
@@ -785,7 +786,7 @@ fn rim_volume(pair: &Pair, r: f64, z: f64, size: f64) -> f64 {
         let along = slope([x - step, z], [x + step, z]);
         let up = slope([x, z - step], [x, z + step]);
         let level = (1.0 + along * along).sqrt();
-        sum += 2.0 * dx * level * section(-up / level.hypot(up));
+        sum += 2.0 * dx * level * section(-up / fmath::hypot(level, up));
     }
     sum
 }
@@ -822,7 +823,7 @@ fn what_is_not_built_is_named() {
     let sides = pair.sides(&b);
     let two = |r: f64| run(&b, &[ask(&sides, r)]);
     let ridge = |e: &BetweenError| match e {
-        BetweenError::Ridge { ask: 0, at, fits } => (*at, fits.map(|r| r.mm())),
+        BetweenError::Ridge { ask: 0, at, fits } => (*at, fits.map(scx_num::units::Length::mm)),
         e => panic!("{e:?}"),
     };
     let e = refused(&b, &[ask(&sides, 8.0)]);
@@ -877,7 +878,7 @@ fn what_is_not_built_is_named() {
     let bores: Vec<FaceId> = b
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cone(_)))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     let e = refused(&b, &[ask(&[vec![bores[0]], vec![bores[1]]], 40.0)]);
     assert!(matches!(e, BetweenError::Wall { .. }), "{e:?}");

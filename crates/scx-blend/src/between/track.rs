@@ -505,6 +505,8 @@ fn lowest_of(f: impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::fmath;
+
     use super::{Flank, Run, Track};
 
     /// Walls of radius 25 at the plate that taper to 10 over a height of 30, 60 apart.
@@ -556,7 +558,7 @@ mod tests {
         ] {
             let s = t.station(run, p).expect("a ball");
             for (i, (foot, axis)) in s.feet.iter().zip([0.0, 50.0]).enumerate() {
-                let from = (foot.x - axis).hypot(foot.y);
+                let from = fmath::hypot(foot.x - axis, foot.y);
                 let flank = t.flanks[i];
                 assert!((from - flank.at(foot.z)).abs() < 1e-10, "{run:?} {p}");
                 assert!(((s.centre - *foot).length() - 11.0).abs() < 1e-10);

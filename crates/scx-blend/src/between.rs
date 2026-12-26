@@ -83,6 +83,12 @@ use wall::{End, Level, Reach, Seat, Strip, Wall};
 /// the height they run over: [`crate::radius_supported`]'s.
 const LEAST_ZONES: f64 = 8.0;
 
+/// The one of `pair` for side A, in front or below (0), or for side B, behind or above.
+fn one<T>(pair: &[T; 2], i: usize) -> &T {
+    let [a, b] = pair;
+    if i == 0 { a } else { b }
+}
+
 /// Faces to round between, with one size and section (module docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BetweenAsk {
