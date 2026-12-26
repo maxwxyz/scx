@@ -2647,6 +2647,40 @@ mod tests {
         }
     }
 
+    /// Two cuts that part at their joint and come back almost a whole turn on, on cylinders from
+    /// 0.01 to 1000 in radius: apart until their heights are a zone from each other again.
+    #[test]
+    fn two_oblique_cuts_stay_apart_for_most_of_a_turn() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for r in [0.01, 1., 1000.] {
+            let arcs = Arcs::turn(TAU * r);
+            for (way, sense) in [
+                (1., Sense::Forward),
+                (1., Sense::Reversed),
+                (-1., Sense::Forward),
+                (-1., Sense::Reversed),
+            ] {
+                // The gap is `r (cos 0.3 - cos(t + 0.3))`: none at 0, and none again 0.6 short of
+                // the whole turn, where it closes at `r sin 0.3` a radian.
+                let (s, c) = fmath::sin_cos(0.3);
+                let b = AngleWave2::new(arcs, 0., sense, 0., 2. * r, 0.).unwrap();
+                let a = AngleWave2::new(arcs, 0., Sense::Forward, r * c, (2. - c) * r, way * r * s)
+                    .unwrap();
+                let goes = |t| waves_join(&a, [way * t, 0.], &b, b.point(0.), 1., zone);
+                let back = TAU - 0.6;
+                let near = zone / (r * s);
+                assert!(goes(1.) && goes(4.), "{r} {way}");
+                // so close to the end the larger cylinders take more steps than are allowed, and
+                // go to the general check
+                assert!(r > 0.01 || goes(back - 1.1 * near), "{r} {way}");
+                assert!(!goes(back - 0.9 * near), "{r} {way}: within the zone");
+                assert!(!goes(back + 0.1), "{r} {way}: across");
+            }
+        }
+    }
+
     #[test]
     fn two_oblique_cuts_must_not_cross_again_after_the_joint() {
         use scx_curve::{AngleWave2, arcs::Arcs};

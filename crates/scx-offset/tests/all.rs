@@ -52,6 +52,7 @@ mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;
 mod kept_contact;
+mod leaned_sector;
 mod left_standing;
 mod loft_tube_offset;
 mod mid_surface;
