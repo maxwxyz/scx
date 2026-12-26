@@ -26,6 +26,9 @@
 //! Far from the origin a crossing may be told less nearly than a node may stand ([`Met::Rounded`]). It
 //! keeps how far it may be off along the chord ([`Crossed::part`]): the section is read only outside
 //! that, where its span is known, and not at all where another crossing or an end may be inside it.
+//! Where the section is shown to run along the line all over that part ([`runs_along`]), the crossing
+//! is no better located, but the section leaves the line by no more than a node may stand off, so it is
+//! read on the side sampled, as if the crossing were there.
 //!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
 //! (`Owed::ChamferAlong`).
@@ -929,7 +932,8 @@ pub(super) struct Crossed {
     /// Its parameters; none at a start on a pole.
     pub(super) at: Option<Point2>,
     /// How far along the chord to either side of `tau` it may be, as a part of the chord, where that is
-    /// more than [`WALKED`] ([`Met::Rounded`]); else none.
+    /// more than [`WALKED`] ([`Met::Rounded`]); else none, and none where the section runs along the
+    /// line all over that part ([`runs_along`]), so that the side it is read on does not matter.
     pub(super) part: f64,
 }
 
@@ -992,6 +996,7 @@ fn stretch(
                 // rounding, or nowhere (row PF8352)
                 match g.crossing(cut, (axis, k), [a, b], held, work) {
                     Some(Met::At(tau, at)) => crossed.push(Crossed::located(tau, Some(at))),
+                    // not located by this: it lets the side be the one sampled, all over the part
                     Some(Met::Near(tau, at, part) | Met::Rounded(tau, at, part))
                         if runs_along(g, cut, (axis, rate), held, part.min(step), work) =>
                     {
@@ -1116,8 +1121,22 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
         now = g.node(&now, now.0 - over, work)?;
     }
     let start = Crossed::located(0.0, (now.0 == 0.0).then_some(now.1));
-    // a line met at the start itself has no span behind it
-    if start.at.is_some() && out.len() > 1 && !apart(g, &cut, &out, start, work)? {
+    ended(g, &cut, out, start, work)
+}
+
+/// `out` with the section's `start` behind it, in place of a line met at the start itself, which has no
+/// span behind it. A start on a pole has no parameters to ask that by, but it is at 0 all the same: a
+/// last crossing known only to a part of the chord ([`Crossed::part`]) is held clear of it too. `None`
+/// as [`apart`].
+fn ended(
+    g: &Graph<'_>,
+    cut: &Cut,
+    mut out: Vec<Crossed>,
+    start: Crossed,
+    work: &mut Work<'_>,
+) -> Option<Vec<Crossed>> {
+    let asked = start.at.is_some() || out.last().is_some_and(|last| last.part > 0.0);
+    if asked && out.len() > 1 && !apart(g, cut, &out, start, work)? {
         out.pop();
     }
     out.push(start);
