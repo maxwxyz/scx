@@ -50,7 +50,9 @@
 //! validation is given so), a placement among construction geometry (every such list has its
 //! origin's), a plain `PRODUCT_DEFINITION_RELATIONSHIP` (a usage of several types names it too),
 //! and the links whose two ends are told or read by themselves.
+pub(crate) mod editions;
 mod kinds;
+pub(crate) mod subjects;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -63,7 +65,7 @@ use crate::external;
 use crate::pmi::{NOTE_PROPERTY, dimension_qualifiers, is_note, plane_lines, standard_documents};
 use crate::report::ImportWarning;
 use crate::tessellated;
-use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, NOT_AP242, POINTERS};
+use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
 
 /// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.
 pub const MAX_UNUSED: usize = 100;
@@ -607,11 +609,6 @@ impl<'a> Kinds<'a> {
         let none = HashSet::with_hasher(FixedState);
         let (held, _) = self.walk(items.map(|id| (id, true)), &none);
         held.into_keys().collect()
-    }
-
-    /// Whether AP242 has the entity `name`, in any of its editions.
-    pub(crate) fn is_of_ap242(&self, name: &str) -> bool {
-        self.table.contains_key(name) && !NOT_AP242.contains(&name)
     }
 
     /// From each of `starts` in turn, down what it holds: the records held, and the starts that

@@ -101,11 +101,12 @@ tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity fr
 crates/engine/src/tests/fixtures/rounded-cylinder-0.69.0.step (a synthetic part exported by
 SolidCraft 0.69.0). Copyright the SolidCraft contributors, MIT OR Apache-2.0.
 
-ap242_entity_names.txt is a list of names alone: the entities of the AP242 schemas, Editions 1 to 4,
-one a line, sorted. It has no attribute, rule or text of a schema. Put together by maxwxyz for
+src/unused/ap242_entities.txt is a list of names alone: the entities of the AP242 schemas, Editions 1
+to 4, one a line, sorted, with the first and the last edition that have it where these are not 1 and
+4. It has no attribute, rule or text of a schema. Put together by maxwxyz for
 scx#561; ISO's list of short names has 2,407 of them (crates/scx-p21/src/short_names.rs), the other
 ten are in Edition 1, 2 or 3 alone. Compared on 2026-12-26 with the four schemas that ISO and the
-MBx Interoperability Forum offer for download: the same 2,417. What short_names.rs says of the terms
+MBx Interoperability Forum offer for download: the same 2,417, in the same editions. What short_names.rs says of the terms
 of that list holds here too: nothing says that ISO has agreed to this use. The same names stand in
 crates/scx-step/src/unused/kinds.rs; the three files are to be changed together.
 

@@ -9,7 +9,7 @@
 //! the face and the records of the part that these name.
 //!
 //! The records are those of the file, unchanged and under their own entity ids
-//! ([`Nets::records`]). **Nothing here interprets them or checks them**: a net says which groups of
+//! ([`Nets::low_level`]). **Nothing here interprets them or checks them**: a net says which groups of
 //! the import report it is of ([`Net::what`]), not what it means or whether it still holds after
 //! the part has changed.
 //!
@@ -25,19 +25,20 @@
 //! representation that lists a free curve. Of records that hold one another in a ring there is
 //! one, the first that the report counts or else the first. So every record the report counts is
 //! in a net or in [`Nets::left_out`], and a net has no other within it. What several nets need, as
-//! a person that two requirements name, is in each of them and only once in [`Nets::records`].
+//! a person that two requirements name, is in each of them and only once in [`Nets::low_level`].
 //!
 //! **What a net does not say.** An anchor can name a record of a net that does not name it back:
 //! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
-//! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named`] has
-//! these. And a net can hold what a reader of this crate gives as well, as an attribute with a
+//! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named_by`]
+//! has these. And a net can hold what a reader of this crate gives as well, as an attribute with a
 //! value it reads and another it does not.
+//!
+//! An anchor is what the file's *read* took. A body or a mesh that [`import`](crate::import()) then
+//! could not build is an anchor all the same, and the caller has it among those not built.
 //!
 //! [`read`] is a call of its own, which reads the file again; an import that does not ask for the
 //! nets does nothing for them.
-mod about;
 mod anchors;
-mod editions;
 mod graph;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,25 +78,116 @@ impl Default for Limits {
     }
 }
 
-/// The unused records of a file ([`read`]).
-#[derive(Clone, Debug, Default, PartialEq)]
-#[non_exhaustive]
+/// The unused records of a file ([`read`]), kept apart from it: this holds its own copy of them
+/// and nothing else of the file but its header.
+///
+/// **What stays the same** over the versions of this crate is what these methods say: which nets
+/// there are, what each is of, and which anchors it ends at. [`Self::low_level`] gives the records
+/// themselves in the form of `scx-p21`, which can change with that crate.
+///
+/// **What this does not promise.** Written as a file, the records are no STEP model of their own:
+/// they name anchors that are not among them, and an entity id means something in the file it was
+/// read from alone. So whoever keeps a net has to keep what its anchors are with it. A net also
+/// does not say whether it still holds after the design has changed.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Nets {
-    /// The records of all nets, each once, as the file has them: under its header, in one DATA
-    /// section. They refer to the anchors, which are not among them, so this is no complete file.
-    /// Empty where there are no nets.
-    pub records: Exchange,
-    /// The anchors by their entity id, those of all nets and those in [`Self::named`].
-    pub anchors: BTreeMap<u64, Anchor>,
+    exchange: Exchange,
+    source: Source,
+    anchors: BTreeMap<u64, Anchor>,
+    given: Vec<Net>,
+    named: BTreeMap<u64, Vec<u64>>,
+    left_out: Vec<LeftOut>,
+    reported: usize,
+    bytes: usize,
+}
+
+impl Nets {
     /// The nets, in the order of their roots' ids.
-    pub nets: Vec<Net>,
-    /// By the entity id of a record of a net, the anchors that name it, ascending: the
-    /// representation of a part for a free curve, the layers for a drawn annotation. The records
-    /// do not say so themselves. Not told of a context, which every representation names, nor of
-    /// what a body or a mesh is made of.
-    pub named: BTreeMap<u64, Vec<u64>>,
-    /// The nets that are not given, in the same order. With [`Self::nets`] these are all.
-    pub left_out: Vec<LeftOut>,
+    pub fn iter(&self) -> core::slice::Iter<'_, Net> {
+        self.given.iter()
+    }
+
+    /// How many nets are given.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.given.len()
+    }
+
+    /// Whether no net is given. [`Self::left_out`] may still have some.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.given.is_empty()
+    }
+
+    /// The nets that are not given, in the same order. With [`Self::iter`] these are all.
+    #[must_use]
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
+    /// How many records the import report counts in all, as
+    /// [`ImportWarning::Unused`](crate::ImportWarning::Unused). Each is in a net or in one that is
+    /// left out.
+    #[must_use]
+    pub fn reported(&self) -> usize {
+        self.reported
+    }
+
+    /// How many records are held: those of all nets, each once.
+    #[must_use]
+    pub fn records(&self) -> usize {
+        self.exchange.len()
+    }
+
+    /// How many bytes these have, as [`Limits::bytes`] counts them.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// The anchor `#id`: of a net, or one that [`Self::named_by`] gives.
+    #[must_use]
+    pub fn anchor(&self, id: u64) -> Option<Anchor> {
+        self.anchors.get(&id).copied()
+    }
+
+    /// All anchors with their entity ids, ascending.
+    pub fn anchors(&self) -> impl Iterator<Item = (u64, Anchor)> + '_ {
+        self.anchors.iter().map(|(id, anchor)| (*id, *anchor))
+    }
+
+    /// The anchors that name the record `#id` of a net, ascending: the representation of a part
+    /// for a free curve, the layers for a drawn annotation. The record does not say so itself.
+    /// Not told of a context, which every representation names, nor of what a body or a mesh is
+    /// made of.
+    #[must_use]
+    pub fn named_by(&self, id: u64) -> &[u64] {
+        self.named.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What was particular about the file as a whole.
+    #[must_use]
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// The records as the file has them, under its header and in one DATA section. This is a view
+    /// of what is held, in the form of `scx-p21`, and no complete file
+    /// ([what this does not promise](Self)). The file's signatures are not with it: they are of
+    /// the whole file.
+    #[must_use]
+    pub fn low_level(&self) -> &Exchange {
+        &self.exchange
+    }
+}
+
+impl<'a> IntoIterator for &'a Nets {
+    type Item = &'a Net;
+    type IntoIter = core::slice::Iter<'a, Net>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 impl core::fmt::Display for Nets {
@@ -104,35 +196,85 @@ impl core::fmt::Display for Nets {
             f,
             "{} net(s) of unused records, {} record(s), as the file has them: neither interpreted \
              nor checked; {} net(s) left out",
-            self.nets.len(),
-            self.records.len(),
+            self.len(),
+            self.records(),
             self.left_out.len()
-        )
+        )?;
+        if self.source.ends_early {
+            f.write_str("; the file ends early, so a net may lack what came after")?;
+        }
+        Ok(())
     }
+}
+
+/// What a reader of [`Nets`] has to know of the file they are from ([`Nets::source`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Source {
+    /// The file ended before its end, and only the records it holds whole were read
+    /// ([`Exchange::ends_early`]). What a net is missing ([`Net::missing`]) may have stood there,
+    /// and so may a record that would have said more about it.
+    pub ends_early: bool,
+    /// It has an ANCHOR section, which names records for other files. Its text is not read and
+    /// not held here; [`Exchange::anchor`] has it.
+    pub anchor_section: bool,
+    /// It has a REFERENCE section: a record a net is missing can be one that this takes from
+    /// another file. Its text is not read and not held here; [`Exchange::reference`] has it.
+    pub reference_section: bool,
 }
 
 /// An unused record with all it needs ([module documentation](self)).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Net {
+    root: u64,
+    what: Vec<Arc<str>>,
+    records: Vec<u64>,
+    anchors: Vec<u64>,
+    missing: Vec<u64>,
+    edition: Option<Ap242Edition>,
+}
+
+impl Net {
     /// The record that nothing else in the net has to be there for (entity id).
-    pub root: u64,
+    #[must_use]
+    pub fn root(&self) -> u64 {
+        self.root
+    }
+
     /// What it is, in the words of [`ImportWarning::Unused`](crate::ImportWarning::Unused): the
     /// root's group first, then those of the other records the report counts, in its order.
-    pub what: Vec<Arc<str>>,
-    /// Its records (entity ids, ascending), the root among them: each is in [`Nets::records`].
-    pub records: Vec<u64>,
-    /// Its anchors (entity ids, ascending): each is in [`Nets::anchors`]. Without one of them the
+    pub fn what(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.what.iter().map(|w| &**w)
+    }
+
+    /// Its records (entity ids, ascending), the root among them: [`Nets::low_level`] has each.
+    #[must_use]
+    pub fn records(&self) -> &[u64] {
+        &self.records
+    }
+
+    /// Its anchors (entity ids, ascending): [`Nets::anchor`] tells each. Without one of them the
     /// net does not hold together.
-    pub anchors: Vec<u64>,
+    #[must_use]
+    pub fn anchors(&self) -> &[u64] {
+        &self.anchors
+    }
+
     /// The records it names that the file does not have (entity ids, ascending). It was already
-    /// incomplete in the file.
-    pub missing: Vec<u64>,
+    /// incomplete in the file, unless [`Nets::source`] says why.
+    #[must_use]
+    pub fn missing(&self) -> &[u64] {
+        &self.missing
+    }
+
     /// The lowest edition of AP242 that has the entity type of every one of its records; `None`
     /// where none has all: a type of another schema or of the sender's own, or one that was taken
     /// out before another came. Whether each attribute allows its value in that edition is not
     /// looked at.
-    pub edition: Option<Ap242Edition>,
+    #[must_use]
+    pub fn edition(&self) -> Option<Ap242Edition> {
+        self.edition
+    }
 }
 
 /// A net that is not given.
@@ -231,32 +373,49 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, 
     let mut kinds = Kinds::new(ex, &whole.taken);
     let used = kinds.used();
     let unused = kinds.unused(&used);
+    let mut out = Nets {
+        exchange: Exchange {
+            header: ex.header.clone(),
+            ..Exchange::default()
+        },
+        source: Source {
+            ends_early: ex.ends_early.is_some(),
+            anchor_section: ex.anchor.is_some(),
+            reference_section: ex.reference.is_some(),
+        },
+        anchors: BTreeMap::new(),
+        given: Vec::new(),
+        named: BTreeMap::new(),
+        left_out: Vec::new(),
+        reported: 0,
+        bytes: 0,
+    };
     if unused.is_empty() {
-        return Ok(Nets::default());
+        return Ok(out);
     }
     let anchors = anchors::of(ex, &whole);
     let graph = Graph::new(ex, &mut kinds, &whole, unused, &used, anchors);
+    out.reported = graph.counted();
     let mut room = Room::new(limits);
-    let mut out = Nets::default();
     for root in graph.roots() {
         match graph.net(root, &mut room) {
-            Ok(net) => out.nets.push(net),
+            Ok(net) => out.given.push(net),
             Err(over) => out.left_out.push(LeftOut {
                 root: graph.id(root),
                 over,
             }),
         }
     }
+    out.bytes = room.bytes_given(limits);
     out.named = graph.named(&room);
-    let anchors = out.nets.iter().flat_map(|n| &n.anchors);
+    let anchors = out.given.iter().flat_map(|n| &n.anchors);
     let anchors = anchors.chain(out.named.values().flatten()).copied();
     let anchors: BTreeSet<u64> = anchors.collect();
     let anchors = anchors
         .into_iter()
         .filter_map(|id| Some((id, graph.anchor(id)?)));
     out.anchors = anchors.collect();
-    out.records.header = ex.header.clone();
     let (records, _) = DataSection::new(None, graph.given(&room));
-    out.records.sections = vec![records].into();
+    out.exchange.sections = vec![records].into();
     Ok(out)
 }

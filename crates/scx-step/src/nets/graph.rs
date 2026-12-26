@@ -14,11 +14,12 @@ use scx_num::hash::FixedState;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, Instance, Param};
 
-use super::about::Links;
 use super::anchors::item;
-use super::{Anchor, Limit, Limits, Net, editions};
+use super::{Anchor, Limit, Limits, Net};
 use crate::pmi::FileItem;
 use crate::read::Whole;
+use crate::unused::editions::Editions;
+use crate::unused::subjects::Links;
 use crate::unused::{Group, Kinds, refs};
 
 /// How the import reports a record.
@@ -31,7 +32,7 @@ struct Reported {
 }
 
 pub(super) struct Graph<'a> {
-    kinds: &'a Kinds<'a>,
+    editions: Editions,
     records: Vec<(u64, &'a Instance)>,
     /// The unused records, by number.
     reported: HashMap<u32, Reported, FixedState>,
@@ -48,11 +49,11 @@ pub(super) struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
-    pub(super) fn new<'b: 'a>(
+    pub(super) fn new(
         ex: &'a Exchange,
-        kinds: &'a mut Kinds<'b>,
+        kinds: &mut Kinds<'a>,
         whole: &Whole,
-        unused: Vec<(u64, Group<'b>)>,
+        unused: Vec<(u64, Group<'a>)>,
         used: &HashSet<u64, FixedState>,
         mut anchors: BTreeMap<u64, Anchor>,
     ) -> Self {
@@ -61,7 +62,7 @@ impl<'a> Graph<'a> {
         let bodies = read.bodies.iter().chain(&read.layers).map(|b| b.entity);
         let items = kinds.made_of(bodies).into_iter();
         let mut graph = Self {
-            kinds,
+            editions: Editions::new(),
             records: ex.in_id_order().iter().collect(),
             reported: HashMap::with_hasher(FixedState),
             groups: Vec::new(),
@@ -127,6 +128,11 @@ impl<'a> Graph<'a> {
                 self.links.entry(at).or_default().push(link);
             }
         }
+    }
+
+    /// How many records the import report counts.
+    pub(super) fn counted(&self) -> usize {
+        self.reported.values().filter(|r| r.counted).count()
     }
 
     fn number(&self, id: u64) -> Option<u32> {
@@ -347,9 +353,7 @@ impl<'a> Graph<'a> {
             look.values += 1;
             look.bytes += r.name.len();
             look.context |= r.name.ends_with("_CONTEXT");
-            let of = self.kinds.is_of_ap242(&r.name);
-            let of = of.then(|| editions::of(&r.name));
-            let both = look.editions.zip(of);
+            let both = look.editions.zip(self.editions.of(&r.name));
             look.editions = both.map(|(a, b)| (a.0.max(b.0), a.1.min(b.1)));
             open.extend(&r.params);
             while let Some(p) = open.pop() {
@@ -483,6 +487,11 @@ impl Room {
             looks: HashMap::with_hasher(FixedState),
             given: HashSet::with_hasher(FixedState),
         }
+    }
+
+    /// The bytes of what was given out of `limits`.
+    pub(super) fn bytes_given(&self, limits: &Limits) -> usize {
+        limits.bytes.saturating_sub(self.bytes)
     }
 }
 

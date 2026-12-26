@@ -3,9 +3,9 @@
 //!
 //! A link names the record it says something of, and that record does not name the link: the
 //! approval's date names the approval, the usage of a face names the shape aspect. So a net that
-//! has the approval or the aspect has to be told of the link ([`about`]).
+//! has the approval or the aspect has to be told of the link ([`Links::about`]).
 //!
-//! [`ABOUT`] has the kinds whose one attribute, or two, says so: the `items` of an assignment, the
+//! [`SUBJECTS`] has the kinds whose one attribute, or two, says so: the `items` of an assignment, the
 //! `definition` of a property or of a usage of an item, what has the name, the role or the style,
 //! and the first (`relating`) end of a relationship, with the attributes in the order of the
 //! schema. The association of a drawn callout with the tolerance or the aspect it shows is of the
@@ -31,13 +31,13 @@ struct Place {
 }
 
 /// The kinds that link, and where each names what it is about.
-pub(super) struct Links(HashMap<&'static str, &'static Place, FixedState>);
+pub(crate) struct Links(HashMap<&'static str, &'static Place, FixedState>);
 
 impl Links {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut links = HashMap::with_hasher(FixedState);
         links.extend(
-            ABOUT
+            SUBJECTS
                 .iter()
                 .flat_map(|p| p.kinds.iter().map(move |k| (*k, p))),
         );
@@ -45,7 +45,7 @@ impl Links {
     }
 
     /// The parameters of `e` that name what it is about: none where it is no link.
-    pub(super) fn about<'e>(&self, e: &'e Instance) -> impl Iterator<Item = &'e Param> {
+    pub(crate) fn about<'e>(&self, e: &'e Instance) -> impl Iterator<Item = &'e Param> {
         let complex = e.is_complex();
         e.records().iter().flat_map(move |r| {
             let place = self.0.get(r.name.as_str());
@@ -55,7 +55,7 @@ impl Links {
     }
 }
 
-const ABOUT: &[Place] = &[
+const SUBJECTS: &[Place] = &[
     // The two halves of a relation that is a record of its own: a REQUIREMENT_ASSIGNMENT has the
     // requirement in one, and what it is assigned to in the other.
     Place {
@@ -80,6 +80,7 @@ const ABOUT: &[Place] = &[
         own: &[],
         kinds: &[
             "KINEMATIC_PROPERTY_DEFINITION_REPRESENTATION",
+            "MATERIAL_PROPERTY_REPRESENTATION",
             "SHAPE_DEFINITION_REPRESENTATION",
         ],
     },
@@ -96,7 +97,13 @@ const ABOUT: &[Place] = &[
     Place {
         all: &[1],
         own: &[],
-        kinds: &["COLLECTION_ASSIGNMENT"],
+        kinds: &[
+            "COLLECTION_ASSIGNMENT",
+            "HASH_BASED_V5_UUID_ATTRIBUTE",
+            "UUID_ATTRIBUTE_WITH_APPROXIMATE_LOCATION",
+            "V4_UUID_ATTRIBUTE",
+            "V5_UUID_ATTRIBUTE",
+        ],
     },
     Place {
         all: &[1],
@@ -113,6 +120,9 @@ const ABOUT: &[Place] = &[
             "APPLIED_GROUP_ASSIGNMENT",
             "APPLIED_INEFFECTIVITY_ASSIGNMENT",
             "APPLIED_NAME_ASSIGNMENT",
+            "APPLIED_POSITION_IN_ORGANIZATION_ASSIGNMENT_GROUP_ASSIGNMENT",
+            "APPLIED_POSITION_IN_ORGANIZATION_GROUP_ASSIGNMENT",
+            "APPLIED_PROJECT_GROUP_NAME_ASSIGNMENT",
             "APPLIED_SECURITY_CLASSIFICATION_ASSIGNMENT",
             "BREAKDOWN_ELEMENT_GROUP_ASSIGNMENT",
             "CC_DESIGN_APPROVAL",
@@ -137,6 +147,8 @@ const ABOUT: &[Place] = &[
             "AGGREGATE_ID_ATTRIBUTE",
             "APPROVAL_DATE_TIME",
             "APPROVAL_PERSON_ORGANIZATION",
+            "CONTEXT_DEPENDENT_ACTION_METHOD_RELATIONSHIP",
+            "CONTEXT_DEPENDENT_ACTION_RELATIONSHIP",
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
             "DATA_QUALITY_DEFINITION_RELATIONSHIP",
             "DATA_QUALITY_DEFINITION_REPRESENTATION_RELATIONSHIP",
@@ -147,8 +159,6 @@ const ABOUT: &[Place] = &[
             "PRODUCT_DATA_AND_DATA_QUALITY_RELATIONSHIP",
             "ROLE_ASSOCIATION",
             "UUID_ATTRIBUTE",
-            "V4_UUID_ATTRIBUTE",
-            "V5_UUID_ATTRIBUTE",
         ],
     },
     Place {
@@ -169,15 +179,16 @@ const ABOUT: &[Place] = &[
             "CHARACTERISTIC_DATA_COLUMN_HEADER_LINK",
             "CHARACTERIZED_CHAIN_BASED_ITEM_WITHIN_REPRESENTATION",
             "COMPONENT_FEATURE_RELATIONSHIP",
+            "CONCEPT_FEATURE_RELATIONSHIP_WITH_CONDITION",
             "CONFIGURATION_ITEM_HIERARCHICAL_RELATIONSHIP",
             "CONNECTIVITY_DEFINITION_ITEM_RELATIONSHIP",
             "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
             "CONTACT_FEATURE_DEFINITION_FIT_RELATIONSHIP",
             "CONTACT_FEATURE_FIT_RELATIONSHIP",
-            "CONTEXT_DEPENDENT_ACTION_RELATIONSHIP",
             "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM",
             "DEFAULT_MODEL_GEOMETRIC_VIEW",
             "DEFINITIONAL_REPRESENTATION_RELATIONSHIP",
+            "DEFINITIONAL_REPRESENTATION_RELATIONSHIP_WITH_SAME_CONTEXT",
             "DIMENSION_CALLOUT_COMPONENT_RELATIONSHIP",
             "DIMENSION_CALLOUT_RELATIONSHIP",
             "DIMENSION_CURVE_TERMINATOR_TO_PROJECTION_CURVE_ASSOCIATIVITY",
@@ -202,10 +213,12 @@ const ABOUT: &[Place] = &[
             "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP",
             "MODEL_GEOMETRIC_VIEW",
             "NEAR_POINT_RELATIONSHIP",
+            "OBSERVATION_RELATIONSHIP",
             "OVER_RIDING_STYLED_ITEM",
             "PARTIAL_DOCUMENT_WITH_STRUCTURED_TEXT_REPRESENTATION_ASSIGNMENT",
             "PRODUCT_DEFINITION_SHAPE",
             "PRODUCT_GROUP_RELATIONSHIP",
+            "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
             "RIGHT_TO_USAGE_ASSOCIATION",
             "SHAPE_ASPECT_ASSOCIATIVITY",
             "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
@@ -217,6 +230,9 @@ const ABOUT: &[Place] = &[
             "SHAPE_REPRESENTATION_RELATIONSHIP",
             "SINGLE_PROPERTY_IS_DEFINITION",
             "STATE_DEFINITION_TO_STATE_ASSIGNMENT_RELATIONSHIP",
+            "TASK_ELEMENT_RELATIONSHIP",
+            "TASK_METHOD_RELATIONSHIP",
+            "TASK_METHOD_VERSION_RELATIONSHIP",
             "TESSELLATED_CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
             "USAGE_ASSOCIATION",
             "VARIATIONAL_CURRENT_REPRESENTATION_RELATIONSHIP",
@@ -333,6 +349,8 @@ const ABOUT: &[Place] = &[
             "PRODUCT_DEFINITION_USAGE_RELATIONSHIP",
             "PRODUCT_MATERIAL_COMPOSITION_RELATIONSHIP",
             "REQUIREMENT_VIEW_DEFINITION_RELATIONSHIP",
+            "RISK_PERCEPTION_RELATIONSHIP",
+            "RISK_RELATIONSHIP",
             "SUPPLIED_PART_RELATIONSHIP",
             "SYSTEM_ELEMENT_USAGE",
             "ZONE_ELEMENT_USAGE",
@@ -358,14 +376,18 @@ const ABOUT: &[Place] = &[
             "DATA_EQUIVALENCE_DEFINITION_RELATIONSHIP",
             "DATA_EQUIVALENCE_DEFINITION_REPRESENTATION_RELATIONSHIP",
             "EFFECTIVITY_RELATIONSHIP",
+            "EXPERIENCE_TYPE_RELATIONSHIP",
             "GENERAL_PROPERTY_ASSOCIATION",
             "LOCATION_RELATIONSHIP",
             "LOCATION_REPRESENTATION_ASSIGNMENT",
+            "PERSON_TYPE_DEFINITION_RELATIONSHIP",
+            "POSITION_IN_ORGANIZATION_RELATIONSHIP",
             "PRODUCT_DATA_AND_DATA_EQUIVALENCE_RELATIONSHIP",
             "PRODUCT_DEFINITION_FORMATION_RELATIONSHIP",
             "PRODUCT_DEFINITION_RELATIONSHIP",
             "PRODUCT_DEFINITION_RELATIONSHIP_RELATIONSHIP",
             "PRODUCT_RELATIONSHIP",
+            "QUALIFICATION_TYPE_RELATIONSHIP",
             "VERSIONED_ACTION_REQUEST_RELATIONSHIP",
         ],
     },
@@ -382,12 +404,23 @@ const ABOUT: &[Place] = &[
         all: &[5],
         own: &[0],
         kinds: &[
+            "APPLIED_EXPERIENCE_ASSIGNMENT",
+            "APPLIED_EXPERIENCE_TYPE_ASSIGNMENT",
             "APPLIED_LOCATION_ASSIGNMENT",
             "APPLIED_LOCATION_REPRESENTATION_ASSIGNMENT",
             "APPLIED_ORGANIZATION_TYPE_ASSIGNMENT",
-            "MECHANICAL_DESIGN_REQUIREMENT_ITEM_ASSOCIATION",
+            "APPLIED_PERSON_TYPE_ASSIGNMENT",
+            "APPLIED_PERSON_TYPE_DEFINITION_ASSIGNMENT",
+            "APPLIED_POSITION_IN_ORGANIZATION_ASSIGNMENT",
+            "APPLIED_POSITION_IN_ORGANIZATION_TYPE_ASSIGNMENT",
+            "APPLIED_QUALIFICATION_TYPE_ASSIGNMENT",
             "PMI_REQUIREMENT_ITEM_ASSOCIATION",
         ],
+    },
+    Place {
+        all: &[5],
+        own: &[],
+        kinds: &["MECHANICAL_DESIGN_REQUIREMENT_ITEM_ASSOCIATION"],
     },
     Place {
         all: &[6],
@@ -430,9 +463,13 @@ mod tests {
 
     #[test]
     fn each_kind_has_one_place() {
-        assert!(ABOUT.iter().all(|p| p.kinds.is_sorted()));
-        let kinds = ABOUT.iter().map(|p| p.kinds.len()).sum();
+        assert!(SUBJECTS.iter().all(|p| p.kinds.is_sorted()));
+        let kinds = SUBJECTS.iter().map(|p| p.kinds.len()).sum();
         assert_eq!(Links::new().0.len(), kinds);
+        // A name that AP242 does not have would never be met.
+        let editions = super::super::editions::Editions::new();
+        let mut kinds = SUBJECTS.iter().flat_map(|p| p.kinds);
+        assert!(kinds.all(|k| editions.of(k).is_some()));
     }
 
     /// A simple instance has the inherited attributes first; a complex one has them in the record
