@@ -240,6 +240,15 @@ pub enum MadeBlend {
     Rolled(Blend),
     /// The ball on one support and an edge (the edge roll, [`crate::on_edge`]).
     OnEdge(EdgeRoll),
+    /// The ball that fills the part across, so that no face it rolled on is left (every edge of
+    /// a cube rounded by half its side, row `PF9473`): the face is the ball itself, or the
+    /// cylinder it sweeps along the part, and every edge whose round it is names it.
+    Filled {
+        /// The face's surface.
+        round: scx_surface::blend::ExactRound,
+        /// The ball's size: the limit's own.
+        size: scx_surface::blend::Size,
+    },
 }
 
 impl MadeBlend {
@@ -248,7 +257,7 @@ impl MadeBlend {
     pub const fn rolled(&self) -> Option<&Blend> {
         match self {
             Self::Rolled(b) => Some(b),
-            Self::OnEdge(_) => None,
+            Self::OnEdge(_) | Self::Filled { .. } => None,
         }
     }
 
@@ -259,6 +268,7 @@ impl MadeBlend {
         match self {
             Self::Rolled(b) => b.exact(),
             Self::OnEdge(e) => e.round.clone(),
+            Self::Filled { round, .. } => Some(round.clone()),
         }
     }
 
@@ -268,6 +278,7 @@ impl MadeBlend {
         match self {
             Self::Rolled(b) => b.section(),
             Self::OnEdge(e) => e.section,
+            Self::Filled { .. } => scx_surface::blend::Section::Circle,
         }
     }
 
@@ -277,6 +288,7 @@ impl MadeBlend {
         match self {
             Self::Rolled(b) => b.size().clone(),
             Self::OnEdge(e) => e.size.clone(),
+            Self::Filled { size, .. } => size.clone(),
         }
     }
 }

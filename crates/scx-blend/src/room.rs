@@ -527,6 +527,7 @@ fn supports(face: Face<'_>, m: &MadeFace) -> BTreeSet<FaceId> {
     let on: &[scx_surface::blend::Support] = match m.blend() {
         MadeBlend::Rolled(b) => b.supports(),
         MadeBlend::OnEdge(e) => core::slice::from_ref(e.support()),
+        MadeBlend::Filled { .. } => &[],
     };
     face.loops()
         .flat_map(scx_brep::Loop::uses)
