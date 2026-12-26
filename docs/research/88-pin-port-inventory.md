@@ -168010,3 +168010,29 @@ Body by body, 2,160 operations (45 degree, flat and steep chamfers, depths 1e-5 
 - **Set aside**: moving the net to the line, by `with_points` (PR #414; it forms `w P` again and drops the period) or by `NurbsSurface::less` (a copy for each query without the net's caches, and a distance to carry into every bound). Here no net is moved: what is enclosed is the surface as stored, its period, hulls and caches kept.
 - **Open: an open end beside an edge** (PF9087; scx-boolean `left_at_rim`, unchanged): four of the pin's cusp cuts (`a_cusp_swept_onto_a_coaxial_cylinder_...`) were refused `UndecidedSpan`, shown as `nurbs`, where every net was enclosed about its own point, since that moved one overlap's end by 1e-11. The end then stands 1.0e-15 or 8.1e-15 past the distance read from the edge and about 3e-15 short of it from the face, and reads as leaving the edge onto the face. They lie within the limit and build as before.
 - **What it does not do**: at the exact contact the far bodies build, and the full check still leaves a pair of loops undecided there, as it does for the cases main built.
+## PF9039 as built (12-25): the end of a round on a bore's wall takes the arc that runs over the round
+
+- **Wrong before.** A round's cylinder and the wall of a bore through its edge meet in one closed curve, and two arcs of it join the ends of the
+  rails. `Ctx::inner_arc` (BL41) compared the two only where a rail's end lay at the point where the curve closes. Where the curve closed inside the
+  wanted arc, the other one, out over a rail and round the bore's far side, was taken unasked: a wall's foot, bore of radius 1 leaning 45 degrees
+  0.3 off it, round 1.0, came 0.397 mm3 short with its faces crossing. Where the curve closes moves with the seam of the bore's wall.
+- **Now.** The arc wanted leaves each rail toward the other: read from the curve's direction at both feet, across the round in its section
+  parameter (`rib_march::section_of`). Feet that disagree are refused. Where the wanted arc runs past the closing point, the curve and its pcurves
+  are split in the other arc and joined there (`CutPiece::closed_at`): the same curve, closing elsewhere. Nothing is traced again, and the seam of
+  the wall stays where it is. Where a round has no section parameter the arcs' middles answer, as before.
+- **The join's bounds.** None is taken over from the trace, whether or not an end moved: a knot past the join, or a control point moved on by the
+  period, may round, and beside a span of 2^-42 that put the wall's image 4.9e-4 off a cut whose ends were one point. Both pcurves are enclosed
+  against the joined curve over the whole arc, feet included; the larger gap is recorded, for the curve as its distance from both surfaces (the
+  claim to the intersection was the old curve's); what the trace owes stays. A seam that is no period of the chart, a gap past the tolerance, or a
+  foot that moved by more than it, declines the join: `RibNeedsGeneral`.
+- **Still wrong: the wall's own seam across the end.** Its two pieces are one cut by one surface, so together they run from rail to rail once. Where
+  the seam crosses the end twice (an opening parts it at the edge, and both its parts reach the end), or only past a rail, the end is cut in two
+  all the same: a wrong round whose faces cross, or a chamfer whose end runs out and back along itself (`EdgesOverlap`, its volume right). Both
+  as before this change. The end is then in three pieces, or in one with the seam's two parts joined under the blend; neither is built.
+- **Pin.** It marches the end's cut from rail to rail (`calc_fillet_int_side_face`), so it has no arc to choose; on 960 blends of this foot none is
+  wrong against the integral.
+- **Measured**, both pieces of the foot, 5 leans, 5 offsets, 8 seams, sizes 0.3 to 1.5, both kinds and modes, 5600 blends against the integral over
+  the section: 392 wrong and faulted before and right now, 3239 right before and after, 1921 refused before and after by the same names; 14 rounds
+  wrong and faulted and 34 chamfers faulted before and after, all where the wall's seam does not cross the end just once.
+- **Tests**, `closed_end_cut`, and five of the join alone beside it in `geom.rs`: a cylinder's period, ends 8e-6 apart, ends one
+  rounding apart, a bounded seam, a rounding of the turn.

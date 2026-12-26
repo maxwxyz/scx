@@ -1840,7 +1840,7 @@ impl Strip {
 /// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
 /// on it `f0` and `f1` (the second on the first's turn): a cylinder's first, a torus's
 /// second, and of any other the one across which the ends lie on the two sides of `round`.
-fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
+pub(crate) fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
     let across = |x: f64, y: f64, lo: f64, hi: f64| {
         let slack = 1e-6 * (hi - lo).abs().max(1.0);
         ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
@@ -2049,7 +2049,7 @@ fn foot_run(
     Err(Miss::Declined)
 }
 /// `uv` on the turn of `to` of each periodic parameter of `s`.
-fn turned_to(s: &Surface, to: Point2, uv: Point2) -> Point2 {
+pub(crate) fn turned_to(s: &Surface, to: Point2, uv: Point2) -> Point2 {
     let d = s.domain();
     let turn = |p: Option<f64>, to: f64, x: f64| p.map_or(x, |p| x + p * ((to - x) / p).round());
     Point2::new(
