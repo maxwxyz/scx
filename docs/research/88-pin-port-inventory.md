@@ -167615,3 +167615,12 @@ A part's geometric tolerances are read and written with all they say (research 1
 - NIST AP242 files: tolerances 348 to 360 of 362, dimensions, datums and targets as before.
 - A datum is of the part whose feature, size or target establishes it, whichever part it says it is of itself. The lists of the datum systems come out of the same room as the features: 400 tolerances to one system of 400 references read as 160,400 datums before.
 - A modifier that no edition of AP242 has is held, and left out of a file and listed (`Omitted::Modifier`); it asked for edition 4 before, whose enumeration lacks it.
+
+### PF9212 as built (12-25, PR #470): complete dimensions
+
+A part's dimensions are read and written with all they say (research 100, slice 20): modifiers, number formats with their unit, limits as values, a maximum or minimum, a path, an angle of one feature, the tolerance principle, and no value where the file has none. What the landing added to the PR:
+
+- What contradicts a dimension is a loss and not in its record, so that it still writes: limits out of order or beside a basic value, two deviations in two units, an angle with a path.
+- A deviation that is an angle on a length is skipped; main read its radians as millimetres.
+- A standard that RP 4.1 does not name is read from the part's dimensioning context alone, and the strict option refuses a file for it.
+- The notes the dimensions of a read hold, and the features of the patterns they are on, are within the read's room.

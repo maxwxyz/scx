@@ -152,7 +152,8 @@ pub enum OnUnwritable {
     /// attribute, also a record that writes but does not keep a rule of the schema
     /// ([`Omitted::Rule`]), and a record's check that the edition named does not hold though the
     /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Drawn`],
-    /// [`WriteError::Id`], [`WriteError::Attribute`]).
+    /// [`WriteError::Id`], [`WriteError::Attribute`]); and also with a dimensioning standard that
+    /// has no text of its own ([`WriteError::Standard`]).
     Refuse,
 }
 
@@ -493,8 +494,9 @@ pub struct Written {
     /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
-    /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers no edition has
-    /// ([`Omitted::Modifier`]), the drawn PMI, and its validation properties:
+    /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers their records are written
+    /// without ([`Omitted::Modifier`]), a dimensioning standard without a text of its own
+    /// ([`Omitted::Standard`]), the drawn PMI, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
     /// could not be measured, then the values of its meshes that are not known well enough. After
     /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
@@ -569,13 +571,13 @@ pub enum Omitted {
         /// How many of them are in the file.
         written: usize,
     },
-    /// A modifier of a tolerance that is in the file, or of one of its datum references, by a word
-    /// that no edition of AP242 has ([`PmiCause::UnknownModifier`]): the file says the tolerance
-    /// without it.
+    /// A modifier of a record that is in the file without it: of a tolerance or of one of its datum
+    /// references, by a word that no edition of AP242 has ([`PmiCause::UnknownModifier`]), or of a
+    /// dimension with more of them than the reader takes ([`PmiCause::TooManyModifiers`]).
     Modifier {
-        /// The tolerance, also where the modifier is of a frame below it.
+        /// The dimension, or the tolerance, also where the modifier is of a frame below it.
         record: crate::pmi::Record,
-        /// The letters of the datum reference; none for the tolerance's own modifier.
+        /// The letters of the datum reference; none for the record's own modifier.
         datum: Option<String>,
         /// The modifier's word.
         word: String,
@@ -688,6 +690,9 @@ pub enum Omitted {
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
     },
+    /// The dimensioning standard of its PMI is one RP 4.1 §4 has no text for: the records are
+    /// written, and the file names no standard for them.
+    Standard(crate::pmi::Standard),
     /// A piece of the part's drawn PMI that does not write, that the edition named for the file
     /// does not hold, or that would mean something else without what is left out.
     Drawn {
@@ -1182,23 +1187,33 @@ fn instances(
     }
     // The records and the edition before the first instance: the second states the protocol's
     // year. A record that does not write is out first, so that it asks for no edition.
-    let refused = |part: usize, held: &pmi::Held<'_>| match held.left.first() {
-        Some((record, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Pmi {
-            part,
-            record: *record,
-            cause: cause.clone(),
-        }),
-        None if opts.unwritable == OnUnwritable::Refuse => match held.modifiers_left_out().next() {
-            Some((record, _, word)) => Err(WriteError::Pmi {
+    let refused = |part: usize, held: &pmi::Held<'_>| {
+        if opts.unwritable != OnUnwritable::Refuse {
+            return Ok(());
+        }
+        let mut unwritten = held.modifiers_left_out().map(|(record, _, word)| {
+            let word = word.to_owned();
+            let cause = if matches!(record, crate::pmi::Record::Dimension(_)) {
+                PmiCause::TooManyModifiers { word }
+            } else {
+                PmiCause::UnknownModifier { word }
+            };
+            (record, cause)
+        });
+        if let Some((record, cause)) = held.left.first().cloned().or_else(|| unwritten.next()) {
+            return Err(WriteError::Pmi {
                 part,
                 record,
-                cause: PmiCause::UnknownModifier {
-                    word: word.to_owned(),
-                },
+                cause,
+            });
+        }
+        match held.standard_left_out() {
+            Some(standard) => Err(WriteError::Standard {
+                part,
+                standard: standard.clone(),
             }),
             None => Ok(()),
-        },
-        _ => Ok(()),
+        }
     };
     let mut needs = Needs::default();
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();

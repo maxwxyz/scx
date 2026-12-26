@@ -585,6 +585,7 @@ impl Held<'_> {
                 cause,
             },
             WriteError::DrawnPart { .. } => WriteError::DrawnPart { part: pi },
+            WriteError::Standard { standard, .. } => WriteError::Standard { part: pi, standard },
             e => e,
         }
     }

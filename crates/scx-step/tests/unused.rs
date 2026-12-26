@@ -1136,6 +1136,42 @@ const STANDARD: &str = "#30=DOCUMENT_TYPE('configuration controlled document');
 #36=PRODUCT_DEFINITION_CONTEXT_ROLE('additional context',$);
 #37=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#7,#35,#36);";
 
+/// A number format or a type qualifier is used where a value, a limit or a deviation of a
+/// dimension has it, and unused on anything else, as a tolerance's value: no record holds that.
+#[test]
+fn a_qualifier_is_used_where_a_dimension_has_it() {
+    let measure = |id: u32, name: &str, qualifiers: &str| {
+        format!(
+            "#{id}=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#900)QUALIFIED_REPRESENTATION_ITEM(({qualifiers}))REPRESENTATION_ITEM('{name}'));\n"
+        )
+    };
+    let records = [
+        "#900=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n".to_owned(),
+        "#901=DIMENSIONAL_SIZE(#902,'diameter');\n#902=SHAPE_ASPECT('','',$,.T.);\n".to_owned(),
+        "#903=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#901,#904);\n".to_owned(),
+        "#904=SHAPE_DIMENSION_REPRESENTATION('',(#905,#906),$);\n".to_owned(),
+        measure(905, "nominal value", "#910,#911"),
+        measure(906, "upper limit", "#912"),
+        "#907=PLUS_MINUS_TOLERANCE(#908,#901);\n#908=TOLERANCE_VALUE(#909,#909);\n".to_owned(),
+        "#909=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#900);\n".to_owned(),
+        "#910=VALUE_FORMAT_TYPE_QUALIFIER('NR2 1.1');\n".to_owned(),
+        "#911=TYPE_QUALIFIER('maximum');\n".to_owned(),
+        "#912=VALUE_FORMAT_TYPE_QUALIFIER('NR2 1.2');\n".to_owned(),
+        "#913=VALUE_FORMAT_TYPE_QUALIFIER('NR2 0.3');\n".to_owned(),
+        "#914=MEASURE_QUALIFICATION('','',#909,(#913));\n".to_owned(),
+    ]
+    .concat();
+    let text = with(&block(), &records);
+    assert_eq!(groups(&report(&text)), []);
+    let toleranced = measure(920, "", "#921,#922")
+        + "#921=VALUE_FORMAT_TYPE_QUALIFIER('NR2 0.2');\n#922=TYPE_QUALIFIER('maximum');";
+    let text = with(&text, &toleranced);
+    assert_eq!(
+        groups(&report(&text)),
+        [("dimension and tolerance details", 2, 921)]
+    );
+}
+
 /// A document no standard is read from is not used: one of no product, of a product that is no
 /// standard the read knows, applied to something else or to nothing, or of a context no product
 /// definition has. Nor is a second standard of one part, as the read takes the first.
@@ -1147,6 +1183,11 @@ fn a_document_no_standard_is_read_from_is_reported() {
             "",
         ),
         ("PRODUCT('ISO 1101'", "PRODUCT('ISO 16792'"),
+        // A longer text than a record keeps.
+        (
+            "PRODUCT('ISO 1101'",
+            &format!("PRODUCT('{}'", "N".repeat(201)),
+        ),
         ("(#31,'',(#35))", "(#31,'',(#7))"),
         ("#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));", ""),
         (

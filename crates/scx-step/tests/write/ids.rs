@@ -244,7 +244,7 @@ fn boxed(size: V) -> Vec<String> {
     };
     let found = pmi.parts[0].ids.records();
     assert_eq!(found.get(&dimension), Some(&Record::Dimension(0)));
-    assert_eq!(pmi.parts[0].pmi.dimensions[0].value, size[0]);
+    assert_eq!(pmi.parts[0].pmi.dimensions[0].value, Some(size[0]));
     uuids
 }
 
@@ -407,7 +407,7 @@ fn an_identifier_goes_with_its_record() {
     let size = [20.0, 30.0, 10.0];
     let b = block([0.0; 3], size);
     let mut part = box_part(&b, size);
-    part.pmi.dimensions[0].value = 0.0;
+    part.pmi.dimensions[0].value = Some(0.0);
     let opts = carrying(box_ids(&b, size));
     let w = run(|cx| write(&[part.clone()], 0, &opts, cx)).unwrap();
     let record = Record::Dimension(0);

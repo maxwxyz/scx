@@ -907,19 +907,19 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         letters: letters.into(),
         items: vec![on],
     };
-    let distance = |from, to, value| pmi::Dimension {
-        measured: pmi::Measured::Distance {
+    let distance = |from, to, value| {
+        let measured = pmi::Measured::Distance {
             location: pmi::Location::Linear,
             from: vec![from],
             to: vec![to],
-        },
-        value,
-        limits: Some(pmi::Limits::Deviations {
-            upper: 0.1,
-            lower: -0.1,
-        }),
-        qualifier: None,
-        datum: None,
+        };
+        pmi::Dimension {
+            limits: Some(pmi::Limits::Deviations {
+                upper: 0.1,
+                lower: -0.1,
+            }),
+            ..pmi::Dimension::new(measured, value)
+        }
     };
     let tolerance = |kind, name: &str, to: &[&str], items| pmi::Tolerance {
         name: name.into(),

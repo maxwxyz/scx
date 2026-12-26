@@ -82,7 +82,7 @@ pub(crate) fn needs(
 /// Records of a part's PMI, each with its index in its list there.
 #[derive(Default)]
 pub(crate) struct Records<'p> {
-    pub standard: Option<Standard>,
+    pub standard: Option<&'p Standard>,
     pub datums: Vec<(usize, &'p Datum<On>)>,
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
     pub targets: Vec<(usize, &'p Target<On>)>,
@@ -257,7 +257,7 @@ impl<'p> Held<'p> {
     pub fn all(pmi: &'p Pmi<On>) -> Self {
         Self {
             records: Records {
-                standard: pmi.standard,
+                standard: pmi.standard.as_ref(),
                 datums: pmi.datums.iter().enumerate().collect(),
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
                 targets: pmi.targets.iter().enumerate().collect(),
@@ -433,15 +433,31 @@ impl<'p> Held<'p> {
                 word: word.to_owned(),
             });
         }
+        out.extend(self.standard_left_out().cloned().map(Omitted::Standard));
         out
     }
 
-    /// The modifiers of the tolerances that write which no edition of AP242 has, each with the
-    /// letters of the datum reference it is of.
+    /// The modifiers of the records that write which are not written with them: a dimension's past
+    /// those the reader takes, and a tolerance's that no edition of AP242 has, with the letters of
+    /// the datum reference it is of.
     pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
-        self.records.every_tolerance().flat_map(|(record, t)| {
+        let of_dimensions = self.records.dimensions.iter().flat_map(|&(k, d)| {
+            let (_, left) = super::dimensions::written_modifiers(d);
+            left.iter()
+                .map(move |m| (Record::Dimension(k), None, m.words()))
+        });
+        let of_tolerances = self.records.every_tolerance().flat_map(|(record, t)| {
             let left = super::tolerance::unwritten(t).into_iter();
             left.map(move |(datum, word)| (record, datum, word))
-        })
+        });
+        of_dimensions.chain(of_tolerances)
+    }
+
+    /// The part's dimensioning standard, where RP 4.1 §4 has no text to write it with and the
+    /// file has records it is the standard of.
+    pub fn standard_left_out(&self) -> Option<&'p Standard> {
+        let other = |s: &&Standard| matches!(s, Standard::Other { .. });
+        let standard = self.records.standard.filter(other)?;
+        (!self.records.is_empty()).then_some(standard)
     }
 }

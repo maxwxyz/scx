@@ -10,10 +10,10 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::pmi::{
-    AffectedPlane, Allowed, Applies, Cell, Compartment, Datum, DatumModifier, DatumRef, Dimension,
-    General, Item, Limits, Location, Material, Measured, Note, NoteOn, On, PerUnit, Pmi,
-    Projection, Qualifier, Record, Size, Standard, Tolerance, ToleranceKind, ToleranceModifier,
-    Zone,
+    AffectedPlane, Allowed, AngleSide, Applies, Bound, Cell, Compartment, Datum, DatumModifier,
+    DatumRef, Dimension, DimensionModifier, Format, Formats, General, Item, Limit, Limits,
+    Location, Material, Measured, Note, NoteOn, On, PerUnit, Pmi, Principle, Projection, Qualifier,
+    Range, Record, Size, Standard, Tolerance, ToleranceKind, ToleranceModifier, Unit, Zone,
 };
 use scx_step::write::{Body, Part, WriteOptions, write};
 
@@ -113,11 +113,20 @@ pub fn product_data() -> Result<String, String> {
     };
     let distance = |location, from, to| Measured::Distance { location, from, to };
     let dimension = |measured, value, limits, qualifier, datum: Option<&str>| Dimension {
-        measured,
-        value,
         limits,
         qualifier,
         datum: datum.map(str::to_owned),
+        ..Dimension::new(measured, value)
+    };
+    let inches = Some(Format {
+        unit: Some(Unit::Inch),
+        ..Format::new(1, 3)
+    });
+    let limit = |value| {
+        Some(Limit {
+            value,
+            format: inches,
+        })
     };
     let to = |letters: &str, material: Option<Material>| {
         Compartment::from(DatumRef {
@@ -180,6 +189,44 @@ pub fn product_data() -> Result<String, String> {
                 None,
                 Some(Qualifier::Theoretical),
                 None,
+            ),
+            // What a dimension says beside those: its path, its range, its formats, its words.
+            Dimension {
+                path: of(&edges, 2),
+                bound: Some(Bound::Average),
+                limits: Some(Limits::Deviations {
+                    upper: 0.254,
+                    lower: -0.254,
+                }),
+                range: Some(Range {
+                    lower: limit(25.146),
+                    upper: limit(25.654),
+                }),
+                formats: Formats {
+                    value: inches,
+                    upper: inches,
+                    lower: inches,
+                },
+                principle: Some(Principle::Envelope),
+                qualifier: Some(Qualifier::Auxiliary),
+                modifiers: vec![
+                    DimensionModifier::Statistical,
+                    DimensionModifier::Other("as built".to_owned()),
+                ],
+                ..Dimension::new(
+                    Measured::Size {
+                        size: Size::CurveLength,
+                        items: of(&edges, 3),
+                    },
+                    25.4,
+                )
+            },
+            Dimension::new(
+                Measured::Size {
+                    size: Size::Angle(AngleSide::Small),
+                    items: of(&faces, 4),
+                },
+                0.5,
             ),
         ],
         tolerances: vec![

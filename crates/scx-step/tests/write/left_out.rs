@@ -90,7 +90,7 @@ fn without(pmi: &Pmi<On>, omitted: &[(usize, Omitted)]) -> Pmi<On> {
         kept.map(|(_, x)| x.clone()).collect()
     }
     Pmi {
-        standard: pmi.standard,
+        standard: pmi.standard.clone(),
         datums: keep(&pmi.datums, |k| gone(Record::Datum(k))),
         dimensions: keep(&pmi.dimensions, |k| gone(Record::Dimension(k))),
         tolerances: keep(&pmi.tolerances, |k| gone(Record::Tolerance(k))),
@@ -136,7 +136,8 @@ fn a_dimension_of_nothing_is_left_out_of_three_and_named() {
     );
     let w = left_out(&b, &pmi);
     assert_eq!(w.omitted, [pmi_left(Record::Dimension(2), cause)]);
-    let values: Vec<f64> = reread(&w).dimensions.iter().map(|d| d.value).collect();
+    let read = reread(&w);
+    let values: Vec<f64> = read.dimensions.iter().filter_map(|d| d.value).collect();
     assert_eq!(values, [40.0, 30.0]);
     assert_eq!(stated(&w, Count::Locations), 2);
     assert_eq!(stated(&w, Count::Elements), 2);
@@ -214,7 +215,7 @@ fn what_rests_on_a_record_left_out_goes_with_it() {
 
     // The size that establishes C, which the common datum A-C of the profile names.
     let mut pmi = good.clone();
-    pmi.dimensions[0].value = f64::NAN;
+    pmi.dimensions[0].value = Some(f64::NAN);
     let w = left_out(&b, &pmi);
     let [size, profile] = &w.omitted[..] else {
         panic!("{:?}", w.omitted);
@@ -487,7 +488,7 @@ fn a_part_left_with_no_record_has_no_pmi() {
         ..Pmi::default()
     };
     for d in &mut pmi.dimensions {
-        d.value = 0.0;
+        d.value = Some(0.0);
     }
     let w = left_out(&b, &pmi);
     let zero = |k| pmi_left(Record::Dimension(k), PmiCause::NotALength { value: 0.0 });
@@ -508,7 +509,7 @@ fn a_part_left_with_no_record_has_no_pmi() {
 #[test]
 fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
     let (b, mut pmi) = plate();
-    pmi.dimensions[1].value = 0.0;
+    pmi.dimensions[1].value = Some(0.0);
     let bare = |part| Child::new(part, at([0.0; 3]));
     let b = [b];
     let mut parts = [
@@ -549,7 +550,7 @@ fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
 #[test]
 fn the_plan_says_the_edition() {
     let (b, mut pmi) = plate();
-    pmi.dimensions[1].value = 0.0;
+    pmi.dimensions[1].value = Some(0.0);
     let b = [b];
     let parts = [one_part(&b, &pmi)];
     let leave = WriteOptions::default();

@@ -15,7 +15,7 @@ use super::ids::Target;
 
 use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
-use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind};
+use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +208,41 @@ pub enum PmiCause {
         /// The datum's letters.
         letters: String,
     },
+    /// A dimension without a nominal value, which RP 4.1 §5.2.1 asks for.
+    NoValue,
+    /// Limits written as values that are not finite or not in order, or none of them.
+    Range {
+        /// The lower limit.
+        lower: Option<f64>,
+        /// The upper limit.
+        upper: Option<f64>,
+    },
+    /// A path of an angle: only a length is measured along one.
+    PathOfAnAngle,
+    /// A number format of a deviation the dimension does not have, one in a unit of another
+    /// kind, or the two deviations' in two units.
+    Format,
+    /// A dimension modifier without words, given twice, with words that name something else, or
+    /// with more than 200 bytes of them, which the reader does not keep.
+    DimensionModifier {
+        /// Its words.
+        words: String,
+    },
+    /// A number that the unit of its format does not hold: written in it, it would be zero or past
+    /// the largest number, or two limits or deviations would no longer read back in their order.
+    ValueInUnit {
+        /// The number, in mm or radians; of two out of order, one with a unit.
+        value: f64,
+        /// The unit.
+        unit: Unit,
+    },
+    /// More modifiers than the reader takes of one dimension: 64, its qualifier counted as one.
+    /// The dimension is written without the last ones
+    /// ([`Omitted::Modifier`](crate::write::Omitted)), or the file refused.
+    TooManyModifiers {
+        /// The first that is not written.
+        word: String,
+    },
     /// A text note with no text.
     NoteText,
     /// A text note on a record the part does not have, on another note or on a general tolerance,
@@ -276,6 +311,13 @@ impl PmiCause {
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
+            Self::NoValue => "step_pmi_no_value",
+            Self::Range { .. } => "step_pmi_range",
+            Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Format => "step_pmi_format",
+            Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
+            Self::ValueInUnit { .. } => "step_pmi_value_in_unit",
+            Self::TooManyModifiers { .. } => "step_pmi_too_many_modifiers",
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
             Self::RecordLeftOut => "step_pmi_record_left_out",
@@ -408,6 +450,27 @@ impl fmt::Display for PmiCause {
                 write!(
                     f,
                     "every datum target of the datum `{letters}` was left out"
+                )
+            }
+            Self::NoValue => f.write_str("it has no nominal value"),
+            Self::Range { lower, upper } => match (lower, upper) {
+                (Some(l), Some(u)) => write!(f, "{l} and {u} are not a lower and an upper limit"),
+                (Some(v), None) | (None, Some(v)) => write!(f, "{v} is not a limit"),
+                (None, None) => f.write_str("a range has no limit"),
+            },
+            Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Format => f.write_str("a number format does not fit the number it is of"),
+            Self::ValueInUnit { value, unit } => {
+                let unit = unit.name();
+                write!(f, "{value:e} is lost, or its order, when written in {unit}")
+            }
+            Self::TooManyModifiers { word } => {
+                write!(f, "more than 64 modifiers and qualifiers, from {word} on")
+            }
+            Self::DimensionModifier { words } => {
+                write!(
+                    f,
+                    "`{words}` is no dimension modifier, is too long, or is there twice"
                 )
             }
         }
@@ -880,6 +943,15 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
+    /// A part's dimensioning standard is one RP 4.1 §4 has no text for, and the options leave
+    /// nothing out ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no
+    /// file.
+    Standard {
+        /// The part.
+        part: usize,
+        /// The standard.
+        standard: crate::pmi::Standard,
+    },
     /// A persistent identifier does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Id {
@@ -954,6 +1026,7 @@ impl WriteError {
             | Self::DrawnPart { .. }
             | Self::FileName { .. }
             | Self::Attribute { .. }
+            | Self::Standard { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Drawn { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
@@ -975,6 +1048,7 @@ impl WriteError {
             Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
+            Self::Standard { .. } => "step_write_standard",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
@@ -1068,6 +1142,11 @@ impl fmt::Display for WriteError {
                 write!(f, "part {part} is not written, or has drawn PMI twice")
             }
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
+            Self::Standard { part, standard } => write!(
+                f,
+                "STEP has no agreed text for the dimensioning standard `{}` of part {part}",
+                standard.edition().unwrap_or_else(|| standard.product())
+            ),
             Self::FileName { part } => {
                 match part {
                     Some(part) => write!(f, "the file name of part {part}")?,
@@ -1191,6 +1270,13 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetId { .. }
             | Self::TargetMovable
             | Self::TargetGeometry
+            | Self::NoValue
+            | Self::Range { .. }
+            | Self::PathOfAnAngle
+            | Self::Format
+            | Self::DimensionModifier { .. }
+            | Self::ValueInUnit { .. }
+            | Self::TooManyModifiers { .. }
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::CheckEdition { .. }
@@ -1267,6 +1353,7 @@ impl scx_brep::Located for WriteError {
             | Self::DrawnPart { .. }
             | Self::Recursive
             | Self::FileName { .. }
+            | Self::Standard { .. }
             | Self::Exchange(..)
             | Self::Cancelled => Vec::new(),
             Self::Id { cause, .. } => cause.loci(),

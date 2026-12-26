@@ -28,7 +28,9 @@
 //! with it, also where a bound of that list left it out, which is said there. A document is
 //! used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
-//! [`Part::external_files`](crate::Part). A laminate table that is read, its layers, and what they
+//! [`Part::external_files`](crate::Part). A number format or a type qualifier is used where it
+//! qualifies a value of a dimension; that of a tolerance's value is not read. A laminate table
+//! that is read, its layers, and what they
 //! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
 //! table only listed there is not.
 //!
@@ -53,7 +55,7 @@ use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
 use crate::attributes;
-use crate::pmi::{NOTE_PROPERTY, is_note, plane_lines, standard_documents};
+use crate::pmi::{NOTE_PROPERTY, dimension_qualifiers, is_note, plane_lines, standard_documents};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -295,7 +297,8 @@ struct Kinds<'a> {
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
     /// The documents that are read, for a standard by the PMI read or as a part's external file,
-    /// and the general properties that the attribute reader takes ([`attributes::taken`]).
+    /// the qualifiers of a dimension's values, and the general properties that the attribute
+    /// reader takes ([`attributes::taken`]).
     read: BTreeSet<u64>,
     /// The laminate tables that are read, their layers and what gives those.
     layers: BTreeSet<u64>,
@@ -318,10 +321,11 @@ impl<'a> Kinds<'a> {
             geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
-            read: standard_documents(ex),
+            read: dimension_qualifiers(ex),
             layers: BTreeSet::new(),
             of_notes: BTreeSet::new(),
         };
+        kinds.read.extend(standard_documents(ex));
         kinds.place();
         for line in plane_lines(ex) {
             kinds.placed.remove(&line);
@@ -588,10 +592,18 @@ mod tests {
         );
         // Of the rest, only what refers to nothing is left out.
         let all = [&CURVES[..], &SURFACES, &THROUGH].concat();
-        let ends = "EDGE FACE LOOP PATH SHELL VERTEX PLACEMENT VECTOR OPERATOR REPLICA PCURVE";
+        let ends = "EDGE FACE LOOP SHELL VERTEX PLACEMENT VECTOR OPERATOR REPLICA PCURVE";
         for end in ends.split(' ') {
             assert_eq!(named(end, &all), [""; 0], "{end}");
         }
         assert_eq!(named("POINT", &all), ["CARTESIAN_POINT", "POINT"]);
+        // Dimensions along a path, which is a shape aspect.
+        assert_eq!(
+            named("PATH", &all),
+            [
+                "DIMENSIONAL_LOCATION_WITH_PATH",
+                "DIMENSIONAL_SIZE_WITH_PATH"
+            ]
+        );
     }
 }

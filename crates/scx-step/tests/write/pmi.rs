@@ -19,6 +19,10 @@ use scx_step::pmi::{
 use scx_step::write::{Attribute, PmiCause};
 use scx_surface::Surface;
 
+#[path = "dimension_corners.rs"]
+mod dimension_corners;
+#[path = "dimensions.rs"]
+mod dimensions;
 #[path = "drawn.rs"]
 mod drawn;
 #[path = "edition.rs"]
@@ -133,11 +137,10 @@ fn dim(
     datum: Option<&str>,
 ) -> Dimension<On> {
     Dimension {
-        measured,
-        value,
         limits,
         qualifier,
         datum: datum.map(str::to_owned),
+        ..Dimension::new(measured, value)
     }
 }
 
@@ -1504,12 +1507,12 @@ fn refusals() -> Vec<Case> {
             "step_pmi_not_a_length",
         ),
         (
-            Box::new(|p| p.dimensions[2].value = -1.0),
+            Box::new(|p| p.dimensions[2].value = Some(-1.0)),
             Record::Dimension(2),
             "step_pmi_not_a_length",
         ),
         (
-            Box::new(|p| p.dimensions[5].value = 7.0),
+            Box::new(|p| p.dimensions[5].value = Some(7.0)),
             Record::Dimension(5),
             "step_pmi_not_an_angle",
         ),
@@ -1764,8 +1767,11 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         "CIRCULAR_RUNOUT_TOLERANCE",
         "TOTAL_RUNOUT_TOLERANCE",
     ];
-    const DIMENSIONS: [&str; 5] = [
+    const DIMENSIONS: [&str; 8] = [
         "DIMENSIONAL_SIZE",
+        "DIMENSIONAL_SIZE_WITH_PATH",
+        "DIMENSIONAL_LOCATION_WITH_PATH",
+        "ANGULAR_SIZE",
         "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
         "DIMENSIONAL_LOCATION",
         "DIRECTED_DIMENSIONAL_LOCATION",
@@ -1793,13 +1799,13 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
     };
     // What is read of each file (datums, dimensions, tolerances, datum targets), so a reading
     // lost shows.
-    // The rest is skipped for a cause the record cannot hold: no value or no items in the file
-    // (research 100, slices 3-4, 7-9, 13).
+    // The rest is skipped for a cause the record cannot hold: no items in the file (research 100,
+    // slices 3-4, 7-9, 13, 14).
     const READ: [(&str, [usize; 4]); 16] = [
-        ("ctc_01", [3, 8, 6, 0]),
+        ("ctc_01", [3, 12, 6, 0]),
         ("ctc_02", [6, 7, 22, 9]),
-        ("ctc_03", [6, 9, 13, 0]),
-        ("ctc_04", [8, 9, 7, 0]),
+        ("ctc_03", [6, 10, 13, 0]),
+        ("ctc_04", [8, 10, 7, 0]),
         ("ctc_05", [2, 6, 10, 2]),
         ("ftc_06", [6, 24, 27, 6]),
         ("ftc_07", [5, 17, 27, 0]),
@@ -2110,14 +2116,14 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
             .collect(),
         ..Part::default()
     }];
-    for (k, &standard) in standards.iter().enumerate() {
+    for (k, standard) in standards.iter().enumerate() {
         parts.push(Part {
             name: ["A", "B", "C", "D"][k],
             part_number: "",
             revision: "",
             bodies: vec![Body::new("Block", &b)],
             children: vec![],
-            pmi: pmi(standard),
+            pmi: pmi(standard.clone()),
             ..Part::default()
         });
     }
@@ -2178,7 +2184,7 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
     }
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
-    let read: Vec<Option<Standard>> = got.parts.iter().map(|p| p.pmi.standard).collect();
+    let read: Vec<Option<Standard>> = got.parts.iter().map(|p| p.pmi.standard.clone()).collect();
     assert_eq!(read, standards);
 }
 
@@ -3942,7 +3948,7 @@ fn a_part_written_with_a_standard_names_no_external_file() {
             name: "Plate",
             bodies: vec![Body::new("Block", &b)],
             pmi: Pmi {
-                standard: Some(standard),
+                standard: Some(standard.clone()),
                 datums: vec![Datum {
                     letters: "A".into(),
                     items: vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
@@ -3957,7 +3963,7 @@ fn a_part_written_with_a_standard_names_no_external_file() {
         // The standard is there, as a document reference, and is read back as the standard.
         let applied = named(ex, "APPLIED_DOCUMENT_REFERENCE");
         assert_eq!(applied.len(), 1, "{standard:?}");
-        assert_eq!(read_pmi(ex).parts[0].pmi.standard, Some(standard));
+        assert_eq!(read_pmi(ex).parts[0].pmi.standard.as_ref(), Some(&standard));
 
         let context = applied[0].1.params()[2].as_list().unwrap()[0].clone();
         let definition = named(ex, "PRODUCT_DEFINITION")[0].0;

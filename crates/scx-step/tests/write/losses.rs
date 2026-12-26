@@ -1,10 +1,13 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! What the PMI reader says it does not keep: each thing a file states beyond the records is
 //! one entry, a file scx writes has none, and the NIST files have the counts of their own
-//! entities .
+//! entities.
 
 use super::*;
-use scx_step::pmi::{DatumModifier, FrameIds, Loss, Partial, RecordIds, ToleranceModifier};
+use scx_step::pmi::{
+    AngleSide, DatumModifier, DimensionModifier, FrameIds, Loss, Partial, Principle, RecordIds,
+    ToleranceModifier,
+};
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
 /// and a size (#50), all read whole.
@@ -156,24 +159,12 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         (datum, "(#60,SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
             "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.CIRCULAR_OR_CYLINDRICAL.,$);",
             lost(43, on_datum("CIRCULAR_OR_CYLINDRICAL", None))),
-        // A dimension's value (Tables 5 to 8).
-        (nominal, noted, "#60=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','statistical');",
-            lost(50, Loss::DimensionNote(word("statistical")))),
-        (nominal, noted, "#60=COMPOUND_REPRESENTATION_ITEM('dimensional note',\
-            SET_REPRESENTATION_ITEM((#61)));\n\
-            #61=DESCRIPTIVE_REPRESENTATION_ITEM('controlled radius','controlled radius');",
-            lost(50, Loss::DimensionNote(word("controlled radius")))),
-        (nominal, "SHAPE_DIMENSION_REPRESENTATION('independency',(#51),$)", "",
-            lost(50, Loss::TolerancePrinciple(word("independency")))),
+        // A dimension's value: what its record has no field for (Tables 5 to 7).
         ("REPRESENTATION_ITEM('nominal value'));", "QUALIFIED_REPRESENTATION_ITEM((#60))\
-            REPRESENTATION_ITEM('nominal value'));", "#60=TYPE_QUALIFIER('maximum');",
-            lost(50, Loss::ValueQualifier(word("maximum")))),
-        (nominal, "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60,#61),$)",
-            "#60=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
-            MEASURE_WITH_UNIT(LENGTH_MEASURE(9.5),#5)REPRESENTATION_ITEM('lower limit'));\n\
-            #61=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
-            MEASURE_WITH_UNIT(LENGTH_MEASURE(10.25),#5)REPRESENTATION_ITEM('upper limit'));",
-            lost(50, Loss::ValueRange { lower: Some(9.5), upper: Some(10.25) })),
+            REPRESENTATION_ITEM('nominal value'));", "#60=TYPE_QUALIFIER('designed');",
+            lost(50, Loss::ValueQualifier(word("designed")))),
+        (nominal, noted, "#60=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#5);",
+            lost(50, Loss::Entity(word("LENGTH_MEASURE_WITH_UNIT")))),
         // A second datum of the same letters.
         ("", "", "#60=DATUM('',$,#1,.F.,'A');",
             lost(60, Loss::DuplicateDatumLetters { letters: word("A"), first: 32 })),
@@ -215,18 +206,6 @@ fn each_entity_without_a_record_is_one_entry_with_its_kind() {
     let whole = changed("", "", "");
     let kind = |k: &str| Skip::Kind(k.to_owned());
     let cases = [
-        (
-            "#60=ANGULAR_SIZE(#20,'cone angle',.SMALL.);",
-            kind("ANGULAR_SIZE"),
-        ),
-        (
-            "#60=DIMENSIONAL_SIZE_WITH_PATH(#20,'curve length',#22);",
-            kind("DIMENSIONAL_SIZE_WITH_PATH"),
-        ),
-        (
-            "#60=DIMENSIONAL_LOCATION_WITH_PATH('curved distance','',#20,#22,#20);",
-            kind("DIMENSIONAL_LOCATION_WITH_PATH"),
-        ),
         (
             "#60=GEOMETRIC_TOLERANCE('bare','',#40,#20);",
             kind("GEOMETRIC_TOLERANCE"),
@@ -279,8 +258,10 @@ fn a_label_on_a_dimensions_value_is_no_tolerance_principle() {
     };
     assert_eq!(named("Linear Size.17"), changed("", "", ""));
     for name in ["envelope requirement", "Envelope Requirement"] {
-        let principle = Loss::TolerancePrinciple("envelope requirement".into());
-        assert_eq!(named(name).partial, vec![lost(50, principle)], "{name}");
+        let got = named(name);
+        assert_eq!(got.partial, vec![], "{name}");
+        let principle = got.parts[0].pmi.dimensions[0].principle;
+        assert_eq!(principle, Some(Principle::Envelope), "{name}");
     }
 }
 
@@ -623,7 +604,7 @@ fn a_written_file_has_no_entry_and_the_entries_come_along_onto_the_bodies() {
     let read = changed(
         "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS",
         "((.FREE_STATE.))SOME_TOLERANCE(#6)POS",
-        "#60=ANGULAR_SIZE(#20,'cone angle',.SMALL.);",
+        "#60=GEOMETRIC_TOLERANCE('bare','',#40,#20);",
     );
     assert_eq!((read.skipped.len(), read.partial.len()), (1, 1));
     let on = on_bodies(&read, &[]);
@@ -849,10 +830,11 @@ struct Figures {
 type Row = (&'static str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]);
 
 /// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
-/// records do not hold, one by one, and nothing else. The figures of the
-/// dimension modifiers, the notes and the callouts are those of scx issue 421, counted from the
-/// files' text. Of the tolerances nothing is left (issue 423): `tolerances.rs` has what the records
-/// hold of them. The records read are the sums of those of (their numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
+/// records do not hold, one by one, and nothing else. The figures of the notes and the callouts
+/// are those of scx issue 421, counted from the files' text. Of the tolerances nothing is left
+/// (issue 423: `tolerances.rs` has what the records hold of them), of the dimensions ctc_05's
+/// `designed` alone (issue 424: `dimensions.rs`). The records read stay (their
+/// numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
 /// Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
 #[test]
 fn the_nist_files_say_what_the_records_do_not_hold() {
@@ -866,21 +848,21 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     files.sort();
     #[rustfmt::skip]
     const WANT: [Row; 17] = [
-        ("ctc_01", [0, 0, 0, 0], [0, 2, 0, 0], [0, 23], [0, 0, 4, 0]),
+        ("ctc_01", [0, 0, 0, 0], [0, 0, 0, 0], [0, 23], [0, 0, 0, 0]),
         ("ctc_02", [0, 0, 0, 0], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
-        ("ctc_03", [0, 0, 0, 0], [0, 0, 0, 0], [0, 29], [0, 0, 1, 0]),
-        ("ctc_04", [0, 0, 0, 0], [0, 0, 0, 0], [4, 27], [1, 0, 0, 0]),
-        ("ctc_05", [0, 0, 0, 0], [1, 0, 0, 0], [0, 22], [0, 0, 0, 0]),
-        ("ftc_06", [0, 0, 0, 0], [1, 0, 0, 0], [7, 67], [0, 0, 0, 1]),
-        ("ftc_07", [0, 0, 0, 0], [1, 1, 0, 0], [15, 53], [0, 0, 0, 0]),
+        ("ctc_03", [0, 0, 0, 0], [0, 0, 0, 0], [0, 29], [0, 0, 0, 0]),
+        ("ctc_04", [0, 0, 0, 0], [0, 0, 0, 0], [4, 27], [0, 0, 0, 0]),
+        ("ctc_05", [0, 0, 0, 0], [0, 0, 2, 0], [0, 22], [0, 0, 0, 0]),
+        ("ftc_06", [0, 0, 0, 0], [0, 0, 0, 0], [7, 67], [0, 0, 0, 1]),
+        ("ftc_07", [0, 0, 0, 0], [0, 0, 0, 0], [15, 53], [0, 0, 0, 0]),
         // The model with its drawn PMI as triangles alone.
         ("ftc_08_asme1_ap242-e1-tg", [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0, 0]),
         ("ftc_08_asme1_ap242-e2", [0, 0, 0, 0], [0, 0, 0, 0], [11, 52], [0, 0, 0, 0]),
         ("ftc_09", [0, 0, 0, 0], [0, 0, 0, 0], [3, 62], [0, 0, 0, 0]),
         ("ftc_10", [0, 0, 0, 0], [0, 0, 0, 0], [18, 91], [0, 0, 0, 0]),
-        ("ftc_11", [0, 0, 0, 0], [0, 0, 3, 0], [6, 14], [0, 0, 0, 0]),
-        ("stc_06", [0, 0, 0, 0], [1, 0, 0, 0], [1, 82], [0, 0, 0, 0]),
-        ("stc_07", [0, 0, 0, 0], [3, 32, 0, 4], [4, 102], [0, 0, 0, 0]),
+        ("ftc_11", [0, 0, 0, 0], [0, 0, 0, 0], [6, 14], [0, 0, 0, 0]),
+        ("stc_06", [0, 0, 0, 0], [0, 0, 0, 0], [1, 82], [0, 0, 0, 0]),
+        ("stc_07", [0, 0, 0, 0], [0, 0, 0, 0], [4, 102], [0, 0, 0, 0]),
         ("stc_08", [0, 0, 0, 0], [0, 0, 0, 0], [3, 44], [0, 0, 0, 1]),
         ("stc_09", [0, 0, 0, 0], [0, 0, 0, 0], [3, 58], [0, 0, 0, 0]),
         ("stc_10", [0, 0, 0, 0], [0, 0, 0, 0], [19, 68], [0, 0, 0, 0]),
@@ -888,7 +870,6 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     assert_eq!(files.len(), WANT.len(), "{files:?}");
     let mut words = std::collections::BTreeMap::<String, usize>::new();
     let mut kept = [0; 4];
-    let mut all = Vec::new();
     for (file, (short, tolerances, dimensions, counted, skipped)) in files.iter().zip(WANT) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.contains(short), "{name} {short}");
@@ -959,29 +940,9 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
                 .sum::<usize>();
             kept[3] += p.pmi.targets.len();
         }
-        all.push((short, got));
     }
-    assert_eq!(kept, [102, 262, 360, 21]);
-    let words: Vec<(&str, usize)> = words.iter().map(|(w, n)| (w.as_str(), *n)).collect();
-    assert_eq!(
-        words,
-        [
-            ("continuous feature", 2),
-            ("controlled radius", 2),
-            ("statistical", 3),
-        ]
-    );
-    // Read against the file's own line: ctc_04's #19921 is a size as an angle.
-    let of = |short: &str| &all.iter().find(|f| f.0 == short).unwrap().1;
-    let angular = |s: &&Skipped| matches!(s.why, Skip::Kind(_));
-    assert_eq!(
-        of("ctc_04").skipped.iter().find(angular),
-        Some(&Skipped {
-            entity: 19921,
-            why: Skip::Kind("ANGULAR_SIZE".into()),
-            lost: vec![],
-        })
-    );
+    assert_eq!(kept, [102, 268, 360, 21]);
+    assert!(words.is_empty(), "{words:?}");
 }
 
 /// What records share is gone through for each of them only as long as the work stays within 16
@@ -1071,7 +1032,7 @@ fn lists_that_many_records_share_are_not_gone_through_for_each() {
 }
 
 /// Many tolerances on one zone and one datum system, as a drawing has them, each have their
-/// entries.
+/// entries: here a projection from a feature the file does not have, which no record holds.
 #[test]
 fn many_records_on_what_a_drawing_shares_have_each_loss() {
     let ids: Vec<u64> = (1000..3000).collect();
@@ -1152,21 +1113,27 @@ fn bare(entity: &str) -> (Skip, Vec<Loss>) {
     (skipped.why.clone(), skipped.lost.clone())
 }
 
+/// A modifier whose word is longer than a record keeps.
+fn long() -> String {
+    "W".repeat(300)
+}
+
 /// The modifiers of a simple instance come after the four attributes it inherits, those of a
 /// complex one first in their record.
 #[test]
 fn the_modifiers_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
-    let free = vec![Loss::Modifier("FREE_STATE".into())];
+    let past = vec![Loss::Modifier("W".repeat(200))];
     let kind = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS";
+    let long = long();
     assert_eq!(
-        bare(&format!("{kind}('bare','',#40,#20,(.FREE_STATE.))")),
-        (Skip::Kind(kind.into()), free.clone())
+        bare(&format!("{kind}('bare','',#40,#20,(.{long}.))")),
+        (Skip::Kind(kind.into()), past.clone())
     );
     assert_eq!(
         bare(&format!(
-            "(GEOMETRIC_TOLERANCE('bare','',#40,#20){kind}((.FREE_STATE.)))"
+            "(GEOMETRIC_TOLERANCE('bare','',#40,#20){kind}((.{long}.)))"
         )),
-        (Skip::Kind("GEOMETRIC_TOLERANCE".into()), free)
+        (Skip::Kind("GEOMETRIC_TOLERANCE".into()), past)
     );
 }
 
@@ -1174,6 +1141,7 @@ fn the_modifiers_of_a_simple_tolerance_are_read_after_the_inherited_attributes()
 /// what it inherits: the four attributes of a tolerance, and those of its unit or modifiers.
 #[test]
 fn the_sizes_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let long = long();
     let unit = |area: Option<&str>, second_mm| Loss::UnitBasis {
         size_mm: Some(25.0),
         area: area.map(str::to_owned),
@@ -1204,9 +1172,9 @@ fn the_sizes_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
         ),
         (
             "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE",
-            "(.MAXIMUM_MATERIAL_REQUIREMENT.,.FREE_STATE.),#6",
+            &format!("(.MAXIMUM_MATERIAL_REQUIREMENT.,.{long}.),#6"),
             vec![
-                Loss::Modifier("FREE_STATE".into()),
+                Loss::Modifier("W".repeat(200)),
                 Loss::MaximumTolerance {
                     value_mm: Some(25.0),
                 },
@@ -1228,11 +1196,12 @@ fn the_sizes_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
 fn the_datum_systems_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
     let kind = "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE";
     let system = "#61=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,\
-(SIMPLE_DATUM_REFERENCE_MODIFIER(.TRANSLATION.)));
+(#63));
+#63=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.DISTANCE.,$);
 #62=DATUM_SYSTEM('A',$,#1,.F.,(#61))";
     let moved = Loss::DatumModifier {
         letters: "A".into(),
-        word: "TRANSLATION".into(),
+        word: "DISTANCE".into(),
         value_mm: None,
     };
     for entity in [
@@ -1263,9 +1232,10 @@ fn a_name_is_the_same_with_any_number_of_blanks_around_it() {
         assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::WithinCone, "{n}");
         let named = |name: &str| format!("SHAPE_DIMENSION_REPRESENTATION({},", of(name));
         assert_eq!(changed(value, &named(""), "").partial, vec![], "{n}");
-        let principle = Loss::TolerancePrinciple("independency".into());
         let got = changed(value, &named("independency"), "");
-        assert_eq!(got.partial, vec![lost(50, principle)], "{n}");
+        assert_eq!(got.partial, vec![], "{n}");
+        let principle = got.parts[0].pmi.dimensions[0].principle;
+        assert_eq!(principle, Some(Principle::Independency), "{n}");
     }
 }
 
@@ -1414,19 +1384,22 @@ REPRESENTATION('',(#51,#60),$)SHAPE_DIMENSION_REPRESENTATION()SHAPE_REPRESENTATI
             assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{rep}");
             let qualifier = got.parts[0].pmi.dimensions[0].qualifier;
             assert_eq!(qualifier, Some(Qualifier::Theoretical), "{rep}");
-            let statistical = vec![lost(50, Loss::DimensionNote("statistical".into()))];
-            let got = changed(value, rep, &format!("#60={};", note("statistical")));
-            assert_eq!(got.partial, statistical, "{rep}");
+            let statistical = |got: &Read| {
+                assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{rep}");
+                let modifiers = &got.parts[0].pmi.dimensions[0].modifiers;
+                assert_eq!(modifiers, &[DimensionModifier::Statistical], "{rep}");
+            };
+            statistical(&changed(
+                value,
+                rep,
+                &format!("#60={};", note("statistical")),
+            ));
             for compound in [
                 "COMPOUND_REPRESENTATION_ITEM('',SET_REPRESENTATION_ITEM((#61)))",
                 "(COMPOUND_REPRESENTATION_ITEM(SET_REPRESENTATION_ITEM((#61)))REPRESENTATION_ITEM(''))",
             ] {
                 let more = format!("#60={compound};\n#61={};", note("statistical"));
-                assert_eq!(
-                    changed(value, rep, &more).partial,
-                    statistical,
-                    "{compound}"
-                );
+                statistical(&changed(value, rep, &more));
             }
         }
     }
@@ -1489,25 +1462,35 @@ SHAPE_ASPECT_RELATIONSHIP('',$,#22,#60))";
     assert_eq!(read(placed, complex_on), simple);
 }
 
-/// A size as an angle is skipped by its kind in each way it is written.
+/// A size as an angle is the same in each way it is written, whatever name it has. One with a
+/// length for its value is skipped for that.
 #[test]
-fn a_size_as_an_angle_has_one_cause_in_each_way_it_is_written() {
+fn a_size_as_an_angle_is_the_same_in_each_way_it_is_written() {
     for entity in [
         "ANGULAR_SIZE(#20,'',.SMALL.)",
         "(ANGULAR_SIZE(.SMALL.)DIMENSIONAL_SIZE(#20,''))",
         "(ANGULAR_SIZE(.SMALL.)DIMENSIONAL_SIZE(#20,'diameter'))",
     ] {
-        let more =
-            format!("#60={entity};\n#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);");
-        let got = changed("", "", &more);
+        let more = |value: u64| {
+            format!(
+                "#60={entity};
+#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#{value});
+#62=SHAPE_DIMENSION_REPRESENTATION('',(#63),$);
+#63=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.5),#64)\
+REPRESENTATION_ITEM('nominal value'));
+#64=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));"
+            )
+        };
+        let got = changed("", "", &more(52));
         let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
-        assert_eq!(
-            skipped,
-            [(60, &Skip::Kind("ANGULAR_SIZE".into()))],
-            "{entity}"
-        );
+        assert_eq!(skipped, [(60, &Skip::NoValue)], "{entity}");
         assert_eq!(got.skipped[0].lost, vec![], "{entity}");
         assert_eq!(got.partial, vec![], "{entity}");
+        let got = changed("", "", &more(62));
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{entity}");
+        let d = &got.parts[0].pmi.dimensions[1];
+        let angle = |m: &Measured<FileItem>| matches!(m, Measured::Size { size: Size::Angle(AngleSide::Small), items } if items.len() == 1);
+        assert!(angle(&d.measured) && d.value == Some(0.5), "{d:?}");
     }
 }
 
@@ -1554,27 +1537,47 @@ fn a_skipped_record_counts_for_the_figure_the_file_states() {
     }
 }
 
-/// What a complex dimension has beside the records the reader reads is said with it, whether a
-/// value is linked to it or not.
+/// What a complex dimension has beside its size is said with it where it is skipped, here for a
+/// value that is no length, and is in the record of one that is read, with a value or without.
 #[test]
-fn a_dimension_skipped_for_having_no_value_says_its_other_records() {
-    let path = Loss::Entity("DIMENSIONAL_SIZE_WITH_PATH".into());
-    let more = "#60=(DIMENSIONAL_SIZE(#20,'curve length')DIMENSIONAL_SIZE_WITH_PATH(#22));";
-    let got = changed("", "", more);
+fn a_dimension_skipped_for_its_value_says_its_other_records() {
+    let sized = "#60=(DIMENSIONAL_SIZE(#20,'curve length')DIMENSIONAL_SIZE_WITH_PATH(#22));";
+    let value = |v: &str| {
+        format!(
+            "{sized}
+#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#62);
+#62=SHAPE_DIMENSION_REPRESENTATION('independency',(#63,#64),$);
+#63=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT({v})REPRESENTATION_ITEM('nominal value'));
+#64=DESCRIPTIVE_REPRESENTATION_ITEM('','statistical');
+#65=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));"
+        )
+    };
+    let got = changed("", "", &value("PLANE_ANGLE_MEASURE(1.),#65"));
     let [skipped] = &got.skipped[..] else {
         panic!("{:?}", got.skipped);
     };
     assert_eq!((skipped.entity, &skipped.why), (60, &Skip::NoValue));
-    assert_eq!(skipped.lost, std::slice::from_ref(&path));
-    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
-    let got = changed("", "", &format!("{more}\n{value}"));
-    assert_eq!((got.skipped, got.partial), (vec![], vec![lost(60, path)]));
+    let said = [
+        Loss::Entity("DIMENSIONAL_SIZE_WITH_PATH".into()),
+        Loss::TolerancePrinciple("independency".into()),
+        Loss::DimensionNote("statistical".into()),
+    ];
+    assert_eq!(skipped.lost, said);
+    for (more, want) in [
+        (sized.to_owned(), None),
+        (value("LENGTH_MEASURE(7.),#5"), Some(7.0)),
+    ] {
+        let got = changed("", "", &more);
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let d = &got.parts[0].pmi.dimensions[1];
+        assert_eq!((d.value, d.path.len()), (want, 1), "{more}");
+    }
 }
 
-/// Limits stated as values beside a dimension's deviations are said where they are other limits
-/// than those the record holds: the nominal value and each deviation added to it.
+/// Limits stated as values are in the record as they are stated, whatever its deviations or its
+/// class of fit give, and nothing of them is said.
 #[test]
-fn limits_as_values_are_said_where_the_deviations_do_not_give_them() {
+fn limits_as_values_are_held_beside_the_deviations() {
     let measure = |v: f64, name: &str| {
         format!(
             "(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
@@ -1586,33 +1589,20 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
     let range = |lower, upper| Some(Loss::ValueRange { lower, upper });
     let (low, high) = ("lower limit", "upper limit");
     for (held, [a, b], want) in [
-        (deviations, [(9.5, low), (10.25, high)], None),
-        (deviations, [(9.5 + 1e-10, low), (10.25, high)], None),
-        (
-            deviations,
-            [(9.4, low), (10.25, high)],
-            range(Some(9.4), Some(10.25)),
-        ),
-        (
-            deviations,
-            [(9.5, low), (10.3, high)],
-            range(Some(9.5), Some(10.3)),
-        ),
-        (
-            deviations,
-            [(-0.5, low), (0.25, high)],
-            range(Some(-0.5), Some(0.25)),
-        ),
+        (deviations, [(9.5, low), (10.25, high)], (9.5, Some(10.25))),
+        (deviations, [(9.4, low), (10.25, high)], (9.4, Some(10.25))),
+        (deviations, [(9.5, low), (10.3, high)], (9.5, Some(10.3))),
+        (deviations, [(-0.5, low), (0.25, high)], (-0.5, Some(0.25))),
         (
             deviations,
             [(9.5, low), (12.0, "nominal value")],
-            range(Some(9.5), None),
+            (9.5, None),
         ),
         // A class of fit has no numbers to compare with.
         (
             "LIMITS_AND_FITS('H','hole','7','')",
             [(10.0, low), (10.015, high)],
-            range(Some(10.0), Some(10.015)),
+            (10.0, Some(10.015)),
         ),
     ] {
         let more = format!(
@@ -1629,9 +1619,12 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
             &more,
         );
         assert_eq!(got.skipped, vec![], "{held} {a:?} {b:?}");
-        assert!(got.parts[0].pmi.dimensions[0].limits.is_some());
-        let want: Vec<_> = want.into_iter().map(|l| lost(50, l)).collect();
-        assert_eq!(got.partial, want, "{held} {a:?} {b:?}");
+        assert_eq!(got.partial, vec![], "{held} {a:?} {b:?}");
+        let d = &got.parts[0].pmi.dimensions[0];
+        assert!(d.limits.is_some());
+        let range = d.range.unwrap();
+        let read = (range.lower.unwrap().value, range.upper.map(|l| l.value));
+        assert_eq!(read, want, "{held} {a:?} {b:?}");
     }
     // A tolerance of a kind the reader does not know: the dimension is skipped, its limits said.
     let more = format!(
@@ -1654,10 +1647,10 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
     );
 }
 
-/// A limit stated more than once is said for each value that is not the record's, in any order of
-/// the set, and so is one in the other kind of unit.
+/// Of a limit stated more than once the record holds the last; another value is said unless the
+/// deviations give it, and so is one in the other kind of unit.
 #[test]
-fn each_stated_limit_that_the_deviations_do_not_give_is_said() {
+fn each_stated_limit_is_held_or_given_or_said() {
     let item = |id: u32, measure: &str, unit: &str, name: &str| {
         format!(
             "#{id}=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT({measure},{unit})\
@@ -1667,7 +1660,7 @@ REPRESENTATION_ITEM('{name}'));\n"
     let length = |id, v: f64, name| item(id, &format!("LENGTH_MEASURE({v:?})"), "#5", name);
     let angle = |id, v: f64, name| item(id, &format!("PLANE_ANGLE_MEASURE({v:?})"), "#70", name);
     let (low, high) = ("lower limit", "upper limit");
-    // The nominal value is 10, the deviations -0.5 and 0.25: 9.5 and 10.25 are the record's.
+    // The nominal value is 10, the deviations -0.5 and 0.25: they give 9.5 and 10.25.
     let more = [
         "#62=PLUS_MINUS_TOLERANCE(#63,#50);\n#63=TOLERANCE_VALUE(#64,#65);\n".to_owned(),
         "#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n".to_owned(),
@@ -1694,49 +1687,59 @@ REPRESENTATION_ITEM('{name}'));\n"
         lower: Some(lower),
         upper: Some(upper),
     };
-    for (items, want) in [
-        ("#51,#60,#61", vec![]),
-        ("#51,#66,#60,#61", vec![below(9.4)]),
-        ("#51,#60,#66,#61", vec![below(9.4)]),
-        ("#66,#61,#60,#51", vec![below(9.4)]),
-        ("#51,#60,#67,#61", vec![above(10.3)]),
-        ("#51,#60,#61,#67", vec![above(10.3)]),
-        ("#51,#66,#60,#61,#67", vec![below(9.4), above(10.3)]),
-        // Stated twice, but the same.
-        ("#51,#60,#68,#61", vec![]),
-        // 9.5 and 10.25 rad are not the record's 9.5 and 10.25 mm.
-        ("#51,#69,#61", vec![both(9.5, 10.25)]),
-        ("#51,#60,#71", vec![both(9.5, 10.25)]),
-        ("#51,#69,#60,#61", vec![below(9.5)]),
-        ("#51,#60,#69,#61", vec![below(9.5)]),
-    ] {
-        let got = changed(
+    let read = |items: &str, more: &str| {
+        changed(
             "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)",
             &format!("SHAPE_DIMENSION_REPRESENTATION('',({items}),$)"),
-            &more,
-        );
+            more,
+        )
+    };
+    let held = |got: &Read| {
+        let range = got.parts[0].pmi.dimensions[0].range.unwrap_or_default();
+        (range.lower.map(|l| l.value), range.upper.map(|l| l.value))
+    };
+    let whole = (Some(9.5), Some(10.25));
+    for (items, range, want) in [
+        ("#51,#60,#61", whole, vec![]),
+        ("#51,#66,#60,#61", whole, vec![below(9.4)]),
+        ("#51,#60,#66,#61", (Some(9.4), Some(10.25)), vec![]),
+        ("#66,#61,#60,#51", whole, vec![below(9.4)]),
+        ("#51,#60,#67,#61", whole, vec![above(10.3)]),
+        ("#51,#60,#61,#67", (Some(9.5), Some(10.3)), vec![]),
+        (
+            "#51,#66,#60,#61,#67",
+            (Some(9.5), Some(10.3)),
+            vec![below(9.4)],
+        ),
+        // Stated twice, but the same.
+        ("#51,#60,#68,#61", whole, vec![]),
+        // 9.5 and 10.25 rad are not 9.5 and 10.25 mm.
+        ("#51,#69,#61", (None, Some(10.25)), vec![below(9.5)]),
+        ("#51,#60,#71", (Some(9.5), None), vec![above(10.25)]),
+        ("#51,#69,#60,#61", whole, vec![below(9.5)]),
+        ("#51,#60,#69,#61", whole, vec![below(9.5)]),
+        ("#51,#69,#71", (None, None), vec![both(9.5, 10.25)]),
+    ] {
+        let got = read(items, &more);
         assert_eq!(got.skipped, vec![], "{items}");
         let limits = &got.parts[0].pmi.dimensions[0].limits;
         assert!(
             matches!(limits, Some(Limits::Deviations { lower, upper }) if (*lower, *upper) == (-0.5, 0.25)),
             "{items}: {limits:?}"
         );
+        assert_eq!(held(&got), range, "{items}");
         let want: Vec<_> = want.into_iter().map(|l| lost(50, l)).collect();
         assert_eq!(got.partial, want, "{items}");
     }
-    // With a fit nothing is the record's, so both are said.
+    // With a fit the deviations give nothing, so the other one is said, whichever it is.
     let fit = more.replace(
         "TOLERANCE_VALUE(#64,#65)",
         "LIMITS_AND_FITS('H','hole','7','')",
     );
     for (items, [a, b]) in [("#51,#66,#60", [9.4, 9.5]), ("#51,#60,#66", [9.5, 9.4])] {
-        let got = changed(
-            "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)",
-            &format!("SHAPE_DIMENSION_REPRESENTATION('',({items}),$)"),
-            &fit,
-        );
-        let want = vec![lost(50, below(a)), lost(50, below(b))];
-        assert_eq!(got.partial, want, "{items}");
+        let got = read(items, &fit);
+        assert_eq!(held(&got), (Some(b), None), "{items}");
+        assert_eq!(got.partial, vec![lost(50, below(a))], "{items}");
     }
 }
 
@@ -1890,12 +1893,14 @@ REPRESENTATION_ITEM('movable direction'))";
 /// not as a dimension.
 #[test]
 fn a_dimension_that_is_not_read_leads_no_frames() {
+    let kind = "EXTERNALLY_DEFINED_DIMENSION_DEFINITION";
+    let unread = format!("{kind}(#20,'thread','external size dimension',#99)");
     let below = |upper: u64| {
         let relationship = "GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',";
         let got = changed(
             "",
             "",
-            &format!("#60=ANGULAR_SIZE(#20,'',.SMALL.);\n#61={relationship}#{upper},#46);"),
+            &format!("#60={unread};\n#61={relationship}#{upper},#46);"),
         );
         let skipped = got.skipped.into_iter().map(|s| (s.entity, s.why));
         let mut skipped: Vec<_> = skipped.collect();
@@ -1904,7 +1909,7 @@ fn a_dimension_that_is_not_read_leads_no_frames() {
     };
     let want = [
         (46, Skip::ToleranceRelationship),
-        (60, Skip::Kind("ANGULAR_SIZE".into())),
+        (60, Skip::Kind(kind.into())),
         (61, Skip::ToleranceRelationship),
     ];
     assert_eq!(below(50), want);

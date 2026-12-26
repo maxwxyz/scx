@@ -10,12 +10,12 @@ use scx_brep::Brep;
 use super::super::Body;
 use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
-use super::centre;
 use super::records::{Check, Held, One};
 use super::tolerance::Toleranced;
+use super::{centre, dimensions};
 use crate::pmi::{
-    Applies, Cell, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi,
-    Qualifier, Record, Target, TargetKind, TargetShape, Tolerance,
+    Applies, Cell, Datum, Dimension, General, Item, Measured, Note, NoteOn, On, Pmi, Record,
+    Target, TargetKind, TargetShape, Tolerance,
 };
 
 /// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
@@ -162,36 +162,9 @@ impl<'p> Seen<'_, 'p> {
     }
 
     fn dimension(&mut self, d: &'p Dimension<On>) -> Check {
-        let angle = matches!(d.measured, Measured::Angle { .. });
-        if angle {
-            if !(d.value.is_finite() && d.value > 0.0 && d.value < core::f64::consts::TAU) {
-                return Err(PmiCause::NotAnAngle { value: d.value });
-            }
-        } else if !(d.value.is_finite() && d.value > 0.0) {
-            return Err(PmiCause::NotALength { value: d.value });
-        }
-        match (&d.limits, d.qualifier) {
-            (Some(_), Some(Qualifier::Theoretical)) => {
-                return Err(PmiCause::TheoreticalToleranced);
-            }
-            (Some(Limits::Deviations { upper, lower }), _)
-                if !(upper.is_finite() && lower.is_finite() && upper > lower) =>
-            {
-                return Err(PmiCause::Deviations {
-                    upper: *upper,
-                    lower: *lower,
-                });
-            }
-            (Some(Limits::Fit { .. }), _) if angle => return Err(PmiCause::FitOnAngle),
-            (Some(Limits::Fit { deviation, grade }), _) if !fit_class(deviation, grade) => {
-                return Err(PmiCause::NotAFit {
-                    class: format!("{deviation}{grade}"),
-                });
-            }
-            _ => {}
-        }
-        if d.datum.is_some() && !matches!(d.measured, Measured::Size { .. }) {
-            return Err(PmiCause::DatumNotOnASize);
+        dimensions::check(d)?;
+        if !d.path.is_empty() {
+            self.feature(&d.path)?;
         }
         match &d.measured {
             Measured::Size { items, .. } => match &d.datum {
@@ -410,7 +383,7 @@ pub(super) fn unruly(g: &General) -> Option<PmiCause> {
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case,
 /// grade `01`, `0` or `1` to `18`.
-fn fit_class(deviation: &str, grade: &str) -> bool {
+pub(super) fn fit_class(deviation: &str, grade: &str) -> bool {
     let letters = (1..=2).contains(&deviation.len())
         && deviation.chars().all(|c| c.is_ascii_alphabetic())
         && (deviation.chars().all(|c| c.is_ascii_uppercase())
