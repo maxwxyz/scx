@@ -3,6 +3,7 @@
 //! lost for it.
 
 use scx_p21::P21Error;
+use scx_p21::error::{Counted, Limit};
 use scx_step::{BuildError, SkipReason};
 
 use super::*;
@@ -341,4 +342,30 @@ fn an_area_of_very_many_loops() {
     let text = swept(EXTRUDED, ("(#52)", &format!("({ids})")));
     let text = text.replace("#40=", &format!("{more}#40="));
     assert_eq!(unbuilt(&text), "too_many_items");
+}
+
+/// A face whose bounds share one long loop would be read with many more edges than the file has:
+/// it is refused before they are listed.
+#[test]
+fn an_area_of_very_many_edges() {
+    let refs = |ids: std::ops::Range<u64>| ids.map(|i| format!("#{i}")).collect::<Vec<_>>();
+    let mut records =
+        String::from("#70=VERTEX_POINT('',#56);\n#71=EDGE_CURVE('',#70,#70,#54,.T.);\n");
+    for id in 1_000..2_001 {
+        records += &format!("#{id}=ORIENTED_EDGE('',*,*,#71,.T.);\n");
+        records += &format!("#{}=FACE_BOUND('',#72,.T.);\n", id + 2_000);
+    }
+    records += &format!("#72=EDGE_LOOP('',({}));\n", refs(1_000..2_001).join(","));
+    let bounds = refs(3_000..4_001).join(",");
+    let record = format!(
+        "EXTRUDED_FACE_SOLID('',#41,#55,30.);\n{records}#41=FACE_SURFACE('',({bounds}),#51,.T.)"
+    );
+    let mut why = fault(&swept(&record, AS_IT_IS));
+    while let P21Error::Within { source, .. } = why {
+        why = *source;
+    }
+    let P21Error::Exhausted(Limit::TooManyItems { what, count, .. }) = why else {
+        panic!("{why:?}");
+    };
+    assert_eq!((what, count), (Counted::Uses, 1_000 * 1_001));
 }
