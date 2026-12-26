@@ -33,6 +33,10 @@
 //! has these. And a net can hold what a reader of this crate gives as well, as an attribute with a
 //! value it reads and another it does not.
 //!
+//! A caller saves them with its design as a text ([`Nets::to_text`]), which has the anchors and
+//! which file it was ([`Nets::file`]) with the records, and hands them to the next write with what
+//! each anchor is then ([`KeptNets`](crate::write::KeptNets)).
+//!
 //! An anchor is what the file's *read* took. A body or a mesh that [`import`](crate::import()) then
 //! could not build is an anchor all the same, and the caller has it among those not built.
 //!
@@ -40,6 +44,7 @@
 //! nets does nothing for them.
 mod anchors;
 mod graph;
+mod saved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -52,6 +57,7 @@ use crate::pmi;
 use crate::read::{ReadOptions, read_with};
 use crate::unused::Kinds;
 use graph::{Graph, Room};
+pub use saved::{FileId, LoadError};
 
 /// How much [`read`] gives. What is over it is in [`Nets::left_out`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +69,8 @@ pub struct Limits {
     /// fit too.
     pub records: usize,
     /// The most bytes of the records given, each once: those of their names, texts and binaries,
-    /// and eight for each other value and list.
+    /// and eight for each other value and list. What is left of them is for
+    /// what the lists that name a record say beside it, which a write puts back.
     pub bytes: usize,
 }
 
@@ -91,17 +98,43 @@ impl Default for Limits {
 /// does not say whether it still holds after the design has changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nets {
+    file: FileId,
     exchange: Exchange,
     source: Source,
     anchors: BTreeMap<u64, Anchor>,
-    given: Vec<Net>,
-    named: BTreeMap<u64, Vec<u64>>,
+    pub(crate) given: Vec<Net>,
+    pub(crate) named: BTreeMap<u64, Vec<u64>>,
+    /// The lists among the anchors in `named`, as records under their ids: a representation of a
+    /// part, the styled items, a layer, the hidden items. Each is as the file has it but for its
+    /// list, which is empty here. With a representation goes its context, which says in which
+    /// units its items are, and what that needs. One that is not here has more than one list,
+    /// names something else that the import used, or is over [`Limits::bytes`].
+    pub(crate) lists: DataSection,
     left_out: Vec<LeftOut>,
     reported: usize,
     bytes: usize,
 }
 
 impl Nets {
+    /// No nets of the file `file`.
+    fn none(file: FileId, source: Source) -> Self {
+        Self {
+            file,
+            exchange: Exchange {
+                sections: vec![DataSection::default()].into(),
+                ..Exchange::default()
+            },
+            source,
+            anchors: BTreeMap::new(),
+            given: Vec::new(),
+            named: BTreeMap::new(),
+            lists: DataSection::default(),
+            left_out: Vec::new(),
+            reported: 0,
+            bytes: 0,
+        }
+    }
+
     /// The nets, in the order of their roots' ids.
     pub fn iter(&self) -> core::slice::Iter<'_, Net> {
         self.given.iter()
@@ -163,6 +196,12 @@ impl Nets {
     #[must_use]
     pub fn named_by(&self, id: u64) -> &[u64] {
         self.named.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The file the entity ids are of: [`FileId::of`] gives the same for it again.
+    #[must_use]
+    pub fn file(&self) -> FileId {
+        self.file
     }
 
     /// What was particular about the file as a whole.
@@ -346,6 +385,8 @@ pub enum Anchor {
         shape: u64,
         /// Its record in [`PartPmi::pmi`](crate::pmi::PartPmi::pmi).
         record: pmi::Record,
+        /// Which of the entities it is.
+        entity: PmiEntity,
     },
     /// The document of an external file, by
     /// [`ExternalFile::document`](crate::external::ExternalFile::document).
@@ -381,7 +422,24 @@ pub enum UseRecord {
     Placement,
 }
 
+/// An entity of a dimension, a tolerance, a datum or a datum target ([`Anchor::Pmi`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PmiEntity {
+    /// Its own: of a datum its `DATUM_FEATURE`, of a composite tolerance its top frame.
+    Own,
+    /// The `DATUM` that a datum is, or that a size establishes.
+    Datum,
+    /// A frame below the top one of a composite tolerance, counted from 0: first those right
+    /// below it, in their order, then in the same way those below the last of these, and so back.
+    Lower(usize),
+}
+
 /// The records of `ex` that [`read`](crate::read()) with `opts` does not use, as nets.
+///
+/// The anchors are those of an [`import`](crate::import()) with default settings. One with others
+/// can lack some, as a curve that a smaller budget did not make: who pairs the nets with such an
+/// import looks whether each item is there, and keeps the file or says so where it is not. A write
+/// leaves out and lists a net on an anchor that the caller has no item for.
 ///
 /// The work grows with the file and with `limits`, whatever the records refer to.
 pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, StepError> {
@@ -389,23 +447,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, 
     let mut kinds = Kinds::new(ex, &whole.taken);
     let used = kinds.used();
     let unused = kinds.unused(&used);
-    let mut out = Nets {
-        exchange: Exchange {
-            header: ex.header.clone(),
-            ..Exchange::default()
-        },
-        source: Source {
-            ends_early: ex.ends_early.is_some(),
-            anchor_section: ex.anchor.is_some(),
-            reference_section: ex.reference.is_some(),
-        },
-        anchors: BTreeMap::new(),
-        given: Vec::new(),
-        named: BTreeMap::new(),
-        left_out: Vec::new(),
-        reported: 0,
-        bytes: 0,
+    let source = Source {
+        ends_early: ex.ends_early.is_some(),
+        anchor_section: ex.anchor.is_some(),
+        reference_section: ex.reference.is_some(),
     };
+    let mut out = Nets::none(FileId::of(ex), source);
+    out.exchange.header = ex.header.clone();
     if unused.is_empty() {
         return Ok(out);
     }
@@ -424,6 +472,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, 
     }
     out.bytes = room.bytes_given(limits);
     out.named = graph.named(&room);
+    (out.lists, _) = DataSection::new(None, graph.lists(&out.named, &mut room));
     let anchors = out.given.iter().flat_map(|n| &n.anchors);
     let anchors = anchors.chain(out.named.values().flatten()).copied();
     let anchors: BTreeSet<u64> = anchors.collect();
