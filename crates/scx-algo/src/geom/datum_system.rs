@@ -78,11 +78,14 @@
 //! These are the decisions of [`super::datum`], made with [`Tolerances`], and there is no fixed
 //! angle: what the tolerance takes as not parallel is not refused as parallel later. A tilt is
 //! read from the directions as they are given, or from the exact way between two points, never from
-//! an axis of the frame, and over the [`extent`] of the given points of the references up to the one being seated: of
+//! an axis of the frame, and over the [`extent`](super::datum::extent) of the given points of the references up to the one being seated: of
 //! the two of them that are farthest apart, so that turning the whole list changes no decision
 //! but by rounding. The box round three points would change with the turn. [`three_planes`] keeps
 //! that box, whose diagonal is at most √3 times as long, so right at the tolerance it can find a
 //! point for three planes whose third is refused here.
+//!
+//! Every size is compared in exact sums, whose exponents have no end, and not in `f64`: a list and
+//! its tolerances in a very small or a very large unit of length give the same system.
 //!
 //! An axis that leans off square to a plane by more than the tolerance over that extent is not
 //! square to it: the two leave nothing free, not the turn about the normal. The model's size must
@@ -107,15 +110,16 @@
 use core::fmt;
 
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::frame::Frame;
 use scx_num::math::Point3;
 use scx_num::vector3d::{Axis, UnitVec3, Vec3};
 
 use super::datum::{
-    DatumError, Line, Result as DatumResult, Tolerances, check_finite, extent, frame, moved,
-    plane_from_axes, plane_from_normal, tilt_within,
+    DatumError, Line, Result as DatumResult, Tolerances, check_finite, frame, moved,
+    plane_from_axes, plane_from_normal,
 };
-use place::{Offset, Place, TILT_ROUNDING, Way};
+use place::{Offset, Place, Share, TILT_ROUNDING, Way, exceeds};
 
 /// The most references a system takes: primary, secondary and tertiary.
 pub const MAX_REFERENCES: usize = 3;
@@ -168,13 +172,15 @@ impl Given {
         })
     }
 
-    /// How far off it may be at `place` by the rounding of its direction.
-    fn unsure(&self, place: &Place) -> f64 {
-        match &self.reference {
-            DatumReference::Plane(plane) => place.unsure(&self.at, plane.z(), true),
-            DatumReference::Axis(axis) => place.unsure(&self.at, axis.direction, false),
-            DatumReference::Point(_) => 0.0,
-        }
+    /// Whether the rounding of its direction hides where it is at `place`, by more than `linear`.
+    /// A linear tolerance of 0 takes every number as exact.
+    fn is_lost(&self, place: &Place, linear: &Expansion) -> bool {
+        let (direction, is_normal) = match &self.reference {
+            DatumReference::Plane(plane) => (plane.z(), true),
+            DatumReference::Axis(axis) => (axis.direction, false),
+            DatumReference::Point(_) => return false,
+        };
+        linear.sign() > 0 && place.is_lost(&self.at, direction, is_normal, linear)
     }
 }
 
@@ -469,16 +475,16 @@ pub fn datum_system(
         .enumerate()
         .map(|(at, reference)| Given::new(reference, base).map_err(refused(at)))
         .collect::<Result<Vec<_>, _>>()?;
+    let exact_linear = Expansion::of(linear);
     // Every reference of `list` is where its numbers say, to the tolerance, at `origin`.
     let sure = |list: &[Given], origin: &Place| {
-        let lost = |r: &Given| is_lost(r.unsure(origin), tol);
+        let lost = |r: &Given| r.is_lost(origin, &exact_linear);
         match list.iter().position(lost) {
             Some(reference) => Err(refused(reference)(DatumError::PlaceLost)),
             None => Ok(()),
         }
     };
 
-    let mut points = vec![primary.given_point()];
     let mut before: &[Given] = &[];
     let mut seated: Option<Seated> = None;
     let mut left = Motions::ALL;
@@ -487,10 +493,9 @@ pub fn datum_system(
         let next = match &seated {
             None => Some(seat_first(reference).map_err(refused(at))?),
             Some(seated) => {
-                points.push(reference.reference.given_point());
                 let over = Over {
-                    extent: widest(&points, tol),
-                    tol,
+                    extent: widest(given.get(..=at).unwrap_or(&given), tol),
+                    linear: exact_linear.clone(),
                 };
                 seat_next(seated, reference, &over).map_err(refused(at))?
             }
@@ -520,52 +525,34 @@ pub fn datum_system(
     })
 }
 
-/// Whether a place that rounding leaves open by `by` is lost. A linear tolerance of 0 takes every
-/// number as exact.
-fn is_lost(by: f64, tol: &Tolerances) -> bool {
-    let linear = tol.linear.mm();
-    linear > 0.0 && by > linear
-}
-
-/// The extent a tilt between references given at `points` is read over: the largest [`extent`] of
-/// any two of them, which stays the same but for rounding when they are turned together.
-fn widest(points: &[Point3], tol: &Tolerances) -> f64 {
-    let pairs = points
+/// The extent a tilt between the references of `list` is read over: the largest [`extent`](super::datum::extent) of the
+/// given points of any two of them, which stays the same but for rounding when they are turned
+/// together. In exact sums, since `extent` squares the distance, which `f64` may not hold.
+fn widest(list: &[Given], tol: &Tolerances) -> Expansion {
+    let pairs = list
         .iter()
         .zip(1..)
-        .flat_map(|(a, next)| points.iter().skip(next).map(move |b| [*a, *b]));
-    pairs.map(|pair| reach_of(pair, tol)).fold(0.0, f64::max)
+        .flat_map(|(a, next)| list.iter().skip(next).map(|b| a.at.apart(&b.at)));
+    let longer = |a: Expansion, b: Expansion| if exceeds(&b, &a) { b } else { a };
+    let apart = pairs.fold(Expansion::of(tol.linear.mm()), longer);
+    apart.add(&Expansion::of(tol.reach.mm()))
 }
 
-/// The [`extent`] of two points, also where the squares of their distance are past the range of
-/// `f64`; not finite only where the distance is.
-fn reach_of([a, b]: [Point3; 2], tol: &Tolerances) -> f64 {
-    let over = extent(&[a, b], tol);
-    match (b - a).length_and_unit() {
-        Some((apart, _)) if !over.is_finite() => apart.max(tol.linear.mm()) + tol.reach.mm(),
-        _ => over,
-    }
+/// What a tilt is decided with: the extent it is read over and the linear tolerance.
+struct Over {
+    extent: Expansion,
+    linear: Expansion,
 }
 
-/// What a tilt is decided with: the extent it is read over and the tolerances.
-struct Over<'a> {
-    extent: f64,
-    tol: &'a Tolerances,
-}
-
-impl Over<'_> {
-    /// Whether a tilt of this sine, one that is not exactly 0, is none by the tolerance: with a
-    /// linear tolerance of 0 it never is. One past the tolerance that is no more than the rounding
-    /// of the two directions is not known: the points are given too far apart.
-    fn is_none(&self, sine: f64) -> DatumResult<bool> {
-        if self.tol.linear.mm() == 0.0 {
-            return Ok(false);
-        }
-        // one too small for `f64` is at most its least number
-        let sine = sine.abs().max(f64::from_bits(1));
-        if tilt_within(sine, self.extent, self.tol) {
+impl Over {
+    /// Whether a tilt of this sine is none by the tolerance, as [`tilt_within`](super::datum::tilt_within) reads it but in
+    /// exact sums; with a linear tolerance of 0 only a tilt of exactly 0 is. One past it that is
+    /// no more than the rounding of the two directions is not known: the points are given too far
+    /// apart.
+    fn is_none(&self, sine: &Share) -> DatumResult<bool> {
+        if sine.is_within(&self.linear, &self.extent) {
             Ok(true)
-        } else if sine <= TILT_ROUNDING {
+        } else if self.linear.sign() > 0 && !sine.exceeds(TILT_ROUNDING) {
             Err(DatumError::PlaceLost)
         } else {
             Ok(false)
@@ -574,12 +561,12 @@ impl Over<'_> {
 
     /// Whether `v` is parallel to `way`.
     fn parallel(&self, way: &Way, v: UnitVec3) -> DatumResult<bool> {
-        Ok(way.is_parallel(v) || self.is_none(way.sine(v))?)
+        self.is_none(&way.sine(v))
     }
 
     /// Whether `v` is square to `way`.
     fn square(&self, way: &Way, v: UnitVec3) -> DatumResult<bool> {
-        Ok(way.is_square(v) || self.is_none(way.cosine(v))?)
+        self.is_none(&way.cosine(v))
     }
 }
 
@@ -601,7 +588,7 @@ fn seat_first(given: &Given) -> DatumResult<Seated> {
 }
 
 /// `reference` seated on what `seated` leaves; `None` where it takes nothing.
-fn seat_next(seated: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
+fn seat_next(seated: &Seated, reference: &Given, over: &Over) -> DatumResult<Option<Seated>> {
     match seated.free {
         Free::Plane => on_plane(seated, reference, over),
         Free::Axis => on_axis(seated, reference, over),
@@ -656,7 +643,7 @@ fn axes_along(z: UnitVec3, x: UnitVec3) -> DatumResult<Frame> {
 }
 
 /// The second reference after a plane, z = 0 of `first`.
-fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
+fn on_plane(first: &Seated, reference: &Given, over: &Over) -> DatumResult<Option<Seated>> {
     let (normal, at) = (first.z, &reference.at);
     match &reference.reference {
         DatumReference::Plane(second) => {
@@ -696,7 +683,7 @@ fn on_plane(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<O
 }
 
 /// The second reference after an axis, z of `first`.
-fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
+fn on_axis(first: &Seated, reference: &Given, over: &Over) -> DatumResult<Option<Seated>> {
     let (z, at) = (first.z, &reference.at);
     match &reference.reference {
         DatumReference::Plane(plane) => {
@@ -719,10 +706,10 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
                 let origin = nearest(first, reference, direction)?;
                 return fixes(axes_toward(z, &first.way, direction)?, origin);
             }
-            if is_lost(reference.unsure(&first.origin), over.tol) {
+            if reference.is_lost(&first.origin, &over.linear) {
                 return Err(DatumError::PlaceLost);
             }
-            let Some(x) = beside(first, at, direction, &first.origin, over.tol)? else {
+            let Some(x) = beside(first, at, direction, &first.origin, &over.linear)? else {
                 return Ok(None);
             };
             let origin = first.origin.clone();
@@ -734,7 +721,7 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
         }
         DatumReference::Point(_) => {
             let origin = met(first.origin.foot(&first.way, at))?;
-            match toward(at, &origin, &first.way, over.tol)? {
+            match toward(at, &origin, &first.way, &over.linear)? {
                 None => turns(first.axes, z, origin),
                 Some(x) => fixes(axes_along(z, x)?, origin),
             }
@@ -743,16 +730,16 @@ fn on_axis(first: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Op
 }
 
 /// The second reference after the point `origin`.
-fn on_point(origin: &Place, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
+fn on_point(origin: &Place, reference: &Given, over: &Over) -> DatumResult<Option<Seated>> {
     let (here, at) = (Point3::ORIGIN, &reference.at);
     match &reference.reference {
         DatumReference::Plane(plane) => turns(*plane, plane.z(), origin.clone()),
         DatumReference::Axis(axis) => {
             let direction = axis.direction;
-            if is_lost(reference.unsure(origin), over.tol) {
+            if reference.is_lost(origin, &over.linear) {
                 return Err(DatumError::PlaceLost);
             }
-            match toward(origin, at, &Way::of(*direction), over.tol)? {
+            match toward(origin, at, &Way::of(*direction), &over.linear)? {
                 None => turns(
                     plane_from_normal(here, *direction)?,
                     direction,
@@ -763,7 +750,7 @@ fn on_point(origin: &Place, reference: &Given, over: &Over<'_>) -> DatumResult<O
             }
         }
         DatumReference::Point(_) => {
-            let Some(z) = past(&at.from(origin), over.tol)? else {
+            let Some(z) = past(&at.from(origin), &over.linear)? else {
                 return Ok(None);
             };
             // the unit direction is for the frame alone: rounded, it would pass beside a third
@@ -779,7 +766,7 @@ fn on_point(origin: &Place, reference: &Given, over: &Over<'_>) -> DatumResult<O
 }
 
 /// The third reference where only the turn about z of `second` is left: it gives x.
-fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
+fn stop_turn(second: &Seated, reference: &Given, over: &Over) -> DatumResult<Option<Seated>> {
     let (origin, z) = (&second.origin, second.z);
     let given = &reference.reference;
     // x along the part of `direction` square to z
@@ -791,19 +778,20 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
         DatumReference::Point(_) => {
             // what is off by z's own rounding at that height
             let foot = met(origin.foot(&second.way, &reference.at))?;
-            if !second.by_points && is_lost(foot.unsure(origin, z, false), over.tol) {
+            let is_sure = second.by_points || over.linear.sign() == 0;
+            if !is_sure && foot.is_lost(origin, z, false, &over.linear) {
                 return Err(DatumError::PlaceLost);
             }
-            toward(&reference.at, origin, &second.way, over.tol)?
+            toward(&reference.at, origin, &second.way, &over.linear)?
         }
         DatumReference::Axis(third) => {
             let direction = third.direction;
             let along = over.parallel(&second.way, direction)?;
-            let x = if along || second.way.cosine(direction).abs() > PLACE_COS {
-                if is_lost(reference.unsure(origin), over.tol) {
+            let x = if along || second.way.cosine(direction).exceeds(PLACE_COS) {
+                if reference.is_lost(origin, &over.linear) {
                     return Err(DatumError::PlaceLost);
                 }
-                beside(second, &reference.at, direction, origin, over.tol)?
+                beside(second, &reference.at, direction, origin, &over.linear)?
             } else {
                 None
             };
@@ -821,7 +809,7 @@ fn stop_turn(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult
 
 /// The third reference where only the shift along `second`'s `way` is left: it gives the origin,
 /// and x where that is the place of an axis there.
-fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResult<Option<Seated>> {
+fn stop_shift(second: &Seated, reference: &Given, over: &Over) -> DatumResult<Option<Seated>> {
     let (axes, at) = (&second.axes, &reference.at);
     let origin = match &reference.reference {
         DatumReference::Plane(plane) => {
@@ -846,10 +834,7 @@ fn stop_shift(second: &Seated, reference: &Given, over: &Over<'_>) -> DatumResul
     // It was past the tolerance where the first axis is given. Half of that is asked for here, so
     // that rounding cannot take the place of an axis at the tolerance's edge: one with less has
     // come nearer by its lean, and counts by its direction.
-    let half = Tolerances {
-        linear: over.tol.linear * 0.5,
-        ..*over.tol
-    };
+    let half = over.linear.mul(&Expansion::of(0.5));
     let axes = match beside(second, place, *direction, &origin, &half)? {
         Some(x) => axes_along(axes.z(), x)?,
         None => axes_toward(axes.z(), &second.way, *direction)?,
@@ -880,24 +865,33 @@ fn beside(
     at: &Place,
     direction: UnitVec3,
     origin: &Place,
-    tol: &Tolerances,
+    linear: &Expansion,
 ) -> DatumResult<Option<UnitVec3>> {
     let z = &seated.way;
     let place = met(at.crossing(&Way::of(*direction), origin, z))?;
-    toward(&place, origin, z, tol)
+    toward(&place, origin, z, linear)
 }
 
 /// The way from the line through `on` along `way` to `point`, square to the line; `None` for a
 /// point on it.
-fn toward(point: &Place, on: &Place, way: &Way, tol: &Tolerances) -> DatumResult<Option<UnitVec3>> {
-    past(&point.off(on, way), tol)
+fn toward(
+    point: &Place,
+    on: &Place,
+    way: &Way,
+    linear: &Expansion,
+) -> DatumResult<Option<UnitVec3>> {
+    past(&point.off(on, way), linear)
 }
 
-/// The unit direction of `off` where it is longer than the linear tolerance ([`Offset::past`]);
-/// refused where it is past the range of `f64`.
-fn past(off: &Offset, tol: &Tolerances) -> DatumResult<Option<UnitVec3>> {
+/// The unit direction of `off` where it is longer than the linear tolerance; refused where it is
+/// past the range of `f64`.
+fn past(off: &Offset, linear: &Expansion) -> DatumResult<Option<UnitVec3>> {
     check_finite(&[], &[off.converted()])?;
-    Ok(off.past(tol.linear.mm()))
+    Ok(if off.is_past(linear) {
+        off.unit()
+    } else {
+        None
+    })
 }
 
 mod place;

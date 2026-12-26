@@ -932,3 +932,69 @@ fn a_tilt_is_read_over_an_extent_whose_square_is_out_of_range() {
         assert_eq!(refusal(&[start, point(1e200, 1.0, 0.0), along]), lost);
     }
 }
+
+fn tolerances(linear: f64, reach: f64) -> Tolerances {
+    Tolerances {
+        linear: Length::from_mm(linear),
+        reach: Length::from_mm(reach),
+    }
+}
+
+/// A plane, and an axis nearly along it given `s` above it: over the extent of 3 s the lean is
+/// 0.0135 s, past the tolerance of 0.01 s, so they meet at -s / 0.0045, for any s. Without the
+/// distance between the two the lean would be 0.009 s, and within it.
+#[test]
+fn a_lean_over_a_distance_of_any_size_is_read_over_it() {
+    for s in [
+        1e-300, 1e-200, 1e-160, 1e-150, 1.0, 1e150, 1e160, 1e200, 1e300,
+    ] {
+        let lean = |to: f64| axis(p(0.0, 0.0, s), v(1.0, 0.0, to));
+        let tol = tolerances(0.01 * s, 2.0 * s);
+        let meet = -s / 0.0045;
+        for (list, x) in [([ground(), lean(0.0045)], X), ([lean(0.0045), ground()], Z)] {
+            let got = datum_system(&list, &tol).expect("a plane and an axis that meet");
+            assert_eq!(got.left, Motions::NONE, "{s:e}");
+            assert!((got.frame.origin().x / meet - 1.0).abs() < 1e-12, "{s:e}");
+            assert_near(*got.frame.x(), x, 5e-3);
+        }
+        // 0.003 is 0.009 s over the whole extent
+        for (list, shift) in [
+            ([ground(), lean(0.003)], Axis::X),
+            ([lean(0.003), ground()], Axis::Z),
+        ] {
+            let got = datum_system(&list, &tol).expect("an axis along a plane");
+            assert_eq!(got.left, Motions::of(&[Motion::Shift(shift)]), "{s:e}");
+        }
+    }
+}
+
+/// The distance between the given points and the model's size may be past the range of `f64`
+/// together, and an offset or the product of a tilt and the extent may be next to its least
+/// number: the tolerance decides in either case.
+#[test]
+fn sizes_at_the_ends_of_the_range_are_compared_as_they_are() {
+    // 0.05 over an extent of 2.5e308 is 1.25e307
+    let list = [ground(), axis(p(0.0, 0.0, 1.25e308), v(1.0, 0.0, 0.05))];
+    let left = |tol: Tolerances| datum_system(&list, &tol).map(|got| got.left);
+    let along = Ok(Motions::of(&[Motion::Shift(Axis::X)]));
+    assert_eq!(left(tolerances(1.3e307, 1.25e308)), along);
+    assert_ne!(left(tolerances(1.2e307, 1.25e308)), along);
+
+    // the least number is `least`: a point 3 and 4 of it off is 5 of it from the axis z
+    let least = f64::from_bits(1);
+    let list = [
+        axis(Point3::ORIGIN, Z),
+        point(3.0 * least, 4.0 * least, 0.0),
+    ];
+    for (linear, left) in [
+        (4.0, Motions::NONE),
+        (5.0, Motions::of(&[Motion::Turn(Axis::Z)])),
+    ] {
+        let got = datum_system(&list, &tolerances(linear * least, 1.0)).expect("a system");
+        assert_eq!(got.left, left, "{linear}");
+    }
+    // a lean of 0.45 over an extent of 3 of it is 1.35 of it, and is not rounded to 1
+    let list = [ground(), axis(Point3::ORIGIN, v(1.0, 0.0, 0.5))];
+    let got = datum_system(&list, &tolerances(least, 2.0 * least)).expect("a system");
+    assert_eq!(got.left, Motions::NONE);
+}

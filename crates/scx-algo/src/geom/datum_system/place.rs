@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Where the references of a datum system meet, exactly: points as quotients of exact sums
 //! ([`Expansion`]), so a reference given by a far point loses nothing to the subtraction of that
-//! point.
-// perf: exact sums cost some 60,000 instructions for a system of references along simple
+//! point. Sizes are compared in the same sums, whose exponents have no end: no square, product or
+//! sum of lengths is too small or too large for them.
+// perf: exact sums cost some 130,000 instructions for a system of references along simple
 // directions, about a million on average for slanted ones and some millions where the numbers are
 // of any size; sums in `f64` took under 10,000. A list is worked out once and read many times.
 
@@ -60,13 +61,8 @@ impl Way {
 
     /// The sum of its parts' magnitudes: a measure to read it by whatever its size.
     fn size(&self) -> Expansion {
-        self.0.iter().fold(Expansion::of(0.0), |sum, part| {
-            if part.sign() < 0 {
-                sum.sub(part)
-            } else {
-                sum.add(part)
-            }
-        })
+        let zero = Expansion::of(0.0);
+        self.0.iter().fold(zero, |sum, x| sum.add(&magnitude(x)))
     }
 
     /// Its unit direction, for the frame's axes; `None` for one of length 0.
@@ -75,27 +71,27 @@ impl Way {
         Some(unit)
     }
 
-    /// Whether it is exactly square to `v`: read before anything is converted, as a cosine that
-    /// is not 0 can be too small for `f64`.
-    pub(super) fn is_square(&self, v: UnitVec3) -> bool {
-        self.dot(&Self::of(*v)).sign() == 0
-    }
-
-    /// Whether it is exactly parallel to `v`, read in the same way.
-    pub(super) fn is_parallel(&self, v: UnitVec3) -> bool {
-        self.cross(&Self::of(*v)).0.iter().all(|x| x.sign() == 0)
-    }
-
-    /// The cosine of its angle to `v`, converted once: not for its sign or whether it is 0.
-    pub(super) fn cosine(&self, v: UnitVec3) -> f64 {
+    /// Its length: 0 only for one of length 0, and rounded in its digits alone.
+    pub(super) fn length(&self) -> Expansion {
         let size = self.size();
-        self.dot(&Self::of(*v)).quotient(&size) / length(self.over(&size))
+        // between 1/√3 and 1, or 0
+        size.mul(&Expansion::of(self.over(&size).length()))
     }
 
-    /// The sine of its angle to `v`, converted once: not for whether it is 0.
-    pub(super) fn sine(&self, v: UnitVec3) -> f64 {
-        let size = self.size();
-        length(self.cross(&Self::of(*v)).over(&size)) / length(self.over(&size))
+    /// The cosine of its angle to `v`, without a sign.
+    pub(super) fn cosine(&self, v: UnitVec3) -> Share {
+        Share {
+            part: magnitude(&self.dot(&Self::of(*v))),
+            whole: self.length(),
+        }
+    }
+
+    /// The sine of its angle to `v`.
+    pub(super) fn sine(&self, v: UnitVec3) -> Share {
+        Share {
+            part: self.cross(&Self::of(*v)).length(),
+            whole: self.length(),
+        }
     }
 
     #[allow(clippy::indexing_slicing)] // three parts, and every caller counts to three
@@ -104,9 +100,31 @@ impl Way {
     }
 }
 
-/// The length of a finite `v`, whatever the size of its squares.
-fn length(v: Vec3) -> f64 {
-    v.length_and_unit().map_or(0.0, |(length, _)| length)
+fn magnitude(x: &Expansion) -> Expansion {
+    if x.sign() < 0 { x.neg() } else { x.clone() }
+}
+
+/// Whether `a > b`.
+pub(super) fn exceeds(a: &Expansion, b: &Expansion) -> bool {
+    a.sub(b).sign() > 0
+}
+
+/// A sine or a cosine without its sign: `part / whole`, neither below 0 and `whole` above it.
+pub(super) struct Share {
+    part: Expansion,
+    whole: Expansion,
+}
+
+impl Share {
+    /// Whether it is more than `bound`.
+    pub(super) fn exceeds(&self, bound: f64) -> bool {
+        exceeds(&self.part, &self.whole.mul(&Expansion::of(bound)))
+    }
+
+    /// Whether a tilt of this sine moves a point by at most `linear` across `extent`.
+    pub(super) fn is_within(&self, linear: &Expansion, extent: &Expansion) -> bool {
+        !exceeds(&self.part.mul(extent), &self.whole.mul(linear))
+    }
 }
 
 /// The way between two places, exactly: `way / over`.
@@ -121,13 +139,15 @@ impl Offset {
         self.way.over(&self.over)
     }
 
-    /// The unit direction of one longer than `linear`, a length from 0: with 0, of any that is not
-    /// exactly 0. Taken from the exact way, and turned round where the divisor is negative.
-    pub(super) fn past(&self, linear: f64) -> Option<UnitVec3> {
+    /// Whether it is longer than `linear`: with 0, whether it is not exactly 0.
+    pub(super) fn is_past(&self, linear: &Expansion) -> bool {
+        exceeds(&self.way.length(), &magnitude(&self.over).mul(linear))
+    }
+
+    /// Its unit direction, from the exact way and turned round where the divisor is negative;
+    /// `None` for one of length 0.
+    pub(super) fn unit(&self) -> Option<UnitVec3> {
         let unit = self.way.unit()?;
-        if linear > 0.0 && length(self.converted()) <= linear {
-            return None;
-        }
         Some(if self.over.sign() < 0 { -unit } else { unit })
     }
 }
@@ -203,16 +223,31 @@ impl Place {
         }
     }
 
-    /// How far here a line given by `at` along `direction` may be off by the rounding of its
-    /// direction, and with `is_normal` a plane square to it. A part of 0 or 1 is exact: a plane
-    /// or an axis square to the world stays where it is however far away it is given.
-    pub(super) fn unsure(&self, at: &Self, direction: UnitVec3, is_normal: bool) -> f64 {
-        let way = self.from(at).converted().to_array();
-        way.into_iter()
-            .zip(direction.to_array())
-            .filter(|(_, d)| *d != 0.0 && d.abs() != 1.0)
-            .map(|(way, d)| (way * if is_normal { d } else { 1.0 }).abs() * DIRECTION_ROUNDING)
-            .sum()
+    /// The distance to `other`, both as given ([`Place::seen`]).
+    pub(super) fn apart(&self, other: &Self) -> Expansion {
+        self.way_from(other).length()
+    }
+
+    /// Whether a line given by `at` along `direction` may be off here by more than `linear` by the
+    /// rounding of its direction, and with `is_normal` a plane square to it. A part of 0 or 1 is
+    /// exact: a plane or an axis square to the world stays where it is however far away it is
+    /// given.
+    pub(super) fn is_lost(
+        &self,
+        at: &Self,
+        direction: UnitVec3,
+        is_normal: bool,
+        linear: &Expansion,
+    ) -> bool {
+        let Offset { way, over } = self.from(at);
+        let mut off = Expansion::of(0.0);
+        for (way, d) in way.0.iter().zip(direction.to_array()) {
+            if d != 0.0 && d.abs() != 1.0 {
+                let by = if is_normal { d.abs() } else { 1.0 } * DIRECTION_ROUNDING;
+                off = off.add(&magnitude(way).mul(&Expansion::of(by)));
+            }
+        }
+        exceeds(&off, &magnitude(&over).mul(linear))
     }
 }
 

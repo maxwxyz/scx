@@ -572,11 +572,12 @@ fn changed(
         .collect()
 }
 
-/// A list and its tolerances in another unit give the same system in that unit.
+/// A list and its tolerances in another unit give the same system in that unit, also in one so
+/// small or so large that `f64` holds no square of a length.
 #[test]
 fn the_unit_of_length_changes_nothing() {
     for (list, system) in systems() {
-        for power in [-20, 20] {
+        for power in [-900, 900] {
             let by = fmath::powi(2.0, power);
             let scaled = |p: Point3| (p.to_vec() * by).to_point();
             let tolerances = Tolerances {
@@ -588,8 +589,9 @@ fn the_unit_of_length_changes_nothing() {
             let near = |u: Vec3, v: Vec3| (u - v).length() <= 1e-14;
             assert!(near(*got.frame.x(), *system.frame.x()), "{list:?}");
             assert!(near(*got.frame.z(), *system.frame.z()), "{list:?}");
-            let off = got.frame.origin().distance(scaled(system.frame.origin()));
-            assert!(off <= 1e-13 * by, "{list:?}: {off:e}");
+            let back = (got.frame.origin().to_vec() / by).to_point();
+            let off = back.distance(system.frame.origin());
+            assert!(off <= 1e-13, "{list:?}: {off:e}");
         }
     }
 }
