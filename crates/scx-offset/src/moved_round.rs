@@ -24,6 +24,10 @@
 //! no section to trace there: those rows are the moved edges, given to the replacement, which
 //! holds them to both faces.
 //!
+//! **The mitres.** The edge between a moved round and the round beside it, at a corner that
+//! moves as one point, is not met on the net but solved on the moved round itself
+//! ([`MovedRound::exact`], `crate::stations::mitre`, row PF9011).
+//!
 //! **The record.** Every edge of the moved round is recorded as sampled ([`recorded`]). A rail
 //! stands at what the fit achieved there, measured: its largest distance from both its faces,
 //! read at points of every piece of the rail (`rail_gap`), and never less than the fit's aim
@@ -34,7 +38,6 @@
 //! **Cost.** The fit's samples and four points of each of its spans, each one evaluation of the
 //! round; then five points of each piece of each rail on each of its two faces. Nothing is read
 //! of a body without such a round.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -62,7 +65,7 @@ use crate::error::{
     NetWhy, OffsetDefect, OffsetError, OffsetSurfaceError, OffsetUnsupported, Part,
 };
 use crate::margin::{extension_margin, outward_sign};
-use crate::surface::clamped;
+use crate::surface::{clamped, implicit};
 
 /// The fit's aim in approximation tolerances: a tenth of the zone.
 const AIM: f64 = 0.2;
@@ -81,6 +84,11 @@ pub(crate) struct MovedRound {
     pub net: Surface,
     /// The round's rails on it.
     pub rails: BTreeMap<EdgeId, Curve>,
+    /// The round's own surface moved along its normals, read from its definition
+    /// ([`implicit`]): what the net was fitted to.
+    pub exact: Surface,
+    /// The part of the round the net was fitted over: the face's box and its margin.
+    pub over: Extent2d,
 }
 
 /// The round `face` lies on, moved by `along` its natural normal (module docs), over the face's
@@ -154,6 +162,8 @@ pub(crate) fn moved_round(
     Ok(Ok(MovedRound {
         net: Surface::Nurbs(Arc::new(net)),
         rails,
+        exact: implicit(round, along, over)?,
+        over,
     }))
 }
 

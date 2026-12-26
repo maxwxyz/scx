@@ -8652,3 +8652,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx did the same until PF8801. Now every such patch between circular rounds is of degree 9: 47898.279, .413, .424, .425, .426 and .425. Its corners differ from solidcore's by that: 0.002 to 0.17 mm on this box at the setbacks measured.
 - Corners of curvature-continuous rounds still pick their degree by size in both programs (row PF8897).
 - Evidence: crates/scx-blend/tests/even_setback.rs; research 88, "PF8801 as built".
+
+### `shell-of-a-spline-block-with-its-rim-rounded-refused`
+
+**The shell of a block with a spline side is refused where the round of its rim outlasts the wall.**
+- Input: a block 20 by 10 by 10, the side y = 10 the natural cubic through (20, 10), (15, 13.5), (5, 13.5), (0, 10); its four top edges rounded 1.5; closed shell, wall 1.
+- Truth: 967.518368, the block's sections integrated outside both kernels: every side moved in by the wall, the rim's rounds left at 0.5.
+- solidcore: `Unsupported`; the same at every wall under the round (0.3 to 1, rounds 0.5 to 3), and it builds where the round is used up (wall 2: 1679.0514). With the spline side drafted 5 degrees it builds (942.7510).
+- scx: builds, 967.5185, clean at the full check in both modes; owed `CreaseStations` and `MovedRound`.
+- Evidence: `a_rim_round_beside_a_spline_ends_at_its_corners` in crates/scx-offset/tests/moved_round_mitre.rs. Row: PF9011. Seen: pin d917cbe37f.

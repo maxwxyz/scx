@@ -167644,3 +167644,32 @@ Tests: `a_heading_as_near_two_arms_answers_for_one`, `one_branch_does_not_answer
 - pin #38766 (a loft from a circle to a slot, open at the slot): scx failed in its own way, a defect, `Pcurves(LoopOpen)`, at every size and wall asked with only the slot open, and at some with both ends open. The cavity's edge along a loft's ruling is the ruling moved (`stations::creases`, `smooth_image`), run on to the open plane by the smaller of the two walls' margins. The walls narrow upward and are continued less far than that margin, so the far end of the run-on was on neither and nothing was run on at all. It is now run on as far as both walls are continued (`line_room`). Test: `slot_loft_top.rs`, volumes from the walls' own rulings. Open: turned, one thin wall's full check leaves two pairs of walls undecided, its volume right (PF9304).
 - #39339 (a slice of a low cone, closed, 11 walls against the closed form): right before, nothing to port.
 - Asked and left: #38484 (a wall's seam that ends on a kept round's own seam cannot turn: `seam::turn_seam` turns one face), #36167 (a corner of four faces that parts in two), #35927, #38213, #39141, #39079.
+## PF9011 as built (2026-12-25): the mitre of a round moved in place
+
+- **What was wrong.** A shell of a block with a spline side, its top rim rounded r, wall t < r. The rounds of the
+  rim meet, so the spline's is moved in place on a fitted net (`moved_round`). Its mitre with the round beside it was
+  left to the replacement's march on that net. Under the flat the two rounds touch, and the fit's 1e-6 moved the
+  crossing 1.2e-5 off the corner: `TrimShape` and `CurveShape` on two edges, or a refusal, whichever the march of the mode gave.
+- **Now** (`stations/mitre.rs`, from `stations::mitres`). One solve in both modes, chosen from the body and the asks: an
+  edge between a moved round and a round beside it with one end at a corner that goes to its image. Stations across
+  the round's section, from that image to the round's rail; each is Newton on the round moved along its normals and
+  the neighbour's exact offset; a cubic through them.
+- **Exact and not.** Exact: the two offsets, as the body stores their bases. Owed: the cubic between stations
+  (`CreaseStations`), the net under the face (`MovedRound`). The corner is not solved: `V + d n`, the flat's and both
+  rounds' alike to the zone.
+- **Refused by name:** `BlendWhy::Short`, a mitre that leaves the part a moved round's net was fitted over (the face's
+  box and its margin). Each station is read on either moved round at that round's own `uv`, both ways of it, by its
+  distance in space from its image clamped to the part. A move that stays inside the part is refused later, as before
+  this row, by the rail between the wall and its round: 2.4e-4 off past the wall's end (r 1.5, wall 1 outward;
+  `Pcurves(OffSurface)`).
+- **The far end is a rail**, read from the body: the mitre's last vertex must end a rail of one of its two rounds. An
+  edge is a rail where its pcurve keeps its place over the whole edge by its form (a line, or control points all on
+  one row), with no drift allowed; a seam is none. A mitre a vertex cuts before a rail, or whose pcurve turns back
+  across the section by more than the zone (read on its control points), is refused as `JoinWhy::Crease`.
+- **Stop and budget** inside an inversion come through as themselves, here and in the reading of every fitted meet
+  (`off_offsets`), which took them for a distance that is not finite.
+- **Left under Prove.** On a few of these bodies the offset's gate cannot decide the two rounds apart at the corner where
+  they touch (`FacesUndecided`, `TangentCorner`; h -3, r 1.5, wall 0.3): refused by that name, right under Sample.
+- **solidcore** refuses all of these but the drafted ones (docs/12
+  `shell-of-a-spline-block-with-its-rim-rounded-refused`), so no function of it is ported here.
+- retries: none. sampled: `CreaseStations`, pending.

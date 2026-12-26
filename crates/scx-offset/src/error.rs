@@ -411,6 +411,10 @@ pub enum BlendWhy {
         /// The rail.
         edge: EdgeId,
     },
+    /// A round moved in place ends short of the corner it moves to: its mitre with the round
+    /// beside it moves past the round's end (a wall outward at a corner its spline does not run
+    /// on past), and the round is not run on there (row `PF9011`).
+    Short,
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -1237,7 +1241,8 @@ impl scx_brep::Located for BlendWhy {
             | Self::NoEdge
             | Self::Standing
             | Self::NoSection
-            | Self::Unread => Vec::new(),
+            | Self::Unread
+            | Self::Short => Vec::new(),
         }
     }
 }
