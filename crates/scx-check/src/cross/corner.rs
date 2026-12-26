@@ -7472,6 +7472,39 @@ pub(super) fn less(bx: Extent2d, hole: Extent2d) -> Vec<Extent2d> {
     .collect()
 }
 
+/// The sides of the holes `holes` of the face box `bx` that stand less than a sliver apart
+/// ([`SLIVER`] of `bx`) moved to the innermost of them. Two corners on one side of a face have
+/// holes of one width but for a rounding; cut out one after the other, they left the strip between
+/// the two widths as a box of its own, `4e-16` wide and as long as the side, which the
+/// intersector can't take a step inside (issue 610, two rounds that cross in a ridge). A hole only
+/// shrinks here, so nothing is taken out that was not proved.
+pub(super) fn levelled<'h>(bx: Extent2d, holes: impl Iterator<Item = &'h mut Extent2d>) {
+    let mut holes: Vec<&mut Extent2d> = holes.collect();
+    // each side by the coordinate that grows into the hole
+    let read = |h: &Extent2d| [h.x_min(), -h.x_max(), h.y_min(), -h.y_max()];
+    let slivers = [bx.x_length(), bx.x_length(), bx.y_length(), bx.y_length()].map(|l| l * SLIVER);
+    for (side, sliver) in slivers.into_iter().enumerate() {
+        let at = |h: &Extent2d| read(h).get(side).copied().unwrap_or(f64::NAN);
+        holes.sort_by(|p, q| at(q).total_cmp(&at(p)));
+        let mut inner = f64::INFINITY;
+        for h in &mut holes {
+            let own = at(h);
+            if inner - own >= sliver || inner == f64::INFINITY {
+                inner = own;
+                continue;
+            }
+            let mut sides = read(h);
+            if let Some(x) = sides.get_mut(side) {
+                *x = inner;
+            }
+            let [x0, x1, y0, y1] = sides;
+            if let Some(less) = Extent2d::from_bounds(x0, y0, -x1, -y1) {
+                **h = less;
+            }
+        }
+    }
+}
+
 /// `bx` less every box of `holes`, as few boxes as a sweep across either axis gives
 /// (row `SD249`): the box is cut into slabs at the holes' sides along one axis, each slab's
 /// free stretches across it are what the holes crossing it leave, and a stretch carried on

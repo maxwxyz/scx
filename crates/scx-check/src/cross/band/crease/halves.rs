@@ -5,8 +5,10 @@
 //! ridge, and where the ridge dies out in a point the faces close to one tangent plane and the
 //! joint runs on smooth. Beside that point no band can be proved (across the smooth joint one
 //! face's partial turns through the ridge's direction), and the search refuses the pair there.
-//! Yet each face stays on its own side of the plane, and the crease proof ([`super`]) reads only
-//! a direction and an enclosure of the heights the faces' common points can have along it.
+//! Or one round parted along one of its arcs, a smooth joint in the arc's own plane, whose bands
+//! are not proved where a part is narrow. Yet each face stays on its own side of the plane, and
+//! the crease proof ([`super`]) reads only a direction and an enclosure of the heights the faces'
+//! common points can have along it.
 //!
 //! **Heights.** Let `n` be the plane's normal (any vector: a choice of method), `A` and `B` the
 //! hulls of `n . P` over the two nets' control points. The weights are positive, so `n . S(x)`
@@ -17,13 +19,18 @@
 //! **The proof** is the crease's on the one net, each cell apart from `R`, at an end, outside the
 //! face or beside an edge. Three things are read otherwise:
 //!
-//! - `h(p(t))` is enclosed on the net itself, over the box of the edge's pcurve `p`, and `e` is
-//!   the width of the hull of that and `R`: the edge's recorded accuracy says how far the image
-//!   is from the edge in space, and is far more than the image leaves the plane by.
+//! - `h(p(t))` is enclosed on the net itself, over the box of the edge's pcurve `p` (along a side
+//!   of the net from the control points of that side, [`beside_a_side`]), and `e` is the width of
+//!   the hull of that and `R`: the edge's recorded accuracy says how far the image is from the
+//!   edge in space, and is far more than the image leaves the plane by.
 //! - The direction `d` is the chart's own axis across the pcurve, so that a cell in the corner
 //!   of the box is bracketed by an edge along the box's side to the last bit.
 //! - The range `T` is found by halving, not by widening about the nearest node: the ridge's
 //!   pcurve leaves its end with a speed of any size.
+//!
+//! Either net may take the cells, and the second is tried where the first leaves one undecided:
+//! where the shared edge is a part of a side of the one, the side runs on in the plane, and there
+//! no height tells the cells from the other face.
 //!
 //! Past either end of `T` a cell may run by the rounding of the box ("Past an end"); the argument
 //! there reads only that `l(p(ta))` and `l(p(tb))` bracket the cell but for `m`.
@@ -36,10 +43,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::NurbsSurface;
-use scx_surface::Surface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{AlongKept, Surface};
 
-use super::{Crease, Kept, MAX_CELLS, cells, held, image_of};
+use super::{Crease, Kept, MAX_CELLS, cells, held, image_of, net_of};
 
 /// How many even points of each shared edge the plane is read from.
 const POINTS: u32 = 8;
@@ -63,9 +70,21 @@ pub(in crate::cross) fn halves_clean<'a>(
     if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
         return false;
     }
-    let [face, other] = faces;
-    let surface = face.surface();
-    let (Surface::Nurbs(net), Surface::Nurbs(far)) = (surface, other.surface()) else {
+    let [a, b] = faces;
+    clean_on([a, b], shared, allowed, zone, kept, budget)
+        || clean_on([b, a], shared, allowed, zone, kept, budget)
+}
+
+/// [`halves_clean`] with the cells on the first face.
+fn clean_on<'a>(
+    [face, other]: [Face<'a>; 2],
+    shared: &[EdgeId],
+    allowed: f64,
+    zone: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+    budget: &mut Budget,
+) -> bool {
+    let (Some(net), Some(far)) = (net_of(face.surface()), net_of(other.surface())) else {
         return false;
     };
     let Some(n) = plane_of(face, shared) else {
@@ -79,6 +98,18 @@ pub(in crate::cross) fn halves_clean<'a>(
         return false;
     }
     let r = Ivl::new(lo, hi);
+    // a blend is read as the net it is exactly
+    let own;
+    let surface = match face.surface() {
+        Surface::Procedural(p) => {
+            let Some(n) = p.exact_shared_net() else {
+                return false;
+            };
+            own = Surface::Nurbs(n.clone());
+            &own
+        }
+        s => s,
+    };
     let creases: Option<Vec<Crease<'_>>> = shared
         .iter()
         .map(|&e| {
@@ -86,7 +117,9 @@ pub(in crate::cross) fn halves_clean<'a>(
             let (t0, t1) = image.span;
             let p = image.pcurve.enclose_over(t0, t1);
             let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
-            let on = surface.along(n, over)?.range.hull(r);
+            let on = surface.along(n, over)?;
+            let on = beside_a_side(net, n, over, [on.du, on.dv]).unwrap_or(on.range);
+            let on = on.hull(r);
             let e = (Ivl::from(on.hi) - Ivl::from(on.lo)).hi;
             e.is_finite().then(|| Crease {
                 pcurve: image.pcurve,
@@ -101,32 +134,92 @@ pub(in crate::cross) fn halves_clean<'a>(
     let Some(creases) = creases else {
         return false;
     };
-    let kept = kept.entry(face.id()).or_insert_with(|| Kept::new(surface));
-    cells(
-        face,
-        surface,
-        &mut kept.along,
-        uv,
-        (n, r),
-        None,
-        &creases,
-        beside,
-        allowed,
-        MAX_CELLS,
-        budget,
-    )
+    let mut decide = |along: &mut AlongKept<'_>| {
+        cells(
+            face,
+            surface,
+            along,
+            uv,
+            (n, r),
+            None,
+            &creases,
+            beside,
+            allowed,
+            MAX_CELLS,
+            budget,
+        )
+    };
+    if matches!(face.surface(), Surface::Procedural(_)) {
+        decide(&mut AlongKept::new(surface))
+    } else {
+        let kept = kept.entry(face.id());
+        decide(&mut kept.or_insert_with(|| Kept::new(face.surface())).along)
+    }
 }
 
 /// The hull of `n . P` over the net's control points `P`; `None` where a weight is not positive.
 fn heights(net: &NurbsSurface<3>, n: Vec3) -> Option<Ivl> {
     let positive = |w: &f64| *w > 0.0;
-    if net.weights().is_some_and(|w| !w.points().iter().all(positive)) {
+    if net
+        .weights()
+        .is_some_and(|w| !w.points().iter().all(positive))
+    {
         return None;
     }
     let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
     let at = |p: &[f64; 3]| x * Ivl::from(p[0]) + y * Ivl::from(p[1]) + z * Ivl::from(p[2]);
     let all = net.points().points().iter().map(at).reduce(Ivl::hull)?;
     all.is_finite().then_some(all)
+}
+
+/// An enclosure of the heights over the box `over` of a pcurve that runs along a side of the net's
+/// domain, `slopes` those of the heights over that box: the hull of the heights of the control
+/// points along the side, on which the surface is the curve of those points, and as far again as
+/// the heights change over the way from the side. `None` for a net that does not end on its
+/// control points.
+///
+/// The box itself says little here: its image leans across the world's axes, and an enclosure
+/// axis by axis is as wide as the edge is long.
+fn beside_a_side(net: &NurbsSurface<3>, n: Vec3, over: Extent2d, slopes: [Ivl; 2]) -> Option<Ivl> {
+    let [du, dv] = slopes;
+    let domain = net.domain();
+    let along_v = over.x_length() < over.y_length();
+    let (axis, slope, [lo, hi], [from, to]) = if along_v {
+        (
+            ParamAxis::U,
+            du,
+            [over.x_min(), over.x_max()],
+            [domain.x_min(), domain.x_max()],
+        )
+    } else {
+        (
+            ParamAxis::V,
+            dv,
+            [over.y_min(), over.y_max()],
+            [domain.y_min(), domain.y_max()],
+        )
+    };
+    if !net.knot_vector(axis).is_clamped() {
+        return None;
+    }
+    let first = lo - from < to - hi;
+    let side = Ivl::from(if first { from } else { to });
+    let points = net.points();
+    let last = if along_v {
+        points.nrows()
+    } else {
+        points.ncols()
+    }
+    .checked_sub(1)?;
+    let k = if first { 0 } else { last };
+    let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
+    let at = |p: &[f64; 3]| x * Ivl::from(p[0]) + y * Ivl::from(p[1]) + z * Ivl::from(p[2]);
+    let row = if along_v {
+        points.row(k)?.iter().map(at).reduce(Ivl::hull)?
+    } else {
+        points.column(k)?.map(at).reduce(Ivl::hull)?
+    };
+    Some(row + (Ivl::new(lo, hi) - side) * slope)
 }
 
 /// A unit normal of the plane through points of the shared edges: one end, the point farthest
