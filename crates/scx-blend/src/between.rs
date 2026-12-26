@@ -840,18 +840,16 @@ impl Filling {
         let &[one, two] = ends.as_slice() else {
             return None;
         };
-        // the two ends keep apart along each side of the filling
+        // the two ends keep apart along each side of the filling, but one of them may be higher at
+        // the one wall than the other is at the other wall: they are compared where the round in
+        // front meets the second wall, its farthest point along x
         let height = |f: FaceId| {
             let edges = body.face(f)?.uses().map(scx_brep::Use::edge);
             let shared = edges.filter(|e| e.fins().any(|x| x.face == in_front));
             shared
-                .filter_map(|e| match e.shape() {
-                    EdgeShape::Curve { curve, interval } => {
-                        Some(seat.height(curve.point(interval.min())))
-                    }
-                    EdgeShape::Collapsed => None,
-                })
-                .reduce(f64::max)
+                .flat_map(|e| [e.start().point(), e.end().point()])
+                .max_by(|p, q| (*p - *q).dot(seat.x).total_cmp(&0.0))
+                .map(|p| seat.height(p))
         };
         let ends = if height(one)? < height(two)? {
             [one, two]
