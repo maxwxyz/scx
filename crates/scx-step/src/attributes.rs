@@ -41,7 +41,7 @@ use scx_p21::product::representation_params;
 
 use crate::composite;
 use crate::material;
-use crate::pmi::generals::DEFAULTS;
+use crate::pmi::generals::{CLASS, DEFAULTS};
 use crate::validation::{Gathered, Numbers, Says, decomposition};
 
 mod aspect;
@@ -250,7 +250,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         looks: ex.len(),
         materials: None,
         laminates: None,
-        valued: BTreeMap::new(),
+        said: BTreeMap::new(),
         counts: BTreeMap::new(),
         trimmed: BTreeMap::new(),
         out: Read::default(),
@@ -363,15 +363,14 @@ fn is_check(name: &str) -> bool {
     names.any(|n| name.eq_ignore_ascii_case(n))
 }
 
-/// Whether a representation says a value.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Valued {
-    /// It does.
-    Yes,
-    /// It does not, or is none.
-    No,
-    /// It does, for a part's general tolerances, which [`crate::pmi`] reads.
-    Taken,
+/// What a representation says.
+#[derive(Clone, Copy, Default)]
+struct Said {
+    /// Whether it says a value beside [`Self::class`].
+    value: bool,
+    /// The item with the class of a part's general tolerances, the one value of theirs that
+    /// [`crate::pmi`] reads from it.
+    class: Option<u64>,
 }
 
 /// An attribute on its way to its values.
@@ -403,8 +402,8 @@ struct Reader<'a> {
     /// What [`composite::read`](crate::composite::read()) takes, gathered at the first property
     /// alone.
     laminates: Option<BTreeSet<u64>>,
-    /// Whether each representation asked for says a value ([`Self::valued`]).
-    valued: BTreeMap<u64, Valued>,
+    /// What each representation asked for says ([`Self::said`]).
+    said: BTreeMap<u64, Said>,
     /// How many values each property's representations give, from each one on ([`Self::values`]).
     counts: BTreeMap<u64, Vec<usize>>,
     /// Each name longer than [`MAX_KNOWN_NAME`] that was asked for, by the entity that gives it
@@ -494,9 +493,7 @@ impl<'a> Reader<'a> {
             return;
         }
         let reps = self.representations(&found);
-        if reps.iter().any(|&rep| self.valued(rep) == Valued::Taken)
-            || !reps.iter().any(|&rep| self.valued(rep) == Valued::Yes)
-        {
+        if !reps.iter().any(|&rep| self.said(rep).value) {
             return;
         }
         let Some(Ok(on)) = reference(p, 2).map(|of| self.targets.on(of)) else {
@@ -519,26 +516,33 @@ impl<'a> Reader<'a> {
         self.take(&found, &on);
     }
 
-    /// Whether representation `#rep` says a value, looked through once: many properties may share
-    /// it.
-    fn valued(&mut self, rep: u64) -> Valued {
+    /// What representation `#rep` says, looked through once: many properties may share it.
+    fn said(&mut self, rep: u64) -> Said {
+        if let Some(&said) = self.said.get(&rep) {
+            return said;
+        }
         let ex = self.ex;
-        *self.valued.entry(rep).or_insert_with(|| {
-            let Some(p) = ex.get(rep).and_then(representation_params) else {
-                return Valued::No;
-            };
-            // The class of a part's general tolerances is a text too.
-            if text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS) {
-                return Valued::Taken;
-            }
-            let items = p.get(1).and_then(Param::as_list).unwrap_or(&[]);
-            let mut items = items.iter().filter_map(|item| ex.get(item.as_ref_id()?));
-            if items.any(value::is_value) {
-                Valued::Yes
-            } else {
-                Valued::No
-            }
-        })
+        let p = ex.get(rep).and_then(representation_params).unwrap_or(&[]);
+        let items = p.get(1).and_then(Param::as_list).unwrap_or(&[]);
+        let mut items = items.iter().filter_map(Param::as_ref_id);
+        // Of several classes that reader keeps the last.
+        let class = if text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS) {
+            items.clone().rev().find(|&item| self.is_class(item))
+        } else {
+            None
+        };
+        let value =
+            items.any(|item| Some(item) != class && ex.get(item).is_some_and(value::is_value));
+        let said = Said { value, class };
+        self.said.insert(rep, said);
+        said
+    }
+
+    /// Whether item `#item` of a representation of general tolerances is a class.
+    fn is_class(&mut self, item: u64) -> bool {
+        let e = self.ex.get(item);
+        e.filter(|e| e.has("DESCRIPTIVE_REPRESENTATION_ITEM"))
+            .is_some_and(|e| self.trimmed(item, item_name(e)).eq_ignore_ascii_case(CLASS))
     }
 
     /// The text `reps` say, where they are one representation of one text.
@@ -555,8 +559,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Whether another reader gives the value that item `#item` of representation `#rep` says for
-    /// property `#property`: the name or the density of a material, or what a laminate table has
-    /// of its layers.
+    /// property `#property`: the name or the density of a material, what a laminate table has of
+    /// its layers, or the class of a part's general tolerances.
     fn is_given(&mut self, property: u64, rep: u64, item: u64) -> bool {
         let ex = self.ex;
         let laminates = self
@@ -564,6 +568,7 @@ impl<'a> Reader<'a> {
             .get_or_insert_with(|| composite::taken_records(ex));
         (laminates.contains(&rep) && laminates.contains(&item))
             || (self.names_material(property) && self.materials().says(property, item))
+            || self.said(rep).class == Some(item)
     }
 
     /// The name in the `PROPERTY_DEFINITION` record of property `#property`, without the spaces

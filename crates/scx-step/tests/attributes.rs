@@ -495,10 +495,12 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
         + &number(130, "tessellated validation property")
         + &number(140, "composite validation property")
         + &number(150, "pmi validation property")
-        + &alone(160, "general", 13, "medium").replace(
-            "REPRESENTATION('',(#162)",
-            "REPRESENTATION('default tolerances',(#162)",
-        )
+        + &alone(160, "general", 13, "medium")
+            .replace(
+                "REPRESENTATION('',(#162)",
+                "REPRESENTATION('default tolerances',(#162)",
+            )
+            .replace("ITEM('','medium')", "ITEM('tolerance class','medium')")
         + &alone(170, "document property", PART, "STEP AP242")
         // Named as the writer likes, and said to be a check in the description.
         + &number(180, "volume of #20")
@@ -512,6 +514,34 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
     let material = &scx_step::material::read(&ex)[0];
     assert_eq!(material.name.as_deref(), Some("X5CrNi18-10"));
     assert!((material.density.unwrap() - 7.9).abs() < 1e-12);
+}
+
+/// Of a part's general tolerances the PMI read keeps the class. What else a representation of them
+/// says is an attribute, and so is a class before the last, which is the one kept.
+#[test]
+fn what_stands_beside_the_class_of_general_tolerances_is_an_attribute() {
+    let general = |items: &str| {
+        let entities = format!(
+            "#100=PROPERTY_DEFINITION('general','',#13);\n\
+             #101=REPRESENTATION('Default Tolerances',({items}),#5);\n\
+             #102=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n\
+             #103=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','medium');\n\
+             #104=DESCRIPTIVE_REPRESENTATION_ITEM('finish','Ra 1.6');\n\
+             #105=DESCRIPTIVE_REPRESENTATION_ITEM(' Tolerance Class','fine');\n"
+        );
+        let ex = file(MM, &entities);
+        let pmi = scx_step::pmi::read(&ex);
+        assert_eq!(pmi.skipped, [], "{items}");
+        let class = pmi.parts[0].pmi.general[0].class.clone();
+        let found = whole(&ex).into_iter().map(|a| (a.item, a.value));
+        (class, found.collect::<Vec<_>>())
+    };
+    let (medium, finish) = ("medium".to_owned(), (104, is("Ra 1.6")));
+    assert_eq!(general("#103"), (medium.clone(), vec![]));
+    assert_eq!(general("#103,#104"), (medium.clone(), vec![finish.clone()]));
+    assert_eq!(general("#104,#103"), (medium.clone(), vec![finish]));
+    let fine = (105, is("fine"));
+    assert_eq!(general("#105,#103"), (medium, vec![fine]));
 }
 
 /// The STEP files of the repository's tests have properties without a general one (what a file
