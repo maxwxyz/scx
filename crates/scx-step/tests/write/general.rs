@@ -471,7 +471,7 @@ fn a_general_tolerance_that_cannot_be_written_refuses_the_write() {
         assert_eq!(refused(general(g)), (at, "step_pmi_general_cell"));
     }
     let face = on(0, Item::Face(bodies[0].faces().next().unwrap().id()));
-    let mut pmi = overall(&[face.clone()]);
+    let mut pmi = overall(std::slice::from_ref(&face));
     pmi.overall[0].items = vec![face];
     assert_eq!(refused(pmi), (Record::Overall(0), "step_pmi_overall_items"));
 }
