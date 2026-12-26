@@ -168616,4 +168616,10 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
   the rail is off at the edge's middle too, the plan holds no trace and the corner's route is
   `cone_wall::turns`. The crease between the cones has to be convex.
 - Volumes: an independent quadrature and the pin agree to 1e-6 at r 1.77 to 2.6 (5 degrees) and 1, 2 (10 degrees).
-- Left: one upright alone (the pin builds it), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+- The mirror test encloses the two cones as stored, origins and axes: one displacement, over all that either region reaches, has to fit the tolerance, or the pair is not taken as mirrored. It bounds the supports; the ends of the rounds on the
+  plane are read by the Boolean and the Full check.
+- One frame at the vertex they share gives the ribs, the sections and the written cap, and the rails cross that plane. Where no parameter of the edge reaches it (far from the origin) the end point is moved onto it along the line.
+- Compared with main 27c3cbc410, 770 rows in Prove, and again in both modes with PF9673 and PF9703 on top (seven bores, one to four uprights, r 0.3 to 2.4, upright and turned): nothing main built is lost or changed; new are only the mirrored pairs at 5 and 10 degrees.
+- At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
+- Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
+- Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
