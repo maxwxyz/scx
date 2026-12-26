@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Check path connectivity and trimmed face exclusion on constructed solids.
 
-use scx_brep::{Brep, Document, EdgeShape, op::PlainCx};
+use scx_brep::{Brep, Document, Edge, EdgeShape, op::PlainCx};
 use scx_curve::{Curve, Line};
 use scx_field::Error;
 use scx_hybrid::{
@@ -11,14 +11,16 @@ use scx_hybrid::{
 use scx_make::{Span, Turn};
 use scx_num::{
     budget::{Budget, Stop},
+    cert::{Basis, Recorded},
     fmath::hypot,
     frame::{Frame, Sense},
-    units::Length,
+    units::{Accuracy, Length},
     vector2d::{Point2, Vec2},
     vector3d::Point3,
 };
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use std::sync::Arc;
 
 const P: fn(f64, f64) -> Point2 = Point2::new;
 const Q: fn(f64, f64, f64) -> Point3 = Point3::new;
@@ -233,7 +235,7 @@ fn a_corner_and_an_edge_off_their_wall_keep_the_ball_away() -> Result<(), String
     let ends = body
         .edges()
         .filter(|e| e.start().id() == id || e.end().id() == id);
-    let edges: Vec<_> = ends.map(scx_brep::Edge::id).collect();
+    let edges: Vec<_> = ends.map(Edge::id).collect();
     assert_eq!(edges.len(), 3);
     let mut draft = body.into_draft();
     for e in edges {
@@ -261,6 +263,35 @@ fn a_corner_and_an_edge_off_their_wall_keep_the_ball_away() -> Result<(), String
     assert!(matches!(still(15e-6, -1.)?, Separation::Unresolved(_)));
     assert_eq!(still(50e-6, 0.)?, Separation::Separated);
     assert_eq!(still(25e-6, -1.)?, Separation::Separated);
+    Ok(())
+}
+
+/// A sphere's pole edge is a point with a record of its own, 1 um, wider than its vertex's. The
+/// vertex stands 18 nm above the pole, so the edge's reach ends at z = 2.001028.
+#[test]
+fn a_pole_edge_keeps_the_ball_off_by_its_own_record() -> Result<(), String> {
+    let doc = Document::default();
+    let made = scx_make::sphere(&Frame::WORLD, MM(2.), &mut PlainCx::new().cx(&doc));
+    let body = made.map_err(explain)?.body;
+    let is_pole = |e: &Edge<'_>| matches!(e.shape(), EdgeShape::Collapsed);
+    let north = body
+        .edges()
+        .find(|e| is_pole(e) && e.start().point().z > 0.)
+        .ok_or("no north pole")?;
+    let (edge, vertex) = (north.id(), north.start().id());
+    let mut draft = body.into_draft();
+    draft.edge_mut(edge).ok_or("no edge")?.accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(MM(0.001)).ok_or("no accuracy")?,
+        basis: Basis::Measured,
+    }));
+    draft.vertex_mut(vertex).ok_or("no vertex")?.point.z += 18e-6;
+    let (body, _) = draft.finish(&doc).map_err(explain)?;
+    let solid = checked(&body, doc)?;
+    let still = |d: f64| segment(&solid, Q(0., 0., 3. + d), Q(0., 0., 3. + d), 1.);
+    for d in [0.001_009, 0.001_014, 0.001_025] {
+        assert!(matches!(still(d)?, Separation::Unresolved(_)), "{d}");
+    }
+    assert_eq!(still(0.001_030)?, Separation::Separated);
     Ok(())
 }
 

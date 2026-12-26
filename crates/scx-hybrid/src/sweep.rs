@@ -254,9 +254,10 @@ impl BallSweep {
             if edge.bounding_box().is_some_and(|b| self.range(b).lo > 0.) {
                 continue;
             }
-            // The ends of a collapsed edge are all there is of it.
+            // A collapsed edge is its vertex, but its own record can be the wider one. Its box
+            // is all there is to test.
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                continue;
+                return Ok(false);
             };
             let record = edge
                 .geometry()
