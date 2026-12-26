@@ -8192,6 +8192,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (rows PF7600, PF7601): the right volume for each. A face neither its rims nor its shell settles is refused (`EitherHalf`).
 - Evidence: `crates/scx-step/tests/sc_b17_step.rs` `a_squashed_ball_with_a_round_hole_in_its_side_imports_whole`, `a_squashed_ball_cut_by_a_leaning_plane_imports_whole` and `a_bowl_of_a_squashed_ball_with_a_flat_floor_imports_whole`.
 - Row: none.
+### `step-sheets-on-each-other-a-solid`
+
+**A STEP solid whose shell is one bowed spline sheet twice, the second laid on the first, comes in as a solid of no volume that passes solidcore's own check.**
+- Input: a square of 10 mm with its four straight edges, and two faces on them, one flagged forward and one reversed, both on the net of 5 x 5 points, degree 2 each way over knots 0, 1/3, 2/3, 1: the points evenly spaced, the outer ones at height 0, the inner ones (i, j from 1 to 3) at `1.5 (1 + 0.3 i - 0.2 j)`.
+- Truth: the faces enclose nothing.
+- solidcore (d917cbe37f, run through `read_solids` and `Body::from_record`): a body of -5.6e-16 mm3, its full check clean, no failure reported. `kernel.rs` `solid_faces_out` certifies the sign within a budget and keeps the file's sides where none is found. With the two faces' flags exchanged, on a 3 x 3 net, or with two flat faces it is refused (status 1001).
+- scx (row PF9165): left out and listed, `sign_undecided`, in both modes. Before the row, under Sample, a silent solid of no volume for all of them.
+- Evidence: `crates/scx-step/tests/tp_kernel.rs` `two_sheets_on_each_other_are_no_solid_under_sample` (on a 3 x 3 net).
+- Row: none.
+
 ### `step-line-from-a-vertex-to-itself-refused`
 
 **A STEP body with a straight edge from a vertex to itself in a loop is refused, though the edge has no length and the loop is whole without it.**
