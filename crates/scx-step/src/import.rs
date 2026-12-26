@@ -19,7 +19,7 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{GapKind, Imported, Raise, SolidOrSheet};
+use crate::{CurveSet, GapKind, Imported, Raise, SolidOrSheet};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,11 @@ pub enum GeomCause {
     /// A `TRIMMED_CURVE` trims a circle or an ellipse at an angle too far from zero to say where
     /// on it that is.
     Trim,
+    /// An end of a curve the file draws by itself is not on the curve it ends.
+    OffCurve,
+    /// A curve the file draws by itself, whole, that has no ends (a line, a parabola, a
+    /// hyperbola), or two ends at one place of a curve that does not close.
+    Unbounded,
 }
 
 /// Why a body is not built. Nothing of it is kept.
@@ -265,7 +270,10 @@ impl BuildError {
                 GeomCause::Surface(e) => e.kind(),
                 GeomCause::Offset(e) => e.kind(),
                 GeomCause::Curve(e) => e.kind(),
-                GeomCause::Placement | GeomCause::Trim => ErrorKind::Refused,
+                GeomCause::Placement
+                | GeomCause::Trim
+                | GeomCause::OffCurve
+                | GeomCause::Unbounded => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }
@@ -348,6 +356,8 @@ impl fmt::Display for BuildError {
             Self::Geometry { entity, cause } => match cause {
                 GeomCause::Placement => write!(f, "#{entity} has an unusable placement"),
                 GeomCause::Trim => write!(f, "#{entity} is trimmed at an angle too far from zero"),
+                GeomCause::OffCurve => write!(f, "#{entity} ends off its curve"),
+                GeomCause::Unbounded => write!(f, "#{entity} is no piece of a curve with ends"),
                 GeomCause::Curve(e) => write!(f, "curve #{entity}: {e}"),
                 GeomCause::Surface(e) => write!(f, "surface #{entity}: {e}"),
                 GeomCause::Offset(e) => write!(f, "offset surface #{entity}: {e}"),
@@ -1090,6 +1100,9 @@ pub struct Import {
     pub construction: Vec<Built>,
     /// Those that were not.
     pub construction_unbuilt: Vec<Unbuilt>,
+    /// The sets of curves and points ([`Imported::curves`]), in the read's order. Each is made
+    /// once; the product tree places it ([`ProductTree::curves`](crate::ProductTree::curves)).
+    pub curves: Vec<CurveSet>,
 }
 
 impl Import {

@@ -12,14 +12,16 @@
 //!   link), is not reported ([`KNOWN`], [`LINKS`]);
 //! - any other kind is reported by its own entity name.
 //!
-//! Six things the kind does not say are looked up. The `GENERAL_PROPERTY` some systems give a
+//! Some things the kind does not say are looked up. The `GENERAL_PROPERTY` some systems give a
 //! PMI note, named as it, is no attribute: the PMI read takes the note or lists it. A body is
 //! unused where the read neither
 //! took nor skipped it (its representation belongs to no product). So is a tessellated item
 //! that is no mesh of the read and no part of one, and a name given to a shape, unless it marks
 //! an alternative of a part that has another. A curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
-//! its entity id, nothing gives its shape. One that a body of the read is made of is used. What
+//! its entity id. Such a curve or a set of curves is read where it is of a part's shape
+//! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the
+//! read is made of is used. What
 //! a constructive geometry representation lists is read as construction geometry
 //! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
 //! with it, also where a bound of that list left it out, which is said there. A document is
@@ -145,7 +147,7 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 /// refer to more of it, those that place it, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-const THROUGH: [&str; 33] = [
+const THROUGH: [&str; 34] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
@@ -178,6 +180,7 @@ const THROUGH: [&str; 33] = [
     "VERTEX",
     "VERTEX_LOOP",
     "VERTEX_POINT",
+    "VERTEX_SHELL",
     "VIEW_VOLUME",
 ];
 

@@ -1767,6 +1767,58 @@ fn the_uses_of_a_surface_share_its_numbers() {
     }
 }
 
+/// A sketch of no part that another one maps is listed where that puts it, and not by itself
+/// too, whichever stands first in the file, and with what is tied to it. Sketches that map one
+/// another in a ring are still listed.
+#[test]
+fn a_loose_sketch_another_maps_is_listed_there_alone() {
+    let at = |text: &str| -> Vec<(u64, Option<usize>, f64)> {
+        let got = read_in(&file(&format!(
+            "#20={SHAPE}('',(),#14);
+#50=CARTESIAN_POINT('',(1.,0.,0.));
+#51=CARTESIAN_POINT('',(2.,0.,0.));
+#52=CARTESIAN_POINT('',(0.,0.,0.));
+#53=AXIS2_PLACEMENT_3D('',#52,$,$);
+#54=AXIS2_PLACEMENT_3D('',#55,$,$);
+#55=CARTESIAN_POINT('',(5.,0.,0.));
+{text}"
+        )));
+        let items = got.products.construction.iter();
+        items
+            .map(|i| {
+                (
+                    i.representation,
+                    i.part,
+                    taken(&i.placement, [1.0, 0.0, 0.0])[0],
+                )
+            })
+            .collect()
+    };
+    for (from, to) in [(40, 30), (30, 40)] {
+        let map = format!(
+            "#{from}={SKETCH}('',(#60),#14);
+#{to}={SKETCH}('',(#50),#14);
+#60=MAPPED_ITEM('',#61,#54);
+#61=REPRESENTATION_MAP(#53,#{to});\n"
+        );
+        assert_eq!(at(&map), [(to, None, 6.0)]);
+        let tied = format!("{map}#25={SKETCH}('',(#51),#14);\n#62={TIE}('','',#{to},#25);\n");
+        assert_eq!(at(&tied), [(to, None, 6.0), (25, None, 6.0)]);
+    }
+    let ring = at(&format!(
+        "#30={SKETCH}('',(#50,#60),#14);
+#60=MAPPED_ITEM('',#61,#54);
+#61=REPRESENTATION_MAP(#53,#31);
+#31={SKETCH}('',(#51,#62),#14);
+#62=MAPPED_ITEM('',#63,#53);
+#63=REPRESENTATION_MAP(#53,#30);"
+    ));
+    assert_eq!(
+        ring[..3],
+        [(30, None, 1.0), (31, None, 6.0), (30, None, 6.0)]
+    );
+}
+
 /// What the contexts give cause to say stands in the order of the representations, though a
 /// part's own are read before a sketch.
 #[test]

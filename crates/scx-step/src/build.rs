@@ -1075,6 +1075,8 @@ pub fn import(
         meshes = reads.of(&read.meshes);
     }
     read.report.raised = raised;
+    let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
+    read.report.warnings.extend(left_out);
     Ok(Import {
         read,
         built,
@@ -1084,6 +1086,7 @@ pub fn import(
         layers_unbuilt,
         construction,
         construction_unbuilt,
+        curves,
     })
 }
 

@@ -40,6 +40,10 @@
 //!   read as a body before keeps the number it had, and so do the bodies after it
 //!   ([`Imported::numbered`]).
 //!
+//! - **Free curves** ([`curves`]) are the curves and points a part's shape lists beside its
+//!   bodies or without any, as wireframe files do: each set with its part, its placement, its
+//!   name and its colour ([`ProductTree::curves`], [`Import::curves`]).
+//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -90,6 +94,7 @@ pub mod callouts;
 pub mod carriers;
 pub mod composite;
 mod construction;
+pub mod curves;
 mod error;
 pub mod external;
 mod geom;
@@ -116,6 +121,9 @@ pub mod write;
 
 pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
 pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
+pub use curves::{
+    CurvePiece, CurveSet, CurveSetKind, FreeCurve, FreePoint, ImportedCurves, PlacedCurves,
+};
 pub use error::StepError;
 pub use import::{
     Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
