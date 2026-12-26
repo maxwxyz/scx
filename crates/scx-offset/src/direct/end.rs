@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 pub(super) mod corner;
 mod flat;
+mod reopen;
 pub(super) mod taper;
 
 fn plan(
@@ -120,6 +121,9 @@ pub(super) fn trim(
     other: Option<&(FaceId, Surface)>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    if let Some(done) = reopen::part(b, id, target, other, cx)? {
+        return Ok(Some(done));
+    }
     let Some((lift, behind)) = plan(b, id, target, other) else {
         return Ok(None);
     };

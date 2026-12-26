@@ -169099,3 +169099,22 @@ was refused (`CornerSolve`, or `NearStraight` at a flat corner), because the clo
 - slow-downs (row PF9424): with the lean main traced these. The Boolean at d = 1e-3 takes 1.25 s for 0.11 s, at 1e-4 3.7 s for 0.13 s (one core, release). The section is 0.06 ms of it; the imprint is the rest, 1.2 and 3.7 s for 16 ms.
   The Full check of the body goes the other way: 1.1 s for 28.9 s, and 3.4 s for 17.6 s. Where main used the closed form already the Boolean is faster: 2.0 s to 0.85 s at 1/256.
 - Tests: the author's; `a_torus_with_a_small_hole_keeps_the_two_lobes`, `the_mitre_is_right_on_both_sides_of_the_ellipses_reach`, `a_near_tees_curves_state_their_own_rounding`. sampled: none. retries: none. pin: not asked.
+### PF9374 as built (12-26, PR #570, voki6)
+
+**A round bar whose two flat ends were tilted until they touched or cut each other can be tilted back.** The two ends share a point or a chord then, and once the new planes are apart over the whole disk they hold neither: the
+local replacement keeps the shared vertex or edge and refused (`GapDoesNotClose`).
+
+- `direct/end/reopen.rs`, asked first in `end::trim`: a solid of one lump with three or four faces, two planes with one loop each and one cylinder (in one or two pieces) facing out, the ends sharing a vertex. The height between the two asked planes is linear over
+  the disk; its least value, in interval arithmetic, must be more than the zone. Then the bar is whole again: the pieces of the wall and of each rim are merged into the first, the shared vertices and the chord go, and both ends are put on the planes
+  asked in one local replacement. The seam is the one of the cylinder's own chart, which the wall never left. A choice made from the input: a refusal in it is final.
+- A body with anything else on it (a bore, a cross hole, a flat, a boss) or a wall written as a net is not read as a bar and goes the way it went.
+- The author's commit, and one of ours: `SurfaceUnchanged` was said of an end that was left alone, and of a moved one that came back to where the bar's frame stands, as the replacement compares with the stand-in ends. It is said now only of an end asked onto the
+  plane it has in the body given.
+- **Table** (main 0e7e87b547 against the branch, radius 10, height 6): 13 cuts (one end or both tilted, chord across the seam and away from it, touch in one point), 4 places (upright, turned, 1,600 and 2,700 mm from the origin upright and turned), 6 ways back, both modes.
+  Ends at least two zones apart at the nearest: main refuses all 2,496; the branch builds 2,288, all Full clean, one face kept for each, volume within 1.3e-10 mm3 of pi r^2 h. The other 208 are plates of parallel tilted ends 2e-5 and 0.001 mm thick, refused
+  `LoopsUnchecked`, as main refuses them on a bar that was never cut. Nearer than a zone, touching or still crossing: the same answers as main. At exactly one zone rounding decides: 60 more build, and 8 that kept the touch come apart.
+  Bars with a bore or a boss: the same answers as main, row by row. A cut bar with a bore, a cross hole or a flat still refuses the way back (test).
+- pin (0b976da3bc, every fix on): no route of its own, the general local operation. It builds the way back from a touch and refuses it from a chord (docs/12 `bar-end-tilted-through-the-other-refused`).
+- Not done: the same way back on a bar with other features. There the chord would be opened in the wall's loop, with the rest of the body kept.
+- Tests: `direct/parted.rs` (ours) and two in `direct.rs` (the author's), volumes in closed form, both modes.
+- sampled: none. retries: none. slow-downs: none measured; other bodies pay a count of their faces.
