@@ -95,13 +95,16 @@ pub(crate) fn offsets_naming_least_fold<T>(
     offsets_naming(body, asks, stop, true, make)
 }
 
-fn offsets_naming<T>(
-    body: &Brep,
+/// The faces of `asks`, each with its distance and that distance along the face's natural normal.
+///
+/// # Errors
+///
+/// [`OffsetFacesError`] for the first face not in `body`, asked twice or with material on both
+/// sides.
+pub(crate) fn asked_faces<'a>(
+    body: &'a Brep,
     asks: &[(FaceId, Length)],
-    stop: &Stop,
-    least: bool,
-    mut make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
-) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
+) -> Result<Vec<(Face<'a>, Length, Length)>, OffsetFacesError> {
     let mut seen = BTreeSet::new();
     let mut faces = Vec::with_capacity(asks.len());
     for &(id, distance) in asks {
@@ -117,6 +120,17 @@ fn offsets_naming<T>(
         };
         faces.push((face, distance, along));
     }
+    Ok(faces)
+}
+
+fn offsets_naming<T>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    stop: &Stop,
+    least: bool,
+    mut make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
+) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
+    let faces = asked_faces(body, asks)?;
     let mut made = Vec::with_capacity(faces.len());
     for (i, &(face, distance, along)) in faces.iter().enumerate() {
         stop.check().map_err(|_| OffsetFacesError::Stopped)?;

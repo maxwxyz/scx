@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
-use scx_curve::{Curve, INNER_POLE_ZONE};
+use scx_curve::{Curve, INNER_POLE_ZONE, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -829,6 +829,24 @@ fn on_domain(s: &Surface, u: f64, v: f64) -> bool {
     holds(d.u, u) && holds(d.v, v)
 }
 
+/// How far the parameter of `l`, a line in the parameters of `s`, runs from `t` the way `sign`
+/// says before it leaves the domain of `s`.
+fn line_room(l: &Line2, t: f64, sign: f64, s: &Surface) -> f64 {
+    use scx_num::domain::ParamDomain;
+    let room = |d: ParamDomain, x: f64, w: f64| {
+        let left = match d {
+            ParamDomain::Bounded(e) if w > 0.0 => e.max() - x,
+            ParamDomain::Bounded(e) if w < 0.0 => x - e.min(),
+            ParamDomain::AtLeast { from, .. } if w < 0.0 => x - from,
+            ParamDomain::AtMost { to, .. } if w > 0.0 => to - x,
+            _ => return f64::INFINITY,
+        };
+        left.max(0.0) / w.abs()
+    };
+    let (d, p, w) = (s.domain(), l.point(t), l.direction());
+    room(d.u, p.x, w.x * sign).min(room(d.v, p.y, w.y * sign))
+}
+
 /// The cubic interpolated through the even stations of `points` (its ends included), and its
 /// largest deviation from the odd ones between them ([`station_meet_from`],
 /// [`smooth_piece`]); a station it cannot be read at is no finite distance from it. `None`
@@ -865,7 +883,7 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 /// - At both ends: where the moves agree all along, the edge is carried, not met
 ///   ([`smooth_image`]); where they part between the ends it is left to the replacement. The
 ///   carried image runs on past an end whose vertex does not go to its image by the shorter
-///   of the two faces' extension margins, where the source edge's end tangent runs on along
+///   of the two faces' extension margins, or as far as both are continued there, where the source edge's end tangent runs on along
 ///   both faces' continued surfaces (row `PF2722`).
 /// - At one end, the touch end: where its vertex goes to its image (`images`,
 ///   [`crate::smooth::vertex_images`]: every face there moves alike), the meet ends at that
@@ -1011,13 +1029,24 @@ pub(crate) fn creases(
                 } else {
                     dir.as_vec()
                 };
+                // no farther than both faces are continued: one is continued less far than its
+                // margin asks at a side where it comes to its fold sooner (row `PF8954`: a
+                // loft that narrows from a circle to a slot, open at the slot)
+                let run = pa.as_line().zip(pb.as_line()).zip(bases).map_or(
+                    past,
+                    |((la, lb), (ba, bb))| {
+                        let sign = if side == Approach::Above { -1.0 } else { 1.0 };
+                        let room = |l: &Line2, s: &Surface| line_room(l, t, sign, s);
+                        past.min(room(&la, ba).min(room(&lb, bb)) * d.length())
+                    },
+                );
                 // decided up front: the run-on lies on both continued faces, which move it
                 // alike (to the pin's tangent sector), at its middle and its far end
                 let on = [0.5, 1.0].iter().all(|&k| {
-                    run_moves(curve.point(t) + dir * (past * k), budget)
+                    run_moves(curve.point(t) + dir * (run * k), budget)
                         .is_some_and(|(a, b)| crate::smooth::near_tangent(a, b, tol))
                 });
-                if on { past } else { 0.0 }
+                if on { run } else { 0.0 }
             };
             let back = run_end(va, interval.min(), Approach::Above, budget);
             let ahead = run_end(vb, interval.max(), Approach::Below, budget);
