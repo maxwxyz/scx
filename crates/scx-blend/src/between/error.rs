@@ -52,8 +52,9 @@ pub enum BetweenError {
     },
     /// The point near the wanted round is not finite.
     Near,
-    /// The point near the wanted round lies on the plane through both walls' axes, as near to
-    /// the round in front as to the one behind.
+    /// The point near the wanted round lies on the plane through both walls' axes, or through the
+    /// round wall's and square to the flat one, as near to the round in front as to the one
+    /// behind.
     NearBoth {
         /// The point.
         at: Point3,
@@ -70,7 +71,7 @@ pub enum BetweenError {
         ask: usize,
     },
     /// No ball touches both sides from outside, whatever its size: one wall stands within the
-    /// other's outline.
+    /// other's outline, or behind the flat one.
     NoBall,
     /// The walls stand over no common height.
     Apart,
@@ -132,15 +133,17 @@ pub enum BetweenError {
         /// The later ask.
         ask: usize,
     },
-    /// A side that is no straight boss wall: another surface than a cylinder, or a cylinder
-    /// with the material outside (a bore).
+    /// A side that is neither a straight boss wall nor a flat wall that goes with one: another
+    /// surface than a cylinder or a plane, a cylinder with the material outside (a bore), a
+    /// plane that does not run along the other side's axis, or a flat wall beside a flat one,
+    /// as in a groove.
     Wall {
         /// The face.
         face: FaceId,
     },
-    /// The faces of one side do not lie on one cylinder.
+    /// The faces of one side do not lie on one cylinder or plane.
     SeveralWalls {
-        /// The first face off the cylinder of the side's first.
+        /// The first face off the surface of the side's first.
         face: FaceId,
     },
     /// The two walls' axes are not parallel.
@@ -326,9 +329,16 @@ impl fmt::Display for BetweenError {
             Self::FillsMeet { .. } => {
                 write!(f, "the filling reaches into the one of an earlier ask")
             }
-            Self::Wall { .. } => write!(f, "a side is not the straight round wall of a boss"),
+            Self::Wall { .. } => write!(
+                f,
+                "a side is neither the straight round wall of a boss nor a flat wall along the \
+                 axis of one"
+            ),
             Self::SeveralWalls { .. } => {
-                write!(f, "the faces of one side do not lie on one cylinder")
+                write!(
+                    f,
+                    "the faces of one side do not lie on one cylinder or plane"
+                )
             }
             Self::AxesLean { angle } => write!(
                 f,

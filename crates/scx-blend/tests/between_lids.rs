@@ -50,7 +50,7 @@ const OTHERS: [Gap; 2] = [
 ];
 
 /// The nodes and weights of Gauss's rule of five points on `[0, 1]`, over eight equal parts.
-fn nodes() -> Vec<[f64; 2]> {
+pub(crate) fn nodes() -> Vec<[f64; 2]> {
     let (a, b) = (
         (5.0 - 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
         (5.0 + 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
@@ -105,7 +105,7 @@ fn area(g: Gap) -> f64 {
 
 /// A post of radius `r` over `z` about the vertical line through `(x, 0)`, its seam turned
 /// `seam` past the x axis.
-fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
+pub(crate) fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
     let way = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
     let f = frame(p3(x, 0.0, lo), Vec3::new(0.0, 0.0, 1.0), way);
     with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(hi - lo), cx))
@@ -119,7 +119,7 @@ fn posts(([a, b], d, _): Gap, z: [f64; 2]) -> [Brep; 2] {
 }
 
 /// A plate with its top at z = 0.
-fn plate() -> Brep {
+pub(crate) fn plate() -> Brep {
     block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0])
 }
 
@@ -145,7 +145,7 @@ fn bowed(([a, b], d, _): Gap, [one, two]: &[Brep; 2]) -> Brep {
 }
 
 /// What lies above the plane `z = at + slope . (x, y)`, or below it.
-fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
+pub(crate) fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
     let up = if above { 1.0 } else { -1.0 };
     let z = Vec3::new(-sx * up, -sy * up, up);
     let f = frame(p3(0.0, 0.0, at), z, Vec3::new(0.0, up, sy * up));
@@ -154,7 +154,7 @@ fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
     extrude_on(&f, square, Vec::new(), 0.0, 200.0)
 }
 
-fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
+pub(crate) fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
     let z = Vec3::new(pole[0], pole[1], pole[2]);
     let x = if pole[0].abs() < 0.5 {
         Vec3::new(1.0, 0.0, 0.0)
@@ -165,12 +165,12 @@ fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
     with_cx(|cx| scx_make::sphere(&f, mm(r), cx)).unwrap().body
 }
 
-fn common(a: &Brep, b: &Brep) -> Brep {
+pub(crate) fn common(a: &Brep, b: &Brep) -> Brep {
     op(a, b, BooleanOp::Intersect)
 }
 
 /// The cylinder faces of radius `r` whose axis runs through `p`.
-fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
+pub(crate) fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
     b.faces()
         .filter(|f| {
             let Surface::Cylinder(c) = f.surface() else {
@@ -198,12 +198,12 @@ fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
     vec![near(0, 5.0), near(1, -5.0)]
 }
 
-fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
+pub(crate) fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
 }
 
 /// The refusal of `asks` on `b`, which is left as it was.
-fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
+pub(crate) fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
     let before = scx_record::write_text(b).unwrap();
     let e = match run(b, asks) {
         Err(e) => e,
@@ -215,7 +215,7 @@ fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
 
 /// The round `m` is one face, a cylinder of the ball's radius, tangent to a wall of each side
 /// along a whole edge that runs along the axes.
-fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
+pub(crate) fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
     let face = b.face(m.face()).unwrap();
     let Surface::Cylinder(c) = face.surface() else {
         panic!("{what}: {:?}", face.surface());
@@ -265,7 +265,7 @@ fn built_by(
 }
 
 /// `b` moved by `map`, its entities under their names.
-fn moved(b: &Brep, map: &Affine) -> Brep {
+pub(crate) fn moved(b: &Brep, map: &Affine) -> Brep {
     let (doc, mut draft) = (Document::default(), b.clone().into_draft());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
@@ -469,7 +469,7 @@ fn seams_anywhere() {
 }
 
 /// The height of the ball of radius `r` about `at` over `(x, y)`: its upper half or its lower.
-fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
+pub(crate) fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
     move |x, y| {
         let h = (r * r - fmath::powi(x - at[0], 2) - fmath::powi(y - at[1], 2)).sqrt();
         at[2] + if upper { h } else { -h }
