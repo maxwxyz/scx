@@ -1588,6 +1588,39 @@ pub(crate) fn traced_past_to(
     .0
 }
 
+/// [`trace`] with each run stopped at `to`, the ends of the chain's one edge: for a reader of
+/// what the run does inside the edge. Its march past an open end can come to where the section is
+/// lost, the end of the same curve past a face's seam where the walls turn tangent, and refuse a
+/// run that is sound up to its edge's end (row `PF7394`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_to_ends(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    to: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced_off(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        None,
+        false,
+        None,
+        to.map(Some),
+        &closed::Rims::new(body),
+        budget,
+        stop,
+    )
+    .0
+}
+
 /// Row `PF997`: [`trace_on_rims`] with the chain's end link `link`, whose first station is off
 /// its face ([`TraceError::StartsOutside`]), traced with both rails on their supports
 /// continued ([`Run::past`]), as [`trace_past`] continues a face of every link: the pin's rail

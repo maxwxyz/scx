@@ -361,6 +361,55 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Row `PF7394`: one of a branch's two edges asked alone runs on over B's seam to the branch's other
+/// tangent end, and is cut where it starts to narrow at both. The end of the rest was not read
+/// where the trace of it alone ran on along the ellipse to the first tangent point: the chamfer's
+/// face kept the corner of its rails (two `Kink`s), or a rail over it met a wall's seam undecided.
+/// At lean 120, 0.05, both edges asked kept it too.
+///
+/// What each adds is [`HELD`]'s integral on the branch `x > 0` at these sizes, no kernel's volume.
+#[test]
+fn one_edge_of_a_branch_is_chamfered_to_both_tangent_ends() {
+    let mut failed = Vec::new();
+    for (lean, d, want) in [
+        (45.0, 0.05, 0.005_072_299),
+        (45.0, 0.2, 0.075_285_364),
+        (120.0, 0.05, 0.002_401_865),
+    ] {
+        let body = joint(lean);
+        let [near, _] = branches(&body);
+        assert_eq!(near.len(), 2, "lean {lean}: B's seam cuts the branch");
+        // the branch's two edges mirror each other in y
+        for edges in [vec![near[0]], near.clone()] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("lean {lean} d {d} {edges:?} {proofs:?}");
+                let ask = chamfer_ask(edges.clone(), d);
+                let got = with_proofs(proofs, |cx| {
+                    scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
+                });
+                let out = match got {
+                    Ok(b) => b.done.body,
+                    Err(e) => {
+                        failed.push(format!("{what}: {e:?}"));
+                        continue;
+                    }
+                };
+                let check =
+                    with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+                if check.class != Class::Solid || !check.list.is_empty() {
+                    failed.push(format!("{what}: {:?} {:?}", check.class, check.list));
+                }
+                // the chamfer's face, under 2 d wide and 5 long, off by the zone
+                let added = vol(&out) - vol(&body);
+                if (added - want).abs() > 5.0 * 2.0 * d * 1e-5 {
+                    failed.push(format!("{what}: adds {added}, held {want}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// The point at the middle of `e`'s interval.
 fn middle(b: &Brep, e: EdgeId) -> Point3 {
     match b.edge(e).unwrap().shape() {
