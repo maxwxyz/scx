@@ -167858,3 +167858,27 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - Budget: the read of the far edges is on the operation's allowance, spent or refused. The proofs that a split's two faces are one surface keep budgets of their own, as in the other joins.
 - sampled: none new. retries: none. slow-downs: `foot_beside` for each pick at a vertex where two meet, up to the first that comes to a far edge, and there one edit of the body; not measured.
 - Tests: scx-blend `split_rim`.
+
+## PF9472 as built (12-26): two chamfers that cross a resolution past the middle of a flat
+
+- A box 10 wide, both long edges of its top chamfered by 5.00001 in one call: refused, `blend_run_out_defect`. Built until PF8849, which gave two chamfers beside one
+  flat to the run-out's prisms (`swallowed::ridges`), each cut on its own. Refused from about 5.000005 to 5.000013, and not at every size between; the same with one wall or both
+  leaning out 20 degrees, turned, tilted and 9 m out.
+- Cause: the second cut took away the piece of the part inside the prism, not the prism. That piece lies flush on the part's top, so its rail is an edge in the
+  plane of what is left of the top after the first cut, a strip that ends one to two resolutions from it: the imprint finds no sample of that span clear of the face's boundary
+  (`UndecidedSpan`), or no piece of the edge (`Piece`). No size compared with the resolution on one side only: the tool made the question.
+- Cure, `carry_on::cutter`: where the piece is all the material in the prism, the prism is the tool. It passes a tenth of the reach clear of both faces, so no face of
+  it lies on the part's. Where the prism holds other material that stays, the piece is the tool as before.
+- The order of the cuts: with walls that lean unlike, the flatter chamfer cut first left a second window (5.0000071 to 5.0000087 beside one wall leaning out 20, the draft did
+  not close). `swallowed` cuts the steeper first, whatever the order of the picks. The order is measured, not derived.
+- Measured at 240 sizes from 5 in steps of 1e-7, nine pairs of walls (leaning out to 36 degrees, in to 10, one out and one in) plain, tilted and tilted far off, 6480 blends in Sample:
+  1164 refused before, with the prism and the flatter first 17 to 36 of 240 in four pairs that lean unlike and 1 in a fifth, none now, every volume within 1e-6.
+- Volumes: `d^2 - (d - 5)^2` a length between upright walls; the walls that lean by clipping the section, 5 giving `12.5 (1 + cos 20)` and `25 cos 20`.
+- pin (0b976da3bc): the box is refused from 5.00001 on, naming 5; the leaning bodies at 5.00001 alone, naming 4.995 and 5.
+- Against the build before PF8849 (b5333a66c7) at 26 sizes in five places, both modes: every size it built builds, and past 5 up to 5.000005 ones it refused too.
+- **Not cured: the same picks in two calls.** The second chamfer is then wider than what is left of the top and takes the crease route (`crease.rs`), whose region lies flush on
+  the walls: refused at 5.00001, with leaning walls at 5.000007 too (`Crease`, the same two defects). b5333a66c7 refuses the same sizes, the pin builds
+  them all (0b976da3bc, 4.99999 to 6): a row of its own.
+- **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
+- Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
+- slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
