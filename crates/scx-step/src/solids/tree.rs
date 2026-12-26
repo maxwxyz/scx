@@ -10,32 +10,45 @@
 //! A file writes a plate with a thousand holes as a thousand differences, each of the one before.
 //! One by one, each goes through all that is made so far again. Operations of one kind that follow
 //! one another so are one for [`boolean_all`] ([`Tree::joined`]).
+//!
+//! A half space has no end, so no body is made of it: a solid is cut at its surface ([`split`]) and
+//! the one side of it kept.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, NoItems, boolean, boolean_all};
-use scx_brep::Brep;
-use scx_brep::op::{Cx, Done};
-use scx_num::budget::Budget;
+use scx_boolean::{
+    BooleanDefect, BooleanError, BooleanOp, NoItems, Tool, boolean, boolean_all, split,
+};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, Document};
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
-use scx_p21::error::{EntityCause, Limit};
-use scx_p21::part42::geom::{Solid, SolidOperator};
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Accuracy;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
+use scx_p21::part42::geom::{self, BoxDomain, Solid, SolidOperator};
 use scx_p21::part42::read::Reader;
 use scx_p21::product::{BodyKind, body_kind};
 use scx_p21::{Exchange, P21Error};
+use scx_surface::Surface;
 
-use super::Plan;
+use super::{Plan, Primitive};
 use crate::assemble::Assembled;
+use crate::geom::{Recognize, surface};
 use crate::import::{BuildError, Built, TreeFault};
+use crate::products;
 use crate::units::Resolved;
 use crate::{ClosedModels, ImportedBody, ShellPlan, SolidOrSheet, skeleton};
 
 /// Most nodes read of one tree, each counted once however many are made of it.
 pub const MAX_TREE_NODES: usize = 10_000;
-/// Most operations of a tree that are each done on what the one before gives, those of one kind that
-/// are done as one counted once.
+/// Most operations and copies of a tree that are each done on what the one before gives, operations of
+/// one kind that are done as one counted once.
 pub const MAX_TREE_DEPTH: usize = 1_000;
-/// Most work of the operations of one tree together, in the units of [`Budget`], where the caller's
+/// Most work of the operations and copies of one tree together, in the units of [`Budget`], where the caller's
 /// budget leaves as much. 5,000 holes drilled one after another take half of it.
 pub const MAX_TREE_WORK: u64 = 200_000_000;
 /// Most nodes of a file's trees that are read again for a further tree, after the first read of
@@ -60,6 +73,10 @@ enum What {
     Solid(Plan),
     /// One by its faces, in these shells.
     Shells(Vec<ShellPlan>),
+    /// A half space; and the box that ends it, of a `BOXED_HALF_SPACE`.
+    Half(Side, Option<Plan>),
+    /// A copy of another, moved so.
+    Copy(Affine, usize),
     /// What an operation makes of the first and each of the others in turn, these with the entity
     /// of the operation.
     Result(SolidOperator, usize, Vec<(u64, usize)>),
@@ -67,12 +84,23 @@ enum What {
     Joined,
 }
 
+/// One side of a surface.
+#[derive(Clone)]
+struct Side {
+    /// The surface, and its entity.
+    surface: Arc<geom::Surface>,
+    entity: u64,
+    /// Whether it is the side that the normal points away from.
+    behind: bool,
+}
+
 impl What {
     /// The nodes it is made of.
     fn operands(&self) -> impl Iterator<Item = usize> + '_ {
         let (first, rest) = match self {
             Self::Result(_, first, rest) => (Some(*first), &rest[..]),
-            Self::Solid(_) | Self::Shells(_) | Self::Joined => (None, &[][..]),
+            Self::Copy(_, of) => (Some(*of), &[][..]),
+            Self::Solid(_) | Self::Shells(_) | Self::Half(..) | Self::Joined => (None, &[][..]),
         };
         first.into_iter().chain(rest.iter().map(|(_, at)| *at))
     }
@@ -112,6 +140,7 @@ enum Step {
 enum Made {
     /// What the root of its tree is.
     Root(u64),
+    Copy(Affine, u64),
     Result(SolidOperator, [u64; 2]),
 }
 
@@ -147,6 +176,10 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
                 let cycle = || P21Error::entity(node, EntityCause::Cycle);
                 let place = match made {
                     Made::Root(root) => of(root).ok_or_else(cycle)?,
+                    Made::Copy(by, parent) => {
+                        let parent = of(parent).ok_or_else(cycle)?;
+                        tree.add(node, What::Copy(by, parent))
+                    }
                     Made::Result(operator, [first, second]) => {
                         let first = of(first).ok_or_else(cycle)?;
                         let rest = vec![(node, of(second).ok_or_else(cycle)?)];
@@ -180,6 +213,23 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
                     steps.push(Step::Read(root));
                     continue;
                 }
+                Solid::Replica {
+                    parent,
+                    transformation,
+                } => {
+                    let by = products::operator(&transformation).ok_or_else(|| {
+                        let why = InvalidValue::SolidPlacement;
+                        P21Error::entity(node, EntityCause::Invalid(why))
+                    })?;
+                    steps.push(Step::Place(node, Made::Copy(by, parent)));
+                    steps.push(Step::Read(parent));
+                    continue;
+                }
+                Solid::HalfSpace {
+                    base,
+                    agreement,
+                    enclosure,
+                } => half(node, (base, agreement), enclosure, ex, &mut reader)?,
                 Solid::Boolean {
                     operator,
                     first,
@@ -214,6 +264,46 @@ fn shells(ex: &Exchange, id: u64) -> Result<Option<Vec<ShellPlan>>, P21Error> {
         }
         _ => Ok(None),
     }
+}
+
+/// The half space `#node` on the side of the surface `#base` that its normal points away from
+/// (`behind`), or on the other.
+fn half(
+    node: u64,
+    (base, behind): (u64, bool),
+    enclosure: Option<BoxDomain>,
+    ex: &Exchange,
+    reader: &mut Reader<'_>,
+) -> Result<What, P21Error> {
+    let surface = reader.surface(base).map_err(|e| e.within(node))?;
+    // Those that part space in two. A cone parts it in three, and no other is without an end.
+    let parts = matches!(
+        &*surface,
+        geom::Surface::Plane { .. }
+            | geom::Surface::Cylinder { .. }
+            | geom::Surface::Sphere { .. }
+            | geom::Surface::Torus { .. }
+    );
+    if !parts {
+        let name = ex.get(base).map_or("", |e| e.name()).to_owned();
+        let why = Unsupported::Entity { id: base, name };
+        return Err(P21Error::Unsupported(why).within(node));
+    }
+    let side = Side {
+        surface,
+        entity: base,
+        behind,
+    };
+    let Some(of) = enclosure else {
+        return Ok(What::Half(side, None));
+    };
+    let [x, y, z] = of.corner;
+    let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).ok_or_else(|| {
+        let why = InvalidValue::SolidPlacement;
+        P21Error::entity(node, EntityCause::Invalid(why))
+    })?;
+    let bounds = Plan::Primitive(Primitive::Block(at, of.size));
+    Ok(What::Half(side, Some(bounds)))
 }
 
 impl Tree {
@@ -281,14 +371,24 @@ pub(crate) type ByFaces =
 struct Left<'a> {
     /// All of it: what is left of the build's budget.
     all: &'a mut Budget,
-    /// Its operations.
+    /// Its operations and copies.
     operations: Budget,
+}
+
+impl Left<'_> {
+    /// Charges `work` to both, where both have it.
+    fn charge(&mut self, work: u64) -> Result<(), Exhausted> {
+        self.all.charge(work)?;
+        self.operations.charge(work)
+    }
 }
 
 /// What a node of a tree is once it is built.
 enum Space {
     /// This much.
     Body(Brep),
+    /// All behind the surface (`true`: what its normal points away from), or all before it.
+    Half(Surface, bool),
     /// Nothing: the operation left none of its operands.
     Empty,
 }
@@ -297,7 +397,7 @@ impl Space {
     const fn body(&self) -> Option<&Brep> {
         match self {
             Self::Body(body) => Some(body),
-            Self::Empty => None,
+            Self::Half(..) | Self::Empty => None,
         }
     }
 }
@@ -340,6 +440,37 @@ pub(super) fn build(
                 parts.notes.extend(notes);
                 Some(Space::Body(made))
             }
+            What::Half(side, bounds) => {
+                let half = half_space(&side, cx, left.all)?;
+                Some(match bounds {
+                    None => half,
+                    Some(plan) => {
+                        let made = super::made(ex, entity, plan, &body.context, cx, left.all)?;
+                        parts.notes.extend(made.1);
+                        let bounds = Space::Body(made.0);
+                        let rest = [(entity, &half)];
+                        let op = SolidOperator::Intersection;
+                        operate(op, &bounds, &rest, cx, &mut left)?
+                    }
+                })
+            }
+            What::Copy(by, of) => match held.get(of).and_then(Option::as_ref) {
+                Some(Space::Body(body)) => {
+                    let work = body.faces().len() + body.edges().len();
+                    let work = u64::try_from(work).unwrap_or(u64::MAX);
+                    left.charge(work)
+                        .map_err(|e| of_boolean(entity, e.into()))?;
+                    let made = copy(body, &by, *cx.doc);
+                    Some(Space::Body(
+                        made.map_err(|why| BuildError::tree(entity, why))?,
+                    ))
+                }
+                Some(Space::Empty) => Some(Space::Empty),
+                // The read lets no half space be copied.
+                Some(Space::Half(..)) | None => {
+                    return Err(BuildError::tree(entity, TreeFault::Unbounded));
+                }
+            },
             What::Shells(shells) => {
                 let solid = ImportedBody {
                     entity,
@@ -376,6 +507,7 @@ pub(super) fn build(
     }
     match held.pop().flatten() {
         Some(Space::Body(made)) => Ok((made, parts)),
+        Some(Space::Half(..)) => Err(BuildError::tree(last, TreeFault::Unbounded)),
         Some(Space::Empty) | None => Err(BuildError::tree(last, TreeFault::Empty)),
     }
 }
@@ -403,8 +535,28 @@ fn faces(
     Ok(built.body)
 }
 
+/// The half space on `side` of its surface.
+fn half_space(side: &Side, cx: &Cx<'_>, budget: &mut Budget) -> Result<Space, BuildError> {
+    let mut rec = Recognize {
+        accuracy: Accuracy::ZERO,
+        budget,
+        stop: cx.stop,
+    };
+    let made = surface(&side.surface, &mut rec).map_err(|why| why.at(side.entity))?;
+    Ok(Space::Half(made.0, side.behind))
+}
+
+/// `body` moved by `by`, which may mirror and scale it.
+fn copy(body: &Brep, by: &Affine, doc: Document) -> Result<Brep, TreeFault> {
+    let mut draft = body.edit();
+    draft.transform(by, &doc).map_err(TreeFault::Copy)?;
+    let made = draft.finish(&doc);
+    made.map(|(body, _)| body)
+        .map_err(|why| TreeFault::Unfinished(why.cause))
+}
+
 /// What `operator` makes of `first` and each of `rest` in turn, these with the entity of the
-/// operation. An operation on nothing is none for `scx-boolean`.
+/// operation. An operation on nothing is none for `scx-boolean`, and one on a half space a cut.
 fn operate(
     operator: SolidOperator,
     first: &Space,
@@ -412,39 +564,74 @@ fn operate(
     cx: &mut Cx<'_>,
     left: &mut Left<'_>,
 ) -> Result<Space, BuildError> {
-    let bodies = rest
-        .iter()
-        .filter_map(|(node, space)| Some((*node, space.body()?)));
-    let mut bodies: Vec<(u64, &Brep)> = bodies.collect();
-    let (op, first) = match (operator, first.body()) {
-        (SolidOperator::Union, Some(first)) => (BooleanOp::Union, first),
-        (SolidOperator::Union, None) if !bodies.is_empty() => {
-            (BooleanOp::Union, bodies.remove(0).1)
+    // The first operand is one of the first operation.
+    let own = rest.first().map(|(node, _)| (*node, first));
+    let all = || own.into_iter().chain(rest.iter().copied());
+    let unbounded = |node| Err(BuildError::tree(node, TreeFault::Unbounded));
+    let (op, mut others): (_, Vec<(u64, &Space)>) = match operator {
+        SolidOperator::Union => {
+            if let Some((node, _)) = all().find(|(_, of)| matches!(of, Space::Half(..))) {
+                return unbounded(node);
+            }
+            (BooleanOp::Union, all().collect())
         }
-        (SolidOperator::Difference, Some(first)) => (BooleanOp::Subtract, first),
-        (SolidOperator::Intersection, Some(first)) if bodies.len() == rest.len() => {
-            (BooleanOp::Intersect, first)
+        SolidOperator::Difference => match (first, own) {
+            (Space::Half(..), Some((node, _))) => return unbounded(node),
+            (Space::Empty, _) => return Ok(Space::Empty),
+            _ => (BooleanOp::Subtract, all().collect()),
+        },
+        SolidOperator::Intersection => {
+            if all().any(|(_, of)| matches!(of, Space::Empty)) {
+                return Ok(Space::Empty);
+            }
+            (BooleanOp::Intersect, all().collect())
         }
-        _ => return Ok(Space::Empty),
     };
-    let mut made = None;
+    // The first solid is what the others are done on: whichever it is, but in a difference, whose
+    // first operand is one here.
+    let Some(at) = others.iter().position(|(_, of)| of.body().is_some()) else {
+        let half = others.iter().any(|(_, of)| matches!(of, Space::Half(..)));
+        return match rest.last() {
+            Some((node, _)) if half => unbounded(*node),
+            _ => Ok(Space::Empty),
+        };
+    };
+    let Space::Body(first) = others.remove(at).1 else {
+        return Ok(Space::Empty);
+    };
+    let mut made: Option<Brep> = None;
+    // The cuts go first: they leave less for the others.
+    for (node, of) in &others {
+        let Space::Half(surface, behind) = of else {
+            continue;
+        };
+        // A difference keeps the other side.
+        let behind = *behind == (op == BooleanOp::Intersect);
+        let so_far = made.as_ref().unwrap_or(first);
+        let cut = metered(cx, left, |cx| side_of(so_far, surface, behind, cx));
+        match cut.map_err(|why| of_boolean(*node, why))? {
+            Some(cut) => made = Some(cut),
+            None => return Ok(Space::Empty),
+        }
+    }
+    let bodies = others.iter().filter_map(|(n, of)| Some((*n, of.body()?)));
+    let bodies: Vec<(u64, &Brep)> = bodies.collect();
     // Several of one kind are one operation. Where that is refused, it does not say by which of
     // them, and may be for what none has alone: each half of them is then done by itself.
     let mut parts = vec![&bodies[..]];
     while let Some(part) = parts.pop() {
-        let so_far = match &made {
-            None => first,
-            Some(Space::Body(made)) => made,
-            Some(Space::Empty) => break,
-        };
+        let so_far = made.as_ref().unwrap_or(first);
         let next = if let [(_, by)] = part {
-            metered(cx, left, |cx| boolean(so_far, by, op, cx))
+            metered(cx, left, |cx| boolean(so_far, by, op, cx).map(done))
+        } else if part.is_empty() {
+            break;
         } else {
             let all: Vec<&Brep> = part.iter().map(|(_, b)| *b).collect();
-            metered(cx, left, |cx| boolean_all(so_far, &all, op, cx))
+            metered(cx, left, |cx| boolean_all(so_far, &all, op, cx).map(done))
         };
         match (next, part) {
-            (Ok(next), _) => made = Some(next),
+            (Ok(Some(next)), _) => made = Some(next),
+            (Ok(None), _) => return Ok(Space::Empty),
             (Err(BooleanError::Cancelled), _) => return Err(BuildError::Cancelled),
             (Err(why), [(node, _)]) => return Err(of_boolean(*node, why)),
             (Err(_), _) => {
@@ -453,15 +640,42 @@ fn operate(
             }
         }
     }
-    Ok(made.unwrap_or_else(|| Space::Body(first.clone())))
+    Ok(Space::Body(made.unwrap_or_else(|| first.clone())))
+}
+
+/// What is left by an operation, where that is something, and its work.
+type Done = (Option<Brep>, u64);
+
+fn done(done: scx_brep::op::Done<NoItems>) -> Done {
+    let some = done.body.faces().len() > 0;
+    (some.then_some(done.body), done.report.work)
+}
+
+/// What of `body` is behind `surface`, on the side its normal points away from, or before it.
+fn side_of(
+    body: &Brep,
+    surface: &Surface,
+    behind: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done, BooleanError> {
+    let doc = *cx.doc;
+    let sides = split(body, &Tool::Surface(surface), cx)?;
+    let kept = if behind { sides.back } else { sides.front };
+    let work = sides.done.report.work;
+    if kept.is_empty() {
+        return Ok((None, work));
+    }
+    let part = sides.done.body.part(&kept, &doc);
+    let part = part.map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+    Ok((Some(part.0), work))
 }
 
 /// What `operation` makes on what is `left`.
 fn metered(
     cx: &mut Cx<'_>,
     left: &mut Left<'_>,
-    operation: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>,
-) -> Result<Space, BooleanError> {
+    operation: impl FnOnce(&mut Cx<'_>) -> Result<Done, BooleanError>,
+) -> Result<Option<Brep>, BooleanError> {
     let most = left.all.remaining().min(left.operations.remaining());
     let settings = cx.settings.with_budget(most);
     let before = cx.scratch.unreported();
@@ -472,14 +686,9 @@ fn metered(
     let unreported = cx.scratch.take_unreported(before);
     for of in [&mut *left.all, &mut left.operations] {
         of.record(unreported);
-        of.record(done.as_ref().map_or(0, |done| done.report.work));
+        of.record(done.as_ref().map_or(0, |(_, work)| *work));
     }
-    let done = done?;
-    Ok(if done.body.faces().len() == 0 {
-        Space::Empty
-    } else {
-        Space::Body(done.body)
-    })
+    Ok(done?.0)
 }
 
 fn of_boolean(node: u64, cause: BooleanError) -> BuildError {
@@ -491,13 +700,10 @@ fn of_boolean(node: u64, cause: BooleanError) -> BuildError {
 
 #[cfg(test)]
 mod tests {
-    use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_num::budget::Stop;
-    use scx_num::frame::Frame;
-    use scx_num::vector3d::{Point3, Vec3};
 
-    use super::super::{Primitive, primitive};
+    use super::super::primitive;
     use super::*;
 
     /// The operations of a tree end at their own limit too, whatever the build's budget is, and

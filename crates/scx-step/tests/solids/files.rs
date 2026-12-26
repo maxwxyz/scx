@@ -20,7 +20,7 @@ fn trees_and_other_sweeps_are_still_reported() {
         "{}#40={BLOCK};
 #41=PLANE('',#30);
 #42=HALF_SPACE_SOLID('',#41,.T.);
-#43=BLOCK('',#30,5.,5.,5.);
+#43=ELLIPSOID('',#30,5.,5.,5.);
 #44=BOOLEAN_RESULT('',.DIFFERENCE.,#43,#42);
 #45=CSG_SOLID('',#44);
 #46=SWEPT_DISK_SOLID('',#47,1.,$,0.,1.);
@@ -57,7 +57,7 @@ fn what_a_skipped_tree_is_done_on() {
 #48=PLANE('',#30);
 #49=POLY_LOOP('',(#32,#54,#55));
 #50=SOLID_REPLICA('',#53,#52);
-#51=BLOCK('',#30,5.,5.,5.);
+#51=ELLIPSOID('',#30,5.,5.,5.);
 #52=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#32,1.,$);
 #53=MANIFOLD_SOLID_BREP('',#45);
 #54=CARTESIAN_POINT('',(1.,0.,0.));
@@ -74,6 +74,25 @@ fn what_a_skipped_tree_is_done_on() {
         assert_eq!(got.read.skipped[0].entity, 41);
         let warnings = &got.read.report.warnings;
         assert_eq!(unused(&got.read.report), left, "{warnings:?}");
+    }
+}
+
+/// A half space is no body, and neither is what an operation gives: one that a file lists by itself
+/// is in the report, for all that it is made of.
+#[test]
+fn what_is_only_part_of_a_tree() {
+    for record in [
+        "HALF_SPACE_SOLID('',#42,.T.);\n#42=PLANE('',#30)",
+        "BOXED_HALF_SPACE('',#42,.T.,#43);\n#42=PLANE('',#30);\n#43=BOX_DOMAIN(#32,1.,1.,1.)",
+        "BOOLEAN_RESULT('',.UNION.,#42,#42);\n#42=BLOCK('',#30,1.,2.,3.)",
+    ] {
+        let records = format!("{}#40={BLOCK};\n#41={record};", PLAIN.records());
+        let got = read(&part(Unit::Mm, "#40,#41", &records));
+        let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+        assert_eq!(built, [40], "{record}");
+        assert!(got.read.skipped.is_empty(), "{record}");
+        let left = unused(&got.read.report);
+        assert_eq!(left, [("constructed solids", 1, 41)], "{record}");
     }
 }
 

@@ -12,10 +12,14 @@
     clippy::indexing_slicing
 )]
 
+#[path = "solids/copies.rs"]
+mod copies;
 #[path = "solids/faults.rs"]
 mod faults;
 #[path = "solids/files.rs"]
 mod files;
+#[path = "solids/half_spaces.rs"]
+mod half_spaces;
 #[path = "solids/numbers.rs"]
 mod numbers;
 #[path = "solids/operations.rs"]
