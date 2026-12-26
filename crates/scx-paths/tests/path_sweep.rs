@@ -4466,3 +4466,42 @@ fn a_twisted_skin_round_a_smooth_closed_path_is_cut_at_its_creases() {
         }
     }
 }
+
+/// Issue 638: a point path that comes back through its first leg, square, is refused by its two
+/// legs and the place, for a round bar and a square one 2 across: the place lies on the skins of
+/// both legs. Lifted 4 over the first leg, the same path builds, its area times its length.
+#[test]
+fn a_point_path_that_crosses_itself_is_refused_with_the_place() {
+    let square_bar = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let points = |up: f64| PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(20.0, 0.0, 0.0),
+            p3(20.0, 10.0, up),
+            p3(10.0, 10.0, up),
+            p3(10.0, -10.0, up),
+        ])],
+    };
+    let at = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let length = 50.0 + fmath::hypot(10.0, 4.0);
+    for (name, bar, area) in [("disc", circle(1.0), PI), ("square", square_bar, 4.0)] {
+        let got = sweep(&bar, &at, &points(0.0), Shape::PLAIN);
+        let Err(PathSweepCause::Make(MakeError::Refused(Refusal::PiecesMeet {
+            first,
+            second,
+            at: place,
+        }))) = got
+        else {
+            panic!("{name}: {got:?}");
+        };
+        assert_eq!((first, second), (0, 3), "{name}");
+        let reach = |across: f64| match name {
+            "disc" => fmath::hypot(across, place.z),
+            _ => across.abs().max(place.z.abs()),
+        };
+        near(reach(place.y), 1.0, 1e-5, name);
+        near(reach(place.x - 10.0), 1.0, 1e-5, name);
+        let (body, ..) = sweep(&bar, &at, &points(4.0), Shape::PLAIN).unwrap();
+        near(volume(&body), area * length, 1e-9, name);
+    }
+}

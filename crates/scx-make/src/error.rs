@@ -10,6 +10,7 @@ use scx_curve::CurveError;
 use scx_num::budget::Stopped;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::Point3;
 use scx_nurbs_surface::parameter_line::ParameterLineError;
 use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
@@ -272,6 +273,17 @@ pub enum Refusal {
         first: f64,
         /// The later part's fraction of the path.
         second: f64,
+    },
+    /// A plain sweep runs into itself: its path comes back, and the walls of two of its pieces
+    /// that are not next to each other cross at `at`, or touch there where what touches cannot
+    /// be joined into a solid (issue 638, `sweep::walls::crossing`).
+    PiecesMeet {
+        /// The earlier path piece.
+        first: usize,
+        /// The later path piece.
+        second: usize,
+        /// A point where they meet.
+        at: Point3,
     },
     /// A sweep's closed path carries the profile back turned: the transported profile is
     /// `off` mm from where it started (more than the resolution), so its ends do not meet
@@ -636,6 +648,7 @@ impl MakeError {
             Self::Refused(Refusal::ArcTurn { .. }) => "arc_turn",
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
             Self::Refused(Refusal::MeetsItself { .. }) => "meets_itself",
+            Self::Refused(Refusal::PiecesMeet { .. }) => "pieces_meet",
             Self::Refused(Refusal::WedgeTop { .. }) => "wedge_top",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
@@ -866,6 +879,11 @@ impl fmt::Display for MakeError {
                 f,
                 "the swept profile near the fractions {first} and {second} of the path is not proved clear of itself: the path comes back within its reach"
             ),
+            Self::Refused(Refusal::PiecesMeet { first, second, at }) => write!(
+                f,
+                "the sweep of path piece {second} runs into that of path piece {first} at ({}, {}, {})",
+                at.x, at.y, at.z
+            ),
             Self::Refused(Refusal::ClosedTurned { off }) => write!(
                 f,
                 "the closed path brings the profile back {off} mm from itself: its ends need a twist to meet"
@@ -1072,6 +1090,7 @@ impl scx_brep::Located for MakeError {
             Self::Defect(c0) => c0.loci(),
             Self::SplineBody(c0) => c0.loci(),
             Self::Refused(Refusal::CircleHull(c0)) => c0.loci(),
+            Self::Refused(Refusal::PiecesMeet { at, .. }) => vec![scx_brep::Locus::Point(*at)],
             Self::Refused(..)
             | Self::Full(..)
             | Self::Stopped(..)

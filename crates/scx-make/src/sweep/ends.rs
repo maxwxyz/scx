@@ -92,7 +92,8 @@ fn halves(
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
     if path.is_closed(res) || path.corners().next().is_some() {
-        return walls::build(profile, joins, plane, path, doc);
+        let made = walls::build(profile, joins, plane, path, doc)?;
+        return walls::crossing::clear(made, profile, plane, path, cx);
     }
     if pieces.len() < 2 {
         if half {

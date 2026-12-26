@@ -77,11 +77,13 @@
 //!   ([`Refusal::ShortPiece`], certified by `rail_length`: a line about the resolution long,
 //!   or an arc turning a vertex that far).
 //!
-//! What is not checked here: the swept body meeting itself across pieces that are not
-//! neighbours (a path that comes back near itself). For an oblique plain profile `along`
-//! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
-//! in the pin.
+//! The swept body meeting itself across pieces that are not neighbours (a path that comes back
+//! near itself) is not seen while the walls are made. For a region square to a path with a corner
+//! or a closed one, the finished walls are asked (module `crossing`, issue 638); for an oblique
+//! plain profile `along` checks it (PF2805, module `clear`), and for a smooth open path `ends`
+//! does (PF4127). A chain's sheet and a framed chain's stay unchecked, as in the pin.
 
+pub(super) mod crossing;
 mod in_place;
 mod past_axis;
 
@@ -592,6 +594,9 @@ pub(super) fn renamed(e: MakeError, given: impl Fn(usize) -> usize) -> MakeError
                 piece: given(piece),
                 angle,
             },
+            Refusal::PiecesMeet { first, second, at } => {
+                crossing::meet((given(first), given(second)), at)
+            }
             other => other,
         }),
         MakeError::Unsupported(Unsupported::HelixPiece { piece }) => {
