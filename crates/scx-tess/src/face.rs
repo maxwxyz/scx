@@ -1709,18 +1709,19 @@ const FOLD_ROUNDS: usize = 4;
 /// that corner's three points, one on the other, and the chord across it is a side of four
 /// triangles. One of the two, a curved one, gets a point of its surface at the chord's middle.
 /// Splitting one may lay the face on another shared chord, split in turn (a coarse mesh, whose
-/// corners are few, meets several); one still shared after `chord_rounds` rounds, or that comes
-/// back, is [`TessDefect::Doubled`]. A folded triangle's face gets the normal it folds back on
+/// corners are few, meets several); one still shared after its rounds, or that comes back, is
+/// [`TessDefect::Doubled`]. A folded triangle's face gets the normal it folds back on
 /// ([`Points::across`]); those still folded then are answered, for [`rounds`] to cut the edge
 /// segments they lean on. A face meshed again that refuses leaves the mesh ([`mend`]) and the
 /// faces met are those left.
 ///
-/// A proved mesh has [`CUT_ROUNDS`] rounds for its chords and one for its folds. A `display` of a
-/// body with a torus whose hole is narrower than its tube, held there to the proved bound
-/// ([`Rules::with_most`]), has the same, but [`FOLD_ROUNDS`] for the folds of such tori. Any
-/// other display has one of each, its folds mended without the chords split: on faces held by
-/// their sag at a few points more took minutes (a ring of hole 1.2 of its tube, less a block,
-/// over 100 s, for a refusal in 5 ms).
+/// A proved mesh has [`CUT_ROUNDS`] rounds for its chords, a face meshed again asked all its
+/// earlier ones too, and one round for its folds. In a `display` that holds for a chord with a
+/// torus bounded apart on it, which is held to the proved bound there too ([`Rules::with_most`]),
+/// and such a torus's folds have [`FOLD_ROUNDS`]. Any other chord or fold of a display, of the
+/// same body too, has the first round alone and is not asked again: on faces held by their sag
+/// at a few points more took minutes (a ring of hole 1.2 of its tube, less a block, over 100 s,
+/// for a refusal in 5 ms).
 #[allow(clippy::too_many_arguments)]
 fn meet<T>(
     body: &Brep,
@@ -1737,25 +1738,29 @@ fn meet<T>(
         let work = jobs.iter().find(|(f, _)| f.id() == *face);
         work.is_some_and(|(_, w)| !matches!(w, Work::Plane(..)))
     };
-    // The faces whose folds are mended again: a display's tori bounded apart.
+    // A display's tori bounded apart.
     let narrow = |(f, w): &(Face<'_>, Work<'_>)| {
         let apart = matches!(w, Work::Curved(rules) if rules.is_apart());
         (display && apart).then_some(f.id())
     };
     let rings: Vec<FaceId> = jobs.iter().filter_map(narrow).collect();
-    let display = display && rings.is_empty();
-    let chord_rounds = if display { 1 } else { CUT_ROUNDS };
-    // Every ask so far: a face meshed again starts afresh, so it is asked them all.
-    let mut asks: Vec<Again> = Vec::new();
+    // Whether a chord is split over again and stays asked: any of a proved mesh, and in a
+    // display one with a triangle of such a torus on it.
+    let lasts = |mesh: &Mesh, side: [u32; 2]| {
+        !display || !rings.is_empty() && faces_on(mesh, side).any(|f| rings.contains(&f))
+    };
+    // Every ask so far, and whether it lasts: a face meshed again starts afresh, so it is asked
+    // those that do.
+    let mut asks: Vec<(Again, bool)> = Vec::new();
     let mut unfolded = 0;
     for round in 1.. {
         let ids = kept(ids, &run.points.refused);
         let met = cracks(body, &run.mesh, &ids)?;
         run.pinched = met.pinched;
-        // A chord split before that comes back, or one left after `chord_rounds`, is refused.
+        // A chord split before that comes back, or one left after its rounds, is refused.
         let old = |side: &[u32; 2]| {
-            let split = |a: &Again| a.across.is_none() && a.side == *side;
-            round > chord_rounds || asks.iter().any(split)
+            let split = |(a, _): &(Again, bool)| a.across.is_none() && a.side == *side;
+            round > CUT_ROUNDS || round > 1 && !lasts(&run.mesh, *side) || asks.iter().any(split)
         };
         if met.along.iter().any(|a| old(&a.side)) || met.doubled.iter().any(old) {
             run.pinched = meets(body, &run.mesh, &ids)?;
@@ -1767,14 +1772,14 @@ fn meet<T>(
             if !curved(&a.face) {
                 return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
             }
-            asks.push(Again::split(a.face, a.side));
+            asks.push((Again::split(a.face, a.side), lasts(&run.mesh, a.side)));
         }
         for &side in &met.doubled {
             // The first curved one held to its edges: a face filled leniently may have the side
             // too, and splitting it there would leave the two that share it.
             let held = |f: &FaceId| ids.binary_search(f).is_ok() && curved(f);
             if let Some(face) = faces_on(&run.mesh, side).find(held) {
-                asks.push(Again::split(face, side));
+                asks.push((Again::split(face, side), lasts(&run.mesh, side)));
             }
         }
         if asks.len() == from {
@@ -1784,31 +1789,40 @@ fn meet<T>(
             }
             // After the chords: two triangles on one chord fold on each other too.
             let folds = folded(&run.mesh, &run.points);
-            let again = unfolded == 0
-                || unfolded < FOLD_ROUNDS && folds.iter().any(|a| rings.contains(&a.face));
-            if folds.is_empty() || !again {
+            // The first time all of them, then those of a display's tori bounded apart.
+            let on_ring = |a: &Again| rings.contains(&a.face);
+            let mended = |a: &&Again| unfolded == 0 || unfolded < FOLD_ROUNDS && on_ring(a);
+            asks.extend(
+                folds
+                    .iter()
+                    .filter(mended)
+                    .map(|a| (*a, !display || on_ring(a))),
+            );
+            if asks.len() == from {
                 return Ok(folds);
             }
             unfolded += 1;
-            asks.extend(folds);
         }
         // perf: a face meshed again only where a chord lies on an edge, two faces share one, or
         // two fold on each other.
-        let again = if display {
-            asks.get(from..).unwrap_or_default().to_vec()
-        } else {
-            asked(&asks, from)
-        };
+        let again = asked(&asks, from);
         mend(body, spec, again, jobs, run, budget, stop)?;
     }
     Ok(Vec::new())
 }
 
-/// What the faces of `all`'s asks from `from` on are asked in all: those and the earlier ones.
-fn asked(all: &[Again], from: usize) -> Vec<Again> {
+/// What the faces of `all`'s asks from `from` on are asked in all: those and the earlier ones
+/// that last.
+fn asked(all: &[(Again, bool)], from: usize) -> Vec<Again> {
     let new = all.get(from..).unwrap_or_default();
-    let again = |a: &&Again| new.iter().any(|n| n.face == a.face);
-    all.iter().filter(again).copied().collect()
+    let again = |a: &Again| new.iter().any(|(n, _)| n.face == a.face);
+    let mut asks = Vec::new();
+    for (i, (a, lasts)) in all.iter().enumerate() {
+        if i >= from || *lasts && again(a) {
+            asks.push(*a);
+        }
+    }
+    asks
 }
 
 /// The faces of `ids` not among those whose mend refused (`refused`).

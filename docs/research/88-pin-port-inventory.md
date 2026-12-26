@@ -163579,8 +163579,10 @@ A Boolean returned a body that touches itself at one vertex without a word: two 
   kept folds. A torus with a hole as wide as its tube or wider keeps its display rule and its chart at one scale (`chart_of`).
 - A triangle that faces away at a corner there has its longest inner side halved, proved meshes too: round a hole far under the chord the inner equator is nearly a pole, and a centroid
   made another such triangle. Rounds in which nothing else failed are counted apart (`TURNS`, 256), each turning a cell or two along the hole.
-- `face::meet`: a display of a body with such a torus splits the chords two faces share until none is left, as a proved mesh does, and mends such a torus's folds up to four times
-  (`FOLD_ROUNDS`). A display of any other body mends as before: with the chords repeated there too, a ring of hole 1.2 of its tube less a block ran over 100 s for a refusal in 5 ms.
+- `face::meet`: in a display a chord two faces share is split until it is gone, and stays asked, where such a torus has a triangle on it, as in a proved mesh; such a torus's folds are
+  mended up to four times (`FOLD_ROUNDS`). Every other chord and fold, of the same body too, is mended once, as before: a ring of hole 1.2 of its tube less a block, refused in 5 ms,
+  ran over 150 s under Sample with the longer mending on every face because a separate tight ring was in the body (`a_tight_ring_beside_a_wide_one_leaves_its_display_alone`).
+- "Narrower than its tube" is `tighter_round_axis`: a torus with a pole, its tube reaching the axis, is one too.
 - Displays that are refused, open, folded, facing away or past the chord, main and now; none clean on main is lost in any of them:
 
   | bodies | Sample | Defer |

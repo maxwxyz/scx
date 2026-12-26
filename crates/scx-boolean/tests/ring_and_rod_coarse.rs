@@ -12,8 +12,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::Document;
 use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
@@ -160,4 +160,41 @@ fn a_ring_less_a_rod_is_displayed_coarsely() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A separate ring with a narrow hole does not change how the rest of a display is mended: the
+/// triangles off it, or the refusal, are those beside a wide ring there (PF8585). With its longer
+/// mending on every face, a ring of hole 1.2 less a block ran for minutes where it is refused in
+/// milliseconds alone.
+#[test]
+fn a_tight_ring_beside_a_wide_one_leaves_its_display_alone() {
+    let (mm, doc) = (Length::from_mm, Document::default());
+    let ring = |x: f64, hole: f64| {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        torus(&at, mm(1.0 + hole), mm(1.0), &doc).unwrap().body
+    };
+    let across = Frame::new(Point3::new(0.5, -5.0, 0.3), Vec3::Y, Vec3::X).unwrap();
+    let rod = cylinder(&across, mm(1.6), mm(10.0), &doc).unwrap().body;
+    let join = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut PlainCx::new().cx(&doc)).unwrap();
+    let alone = join(&ring(0.0, 1.0), &rod, BooleanOp::Intersect).body;
+    let beside = |hole: f64| join(&alone, &ring(20.0, hole), BooleanOp::Union).body;
+    let (tight, wide) = (beside(0.1), beside(1.0));
+    // The triangles short of the second ring; `None` for a display that is not whole.
+    let short_of_it = |body: &Brep, mode, chord| {
+        let spec = TessSpec::new(mm(chord), body.resolution()).unwrap();
+        let made = display_plan(body, &spec, mode, &mut Budget::unlimited(), &Stop::new());
+        let (plan, _) = made.ok().filter(|(plan, _)| plan.is_whole())?;
+        let m = plan.mesh();
+        let near = |t: &&[u32; 3]| m.positions[t[0] as usize].x < 10.0;
+        Some(m.triangles.iter().filter(near).count())
+    };
+    for mode in [Proofs::Sample, Proofs::Defer] {
+        for chord in [0.1, 0.2, 0.3] {
+            assert_eq!(
+                short_of_it(&tight, mode, chord),
+                short_of_it(&wide, mode, chord),
+                "{mode:?}, chord {chord}"
+            );
+        }
+    }
 }
