@@ -20,7 +20,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, parse, write};
-use scx_step::nets::{self, Anchor, Limit, Limits, Net, Nets, PartRecord, UseRecord};
+use scx_step::nets::{self, Anchor, Limit, Limits, Net, Nets, PartRecord, PmiEntity, UseRecord};
 use scx_step::pmi::FileItem;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ImportWarning, ReadOptions, read};
@@ -559,7 +559,14 @@ fn a_tolerance_is_an_anchor() {
     assert_eq!(nets.nets[0].anchors, [tolerance]);
     let record = pmi.ids.records()[&tolerance];
     let shape = pmi.shape;
-    assert_eq!(nets.anchors[&tolerance], Anchor::Pmi { shape, record });
+    assert_eq!(
+        nets.anchors[&tolerance],
+        Anchor::Pmi {
+            shape,
+            record,
+            entity: PmiEntity::Own
+        }
+    );
 }
 
 /// A callout shows a requirement's aspect: the callout has the association, and the requirement

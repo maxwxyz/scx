@@ -3,10 +3,24 @@
 //! with that edition, those of [`ENDED`] are in no edition after the one given, and every other
 //! entity of AP242 is in all four.
 
+use scx_p21::Instance;
 use scx_p21::protocol::Ap242Edition;
 
+/// The first and the last edition that has all entity types of `e`; the last can be before the
+/// first. `None` where one of them is in none, as `is_of_ap242` says.
+pub(crate) fn all(
+    e: &Instance,
+    is_of_ap242: impl Fn(&str) -> bool,
+) -> Option<(Ap242Edition, Ap242Edition)> {
+    let any = (Ap242Edition::First, Ap242Edition::Fourth);
+    e.records().iter().try_fold(any, |(first, last), r| {
+        let (came, ended) = is_of_ap242(&r.name).then(|| of(&r.name))?;
+        Some((first.max(came), last.min(ended)))
+    })
+}
+
 /// The first and the last edition that has the entity `name` of AP242.
-pub(super) fn of(name: &str) -> (Ap242Edition, Ap242Edition) {
+fn of(name: &str) -> (Ap242Edition, Ap242Edition) {
     let came = |kinds: &[&str]| kinds.binary_search(&name).is_ok();
     let first = if came(SECOND) {
         Ap242Edition::Second

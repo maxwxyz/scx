@@ -27,6 +27,8 @@ mod ids;
 mod left_out;
 #[path = "losses.rs"]
 mod losses;
+#[path = "nets.rs"]
+mod nets;
 
 /// The face of `b` on the plane `axis = v`.
 pub(super) fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
