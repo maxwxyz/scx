@@ -9,13 +9,13 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::blend::Blend;
 use scx_surface::{Plane, Surface};
 
 use super::sheet::{
-    END, Filling, PAST, Parts, Rounds, Shop, along_wall, circle, fitted, rolled, row, sheet,
+    DEGREE, END, Filling, PAST, Parts, Rounds, Shop, along_wall, circle, fitted, rolled, row, sheet,
     through,
 };
 use super::track::{Run, Track, lowest_of, root};
@@ -182,6 +182,46 @@ fn wing(
     let weighted = Net::new(rows, 5, all().map(|[x, y, z, _]| [*x, *y, *z]).collect()).ok()?;
     let v = KnotVector::new(2, KNOTS.to_vec()).ok()?;
     NurbsSurface::from_homogeneous(net.knot_vector().clone(), v, weighted, weights).ok()
+}
+
+/// The line `v = 1` of a wing's net with `u = join sqrt(t)` for `t` from 0 to 1, `t` met to `aim`
+/// everywhere: the pcurve of the ridge from its tip on.
+///
+/// The root has no slope at the tip. A cubic runs from there to `aim`, and each piece after it
+/// meets the root's value and two derivatives at both ends.
+fn root_line(join: f64, aim: f64) -> Option<Curve2> {
+    let mut points: Vec<f64> = vec![0.0];
+    let mut knots = vec![0.0; DEGREE + 1];
+    let mut piece = |from: [f64; 3], (a, b): (f64, f64)| {
+        let h = b - a;
+        let root = b.sqrt();
+        let to = [root, 0.5 / root, -0.25 / (root * b)];
+        let near = |[f, d, dd]: [f64; 3], h: f64| {
+            [f + 0.2 * h * d, f + 0.4 * h * d + 0.05 * h * h * dd]
+        };
+        let ([b1, b2], [b4, b3]) = (near(from, h), near(to, -h));
+        points.extend([b1, b2, b3, b4, root]);
+        knots.extend([b; DEGREE]);
+        to
+    };
+    let mut a = aim.min(1.0);
+    let start = a.sqrt();
+    let mut at = piece([0.0, 1.875 / start, -2.5 / (start * a)], (0.0, a));
+    while a < 1.0 {
+        // the piece's error is at most `6.4e-4 a (h / a)^6`
+        let step = (aim / (6.4e-4 * a)).cbrt().sqrt().min(1.0);
+        let b = if a * (1.0 + 1.5 * step) >= 1.0 {
+            1.0
+        } else {
+            a * (1.0 + step)
+        };
+        at = piece(at, (a, b));
+        a = b;
+    }
+    knots.push(1.0);
+    let points = points.iter().map(|p| [p * join, 1.0]).collect();
+    let curve = NurbsCurve::new(KnotVector::new(DEGREE, knots).ok()?, points, None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(curve)))
 }
 
 /// The parameter of the section of a wing's net at `p` that stands at the place `s` of the arc.
@@ -430,10 +470,12 @@ pub(super) fn crested(
         };
         let shared = |parts: &mut Parts, pair: &mut Vec<(NurbsSurface<3>, Panel)>| {
             let (net, _) = pair.first().ok_or_else(lost)?;
-            let ridge = iso(net, ParamAxis::V, 1.0)?;
-            let start = c.tip.unwrap_or(c.peak);
-            let e = parts.edge(ridge, extent(from, join)?, [start, c.knee]);
-            let mut on = vec![(e, along(1.0))];
+            let mut on = Vec::with_capacity(2);
+            if c.tip.is_none() {
+                let ridge = iso(net, ParamAxis::V, 1.0)?;
+                let e = parts.edge(ridge, extent(from, join)?, [c.peak, c.knee]);
+                on.push((e, along(1.0)));
+            }
             if let Some(tip) = c.tip {
                 let arc = iso(net, ParamAxis::U, 0.0)?;
                 let v = match end {
@@ -451,6 +493,24 @@ pub(super) fn crested(
             Ok::<(), BetweenError>(())
         };
         shared(&mut parts, &mut pair)?;
+        if let Some(tip) = c.tip {
+            // by the square of the section's `p`: the ridge leaves its tip with it
+            let ridge = |t: f64| {
+                let p = join * t.sqrt();
+                let at = crest.at(p, crest.meets(p, i)?)?;
+                Some(shop.at(Vec3::new(at.x, 0.0, at.z)))
+            };
+            let unit = extent(0.0, 1.0)?;
+            let ridge = through(&ridge, unit, shop.fine(), [None; 2])?;
+            // as a share of about the ridge's length
+            let way = join * join + track.size;
+            let line = root_line(join, shop.fine() / way).ok_or_else(lost)?;
+            let e = parts.edge(ridge, unit, [tip, c.knee]);
+            for (_, panel) in &mut pair {
+                let bound = shop.gap(&parts, e, &panel.surface, &line)?;
+                panel.edges.push((e, Some((line.clone(), bound))));
+            }
+        }
         for (half, ((net, panel), main)) in pair.iter_mut().zip(&mut mains).enumerate() {
             let joint = *one(&joint, half);
             // the section it stands on

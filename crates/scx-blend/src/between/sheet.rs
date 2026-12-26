@@ -28,7 +28,8 @@ use scx_surface::blend::{
     Blend, NetError, NetFit, Section, Side, Size, SpanBound, SpanProof, Support,
 };
 use scx_surface::{
-    BlendSurface, Cone, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
+    Aim, BlendSurface, Cone, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
+    pcurve_edge_gap,
 };
 
 use super::crest::{Crest, crested};
@@ -39,7 +40,7 @@ use crate::insert::use_bound;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, fronted_region};
 
 /// The degree the paths and the curves on the end planes are fitted at.
-const DEGREE: usize = 5;
+pub(super) const DEGREE: usize = 5;
 
 /// The spans a fit starts with, and the most it is refined to.
 const SPANS: [usize; 2] = [8, 1024];
@@ -530,6 +531,30 @@ impl Shop<'_> {
                 self.stop.check()?;
                 self.spent()?;
                 Err(BetweenError::Edge(Box::new(e)))
+            }
+        }
+    }
+
+    /// The proved distance of `edge` from the image of `pcurve` on `surface`.
+    pub(super) fn gap(
+        &mut self,
+        parts: &Parts,
+        edge: usize,
+        surface: &Surface,
+        pcurve: &Curve2,
+    ) -> Result<f64, BetweenError> {
+        let e = parts.edges.get(edge).ok_or(BetweenError::Definition)?;
+        let allowance = self.doc.resolution().approx().mm();
+        let aim = Aim::Bound {
+            allowance,
+            width: self.fine(),
+        };
+        match pcurve_edge_gap(surface, pcurve, &e.curve, &e.over, aim, self.budget, self.stop) {
+            Ok(b) if b.upper() <= allowance => Ok(b.upper()),
+            _ => {
+                self.stop.check()?;
+                self.spent()?;
+                Err(BetweenError::Definition)
             }
         }
     }
