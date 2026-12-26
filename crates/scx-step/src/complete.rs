@@ -20,7 +20,7 @@ use crate::shapes::{Alternatives, given};
 use crate::validation::is_occurrence;
 
 /// Something of the solids and of the shell-based surface models; then of the face-based ones and
-/// of the solids by construction, which are placed by a walk of their own ([`is_new`]).
+/// of the solids by construction, each of which are placed by a walk of their own ([`TURNS`]).
 pub(crate) type Kinds<T> = [T; 4];
 
 /// None of them.
@@ -28,6 +28,12 @@ pub(crate) const NONE: Kinds<bool> = [false; 4];
 
 /// All of them.
 pub(crate) const ALL: Kinds<bool> = [true; 4];
+
+/// The turns after the first ([`turn`]), and which kinds of body each has.
+pub(crate) const TURNS: [(u8, Kinds<bool>); 2] = [
+    (1, [false, false, true, false]),
+    (2, [false, false, false, true]),
+];
 
 /// The turn in which bodies of `kind` came to be read, 0 for those read from the start. What was
 /// saved of a file names a body by its number, so those of a turn are numbered after all of the

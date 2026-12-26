@@ -66,3 +66,40 @@ fn a_face_based_surface_model_of_an_alternative_keeps_its_numbers() {
     assert_eq!(bodies, names);
     assert_eq!(placed, [(200, 0), (300, 1), (40, 2), (401, 3)]);
 }
+
+/// The places of the one body that `inner` lists, 101 times in each of 100 copies: more than are
+/// placed. Records from #100 on.
+fn very_many(inner: &str) -> (String, String) {
+    let copies = |from: u64, count: u64, map: u64| {
+        let ids: Vec<_> = (from..from + count).map(|id| format!("#{id}")).collect();
+        let records = (from..from + count).map(|id| format!("#{id}=MAPPED_ITEM('',#{map},#30);\n"));
+        (ids.join(","), records.collect::<String>())
+    };
+    let (row, of_row) = copies(1000, 101, 101);
+    let (all, of_all) = copies(2000, 100, 103);
+    let records = format!(
+        "#100=SHAPE_REPRESENTATION('',({inner}),#14);
+#101=REPRESENTATION_MAP(#30,#100);
+#102=SHAPE_REPRESENTATION('',({row}),#14);
+#103=REPRESENTATION_MAP(#30,#102);
+{of_row}{of_all}"
+    );
+    (all, records)
+}
+
+/// More places of solids by construction than are placed leave out none of a surface model of
+/// faces, nor its places any of theirs.
+#[test]
+fn neither_kind_takes_the_places_of_the_other() {
+    let records = format!("{}{BLOCK}{SHEET}", PLAIN.records());
+    for (many, one) in [(40, 200), (200, 40)] {
+        let (all, copies) = very_many(&format!("#{many}"));
+        let items = format!("{all},#{one}");
+        let got = read(&part(Unit::Mm, &items, &format!("{records}{copies}")));
+        let tree = &got.read.products;
+        let count = |body| tree.placed.iter().filter(|p| p.body == body).count();
+        assert_eq!([count(many), count(one)], [MAX_PLACED, 1], "{many}");
+        let left_out = |w: &&ImportWarning| matches!(w, ImportWarning::BodiesLeftOut { .. });
+        assert_eq!(got.read.report.warnings.iter().filter(left_out).count(), 1);
+    }
+}

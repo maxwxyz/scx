@@ -30,7 +30,9 @@ use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
 use scx_p21::{Exchange, parse};
-use scx_step::{Import, ImportReport, ImportWarning, ReadOptions, SolidOrSheet, import};
+use scx_step::{
+    Import, ImportReport, ImportWarning, MAX_PLACED, ReadOptions, SolidOrSheet, import,
+};
 
 /// Runs `f` with a context in the default document.
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {

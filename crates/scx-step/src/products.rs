@@ -58,7 +58,9 @@ pub(crate) use related::{Related, plain_links};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
-/// rest are left out ([`ImportWarning::BodiesLeftOut`]).
+/// rest are left out ([`ImportWarning::BodiesLeftOut`]). Those of alternatives are counted apart,
+/// and so are those of each kind of body that was not read once ([`PlacedBody::number`]): none
+/// takes the place of another.
 pub const MAX_PLACED: usize = 10_000;
 
 /// The most bodies, meshes and mapped items the walk looks at, over all the uses of all
@@ -612,7 +614,7 @@ fn tree_within<'a>(
     // bodies this walk places.
     let listed = || ps.representations.iter().flat_map(|r| &r.items);
     let any_body = listed().any(|i| matches!(i.kind, ItemKind::Body(_)) && !is_new_body(i));
-    let any_new = !once && listed().any(is_new_body);
+    let any_of = |turn: u8| !once && listed().any(|i| turn_of(i) == turn);
     reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || !any_body);
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // Any other item is read in the first representation that lists it, the products' own before
@@ -806,40 +808,41 @@ fn tree_within<'a>(
         reach.again = 0;
         walk.shapes(part, &of, &world, instance, &mut lists, &mut reach);
     }
-    // The bodies that were not read once last, by a walk with work and limits of its own: it costs
-    // what was read before they were nothing.
-    // perf: a file with such a body walks its assembly and mapped items twice.
+    // The bodies that were not read once last, those of each turn by a walk with work and limits of
+    // its own: they cost what was read before they were nothing.
+    // perf: a file with such a body walks its assembly and mapped items once more for each turn.
     let mut new_bodies = Placed::default();
     let meshes_cut = reach.meshes_cut;
-    if any_new {
+    for (turn, kinds) in complete::TURNS {
+        if !any_of(turn) {
+            continue;
+        }
         let items = |items: &'a [Item]| {
             let mut seen = BTreeSet::new();
             let walked = items.iter().filter(|i| {
-                is_new_body(i) || matches!(i.kind, ItemKind::Mapped { .. } | ItemKind::Unread(_))
+                turn_of(i) == turn
+                    || matches!(i.kind, ItemKind::Mapped { .. } | ItemKind::Unread(_))
             });
             walked.filter(|item| seen.insert(item.entity)).collect()
         };
         walk.items = ps.representations.iter().map(|r| items(&r.items)).collect();
-        reach.start_new(alternatives.is_empty());
-        for instance in order {
+        reach.start_new(kinds, alternatives.is_empty());
+        let mut placed = Placed::default();
+        for &instance in &order {
             let Some(at) = instances.get(instance) else {
                 continue;
             };
             if reach.enters_no_more() {
-                new_bodies.skipped(instance, at.part, of_parts(), reach.places);
+                placed.skipped(instance, at.part, of_parts(), reach.places);
                 continue;
             }
             let definition = ps.definitions.get(at.part).ok_or_else(|| missing(0))?;
             let of = given(at.part, definition, &reach);
-            walk.shapes(
-                at.part,
-                &of,
-                &at.world,
-                instance,
-                &mut new_bodies,
-                &mut reach,
-            );
+            walk.shapes(at.part, &of, &at.world, instance, &mut placed, &mut reach);
         }
+        new_bodies.main.append(&mut placed.main);
+        new_bodies.others.append(&mut placed.others);
+        new_bodies.cut.append(&mut placed.cut);
     }
     // Whether meshes were left out was told by the first walk.
     reach.meshes_cut = meshes_cut;
@@ -1444,9 +1447,15 @@ pub(crate) fn number_as(
 
 /// Whether `item` is a body of a kind that was not read once ([`complete::is_new`]).
 pub(crate) const fn is_new_body(item: &Item) -> bool {
+    turn_of(item) > 0
+}
+
+/// The turn in which bodies of the kind of `item` came to be read ([`complete::turn`]), 0 also for
+/// an item that is none.
+const fn turn_of(item: &Item) -> u8 {
     match item.kind {
-        ItemKind::Body(kind) => complete::is_new(kind),
-        _ => false,
+        ItemKind::Body(kind) => complete::turn(kind),
+        _ => 0,
     }
 }
 
@@ -1490,7 +1499,7 @@ struct Reach<'a> {
     dangling: Option<u64>,
     /// Whether a limit left a body out of the shape being walked.
     cut: Kinds<bool>,
-    /// The bodies this walk places: those not read once have one of their own.
+    /// The bodies this walk places: those not read once have others ([`complete::TURNS`]).
     places: Kinds<bool>,
     /// The first instance some meshes of which a limit may have left out.
     meshes_cut: Option<usize>,
@@ -1690,14 +1699,15 @@ impl Reach<'_> {
         }
     }
 
-    /// Turns to the bodies not read once, with nothing spent; what was said is not said again.
-    fn start_new(&mut self, no_others: bool) {
+    /// Turns to the bodies of `kinds`, which were not read once, with nothing spent; what was said is
+    /// not said again.
+    fn start_new(&mut self, kinds: Kinds<bool>, no_others: bool) {
         self.visits = 0;
         self.looked_at = 0;
         self.full = false;
         self.no_bodies = [false, no_others];
         self.no_meshes = true;
-        self.places = [false, false, true, true];
+        self.places = kinds;
         // The order of a shape's listings was found for the bodies and meshes of the first walk.
         self.searches = Searches::new(MAX_SEARCHED);
     }
