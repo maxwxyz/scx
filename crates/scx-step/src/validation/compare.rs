@@ -11,13 +11,16 @@ use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 
 use super::assembly::{self, Placed};
+use super::attributes::{self, AttributeCount, Attributes};
 use super::items::{self, Aspects, Group};
 use super::meshes::{self, Meshes};
+use super::numbers::Says;
 use super::outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
+use super::pmi::{self, Records};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Sum,
-    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, judged, judged_box,
-    judged_of_part, properties, scalar, shape_of, solid, totals,
+    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, is_occurrence, judged,
+    judged_box, judged_of_part, properties, properties_that, scalar, shape_of, solid, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -38,6 +41,10 @@ pub struct Found<'a> {
     sizes: Option<&'a BTreeMap<u64, f64>>,
     /// The meshes read.
     meshes: Option<&'a [ImportedMesh]>,
+    /// The user attributes read.
+    attributes: Option<&'a crate::attributes::Read>,
+    /// The PMI read.
+    pmi: Option<&'a crate::pmi::Read>,
     limits: Limits,
 }
 
@@ -53,6 +60,8 @@ impl<'a> Found<'a> {
             boxes: None,
             sizes: None,
             meshes: None,
+            attributes: None,
+            pmi: None,
             limits: Limits::PRACTICE,
         }
     }
@@ -94,6 +103,24 @@ impl<'a> Found<'a> {
         self
     }
 
+    /// And the user attributes read from the file ([`attributes::read`](crate::attributes::read)).
+    /// Without them no number of attributes is checked. One the reader left out, over
+    /// [`Limits::attributes`](crate::attributes::Limits::attributes) of a part for example, is
+    /// not among those found.
+    #[must_use]
+    pub const fn attributes(mut self, read: &'a crate::attributes::Read) -> Self {
+        self.attributes = Some(read);
+        self
+    }
+
+    /// And the PMI read from the file ([`pmi::read`](crate::pmi::read)). Without it no number of
+    /// PMI records is checked.
+    #[must_use]
+    pub const fn pmi(mut self, read: &'a crate::pmi::Read) -> Self {
+        self.pmi = Some(read);
+        self
+    }
+
     /// With these limits in place of the default ones.
     #[must_use]
     pub const fn within(mut self, limits: Limits) -> Self {
@@ -130,20 +157,27 @@ enum Family {
     Assembly,
     /// Tessellated shapes.
     Mesh,
+    /// The numbers of user attributes.
+    Attributes,
+    /// The numbers of PMI records.
+    Pmi,
 }
 
 impl Family {
     /// Each with the name of its properties, in the order they are answered for.
-    const ALL: [(Self, &str); 3] = [
+    const ALL: [(Self, &str); 5] = [
         (Self::Geometry, NAME),
         (Self::Assembly, assembly::NAME),
         (Self::Mesh, meshes::NAME),
+        (Self::Attributes, attributes::NAME),
+        (Self::Pmi, pmi::NAME),
     ];
 }
 
-/// An item as something has it: of what, in which representation, whose context has the units
+/// An item as something has it: of what (and of which entity, where the answer goes by that), in
+/// which representation, whose context has the units
 /// of its points, and the item. What several properties have in common is answered for once.
-type Shared = (On, Option<u64>, u64);
+type Shared = (On, Option<u64>, Option<u64>, u64);
 
 /// The answers so far, and what they were made from.
 struct Comparison<'a> {
@@ -161,6 +195,8 @@ struct Comparison<'a> {
     /// caller does not know it for an assembly.
     placing: BTreeSet<u64>,
     meshes: Option<Meshes<'a>>,
+    attributes: Attributes,
+    pmi: Option<Records>,
     /// What the tessellated items each aspect names add up to.
     named_meshes: BTreeMap<u64, Result<Sizes, Why>>,
     /// What the file's aspects name, once one is asked for.
@@ -205,6 +241,8 @@ impl<'a> Comparison<'a> {
             dangling: found.tree.map_or_default(dangling),
             placing: found.tree.map_or_default(placing),
             meshes: found.meshes.map(|m| Meshes::new(m, found.tree)),
+            attributes: Attributes::new(ex, found.attributes),
+            pmi: found.pmi.map(|read| Records::new(ex, read)),
             named_meshes: BTreeMap::new(),
             aspects: None,
             named: BTreeMap::new(),
@@ -228,11 +266,12 @@ impl<'a> Comparison<'a> {
     ) {
         let Said(outcome, compared) = said.into();
         let name = match on {
-            On::Part(id) | On::Occurrence(id) | On::Aspect(id) => {
+            On::Part(id) | On::Occurrence(id) | On::Aspect(id) | On::Group(id) => {
                 Arc::clone(self.names.entry(id).or_insert_with(|| {
                     let part = self.parts.get(&id).map(|p| p.bodies.name.as_str());
                     let name = part
                         .or_else(|| items::name(self.ex, id))
+                        .or_else(|| attributes::group_name(self.ex, id))
                         .or_else(|| self.placed.as_ref()?.name(id));
                     Arc::from(name.unwrap_or_default().trim())
                 }))
@@ -330,7 +369,7 @@ impl<'a> Comparison<'a> {
             },
             On::Occurrence(_) => Err(Why::Unsupported),
             On::Aspect(aspect) => self.named_meshes(aspect, walk),
-            On::Other(_) => Err(Why::NotOfAPart),
+            On::Group(_) | On::Other(_) => Err(Why::NotOfAPart),
         };
         meshes::judged(stated, &found, &self.found.limits)
     }
@@ -483,7 +522,7 @@ impl<'a> Comparison<'a> {
                 }
                 Named::Not(why) => return Judged::Skipped(why),
             },
-            On::Other(_) => return Judged::Skipped(Why::NotOfAPart),
+            On::Group(_) | On::Other(_) => return Judged::Skipped(Why::NotOfAPart),
         };
         let dangling = match (on, &sum) {
             (On::Part(definition), _) => self.dangling.get(&definition).copied(),
@@ -537,6 +576,87 @@ impl<'a> Comparison<'a> {
         Ok((stated.kind(), judged))
     }
 
+    /// What item `#item` says of the number of user attributes of `on`.
+    fn attributes(&self, on: On, item: u64) -> Result<(Kind, Judged), Unread<'a>> {
+        let (count, n) = self.attributes.numbers().stated(self.ex, item)?;
+        let of = match (on, count) {
+            (On::Group(id), AttributeCount::InGroup) => Some(id),
+            (_, AttributeCount::InGroup) => None,
+            (On::Part(id), _) => Some(id),
+            _ => None,
+        };
+        let judged = match of {
+            Some(_) if self.found.attributes.is_none() => Judged::Skipped(Why::NoAttributes),
+            Some(of) => self.attributes.judged(of, count, n),
+            None => Judged::Skipped(Why::NotOfAPart),
+        };
+        Ok((Kind::Attributes(count), judged))
+    }
+
+    /// What item `#item` of a property of `#shape`, that of `on`, says of its PMI.
+    fn pmi(&self, on: On, shape: Option<u64>, item: u64) -> Result<(Kind, Judged), Unread<'a>> {
+        let (count, n) = pmi::stated(self.ex, item)?;
+        let shape = shape.filter(|_| matches!(on, On::Part(_)));
+        let judged = match (&self.pmi, shape) {
+            (None, _) => Judged::Skipped(Why::NoPmi),
+            (Some(records), Some(shape)) => records.judged(self.ex, shape, count, n),
+            (Some(_), None) => Judged::Skipped(Why::NotOfAPart),
+        };
+        Ok((Kind::Pmi(count), judged))
+    }
+
+    /// The answers for how many attributes the file says each of its groups has, where that is
+    /// stated of the group's own definition. Which items are such numbers is
+    /// [`Numbers::says`](super::Numbers::says)'s to tell, as it is for the attribute reader.
+    fn groups(&mut self, walk: &mut Walk) {
+        let kind = Kind::Attributes(AttributeCount::InGroup);
+        // Anything else there is a value of the group, and none of its attributes'.
+        let known = self.attributes.numbers();
+        let numbers: BTreeSet<u64> = known.items_of(AttributeCount::InGroup).collect();
+        if numbers.is_empty() {
+            return;
+        }
+        // Most representations have none: each is looked through once.
+        let mut lists: BTreeMap<Option<u64>, Vec<u64>> = BTreeMap::new();
+        let of_groups = properties_that(self.ex, |id, _| known.is_group(id) || !known.is_check(id));
+        let mut seen = BTreeSet::new();
+        for property in &of_groups {
+            let list = lists.entry(property.representation).or_insert_with(|| {
+                let items = property.items.unwrap_or(&[]).iter();
+                let items = items.filter_map(Param::as_ref_id);
+                items.filter(|item| numbers.contains(item)).collect()
+            });
+            for &item in &*list {
+                if !walk.step() {
+                    return;
+                }
+                if !seen.insert((property.id, item)) {
+                    continue;
+                }
+                let on = On::Group(property.id);
+                let numbers = self.attributes.numbers();
+                let says = numbers.says(self.ex, property.id, item);
+                let entity = numbers.association(property.id);
+                let read = self.found.attributes.is_some();
+                let judged = match (says, entity) {
+                    (Says::Value, _) => continue,
+                    (Says::Open, Some(entity)) if read => self
+                        .attributes(on, item)
+                        .map(|(kind, _)| (kind, Judged::Skipped(Why::Attribute { entity }))),
+                    _ => self.attributes(on, item),
+                };
+                let outcome: Said = match judged {
+                    Ok((_, judged)) => judged.into(),
+                    Err(_) => Outcome::NotChecked {
+                        why: Why::Unreadable { entity: item },
+                    }
+                    .into(),
+                };
+                self.answer(on, kind, Some((property, Some(item))), outcome);
+            }
+        }
+    }
+
     /// The outcome for a figure of `family` that reads.
     fn judged(&mut self, family: Family, on: On, stated: Figure, walk: &mut Walk) -> Judged {
         if family == Family::Mesh {
@@ -555,13 +675,19 @@ impl<'a> Comparison<'a> {
         walk: &mut Walk,
     ) {
         // An assembly's number of children is a property of its definition, not of its shape.
-        let of = |of| {
-            let itself = family == Family::Assembly && is_definition(self.ex, of);
-            itself
-                .then_some(On::Part(of))
-                .or_else(|| shape_of(self.ex, of))
+        let of = |of| match family {
+            Family::Assembly | Family::Pmi if is_definition(self.ex, of) => Some(On::Part(of)),
+            Family::Attributes => attributes::on(self.ex, of),
+            Family::Pmi if is_occurrence(self.ex, of) => Some(On::Occurrence(of)),
+            _ => shape_of(self.ex, of),
         };
         let on = property.of.and_then(of).unwrap_or(On::Other(property.of));
+        // What a file states of a single PMI record is `crate::pmi::elements`'.
+        let of_a_record =
+            |of| self.ex.get(of).is_some() && !matches!(on, On::Part(_) | On::Occurrence(_));
+        if family == Family::Pmi && property.of.is_some_and(of_a_record) {
+            return;
+        }
         let unreadable = Outcome::NotChecked {
             why: Why::Unreadable {
                 entity: property.representation.unwrap_or(property.id),
@@ -585,8 +711,10 @@ impl<'a> Comparison<'a> {
         let mut corners: Vec<Result<[f64; 3], Why>> = Vec::new();
         let (kinds, about) = match family {
             Family::Mesh => (&Kind::TESSELLATED, Kind::MeshBox),
-            Family::Geometry | Family::Assembly => (&Kind::GEOMETRIC, Kind::BoundingBox),
+            _ => (&Kind::GEOMETRIC, Kind::BoundingBox),
         };
+        // PMI is counted by the shape it is on: a part can have several, and its definition none.
+        let target = property.of.filter(|_| family == Family::Pmi);
         let mut all_refer = true;
         for item in items {
             if !walk.step() {
@@ -600,19 +728,22 @@ impl<'a> Comparison<'a> {
                 all_refer = false;
                 continue;
             };
-            if !seen.insert((on, property.representation, item)) {
+            if !seen.insert((on, target, property.representation, item)) {
                 continue;
             }
-            let read = if family == Family::Assembly {
-                self.structural(on, property, item)
-            } else {
-                match figure(self.ex, item, property.length, kinds, &mut self.scales) {
-                    Ok((kind, Value::Point(corner))) if kind.is_box() => {
-                        corners.push(Ok(corner));
-                        continue;
+            let read = match family {
+                Family::Assembly => self.structural(on, property, item),
+                Family::Attributes => self.attributes(on, item),
+                Family::Pmi => self.pmi(on, property.of, item),
+                Family::Geometry | Family::Mesh => {
+                    match figure(self.ex, item, property.length, kinds, &mut self.scales) {
+                        Ok((kind, Value::Point(corner))) if kind.is_box() => {
+                            corners.push(Ok(corner));
+                            continue;
+                        }
+                        Ok(stated) => Ok((stated.0, self.judged(family, on, stated, walk))),
+                        Err(unread) => Err(unread),
                     }
-                    Ok(stated) => Ok((stated.0, self.judged(family, on, stated, walk))),
-                    Err(unread) => Err(unread),
                 }
             };
             let (kind, outcome) = match read {
@@ -665,7 +796,8 @@ impl<'a> Comparison<'a> {
     /// part (section 4.5's "important agreement") its solids' volume, area and centre and its
     /// surface models' area and centre; of an assembly (section 7) its number of children and
     /// its notional solids centroid; of a part with triangles their number, area and centre (the
-    /// practice for tessellated geometry, section 8.4).
+    /// practice for tessellated geometry, section 8.4); of a part with user attributes how many
+    /// there are of each kind it has.
     fn not_stated(&mut self) {
         let mut stated: BTreeSet<(On, Kind)> = BTreeSet::new();
         for a in &self.answers {
@@ -702,12 +834,15 @@ impl<'a> Comparison<'a> {
                 }
             }
         }
-        for (definition, kinds) in wanted {
-            let on = On::Part(definition);
-            for &kind in kinds {
-                if !stated.contains(&(on, kind)) {
-                    self.answer(on, kind, None, Outcome::NotStated);
-                }
+        let mut wanted: Vec<(On, Kind)> = wanted
+            .into_iter()
+            .flat_map(|(part, kinds)| kinds.iter().map(move |&kind| (On::Part(part), kind)))
+            .collect();
+        let numbers = self.attributes.of_parts();
+        wanted.extend(numbers.map(|(part, count)| (On::Part(part), Kind::Attributes(count))));
+        for (on, kind) in wanted {
+            if !stated.contains(&(on, kind)) {
+                self.answer(on, kind, None, Outcome::NotStated);
             }
         }
     }
@@ -881,11 +1016,12 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
     bodies.into_iter().collect()
 }
 
-/// What `ex`'s validation properties, geometric, of assemblies and of tessellated shapes, state
-/// against what was built from it: an [`Answer`] for each value, so that one not checked (in a unit this
-/// reader cannot size, of a body that did not come in, of a name this crate does not compare) is
-/// told from one that is right. Two kinds of value have one answer together: a cloud of sampling
-/// points, and the values of one representation that share a name this crate does not compare.
+/// What `ex`'s validation properties, geometric, of assemblies, of tessellated shapes, of user
+/// attributes and of PMI, state against what was built from it: an [`Answer`] for each value, so
+/// that one not checked (in a unit this reader cannot size, of a body that did not come in, of a
+/// name this crate does not compare) is told from one that is right. Two kinds of value have one
+/// answer together: a cloud of sampling points, and the values of one representation that share a
+/// name this crate does not compare.
 ///
 /// The parts and the totals of the geometric ones are [`check`](super::check)'s, and
 /// what `check` passes over in silence is an answer here. A measure in a unit whose size the file
@@ -912,7 +1048,11 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 ///   ([`Found::sizes`]): the values of [`On::Aspect`]. A centre of faces or edges is not checked;
 /// - of a part's tessellated shapes and of single ones ([`Found::meshes`]) the number of facets,
 ///   the area and centre, the number of segments, the length and centre of curves, the centre of
-///   points, and the box.
+///   points, and the box;
+/// - the numbers of a part's user attributes, by what they are on and by type, and of the
+///   attributes in each group ([`Found::attributes`]);
+/// - the numbers of a part's PMI records ([`Found::pmi`]). The values a file states of a single
+///   record are not among the answers: [`pmi::elements`](crate::pmi::elements) reads those.
 ///
 /// A total is compared only where all it is of is there, as far as the product tree tells: not of
 /// a part whose shape has something left out that may be a body ([`Why::LeftOut`]), nor of an
@@ -936,6 +1076,7 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
             }
         }
     }
+    c.groups(&mut walk);
     if walk.over() {
         let why = Why::TooMany;
         let outcome = Outcome::NotChecked { why };

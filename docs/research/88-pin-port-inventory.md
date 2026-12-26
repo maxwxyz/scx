@@ -167706,3 +167706,38 @@ STEP writing, `scx-step` `write/topology/ball.rs`. The kernel closes every loop 
   edition, in inches and in documents of 1e-6 to 1e-3 mm. 1198 have the new form, and all of their 14376 readings are right. The other files are the base's to the byte. Taking the room for every tolerance changed none of the 3406 files.
 - solidcore (d917cbe37f) reads all 1198 right; of the same bodies' files with the seam it lost 226 (refused, not measured or not valid), all with a rim beside the seam. The reader of a141f51a92 reads all 3406 right in either form.
 - sampled: none. retries: none. splits: none. pin-shape: none. slow-downs: a sphere's face asks for its room once; a body without a sphere asks nothing. Not measured.
+
+## PF9049 as built (2026-12-25): the numbers of user attributes and of PMI records a STEP file states are compared (PR #519, #428)
+
+- `validation::compare` with `Found::attributes(&attributes::read(..))` answers for each number of an `attribute validation property` (CAx-IF
+  practice for user defined attributes 1.8, section 8): by what the attributes are on, by type, the groups of a part, and the members of each
+  group (`On::Group`). With `Found::pmi(&pmi::read(..))` it answers for the numbers of a `pmi validation property`, as `pmi::counts::check` does.
+- A number that is not the one read is `Why::Attribute` and no difference only where attributes the file may count another way make up for it.
+  What counts for that is of the same part (or of a part the file does not say) and may be in that number: a material as a text or a measure, a
+  note as a text, an attribute on a face and an edge as either, one whose aspect names nothing as any but an occurrence's.
+- Where the reader lost an attribute that would be in just that number (a limit, a value or a unit that does not read), a short number differs,
+  whatever else could make up for it. By type this is not known: the list of what is left out has no types.
+- A property named by two associations is read twice. It is counted once, and the second time only as one the file may count, so it does not
+  stand in for one that was lost.
+- An attribute the file has in several groups is read in the first by id. Each of those groups may have it or not, so its number may be one off
+  for each such attribute and no more. The part has at least the groups that are there whichever ones are meant, and at most all that can be come
+  to (`validation/group_range.rs`); a number outside of that differs, and so does a short one where an attribute was lost for certain. The least
+  is a bound: of attributes that may share groups one is counted. A file made to have more ways than four times its entities gets `Why::TooMany`.
+- One rule tells the file's own numbers from the user's values, for `attributes::read` and for the comparison
+  (`validation/numbers.rs`), so that no item is both. `group user attributes` is a group's number where a `decomposition` makes its property
+  (or that one's general property) a group, or where no association makes the property an attribute; a group with no member read is answered
+  too. With an association and no `decomposition` the file does not tell: the reader gives the value, as before, and the group's number and
+  those of the part that it may be in are `Why::Attribute`, also where they are the ones found. An attribute that is itself called
+  `group user attributes` is one. The numbers in an `attribute validation property` are no attributes where that has an association either
+  (`Reason::Validation`); its other values are. Each item's name is looked through once, without the spaces around it,
+  however long it is and however many properties share it.
+- Numbers of PMI are answered for each entity they are stated of, also where a part's definition and its shapes share one representation. One
+  stated of an occurrence is `Why::NotOfAPart`.
+- Groups in each other are followed for as many steps as the file has entities. The order of the entities in the file changes no answer.
+- The numbers are validation properties: with `WriteOptions::validation` off none is written.
+- Ours on top of the PR: which attributes may make up for which number, what the reader lost, attributes given twice or in several groups, the
+  walk by id, and the number of PMI records counted once for each part. Not taken from it: its text that a named edition 1 keeps the checks of
+  sizes and tolerances (PF8712, D153 have it otherwise).
+- The numbers of notes (#454) are compared with the others, as `pmi::counts::check` counts them: both take them from one count (`Figures`).
+- Not compared: `geometric set user attributes`, and the names and values of attributes.
+- Tests: `scx-step` `tests/validation_attributes.rs`, `tests/write/attributes.rs`.

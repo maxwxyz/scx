@@ -171,7 +171,8 @@ pub struct WriteOptions {
     pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
-    /// The accuracy the validation properties are measured at; `None` writes none.
+    /// The accuracy the validation properties are measured at; `None` writes none, the numbers of
+    /// PMI records and of user attributes among them.
     pub validation: Option<RelAccuracy>,
     /// What a PMI record or a user attribute that does not write does: is left out of the file
     /// and listed, by default, or refuses it.
@@ -506,8 +507,9 @@ pub struct Written {
     /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
     /// identifiers, in the order they were handed in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
-    /// The numbers of attributes stated, for each part that has some (its index), itself or on
-    /// its faces or the occurrences in it.
+    /// The numbers of attributes written, for each part that has some (its index), itself or on
+    /// its faces or the occurrences in it. The file states them too, unless
+    /// [`WriteOptions::validation`] is `None`.
     pub attributes: Vec<(usize, AttributeCounts)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -1403,7 +1405,7 @@ fn instances(
     let mut models: BTreeSet<String> = BTreeSet::new();
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
-    let mut attributes = Attributes::new(ctx, unit_ids[0], unit_ids[1]);
+    let mut attributes = Attributes::new(opts.validation.is_some(), ctx, unit_ids[0], unit_ids[1]);
     for &pi in &order {
         let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) else {
             continue;
