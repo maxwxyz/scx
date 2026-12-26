@@ -1,4 +1,3 @@
-
 // Written for solidcorex. Apache-2.0.
 //! Which spans of its surface a held chamfer's section runs over (row `PF1992`, t2 1245A).
 //!
