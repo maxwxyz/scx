@@ -1223,6 +1223,56 @@ point flat_ridge_nurbs
   pin {"area":11197.70781322708,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.729858881285}
   expect match
 
+point cut_chamfer_6_rim_round_1
+  note The bore's rim lies on the cut's narrow chamfer, and its round's foot runs past the chamfer's edges near the rim's two ends: the leaning planes cut the round there. It removes 0.132556 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF9048
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10396.254917275712,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71291.39741922202}
+  expect match
+
+point cut_chamfer_6_rim_round_1_nurbs
+  note NURBS twin of cut_chamfer_6_rim_round_1: The bore's rim lies on the cut's narrow chamfer, and its round's foot runs past the chamfer's edges near the rim's two ends: the leaning planes cut the round there. It removes 0.132556 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF9048
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF9218 verdict right=analytic
+  twin pin PF9218 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
 point side_chamfer_1_corner_20
   note The two vertical edges where the hole breaks out through the corner's round, between a hollow and a bulging wall, chamfered 1 under the cuts: each foot 1 along its wall (ruling D59), 71776.152594, the height over the plan integrated without a kernel. The pin's feet are the straight distance.
   row PF9050

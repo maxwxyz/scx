@@ -168312,6 +168312,7 @@ One fault: the reading of flats that part took bodies of one lump only, and any 
   cylinder. Flats that still meet inside the rims, and a plate's corners, keep the local edit.
 - **Not read**: a net whose rims are written as nets too, and one that tapers. These
   keep the local edit.
+
 ## PF9016 as built (2026-12-25)
 
 - `narrow_split::starts` traces an edge with a tangent end alone, to read off its rails where the chamfer starts to narrow. Alone, the edge's other end is open, so the run went on past it, over the next edge of the same crease, and crept up to that edge's tangent end, which its blend does not know it closes at: on a joint of two pipes leaning 150 degrees, 21135 and 25048 spans down to `7e-11` long, none of them read.
@@ -169355,3 +169356,11 @@ the first two causes below, cured here; one reading is open ("Not settled").
   trace was refused and now is not pays for the rest of its reading and one more piece. Not measured.
 - Tests: `one_edge_of_a_branch_is_chamfered_to_both_tangent_ends`; `a_bores_mouth_is_chamfered_the_same_wherever_the_posts_seam_runs` (PF7088) now
   asks Sample too.
+
+## PF9048 as built (2026-12-25)
+
+- `angled_corner_block`, cut chamfer 5.9 to 6.2, the bore's rim rounded 1: the round's foot leaves the chamfer's narrow face over its two sharp edges near the rim's ends. Refused (`RollWhy::NotLine`): the crease trim of a round takes straight edges, and the trim of the traced sheet was asked for closed chains only.
+- `fillet_executive::session::trim_at_creases` -> `crease_sheet::sheet_trim`, now for an open convex chain too (`insert::leaves_open_not_line`). `bound_open_fillet_ends` -> `crease_sheet::CurvedEnd`: a cylinder, cone, sphere or torus end face cuts the sheet by its surface run on (partial: `narrow_end_cap_section` is not ported here, and a curved end face stored as NURBS is refused: PF9218).
+- `scx-boolean` `imprint_curves::uv::touching_end`: a round's section leaves the edge of the wall it is tangent to along that edge; such an end is the one meet over the curve's range next to it, by an enclosure: the first part lies whole in the end's merge ball, and past it the determinant with the line's direction is clear of 0 and moves on away from it. It is asked only where the two have no proved shared end (`shared_end`, `bends_apart`). The rest is the halving search's. A curve that comes back to the line 25 to 100 merge distances on is left undecided (review 1302V: the first version told the end as the only meet).
+- A cone's pocket rounded past the plate's side with its planes as nets and geometry promotion disabled is built too (`sc_d3_ball_rims`, the closed form to 1e-6 of what it takes off); refused before.
+- Volume at cut 6: 71291.397419 on scx and the pin; an integral without a kernel removes 0.132556, both kernels 0.132556.
