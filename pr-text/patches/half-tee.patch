@@ -1,3 +1,28 @@
+From 4a6ac5b4a806a2ce8917cf965d1b292ce69dcaf5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 21:41:09 +0000
+Subject: [PATCH] scx-surface: a knot a rounding off an end of the edge is that
+ end (half tee)
+
+A radius that varies along an edge reads a table of the edge's length. The
+table has a node at every knot of the curve and at both ends of the edge.
+Where a knot lies a rounding off an end, there was a piece between the two of
+next to no width, and its derivatives were past any bound. No step of the
+trace over it was proved, and the round was refused at that end, on most
+halves of two crossing cylinders with a radius it can have.
+
+A knot whose length to the end is proved within what the table is held to
+anyway is now the end itself.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/scx-blend/tests/all.rs                 |   1 +
+ crates/scx-blend/tests/half_tee.rs            | 105 ++++++++++++++++++
+ crates/scx-surface/src/blend/arc_length.rs    |  64 ++++++++++-
+ .../scx-surface/src/blend/arc_length/tests.rs |  22 ++++
+ 4 files changed, 188 insertions(+), 4 deletions(-)
+ create mode 100644 crates/scx-blend/tests/half_tee.rs
+
 diff --git a/crates/scx-blend/tests/all.rs b/crates/scx-blend/tests/all.rs
 index fc248308bb..97b4c099a5 100644
 --- a/crates/scx-blend/tests/all.rs
@@ -266,3 +291,6 @@ index 7742179098..4a10ae9432 100644
  /// A span of a few floats over which the speed changes by more than the table holds has no
  /// place to read it at: no map, and named so.
  #[test]
+-- 
+2.43.0
+
