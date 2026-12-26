@@ -28,10 +28,15 @@
 //! a person that two requirements name, is in each of them and only once in [`Nets::low_level`].
 //!
 //! **What a net does not say.** An anchor can name a record of a net that does not name it back:
-//! the part's representation lists a free surface, a tolerance has the measure that a net qualifies,
-//! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named_by`]
-//! has these. And a net can hold what a reader of this crate gives as well, as an attribute with a
-//! value it reads and another it does not.
+//! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
+//! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named`] has
+//! these, and [`Nets::lists`] what a list says beside what is in it. And a net can hold what a
+//! reader of this crate gives as well, as an attribute with a value it reads and another it does
+//! not.
+//!
+//! A caller saves them with its design as a text ([`Nets::to_text`]), which has the anchors and
+//! which file it was ([`Nets::file`]) with the records, and hands them to the next write with what
+//! each anchor is then ([`KeptNets`](crate::write::KeptNets)).
 //!
 //! An anchor is what the file's *read* took. A body or a mesh that [`import`](crate::import()) then
 //! could not build is an anchor all the same, and the caller has it among those not built.
@@ -40,6 +45,7 @@
 //! nets does nothing for them.
 mod anchors;
 mod graph;
+mod saved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -52,6 +58,7 @@ use crate::pmi;
 use crate::read::{ReadOptions, read_with};
 use crate::unused::Kinds;
 use graph::{Graph, Room};
+pub use saved::{FileId, LoadError};
 
 /// How much [`read`] gives. What is over it is in [`Nets::left_out`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +70,7 @@ pub struct Limits {
     /// fit too.
     pub records: usize,
     /// The most bytes of the records given, each once: those of their names, texts and binaries,
-    /// and eight for each other value and list.
+    /// and eight for each other value and list. What is left of them is for [`Nets::lists`].
     pub bytes: usize,
 }
 
@@ -346,6 +353,8 @@ pub enum Anchor {
         shape: u64,
         /// Its record in [`PartPmi::pmi`](crate::pmi::PartPmi::pmi).
         record: pmi::Record,
+        /// Which of the entities it is.
+        entity: PmiEntity,
     },
     /// The document of an external file, by
     /// [`ExternalFile::document`](crate::external::ExternalFile::document).
@@ -379,6 +388,18 @@ pub enum UseRecord {
     Shape,
     /// The relationship of the two representations that places it.
     Placement,
+}
+
+/// An entity of a dimension, a tolerance, a datum or a datum target ([`Anchor::Pmi`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PmiEntity {
+    /// Its own: of a datum its `DATUM_FEATURE`, of a composite tolerance its top frame.
+    Own,
+    /// The `DATUM` that a datum is, or that a size establishes.
+    Datum,
+    /// A frame below the top one of a composite tolerance, counted from 0: first those right
+    /// below it, in their order, then in the same way those below the last of these, and so back.
+    Lower(usize),
 }
 
 /// The records of `ex` that [`read`](crate::read()) with `opts` does not use, as nets.

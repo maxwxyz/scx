@@ -16,6 +16,8 @@ use super::ids::Target;
 use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
 use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
+use super::nets::{NetPlace, NewItem};
+use crate::pmi::{Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -871,6 +873,134 @@ impl fmt::Display for IdCause {
 
 impl std::error::Error for IdCause {}
 
+/// Why a net of unused records does not write ([`WriteOptions::nets`](super::WriteOptions::nets)).
+/// The entity ids are those of the file it was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NetCause {
+    /// There is no new item for an anchor of it, or for the part or the use of a part that lists a
+    /// record of it.
+    NoItem {
+        /// The anchor.
+        anchor: u64,
+    },
+    /// The new item for an anchor is not in the file: one that the parts do not have, one of a
+    /// part the root does not reach, or a PMI record or a mesh that is itself left out.
+    NotWritten {
+        /// The anchor.
+        anchor: u64,
+        /// Its new item.
+        item: NewItem,
+    },
+    /// The new item is no such thing as the anchor: an edge for a face, or a tolerance for a
+    /// dimension.
+    OtherKind {
+        /// The anchor.
+        anchor: u64,
+        /// Its new item.
+        item: NewItem,
+    },
+    /// It names a list that the import reads itself ([`Anchor::List`](crate::nets::Anchor::List)),
+    /// and the file has its own.
+    List {
+        /// The list.
+        anchor: u64,
+    },
+    /// It has or names a record that is not among those handed in and is no anchor: the file it is
+    /// from did not have it either ([`Net::missing`](crate::nets::Net::missing)).
+    Missing {
+        /// The record.
+        record: u64,
+    },
+    /// A record of it has a value with no part-21 form, as a real too large to be read, which is
+    /// infinite ([`scx_p21::Refusal::Unwritable`]).
+    NoForm {
+        /// The record.
+        record: u64,
+    },
+    /// No edition of AP242 has the entity types of all its records: one is of another schema or of
+    /// the sender's own ([`Net::edition`](crate::nets::Net::edition)).
+    NoEdition,
+    /// The edition of the file does not have them all: the one asked for
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)), or a later one than they
+    /// are in, which something else in the file needs.
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+        /// The last.
+        last: Ap242Edition,
+    },
+}
+
+impl NetCause {
+    /// The class of the cause (01 §5).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NoEdition | Self::Edition { .. } => ErrorKind::Unsupported,
+            _ => ErrorKind::Refused,
+        }
+    }
+
+    /// The stable name of the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NoItem { .. } => "step_net_no_item",
+            Self::NotWritten { .. } => "step_net_not_written",
+            Self::OtherKind { .. } => "step_net_other_kind",
+            Self::List { .. } => "step_net_list",
+            Self::Missing { .. } => "step_net_missing",
+            Self::NoForm { .. } => "step_net_no_form",
+            Self::NoEdition => "step_net_no_edition",
+            Self::Edition { .. } => "step_net_edition",
+        }
+    }
+}
+
+impl fmt::Display for NetCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoItem { anchor } => write!(f, "there is no new item for its anchor #{anchor}"),
+            Self::NotWritten { anchor, .. } => {
+                write!(
+                    f,
+                    "the new item for its anchor #{anchor} is not in the file"
+                )
+            }
+            Self::OtherKind { anchor, .. } => {
+                write!(
+                    f,
+                    "the new item for its anchor #{anchor} is of another kind"
+                )
+            }
+            Self::List { anchor } => {
+                write!(
+                    f,
+                    "it names the list #{anchor}, which the import reads itself"
+                )
+            }
+            Self::Missing { record } => write!(f, "its record #{record} is missing"),
+            Self::NoForm { record } => {
+                write!(f, "its record #{record} has a value with no part-21 form")
+            }
+            Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
+            Self::Edition {
+                first,
+                last: Ap242Edition::Fourth,
+            } => write!(f, "it needs edition {} of AP242", first.number()),
+            Self::Edition { first, last } => write!(
+                f,
+                "only editions {} to {} of AP242 have all its entity types",
+                first.number(),
+                last.number()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NetCause {}
+
 /// Why a document is not written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -960,6 +1090,14 @@ pub enum WriteError {
         /// Why.
         cause: IdCause,
     },
+    /// A net of unused records does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
+    Net {
+        /// Which.
+        at: NetPlace,
+        /// Why.
+        cause: NetCause,
+    },
     /// The layers of the composite parts do not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)), or a body of a ply does not:
     /// there is no file.
@@ -1031,6 +1169,7 @@ impl WriteError {
             Self::Drawn { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
+            Self::Net { cause, .. } => cause.kind(),
             Self::Composite { cause } => cause.kind(),
             Self::Exchange(e) => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
@@ -1056,6 +1195,7 @@ impl WriteError {
             Self::Cancelled => "step_write_cancelled",
             Self::Pmi { cause, .. } => cause.name(),
             Self::Id { cause, .. } => cause.name(),
+            Self::Net { cause, .. } => cause.name(),
             Self::Composite { cause } => cause.name(),
             Self::Drawn { cause, .. } => cause.name(),
         }
@@ -1183,6 +1323,7 @@ impl fmt::Display for WriteError {
                     write!(f, "relationship {k} between identifiers does not write")
                 }
             },
+            Self::Net { at, .. } => write!(f, "{at} does not write"),
             Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
         }
     }
@@ -1206,6 +1347,7 @@ impl std::error::Error for WriteError {
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
+            Self::Net { cause, .. } => Some(cause),
             Self::Composite { cause } => Some(cause),
             Self::Drawn { cause, .. } => Some(cause),
             _ => None,
@@ -1338,6 +1480,29 @@ impl scx_brep::Located for IdCause {
     }
 }
 
+impl scx_brep::Located for NetCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotWritten {
+                item: NewItem::Item { on, .. },
+                ..
+            }
+            | Self::OtherKind {
+                item: NewItem::Item { on, .. },
+                ..
+            } => on.loci(),
+            Self::NoItem { .. }
+            | Self::NotWritten { .. }
+            | Self::OtherKind { .. }
+            | Self::List { .. }
+            | Self::Missing { .. }
+            | Self::NoForm { .. }
+            | Self::NoEdition
+            | Self::Edition { .. } => Vec::new(),
+        }
+    }
+}
+
 impl scx_brep::Located for WriteError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -1357,6 +1522,7 @@ impl scx_brep::Located for WriteError {
             | Self::Exchange(..)
             | Self::Cancelled => Vec::new(),
             Self::Id { cause, .. } => cause.loci(),
+            Self::Net { cause, .. } => cause.loci(),
         }
     }
 }

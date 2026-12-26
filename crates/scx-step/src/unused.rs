@@ -678,6 +678,17 @@ fn is_construction(item: &Instance) -> bool {
     })
 }
 
+/// The entities that AP242 has in any of its editions, as [`Kinds::is_of_ap242`] knows them.
+pub(crate) fn ap242() -> HashSet<&'static str, FixedState> {
+    let grouped = GROUPS.iter().flat_map(|(_, kinds)| *kinds);
+    let mut names = HashSet::with_hasher(FixedState);
+    names.extend(grouped.chain(KNOWN).chain(HELPERS).copied());
+    for name in NOT_AP242 {
+        names.remove(name);
+    }
+    names
+}
+
 /// The entity ids a parameter refers to, at any depth.
 pub(crate) fn refs(p: &Param) -> impl Iterator<Item = u64> {
     let mut first = Some(p);

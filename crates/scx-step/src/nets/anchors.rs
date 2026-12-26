@@ -137,9 +137,14 @@ pub(super) fn of(ex: &Exchange, whole: &Whole) -> BTreeMap<u64, Anchor> {
         }
     }
     for part in pmi::read(ex).parts {
-        for (id, record) in part.ids.records() {
-            let shape = part.shape;
-            out.entry(id).or_insert(Anchor::Pmi { shape, record });
+        let shape = part.shape;
+        for (id, (record, entity)) in part.ids.entities() {
+            let anchor = Anchor::Pmi {
+                shape,
+                record,
+                entity,
+            };
+            out.entry(id).or_insert(anchor);
         }
     }
     out

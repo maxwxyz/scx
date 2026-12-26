@@ -69,6 +69,7 @@ use scx_p21::units::{UnitKind, unit_factor};
 
 use crate::import::Built;
 use crate::units::scaled;
+use crate::nets::PmiEntity;
 
 mod body_contexts;
 mod contradiction;
@@ -327,39 +328,52 @@ impl RecordIds {
     /// datum and are not it.
     #[must_use]
     pub fn records(&self) -> BTreeMap<u64, Record> {
+        let all = self.entities().into_iter();
+        all.map(|(id, (record, _))| (id, record)).collect()
+    }
+
+    /// [`Self::records`], each with which entity of the record it is.
+    pub(crate) fn entities(&self) -> BTreeMap<u64, (Record, PmiEntity)> {
         fn put(
-            out: &mut BTreeMap<u64, Record>,
+            out: &mut BTreeMap<u64, (Record, PmiEntity)>,
             ids: impl IntoIterator<Item = Option<u64>>,
             record: fn(usize) -> Record,
+            entity: PmiEntity,
         ) {
             for (k, id) in ids.into_iter().enumerate() {
                 if let Some(id) = id {
-                    out.entry(id).or_insert_with(|| record(k));
+                    out.entry(id).or_insert_with(|| (record(k), entity));
                 }
             }
         }
         // An entity's own record comes first, then the one of the datum it is.
         let own = |ids: &[u64]| ids.iter().copied().map(Some).collect::<Vec<_>>();
+        let (is, datum) = (PmiEntity::Own, PmiEntity::Datum);
         let mut out = BTreeMap::new();
-        put(&mut out, own(&self.features), Record::Datum);
-        put(&mut out, own(&self.dimension_entities), Record::Dimension);
-        put(&mut out, own(&self.target_entities), Record::Target);
-        put(&mut out, own(&self.notes), Record::Note);
-        put(&mut out, own(&self.general), Record::General);
-        let mut frames = |tops: &[FrameIds], record: fn(usize) -> Record| {
-            for (k, top) in tops.iter().enumerate() {
-                let mut frames = vec![top];
-                while let Some(frame) = frames.pop() {
-                    out.entry(frame.entity).or_insert_with(|| record(k));
-                    frames.extend(&frame.lower);
+        put(&mut out, own(&self.features), Record::Datum, is);
+        put(
+            &mut out,
+            own(&self.dimension_entities),
+            Record::Dimension,
+            is,
+        );
+        put(&mut out, own(&self.target_entities), Record::Target, is);
+        for (k, top) in self.tolerances.iter().enumerate() {
+            let record = Record::Tolerance(k);
+            out.entry(top.entity).or_insert((record, is));
+            // In the order the writer has them, by which they are counted.
+            let (mut frames, mut below) = (vec![top], 0..);
+            while let Some(frame) = frames.pop() {
+                for (lower, n) in frame.lower.iter().zip(&mut below) {
+                    let lowered = (record, PmiEntity::Lower(n));
+                    out.entry(lower.entity).or_insert(lowered);
+                    frames.push(lower);
                 }
             }
-        };
-        frames(&self.tolerances, Record::Tolerance);
-        frames(&self.overall, Record::Overall);
-        frames(&self.unspecified, Record::Unspecified);
-        put(&mut out, own(&self.datums), Record::Datum);
-        put(&mut out, self.dimensions.iter().copied(), Record::Dimension);
+        }
+        put(&mut out, own(&self.datums), Record::Datum, datum);
+        let established = self.dimensions.iter().copied();
+        put(&mut out, established, Record::Dimension, datum);
         out
     }
 

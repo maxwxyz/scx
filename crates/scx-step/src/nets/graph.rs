@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use scx_num::hash::FixedState;
 use scx_p21::protocol::Ap242Edition;
-use scx_p21::{Exchange, Instance, Param};
+use scx_p21::{Exchange, Instance, Param, Record};
 
 use super::anchors::{bodies, item};
 use super::{Anchor, Limit, Limits, Net};
@@ -339,36 +339,13 @@ impl<'a> Graph<'a> {
             return Some(*look);
         }
         let (_, e) = self.record(at)?;
-        let mut look = Look {
-            values: self.links.get(&at).map_or(0, Vec::len),
-            bytes: 0,
-            editions: Some((Ap242Edition::First, Ap242Edition::Fourth)),
-            context: false,
+        let (values, bytes) = size(e);
+        let look = Look {
+            values: values + self.links.get(&at).map_or(0, Vec::len),
+            bytes,
+            editions: editions::all(e, |name| self.kinds.is_of_ap242(name)),
+            context: e.records().iter().any(|r| r.name.ends_with("_CONTEXT")),
         };
-        let mut open = Vec::new();
-        for r in e.records() {
-            look.values += 1;
-            look.bytes += r.name.len();
-            look.context |= r.name.ends_with("_CONTEXT");
-            let both = look.editions.zip(self.editions.of(&r.name));
-            look.editions = both.map(|(a, b)| (a.0.max(b.0), a.1.min(b.1)));
-            open.extend(&r.params);
-            while let Some(p) = open.pop() {
-                look.values += 1;
-                look.bytes += match p {
-                    Param::Str(s) | Param::Enum(s) | Param::Binary(s) => s.len(),
-                    Param::List(l) => {
-                        open.extend(l);
-                        8
-                    }
-                    Param::Typed { name, value } => {
-                        open.push(value);
-                        name.len()
-                    }
-                    _ => 8,
-                };
-            }
-        }
         room.looks.insert(at, look);
         Some(look)
     }
@@ -418,6 +395,129 @@ impl<'a> Graph<'a> {
         }
         named
     }
+}
+
+impl Graph<'_> {
+    /// The lists among the anchors of `named`, each without what it lists, and the contexts of
+    /// the representations with what these need: as far as `room` has room for them.
+    pub(super) fn lists(
+        &self,
+        named: &BTreeMap<u64, Vec<u64>>,
+        room: &mut Room,
+    ) -> Vec<(u64, Instance)> {
+        let anchors: BTreeSet<u64> = named.values().flatten().copied().collect();
+        let mut out = BTreeMap::new();
+        // What is looked at in vain is not looked at without end either.
+        let mut work = room.bytes;
+        for id in anchors {
+            let lists = matches!(
+                self.anchor(id),
+                Some(
+                    Anchor::List
+                        | Anchor::Part {
+                            record: PartRecord::Representation,
+                            ..
+                        }
+                )
+            );
+            let e = self.number(id).filter(|_| lists);
+            let Some(list) = e.and_then(|at| emptied(self.record(at)?.1)) else {
+                continue;
+            };
+            let (_, bytes) = size(&list);
+            let params = list.records().iter().flat_map(|r| &r.params);
+            let needs: Vec<u64> = params.flat_map(refs).collect();
+            let mut needs = needs.into_iter();
+            if needs.all(|n| self.context(n, room, &mut work, &mut out)) && bytes <= room.bytes {
+                room.bytes -= bytes;
+                out.insert(id, list);
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Puts the record `id` and all it holds into `out`, if there is no anchor among them, the
+    /// file has them all and `room` has room for them. What it looks at is taken from `work`.
+    fn context(
+        &self,
+        id: u64,
+        room: &mut Room,
+        work: &mut usize,
+        out: &mut BTreeMap<u64, Instance>,
+    ) -> bool {
+        let To::Record(start) = self.to(id) else {
+            return false;
+        };
+        let (mut more, mut bytes, mut open) = (BTreeSet::new(), 0, vec![start]);
+        while let Some(at) = open.pop() {
+            if out.contains_key(&self.id(at)) || !more.insert(at) {
+                continue;
+            }
+            let Some(look) = self.look(at, room) else {
+                return false;
+            };
+            bytes += look.bytes;
+            if bytes > room.bytes || look.bytes > *work {
+                return false;
+            }
+            *work -= look.bytes;
+            for to in self.holds(at) {
+                match to {
+                    To::Record(at) => open.push(at),
+                    To::Anchor(_) | To::Missing(_) => return false,
+                }
+            }
+        }
+        room.bytes -= bytes;
+        let more = more.into_iter().filter_map(|at| self.record(at));
+        out.extend(more.map(|(id, e)| (id, e.clone())));
+        true
+    }
+}
+
+/// `e` with nothing in its list, where it has one.
+fn emptied(e: &Instance) -> Option<Instance> {
+    let is_list = |p: &&Param| matches!(p, Param::List(_));
+    let params = e.records().iter().flat_map(|r| &r.params);
+    if params.filter(is_list).count() != 1 {
+        return None;
+    }
+    let param = |p: &Param| match p {
+        Param::List(_) => Param::List(Vec::new()),
+        p => p.clone(),
+    };
+    let record = |r: &Record| Record::new(&*r.name, r.params.iter().map(param).collect());
+    Some(match e {
+        Instance::Simple(r) => Instance::Simple(record(r)),
+        Instance::Complex(parts) => Instance::Complex(parts.iter().map(record).collect()),
+    })
+}
+
+/// How much `e` is: its values at every depth, and its bytes, as [`Limits::bytes`] counts them.
+fn size(e: &Instance) -> (usize, usize) {
+    let (mut values, mut bytes) = (0, 0);
+    let mut open = Vec::new();
+    for r in e.records() {
+        values += 1;
+        bytes += r.name.len();
+        open.extend(&r.params);
+        while let Some(p) = open.pop() {
+            values += 1;
+            bytes += match p {
+                Param::Str(s) | Param::Enum(s) | Param::Binary(s) => s.len(),
+                Param::List(l) => {
+                    open.extend(l);
+                    8
+                }
+                Param::Typed { name, value } => {
+                    open.push(value);
+                    name.len()
+                }
+                _ => 8,
+            };
+        }
+    }
+    (values, bytes)
 }
 
 /// Where a reference leads.
