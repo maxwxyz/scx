@@ -602,10 +602,7 @@ impl<'a> Kinds<'a> {
     }
 
     /// What `items` are made of.
-    pub(crate) fn made_of(
-        &mut self,
-        items: impl Iterator<Item = u64>,
-    ) -> HashSet<u64, FixedState> {
+    pub(crate) fn made_of(&mut self, items: impl Iterator<Item = u64>) -> HashSet<u64, FixedState> {
         let none = HashSet::with_hasher(FixedState);
         let (held, _) = self.walk(items.map(|id| (id, true)), &none);
         held.into_keys().collect()

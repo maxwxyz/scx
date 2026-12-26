@@ -168079,13 +168079,16 @@ Not a port: scx's own, by maxwxyz, on PF9434.
 - **The type is this crate's own (t2 1310F, D171).** `Nets` and `Net` have private storage and methods. What is promised is the groups, their references and their anchors. `Nets::low_level` lends the records as an
   `Exchange`, whose form follows scx-p21. There is no second tree of attributes.
 - **Not promised:** a saved fragment is no STEP model of its own, as its anchors are outside it, and entity ids mean something in their file only. Saving, restoring and writing back are step 3.
+- **What the import reads since PF9229 and PF9183 is an anchor too:** an item of construction geometry and the representation that lists it (`Anchor::Construction`), a set of free curves that is read whole and its curves,
+  edges and points (`Anchor::Curves`, the ids of `FreeCurve` and `FreePoint`), and the bodies of construction geometry (`Anchor::Body`). A net that names one ends there and has no copy of it. A free surface, and a set with one in it,
+  are still unused and in the nets. The export writes neither, so step 3 has no new item for them. Faces, edges and vertices are anchors of their own kinds: a `FileItem` can be several faces together now.
 - A file that ended early or has ANCHOR or REFERENCE sections is marked (`Nets::source`); a record a net is missing may be explained by that. Signatures are not taken along.
 - Limits: nets, records and bytes, with the report's total still told (`Nets::reported`). A record is looked at once for nothing; each net that needs it again pays for its values. No recursion.
 - **What a link is about** (`unused/subjects.rs`) was compared with the four published AP242 schemas, attribute by attribute. The two `CONTEXT_DEPENDENT_ACTION_` relationships are about their first end (one named the second, one was not
   there); 26 kinds were added that inherit or declare the same attribute as listed ones. A kind that is not there is a net of its own, so nothing is lost by it.
 - **The editions** stand in `unused/ap242_entities.txt`, the one list of AP242's entity names of this crate beside its groups, which a test held already: first and last edition, where not all four have the entity. Compared with the four
   schemas: no difference. The terms are those of PF9434 (D154).
-- Measured on 693 STEP files (33 NIST, vendors, our tests): `read` is unchanged, field by field, and `import` builds the same bodies with the same report. 33 files have nets, 4,155 in all; none is over a limit, none has a missing record, and each file's records written and read again are equal.
+- Measured before the rebase on PF9229 and PF9183, on 693 STEP files (33 NIST, vendors, our tests): `read` is unchanged, field by field, and `import` builds the same bodies with the same report. 33 files have nets, 4,155 in all; none is over a limit, none has a missing record, and each file's records written and read again are equal.
   The most held is 31,335 of 46,100 records (NIST `ctc_02` AP203: one saved view with its whole drawing). `nets::read` is a second read and more: about 130 ms for the slowest NIST file that `read` takes 15 ms for, as 214 nets share its drawing.
   Hostile files of 100,000 and 200,000 records (chain, ring, star, links on one record, 5,000 records shared by all) end in 0.2 to 3.8 s on a busy machine, and the instructions double with the size (star: 5,422M and 11,270M with parsing and writing).
 - sampled: none. retries: none. pin functions ported: none.

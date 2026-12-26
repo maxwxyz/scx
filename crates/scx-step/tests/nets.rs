@@ -21,7 +21,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, parse, write};
 use scx_step::nets::{self, Anchor, Limit, Limits, Net, Nets, PartRecord, UseRecord};
-use scx_step::pmi::FileItem;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ImportWarning, ReadOptions, read};
 
@@ -161,13 +160,10 @@ fn roots(nets: &Nets) -> Vec<u64> {
 }
 
 /// The faces, edges and vertices a net ends at.
-fn items(nets: &Nets, net: &Net) -> Vec<FileItem> {
+fn items(nets: &Nets, net: &Net) -> Vec<Anchor> {
     let anchors = net.anchors().iter().map(|a| nets.anchor(*a).unwrap());
     anchors
-        .filter_map(|a| match a {
-            Anchor::Item(item) => Some(item),
-            _ => None,
-        })
+        .filter(|a| matches!(a, Anchor::Face(_) | Anchor::Edge(_) | Anchor::Vertex(_)))
         .collect()
 }
 
@@ -193,7 +189,7 @@ fn a_requirement_on_a_face_is_one_net() {
     assert_eq!(words(net), ["requirements and evidence"]);
     assert_eq!(net.records(), [900_010, 900_011, 900_012, 900_013]);
     let face = ids(&ex, "ADVANCED_FACE")[0];
-    assert_eq!(items(&nets, net), [FileItem::Face(face)]);
+    assert_eq!(items(&nets, net), [Anchor::Face(face)]);
     // The aspect names the part's shape and the usage its representation, so these two are anchors
     // as well.
     let definition = ids(&ex, "PRODUCT_DEFINITION")[0];
@@ -243,8 +239,8 @@ fn what_two_nets_share_is_given_once() {
         assert_eq!(words(net), what);
     }
     let faces = &ids(&ex, "ADVANCED_FACE")[..2];
-    assert_eq!(items(&nets, all(&nets)[0]), [FileItem::Face(faces[0])]);
-    assert_eq!(items(&nets, all(&nets)[1]), [FileItem::Face(faces[1])]);
+    assert_eq!(items(&nets, all(&nets)[0]), [Anchor::Face(faces[0])]);
+    assert_eq!(items(&nets, all(&nets)[1]), [Anchor::Face(faces[1])]);
     assert_eq!(nets.records(), 15);
 }
 
@@ -426,12 +422,12 @@ fn a_document_on_a_part_is_one_net() {
     assert_eq!(net.anchors(), [definition]);
 }
 
-/// A free curve in the representation of a part: the representation is an anchor that the curve
+/// A free surface in the representation of a part: the representation is an anchor that the surface
 /// does not name, and so are the layer and the list of what is hidden.
 #[test]
 fn a_list_that_names_a_net_is_told() {
     let text = write(&beside(
-        "#900001=CIRCLE('',#900002,1.);
+        "#900001=PLANE('',#900002);
 #900002=AXIS2_PLACEMENT_3D('',#900003,$,$);
 #900003=CARTESIAN_POINT('',(0.,0.,0.));
 #900004=STYLED_ITEM('',(),#900001);
@@ -443,12 +439,12 @@ fn a_list_that_names_a_net_is_told() {
     .unwrap();
     let ex = exchange(&text);
     let nets = nets(&ex);
-    // The representation is no part's own: it is a record like the others and holds the curve.
+    // The representation is no part's own: it is a record like the others and holds the surface.
     let [net] = all(&nets)[..] else {
         panic!("{nets}")
     };
     assert_eq!(net.root(), 900_008);
-    assert_eq!(words(net), ["curves"]);
+    assert_eq!(words(net), ["surfaces"]);
     let named = |id| nets.named_by(id);
     assert_eq!(
         [900_001, 900_002, 900_004].map(named),
@@ -542,7 +538,7 @@ fn a_body_and_an_edge_are_anchors() {
     let (definition, usage) = (ids(&ex, "PRODUCT_DEFINITION")[0], 900_004);
     for anchor in [
         Anchor::Body(body),
-        Anchor::Item(FileItem::Edge(edge)),
+        Anchor::Edge(edge),
         Anchor::Part {
             definition,
             record: PartRecord::Product,
@@ -732,7 +728,7 @@ fn a_body_of_no_product_is_a_net() {
     let [net] = all(&nets)[..] else { panic!() };
     assert_eq!(words(net), ["bodies"]);
     assert_eq!(net.records(), [shell, 900_001]);
-    let faces = ids(&ex, "ADVANCED_FACE").into_iter().map(FileItem::Face);
+    let faces = ids(&ex, "ADVANCED_FACE").into_iter().map(Anchor::Face);
     assert_eq!(items(&nets, net), faces.collect::<Vec<_>>());
 }
 
@@ -761,6 +757,128 @@ fn two_occurrences_of_one_part_are_told_apart() {
     assert_eq!(found, truth);
 }
 
+/// A shape written as a complex record is taken by no reader of the products: it is in the net,
+/// which goes on to the usage it is of. The two occurrences are told apart as well.
+#[test]
+fn a_complex_shape_of_an_occurrence_is_in_the_net() {
+    let ex = beside(
+        "#900001=PRODUCT_DEFINITION('design','',$,$);
+#900002=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u1','','',@definition,#900001,$);
+#900003=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u2','','',@definition,#900001,$);
+#900004=(PRODUCT_DEFINITION_SHAPE()PROPERTY_DEFINITION('','',#900003));
+#900011=REQUIREMENT_ASSIGNMENT('R1','','','');
+#900012=REQUIREMENT_ASSIGNED_OBJECT(#900011,(#900002));
+#900021=REQUIREMENT_ASSIGNMENT('R2','','','');
+#900022=REQUIREMENT_ASSIGNED_OBJECT(#900021,(#900004));",
+    );
+    let nets = nets(&ex);
+    let [first, second] = all(&nets)[..] else {
+        panic!()
+    };
+    assert_eq!(first.records(), [900_011, 900_012]);
+    assert_eq!(second.records(), [900_004, 900_021, 900_022]);
+    for (net, usage) in [(first, 900_002), (second, 900_003)] {
+        assert_eq!(net.anchors(), [usage]);
+        let record = UseRecord::Usage;
+        let at = Anchor::Occurrence { usage, record };
+        assert_eq!(nets.anchor(usage), Some(at));
+    }
+}
+
+/// Two requirements on `#900103`, which the representation `#900101` lists.
+fn two_on_a_listed_item() -> String {
+    let one = |n: u64| requirement(n, "#900103").replace("@rep", "#900101");
+    let plane = "#900103=PLANE('',#900104);
+#900104=AXIS2_PLACEMENT_3D('',#900105,$,$);
+#900105=CARTESIAN_POINT('',(1.,2.,3.));
+";
+    format!("{}{}{plane}", one(90001), one(90002))
+}
+
+/// Construction geometry that is read is an anchor by its id, with the representation that lists
+/// it. Two requirements on it end there, and no net has a copy of it.
+#[test]
+fn an_item_of_construction_geometry_is_an_anchor() {
+    let ex = beside(&format!(
+        "{}#900101=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#900103),@context);
+#900102=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',@rep,#900101);",
+        two_on_a_listed_item()
+    ));
+    let known = read(&ex, &ReadOptions::default()).unwrap().products;
+    let [item] = &known.construction[..] else {
+        panic!()
+    };
+    assert_eq!((item.entity, item.representation), (900_103, 900_101));
+    let nets = nets(&ex);
+    let [first, second] = all(&nets)[..] else {
+        panic!()
+    };
+    assert_eq!(first.records(), [900_010, 900_011, 900_012, 900_013]);
+    assert_eq!(second.records(), [900_020, 900_021, 900_022, 900_023]);
+    for id in [900_101, 900_103] {
+        assert_eq!(nets.anchor(id), Some(Anchor::Construction(id)));
+        assert!(first.anchors().contains(&id) && second.anchors().contains(&id));
+    }
+    assert!((900_101..=900_105).all(|id| nets.low_level().get(id).is_none()));
+}
+
+/// The same item in a representation of the part's shape is a free surface, which is not read: it
+/// is a record of both nets, and of that of the relationship that gives the part the
+/// representation, held once ([`consistent`]). It is no anchor.
+#[test]
+fn an_item_that_is_not_read_is_in_the_nets_on_it() {
+    let ex = beside(&format!(
+        "{}#900101=GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION('',(#900103),@context);
+#900102=SHAPE_REPRESENTATION_RELATIONSHIP('','',@rep,#900101);",
+        two_on_a_listed_item()
+    ));
+    let nets = nets(&ex);
+    let [first, second, third] = all(&nets)[..] else {
+        panic!("{:?}", roots(&nets))
+    };
+    assert_eq!(third.root(), 900_102);
+    for net in [first, second, third] {
+        assert!((900_103..=900_105).all(|id| net.records().contains(&id)));
+    }
+    assert_eq!(nets.anchor(900_103), None);
+    assert!(nets.low_level().get(900_103).is_some());
+}
+
+/// A set of curves that is read and the curves and points in it are anchors by their ids. One with
+/// a surface in it is not read whole: it is in a net, with the curve.
+#[test]
+fn free_curves_that_are_read_are_anchors() {
+    let file = |set: &str| {
+        let on = |n: u64, item: &str| requirement(n, item).replace("@rep", "#900101");
+        beside(&format!(
+            "{}{}#900101=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#900103),@context);
+#900102=SHAPE_REPRESENTATION_RELATIONSHIP('','',@rep,#900101);
+#900103={set};
+#900104=CIRCLE('',#900105,5.);
+#900105=AXIS2_PLACEMENT_3D('',#900106,$,$);
+#900106=CARTESIAN_POINT('',(1.,2.,3.));
+#900107=PLANE('',#900105);",
+            on(90001, "#900103"),
+            on(90002, "#900104"),
+        ))
+    };
+    let ex = file("GEOMETRIC_CURVE_SET('',(#900104,#900106))");
+    let of_file = nets(&ex);
+    let [first, second] = all(&of_file)[..] else {
+        panic!()
+    };
+    for (net, id) in [(first, 900_103), (second, 900_104)] {
+        assert!(net.anchors().contains(&id));
+        assert_eq!(of_file.anchor(id), Some(Anchor::Curves(id)));
+    }
+    assert!((900_101..=900_107).all(|id| of_file.low_level().get(id).is_none()));
+
+    let of_file = nets(&file("GEOMETRIC_SET('',(#900104,#900106,#900107))"));
+    assert_eq!(of_file.anchor(900_103), None);
+    assert!(of_file.low_level().get(900_103).is_some());
+    assert!(of_file.low_level().get(900_104).is_some());
+}
+
 /// What relates two faces is one net that ends at both.
 #[test]
 fn a_relation_of_two_faces_ends_at_both() {
@@ -777,9 +895,10 @@ fn a_relation_of_two_faces_ends_at_both() {
     let [net] = all(&nets)[..] else { panic!() };
     assert_eq!(net.records(), (900_001..=900_007).collect::<Vec<_>>());
     let faces = &ids(&ex, "ADVANCED_FACE")[..2];
-    let mut found = items(&nets, net);
-    found.sort_unstable();
-    assert_eq!(found, [FileItem::Face(faces[0]), FileItem::Face(faces[1])]);
+    assert_eq!(
+        items(&nets, net),
+        [Anchor::Face(faces[0]), Anchor::Face(faces[1])]
+    );
 }
 
 /// A file that ends early, and one with ANCHOR and REFERENCE sections, are marked: a record a net

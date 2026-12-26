@@ -14,9 +14,8 @@ use scx_num::hash::FixedState;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, Instance, Param};
 
-use super::anchors::item;
+use super::anchors::{bodies, item};
 use super::{Anchor, Limit, Limits, Net};
-use crate::pmi::FileItem;
 use crate::read::Whole;
 use crate::unused::editions::Editions;
 use crate::unused::subjects::Links;
@@ -41,7 +40,7 @@ pub(super) struct Graph<'a> {
     /// The anchors by entity id, without the items of the bodies.
     anchors: BTreeMap<u64, Anchor>,
     /// The faces, edges and vertices of the bodies of the read, by entity id.
-    items: HashMap<u64, FileItem, FixedState>,
+    items: HashMap<u64, Anchor, FixedState>,
     /// What the import took, or what that is made of, by number: it holds no net.
     taken: HashSet<u32, FixedState>,
     /// The links about each record, by number.
@@ -58,9 +57,7 @@ impl<'a> Graph<'a> {
         mut anchors: BTreeMap<u64, Anchor>,
     ) -> Self {
         let held = kinds.held(&unused, used);
-        let read = &whole.read;
-        let bodies = read.bodies.iter().chain(&read.layers).map(|b| b.entity);
-        let items = kinds.made_of(bodies).into_iter();
+        let items = kinds.made_of(bodies(whole).map(|b| b.entity)).into_iter();
         let mut graph = Self {
             editions: Editions::new(),
             records: ex.in_id_order().iter().collect(),
@@ -151,7 +148,7 @@ impl<'a> Graph<'a> {
     /// The anchor `#id`, if it is one.
     pub(super) fn anchor(&self, id: u64) -> Option<Anchor> {
         let known = self.anchors.get(&id).copied();
-        known.or_else(|| Some(Anchor::Item(*self.items.get(&id)?)))
+        known.or_else(|| self.items.get(&id).copied())
     }
 
     /// What a reference to `#id` leads to.

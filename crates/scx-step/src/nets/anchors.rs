@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use scx_p21::{Exchange, Instance, Param};
 
 use super::{Anchor, PartRecord, UseRecord};
-use crate::pmi::{self, FileItem};
+use crate::ImportedBody;
+use crate::curves;
+use crate::pmi;
 use crate::read::Whole;
 
 /// The kinds that only list others and that the import reads itself: the styled items, a layer,
@@ -20,28 +22,38 @@ const LISTS: [&str; 5] = [
     "PRESENTATION_LAYER_ASSIGNMENT",
 ];
 
-/// The item of a body that the record `#id` of it is, where the caller knows it by that id.
-pub(super) fn item(e: &Instance, id: u64) -> Option<FileItem> {
+/// The face, edge or vertex that the record `#id` of a body is.
+pub(super) fn item(e: &Instance, id: u64) -> Option<Anchor> {
     Some(if e.has("ADVANCED_FACE") || e.has("FACE_SURFACE") {
-        FileItem::Face(id)
+        Anchor::Face(id)
     } else if e.has("EDGE_CURVE") {
-        FileItem::Edge(id)
+        Anchor::Edge(id)
     } else if e.has("VERTEX_POINT") {
-        FileItem::Vertex(id)
+        Anchor::Vertex(id)
     } else {
         return None;
     })
 }
 
+/// The bodies the read gives, those of layers and of construction geometry too.
+pub(super) fn bodies(whole: &Whole) -> impl Iterator<Item = &ImportedBody> {
+    let read = &whole.read;
+    let lists = [&read.bodies, &read.layers, &read.construction];
+    lists.into_iter().flatten()
+}
+
 /// The records of `ex` that the caller knows an item by, but for the faces, edges and vertices of
 /// the bodies ([`item`]).
+///
+/// A set of curves or an item of construction geometry is one only where the read has all of it:
+/// another is unused, or left out and said to be.
 pub(super) fn of(ex: &Exchange, whole: &Whole) -> BTreeMap<u64, Anchor> {
     let mut out = BTreeMap::new();
     let mut put = |id: u64, anchor: Anchor| {
         out.entry(id).or_insert(anchor);
     };
     let read = &whole.read;
-    for body in read.bodies.iter().chain(&read.layers) {
+    for body in bodies(whole) {
         put(body.entity, Anchor::Body(body.entity));
     }
     for mesh in &read.meshes {
@@ -74,6 +86,27 @@ pub(super) fn of(ex: &Exchange, whole: &Whole) -> BTreeMap<u64, Anchor> {
             let (definition, record) = (part.definition, PartRecord::Representation);
             put(shape.representation, Anchor::Part { definition, record });
         }
+    }
+    let listed = &whole.taken.listed;
+    for set in &read.products.curves {
+        if let Some(part) = set.part.and_then(|p| read.products.parts.get(p)) {
+            let (definition, record) = (part.definition, PartRecord::Representation);
+            put(set.representation, Anchor::Part { definition, record });
+        }
+        if listed.contains(&set.entity) {
+            put(set.entity, Anchor::Curves(set.entity));
+        }
+    }
+    // The curves and points of a set have ids the caller knows too.
+    let sets = read.curves.iter().filter(|s| listed.contains(&s.entity));
+    for id in curves::elements(ex, sets) {
+        put(id, Anchor::Curves(id));
+    }
+    for i in &read.products.construction {
+        if listed.contains(&i.entity) {
+            put(i.entity, Anchor::Construction(i.entity));
+        }
+        put(i.representation, Anchor::Construction(i.representation));
     }
     for o in &ps.occurrences {
         let usage = o.entity;

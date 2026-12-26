@@ -333,6 +333,32 @@ struct Work<'a> {
     followed: usize,
 }
 
+/// The curves, edges and points of `sets` that are read, by the ids that [`FreeCurve::entity`] and
+/// [`FreePoint::entity`] give, as far as an import goes through them.
+pub(crate) fn elements<'a>(
+    ex: &Exchange,
+    sets: impl Iterator<Item = &'a ImportedCurves>,
+) -> Vec<u64> {
+    let mut work = Work {
+        ex,
+        styles: BTreeMap::new(),
+        readers: BTreeMap::new(),
+        followed: 0,
+    };
+    let mut held = Vec::new();
+    for set in sets {
+        // One that does not read whole has the elements found before.
+        if matches!(work.held(set, &mut held), Err(Fault::Full)) {
+            break;
+        }
+    }
+    let ids = held.into_iter().filter_map(|h| match h {
+        Held::Curve(id) | Held::Edge(id) | Held::Polygon(id) | Held::Point(id, _) => Some(id),
+        Held::Other(..) => None,
+    });
+    ids.collect()
+}
+
 /// One thing a set holds.
 enum Held {
     /// A curve.

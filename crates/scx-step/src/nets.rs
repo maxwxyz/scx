@@ -22,13 +22,13 @@
 //!
 //! **What is a root.** Each unused record that no other holds in this sense, and what the import
 //! passes over in silence but holds one: the assignment of a document to a part, the
-//! representation that lists a free curve. Of records that hold one another in a ring there is
+//! representation that lists a free surface. Of records that hold one another in a ring there is
 //! one, the first that the report counts or else the first. So every record the report counts is
 //! in a net or in [`Nets::left_out`], and a net has no other within it. What several nets need, as
 //! a person that two requirements name, is in each of them and only once in [`Nets::low_level`].
 //!
 //! **What a net does not say.** An anchor can name a record of a net that does not name it back:
-//! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
+//! the part's representation lists a free surface, a tolerance has the measure that a net qualifies,
 //! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named_by`]
 //! has these. And a net can hold what a reader of this crate gives as well, as an attribute with a
 //! value it reads and another it does not.
@@ -48,7 +48,7 @@ use scx_p21::protocol::Ap242Edition;
 use scx_p21::{DataSection, Exchange};
 
 use crate::error::StepError;
-use crate::pmi::{self, FileItem};
+use crate::pmi;
 use crate::read::{ReadOptions, read_with};
 use crate::unused::Kinds;
 use graph::{Graph, Room};
@@ -318,12 +318,26 @@ pub enum Anchor {
         /// Which of its records.
         record: UseRecord,
     },
-    /// A body, by [`ImportedBody::entity`](crate::ImportedBody::entity).
+    /// A body, by [`ImportedBody::entity`](crate::ImportedBody::entity), one of construction
+    /// geometry too.
     Body(u64),
     /// A mesh, by [`ListedMesh::entity`](crate::ListedMesh::entity).
     Mesh(u64),
-    /// A face, an edge or a vertex of a body.
-    Item(FileItem),
+    /// An `ADVANCED_FACE` of a body.
+    Face(u64),
+    /// An `EDGE_CURVE` of a body.
+    Edge(u64),
+    /// A `VERTEX_POINT` of a body.
+    Vertex(u64),
+    /// Construction geometry that is no body and no mesh, by
+    /// [`ConstructionItem::entity`](crate::construction::ConstructionItem::entity), or a
+    /// representation that lists some, by
+    /// [`ConstructionItem::representation`](crate::construction::ConstructionItem::representation).
+    Construction(u64),
+    /// Free curves and points of a part: the set, by
+    /// [`PlacedCurves::entity`](crate::curves::PlacedCurves::entity), or a curve or point of it. A
+    /// set that has more than these is unused as a whole, and in a net.
+    Curves(u64),
     /// A dimension, a tolerance, a datum or a datum target.
     Pmi {
         /// Its part, by [`PartPmi::shape`](crate::pmi::PartPmi::shape).
