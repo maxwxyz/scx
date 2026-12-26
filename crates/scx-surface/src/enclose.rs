@@ -504,6 +504,24 @@ impl Surface {
         self.swept_jet_over(uv).map(|j| (j.su, j.sv))
     }
 
+    /// The ranges `[lo, hi]` along `axis` is read at: a net's own knots, as evaluation reads it
+    /// ([`NurbsSurface::parts_read`]), or another kind's base period
+    /// ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)); the range itself where
+    /// it lies there, or along a direction with no period. `None` where a net's copies cannot be
+    /// told: nothing is shown of the surface there.
+    #[must_use]
+    pub fn parts_read(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>> {
+        if let Self::Nurbs(n) = self {
+            return parts_read(n, axis, lo, hi);
+        }
+        let d = self.domain();
+        let d = match axis {
+            ParamAxis::U => d.u,
+            ParamAxis::V => d.v,
+        };
+        Some(d.wrapped(lo, hi).unwrap_or_else(|| vec![(lo, hi)]))
+    }
+
     /// The point and first partials over `uv`, as [`Surface::jet_over`] encloses them, at
     /// about a third of its cost ([`Patch::jet1_tight`]).
     #[must_use]
@@ -596,11 +614,9 @@ impl Surface {
         J: Fn(R, R) -> R,
     {
         if let Self::Nurbs(n) = self
-            && let Some(d) = nurbs_domain(n)
-            && let Periods::Over(r) =
-                over_periods(d, uv, |e| self.over_pieces_by(e, swept, each, join), join)
+            && let Some(at) = off_knots(n, uv)
         {
-            return r;
+            return over_parts(at, |e| self.over_pieces_by(e, swept, each, join), join);
         }
         let u = (uv.min().x, uv.max().x);
         let v = (uv.min().y, uv.max().y);
@@ -867,10 +883,8 @@ fn generator_jet(g: &Generator, t: Ivl) -> (Point3<Ivl>, Vec3<Ivl>) {
 
 /// The hull of `S_u x S_v` of a NURBS surface over its knot-span parts of `uv`.
 fn nurbs_normal(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec3<Ivl>> {
-    if let Some(d) = nurbs_domain(n)
-        && let Periods::Over(r) = over_periods(d, uv, |e| nurbs_normal(n, e), vec_hull)
-    {
-        return r;
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(at, |e| nurbs_normal(n, e), vec_hull);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1099,10 +1113,8 @@ fn dot_ivl(d: [Ivl; 3], p: Point3<Ivl>) -> Ivl {
 /// The range along `d` of a NURBS surface over `uv`: the hull over its knot-span parts of
 /// each part's mean-value range (see [`Surface::range_along`]).
 fn nurbs_along(n: &NurbsSurface<3>, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
-    if let Some(dom) = nurbs_domain(n)
-        && let Periods::Over(r) = over_periods(dom, uv, |e| nurbs_along(n, d, e), Along::hull)
-    {
-        return r;
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(at, |e| nurbs_along(n, d, e), Along::hull);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1286,10 +1298,8 @@ pub(crate) fn nurbs_jet_parts(
     uv: Extent2d,
     out: &mut Vec<(Ivl, Ivl)>,
 ) -> Option<()> {
-    if let Some(dom) = nurbs_domain(n)
-        && let Periods::Over(r) = over_periods(dom, uv, |e| nurbs_jet_parts(n, e, out), |(), ()| ())
-    {
-        return r;
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(at, |e| nurbs_jet_parts(n, e, out), |(), ()| ());
     }
     let us = knot_parts(n.knot_vector(ParamAxis::U), uv.min().x, uv.max().x)?;
     let vs = knot_parts(n.knot_vector(ParamAxis::V), uv.min().y, uv.max().y)?;
@@ -1330,11 +1340,8 @@ fn kept_nurbs_along(
     uv: Extent2d,
     spans: &mut BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
 ) -> Option<Along> {
-    if let Some(dom) = nurbs_domain(n)
-        && let Periods::Over(r) =
-            over_periods(dom, uv, |e| kept_nurbs_along(n, d, e, spans), Along::hull)
-    {
-        return r;
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(at, |e| kept_nurbs_along(n, d, e, spans), Along::hull);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1370,18 +1377,15 @@ fn kept_nurbs_along(
 
 /// [`nurbs_along`]'s parts with the direction left out, in its order.
 fn nurbs_form(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec<AlongPart>> {
-    if let Some(dom) = nurbs_domain(n)
-        && let Periods::Over(r) = over_periods(
-            dom,
-            uv,
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(
+            at,
             |e| nurbs_form(n, e),
             |mut a, b| {
                 a.extend(b);
                 a
             },
-        )
-    {
-        return r;
+        );
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1623,8 +1627,8 @@ fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
     // over it is the same set, and a face's box past the seam by a rounding (a seam
     // pcurve at `-1e-16`) is then the net's, not the definition's interval form, which a
     // NURBS generator's spans make far wider or not finite.
-    if let Periods::Over(b) = over_periods(p.domain(), uv, |e| procedural(p, e), Extent3d::union) {
-        return b;
+    if let Some(at) = off_period(p.domain(), uv) {
+        return over_parts(at, |e| procedural(p, e), Extent3d::union);
     }
     let (cu, cv) = p.cuts(PER_ARC);
     let u = (uv.min().x, uv.max().x);
@@ -1820,54 +1824,70 @@ fn definition_slopes(
     Some((s.map(|c| c.du).to_vec(), s.map(|c| c.dv).to_vec()))
 }
 
-/// Whether a range needed splitting into its period, and if it did, the joined result.
-enum Periods<T> {
-    /// No direction needed it: the caller works on `uv` itself.
-    Within,
-    /// The joined result over the parts; `None` when a part had none.
-    Over(Option<T>),
-}
+/// The parts of a box in u and in v where its places are read, as [`over_parts`] takes them;
+/// `None` within where they cannot be told.
+type HomeParts = Option<[Vec<(f64, f64)>; 2]>;
 
-/// `f` over the parts of `uv` taken by whole periods into `d`'s base period in each
-/// periodic direction, joined by `join`: [`Periods::Within`] when no direction needs it
-/// (the range is in its period, or the direction is not periodic).
-/// The parts hold every parameter of `uv` taken into the period, so an enclosure over
-/// them holds the surface's values over `uv`.
-fn over_periods<T>(
-    d: UvDomain,
-    uv: Extent2d,
+/// `f` over the parts `at` of a box ([`off_period`], [`off_knots`]), joined by `join`; `None`
+/// when a part had none. The parts hold every parameter of the box where the surface reads it, so
+/// an enclosure over them holds the surface's values over the box.
+fn over_parts<T>(
+    at: HomeParts,
     mut f: impl FnMut(Extent2d) -> Option<T>,
     join: impl Fn(T, T) -> T,
-) -> Periods<T> {
-    let (us, vs) = (
-        d.u.wrapped(uv.min().x, uv.max().x),
-        d.v.wrapped(uv.min().y, uv.max().y),
-    );
-    if us.is_none() && vs.is_none() {
-        return Periods::Within;
-    }
-    let us = us.unwrap_or_else(|| vec![(uv.min().x, uv.max().x)]);
-    let vs = vs.unwrap_or_else(|| vec![(uv.min().y, uv.max().y)]);
+) -> Option<T> {
+    let [us, vs] = at?;
     let mut out: Option<T> = None;
     for &(u0, u1) in &us {
         for &(v0, v1) in &vs {
-            let Some(b) = Extent2d::from_bounds(u0, v0, u1, v1).and_then(&mut f) else {
-                return Periods::Over(None);
-            };
+            let b = Extent2d::from_bounds(u0, v0, u1, v1).and_then(&mut f)?;
             out = Some(match out {
                 Some(o) => join(o, b),
                 None => b,
             });
         }
     }
-    Periods::Over(out)
+    out
 }
 
-/// A NURBS surface's parameter domain, periodic in a direction its period was proved in;
-/// `None` where it has no period (no range needs taking into one).
-fn nurbs_domain(n: &NurbsSurface<3>) -> Option<UvDomain> {
-    (n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some())
-        .then(|| UvDomain::new(n.param_domain(ParamAxis::U), n.param_domain(ParamAxis::V)))
+/// `uv` taken by whole periods into `d`'s base period in each periodic direction; `None` when no
+/// direction needs it: the caller works on `uv` itself.
+fn off_period(d: UvDomain, uv: Extent2d) -> Option<HomeParts> {
+    let (us, vs) = (
+        d.u.wrapped(uv.min().x, uv.max().x),
+        d.v.wrapped(uv.min().y, uv.max().y),
+    );
+    (us.is_some() || vs.is_some()).then(|| {
+        Some([
+            us.unwrap_or_else(|| vec![(uv.min().x, uv.max().x)]),
+            vs.unwrap_or_else(|| vec![(uv.min().y, uv.max().y)]),
+        ])
+    })
+}
+
+/// `uv` taken onto `n`'s own knots along each direction its period was proved in
+/// ([`NurbsSurface::parts_read`]); `None` when no direction needs it: the caller works on `uv`
+/// itself.
+fn off_knots(n: &NurbsSurface<3>, uv: Extent2d) -> Option<HomeParts> {
+    let ranges = [
+        (ParamAxis::U, uv.min().x, uv.max().x),
+        (ParamAxis::V, uv.min().y, uv.max().y),
+    ];
+    if (ranges.iter()).all(|&(axis, lo, hi)| n.read_in_place(axis, lo, hi)) {
+        return None;
+    }
+    let [us, vs] = ranges.map(|(axis, lo, hi)| parts_read(n, axis, lo, hi));
+    Some(us.zip(vs).map(|(us, vs)| [us, vs]))
+}
+
+/// The parts of `n`'s own knots `[lo, hi]` along `axis` is read at ([`NurbsSurface::parts_read`]),
+/// the range itself where it is read in place.
+fn parts_read(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>> {
+    if n.read_in_place(axis, lo, hi) {
+        return Some(vec![(lo, hi)]);
+    }
+    let parts = n.parts_read(axis, Ivl::new(lo, hi))?;
+    Some(parts.into_iter().map(|t| (t.lo, t.hi)).collect())
 }
 
 /// The range of `d . S` over `uv` on a procedural surface's net, as [`nurbs`] boxes it: past
@@ -1903,10 +1923,8 @@ fn net_range_along(n: &NurbsSurface<3>, d: [Ivl; 3], uv: Extent2d) -> Option<Ivl
 /// other has none: a box past the domain has no control hull, and a patch whose weights the
 /// form cannot prove positive has no form. The hull alone past [`MAX_PATCHES`].
 fn nurbs(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
-    if let Some(d) = nurbs_domain(n)
-        && let Periods::Over(b) = over_periods(d, uv, |e| nurbs(n, e), Extent3d::union)
-    {
-        return b;
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(at, |e| nurbs(n, e), Extent3d::union);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);

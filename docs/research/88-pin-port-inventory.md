@@ -169552,3 +169552,40 @@ Bosses round the axis are as they were: under `KeepEdges` the blend stops at the
 - Still refused: a chamfer as wide as its bar; a blind hole near the wall whose box reaches past the bar (1.2 at 10.4, turned by 0.8: `delete_faces` answers `MeetsOtherFaces` by its boxes).
 - sampled: no new site. A round wider than half the bar states `NurbsEdgeFoot` and `RunAlongSampled`, in Prove too, as such rounds do. retries: none. slow-downs: none known; the outer loop and the turn about the axis are read only for a loop found in the band.
 - Tests: `pin_c32_rounds`.
+
+### PF9314 as built (12-25)
+
+**A place on a closed net's own knots is read there, though the period rounds short of the last knot.** A net with knots from `-2^40` to `4 h`, `h = 2^-16`, has the length `2^40 + 4 h`, which rounds to `2^40`: its start and its period end at 0, four spans short. `ParamDomain::wrapped` knows the start and the period alone, so a range on the last spans, on the net's own knots, was moved a period back and read on the first ones.
+
+Measured on main, on a tube with one corner 100 high on the last spans, the others 1:
+
+- **Bounds that did not hold the surface** (scx-surface `enclose`: the box, the range along a direction, the partials; scx-nurbs-surface `visit_hulls_over` and `point_over`): over the spans about the corner they ended at height 1, the box over the whole net too. `trace_refit::image_speed` over them was 99 times too slow.
+- **Crossings lost** (`nurbs_hits::seam_parts`, which the rays use too): a line that crosses twice on those spans was not found by a box from the span before them that runs on past the last knot.
+- **scx-brep `seam/read`**: the wall about the corner was told 1 high. **scx-mass `patch::own_copy`** (not in the row): the volume's series read the wrong span.
+- **Not wrong, left as they are:** scx-local `reach/net` moves by the exact length, enclosed, and keeps a range on the knots as it is; scx-local `across` clamps such a range to the period's end and pads it by more than a period can round (its test passes on main).
+
+**The shared step** is `NurbsSurface::parts_read` (`Surface::parts_read` for any kind) on `own_parts`: a range within the knots as it is; one off them moved home; and where the period does not meet the last knot (`period_meets_knots`) both, the part on the knots as it is and the rest by the period, which is how `NurbsSurface::home` reads a parameter. It is for a bound of values or a search. `own_parts` still has no answer there, for proofs that need a place on one copy to be a place on another.
+
+**A strip past a cut far out** (`ParamDomain::up_to_cut`): what was taken for rounding grew with where the cut lies. A net of period 4 from `2^30` lost `2^-11` past its cut, and a line crossing that strip was not found. It is now `domain::cut_rounding`: `EPS_REL` of the period and four roundings of the parameter. scx-mass `breaks` takes the same. A face's uv box ends by it too: two tests (scx-blend `own_plane`, scx-local `replace::oval`) had recorded that from `2^34` the box left out a 128th of the period the face runs on for, and now ask that it holds it.
+
+**A strip is measured in space, and a hit stands where it is said (t2 1307B).** Two faults of `nurbs_hits`, shown on a square tube 1024 mm from axis to corner with knots from `2^30`, where a step of the parameter is `3.5e-4` mm:
+
+- **Lost:** a strip of four steps past the cut is within `cut_rounding` and `1.4e-3` mm long. It was left out, and a crossing in its middle with it, on both sides of the cut. `seam_parts` now leaves a strip out only where it is proved within half the tolerance of the surface's end on the cut's other side (`reaches_little`): the step between the net's end rows (`cut_gap`) and the way along the strip by its enclosed partials. Otherwise it is a part of its own. The step is no partial's: on a net 4096 high whose rows are `3e-6` mm apart the strip was `3.4e-7` mm long, left out, and its crossing lost (t2 1308P). It is counted and not asked to be nothing, or a net closed to a last place would have its other end searched for every box a rounding too wide.
+- **Misplaced:** a root whose box held an end of the window was put on that end (`Search::take_root`). A root's box is a few steps wide there, so the uv answered was `6.9e-4` and `2.1e-3` mm off the point. Main has this on the net's own knots; past the cut it found nothing, the strip being left out. The parameter is now measured (`Search::placed_root`): the end, else the box's middle or the foot from it, and no root where each is proved farther than the tolerance. A hit moved home by whole periods is measured again there (`stands_at`), in the sampled ray too.
+- Where no parameter tried is within the tolerance of the crossing, as a step longer than it can leave, the search answers `Undecided`; it answered a hit off its point.
+- Test: scx-surface `period_spans::a_strip_of_a_few_steps_is_searched_and_its_crossing_is_where_it_is_said`, both sides, narrow, wide and on the knots; `period_spans::a_strip_past_a_step_at_the_cut_is_searched`, rows apart and the same.
+
+- pin: not run on these nets; no answer of it is claimed.
+- Not changed: a procedural surface's own period (`off_period`) is still known by its start and length alone; nothing wrong was measured.
+- Tests: scx-surface `period_spans`, scx-brep `seam::read::tests::a_wall_past_a_rounded_period_is_read_where_it_is`, scx-mass `patch::tests::a_place_past_a_rounded_period_is_read_on_its_own_span`, scx-num `domain` (`up_to_cut` far out).
+- sampled: none. retries: none. slow-downs: a range on the knots is two comparisons; each root of the certified search is measured once (a point of the surface and one of the curve), and a box a rounding past a cut reads the partials over that strip.
+
+### PF9313 as built (12-25)
+
+**A side of a post on a net is cut at its corner, whichever copy of the period it lies on.** A face's box is grown by a rounding past the crease its loops end at. The strip beyond is the wall past the corner, and it was read as a piece of its own.
+
+- **A face's window in the crossing ends at the corner** (scx-boolean `faceface::up_to_corners`): on a closed net, where every use is proved on the near side of the line (`UseGeom::stays`, on the stored numbers), the side is put on it. The window still holds the face. Without the proof it stays grown. The face's stored box is not touched: its rounding is relied on elsewhere (`PF6447`), and cutting it there lost a loft's cut (`loft_cut_rejoined`).
+- Boxes through the corners of the post of PF9189, seven cuts, both axes: 56 of 56 build, 47.7 each. After PF9189 it was 54; the two left had the cut at -0.5 and the box at the post's start.
+- A rod of radius 0.5 through two opposite corners leaves 43.890450395 at all seven cuts, the block's own. After PF9189 the rod from outside was refused at one of them (-0.5), and the one with its flat end along the first edge at all but the one with the cut on that edge.
+- Tests: scx-blend `net_copies::a_box_through_a_corner_cuts_a_post_on_another_copy` (all 56) and `a_rod_through_two_corners_cuts_a_post_on_another_copy`.
+- sampled: none. retries: none. slow-downs: a crossing with a closed net's face looks for a knot line beside each side of its window, and reads its loops' stored numbers where one is there. Measured on one side of a post notched 60 times at its corner, up to 240 uses: 77 us at most for a face of a pair, linear in its uses, 14 ms of the 738 ms the 60 cuts take (test build).

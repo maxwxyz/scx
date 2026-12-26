@@ -418,13 +418,13 @@ impl NurbsSurface<3> {
     /// for an empty range or a missing hull.
     ///
     /// Along a direction the surface repeats in, `uv` is read as the surface reads it, taken
-    /// into the knots by whole periods ([`scx_num::domain::ParamDomain::wrapped`]): a box that runs on past the
+    /// into the knots by whole periods ([`NurbsSurface::parts_read`]): a box that runs on past the
     /// cut visits the rectangles on both sides of it, and one a period away the same
     /// rectangles as at home (row `PF7782`). So a walk that ends in `Some` has visited a
     /// rectangle over every point of `uv`, but for what of it lies past the end of a
-    /// direction that does not repeat, where the surface has no rectangle. A box within the knots
-    /// as it is needs no period; one that is not is `None` where the period, rounded, does not
-    /// end on the last knot ([`NurbsSurface::period_meets_knots`]).
+    /// direction that does not repeat, where the surface has no rectangle. Where the period,
+    /// rounded, does not end on the last knot ([`NurbsSurface::period_meets_knots`]), what of the box
+    /// lies on the knots is read there as it is, the last spans too, and only the rest is moved.
     pub fn visit_hulls_over(
         &self,
         uv: &Extent2d,
@@ -433,18 +433,11 @@ impl NurbsSurface<3> {
         let kept = self.kept_hulls()?;
         let [us, vs] = &kept.lines;
         let runs = |axis, lines: &[f64], lo: f64, hi: f64| {
-            let d = self.knot_vector(axis).domain();
-            let parts = if d.min() <= lo && hi <= d.max() {
-                None
-            } else if self.period_meets_knots(axis) {
-                self.param_domain(axis).wrapped(lo, hi)
-            } else {
-                return None;
-            };
-            parts
-                .unwrap_or_else(|| vec![(lo, hi)])
-                .into_iter()
-                .map(|(lo, hi)| meeting(lines, lo, hi))
+            if self.read_in_place(axis, lo, hi) {
+                return Some(vec![meeting(lines, lo, hi)?]);
+            }
+            (self.parts_read(axis, Ivl::new(lo, hi))?.into_iter())
+                .map(|t| meeting(lines, t.lo, t.hi))
                 .collect::<Option<Vec<_>>>()
         };
         let ru = runs(ParamAxis::U, us, uv.x_min(), uv.x_max())?;
@@ -623,10 +616,10 @@ mod tests {
     }
 
     /// Row `PF8713`, review 1296D: where the period rounds, the last spans short beside the
-    /// domain's start, a box within the knots visits those spans too, and one that would be
-    /// moved home by the period is not answered.
+    /// domain's start, a box over the knots visits those spans too, and only what lies past them
+    /// is moved home by the period, as a parameter there is read (row `PF9314`).
     #[test]
-    fn a_visit_by_a_period_that_misses_the_last_knot_is_not_answered() {
+    fn a_visit_by_a_period_that_misses_the_last_knot_keeps_the_last_spans() {
         let (b, h) = (1_099_511_627_776.0_f64, 1.0 / 65536.0);
         let ends = [-b, -b, -0.5 * b, 0.0, h, 2.0 * h, 3.0 * h, 4.0 * h, 4.0 * h];
         let ring = KnotVector::new(1, ends.to_vec()).unwrap();
@@ -650,8 +643,8 @@ mod tests {
         };
         assert_eq!(seen(-b, 4.0 * h), Some(6));
         assert_eq!(seen(-0.25 * b, 4.0 * h), Some(5));
-        assert_eq!(seen(-0.25 * b, 1.0), None);
-        assert_eq!(seen(0.25 * b, 0.5 * b), None);
+        assert_eq!(seen(-0.25 * b, 1.0), Some(6));
+        assert_eq!(seen(0.25 * b, 0.5 * b), Some(2));
     }
 
     /// One patch is made for a box inside one rectangle, the hull's own, and none for a box over
