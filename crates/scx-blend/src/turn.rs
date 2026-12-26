@@ -1165,7 +1165,7 @@ pub(crate) fn rib_on_net(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rib, CornerError> {
-    let (net, _) = queried(f)?;
+    let (net, _) = net_of(f)?;
     let (on_blend, stands) = held_on_net(&net, curve, over, res, budget, stop)?;
     Ok(Rib {
         grown: None,
@@ -2157,7 +2157,11 @@ pub(crate) fn net_side_turn(
         None if large_on_edge || !runs_on => (large_end, large_side.curve.point(large_end)),
         None => return Err(apart),
     };
-    let (large_surface, _) = queried(large_face)?;
+    let large_surface = if large_face.exact.is_some() {
+        large_face.surface.clone()
+    } else {
+        net_of(large_face)?.0
+    };
     // the cut between its given ends: the march, each end solved onto both surfaces within
     // `reach`; under Sample, where the march declines, the pin's two-point trace from point to
     // point (row PF4526), each end kept as given
@@ -5024,19 +5028,38 @@ pub(crate) fn march_rounds(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(crate::rib_march::Marched, Arc<Recorded>), CornerError> {
-    let mut on = Vec::with_capacity(2);
-    for f in f {
-        on.push(queried(f)?);
-    }
-    let [(sa, da), (sb, db)] = on.as_slice() else {
-        return Err(CornerError::Faces);
-    };
-    march_on([(sa, *da), (sb, *db)], ends, reach, res, budget, stop)
+    let [(sa, da), (sb, db)] = [queried(f[0])?, queried(f[1])?];
+    let [fa, fb] = [own_net(f[0], &sa, da)?, own_net(f[1], &sb, db)?];
+    march_on(
+        [(&sa, da), (&sb, db)],
+        [&fa, &fb],
+        ends,
+        reach,
+        res,
+        budget,
+        stop,
+    )
 }
 
-/// [`march_rounds`] on two surfaces, each over its box of parameters where it has one.
+/// `on`, face `f`'s surface, a net cut to its own part `d` ([`own_part`]) on the same parameters:
+/// to look for a foot on, and for nothing else (row `PF9453`). A joined round that runs past a whole
+/// turn of its rim lies over itself at the corner, and the nearest point of the whole net was found
+/// on the copy a turn away, outside the box the march keeps to, so the march declined. The cut can
+/// round the control points it makes, so no distance is measured on it. An analytic face's surface,
+/// and a net that is the face's own throughout, come back as they are.
+fn own_net(f: &BlendFace, on: &Surface, d: Option<Extent2d>) -> Result<Surface, CornerError> {
+    match d.filter(|_| f.exact.is_none()) {
+        Some(d) => on.restrict(d).map_err(|_| CornerError::Shape),
+        None => Ok(on.clone()),
+    }
+}
+
+/// [`march_rounds`] on two surfaces, each over its box of parameters where it has one. The ends'
+/// feet are looked for on `feet`, each the surface itself or a part of it on the same parameters:
+/// the march starts from their parameters, and corrects and measures on the surfaces.
 fn march_on(
     on: [(&Surface, Option<Extent2d>); 2],
+    feet: [&Surface; 2],
     ends: [Point3; 2],
     reach: f64,
     res: Resolution,
@@ -5048,7 +5071,7 @@ fn march_on(
     let origin = Point2::new(0.0, 0.0);
     let mut at = ends.map(|p| (p, [origin; 2]));
     for (q, uv) in &mut at {
-        for (slot, (surface, d)) in uv.iter_mut().zip(s.into_iter().zip(&dom)) {
+        for (slot, (surface, d)) in uv.iter_mut().zip(feet.into_iter().zip(&dom)) {
             *slot = match surface.invert(*q, None, d.as_ref(), budget, stop) {
                 Ok(i) => i.into_foot().at,
                 Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
@@ -6480,6 +6503,7 @@ pub(crate) fn stepped_mitre(
         // pin's op
         let (m, rec) = march_on(
             [(chamfer.0, Some(chamfer.1)), (&side, Some(uv))],
+            [chamfer.0, &side],
             [q, own],
             reach,
             res,
@@ -6656,17 +6680,13 @@ fn curved_split_end_support(
 }
 
 /// The surface face `f` is queried on, with its domain: its own where analytic, its net where
-/// not (as [`march_rounds`] reads it). A net the face has a part of ([`own_part`]) is cut to that
-/// part, on the same parameters (row `PF9453`): a joined round that runs past a whole turn of its
-/// rim lies over itself at the corner, and the nearest point of the whole net to the side point was
-/// found on the copy a turn away, outside the box the march keeps to, so the march declined.
+/// not (as [`march_rounds`] reads it).
 pub(crate) fn queried(f: &BlendFace) -> Result<(Surface, Option<Extent2d>), CornerError> {
     Ok(if f.exact.is_some() {
         (f.surface.clone(), face_box(f))
     } else {
         let (net, d) = net_of(f)?;
-        let own = net.restrict(d).map_err(|_| CornerError::Shape)?;
-        (own, Some(d))
+        (net, Some(d))
     })
 }
 
@@ -7426,6 +7446,7 @@ mod held_tests {
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
@@ -7590,6 +7611,48 @@ mod held_tests {
             let width = scx_surface::NEAR * res.approx().mm();
             assert!(off <= up + width + 1e-12, "{off} for {up}");
         }
+    }
+
+    /// Row `PF9453`: a net cut to a part keeps its parameters and not its points, which are rounded
+    /// where they are stored. Here a flat net at `2^30` cut at 0.02, and a line inside the part: the
+    /// cut's own bound for the line is under the distance on the net the face holds. So a rib's
+    /// distance is taken on that net, and there it holds.
+    #[test]
+    fn a_line_s_distance_is_that_from_the_whole_net_not_from_a_cut_of_it() {
+        let h = 1_073_741_824.0;
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [
+            [h, 0.0, 0.0],
+            [h, 1.0, 0.0],
+            [h + 1.0, 0.0, 0.0],
+            [h + 1.0, 1.0, 0.0],
+        ];
+        let net = NurbsSurface::new(
+            line(),
+            line(),
+            Net::new(2, 2, points.to_vec()).unwrap(),
+            None,
+        );
+        let whole = Surface::Nurbs(Arc::new(net.unwrap()));
+        let part = Extent2d::from_bounds(0.02, 0.0, 1.0, 1.0).unwrap();
+        let cut = whole.restrict(part).unwrap();
+        let from = Point3::new(h + 0.04, 0.0, 0.0);
+        let curve = Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        // the net is x = h + u, so the miss is exact: h + 0.04 as stored, less h, is no rounding
+        let miss = |pc: &Curve2| {
+            (0..=64)
+                .map(|k| ((from.x - h) - pc.point(f64::from(k) / 64.0).x).abs())
+                .fold(0.0, f64::max)
+        };
+        let (on_cut, said) = held(&cut, &curve, over);
+        assert!(
+            said < miss(&on_cut),
+            "the cut's bound {said} holds on the net: {}",
+            miss(&on_cut)
+        );
+        let (on_whole, said) = held(&whole, &curve, over);
+        assert!(miss(&on_whole) <= said, "{said} under {}", miss(&on_whole));
     }
 
     /// The edge two such faces share records the larger of their distances whichever comes

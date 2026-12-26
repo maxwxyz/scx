@@ -167195,10 +167195,13 @@ was cut to its own part of the net (`own_part`), but the surface handed to the m
 point is looked for over the whole surface: at a wide enough round it was found on the copy a turn away, outside the
 box, and the mitre was refused (`blend_mitre`, `Untraced`).
 
-`queried` now cuts the net to that same part, on the same parameters. The march of two rounds (`march_rounds`), the
-side cut of a turn (`net_side_turn`) and a rib held on a net (`rib_on_net`) read it. A net no other face shares is its
-own part, so it is not cut. The mitre that widens its nets first (`net_mitre`) still reads the widened whole net; an end
-found on the wrong turn there is refused by name (`OffItsTurn`).
+The march of two rounds (`march_rounds`) now looks for its ends' feet on the net cut to that same part, on the same
+parameters (`own_net`). Only the feet: the cut can round the control points it makes, so the march corrects its ends,
+steps and measures on the net the face holds, and a side cut (`net_side_turn`) and a rib held on a net (`rib_on_net`)
+read that net too. A bound taken on the cut can be too small for the face
+(`a_line_s_distance_is_that_from_the_whole_net_not_from_a_cut_of_it`). A net no other face shares is not cut. The
+mitre that widens its nets first (`net_mitre`) still reads the widened whole net; an end found on the wrong turn there
+is refused by name (`OffItsTurn`).
 
 Case: a half torus (30, 8) with a notch of radius 0.7 in its outer rim, both rims and the notch's arc rounded, on nets:
 refused at 0.72, 0.8, 0.88 and 1.0, now Full clean with the exact body's volume

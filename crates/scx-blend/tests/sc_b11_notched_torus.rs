@@ -169,7 +169,8 @@ fn a_half_torus_rounded_on_both_rims_is_its_pappus_volume() {
 /// as one face its net runs past a whole turn of the rim and lies over itself at the notch's corner.
 /// From 0.72 up the mitre there was looked for on the copy a turn away and refused. Each size is Full
 /// clean and has the volume of the round on the torus itself, which is under the closed form with no
-/// notch by no more than the notch's own cylinder.
+/// notch by no more than the notch's own cylinder and 1 mm3, room for what the round along the notch's
+/// arc takes.
 #[test]
 fn a_notched_half_torus_s_twin_rounds_past_the_rim_s_seam() {
     let torus = with_cx(|cx| {
