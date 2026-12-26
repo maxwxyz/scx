@@ -2985,6 +2985,7 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
+    let mut halved = shared.is_empty() || plane(a) || plane(b);
     let mut creased = !plane(a)
         && !plane(b)
         && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
@@ -3897,6 +3898,19 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     &mut out.asked,
                 ) {
+                    return Ok(());
+                }
+            }
+            // Two nets on either side of a plane through their shared edges, decided from their
+            // heights over it (`band::crease::halves`): only where the bands leave an ask, and
+            // before the first, so a pair they decide pays nothing.
+            // perf: every control point of the two nets read once for such a pair, and the
+            // cells' proof only where the plane parts them.
+            if !halved {
+                halved = true;
+                if on_share(budget, &mut out.asked, |own| {
+                    band::crease::halves::halves_clean([a, b], &shared, allowed, zone, spans, own)
+                }) {
                     return Ok(());
                 }
             }

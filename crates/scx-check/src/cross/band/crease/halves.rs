@@ -1,0 +1,200 @@
+// Written for solidcorex. Apache-2.0.
+//! Two nets on either side of a plane that holds the edges they share (issue 610).
+//!
+//! A round cut off along its middle plane, against its mirror image: the two meet along a
+//! ridge, and where the ridge dies out in a point the faces close to one tangent plane and the
+//! joint runs on smooth. Beside that point no band can be proved (across the smooth joint one
+//! face's partial turns through the ridge's direction), and the search refuses the pair there.
+//! Yet each face stays on its own side of the plane, and the crease proof ([`super`]) reads only
+//! a direction and an enclosure of the heights the faces' common points can have along it.
+//!
+//! **Heights.** Let `n` be the plane's normal (any vector: a choice of method), `A` and `B` the
+//! hulls of `n . P` over the two nets' control points. The weights are positive, so `n . S(x)`
+//! lies in `A` and `n . S'(y)` in `B`, and a common point `S(x) = S'(y)` has its height in
+//! `R`, the part `A` and `B` share. Two nets on either side of the plane leave an `R` as narrow
+//! as the rounding of their control points; any other pair leaves a wide one and is not tried.
+//!
+//! **The proof** is the crease's on the one net, each cell apart from `R`, at an end, outside the
+//! face or beside an edge. Three things are read otherwise:
+//!
+//! - `h(p(t))` is enclosed on the net itself, over the box of the edge's pcurve `p`, and `e` is
+//!   the width of the hull of that and `R`: the edge's recorded accuracy says how far the image
+//!   is from the edge in space, and is far more than the image leaves the plane by.
+//! - The direction `d` is the chart's own axis across the pcurve, so that a cell in the corner
+//!   of the box is bracketed by an edge along the box's side to the last bit.
+//! - The range `T` is found by halving, not by widening about the nearest node: the ridge's
+//!   pcurve leaves its end with a speed of any size.
+//!
+//! Past either end of `T` a cell may run by the rounding of the box ("Past an end"); the argument
+//! there reads only that `l(p(ta))` and `l(p(tb))` bracket the cell but for `m`.
+
+use std::collections::BTreeMap;
+
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
+use scx_num::budget::Budget;
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Vec2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
+use scx_surface::Surface;
+
+use super::{Crease, Kept, MAX_CELLS, cells, held, image_of};
+
+/// How many even points of each shared edge the plane is read from.
+const POINTS: u32 = 8;
+
+/// How often the edge's range is halved to find the parameters that bracket a cell: past the
+/// digits of a parameter, so that the last step is a rounding wide.
+const HALVINGS: u32 = 80;
+
+/// Whether `faces`, two nets which share the edges `shared`, lie on either side of a plane
+/// through those edges and are proved to meet along them alone, within `allowed` (module doc);
+/// false for any other pair and wherever a cell is left undecided. `budget` is charged the work
+/// whether the pair is decided or not.
+pub(in crate::cross) fn halves_clean<'a>(
+    faces: [Face<'a>; 2],
+    shared: &[EdgeId],
+    allowed: f64,
+    zone: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+    budget: &mut Budget,
+) -> bool {
+    if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
+        return false;
+    }
+    let [face, other] = faces;
+    let surface = face.surface();
+    let (Surface::Nurbs(net), Surface::Nurbs(far)) = (surface, other.surface()) else {
+        return false;
+    };
+    let Some(n) = plane_of(face, shared) else {
+        return false;
+    };
+    let (Some(a), Some(b), Some(uv)) = (heights(net, n), heights(far, n), face.uv_box()) else {
+        return false;
+    };
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    if !(lo <= hi && hi - lo < allowed) {
+        return false;
+    }
+    let r = Ivl::new(lo, hi);
+    let creases: Option<Vec<Crease<'_>>> = shared
+        .iter()
+        .map(|&e| {
+            let image = image_of(face, e, zone, budget)?;
+            let (t0, t1) = image.span;
+            let p = image.pcurve.enclose_over(t0, t1);
+            let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
+            let on = surface.along(n, over)?.range.hull(r);
+            let e = (Ivl::from(on.hi) - Ivl::from(on.lo)).hi;
+            e.is_finite().then(|| Crease {
+                pcurve: image.pcurve,
+                span: image.span,
+                acc: image.acc,
+                e,
+                ends: [t0, t1].map(|t| image.curve.enclose_over(t, t)),
+                nodes: Vec::new(),
+            })
+        })
+        .collect();
+    let Some(creases) = creases else {
+        return false;
+    };
+    let kept = kept.entry(face.id()).or_insert_with(|| Kept::new(surface));
+    cells(
+        face,
+        surface,
+        &mut kept.along,
+        uv,
+        (n, r),
+        None,
+        &creases,
+        beside,
+        allowed,
+        MAX_CELLS,
+        budget,
+    )
+}
+
+/// The hull of `n . P` over the net's control points `P`; `None` where a weight is not positive.
+fn heights(net: &NurbsSurface<3>, n: Vec3) -> Option<Ivl> {
+    let positive = |w: &f64| *w > 0.0;
+    if net.weights().is_some_and(|w| !w.points().iter().all(positive)) {
+        return None;
+    }
+    let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
+    let at = |p: &[f64; 3]| x * Ivl::from(p[0]) + y * Ivl::from(p[1]) + z * Ivl::from(p[2]);
+    let all = net.points().points().iter().map(at).reduce(Ivl::hull)?;
+    all.is_finite().then_some(all)
+}
+
+/// A unit normal of the plane through points of the shared edges: one end, the point farthest
+/// from it, and the point farthest from the line through both (choices of method). `None` where
+/// the edges run along one line, which many planes hold.
+fn plane_of(face: Face<'_>, shared: &[EdgeId]) -> Option<Vec3> {
+    let mut points: Vec<Point3> = Vec::new();
+    for u in face.uses().filter(|u| shared.contains(&u.edge().id())) {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let (t0, t1) = (interval.min(), interval.max());
+        points.extend((0..=POINTS).map(|k| {
+            let s = f64::from(k) / f64::from(POINTS);
+            curve.point(t0 + (t1 - t0) * s)
+        }));
+    }
+    let farthest = |by: &dyn Fn(Point3) -> f64| {
+        points
+            .iter()
+            .copied()
+            .max_by(|&p, &q| by(p).total_cmp(&by(q)))
+    };
+    let from = *points.first()?;
+    let line = farthest(&|p| (p - from).length())? - from;
+    let n = (farthest(&|p| (p - from).cross(line).length())? - from).cross(line);
+    let len = n.length();
+    let least = f64::EPSILON.sqrt() * line.length() * line.length();
+    (len.is_finite() && len > least).then(|| n / len)
+}
+
+/// [`super::beside`] with the direction and the range of the module doc.
+fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f64) -> bool {
+    let (t0, t1) = c.span;
+    let whole = c.pcurve.enclose_over(t0, t1);
+    let across_u = whole.x.hi - whole.x.lo < whole.y.hi - whole.y.lo;
+    let (d, lo, hi) = if across_u {
+        (Vec2::new(1.0, 0.0), cell.y_min(), cell.y_max())
+    } else {
+        (Vec2::new(0.0, 1.0), cell.x_min(), cell.x_max())
+    };
+    let at = |t: f64| {
+        let p = c.pcurve.enclose_over(t, t);
+        if across_u { p.y } else { p.x }
+    };
+    let rising = at(t0).mid() <= at(t1).mid();
+    // The last parameter from the edge's low side proved at or below `lo`, and the last from its
+    // high side proved at or above `hi`; the end itself where none is.
+    let (low_end, high_end) = if rising { (t0, t1) } else { (t1, t0) };
+    let last = |from: f64, to: f64, holds: &dyn Fn(f64) -> bool| {
+        let (mut yes, mut no) = (from, to);
+        for _ in 0..HALVINGS {
+            let mid = f64::midpoint(yes, no);
+            if holds(mid) {
+                yes = mid;
+            } else {
+                no = mid;
+            }
+        }
+        yes
+    };
+    let ta = last(low_end, high_end, &|t| at(t).hi <= lo);
+    let tb = last(high_end, low_end, &|t| at(t).lo >= hi);
+    let past = (Ivl::from(at(ta).hi) - Ivl::from(lo))
+        .hi
+        .max((Ivl::from(hi) - Ivl::from(at(tb).lo)).hi)
+        .max(0.0);
+    let (ta, tb) = (ta.min(tb), ta.max(tb));
+    past.is_finite() && ta < tb && held(surface, c, cell, (ta, tb), n, (d, past), allowed)
+}

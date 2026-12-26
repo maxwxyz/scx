@@ -105,6 +105,8 @@ use scx_surface::{AlongKept, Surface, net_normal};
 
 use crate::gaps::trim_bound_charged;
 
+pub(in crate::cross) mod halves;
+
 /// The most cells one pair is cut into: past it the pair is not decided here and is asked
 /// as before. A choice of method (the cells are a proof search; a cell left is never
 /// decided by default).
@@ -457,6 +459,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
             (n, r),
             aside.as_mut(),
             &creases,
+            beside,
             allowed,
             most,
             budget,
@@ -636,7 +639,7 @@ impl<'a> Aside<'a> {
 
 /// Whether every cell of `uv` is decided (module doc, "The proof"), within `most` cells and
 /// the budget (one unit a cell). `n` and `r` are the plane's normal and heights, `aside` the
-/// plane's face where it is a plane's.
+/// plane's face where it is a plane's; `beside` decides a cell beside an edge.
 #[allow(clippy::too_many_arguments)]
 fn cells(
     face: Face<'_>,
@@ -646,6 +649,7 @@ fn cells(
     (n, r): (Vec3, Ivl),
     mut aside: Option<&mut Aside<'_>>,
     creases: &[Crease<'_>],
+    beside: impl Fn(&Surface, &Crease<'_>, Extent2d, Vec3, f64) -> bool,
     allowed: f64,
     most: usize,
     budget: &mut Budget,
