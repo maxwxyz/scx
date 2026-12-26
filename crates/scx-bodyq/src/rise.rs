@@ -683,7 +683,7 @@ fn ray_rise(
         )
         .map_err(|e| BodyqError::of_surface(e, f.id()))?;
         let mut h = 0.0_f64;
-        for hit in turns.hits(found, |uv| uv_rank(f, uv)) {
+        for hit in turns.hits(found, body.resolution(), |uv| uv_rank(f, uv)) {
             if let CurveSurfaceHit::Point { t, uv, .. } = hit
                 && t > 0.0
                 && t.is_finite()

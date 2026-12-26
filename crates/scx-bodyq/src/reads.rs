@@ -894,7 +894,7 @@ pub fn face_line_hits(
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face))?;
     let mut out = Vec::new();
-    for h in turns.hits(found, |uv| uv_rank(f, uv)) {
+    for h in turns.hits(found, body.resolution(), |uv| uv_rank(f, uv)) {
         if let CurveSurfaceHit::Point {
             t,
             uv,

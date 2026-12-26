@@ -235,7 +235,7 @@ fn cast_read(
             Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
             Err(e) => return Err(BodyqError::of_surface(e, face.id())),
         };
-        for h in turns.hits(found, |uv| uv_rank(*face, uv)) {
+        for h in turns.hits(found, body.resolution(), |uv| uv_rank(*face, uv)) {
             let hit = match h {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => {
                     let side = face.contains_uv(uv);
