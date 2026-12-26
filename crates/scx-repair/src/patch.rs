@@ -1349,20 +1349,22 @@ fn place(
         .collect();
     let four = <&[PatchSide; 4]>::try_from(patch.as_slice())
         .ok()
-        .filter(|_| plain && convex_corners(&sides) && takes_coons(&sides));
+        .filter(|_| plain && convex_corners(&sides));
     // Any other plain G0 loop (no points, no crown: both taken above) that stands as a height
-    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248); the
-    // n-sided patch below only where it does not, decided before any fill.
+    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248), and so are
+    // four convex sides a Coons patch does not suit ([`takes_coons`], row PF9354). Below, only
+    // where it does not (half a round post's side, whose Coons patch is the side itself), the
+    // Coons patch on four convex sides and the n-sided patch on others, decided before any fill.
     // Owed::PinRetry, the pin's own retry (`kernel::fill::patch_loop`): a loop that passes the height-field
     // test but whose field misses the loop at every grid (MatchShort, a steep rim), or is
-    // found no height field at a denser round (NotHeightField), takes the n-sided patch, the
+    // found no height field at a denser round (NotHeightField), takes the patch below, the
     // stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
     // 0.0`), owing Owed::PinRetry on its faces (RD88, removal PF3278). Nothing is drafted before the fill
     // refuses, so the patch starts from the same draft.
     // sampled: the route (height field or n-sided patch) is the height-field test's answer at
     // its stations (Owed::HeightFieldRoute), owed by either patch.
     let mut owed = Vec::new();
-    if plain && four.is_none() {
+    if plain && !(four.is_some() && takes_coons(&sides)) {
         owed.push(Owed::HeightFieldRoute);
         match place_matched(body, t, runs, face_sides, asked, doc, budget, stop) {
             Ok(Some(mut placed)) => {
@@ -2872,9 +2874,10 @@ fn join_in(
     })
 }
 
-/// Whether a Coons patch may fill the loop of four sides whose corners are convex
+/// Whether a Coons patch suits the loop of four sides whose corners are convex
 /// ([`convex_corners`]): it takes its shape from the sides' own derivatives, where the height
-/// field reads their points alone.
+/// field reads their points alone. Where it does not, a loop that stands as a height field is
+/// that field; one that does not, or that no grid of the field holds, is a Coons patch still.
 ///
 /// - At a corner its two partials are the two sides' tangents. Where a side runs on into the
 ///   next (a slot's half circle into its straight side) they lie on one line, and the patch
