@@ -1,0 +1,261 @@
+diff --git a/crates/scx-blend/tests/all.rs b/crates/scx-blend/tests/all.rs
+index fc248308bb..97b4c099a5 100644
+--- a/crates/scx-blend/tests/all.rs
++++ b/crates/scx-blend/tests/all.rs
+@@ -205,6 +205,7 @@ mod groove_tip;
+ mod groove_tip_sphere_twin;
+ mod groove_waist_rim_chamfer;
+ mod hair_off_end;
++mod half_tee;
+ mod half_width;
+ mod held_every_station;
+ mod hell_chamfer;
+diff --git a/crates/scx-blend/tests/half_tee.rs b/crates/scx-blend/tests/half_tee.rs
+new file mode 100644
+index 0000000000..3abb34e648
+--- /dev/null
++++ b/crates/scx-blend/tests/half_tee.rs
+@@ -0,0 +1,105 @@
++// Written for solidcorex. Apache-2.0.
++//! A round of varying radius on the open edge of two crossing cylinders, cut in half by the plane
++//! through both axes. The edge meets the end face at a right angle, so any radius that fits
++//! beside the edge ends there.
++//!
++//! The curve of such an edge is cut off at a knot, which may lie a few floats off the edge's end.
++//! The law's table of lengths had a piece of its own between the two, and the round was refused at
++//! that end with a constant radius it can have.
++
++#![allow(clippy::unwrap_used, clippy::panic)]
++
++use std::sync::Arc;
++
++use scx_blend::{BlendAsk, EdgeLaw, Size};
++use scx_boolean::BooleanOp;
++use scx_brep::{Brep, EdgeId, VertexId};
++use scx_num::vector3d::Vec3;
++use scx_surface::blend::{LawRound, Measure, Section};
++
++use crate::sc::b3::{
++    blend, block, close, edge_near, frame, full_clean, mm, op, p3, round_ask, vol, with_cx,
++};
++
++/// The half at `y > 0` of a cylinder of radius `a` along z and one of radius `b` out of it
++/// along x, joined or, as a bore, taken away.
++fn half(a: f64, b: f64, bore: bool) -> Brep {
++    let cylinder = |base, z, x, r, h| {
++        with_cx(|cx| scx_make::cylinder(&frame(base, z, x), mm(r), mm(h), cx))
++            .unwrap()
++            .body
++    };
++    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
++    let large = cylinder(p3(0.0, 0.0, -2.0 * a), z, -x, a, 4.0 * a);
++    let small = cylinder(p3(0.0, 0.0, 0.0), x, z, b, 2.5 * a);
++    let how = if bore {
++        BooleanOp::Subtract
++    } else {
++        BooleanOp::Union
++    };
++    let front = block([-10.0 * a, 0.0, -10.0 * a], [10.0 * a, 20.0 * a, 10.0 * a]);
++    op(&op(&large, &small, how), &front, BooleanOp::Intersect)
++}
++
++/// The edge between the two walls, and its end below.
++fn joint(body: &Brep, a: f64, b: f64) -> (EdgeId, VertexId) {
++    let foot = p3((a * a - b * b).sqrt(), b, 0.0);
++    let edge = edge_near(body, foot, 1e-4);
++    let ends = body.edge(edge).unwrap().ends();
++    let low = ends.map(|v| (v, body.vertex(v).unwrap().point().z));
++    let [(first, z0), (second, z1)] = low;
++    (edge, if z0 < z1 { first } else { second })
++}
++
++/// A radius from `r[0]` at `from` to `r[1]`, level at both ends.
++fn level(r: [f64; 2], round: LawRound, from: VertexId) -> Size {
++    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
++    let radii = [r[0], r[0], r[1], r[1]].map(mm);
++    let law = EdgeLaw::bspline(Measure::Radius, round, 3, &knots, &radii, from).unwrap();
++    Size::Law(Arc::new(law))
++}
++
++/// The change of volume lies between those of the two constant radii, and is the same with the
++/// law the other way round, the body its own mirror image.
++fn built(a: f64, b: f64, bore: bool, round: LawRound) {
++    let what = format!("{a} {b} {bore} {round:?}");
++    let body = half(a, b, bore);
++    let (edge, from) = joint(&body, a, b);
++    let change = |ask: BlendAsk| {
++        let out = blend(&body, &[ask]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
++        full_clean(&out, &what);
++        (vol(&out) - vol(&body)).abs()
++    };
++    let varying = |r| {
++        change(BlendAsk {
++            edges: vec![edge],
++            size: level(r, round, from),
++            section: Section::Circle,
++        })
++    };
++    let [least, most] = [0.5, 0.55].map(|r| change(round_ask(vec![edge], r)));
++    let (up, down) = (varying([0.5, 0.55]), varying([0.55, 0.5]));
++    assert!(least < up && up < most, "{what}: {least} {up} {most}");
++    close(up, down, 1e-6, &what);
++}
++
++#[test]
++fn half_tees() {
++    for (a, b) in [
++        (10.0, 3.0),
++        (10.0, 6.0),
++        (12.0, 3.6),
++        (20.0, 6.0),
++        (20.0, 6.1),
++    ] {
++        built(a, b, false, LawRound::RollingBall);
++    }
++    built(10.0, 3.0, false, LawRound::CrossSection);
++}
++
++#[test]
++fn half_bores() {
++    for (a, b) in [(10.0, 3.0), (20.0, 6.0)] {
++        built(a, b, true, LawRound::RollingBall);
++    }
++}
+diff --git a/crates/scx-surface/src/blend/arc_length.rs b/crates/scx-surface/src/blend/arc_length.rs
+index 74a45c4eb9..3359aadd70 100644
+--- a/crates/scx-surface/src/blend/arc_length.rs
++++ b/crates/scx-surface/src/blend/arc_length.rs
+@@ -176,6 +176,16 @@ impl Source<'_> {
+         })
+     }
+ 
++    /// The node at an end of the edge, its slopes those beside the knots it stands for.
++    fn node_over(&self, end: &EdgeEnd) -> Option<Node> {
++        Some(Node {
++            t: end.at,
++            s: 0.0,
++            below: self.slopes(end.from, Approach::Below)?,
++            above: self.slopes(end.to, Approach::Above)?,
++        })
++    }
++
+     /// The arc length from `a` to `b` (Gauss-Legendre); `None` where an evaluation fails.
+     fn length(&self, a: f64, b: f64) -> Option<f64> {
+         let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
+@@ -260,17 +270,23 @@ impl ArcLengthMap {
+         let (a, b) = (t0 - reach, t1 + reach);
+         // the breakpoints: the table's ends, the edge's ends and every knot between, however
+         // near another (the pin merges knots a rounding apart; a span that short may hold any
+-        // share of the length)
++        // share of the length), but for the knots that are an end of the edge ([`EdgeEnd`])
+         let knots = match curve {
+             Curve::Nurbs(n) => n.knots(),
+             _ => &[],
+         };
++        let ends = [t0, t1].map(|t| EdgeEnd::read(curve, t, knots));
++        let own = |t: f64| ends.iter().any(|e| e.from <= t && t <= e.to);
+         let mut cuts: Vec<f64> = [a, t0, t1, b]
+             .into_iter()
+-            .chain(knots.iter().copied().filter(|&t| t > a && t < b))
++            .chain(knots.iter().copied().filter(|&t| t > a && t < b && !own(t)))
+             .collect();
+         cuts.sort_by(f64::total_cmp);
+         cuts.dedup();
++        let node = |t: f64| match ends.iter().find(|e| e.at == t) {
++            Some(e) => source.node_over(e),
++            None => source.node(t),
++        };
+         // the nodes on the edge itself must all evaluate; past its ends the table starts after
+         // the last node before it that does not, and stops at the first past it
+         let mut nodes: Vec<Node> = Vec::new();
+@@ -282,7 +298,7 @@ impl ArcLengthMap {
+             let pieces = if narrow(lo, hi) { 1 } else { PIECES_PER_SPAN };
+             for i in 0..pieces {
+                 let t = lo + (hi - lo) * (i as f64) / (pieces as f64);
+-                match source.node(t) {
++                match node(t) {
+                     Some(n) => nodes.push(n),
+                     None if t < t0 => nodes.clear(),
+                     None if t <= t1 => return Ok(Err(Unmapped::NoSpeed)),
+@@ -290,7 +306,7 @@ impl ArcLengthMap {
+                 }
+             }
+             if hi == b {
+-                match source.node(b) {
++                match node(b) {
+                     Some(n) => nodes.push(n),
+                     None if b <= t1 => return Ok(Err(Unmapped::NoSpeed)),
+                     None => {}
+@@ -840,6 +856,39 @@ fn narrow(a: f64, b: f64) -> bool {
+     b - a < LEAST_PIECE_ULPS * f64::EPSILON * a.abs().max(b.abs())
+ }
+ 
++/// An end of the edge, and the curve's knots from `from` to `to` about it that are that end: each
++/// [`narrow`]ly beside it, with a length up to it proved within [`TABLE_FIT`], what the table is
++/// held to anyway. An edge cut off at a knot has the knot a rounding off its end, and a piece of
++/// the table from the one to the other would have derivatives past any bound: its width is a few
++/// floats, and the rounding of its lengths is divided by that width once an order.
++#[derive(Debug, Clone, Copy)]
++struct EdgeEnd {
++    at: f64,
++    from: f64,
++    to: f64,
++}
++
++impl EdgeEnd {
++    fn read(curve: &Curve, at: f64, knots: &[f64]) -> Self {
++        let mut end = Self {
++            at,
++            from: at,
++            to: at,
++        };
++        for &t in knots {
++            let (a, b) = (t.min(at), t.max(at));
++            if !(a < b && narrow(a, b)) {
++                continue;
++            }
++            let [d] = curve.enclose_derivs_continued::<1>(Ivl::new(a, b)).d;
++            if (d.dot(d).sqrt() * (Ivl::from(b) - Ivl::from(a))).hi <= TABLE_FIT {
++                (end.from, end.to) = (end.from.min(a), end.to.max(b));
++            }
++        }
++        end
++    }
++}
++
+ /// Whether the curve's speed is proved constant over every piece between the breaks `cuts`, to
+ /// [`CONSTANT_SPEED`] of it: its enclosures over all of them lie that near together. `pay` is
+ /// called before each.
+diff --git a/crates/scx-surface/src/blend/arc_length/tests.rs b/crates/scx-surface/src/blend/arc_length/tests.rs
+index 7742179098..b0c3639069 100644
+--- a/crates/scx-surface/src/blend/arc_length/tests.rs
++++ b/crates/scx-surface/src/blend/arc_length/tests.rs
+@@ -457,6 +457,28 @@ fn a_span_of_hardly_any_parameter_counts_by_its_length() {
+     }
+ }
+ 
++/// An edge cut off at a knot whose ends lie a few floats off it, on either side: the knot is the
++/// edge's end, and the map has no piece from the one to the other, whose derivatives would be past
++/// any bound. The slopes are those of the quarters on both sides.
++#[test]
++fn a_knot_a_rounding_off_an_end_of_the_edge_is_that_end() {
++    let c = half_circle();
++    let whole = ArcLengthMap::for_edge(&c, [0.0, 0.5], LAW_RUN_ON).unwrap();
++    for off in [-6.0, -4.0, 0.0, 4.0, 6.0].map(|k| k * f64::EPSILON) {
++        let end = 0.5 + off;
++        for interval in [[0.0, end], [end, 1.0]] {
++            let map = ArcLengthMap::for_edge(&c, interval, LAW_RUN_ON).unwrap();
++            let nodes: Vec<f64> = map.node_parameters().collect();
++            assert!(nodes.contains(&end), "{off:e}");
++            assert!(nodes.windows(2).all(|w| w[1] - w[0] > 1e-6), "{off:e}");
++        }
++        let map = ArcLengthMap::for_edge(&c, [0.0, end], LAW_RUN_ON).unwrap();
++        for t in [0.1, 0.25, 0.4, 0.6] {
++            assert!((map.map(t) - whole.map(t)).abs() < 1e-11, "{off:e} {t}");
++        }
++    }
++}
++
+ /// A span of a few floats over which the speed changes by more than the table holds has no
+ /// place to read it at: no map, and named so.
+ #[test]
