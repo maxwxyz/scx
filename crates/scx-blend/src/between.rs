@@ -522,12 +522,21 @@ fn fill_as_asked(
     let mut made = Vec::with_capacity(2);
     for ((ball, ask), face) in balls.iter().zip(asked).zip(faces) {
         let [foot_a, foot_b] = ball.feet;
-        let between = [
+        let mut between = [
             wall_a.face_at(&read_a, &strip_a, (foot_a, reach.lower.height), zone),
             wall_b.face_at(&read_b, &strip_b, (foot_b, reach.lower.height), zone),
         ];
-        let blend =
-            definition(body, &seat, ball, between, heights, cx).ok_or(BetweenError::Definition)?;
+        let lost = BetweenError::Definition;
+        let mut blend = definition(body, &seat, ball, between, heights, cx).ok_or(lost)?;
+        // the ask's own side A first
+        let first = gap.first().map_or(ask, |g| g.0);
+        if asks
+            .get(ask)
+            .is_some_and(|a| taper::turned(&a.sides, asks, first))
+        {
+            between.reverse();
+            blend = taper::swapped(&blend).ok_or(BetweenError::Definition)?;
+        }
         made.push(MadeBetween {
             face,
             between,
