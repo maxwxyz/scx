@@ -136,13 +136,14 @@ pub(super) const WIDENINGS: u32 = 10;
 pub(super) const NODES: usize = 64;
 
 /// One shared edge as the NURBS face reads it: its pcurve over the edge's parameters, the
-/// face's accuracy on it, the bound `e` on how far its heights lie from the plane's, the
-/// enclosures of the edge's two ends, and the pcurve's even nodes.
+/// face's accuracy on it, an enclosure of what a common point's height can differ from the
+/// pcurve's by (`e` either way against a plane), the enclosures of the edge's two ends, and the
+/// pcurve's even nodes.
 struct Crease<'a> {
     pcurve: &'a Curve2,
     span: (f64, f64),
     acc: f64,
-    e: f64,
+    rise: Ivl,
     ends: [Point3<Ivl>; 2],
     nodes: Vec<(f64, Point2)>,
 }
@@ -457,7 +458,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
             along,
             uv,
             (n, r),
-            aside.as_mut(),
+            |image| aside.as_mut().is_some_and(|a| a.misses(image)),
             &creases,
             beside,
             allowed,
@@ -518,7 +519,7 @@ fn crease<'a>(
         pcurve,
         span,
         acc,
-        e,
+        rise: Ivl::new(-e, e),
         ends,
         nodes: nodes_of(pcurve, span),
     })
@@ -647,7 +648,7 @@ fn cells(
     kept: &mut AlongKept<'_>,
     uv: Extent2d,
     (n, r): (Vec3, Ivl),
-    mut aside: Option<&mut Aside<'_>>,
+    mut aside: impl FnMut(&[Ivl; 3]) -> bool,
     creases: &[Crease<'_>],
     beside: impl Fn(&Surface, &Crease<'_>, Extent2d, Vec3, f64) -> bool,
     allowed: f64,
@@ -677,7 +678,7 @@ fn cells(
             Ivl::new(image.y_min(), image.y_max()),
             Ivl::new(image.z_min(), image.z_max()),
         ];
-        if aside.as_mut().is_some_and(|a| a.misses(&image)) {
+        if aside(&image) {
             continue;
         }
         // At an end: every point of the cell within the allowance of a boundary point.
@@ -816,13 +817,18 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         } else {
             continue;
         };
-        return held(surface, c, cell, (ta, tb), n, (d, past), allowed);
+        let e = |_, beyond: Option<Ivl>| {
+            let e = Ivl::from(c.rise.hi);
+            beyond.map_or(e, |b| e + b)
+        };
+        return held(surface, c, cell, (ta, tb), n, (d, past), e, allowed);
     }
     false
 }
 
 /// The bound of "Beside the edge" over the range `(ta, tb)` that brackets `cell` along `d`, but
-/// for `past` ("Past an end"): whether it is within `allowed`.
+/// for `past` ("Past an end"): whether it is within `allowed`. `rise` bounds `|s (n . J d)|` from
+/// the climb `n . J d` over the hull and what the way past an end adds to it, where there is one.
 fn held(
     surface: &Surface,
     c: &Crease<'_>,
@@ -830,6 +836,7 @@ fn held(
     (ta, tb): (f64, f64),
     n: Vec3,
     (d, past): (Vec2, f64),
+    rise: impl Fn(Ivl, Option<Ivl>) -> Ivl,
     allowed: f64,
 ) -> bool {
     let q = c.pcurve.enclose_over(ta, tb);
@@ -866,11 +873,11 @@ fn held(
         let (e, aside) = if past > 0.0 {
             let (jw, past) = (along(wu, wv), Ivl::from(past));
             (
-                Ivl::from(c.e) + past * Ivl::from(height(jw).mag()),
+                rise(climb, Some(past * Ivl::from(height(jw).mag()))),
                 past * Ivl::from(length(jw)),
             )
         } else {
-            (Ivl::from(c.e), Ivl::from(0.0))
+            (rise(climb, None), Ivl::from(0.0))
         };
         Some(
             ((e * Ivl::from(len)).div_ulp(Ivl::from(g)) + aside)

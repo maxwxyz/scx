@@ -14,23 +14,32 @@
 //! hulls of `n . P` over the two nets' control points. The weights are positive, so `n . S(x)`
 //! lies in `A` and `n . S'(y)` in `B`, and a common point `S(x) = S'(y)` has its height in
 //! `R`, the part `A` and `B` share. Two nets on either side of the plane leave an `R` as narrow
-//! as the rounding of their control points; any other pair leaves a wide one and is not tried.
+//! as the rounding of their control points. Where the one runs past the plane farther on (a part
+//! of its net outside its face), `R` still ends at the plane on the other's side.
 //!
 //! **The proof** is the crease's on the one net, each cell apart from `R`, at an end, outside the
-//! face or beside an edge. Three things are read otherwise:
+//! face or beside an edge. Five things are read otherwise:
 //!
+//! - **Aside** is a cell whose image is clear of the hull of the other net's control points, by a
+//!   plane between the two ([`clear_of`]): where the shared edge is a part of a side of the net,
+//!   the side runs on in the plane, and there no height tells the cells from the other face.
 //! - `h(p(t))` is enclosed on the net itself, over the box of the edge's pcurve `p` (along a side
-//!   of the net from the control points of that side, [`beside_a_side`]), and `e` is the width of
-//!   the hull of that and `R`: the edge's recorded accuracy says how far the image is from the
-//!   edge in space, and is far more than the image leaves the plane by.
+//!   of the net from the control points of that side, [`beside_a_side`]): the edge's recorded
+//!   accuracy says how far the image is from the edge in space, and is far more than the image
+//!   leaves the plane by.
+//! - What bounds `s (n . J d)`, the crease's `e`. For a common point `x = p(t) + s d` it is
+//!   `h(x) - h(p(t))` and lies in `R - h(p)`; and `s` lies in the cell's box less the pcurve's
+//!   along `d`, so it lies in that times the climb. `e` is the most in both. Along a side of the
+//!   net `s` has one sign: where the heights fall away from the plane into the net, `e` is a
+//!   rounding, however far past the plane `R` reaches.
 //! - The direction `d` is the chart's own axis across the pcurve, so that a cell in the corner
 //!   of the box is bracketed by an edge along the box's side to the last bit.
 //! - The range `T` is found by halving, not by widening about the nearest node: the ridge's
 //!   pcurve leaves its end with a speed of any size.
 //!
-//! Either net may take the cells, and the second is tried where the first leaves one undecided:
-//! where the shared edge is a part of a side of the one, the side runs on in the plane, and there
-//! no height tells the cells from the other face.
+//! Either net may take the cells, and the second is tried where the first leaves one undecided. A
+//! net that `R` reaches into by the allowance or more both ways from an edge is not tried: no cell
+//! beside that edge would be decided.
 //!
 //! Past either end of `T` a cell may run by the rounding of the box ("Past an end"); the argument
 //! there reads only that `l(p(ta))` and `l(p(tb))` bracket the cell but for `m`.
@@ -50,6 +59,9 @@ use super::{Crease, Kept, MAX_CELLS, cells, held, image_of, net_of};
 
 /// How many even points of each shared edge the plane is read from.
 const POINTS: u32 = 8;
+
+/// The most steps toward the other net's hull before a cell is left as not aside.
+const STEPS: u32 = 16;
 
 /// How often the edge's range is halved to find the parameters that bracket a cell: past the
 /// digits of a parameter, so that the last step is a rounding wide.
@@ -94,7 +106,7 @@ fn clean_on<'a>(
         return false;
     };
     let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if !(lo <= hi && hi - lo < allowed) {
+    if lo.is_nan() || hi.is_nan() || lo > hi {
         return false;
     }
     let r = Ivl::new(lo, hi);
@@ -119,13 +131,13 @@ fn clean_on<'a>(
             let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
             let on = surface.along(n, over)?;
             let on = beside_a_side(net, n, over, [on.du, on.dv]).unwrap_or(on.range);
-            let on = on.hull(r);
-            let e = (Ivl::from(on.hi) - Ivl::from(on.lo)).hi;
-            e.is_finite().then(|| Crease {
+            let rise = r - on;
+            // Past the allowance both ways, no cell beside the edge is decided.
+            (rise.is_finite() && (-rise.lo).min(rise.hi) < allowed).then(|| Crease {
                 pcurve: image.pcurve,
                 span: image.span,
                 acc: image.acc,
-                e,
+                rise,
                 ends: [t0, t1].map(|t| image.curve.enclose_over(t, t)),
                 nodes: Vec::new(),
             })
@@ -141,7 +153,7 @@ fn clean_on<'a>(
             along,
             uv,
             (n, r),
-            None,
+            |image| clear_of(far, image),
             &creases,
             beside,
             allowed,
@@ -155,6 +167,44 @@ fn clean_on<'a>(
         let kept = kept.entry(face.id());
         decide(&mut kept.or_insert_with(|| Kept::new(face.surface())).along)
     }
+}
+
+/// Whether the box `image` is proved clear of the hull of the net's control points, which holds the
+/// net (its weights are positive, [`heights`]): some direction reads every control point below the
+/// whole box. The direction is the one from the hull's point nearest the box's middle, found by
+/// Gilbert's steps (E. G. Gilbert, *SIAM J. Control* 4 (1966): the farthest control point along
+/// the direction, then the nearest point of the segment to it). A choice of method, the proof
+/// reads any direction; a box left unproved is only not aside.
+fn clear_of(net: &NurbsSurface<3>, image: &[Ivl; 3]) -> bool {
+    let points = net.points().points();
+    let mid = Point3::from(image.map(Ivl::mid));
+    let Some(mut near) = points.first().copied().map(Point3::from) else {
+        return false;
+    };
+    for _ in 0..STEPS {
+        let a = mid - near;
+        let over = |p: [Ivl; 3]| {
+            let [x, y, z] = p;
+            Ivl::from(a.x) * x + Ivl::from(a.y) * y + Ivl::from(a.z) * z
+        };
+        let Some((most, far)) = points
+            .iter()
+            .map(|&p| (over(p.map(Ivl::from)).hi, Point3::from(p)))
+            .max_by(|p, q| p.0.total_cmp(&q.0))
+        else {
+            return false;
+        };
+        if most < over(*image).lo {
+            return true;
+        }
+        let step = far - near;
+        let along = a.dot(step) / step.dot(step);
+        if along.is_nan() || along <= 0.0 {
+            return false;
+        }
+        near = near + step * along.min(1.0);
+    }
+    false
 }
 
 /// The hull of `n . P` over the net's control points `P`; `None` where a weight is not positive.
@@ -252,15 +302,19 @@ fn plane_of(face: Face<'_>, shared: &[EdgeId]) -> Option<Vec3> {
     (len.is_finite() && len > least).then(|| n / len)
 }
 
-/// [`super::beside`] with the direction and the range of the module doc.
+/// [`super::beside`] with the direction, the range and the rise of the module doc.
 fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f64) -> bool {
     let (t0, t1) = c.span;
     let whole = c.pcurve.enclose_over(t0, t1);
     let across_u = whole.x.hi - whole.x.lo < whole.y.hi - whole.y.lo;
-    let (d, lo, hi) = if across_u {
-        (Vec2::new(1.0, 0.0), cell.y_min(), cell.y_max())
+    let [u, v] = [
+        Ivl::new(cell.x_min(), cell.x_max()),
+        Ivl::new(cell.y_min(), cell.y_max()),
+    ];
+    let (d, Ivl { lo, hi }) = if across_u {
+        (Vec2::new(1.0, 0.0), v)
     } else {
-        (Vec2::new(0.0, 1.0), cell.x_min(), cell.x_max())
+        (Vec2::new(0.0, 1.0), u)
     };
     let at = |t: f64| {
         let p = c.pcurve.enclose_over(t, t);
@@ -289,5 +343,17 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         .max((Ivl::from(hi) - Ivl::from(at(tb).lo)).hi)
         .max(0.0);
     let (ta, tb) = (ta.min(tb), ta.max(tb));
-    past.is_finite() && ta < tb && held(surface, c, cell, (ta, tb), n, (d, past), allowed)
+    if !past.is_finite() || ta >= tb {
+        return false;
+    }
+    let p = c.pcurve.enclose_over(ta, tb);
+    let s = if across_u { u - p.x } else { v - p.y };
+    let rise = |climb: Ivl, beyond: Option<Ivl>| {
+        let room = beyond.map_or(c.rise, |b| c.rise + Ivl::new(-b.hi, b.hi));
+        let by = s * climb;
+        // None of the heights left: no common point is in the cell.
+        let (lo, hi) = (room.lo.max(by.lo), room.hi.min(by.hi));
+        Ivl::from(if lo > hi { 0.0 } else { lo.abs().max(hi.abs()) })
+    };
+    held(surface, c, cell, (ta, tb), n, (d, past), rise, allowed)
 }
