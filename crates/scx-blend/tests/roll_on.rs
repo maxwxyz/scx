@@ -879,7 +879,7 @@ pub(crate) fn held_spans_past_their_bound(
 ) -> (usize, Vec<String>) {
     let (tol, stop) = (mm(0.5 * body.resolution().approx().mm()), Stop::new());
     let budget = &mut Budget::new(1_000_000_000);
-    let plan = scx_blend::plan_under(body, ask, tol, budget, &stop, proofs).unwrap();
+    let plan = scx_blend::plan_under(body, ask, tol, budget, &stop, proofs.into()).unwrap();
     let runs = (plan.chains().iter())
         .filter_map(|c| c.trace())
         .flat_map(scx_blend::Trace::runs)

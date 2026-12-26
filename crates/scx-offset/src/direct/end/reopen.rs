@@ -268,7 +268,7 @@ pub(super) fn part(
     let full = restore(body, &plan, &bar, budget.used(), cx)
         .ok_or_else(|| super::super::topology(&[id]))?;
     let with = [plan.bottom, plan.top].map(|(f, p)| (f, Surface::Plane(*p)));
-    let moved = super::super::stage(
+    let mut moved = super::super::stage(
         cx,
         &mut budget,
         |cx| {
@@ -278,7 +278,7 @@ pub(super) fn part(
         },
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&moved.body, cx))?;
+    cx.metered(&mut budget, |cx| crate::join::gate_moved(&mut moved.body, cx))?;
     let mut done = full.then(moved);
     // The replacement read both ends against the stand-in cylinder's. An end
     // asked onto the plane it has is read against the body given.
