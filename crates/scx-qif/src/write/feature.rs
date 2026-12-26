@@ -57,6 +57,11 @@ impl From<QifError> for Fault {
 /// this the same direction.
 const SAME: f64 = 1e-6;
 
+/// What the few roundings of a difference, a product of two vectors and a sum can come to, for
+/// each mm of what goes into them (under five halves of `EPSILON`). Places are compared by their
+/// differences, never by sums in the part's coordinates: those round by where the part stands.
+const ROUNDING: f64 = 8.0 * f64::EPSILON;
+
 /// The shape and place of one item.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Form {
@@ -108,8 +113,10 @@ pub(super) struct Flat {
 }
 
 impl Flat {
+    /// How far `p` is from the plane at most.
     fn off(&self, p: V3) -> f64 {
-        dot(minus(p, self.at), self.normal).abs()
+        let d = minus(p, self.at);
+        dot(d, self.normal).abs() + ROUNDING * distance(d, [0.0; 3])
     }
 
     /// Whether each curve is in the plane of the other as far as it goes, not at its centre alone.
@@ -152,23 +159,21 @@ impl Round {
         self.alike(o) && distance(self.at, o.at) < SAME && reach * lean(self.axis, o.axis) < SAME
     }
 
-    /// How far `p` is from the axis.
-    fn off(&self, p: V3) -> f64 {
-        let d = minus(p, self.at);
-        distance(d, along([0.0; 3], self.axis, dot(d, self.axis)))
-    }
-
-    /// The two ends of the axis of a surface `length` long.
-    fn ends(&self, length: f64) -> [V3; 2] {
-        [self.at, along(self.at, self.axis, length)]
+    /// How far the axis of `o` is from this one at most, over the whole `length` of `o`: at its
+    /// two ends, each from the difference of the two places and the step along `o`.
+    fn off(&self, o: &Self, length: f64) -> f64 {
+        let d = minus(o.at, self.at);
+        let (start, step) = (cross(d, self.axis), cross(o.axis, self.axis));
+        let rounding = ROUNDING * (distance(d, [0.0; 3]) + length.abs());
+        let end = distance(along(start, step, length), [0.0; 3]);
+        distance(start, [0.0; 3]).max(end) + rounding
     }
 
     /// Whether the axis of each runs along that of the other over the whole of both. That the
-    /// directions agree is not enough: far away they lead to different places.
+    /// directions agree is not enough: far away they lead to different places. Not where rounding
+    /// leaves it open.
     fn coaxial(&self, length: f64, o: &Self, other: f64) -> bool {
-        along_same(self.axis, o.axis)
-            && o.ends(other).iter().all(|p| self.off(*p) < SAME)
-            && self.ends(length).iter().all(|p| o.off(*p) < SAME)
+        along_same(self.axis, o.axis) && self.off(o, other) < SAME && o.off(self, length) < SAME
     }
 
     /// A number that surfaces which are the same nearly share, and others seldom do: how far
@@ -889,9 +894,9 @@ pub(super) fn plane_of(forms: &[Form]) -> Option<V3> {
 }
 
 /// The sine of the angle between the lines two unit vectors run along: how far apart they get for
-/// each mm.
+/// each mm at most.
 fn lean(a: V3, b: V3) -> f64 {
-    distance(cross(a, b), [0.0; 3])
+    distance(cross(a, b), [0.0; 3]) + ROUNDING
 }
 
 /// The order of two lists of numbers, by the first that differs.
@@ -938,10 +943,11 @@ pub(super) fn direction(from: &[Form], to: &[Form]) -> Option<V3> {
     };
     let (a, b) = (axis(from)?, axis(to)?);
     // As far apart at one end of all of them as at the other.
-    let ends = both().filter_map(round).flat_map(|(r, l)| r.ends(l));
-    let [low, high] = ends
-        .map(|p| dot(minus(p, a.at), a.axis))
-        .fold([0.0_f64; 2], |[low, high], h| [low.min(h), high.max(h)]);
+    let ends = both().filter_map(round).flat_map(|(r, l)| {
+        let from = dot(minus(r.at, a.at), a.axis);
+        [from, from + l * dot(r.axis, a.axis)]
+    });
+    let [low, high] = ends.fold([0.0_f64; 2], |[low, high], h| [low.min(h), high.max(h)]);
     if !along_same(a.axis, b.axis) || (high - low) * lean(a.axis, b.axis) >= SAME {
         return None;
     }
@@ -1172,6 +1178,40 @@ mod tests {
             let ways = [[a, b], [b, a]].map(|of| direction(&of, &[pin]));
             assert_eq!(ways[0], ways[1]);
             assert_eq!(ways[0].is_some(), one, "{x}");
+        }
+    }
+
+    /// Whether two holes are one does not hang on where the part stands: the second leaves the
+    /// first's axis by 1.001e-6 at its far end, which a sum with 50,331,648 rounds to less than
+    /// 1e-6. The same without the lean is one hole at both places.
+    #[test]
+    fn a_part_far_from_the_origin_has_the_same_holes() {
+        let hole = |at: V3, x: f64, length: f64| Form::Cylinder {
+            round: Round {
+                at,
+                axis: [x, 0.0, (1.0 - x * x).sqrt()],
+                from: [0.0, 1.0, 0.0],
+                diameter: 2.0,
+                side: "INTERNAL",
+                turn: None,
+            },
+            length,
+        };
+        for h in [0.0, 1.5 * f64::from(1 << 25)] {
+            for (x, one) in [(5.005e-7, false), (0.0, true)] {
+                let (a, b) = (hole([h, 0.0, 0.0], 0.0, 0.2), hole([h, 0.0, 0.5], x, 2.0));
+                assert_eq!((a.joins(&b), b.joins(&a)), (one, one), "{h} {x}");
+                let pin = hole([h + 8.0, 0.0, 0.0], 0.0, 0.2);
+                for both in [[a, b], [b, a]] {
+                    assert_eq!(pieces(&both).len(), if one { 1 } else { 2 }, "{h} {x}");
+                    let way = one.then_some([1.0, 0.0, 0.0]);
+                    assert_eq!(direction(&both, &[pin]), way, "{h} {x}");
+                }
+                // Beside each other, 1.25e-6 nearer at one end than at the other.
+                let beside = hole([h + 8.0, 0.0, 0.5], x, 2.0);
+                assert_eq!(direction(&[a], &[beside]).is_some(), one, "{h} {x}");
+                assert_eq!(direction(&[beside], &[a]).is_some(), one, "{h} {x}");
+            }
         }
     }
 
