@@ -1350,6 +1350,92 @@ mod tests {
     }
 
     #[test]
+    fn no_point_of_an_ellipse_arc_is_nearer_than_its_foot() {
+        // The foot is a point of the arc, so its distance can only be too large. Sampling the
+        // arc and closing in on the best sample shows whether it is. The queries stand on the
+        // evolute (where the second minimum appears), either side of it, on the axes, at the
+        // centre and off the plane; the arcs are short ones about the foot across the major
+        // axis, long ones that leave out only the nearest foot, and plain ones on the seam.
+        let away = Frame::new(
+            Point3::new(40_000., -30_000., 20_000.),
+            Vec3::new(1., 2., 2.),
+            Vec3::new(2., -1., 0.),
+        )
+        .unwrap();
+        let sizes = [
+            (75., 15.),
+            (15., 75.),
+            (75., 75. * (1. - 1e-9)),
+            (75. * (1. - 1e-5), 75.),
+            (100., 1e-3),
+            (0.02, 0.01),
+        ];
+        let mut second = 0;
+        for (frame, sense) in [
+            (Frame::WORLD, Sense::Forward),
+            (Frame::WORLD, Sense::Reversed),
+            (away, Sense::Forward),
+            (away, Sense::Reversed),
+        ] {
+            for (a, b) in sizes {
+                let e = Ellipse::new(frame, Length::from_mm(a), Length::from_mm(b), sense).unwrap();
+                let curve = Curve::Ellipse(e);
+                let room = 1e-12 * (a.max(b) + frame.origin().to_vec().length());
+                let d = (a - b) * (a + b);
+                for turn in 0..16 {
+                    let (sn, cs) = sin_cos(f64::from(turn) * TWO_PI / 16.);
+                    for by in [0., 1e-9, 0.3, 0.999, 1., 1.001, 1.5] {
+                        let [x, y] = [d / a * cs * cs * cs * by, d / b * sn * sn * sn * by];
+                        let p = frame.origin()
+                            + frame.x().as_vec() * x
+                            + frame.y().as_vec() * y
+                            + frame.z().as_vec() * (0.1 * b);
+                        let whole = e.invert(p, None).foot().at;
+                        // the angle of the foot across the major axis, near enough to aim at
+                        let across = if a > b { -whole } else { PI - whole };
+                        for (lo, hi) in [
+                            (across - 0.05, across + 0.05),
+                            (across - 1e-4, across + 1e-4),
+                            (across, across + 0.7),
+                            (whole + 1e-3, whole + TWO_PI - 1e-3),
+                            (whole + 0.4, whole + PI + 0.6),
+                            (-0.3, 0.3),
+                            (PI - 1.1, PI + 2.4),
+                        ] {
+                            let over = Extent1d::new(lo, hi).unwrap();
+                            let inv = e.invert(p, Some(&over));
+                            let f = curve.foot_within(&over, p, inv);
+                            assert!(over.contains_value(f.at, 1e-12), "{f:?} {over:?}");
+                            let far = |t: f64| e.point(t.clamp(lo, hi)).distance(p);
+                            let step = (hi - lo) / 256.;
+                            let best = (0..=256)
+                                .map(|i| lo + f64::from(i) * step)
+                                .min_by(|s, t| far(*s).total_cmp(&far(*t)))
+                                .unwrap();
+                            let (mut l, mut h) = (best - step, best + step);
+                            for _ in 0..80 {
+                                let third = (h - l) / 3.;
+                                if far(l + third) < far(h - third) {
+                                    h -= third;
+                                } else {
+                                    l += third;
+                                }
+                            }
+                            let least = far(best).min(far(0.5 * (l + h)));
+                            assert!(
+                                f.distance <= least + room + 1e-15 * least,
+                                "{f:?} {least} {a} {b} {x} {y} {over:?}"
+                            );
+                            second += u32::from(!inv.is_inside() && lo < f.at && f.at < hi);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(second > 500, "{second}");
+    }
+
+    #[test]
     fn an_ellipse_foot_is_the_certified_nearest() {
         let mut rng = Rng::new(45);
         let mut checked = (0, 0);
