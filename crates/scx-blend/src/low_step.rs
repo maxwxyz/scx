@@ -30,11 +30,12 @@
 //! pick meets them at an angle (a boss's loops with its uprights) is answered as without the law
 //! ([`cornered`]): the corner is made of all its rounds at once, and a turn holds only some.
 //!
-//! **With geometry promotion off** no net is read as the plane it is, nor a net's edge as a line:
-//! a step with one is answered as without the law ([`read_as_other`]).
+//! **With geometry promotion off** no step is found from a net that is a plane, nor from a net's
+//! edge that is a line: such a step is answered as without the law ([`read_as_other`]).
 //!
 //! **Built** in two turns ([`Steps::turns`]): every other pick, then the feet with the concave
-//! picks that run on from them, each turn with the turn rules of its own picks ([`rules_on`]). Nothing is tried a second way: a turn's refusal is the answer.
+//! picks that run on from them, each turn with the turn rules of its own picks ([`rules_on`]).
+//! Nothing is tried a second way: a turn's refusal is the answer.
 
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
@@ -51,7 +52,7 @@ use scx_surface::blend::Section;
 
 use crate::carry_on::concave_edge;
 use crate::flat_corner::{line, two_faces};
-use crate::insert::{ends_now, pieces_of, reported};
+use crate::insert::{pieces_of, reported};
 use crate::keep_features::carry_made;
 use crate::{BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, MadeFace, Size};
 
@@ -354,7 +355,7 @@ fn steps_of(
             let Some(riser) = a.faces.into_iter().find(|f| b.faces.contains(f)) else {
                 continue;
             };
-            // before a line or a plane is read of either
+            // `Pick::read` may have read a line of either already; no step is found from it
             if !cx.promotes()
                 && a.faces
                     .iter()
@@ -440,21 +441,30 @@ fn read_as_other(body: &Brep, face: FaceId) -> bool {
 }
 
 /// The turn rules `opts` asks of the picks `of` pairs with the edges of `at` they are now, each on
-/// every such edge. A rule of one end holds at the end of `at` nearest it.
+/// every such edge. A rule of one end holds at the end of those edges nearest it. A rule of an edge
+/// that is no pick of `of` is another turn's.
 fn rules_on(body: &Brep, at: &Brep, of: &[(EdgeId, EdgeId)], opts: &BlendOptions) -> Vec<EdgeTurn> {
     let mut rules = Vec::new();
     for t in &opts.edge_turns {
-        if let Some(v) = t.vertex {
-            let ends = ends_now(body, &[(t.edge, v)], of, at);
-            rules.extend(ends.into_iter().map(|(edge, v)| EdgeTurn {
-                edge,
-                vertex: Some(v),
-                ..*t
-            }));
-        } else {
-            let now = of.iter().filter(|(_, asked)| *asked == t.edge);
-            rules.extend(now.map(|&(edge, _)| EdgeTurn { edge, ..*t }));
-        }
+        let now = of.iter().filter(|(_, asked)| *asked == t.edge);
+        let now = now.map(|&(edge, _)| edge);
+        let Some(v) = t.vertex else {
+            rules.extend(now.map(|edge| EdgeTurn { edge, ..*t }));
+            continue;
+        };
+        let Some(was) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            continue;
+        };
+        let ends = now
+            .filter_map(|e| at.edge(e))
+            .flat_map(|e| [(e.id(), e.start()), (e.id(), e.end())]);
+        let far = |p: Point3| (p - was).length();
+        let nearest = ends.min_by(|(_, a), (_, b)| far(a.point()).total_cmp(&far(b.point())));
+        rules.extend(nearest.map(|(edge, v)| EdgeTurn {
+            edge,
+            vertex: Some(v.id()),
+            ..*t
+        }));
     }
     rules
 }
@@ -840,6 +850,15 @@ mod tests {
                 vertex: end.map(|x| at_x(&body, foot, x)),
                 ..EdgeTurn::new(foot, TurnChoice::Swept, 2)
             };
+            // a rule of an edge no pick of the turn is stays out of it, one of an end too
+            let other = BlendOptions {
+                edge_turns: vec![EdgeTurn {
+                    vertex: Some(at_x(&body, top, 0.0)),
+                    ..EdgeTurn::new(top, TurnChoice::Swept, 1)
+                }],
+                ..BlendOptions::default()
+            };
+            assert!(rules_on(&body, &body, &[(foot, foot)], &other).is_empty());
             let own = EdgeTurn::new(top, TurnChoice::Mitre, 1);
             let tops = if wall { vec![] } else { vec![own] };
             let opts = BlendOptions {

@@ -166038,7 +166038,7 @@ what is read are in the module's docs; the cases in `crates/scx-blend/tests/low_
   Smooth loops, the uprights round already, follow the law.
 - **Turn rules.** Each turn has the `EdgeTurn`s of its own picks alone; the second's go to the edges those picks are by then,
   the foot's made again too, a rule of one end to the end nearest it.
-- **Geometry promotion off:** a step with a net or a net's edge is not read as planes and lines, so the law is not asked and
+- **Geometry promotion off:** no step is found from a net or a net's edge that is a plane or a line, so the law is not asked and
   the step answers as before: the steps above as nets are refused by name.
 - **Size tables against main** (924 steps of planes and nets; 190 stairs, walls, slanted and curved floors, holes, pockets and
   pins; 612 loops and sides of posts and pockets): no body main builds is lost, and none is unclean. Those that change have
