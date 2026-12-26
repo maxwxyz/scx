@@ -19,12 +19,12 @@ use scx_check::{Class, Scope};
 use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, asin, atan2, cos, hypot, sin, tan};
+use scx_num::fmath::{acos, asin, atan2, cos, hypot, powi, sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Thicken, offset_faces, thicken};
+use scx_offset::{Join, OffsetError, Thicken, offset_faces, thicken};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
@@ -1396,6 +1396,16 @@ fn a_bent_sheet_with_holes_through_its_bend_moves_as_if_drilled_after() {
 /// `b` with a round along its edge at `p`, its cross-section's radius a B-spline of `degree` along
 /// the edge from its end of least x.
 fn law_rounded(b: &Brep, p: P, degree: usize, knots: &[f64], radii: &[f64]) -> Brep {
+    law_rounded_as(LawRound::CrossSection, b, p, (degree, knots, radii))
+}
+
+/// The same with the round's other reading of the law too.
+fn law_rounded_as(
+    round: LawRound,
+    b: &Brep,
+    p: P,
+    (degree, knots, radii): (usize, &[f64], &[f64]),
+) -> Brep {
     let e = edge(b, p);
     let [from, to] = {
         let e = b.edge(e).unwrap();
@@ -1407,8 +1417,7 @@ fn law_rounded(b: &Brep, p: P, degree: usize, knots: &[f64], radii: &[f64]) -> B
         to.id()
     };
     let radii: Vec<_> = radii.iter().map(|&r| mm(r)).collect();
-    let (measure, round) = (Measure::Radius, LawRound::CrossSection);
-    let law = EdgeLaw::bspline(measure, round, degree, knots, &radii, from).unwrap();
+    let law = EdgeLaw::bspline(Measure::Radius, round, degree, knots, &radii, from).unwrap();
     let ask = BlendAsk {
         edges: vec![e],
         size: Size::law(law),
@@ -1505,6 +1514,82 @@ fn a_rounds_law_runs_on_as_it_was_where_an_end_beside_it_moves() {
                 table.near(&format!("{name} shifted by {d1}"), &made, want, 1e-7, None);
             }
         }
+    }
+    table.done();
+}
+
+/// An end moved together with a face of the round beside it, on either side of the corner of its
+/// law, or the ball in that corner: the round comes off whole, so the other move has no place in it.
+/// It was built as if only the end was asked.
+#[test]
+fn an_end_and_a_part_of_the_law_round_beside_it_are_not_moved_as_the_end_alone() {
+    let law = (1, &[0.0, 0.0, 0.5, 1.0, 1.0][..], &[6.0, 3.0, 2.0][..]);
+    let mut wrong = Vec::new();
+    for round in [LawRound::CrossSection, LawRound::RollingBall] {
+        let b = law_rounded_as(
+            round,
+            &block([0.0; 3], [40.0, 20.0, 12.0]),
+            [20.0, 0.0, 12.0],
+            law,
+        );
+        let run: Vec<_> = b
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(run.len() >= 2);
+        for x in [0.0, 40.0] {
+            let end = face(&b, [x, 16.0, 4.8]);
+            for &part in &run {
+                for d in [0.3, -0.5] {
+                    let mut asks = [(end, mm(1.0)), (part, mm(d))];
+                    for _ in 0..2 {
+                        asks.reverse();
+                        let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx));
+                        match made {
+                            Err(OffsetError::Unsupported(_)) => {}
+                            other => wrong.push(format!(
+                                "{round:?}, {x} and {part:?} by {d}: {:?}",
+                                other.map(|d| vol(&d.body))
+                            )),
+                        }
+                    }
+                }
+                if let Ok(b) = shifted(
+                    &b,
+                    &[end, part],
+                    [if x > 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0],
+                ) {
+                    wrong.push(format!("{round:?}, {x} and {part:?} shifted: {}", vol(&b)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A straight law of the third degree, its values 2 + i 2^-36, run on by 65536 of its lengths:
+/// straight still. It was wrong by 223.68, its polynomial split far outside its span.
+#[test]
+fn a_straight_law_stays_straight_however_far_its_end_moves() {
+    let l = 0.125;
+    let radii = [0.0, 1.0, 2.0, 3.0].map(|i| 2.0 + i * powi(2.0, -36));
+    let b = law_rounded(
+        &block([0.0; 3], [l, 8.0, 8.0]),
+        [l / 2.0, 0.0, 8.0],
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &radii,
+    );
+    let mut table = Table::default();
+    for d in [1.0, 64.0, 8192.0] {
+        let (a, z) = (
+            2.0 - 3.0 * d / l * powi(2.0, -36),
+            2.0 + 3.0 * powi(2.0, -36),
+        );
+        let want = (l + d) * (64.0 - (1.0 - PI / 4.0) * (a * a + a * z + z * z) / 3.0);
+        let made = moved(&b, &[face(&b, [0.0, 6.0, 4.0])], d);
+        table.near(&format!("by {d}"), &made, want, 1e-9, None);
     }
     table.done();
 }

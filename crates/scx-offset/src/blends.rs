@@ -256,6 +256,12 @@ fn found(
                             Some(d) => law_round(body, f, supports, d, cx)?,
                             None => law_kept(body, f, supports)?,
                         };
+                        // the whole run comes off: a piece or a ball of it asked elsewhere
+                        // would lose its ask
+                        let elsewhere = |g: &&FaceId| asked.get(*g).is_some_and(|x| Some(*x) != d);
+                        if let Some(&g) = pieces.iter().chain(&balls).find(elsewhere) {
+                            return Err(unsupported(g, BlendWhy::Size));
+                        }
                         let (law, route, stretches) = match again {
                             Again::Whole(law) => (law, Route::Reblend, None),
                             Again::Stretches(law, s) => (law, Route::Reblend, Some(s)),
@@ -882,7 +888,7 @@ fn law_round(
         && pieces.iter().any(|(_, l)| l.varies())
         || first.measure() != scx_surface::blend::Measure::Radius
         || pieces.iter().any(|(_, l)| l.arc_length().is_some())
-        || against_spine(body, f)
+        || pieces.iter().any(|(g, _)| against_spine(body, *g))
     {
         return Err(bad());
     }
@@ -1038,8 +1044,9 @@ fn law_scale(body: &Brep, f: FaceId) -> Option<(f64, [f64; 2])> {
 /// every station of `e` the value it had there, its first and last pieces run on where `e` now
 /// reaches past them, and cut where it stops short. `None` where the ends of `e` lie at no two
 /// stations of the round's spine, where one of nine places evenly along `e` lies off the station
-/// at the same share between them by more than the zone, or where a control value of the law on
-/// `e` is not above zero.
+/// at the same share between them by more than the zone, where a control value of the law on
+/// `e` is not above zero, or where rounding leaves one unknown by more than the zone
+/// ([`law_wall::cut_to`]).
 fn law_run_on(body: &Brep, piece: FaceId, moved: &Brep, e: EdgeId) -> Option<EdgeLaw> {
     let Surface::Procedural(p) = body.face(piece)?.surface() else {
         return None;
@@ -1102,11 +1109,15 @@ fn law_run_on(body: &Brep, piece: FaceId, moved: &Brep, e: EdgeId) -> Option<Edg
     if !kept {
         return None;
     }
-    let shares = shares_of(&pieces, law_scale(body, piece)?, 0.0)?;
+    // Run on as it is stored and scaled after: a value rounded before would be off by its
+    // rounding times the reach's power.
+    let shares = shares_of(&pieces, (1.0, [1.0; 2]), 0.0)?;
     let share = |t: f64| (t - t0) / (t1 - t0);
-    let run = law_wall::cut_to(&shares, [share(ta.min(tz)), share(ta.max(tz))]);
-    if run.iter().flat_map(|p| &p.values).any(|&v| v <= 0.0) {
-        return None;
+    let scale = law_scale(body, piece)?;
+    let ends = [share(ta.min(tz)), share(ta.max(tz))];
+    let mut run = law_wall::cut_to(&shares, ends, zone / scale.0)?;
+    for v in run.iter_mut().flat_map(|p| &mut p.values) {
+        *v = Left::of(*v, scale, 0.0).value().filter(|v| *v > 0.0)?;
     }
     let law = law_wall::law_of(&run, first.measure(), first.round(), from)?;
     let law = if against { law.reversed() } else { law };
