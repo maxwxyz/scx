@@ -1123,6 +1123,7 @@ fn march_piece(
         entry: None,
         past: [false, false],
         grown: None,
+        stretch: super::Stretch::Edge,
         flat_past: [[None; 2]; 2],
         ring_rail: ring.then_some(swap),
         planned: None,

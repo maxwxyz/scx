@@ -364,6 +364,7 @@ fn march_joined(
         on_meeting: first.on_meeting,
         proofs: first.proofs,
         grown: None,
+        stretch: super::Stretch::Edge,
         flat_past: [[None; 2]; 2],
         ring_rail: None,
         planned: None,

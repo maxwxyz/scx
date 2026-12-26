@@ -578,6 +578,31 @@ fn own_part(f: &BlendFace, d: Extent2d) -> Extent2d {
         .map_or(d, |x| d.with_x_interval(x))
 }
 
+/// Net `s` cut to box `d` where it runs on past it, on the same parameters (row `PF9238`): the
+/// surface a corner's feet are read on. A net round a closed profile runs on past both its
+/// corners, so it covers the start of its sections twice, a turn apart. A foot is the nearest over
+/// the whole surface, whichever copy that is found on ([`Surface::invert`]), and a mitre's two ends
+/// were placed a turn from each other: no march joined them. Held to `d`, a point has one place.
+/// Any other surface, and a net that ends where `d` does, is as it is.
+///
+/// # Errors
+///
+/// [`CornerError::Shape`] where the net does not cut there.
+// perf: a net's rows cut at one or two lines, only where a face shares its net with the next
+fn held_to(s: Surface, d: &Extent2d) -> Result<Surface, CornerError> {
+    let Surface::Nurbs(n) = &s else {
+        return Ok(s);
+    };
+    let whole = n.domain();
+    match whole.intersect(*d) {
+        Some(part) if part != whole => n
+            .restrict(&part)
+            .map(|n| Surface::Nurbs(Arc::new(n)))
+            .map_err(|_| CornerError::Shape),
+        _ => Ok(s),
+    }
+}
+
 /// Net `s` continued over box `d`, each line past its end as its end piece's polynomial.
 pub(crate) fn widen(s: &Surface, d: Extent2d) -> Option<Surface> {
     let Surface::Nurbs(n) = s else {
@@ -1445,6 +1470,7 @@ pub(crate) fn net_mitre(
         let da = beyond(&da, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
         let sa = widen(&sa, da).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
         let da = in_spines_turn(fa, da, corner_end(a1, x), res.zone().mm());
+        let sa = held_to(sa, &da)?;
         let (sb, db) = if fb.exact.is_some() {
             let db = face_box(fb)
                 .and_then(|d| beyond(&d, 0.375))
@@ -1454,10 +1480,8 @@ pub(crate) fn net_mitre(
             let (sb, db) = net_of(fb)?;
             let db = beyond(&db, 0.375).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
             let wide = widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
-            (
-                wide,
-                in_spines_turn(fb, db, corner_end(b1, x), res.zone().mm()),
-            )
+            let db = in_spines_turn(fb, db, corner_end(b1, x), res.zone().mm());
+            (held_to(wide, &db)?, db)
         };
         let row_a = row(a0).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
         let nets = Nets {
@@ -1979,16 +2003,16 @@ pub(crate) fn net_side_turn(
             .point(if k == 0 { r.over.min() } else { r.over.max() })
     };
     let da = in_spines_turn(fa, da, side_end(a1, a.2), res.zone().mm());
+    let sa = held_to(sa, &da)?;
     // a second net (row `PF4342`) widened toward its end as the first is; an analytic face
     // read past its box
     let (sb, db) = if fb.exact.is_none() {
         let (sb, db) = net_of(fb)?;
         let db =
             toward_end(&db, b.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
-        (
-            widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?,
-            in_spines_turn(fb, db, side_end(b1, b.2), res.zone().mm()),
-        )
+        let wide = widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
+        let db = in_spines_turn(fb, db, side_end(b1, b.2), res.zone().mm());
+        (held_to(wide, &db)?, db)
     } else {
         let end = if b.2 == 0 {
             b1.over.min()
@@ -2157,11 +2181,7 @@ pub(crate) fn net_side_turn(
         None if large_on_edge || !runs_on => (large_end, large_side.curve.point(large_end)),
         None => return Err(apart),
     };
-    let large_surface = if large_face.exact.is_some() {
-        large_face.surface.clone()
-    } else {
-        net_of(large_face)?.0
-    };
+    let (large_surface, _) = queried(large_face)?;
     // the cut between its given ends: the march, each end solved onto both surfaces within
     // `reach`; under Sample, where the march declines, the pin's two-point trace from point to
     // point (row PF4526), each end kept as given
@@ -6660,13 +6680,13 @@ fn curved_split_end_support(
 }
 
 /// The surface face `f` is queried on, with its domain: its own where analytic, its net where
-/// not (as [`march_rounds`] reads it).
+/// not (as [`march_rounds`] reads it), the face's own part of it ([`held_to`]).
 pub(crate) fn queried(f: &BlendFace) -> Result<(Surface, Option<Extent2d>), CornerError> {
     Ok(if f.exact.is_some() {
         (f.surface.clone(), face_box(f))
     } else {
         let (net, d) = net_of(f)?;
-        (net, Some(d))
+        (held_to(net, &d)?, Some(d))
     })
 }
 

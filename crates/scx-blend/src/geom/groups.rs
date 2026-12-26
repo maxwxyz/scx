@@ -1406,7 +1406,7 @@ fn group(
             continue;
         }
         // the planned end of the member whose end the group's is ([`super::planned_until`])
-        let planes = members
+        let planned_by = members
             .iter()
             .find(|(_, (r, _), _)| {
                 if end == 0 {
@@ -1415,8 +1415,11 @@ fn group(
                     r.along.max() >= along.max()
                 }
             })
-            .and_then(|(_, (r, _), _)| r.ends.get(end))
-            .map_or_else(Vec::new, |e| super::end_planes(body, e));
+            .and_then(|(_, (r, _), _)| r.ends.get(end));
+        let planes = match planned_by {
+            Some(e) => super::end_planes(body, e, tol, budget, stop)?,
+            None => Vec::new(),
+        };
         let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
