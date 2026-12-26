@@ -168192,3 +168192,15 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
+
+### PF9817 as built (12-26)
+
+**The interval series of the blend station solve does less work for the same bits** (`net/ser.rs`, PR #673).
+
+- `recip` and `sqrt` make the Taylor factors that `compose` reads, one per order held, and no more. Before they made all six and one after the last.
+- `scaled` by an exact zero gives the zero series of the same order at once.
+- `fused` takes the least and greatest of the end products with `cmin` and `cmax`. `Factor::of` has shown every end finite, so a product may overflow but is never NaN. Which of two zeros of opposite sign is taken does not matter: the sums start at `+0`, and the size takes magnitudes.
+- Every order held keeps its bits. Past the orders held a zero may have the other sign after a scale by zero; nothing reads those.
+- perf, instructions of the round alone: a rim round on a tilted lid over rounded uprights takes 5.0 % fewer with every bound proved and 0.6 % fewer sampled, a wide rim over narrower uprights 0.8 % fewer sampled. Exact rounds do not change.
+- sampled: none. retries: none.
+- Test: `short_series_use_the_same_factors`.
