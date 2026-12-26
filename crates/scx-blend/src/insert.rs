@@ -5754,8 +5754,8 @@ fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> Insert
                 }
             }
             InsertError::BandsCross { edges, .. } => *edges = edges.map(to),
-            InsertError::Plan(cause) => *cause = cause.clone().on(to),
-            InsertError::Geom { cause, .. } => *cause = cause.clone().on(to),
+            InsertError::Plan(cause) => *cause = cause.on(to),
+            InsertError::Geom { cause, .. } => *cause = cause.on(to),
             InsertError::EndFaces { cause, .. }
             | InsertError::AtPole { cause, .. }
             | InsertError::BesidePole { cause, .. } => within(cause, to),
@@ -5763,7 +5763,7 @@ fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> Insert
             InsertError::Overflow(over) => **over = over.on(to),
             InsertError::Unrolled { overflow, why } => {
                 **overflow = overflow.on(to);
-                *why = why.clone().on(to);
+                *why = why.on(to);
             }
             _ => {}
         }
@@ -42208,13 +42208,13 @@ mod fit_named {
         let no_edge = |edge| {
             InsertError::Plan(PlanError::Trace {
                 ask: 1,
-                cause: crate::TraceError::NoEdge { edge },
+                cause: TraceError::NoEdge { edge },
             })
         };
         let size = |edge| {
             InsertError::Plan(PlanError::Trace {
                 ask: 1,
-                cause: crate::TraceError::Size {
+                cause: TraceError::Size {
                     edge,
                     cause: crate::SizeError::AngleNotHeld { edge },
                 },
