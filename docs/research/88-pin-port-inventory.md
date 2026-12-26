@@ -167888,3 +167888,16 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+
+## PF9558 as built (12-26): two rounds whose edges touch meet in a crease that runs out, at every size
+
+A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edge and the cylinder's edge on one side rounded together. The edges touch at `(60, 0, 0)`, the side between them narrows to a point, and the crease of the two rounds runs out at `(60, r, 0)`, tangent to both.
+
+- **Cause.** The mitre was in closed form already (`turn.rs`, `Lift`, row BL54d): the foot of the balls at the angle `t` is where a line and a circle `r sin t` off the spines cross, `sqrt(rho^2 - dy^2)` along the line. Where the edges touch that is the root of a double zero at a quarter turn. In doubles it was a rounding above zero (no bounded derivative, so the fit stalled at 2.5e-6 to 4.4e-6), or below it (no number, "within inf mm"). And the vertex is as far from one crossing of line and circle as from the other, so the last bit chose the side, and the wrong side came out as two bands that cross. All three hung on the last bits of the body and the size.
+- **Not one commit.** The same body with the cylinder's seam at 13 places, at six sizes, on b5333a66c7 and on c1155d612a: which size builds changes from place to place on both, and with the cylinder 1e-12 low both build 10. No commit lost 10 and none gained 2.
+- **Now.** `rho - |dy|` is `2 r (1 - sin t) = 4 r sin^2((pi/2 - t) / 2)` there, so the root is `2 sqrt(r) sin((pi/2 - t) / 2)` times a smooth factor: the same curve, fitted and certified as before. The side is the one both edges run to (`Touch`), read only where they are not told from two that touch. Two arcs that touch were marched, from a side point where the two rounds have one tangent plane and the march no direction; `TwoRings` is the same closed form for two circles, one bending away from the other or one inside the other.
+- **A gap between the edges** is taken as none up to a quarter of the approximation tolerance (1.25e-6) and counted in the bound: the crease is on one round and off the other by at most the gap. Wider, the refusal names the gap where it said "inf".
+- **Checked** against one integral of the side's area over the depth: sizes 0.1 to 18, turned, mirrored, the far side, a pocket's floor, two arcs both ways, Sample and Prove, each to the ninth figure and Full clean. Nothing the base builds is lost or changed. Chamfers built before and are the same.
+- **Left.** Two sizes in one ask (2 and 3) are refused as before, 1 and 5 build and are right. Edges that cross 5e-6 deep, or stop 5e-6 short, are refused as before.
+- solidcore refuses all of it on purpose (docs/12, `rounds-on-edges-that-touch`). Tests: `touching_edges`.
