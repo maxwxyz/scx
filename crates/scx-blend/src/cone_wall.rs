@@ -43,7 +43,9 @@
 //! before anything is traced), each is capped on that plane, as [`crate::crease`] caps two
 //! rounds between planes: they lie on either side of it, back to back, and each round runs up
 //! to the crease the two meet along (the pin's mitred corner, its sheets trimmed at the
-//! creases). Two that are no mirror images are not built here.
+//! creases). Both are cut on the plane through the vertex itself, and once both are written
+//! their supports are proved mirrored as far as either region reaches ([`back_to_back`]). Two
+//! that are no mirror images are not built here.
 //!
 //! The strips and caps are exact. The round is the insert's net, certified, or sampled where
 //! the caller samples: its rails then record what they owe, as the insert's do.
@@ -99,8 +101,8 @@ struct Tool {
     blend: Blend,
     /// The box about `body`.
     held: Extent3d,
-    /// The vertices at which it is capped on the mitre with the round it turns into there.
-    turns: Vec<VertexId>,
+    /// The ends at which it is capped on the mitre with the round it turns into there.
+    turns: Vec<Mitred>,
     /// What a held chamfer's sampled rails owe, and how far they are off (row `PF1992`).
     sampled: Option<(Basis, f64)>,
 }
@@ -120,8 +122,8 @@ struct Tool {
 /// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
 /// made on `body` as it stands, so they are taken only where no two come within the zone of
 /// each other (their boxes, more than the zone apart): what one takes away then changes
-/// nothing another was made from. Two capped on one mitre ([`mitred`]) lie on either side of
-/// its plane and share only that cap. Regions not proved one or the other are not built.
+/// nothing another was made from. Two capped on one mitre ([`back_to_back`]) lie on either
+/// side of its plane and share only that cap. Regions not proved one or the other are not built.
 ///
 /// # Errors
 ///
@@ -144,13 +146,16 @@ pub(crate) fn cone_wall(
         return Ok(None);
     }
     let mut tools: Vec<Tool> = Vec::with_capacity(chains.len());
-    let zone = cx.doc.resolution().zone().mm();
+    let (zone, tol) = (
+        cx.doc.resolution().zone().mm(),
+        cx.doc.resolution().approx().mm(),
+    );
     for planned in chains {
         let Some(made) = tool(body, (plan, planned), asks, fold, held, budget, cx)? else {
             return Ok(None);
         };
         let apart = |t: &Tool| {
-            t.turns.iter().any(|v| made.turns.contains(v))
+            back_to_back(t, &made, tol)
                 || scx_num::certified::above(t.held.min_distance_squared(&made.held), zone * zone)
         };
         if !tools.iter().all(apart) {
@@ -379,11 +384,16 @@ fn tool(
     let mut turns = Vec::new();
     for (v, t, way) in [(v0, ts, -1.0), (v1, te, 1.0)] {
         if plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Turn) {
-            let Some(cap) = mitred(body, plan, planned, whole, (v, tol), budget, cx.stop)? else {
+            let Some(m) = mitred(body, plan, planned, whole, (v, tol), budget, cx.stop)? else {
                 return Ok(None);
             };
-            turns.push(v);
-            caps.push((t, cap));
+            // where the edge's own line stands on the shared plane: its end is only within the
+            // zone of the vertex
+            let Some(on) = m.station(&spine, t, tol) else {
+                return Ok(None);
+            };
+            caps.push((on, m.cut));
+            turns.push(m);
             continue;
         }
         let cap = match end_plane(body, v, &chain_faces, keep) {
@@ -437,25 +447,26 @@ fn tool(
     let stations = [t0, t1];
     // each cap's plane and each rail's crossing of it
     let mut frames = Vec::with_capacity(2);
+    // the edge's own ends there
+    let mut tips = Vec::with_capacity(2);
     // per station, each rail's crossing
     let mut crossings: Vec<f64> = Vec::with_capacity(4);
-    for (t, dir) in [(t0, p0.normal), (t1, -p1.normal)] {
-        let at = spine.point(t);
-        // the reference axis least along the plane's normal, chosen up front
-        let up = if dir.z.abs() < dir.x.abs().max(dir.y.abs()) {
-            Vec3::new(0.0, 0.0, 1.0)
-        } else {
-            Vec3::new(1.0, 0.0, 0.0)
-        };
-        let Some(frame) = Frame::new(at, dir, up) else {
+    for (t, dir, v) in [(t0, p0.normal, v0), (t1, -p1.normal, v1)] {
+        // two mitred rounds are cut, sectioned and capped on one plane, through the vertex they
+        // share
+        let turn = turns.iter().find(|m| m.vertex == v);
+        let Some((tip, frame)) = capped_at(&spine, t, dir, turn) else {
             return Ok(None);
         };
+        let through = frame.origin();
+        tips.push(tip);
         frames.push(frame);
         for (s, [r_lo, r_hi]) in run.blend().supports().iter().zip(rails) {
             let rail = |t: f64| s.surface().point(s.rail().point(t));
             // settled to rounding: the rail's end there is a vertex on the cap's plane
             let spans = run.spans().iter().map(scx_surface::blend::RailSpan::t);
-            let Some(c) = crate::corner::crossing_in_spans(rail, (at, dir), t, spans, tol) else {
+            let Some(c) = crate::corner::crossing_in_spans(rail, (through, dir), t, spans, tol)
+            else {
                 return Ok(None);
             };
             if !(r_lo <= c && c <= r_hi) {
@@ -464,9 +475,10 @@ fn tool(
             crossings.push(c);
         }
     }
-    let (Some(&f0), Some(&f1)) = (frames.first(), frames.get(1)) else {
+    let (&[f0, f1], &[tip0, tip1]) = (frames.as_slice(), tips.as_slice()) else {
         return Ok(None);
     };
+    let tips = [tip0, tip1];
     let &[c00, c01, c10, c11] = crossings.as_slice() else {
         return Ok(None);
     };
@@ -538,13 +550,14 @@ fn tool(
             Err(Off::Gap(_)) => return Ok(None),
         };
     }
-    let Some(along) = along_edge(&spine, stations) else {
+    let Some(along) = along_edge(&spine, stations, tips) else {
         return Ok(None);
     };
     let pieces = Pieces {
         spine: &spine,
         along: &along,
         stations,
+        tips,
         frames: [f0, f1],
         stored: &stored,
         supports: &supports,
@@ -661,8 +674,8 @@ fn tool(
 /// asked edge, its normal toward the edge of `planned`: through the vertex, halving the turn.
 /// `None` unless the crease between the two cones is convex, as the edges are, and the two
 /// regions are mirror images in the plane (the module docs): both edges
-/// straight, on one plane and each on a cone, the two cones mirrored within `tol` as far from
-/// the vertex as the edges reach, and both sections circles of one radius.
+/// straight, on one plane and each on a cone, the two cones proved mirrored within `tol` as far
+/// from the vertex as the edges reach ([`mirror_gap`]), and both sections circles of one radius.
 fn mitred(
     body: &Brep,
     plan: &Plan,
@@ -671,7 +684,7 @@ fn mitred(
     (v, tol): (VertexId, f64),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Cut>, InsertError> {
+) -> Result<Option<Mitred>, InsertError> {
     // the two edges and the crease between the two cones, no other
     let Some(([_, _], &[crease])) = plan.corner(v).map(|c| (c.blended(), c.others())) else {
         return Ok(None);
@@ -702,6 +715,89 @@ pub(crate) fn turns(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &crate:
         && mirrored(body, plan, one, asks, corner.vertex(), tol).is_some()
 }
 
+/// The edge's end at its station `t` and the frame of the cap there, square to `dir`: through
+/// that end, or at a mitre (`turn`) through the vertex the two rounds share, so that both are
+/// written on one plane. The parameter of a line stored far off is too coarse to put its point
+/// on that plane, so the end is then taken along the edge onto it ([`Mitred::tip`]).
+fn capped_at(spine: &Curve, t: f64, dir: Vec3, turn: Option<&Mitred>) -> Option<(Point3, Frame)> {
+    let (tip, origin) = match turn {
+        Some(m) => (m.tip(spine, t)?, m.cut.at),
+        None => (spine.point(t), spine.point(t)),
+    };
+    // the reference axis least along the plane's normal, chosen up front
+    let up = if dir.z.abs() < dir.x.abs().max(dir.y.abs()) {
+        Vec3::new(0.0, 0.0, 1.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    Some((tip, Frame::new(origin, dir, up)?))
+}
+
+/// An end of a region capped on the mitre with the round it turns into.
+#[derive(Debug, Clone, Copy)]
+struct Mitred {
+    vertex: VertexId,
+    /// The plane, through the vertex itself, its normal toward the region's own edge.
+    cut: Cut,
+    /// The two cones, the region's own first, and the normal of the plane both edges lie on.
+    cones: [Cone; 2],
+    square: Vec3,
+}
+
+impl Mitred {
+    /// The parameter near `t` where the edge's line `spine` crosses the plane; `None` where it
+    /// does not cross it, or not within `tol`.
+    fn station(&self, spine: &Curve, t: f64, tol: f64) -> Option<f64> {
+        let Cut { at, normal } = self.cut;
+        let [along] = spine.jet::<1>(t, Approach::Above).d;
+        let step = (at - spine.point(t)).dot(normal) / along.dot(normal);
+        let on = t + step;
+        // a step over a zero is not finite, and fails here
+        ((spine.point(on) - at).dot(normal).abs() <= tol).then_some(on)
+    }
+
+    /// The point of the edge's line on the plane, from its station `on`: what the parameter's
+    /// own rounding leaves is taken in space, along the line. `None` where that is not finite.
+    fn tip(&self, spine: &Curve, on: f64) -> Option<Point3> {
+        let Cut { at, normal } = self.cut;
+        let [along] = spine.jet::<1>(on, Approach::Above).d;
+        let from = spine.point(on);
+        let step = (at - from).dot(normal) / along.dot(normal);
+        step.is_finite().then(|| from + along * step)
+    }
+
+    /// Whether everything of the supports within `reach` of the vertex is proved within `tol`
+    /// of the mirror image of the other region's.
+    fn holds(&self, reach: f64, tol: f64) -> bool {
+        let Cut { at, normal } = self.cut;
+        let [one, two] = &self.cones;
+        // a point of the flat at most `reach` from the vertex leaves it by twice its share
+        let lean = self.square.map(Ivl::from).dot(normal.map(Ivl::from)).mag();
+        (Ivl::from(2.0) * Ivl::from(lean) * Ivl::from(reach)).hi <= tol
+            && mirror_gap(one, two, (at, normal), reach) <= tol
+    }
+}
+
+/// Whether `a` and `b` are capped back to back on one mitre: on the same plane through the
+/// vertex they share, from either side, and with supports that are mirror images as far from
+/// the vertex as either region reaches (its caps past the edge included).
+fn back_to_back(a: &Tool, b: &Tool, tol: f64) -> bool {
+    a.turns.iter().any(|m| {
+        b.turns.iter().any(|n| {
+            let reach = [&a.held, &b.held]
+                .into_iter()
+                .flat_map(corners)
+                .map(|q| (q - m.cut.at).length())
+                .fold(0.0, f64::max);
+            m.vertex == n.vertex
+                && m.cut.at == n.cut.at
+                && m.cut.normal == -n.cut.normal
+                && m.holds(reach, tol)
+                && n.holds(reach, tol)
+        })
+    })
+}
+
 /// [`mitred`]'s plane, whichever way the crease bends.
 fn mirrored(
     body: &Brep,
@@ -710,7 +806,7 @@ fn mirrored(
     asks: &[BlendAsk],
     v: VertexId,
     tol: f64,
-) -> Option<Cut> {
+) -> Option<Mitred> {
     let corner = plan.corner(v)?;
     let [link] = planned.chain().links() else {
         return None;
@@ -735,21 +831,24 @@ fn mirrored(
         return None;
     }
     let normal = (one.along - two.along).normalized()?.as_vec();
-    let mirror = |x: Vec3| x - normal * (2.0 * x.dot(normal));
-    // the plane both edges lie on is its own image where it holds the mitre's normal
-    let reach = one.length.max(two.length);
-    let on = body.face(one.flat)?;
-    let Surface::Plane(p) = on.surface() else {
+    // each edge leaves the plane, on its own side, by more than the tolerance: which way the
+    // caps face is decided
+    let leaves = |l: &Leg, n: Vec3| scx_num::certified::above(l.along.dot(n) * l.length, tol);
+    if !leaves(&one, normal) || !leaves(&two, -normal) {
+        return None;
+    }
+    let Surface::Plane(p) = body.face(one.flat)?.surface() else {
         return None;
     };
-    let square: Vec3 = p.frame().z().into();
-    let (a, b) = (beside(&one.cone, at), beside(&two.cone, at));
-    let same = square.dot(normal).abs() * reach <= tol
-        && (mirror(a.foot - at) - (b.foot - at)).length() <= tol
-        && (mirror(a.opens) - b.opens).length() * (reach + a.radius) <= tol
-        && (a.radius - b.radius).abs() <= tol
-        && (a.slope - b.slope).abs() * reach <= tol;
-    same.then_some(Cut { at, normal })
+    let reach = one.length.max(two.length);
+    let found = Mitred {
+        vertex: v,
+        cut: Cut { at, normal },
+        cones: [one.cone, two.cone],
+        square: p.frame().z().into(),
+    };
+    // over the edges here; over all the regions reach once they are made ([`back_to_back`])
+    found.holds(reach, tol).then_some(found)
 }
 
 /// A straight edge between a plane and a cone, seen from the vertex it turns at.
@@ -761,26 +860,60 @@ struct Leg {
     cone: Cone,
 }
 
-/// A cone where it stands beside a point: the point's foot on its axis, the radius there, the
-/// way along the axis it opens, and how fast.
+/// A cone where it stands beside a point, enclosed: the point's foot on its axis seen from the
+/// point, the radius there, the way along the axis it opens, and how fast.
 struct Beside {
-    foot: Point3,
-    radius: f64,
-    opens: Vec3,
-    slope: f64,
+    foot: Vec3<Ivl>,
+    radius: Ivl,
+    opens: Vec3<Ivl>,
+    slope: Ivl,
 }
 
-/// `cone` beside the point `p`.
+/// `cone` beside the point `p`, enclosed from its stored origin and axis: where they are far
+/// off, what they do not decide widens the enclosures instead of being rounded away.
 fn beside(cone: &Cone, p: Point3) -> Beside {
     let frame = cone.frame();
-    let z: Vec3 = frame.z().into();
-    let h = (p - frame.origin()).dot(z);
+    let (z, o) = (Vec3::from(frame.z()).map(Ivl::from), frame.origin());
+    let from = p.map(Ivl::from) - o.map(Ivl::from);
+    // the axis is a unit vector to rounding only
+    let h = from.dot(z) / z.dot(z);
     let slope = cone.slope();
+    let sign = Ivl::from(if slope < 0.0 { -1.0 } else { 1.0 });
     Beside {
-        foot: frame.origin() + z * h,
-        radius: cone.radius().mm() + h * slope,
-        opens: if slope < 0.0 { -z } else { z },
-        slope: slope.abs(),
+        foot: z * h - from,
+        radius: Ivl::from(cone.radius().mm()) + h * Ivl::from(slope),
+        opens: z.map(|c| c * sign),
+        slope: Ivl::from(slope.abs()),
+    }
+}
+
+/// The most a point of `one` within `reach` of `at` is from `two`, once mirrored in the plane
+/// through `at` square to `normal`; infinite where that is not enclosed.
+///
+/// A point of a cone is `f + v z + (r + k v) d` from `at`, `f` the foot of `at`, `d` square to
+/// the axis `z`, and `|v| <= reach`. Mirrored, it is held against the point of the other cone at
+/// the same `v`, `d` turned with the axis: the two are apart by at most the feet's, the radii's
+/// and `v` times the slopes' differences, and the axes' times `v` and the radius there.
+fn mirror_gap(one: &Cone, two: &Cone, (at, normal): (Point3, Vec3), reach: f64) -> f64 {
+    let (a, b) = (beside(one, at), beside(two, at));
+    let most = |x: Ivl| Ivl::from(x.mag());
+    let n = normal.map(Ivl::from);
+    let apart = |x: Vec3<Ivl>, y: Vec3<Ivl>| {
+        let twice = Ivl::from(2.0) * x.dot(n) / n.dot(n);
+        most((x - n * twice - y).norm())
+    };
+    let reach = Ivl::from(reach);
+    let wide = most(a.radius) + most(a.slope) * reach;
+    // the sections' own axes are square and of unit length to rounding only
+    let rounding = Ivl::from(8.0 * scx_num::certified::unit_error());
+    let gap = apart(a.foot, b.foot)
+        + most(a.radius - b.radius)
+        + most(a.slope - b.slope) * reach
+        + (apart(a.opens, b.opens) + rounding) * (reach + wide);
+    if gap.hi.is_nan() {
+        f64::INFINITY
+    } else {
+        gap.hi
     }
 }
 
@@ -794,13 +927,12 @@ impl Leg {
         else {
             return None;
         };
-        let ends = e.ends();
-        let (from, to) = match ends {
-            [a, _] if a == v => (interval.min(), interval.max()),
-            [_, b] if b == v => (interval.max(), interval.min()),
+        // the line's own direction: its end points are rounded where they stand
+        let way = match e.ends() {
+            [a, _] if a == v => line.direction(),
+            [_, b] if b == v => -line.direction(),
             _ => return None,
         };
-        let span = line.point(to) - line.point(from);
         let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
         let &[fa, fb] = faces.as_slice() else {
             return None;
@@ -811,8 +943,8 @@ impl Leg {
             _ => return None,
         };
         Some(Self {
-            along: span.normalized()?.as_vec(),
-            length: span.length(),
+            along: way.normalized()?.as_vec(),
+            length: way.length() * interval.length(),
             flat,
             cone,
         })
@@ -1189,6 +1321,8 @@ struct Pieces<'a> {
     along: &'a (Curve, Extent1d),
     /// The cap stations on the spine, start and end: the edge's ends.
     stations: [f64; 2],
+    /// The edge's ends themselves, each on its cap's plane ([`capped_at`]).
+    tips: [Point3; 2],
     /// The caps' planes: the end faces'.
     frames: [Frame; 2],
     /// The body's own surfaces the supports continue.
@@ -1229,7 +1363,7 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
     let (Some(sa), Some(sb)) = (p.supports.first(), p.supports.get(1)) else {
         return None;
     };
-    // the vertices: the edge's points at the stations (0, 1), and the rails' ends (2 + 2j + k)
+    // the vertices: the edge's ends (0, 1), and the rails' ends (2 + 2j + k)
     let ([a0, a1], [e00, e01, e10, e11]) = spots(p);
     let caps_on = p.frames.map(|f| Surface::Plane(Plane::new(f)));
     let vertices = [a0, a1, e00, e01, e10, e11];
@@ -1404,15 +1538,19 @@ fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<(Surface, f64)> 
 }
 
 /// The edge between the cap stations `[s0, s1]` on the spine, and the span of it that is
-/// that piece: on a line the line through the stations' points over `[0, 1]`; on a NURBS
+/// that piece: on a line the line through its ends `tips` over `[0, 1]`; on a NURBS
 /// edge (row PF1986) the spine itself continued past its ends to the stations, each end piece
 /// as its own polynomial ([`scx_nurbs::NurbsCurve::extended`]), as the trace and the
 /// supports ([`continued_net`]) continue it, so it lies on both continued supports. `None`
 /// for any other kind, or where it does not build.
-fn along_edge(spine: &Curve, [s0, s1]: [f64; 2]) -> Option<(Curve, Extent1d)> {
+fn along_edge(
+    spine: &Curve,
+    [s0, s1]: [f64; 2],
+    [from, to]: [Point3; 2],
+) -> Option<(Curve, Extent1d)> {
     match spine {
         Curve::Line(_) => Some((
-            Curve::Line(Line::through(spine.point(s0), spine.point(s1)).ok()?),
+            Curve::Line(Line::through(from, to).ok()?),
             Extent1d::new(0.0, 1.0)?,
         )),
         Curve::Nurbs(n) => {
@@ -1850,7 +1988,7 @@ fn net_size(n: &scx_nurbs_surface::NurbsSurface<3>) -> f64 {
 /// to the rail's end.
 type Placed = (Curve, Extent1d, bool);
 
-/// The edge's points at the stations, and the rails' ends (rail 0's start and end, then
+/// The edge's ends, and the rails' ends (rail 0's start and end, then
 /// rail 1's).
 fn spots(p: &Pieces<'_>) -> ([Point3; 2], [Point3; 4]) {
     let [r0, r1] = p.rails;
@@ -1859,7 +1997,7 @@ fn spots(p: &Pieces<'_>) -> ([Point3; 2], [Point3; 4]) {
         r.curve().point(if k == 0 { o.min() } else { o.max() })
     };
     (
-        p.stations.map(|t| p.spine.point(t)),
+        p.tips,
         [
             rail_end(r0, 0),
             rail_end(r0, 1),
@@ -2199,5 +2337,104 @@ mod tests {
         let (edge, over) = straight(0.0);
         let wall = Surface::Nurbs(std::sync::Arc::new(wall));
         assert!(three(&wall, &edge, over, 0.0));
+    }
+
+    /// A cone about `+-z` (`up` its axis's sign), its frame's origin `h` along the axis from
+    /// the point `z = 0`, of stored radius `r` there and half-angle `a`.
+    fn cone(up: f64, h: f64, r: f64, a: f64) -> Cone {
+        let axis = Vec3::new(0.0, 0.0, up);
+        let origin = Point3::new(0.0, 0.0, up * h);
+        let frame = Frame::new(origin, axis, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let radius = scx_num::units::Length::from_mm(r);
+        Cone::new(frame, radius, a, Sense::Forward).unwrap()
+    }
+
+    /// Two cones stored far off whose radii at the waist are 7.49999445 and 7.50000666 by the
+    /// exact arithmetic of their numbers, though both read 7.5 when each product is rounded
+    /// first (review 1315N): they are no mirror images. The same pair stored at the waist is
+    /// one, and is not one from the first radius that differs by more than the tolerance.
+    #[test]
+    fn cones_stored_far_off_are_mirror_images_only_where_their_numbers_decide_it() {
+        let a = 0.099_668_652_491_162_04;
+        let at = Point3::new(7.5, 0.0, 0.0);
+        let plane = (at, Vec3::new(0.0, 0.0, 1.0));
+        let tol = Resolution::DEFAULT.approx().mm();
+        let gap = |one: &Cone, two: &Cone| mirror_gap(one, two, plane, 12.0);
+        let far = [
+            cone(1.0, 1e12, 100_000_000_007.5, a),
+            cone(-1.0, 1_000_000_000_002.0, 100_000_000_007.700_01, a),
+        ];
+        assert!(gap(&far[0], &far[1]) > 1.2e-5);
+        // nor is the first with its own image, which its numbers do not place there
+        let image = cone(-1.0, 1e12, 100_000_000_007.5, a);
+        assert!(gap(&far[0], &image) > tol);
+        for h in [0.0, 12.0, 1e3] {
+            let r = 7.5 + h * scx_num::fmath::tan(a);
+            let one = cone(1.0, h, r, a);
+            let near = gap(&one, &cone(-1.0, h, r, a));
+            assert!(near < 1e-11, "{h}: {near}");
+            let off = gap(&one, &cone(-1.0, h, r + 1.5 * tol, a));
+            assert!(off > tol && off < 2.0 * tol, "{h}: {off}");
+        }
+    }
+
+    /// Two edges cut 7e-6 short of the vertex they share, on either side of it: each is taken
+    /// to the one plane through the vertex, not to a plane of its own.
+    #[test]
+    fn both_ends_at_a_mitre_are_taken_to_the_vertex_s_plane() {
+        let wall = cone(1.0, 0.0, 7.5, 0.1);
+        let at = Point3::new(7.5, 0.0, 0.0);
+        for side in [1.0, -1.0] {
+            let along = Vec3::new(0.1, 0.0, side);
+            let m = Mitred {
+                vertex: VertexId::from_raw(0),
+                cut: Cut {
+                    at,
+                    normal: Vec3::new(0.0, 0.0, side),
+                },
+                cones: [wall, wall],
+                square: Vec3::new(0.0, 1.0, 0.0),
+            };
+            let spine = Curve::Line(Line::new(at, along).unwrap());
+            let on = m.station(&spine, 7e-6, 1e-6).unwrap();
+            assert!((spine.point(on) - at).length() < 1e-15, "{on}");
+            // an edge along the plane crosses it nowhere
+            let flat = Curve::Line(Line::new(at, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+            assert!(m.station(&flat, 1.0, 1e-6).is_none());
+        }
+    }
+
+    /// Two edges stored `2^35` away from the vertex they share, whose parameters there are a
+    /// step of `2^-17` apart: neither has a station on the shared plane, one stopping 3.8e-6
+    /// short on either side. Both caps are the one plane through the vertex all the same, and
+    /// both edges end on it.
+    #[test]
+    fn caps_at_a_mitre_are_one_plane_where_no_parameter_reaches_it() {
+        let (h, u) = (34_359_738_368.0, 1.0 / 131_072.0);
+        let wall = cone(1.0, 0.0, 7.5, 0.1);
+        let at = Point3::new(7.5, 0.0, 0.5 * u);
+        let ends = [(1.0, -h), (-1.0, h + u)].map(|(side, z)| {
+            let m = Mitred {
+                vertex: VertexId::from_raw(0),
+                cut: Cut {
+                    at,
+                    normal: Vec3::new(0.0, 0.0, side),
+                },
+                cones: [wall, wall],
+                square: Vec3::new(0.0, 1.0, 0.0),
+            };
+            let from = Point3::new(7.5 - h / 8.0, 0.0, z);
+            let spine = Curve::Line(Line::new(from, Vec3::new(0.125, 0.0, side)).unwrap());
+            let on = m.station(&spine, h, 5e-6).unwrap();
+            assert_eq!((spine.point(on).z - at.z).abs(), 0.5 * u);
+            // the start of the one edge and the end of the other: both frames face up
+            capped_at(&spine, on, Vec3::new(0.0, 0.0, 1.0), Some(&m)).unwrap()
+        });
+        for (tip, frame) in ends {
+            assert_eq!(frame.origin(), at);
+            assert_eq!(tip.z, at.z);
+            assert!((tip - at).length() < 1e-6, "{tip:?}");
+        }
+        assert_eq!(ends[0], ends[1]);
     }
 }
