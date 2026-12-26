@@ -110,3 +110,8 @@ another program.
 The STEP text in tests/write/losses.rs is written by hand for that test, entity by entity; none of
 it comes from another file or program. The NIST PMI files the test also reads are not in this
 repository (cargo xtask corpus fetch nist-pmi).
+
+usage_root_with_documents.step, usage_specified_higher.step and usage_quantified.step are the files
+01_root_with_documents.stp, 02_specified_higher_usage.stp and 03_quantified_usage.stp attached to
+scx#560, unchanged: a block of 10 x 20 x 5 mm in small assemblies, written by hand from the entities'
+definitions. None of it comes from another program. Same licence as scx (Apache-2.0).

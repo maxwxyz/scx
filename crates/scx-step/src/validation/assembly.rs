@@ -395,6 +395,19 @@ impl<'a> Placed<'a> {
         }
     }
 
+    /// The definition of the assembly instance `i` is placed in, where the file means another
+    /// amount of the part than the one that has a place (four screws at the place of the first).
+    fn amount_elsewhere(&self, i: usize) -> Option<u64> {
+        let instance = self.tree.instances.get(i)?;
+        instance
+            .by
+            .as_ref()?
+            .quantity
+            .filter(|quantity| !quantity.is_one())?;
+        let assembly = self.tree.instances.get(instance.parent?)?.part;
+        self.tree.parts.get(assembly).map(|p| p.definition)
+    }
+
     /// The sum of instance `i` in the frame it is placed in.
     fn moved(&self, i: usize, sums: &[Totals]) -> Totals {
         let Some(&Totals::Known(sum)) = sums.get(i) else {
@@ -406,6 +419,9 @@ impl<'a> Placed<'a> {
         // Nothing there: where it is does not matter.
         if !sum.any {
             return Totals::Known(sum);
+        }
+        if let Some(definition) = self.amount_elsewhere(i) {
+            return Totals::Unknown(Why::Incomplete { definition });
         }
         let local = match self.local(i) {
             Ok(local) => local,
