@@ -16,8 +16,7 @@ use super::*;
 
 /// The events in short: `<name key=value`, with `*` for QIF's namespace, `>`, and texts joined.
 fn events(text: &str, most_nodes: usize) -> Result<Vec<String>, ReadError> {
-    let mut reader = Reader::new(text);
-    reader.most_nodes = most_nodes;
+    let mut reader = Reader::new(text, most_nodes);
     let mut out: Vec<String> = Vec::new();
     while let Some(event) = reader.next_event()? {
         match event {
@@ -221,7 +220,8 @@ fn an_error_prints_a_documents_text_on_one_line() {
         "<?xml version='1.0' encoding='a\r\nb'?><a/>",
         "<a b='&x\r\ny;'/>",
     ] {
-        let e = crate::read::results(text.as_bytes(), None).unwrap_err();
+        let e = crate::read::results(text.as_bytes(), &crate::read::ReadOptions::default())
+            .unwrap_err();
         let line = e.one_line().to_string();
         assert!(line.contains(r"\r\n"), "{line}");
         assert!(!line.contains(char::is_control), "{line}");
@@ -284,19 +284,19 @@ fn each_limit_holds_exactly() {
         );
     }
 
-    assert!(decode_within(b"<a/>", 4).is_ok());
+    assert!(decode(b"<a/>", 4).is_ok());
     let large = limit(XmlLimit::Bytes);
-    assert_eq!(fault_of(decode_within(b"<a/>", 3), "bytes"), (1, 1, large));
+    assert_eq!(fault_of(decode(b"<a/>", 3), "bytes"), (1, 1, large));
 }
 
 #[test]
 fn what_is_skipped_is_checked() {
-    let mut reader = Reader::new("<a><b><b/>x<c/></b><d/></a>");
+    let mut reader = Reader::new("<a><b><b/>x<c/></b><d/></a>", MAX_NODES);
     reader.next_event().unwrap();
     reader.next_event().unwrap();
     reader.skip_element().unwrap();
     assert!(matches!(reader.next_event(), Ok(Some(Event::Start(e))) if e.name == "d"));
-    let mut reader = Reader::new("<a><b></c></a>");
+    let mut reader = Reader::new("<a><b></c></a>", MAX_NODES);
     reader.next_event().unwrap();
     assert!(reader.skip_element().is_err());
 }
@@ -313,7 +313,7 @@ fn encodings() {
         for unit in [u16::to_le_bytes, u16::to_be_bytes] {
             for mark in ["\u{FEFF}", ""] {
                 let bytes = utf16(&format!("{mark}{declared}{body}"), unit);
-                assert_eq!(read(&decode(&bytes).unwrap()), expected);
+                assert_eq!(read(&decode(&bytes, MAX_BYTES).unwrap()), expected);
             }
         }
     }
@@ -322,7 +322,7 @@ fn encodings() {
         format!("\u{FEFF}{body}"),
         format!("\u{FEFF}<?xml version='1.0' encoding='utf-8'?>{body}"),
     ] {
-        let decoded = decode(text.as_bytes()).unwrap();
+        let decoded = decode(text.as_bytes(), MAX_BYTES).unwrap();
         assert!(matches!(decoded, Cow::Borrowed(_)));
         assert_eq!(read(&decoded), expected);
     }
@@ -334,7 +334,7 @@ fn encodings() {
         (b"\xFF\xFE<\0a\0>\0\0\xD8<\0", 1, 4),
         (b"\xFE\xFF\0<\0a\0/\0>\0", 1, 5),
     ] {
-        let (l, c, fault) = fault_of(decode(bytes), "bytes");
+        let (l, c, fault) = fault_of(decode(bytes, MAX_BYTES), "bytes");
         assert!(matches!(fault, XmlFault::Syntax(_)));
         assert_eq!((l, c), (line, column), "{bytes:?}");
     }
@@ -345,7 +345,10 @@ fn encodings() {
         b"\0\0\0<",
         b"<\0\0\0",
     ] {
-        assert_eq!(fault_of(decode(bytes), "bytes").2, encoding("UTF-32"));
+        assert_eq!(
+            fault_of(decode(bytes, MAX_BYTES), "bytes").2,
+            encoding("UTF-32")
+        );
     }
     let latin = "<?xml version='1.0' encoding='ISO-8859-1'?><a/>";
     assert_eq!(refused(latin), (1, 1, encoding("ISO-8859-1")));
@@ -366,7 +369,7 @@ fn samples() -> [Vec<u8>; 3] {
 }
 
 fn whole(bytes: &[u8]) -> Result<usize, ReadError> {
-    let text = decode(bytes)?;
+    let text = decode(bytes, MAX_BYTES)?;
     // UTF-16 takes at most three bytes for two.
     assert!(text.len() <= bytes.len() / 2 * 3 + 1);
     let events = events(&text, MAX_NODES)?;

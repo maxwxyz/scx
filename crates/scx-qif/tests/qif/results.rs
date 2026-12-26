@@ -7,13 +7,14 @@ use std::f64::consts::PI;
 use scx_num::error::ErrorKind;
 use scx_p21::units::Units;
 use scx_qif::read::{
-    Malformed, Measurement, Quantity, ReadError, Reference, Results, Skipped, Status, Unreadable,
+    Characteristic, Malformed, Measurement, Quantity, ReadError, ReadOptions, Reference, Results,
+    Skipped, Status, Unreadable,
 };
 
 use crate::model::{kept, uuid};
 
 fn results(bytes: &[u8]) -> Result<Results, ReadError> {
-    scx_qif::read::results(bytes, None)
+    scx_qif::read::results(bytes, &ReadOptions::default())
 }
 
 const OWN: &str = "11111111-2222-4333-8444-555555555555";
@@ -399,8 +400,9 @@ fn what_is_not_read_is_named() {
     let r = results(text(MM, STANDARD, &characteristics(), &body).as_bytes()).unwrap();
     assert_eq!(one(&r).len(), 1);
     let part = |name: &str| Skipped::Part {
-        set: 900,
+        set: Some(900),
         name: name.to_owned(),
+        of: vec![],
     };
     let m = |id, why| Skipped::Measurement {
         set: 900,
@@ -412,15 +414,21 @@ fn what_is_not_read_is_named() {
         [
             part("MeasuredFeatures"),
             part("MeasuredPointSets"),
-            m(202, Unreadable::Item),
-            m(203, Unreadable::Item),
+            m(
+                202,
+                Unreadable::Dangling(Characteristic::Item, Some(here(777)))
+            ),
+            m(
+                203,
+                Unreadable::Dangling(Characteristic::Item, Some(here(51)))
+            ),
             m(204, Unreadable::Number),
             m(205, Unreadable::Number),
             m(206, Unreadable::Unit),
-            m(207, Unreadable::Incomplete),
+            m(207, Unreadable::Status("MAYBE".to_owned())),
             m(208, Unreadable::Kind("UserDefinedMass".to_owned())),
-            m(209, Unreadable::Item),
-            m(210, Unreadable::Item),
+            m(209, Unreadable::Dangling(Characteristic::Item, None)),
+            m(210, Unreadable::Missing("CharacteristicItemId")),
         ]
     );
     let e = results(text(MM, STANDARD, &characteristics(), &all(&odd[10..])).as_bytes());
@@ -463,7 +471,9 @@ fn a_value_without_a_unit_is_not_guessed() {
         ang: 2.0 * PI,
     };
     let bytes = text(angles, STANDARD, &characteristics(), &all(&list));
-    let r = scx_qif::read::results(bytes.as_bytes(), Some(inches_and_turns)).unwrap();
+    let mut options = ReadOptions::default();
+    options.assume_units = Some(inches_and_turns);
+    let r = scx_qif::read::results(bytes.as_bytes(), &options).unwrap();
     let values: Vec<_> = one(&r).iter().map(|m| m.value).collect();
     assert_eq!(values, [Some(8.0 * 25.4), Some(1.0), None]);
 }
@@ -518,6 +528,39 @@ fn a_document_that_is_wrong_is_refused_by_name() {
         (change("0.001", "-0.001"), "qif_unit", ErrorKind::Refused),
         (change("0.001", "0"), "qif_unit", ErrorKind::Refused),
         (change("meter", "foot"), "qif_unit", ErrorKind::Refused),
+        (
+            change("</Results>", "</Results><Results/>"),
+            "qif_repeated",
+            ErrorKind::Refused,
+        ),
+        (
+            change("<Factor>", "<Factor>1</Factor><Factor>"),
+            "qif_repeated",
+            ErrorKind::Refused,
+        ),
+        (
+            change("<QPId>", "<QPId/><QPId>"),
+            "qif_repeated",
+            ErrorKind::Refused,
+        ),
+        (
+            change("<FileUnits>", "<FileUnits/><FileUnits>"),
+            "qif_repeated",
+            ErrorKind::Refused,
+        ),
+        (
+            change(
+                "</LinearUnit>",
+                "</LinearUnit><LinearUnit><UnitName>inch</UnitName></LinearUnit>",
+            ),
+            "qif_unit",
+            ErrorKind::Refused,
+        ),
+        (
+            change("0.001", "0.0<Digit/>01"),
+            "qif_mixed",
+            ErrorKind::Refused,
+        ),
     ] {
         if name != "end_tag" {
             assert_eq!(e.name(), name, "{}", e.one_line());
@@ -804,7 +847,7 @@ fn many_measurements_without_a_number_are_named() {
     let none = Skipped::Measurement {
         set: 900,
         id: None,
-        why: Unreadable::Incomplete,
+        why: Unreadable::Missing("id"),
     };
     assert_eq!(r.skipped.len(), 20_000);
     assert!(r.skipped.iter().all(|s| *s == none));
@@ -995,6 +1038,537 @@ fn a_parts_place_in_the_assembly_is_read() {
     };
     assert_eq!(r.components[0].path, Some(path));
     assert_eq!(r.components[1].path, None);
-    let e = with("<AsmPathId>0</AsmPathId>").unwrap_err();
-    assert_eq!((e.name(), e.kind()), ("qif_id", ErrorKind::Refused));
+    // One that is no reference, or in a document that is not listed, is named.
+    for bad in ["0", "", "x"].map(|t| format!("<AsmPathId>{t}</AsmPathId>")) {
+        let r = with(&bad).unwrap();
+        assert_eq!(r.skipped, [Skipped::Path { component: 951 }], "{bad}");
+        assert_eq!(r.components[0].path, None);
+    }
+    let r = with("<AsmPathId xId=\"12\">7</AsmPathId>").unwrap();
+    assert_eq!(r.skipped, [Skipped::Path { component: 951 }]);
+}
+
+/// A document with the units `units` and a diameter of `value`, read with `options`.
+fn diameter(units: &str, value: &str, options: &ReadOptions) -> Result<f64, Unreadable> {
+    let list = [measured("Diameter", 201, "PASS", &item(101), value)];
+    let t = text(units, STANDARD, &characteristics(), &all(&list));
+    let mut r = scx_qif::read::results(t.as_bytes(), options).unwrap();
+    match r.skipped.pop() {
+        Some(Skipped::Measurement { why, .. }) => Err(why),
+        None => Ok(one(&r)[0].value.unwrap()),
+        s => panic!("{s:?}"),
+    }
+}
+
+/// The schema lets a unit leave out its conversion, and published samples do (of QIF 3 for
+/// `degree`, of QIF 2 also for `mm` and `inch`): 8 mm are not 8 m. A unit whose name and conversion disagree, or that has
+/// neither a usual name nor a conversion, has no size, whatever the caller assumes for a
+/// document without units.
+#[test]
+fn a_unit_without_a_conversion_is_what_its_name_says() {
+    let linear = |inner: &str| format!("<LinearUnit>{inner}</LinearUnit>");
+    let primary = |inner: &str| format!("<PrimaryUnits>{}</PrimaryUnits>", linear(inner));
+    let mut options = ReadOptions::default();
+    options.assume_units = Some(Units { len: 7.0, ang: 1.0 });
+    let read = |units: &str, value: &str| diameter(units, value, &options);
+    let eight = "<Value>8</Value>";
+    let si = "<SIUnitName>meter</SIUnitName>";
+    let factor = |f: &str| format!("<UnitConversion><Factor>{f}</Factor></UnitConversion>");
+    for (name, truth) in [
+        ("mm", 8.0),
+        ("MM", 8.0),
+        ("inch", 203.2),
+        ("m", 8000.0),
+        ("meter", 8000.0),
+        ("mil", 0.2032),
+    ] {
+        let name = format!("<UnitName>{name}</UnitName>");
+        assert_eq!(read(&primary(&name), eight), Ok(truth), "{name}");
+        assert_eq!(read(&primary(&format!("{si}{name}")), eight), Ok(truth));
+    }
+    let cubit = "<UnitName>cubit</UnitName>";
+    assert_eq!(read(&primary(cubit), eight), Err(Unreadable::Unit));
+    let stated = primary(&format!("{cubit}{}", factor("0.5")));
+    assert_eq!(read(&stated, eight), Ok(4000.0));
+    // The name says millimetres, the factor metres.
+    let torn = primary(&format!("<UnitName>mm</UnitName>{}", factor("1")));
+    assert_eq!(read(&torn, eight), Err(Unreadable::Unit));
+    // A survey foot is a foot by its own factor.
+    let survey = primary(&format!(
+        "<UnitName>ft</UnitName>{}",
+        factor("0.304800609601")
+    ));
+    assert_eq!(read(&survey, "<Value>1</Value>"), Ok(304.800_609_601));
+    // Without a unit the caller's holds.
+    assert_eq!(read("", eight), Ok(56.0));
+
+    let others = |list: &str| format!("{MM}<OtherUnits n=\"2\">{list}</OtherUnits>");
+    let two = |a: &str, b: &str| {
+        let unit = |f| linear(&format!("{cubit}{}", factor(f)));
+        others(&format!("{}{}", unit(a), unit(b)))
+    };
+    let named = "<Value linearUnit=\"cubit\">8</Value>";
+    assert_eq!(read(&two("0.5", "0.50"), named), Ok(4000.0));
+    assert_eq!(read(&two("0.5", "0.4"), named), Err(Unreadable::Unit));
+    assert_eq!(read(&two("0.5", "0.4"), eight), Ok(8.0));
+    // An angle's unit on a length.
+    let crossed = "<Value angularUnit=\"radian\">8</Value>";
+    assert_eq!(read(MM, crossed), Err(Unreadable::Unit));
+}
+
+/// The factor of the schema's own list, 0.017453293, and rounder ones of a unit named a degree.
+#[test]
+fn a_degree_with_a_rounded_factor_is_a_degree() {
+    for conversion in ["", "0.017453293", "0.01745329", "0.017453292519943295"] {
+        let conversion = match conversion {
+            "" => String::new(),
+            f => format!("<UnitConversion><Factor>{f}</Factor></UnitConversion>"),
+        };
+        let units = format!(
+            "<PrimaryUnits><AngularUnit><UnitName>degree</UnitName>{conversion}</AngularUnit>\
+             </PrimaryUnits>"
+        );
+        let list = [measured(
+            "AngleBetween",
+            204,
+            "PASS",
+            &item(104),
+            "<Value>180</Value>",
+        )];
+        let t = text(&units, STANDARD, &characteristics(), &all(&list));
+        let r = results(t.as_bytes()).unwrap();
+        assert_eq!(one(&r)[0].value, Some(PI), "{conversion}");
+    }
+}
+
+/// In mm the number read is the double nearest to the one written; from inches it is within the
+/// bound that is stated. A number that is not 0 is not read as 0.
+#[test]
+fn a_number_read_is_the_number_written() {
+    let inch = "<PrimaryUnits><LinearUnit><UnitName>inch</UnitName><UnitConversion>\
+        <Factor>0.0254</Factor></UnitConversion></LinearUnit></PrimaryUnits>";
+    let list: Vec<String> = (1..3000)
+        .map(|k| {
+            let value = format!("<Value>{}.{:03}</Value>", k / 1000, k % 1000);
+            measured("Diameter", 1000 + k, "PASS", &item(101), &value)
+        })
+        .collect();
+    for (units, times, over) in [(MM, 1, 1000), (inch, 254, 10_000)] {
+        let r = results(text(units, STANDARD, &characteristics(), &all(&list)).as_bytes()).unwrap();
+        assert_eq!((one(&r).len(), &r.skipped[..]), (list.len(), &[][..]));
+        for (m, k) in one(&r).iter().zip(1..) {
+            // Both are integers a double holds: the quotient is the nearest double.
+            let truth = f64::from(k * times) / f64::from(over);
+            let most = if times == 1 {
+                0.0
+            } else {
+                truth * (f64::EPSILON * 2.0)
+            };
+            assert!((m.value.unwrap() - truth).abs() <= most, "{m:?} {truth}");
+        }
+    }
+    let read = |units, value: &str| {
+        diameter(
+            units,
+            &format!("<Value>{value}</Value>"),
+            &ReadOptions::default(),
+        )
+    };
+    assert_eq!(read(MM, "0.1000000000000000055511151231257827"), Ok(0.1));
+    assert_eq!(read(MM, "-0"), Ok(0.0));
+    for (units, value) in [(MM, "1e-400"), (inch, "3e-310"), (inch, "1e308"), (MM, "")] {
+        assert_eq!(read(units, value), Err(Unreadable::Number), "{value}");
+    }
+}
+
+/// What a measurement says beside its value, and what the results hold beside their sets, is
+/// named: once for each name, with the numbers of those that have it.
+#[test]
+fn what_is_said_beside_a_value_is_named() {
+    let odd = "<Description>rough</Description>";
+    let list = [
+        measured(
+            "Position",
+            201,
+            "PASS",
+            &item(105),
+            "<Value combinedUncertainty=\"0.01\" meanError=\"0.02\">0.1</Value>\
+             <MaxValue combinedUncertainty=\"0.03\">0.2</MaxValue><Bonus>0.05</Bonus>",
+        ),
+        measured("Diameter", 202, "PASS", &item(101), "<Value>8</Value>").replacen(
+            "<Status>",
+            &format!("{odd}<Status>"),
+            1,
+        ),
+        measured("Position", 203, "PASS", &item(105), "<Bonus>0.05</Bonus>"),
+        // Not read, so what it says beside is not named one by one.
+        measured("Position", 204, "PASS", &item(777), "<Bonus>0.05</Bonus>"),
+    ];
+    let ours = characteristics()
+        .replacen(
+            "</CharacteristicNominals>",
+            "<PositionCharacteristicNominal id=\"55\"/></CharacteristicNominals>",
+            1,
+        )
+        .replacen(
+            "</CharacteristicItems>",
+            "<PositionCharacteristicItem id=\"105\"><CharacteristicNominalId asmPathId=\"3\">55\
+             </CharacteristicNominalId></PositionCharacteristicItem></CharacteristicItems>",
+            1,
+        );
+    let t = text(MM, STANDARD, &ours, &all(&list))
+        .replacen(
+            "</CharacteristicMeasurements>",
+            "</CharacteristicMeasurements><CharacteristicGroupStatuses n=\"1\"/>",
+            1,
+        )
+        .replacen(
+            "<ThisResultsInstanceQPId>",
+            "<Attributes n=\"1\"><AttributeStr name=\"a\" value=\"b\"/></Attributes>\
+             <InspectionTraceability><ReportNumber>7</ReportNumber></InspectionTraceability>\
+             <ThisResultsInstanceQPId>",
+            1,
+        )
+        .replacen(
+            "</Results>",
+            "<InspectionTraceability/></Results><Statistics/>",
+            1,
+        );
+    let r = results(t.as_bytes()).unwrap();
+    let part = |set, name: &str, of: &[u32]| Skipped::Part {
+        set,
+        name: name.to_owned(),
+        of: of.to_vec(),
+    };
+    let set = Some(900);
+    assert_eq!(
+        r.skipped,
+        [
+            part(set, "Attributes", &[]),
+            part(set, "InspectionTraceability/ReportNumber", &[]),
+            part(
+                set,
+                "MeasuredCharacteristics/CharacteristicGroupStatuses",
+                &[]
+            ),
+            part(set, "Bonus", &[201, 203]),
+            part(set, "CharacteristicNominalId/asmPathId", &[201, 203]),
+            part(set, "Description", &[202]),
+            part(set, "MaxValue/combinedUncertainty", &[201]),
+            part(set, "Value/meanError", &[201]),
+            Skipped::Measurement {
+                set: 900,
+                id: Some(204),
+                why: Unreadable::Dangling(Characteristic::Item, Some(here(777))),
+            },
+            part(None, "InspectionTraceability", &[]),
+            part(None, "Statistics", &[]),
+        ]
+    );
+    assert_eq!(one(&r).len(), 3);
+    assert_eq!(one(&r)[0].uncertainty, Some(0.01));
+}
+
+/// What is absent and what cannot be read are told apart, and nothing is chosen from two.
+#[test]
+fn each_fault_of_a_measurement_has_its_own_name() {
+    use Characteristic::{Item, Nominal};
+    let ours = characteristics()
+        // An item that is its own nominal, one of a nominal that is not there, and one of a
+        // nominal of another kind.
+        .replacen(
+            "</CharacteristicItems>",
+            "<DiameterCharacteristicItem id=\"110\"><CharacteristicNominalId>110\
+             </CharacteristicNominalId></DiameterCharacteristicItem>\
+             <DiameterCharacteristicItem id=\"111\"><CharacteristicNominalId>777\
+             </CharacteristicNominalId></DiameterCharacteristicItem>\
+             <DiameterCharacteristicItem id=\"112\"><CharacteristicNominalId>53\
+             </CharacteristicNominalId></DiameterCharacteristicItem>\
+             <DiameterCharacteristicItem id=\"113\"/></CharacteristicItems>",
+            1,
+        );
+    let of = |k: u32, item_of: u32, values: &str| {
+        measured("Diameter", k, "PASS", &item(item_of), values)
+    };
+    let bare = of(208, 101, "");
+    let status = "<Status><CharacteristicStatusEnum>PASS</CharacteristicStatusEnum></Status>";
+    assert!(bare.contains(status), "{bare}");
+    let list = [
+        of(201, 110, ""),
+        of(202, 111, ""),
+        of(203, 112, ""),
+        of(204, 113, ""),
+        of(205, 103, ""),
+        of(206, 101, "<Value>1</Value><Value>2</Value>"),
+        of(207, 101, "<Value combinedUncertainty=\"-1\">1</Value>"),
+        bare.replacen(status, "", 1),
+        bare.replacen("208", "209", 1)
+            .replacen(status, "<Status/>", 1),
+        bare.replacen("208", "210", 1)
+            .replacen(status, &format!("{status}{status}"), 1),
+        bare.replacen("208", "211", 1).replacen(">101<", ">1x<", 1),
+    ];
+    let t = text(MM, STANDARD, &ours, &all(&list));
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(one(&r), []);
+    let found: Vec<_> = r
+        .skipped
+        .into_iter()
+        .map(|s| match s {
+            Skipped::Measurement { id, why, .. } => (id.unwrap(), why),
+            s => panic!("{s:?}"),
+        })
+        .collect();
+    let flatness = || "Flatness".to_owned();
+    let expected = [
+        (201, Unreadable::Dangling(Nominal, Some(here(110)))),
+        (202, Unreadable::Dangling(Nominal, Some(here(777)))),
+        (203, Unreadable::OtherKind(Nominal, flatness())),
+        (204, Unreadable::Missing("CharacteristicNominalId")),
+        (205, Unreadable::OtherKind(Item, flatness())),
+        (206, Unreadable::Repeated("Value")),
+        (207, Unreadable::Number),
+        (208, Unreadable::Missing("Status")),
+        (209, Unreadable::Missing("Status")),
+        (210, Unreadable::Repeated("Status")),
+        (211, Unreadable::Dangling(Item, None)),
+    ];
+    assert_eq!(found, expected);
+}
+
+/// An identifier that is no UUID is named and the measurement stays; where the item and the
+/// nominal have one each, or a designator each, both are given.
+#[test]
+fn identifiers_that_differ_are_both_given_and_a_wrong_one_is_named() {
+    let list = [measured("Diameter", 202, "PASS", &item(102), "")];
+    let marked = |on_item: &str, on_nominal: &str| {
+        let ours = characteristics()
+            .replacen(
+                "<Designator>6.1</Designator>",
+                &format!("<Designator>6.1</Designator>{on_item}"),
+                1,
+            )
+            .replacen(&format!("<UUID>{}</UUID>", uuid(2)), on_nominal, 1);
+        results(text(MM, STANDARD, &ours, &all(&list)).as_bytes()).unwrap()
+    };
+    let own = format!("<UUID>{}</UUID>", uuid(7));
+    let stated = format!("<UUID>{}</UUID>", uuid(2));
+    let r = marked(&own, &stated);
+    let q = &one(&r)[0].requirement;
+    assert_eq!((&q.uuid, &q.item_uuid), (&Some(uuid(2)), &Some(uuid(7))));
+    assert_eq!(q.designator.as_deref(), Some("6.1"));
+    assert_eq!(q.nominal_designator.as_deref(), Some("6"));
+    assert_eq!(r.skipped, []);
+    let r = marked(&stated, &stated);
+    assert_eq!(one(&r)[0].requirement.item_uuid, None);
+
+    let wrong = "<UUID>none</UUID>";
+    let named = |of| Skipped::Uuid {
+        set: 900,
+        measurement: 202,
+        of,
+        text: "none".to_owned(),
+    };
+    let r = marked(&own, wrong);
+    let q = &one(&r)[0].requirement;
+    assert_eq!((&q.uuid, &q.item_uuid), (&Some(uuid(7)), &None));
+    assert_eq!(r.skipped, [named(Characteristic::Nominal)]);
+    let r = marked(wrong, "");
+    assert_eq!(one(&r)[0].requirement.uuid, None);
+    assert_eq!(r.skipped, [named(Characteristic::Item)]);
+}
+
+/// The verdicts on a set and on a part, which the schema has another list for.
+#[test]
+fn the_verdict_on_a_set_and_on_a_part_is_read() {
+    let t = two_parts("2026-12-25T08:00:00Z", &[], BOTH);
+    let of_set = "</MeasuredCharacteristics>\n<InspectionStatus>\
+        <InspectionStatusEnum>PASS</InspectionStatusEnum>";
+    assert!(t.contains(of_set));
+    let with = |inner: &str| {
+        let new = format!("</MeasuredCharacteristics>\n<InspectionStatus>{inner}");
+        results(t.replacen(of_set, &new, 1).as_bytes()).unwrap()
+    };
+    let word = |w: &str| format!("<InspectionStatusEnum>{w}</InspectionStatusEnum>");
+    for (text, status) in [
+        (word("UNKNOWN"), Status::Unknown),
+        (word("NOT_MEASURED"), Status::NotMeasured),
+        (word("NOT_CALCULATED"), Status::NotCalculated),
+        (
+            "<OtherInspectionStatus>held</OtherInspectionStatus>".to_owned(),
+            Status::Other("held".to_owned()),
+        ),
+    ] {
+        let r = with(&text);
+        assert_eq!(r.sets[0].status, Some(status));
+        assert_eq!(r.components[0].status, Some(Status::Pass));
+        assert_eq!(r.skipped, []);
+    }
+    let r = with(&word("BASIC_OR_TED"));
+    assert_eq!(r.sets[0].status, None);
+    let text = "BASIC_OR_TED".to_owned();
+    assert_eq!(r.skipped, [Skipped::Status { of: 900, text }]);
+}
+
+/// The caller may take less of a document than this crate would, or more.
+#[test]
+fn the_caller_says_how_much_a_document_may_ask_for() {
+    let list = [201, 202].map(|k| measured("Diameter", k, "PASS", &item(101), ""));
+    let t = text(MM, STANDARD, &characteristics(), &all(&list));
+    let read = |change: fn(&mut scx_qif::read::Limits, usize), n: usize| {
+        let mut options = ReadOptions::default();
+        change(&mut options.limits, n);
+        scx_qif::read::results(t.as_bytes(), &options)
+    };
+    assert!(read(|l, n| l.bytes = n, t.len()).is_ok());
+    let e = read(|l, n| l.bytes = n, t.len() - 1).unwrap_err();
+    assert_eq!(
+        (e.name(), e.kind()),
+        ("qif_xml_limit", ErrorKind::Exhausted)
+    );
+    let e = read(|l, n| l.nodes = n, 10).unwrap_err();
+    assert_eq!(
+        (e.name(), e.kind()),
+        ("qif_xml_limit", ErrorKind::Exhausted)
+    );
+    let e = read(|l, n| l.elements = n, 10).unwrap_err();
+    assert_eq!(
+        (e.name(), e.kind()),
+        ("qif_too_many_elements", ErrorKind::Exhausted)
+    );
+    let r = read(|l, n| l.work = n, 1).unwrap();
+    assert!(one(&r).is_empty());
+    let limit =
+        |s: &Skipped| matches!(s, Skipped::Measurement { why, .. } if *why == Unreadable::Limit);
+    assert!(r.skipped.len() == 2 && r.skipped.iter().all(limit));
+}
+
+/// 100,000 results with an item and a nominal each, and 50,000 of one item, are all read.
+#[test]
+fn a_large_document_is_read_whole() {
+    let each = 100_000u32;
+    let (mut nominals, mut items, mut list) = (String::new(), String::new(), String::new());
+    for k in 0..each {
+        let (nominal, own) = (1_000_000 + k, 2_000_000 + k);
+        nominals += &format!(
+            "<DiameterCharacteristicNominal id=\"{nominal}\"><CharacteristicDesignator>\
+             <Designator>{k}</Designator></CharacteristicDesignator>\
+             </DiameterCharacteristicNominal>"
+        );
+        items += &format!(
+            "<DiameterCharacteristicItem id=\"{own}\"><CharacteristicNominalId>{nominal}\
+             </CharacteristicNominalId></DiameterCharacteristicItem>"
+        );
+        list += &measured(
+            "Diameter",
+            3_000_000 + k,
+            "PASS",
+            &item(own),
+            "<Value>8</Value>",
+        );
+    }
+    for k in 0..50_000 {
+        list += &measured("Diameter", 4_000_000 + k, "PASS", &item(101), "<Bonus/>");
+    }
+    let ours = characteristics()
+        .replacen(
+            "</CharacteristicNominals>",
+            &format!("{nominals}</CharacteristicNominals>"),
+            1,
+        )
+        .replacen(
+            "</CharacteristicItems>",
+            &format!("{items}</CharacteristicItems>"),
+            1,
+        );
+    let r = results(text(MM, STANDARD, &ours, &all(&[list])).as_bytes()).unwrap();
+    assert_eq!(one(&r).len(), 150_000);
+    for (m, k) in one(&r).iter().zip(0..each) {
+        assert_eq!(m.requirement.designator, Some(k.to_string()));
+    }
+    let [Skipped::Part { of, .. }] = &r.skipped[..] else {
+        panic!("{}", r.skipped.len())
+    };
+    assert_eq!(of.len(), 50_000);
+}
+
+/// Results put into a document this crate wrote, in mm and in inches, answer its requirement by
+/// number, designator and identifier, and come in mm.
+#[test]
+fn results_in_a_document_this_crate_wrote_are_read_in_its_units() {
+    use scx_qif::{Body, Header, LengthUnit, Mark, Part, Requirements, write};
+    use scx_step::pmi::{Dimension, Item, Measured, On, Pmi, Record, Size};
+    use scx_surface::Surface;
+
+    use crate::bodies;
+
+    let body = bodies::plate();
+    let hole = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 4.0))
+        .unwrap()
+        .id();
+    let requirements = Requirements {
+        pmi: Pmi {
+            dimensions: vec![Dimension {
+                measured: Measured::Size {
+                    size: Size::Diameter,
+                    items: vec![On {
+                        body: 0,
+                        item: Item::Face(hole),
+                    }],
+                },
+                value: 8.0,
+                limits: None,
+                qualifier: None,
+                datum: None,
+            }],
+            ..Pmi::default()
+        },
+        marks: vec![Mark {
+            record: Record::Dimension(0),
+            designator: "12".to_owned(),
+            uuid: Some(uuid(1)),
+        }],
+    };
+    let plan = scx_qif::Uuid::new(PLAN).unwrap();
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(requirements);
+    for (unit, value, truth) in [
+        (LengthUnit::Millimetre, "8.128", 8.128),
+        (LengthUnit::Inch, "0.32", 8.128),
+    ] {
+        let header = Header::default().in_unit(unit);
+        let w = bodies::run(|cx| write(&plan, &header, &part, cx)).unwrap();
+        let number = w.requirements[0].1;
+        let (text, ..) = w.into_parts();
+        let own = 4_000_000_000u32;
+        let items = format!(
+            "<CharacteristicItems n=\"1\"><DiameterCharacteristicItem id=\"{own}\">\
+             <CharacteristicNominalId>{number}</CharacteristicNominalId>\
+             </DiameterCharacteristicItem></CharacteristicItems></Characteristics>"
+        );
+        let value = format!("<Value>{value}</Value>");
+        let results_of = format!(
+            "<Results><MeasurementResultsSet n=\"1\"><MeasurementResults id=\"{}\">{}\
+             </MeasurementResults></MeasurementResultsSet></Results></QIFDocument>",
+            own + 1,
+            all(&[measured("Diameter", own + 2, "FAIL", &item(own), &value)])
+        );
+        assert!(text.contains("</Characteristics>"));
+        let text = text.replacen("</Characteristics>", &items, 1).replacen(
+            "</QIFDocument>",
+            &results_of,
+            1,
+        );
+        let r = results(text.as_bytes()).unwrap();
+        assert_eq!(r.skipped, []);
+        let m = &one(&r)[0];
+        assert!(
+            (m.value.unwrap() - truth).abs() <= truth * (f64::EPSILON * 4.0),
+            "{m:?}"
+        );
+        assert_eq!(m.requirement.nominal, Some(here(number)));
+        assert_eq!(m.requirement.designator.as_deref(), Some("12"));
+        assert_eq!(m.requirement.uuid, Some(uuid(1)));
+    }
 }

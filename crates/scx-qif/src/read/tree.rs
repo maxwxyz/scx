@@ -4,15 +4,18 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::Limits;
 use super::error::{Malformed, Position, ReadError};
 use super::xml::{Event, Reader};
 use crate::uuid::Uuid;
 
-/// The most elements a reader keeps of one document. The largest of the DMSC's sample models,
+/// The most elements a reader keeps of one document unless its caller says otherwise
+/// ([`Limits::elements`]). The largest of the DMSC's sample models,
 /// 3 MB, has under a hundred thousand.
 pub const MAX_ELEMENTS: usize = 1 << 22;
 
-/// The most steps a reader takes to follow what a document refers to. Many references may name
+/// The most steps a reader takes to follow what a document refers to, unless its caller says
+/// otherwise ([`Limits::work`]). Many references may name
 /// one large element, so that work is not bounded by the document's size.
 pub const MAX_WORK: usize = 1 << 26;
 
@@ -20,17 +23,27 @@ pub const MAX_WORK: usize = 1 << 26;
 const SHORT: usize = 64;
 
 /// The steps taken so far, and the elements looked at.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Work {
     steps: usize,
+    most: usize,
     seen: BTreeSet<usize>,
 }
 
 impl Work {
-    /// Counts `n` more steps; `None` beyond [`MAX_WORK`], and from then on.
+    /// None yet, of `most`.
+    pub const fn new(most: usize) -> Self {
+        Self {
+            steps: 0,
+            most,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Counts `n` more steps; `None` beyond the most, and from then on.
     pub fn spend(&mut self, n: usize) -> Option<()> {
         self.steps = self.steps.saturating_add(n);
-        (self.steps <= MAX_WORK).then_some(())
+        (self.steps <= self.most).then_some(())
     }
 
     /// Counts looking through `e`: everything a reader may do with what is in it, however often
@@ -62,6 +75,8 @@ struct Node<'a> {
     children: usize,
     /// The steps of a look at all there is in it.
     weight: usize,
+    /// Whether it holds an element, kept or not.
+    holds: bool,
 }
 
 /// The steps of a look at `text`.
@@ -108,17 +123,14 @@ impl<'a> Tree<'a> {
     /// # Errors
     ///
     /// [`ReadError::NotQif`] for another root, [`ReadError::Version`] for a version other than
-    /// 3, and what the XML is refused for.
-    pub fn read(text: &'a str, keep: impl FnMut(&str, &str) -> bool) -> Result<Self, ReadError> {
-        Self::within(text, MAX_ELEMENTS, keep)
-    }
-
-    fn within(
+    /// 3, [`Malformed::Mixed`] for text beside elements, which no element of QIF's has and which
+    /// would make another number of `1<a/>2`, and what the XML is refused for.
+    pub fn read(
         text: &'a str,
-        most: usize,
+        limits: &Limits,
         mut keep: impl FnMut(&str, &str) -> bool,
     ) -> Result<Self, ReadError> {
-        let mut reader = Reader::new(text);
+        let mut reader = Reader::new(text, limits.nodes);
         let mut nodes: Vec<Node<'a>> = Vec::new();
         // The open elements, each with its last child.
         let mut open: Vec<(usize, usize)> = Vec::new();
@@ -154,6 +166,12 @@ impl<'a> Tree<'a> {
                 let mut weight = 0;
                 if let Some(n) = nodes.get_mut(done) {
                     n.text = trimmed(std::mem::take(&mut n.text));
+                    if n.holds && !n.text.is_empty() {
+                        return Err(ReadError::Malformed {
+                            at: Position::of(reader.text(), n.at),
+                            what: Malformed::Mixed,
+                        });
+                    }
                     n.weight = n.weight.saturating_add(long(&n.text));
                     weight = n.weight;
                 }
@@ -163,6 +181,9 @@ impl<'a> Tree<'a> {
                 continue;
             };
             let name = e.name;
+            if let Some(p) = open.last().and_then(|o| nodes.get_mut(o.0)) {
+                p.holds = true;
+            }
             let parent = open.last().and_then(|o| nodes.get(o.0));
             match parent {
                 None => {
@@ -178,7 +199,7 @@ impl<'a> Tree<'a> {
                 }
                 Some(_) => {}
             }
-            if nodes.len() >= most {
+            if nodes.len() >= limits.elements {
                 return Err(ReadError::TooManyElements);
             }
             let index = nodes.len();
@@ -212,6 +233,7 @@ impl<'a> Tree<'a> {
                 next: 0,
                 children: 0,
                 weight,
+                holds: false,
             });
             open.push((index, 0));
         }
@@ -299,9 +321,15 @@ impl<'t, 'a> At<'t, 'a> {
         self.children().find(|c| c.name() == name)
     }
 
-    /// The first element at `path`, each the first of its name in the one before.
-    pub fn find(self, path: &[&str]) -> Option<At<'t, 'a>> {
-        path.iter().try_fold(self, |at, name| at.child(name))
+    /// Its child of this name, which a document may hold once: which of two it means, it does not
+    /// say.
+    pub fn only(self, name: &'static str) -> Result<Option<At<'t, 'a>>, Wrong> {
+        let mut all = self.children().filter(|c| c.name() == name);
+        let first = all.next();
+        match all.next() {
+            Some(second) => Err(second.wrong(Malformed::Repeated(name))),
+            None => Ok(first),
+        }
     }
 
     /// That it is wrong: `what`.
@@ -356,20 +384,23 @@ mod tests {
     use crate::NAMESPACE;
 
     const TEXT: &str = r#"<QIFDocument xmlns="http://qifstandards.org/xsd/qif3"
-        versionQIF="3.0.0"><Results>a<b id="1"/>c<x:b xmlns:x="urn:x"><b/></x:b></Results><Plan><b/></Plan></QIFDocument>"#;
+        versionQIF="3.0.0"><Results><b id="1"/><x:b xmlns:x="urn:x"><b/></x:b></Results><Plan><b/></Plan></QIFDocument>"#;
 
     /// Kept elements are counted, and no more are kept than allowed; what is passed over or of
     /// another namespace is not.
     #[test]
     fn elements_are_kept_up_to_the_limit() {
         let keep = |_: &str, name: &str| name != "Plan";
-        let tree = Tree::within(TEXT, 3, keep).unwrap();
+        let within = |elements| Limits {
+            elements,
+            ..Limits::default()
+        };
+        let tree = Tree::read(TEXT, &within(3), keep).unwrap();
         let results = tree.root().child("Results").unwrap();
         assert_eq!(results.children().count(), 1);
-        assert_eq!(results.text(), "ac");
         assert!(tree.root().child("Plan").is_none());
         assert_eq!(
-            Tree::within(TEXT, 2, keep).map(|_| ()),
+            Tree::read(TEXT, &within(2), keep).map(|_| ()),
             Err(ReadError::TooManyElements)
         );
     }
@@ -377,10 +408,10 @@ mod tests {
     /// References that name one large element again and again come to an end.
     #[test]
     fn the_work_of_a_document_is_bounded() {
-        let mut work = Work::default();
+        let mut work = Work::new(MAX_WORK);
         // The root, its two children: three steps, then none.
         assert_eq!(work.spend(MAX_WORK - 3), Some(()));
-        let tree = Tree::read(TEXT, |_, _| true).unwrap();
+        let tree = Tree::read(TEXT, &Limits::default(), |_, _| true).unwrap();
         assert_eq!(work.visit(tree.root()), Some(()));
         assert_eq!(work.visit(tree.root()), None);
         assert_eq!(work.spend(0), None);
@@ -396,12 +427,12 @@ mod tests {
             "<QIFDocument xmlns=\"{NAMESPACE}\" versionQIF=\"3\"><A><B a=\"{long}\">{blank}1 \
              2<!-- -->{blank}</B><C><D>{long}</D></C></A></QIFDocument>"
         );
-        let tree = Tree::read(&text, |_, _| true).unwrap();
+        let tree = Tree::read(&text, &Limits::default(), |_, _| true).unwrap();
         let a = tree.root().child("A").unwrap();
         assert_eq!(a.child("B").unwrap().text(), "1 2");
         let kept: usize = tree.nodes.iter().map(|n| n.text.len()).sum();
         assert_eq!(kept, 1003);
-        let mut work = Work::default();
+        let mut work = Work::new(MAX_WORK);
         work.visit(a).unwrap();
         assert_eq!(work.steps, 3);
         work.visit(a).unwrap();
@@ -409,12 +440,43 @@ mod tests {
         assert_eq!(work.steps, 3 + 4 + 2000);
     }
 
+    /// Text beside an element is refused, whether the element is kept or not, and so is a second
+    /// element where one is meant.
+    #[test]
+    fn what_a_document_says_twice_is_not_chosen_from() {
+        let read = |inner: &str| {
+            let text = format!(
+                "<QIFDocument xmlns=\"{NAMESPACE}\" versionQIF=\"3\">{inner}</QIFDocument>"
+            );
+            Tree::read(&text, &Limits::default(), |_, name| name != "Plan").and_then(|t| {
+                t.root()
+                    .only("A")
+                    .map(|a| a.is_some())
+                    .map_err(|w| t.place(w))
+            })
+        };
+        let what = |r| match r {
+            Err(ReadError::Malformed { what, .. }) => what,
+            r => panic!("{r:?}"),
+        };
+        assert_eq!(read("<A>12</A>"), Ok(true));
+        assert_eq!(read("<A>1<!-- -->2</A><B/>"), Ok(true));
+        for mixed in [
+            "<A>1<B/>2</A>",
+            "<A>1<Plan/></A>",
+            "<A><x xmlns=\"\"/>2</A>",
+        ] {
+            assert_eq!(what(read(mixed)), Malformed::Mixed, "{mixed}");
+        }
+        assert_eq!(what(read("<A/><B/><A/>")), Malformed::Repeated("A"));
+    }
+
     /// An error is an offset until a reader returns it.
     #[test]
     fn an_error_has_its_place_only_when_it_is_returned() {
         let text = TEXT.replace("id=\"1\"", "id=\"x\"");
-        let tree = Tree::read(&text, |_, _| true).unwrap();
-        let b = tree.root().find(&["Results", "b"]).unwrap();
+        let tree = Tree::read(&text, &Limits::default(), |_, _| true).unwrap();
+        let b = tree.root().child("Results").unwrap().child("b").unwrap();
         let w = b.id().unwrap_err();
         assert_eq!(w.at, text.find("<b id").unwrap());
         assert_eq!(b.number(), None);
@@ -422,7 +484,7 @@ mod tests {
             at: Position { line, column },
             what: Malformed::Id,
         };
-        assert_eq!(tree.place(w), place(2, 38));
+        assert_eq!(tree.place(w), place(2, 37));
     }
 
     #[test]

@@ -14,10 +14,49 @@ mod tree;
 mod units;
 mod xml;
 
+use scx_p21::units::Units;
+
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use results::{
-    Component, Measurement, Quantity, Reference, Requirement, ResultSet, Results, Skipped, Status,
-    Unreadable, results,
+    Characteristic, Component, Measurement, Quantity, Reference, Requirement, ResultSet, Results,
+    Skipped, Status, Unreadable, results,
 };
 pub use tree::{MAX_ELEMENTS, MAX_WORK};
 pub use xml::{MAX_ATTRIBUTES, MAX_BYTES, MAX_DEPTH, MAX_NAME, MAX_NODES};
+
+/// How a document is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ReadOptions {
+    /// The units of the values of a document that states no primary unit, which the schemas
+    /// allow without saying what then holds. With `None` such a value is
+    /// [`Unreadable::Unit`]. The document's own units always win.
+    pub assume_units: Option<Units>,
+    /// What a document may ask for.
+    pub limits: Limits,
+}
+
+/// What a document may ask for, all of it together. The defaults are this module's constants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Limits {
+    /// The most bytes, [`MAX_BYTES`]. Checked before anything is read.
+    pub bytes: usize,
+    /// The most nodes, read or passed over, [`MAX_NODES`].
+    pub nodes: usize,
+    /// The most elements kept in memory, [`MAX_ELEMENTS`].
+    pub elements: usize,
+    /// The most steps to follow references, [`MAX_WORK`].
+    pub work: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            bytes: MAX_BYTES,
+            nodes: MAX_NODES,
+            elements: MAX_ELEMENTS,
+            work: MAX_WORK,
+        }
+    }
+}

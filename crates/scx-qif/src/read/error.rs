@@ -122,8 +122,13 @@ pub enum Malformed {
     RepeatedId,
     /// A `QPId` that is no UUID.
     Uuid,
-    /// A unit without a name, or with a factor that is no number above 0.
+    /// A unit without a name, with a factor that is no number above 0, or beside another of its
+    /// kind.
     Unit,
+    /// A second element of this name where one is meant.
+    Repeated(&'static str),
+    /// Text beside elements, where the schemas have one or the other.
+    Mixed,
 }
 
 impl Malformed {
@@ -136,6 +141,8 @@ impl Malformed {
             Self::RepeatedId => "qif_repeated_id",
             Self::Uuid => "qif_uuid",
             Self::Unit => "qif_unit",
+            Self::Repeated(_) => "qif_repeated",
+            Self::Mixed => "qif_mixed",
         }
     }
 }
@@ -220,6 +227,8 @@ impl fmt::Display for ReadError {
                     Malformed::RepeatedId => f.write_str("the id is used before"),
                     Malformed::Uuid => f.write_str("the QPId is not a UUID"),
                     Malformed::Unit => f.write_str("the unit has no name or a wrong factor"),
+                    Malformed::Repeated(name) => write!(f, "a second {name}"),
+                    Malformed::Mixed => f.write_str("text beside elements"),
                 }
             }
         }

@@ -29,7 +29,8 @@ use super::error::{Position, ReadError, XmlFault, XmlLimit};
 use crate::NAMESPACE;
 use crate::write::is_character;
 
-/// The most bytes a document may have: 1 GiB.
+/// The most bytes a document may have, unless its reader's caller says otherwise
+/// ([`Limits::bytes`](super::Limits::bytes)): 1 GiB.
 pub const MAX_BYTES: usize = 1 << 30;
 /// The deepest elements may be nested; the root is at depth 1.
 pub const MAX_DEPTH: usize = 256;
@@ -81,13 +82,9 @@ type R<T> = Result<T, XmlFault>;
 ///
 /// # Errors
 ///
-/// [`XmlFault::Limit`] for more than [`MAX_BYTES`], [`XmlFault::Encoding`] for UTF-32, and
+/// [`XmlFault::Limit`] for more than `most` bytes, [`XmlFault::Encoding`] for UTF-32, and
 /// [`XmlFault::Syntax`] for bytes that are not in their encoding.
-pub(super) fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, ReadError> {
-    decode_within(bytes, MAX_BYTES)
-}
-
-fn decode_within(bytes: &[u8], most: usize) -> Result<Cow<'_, str>, ReadError> {
+pub(super) fn decode(bytes: &[u8], most: usize) -> Result<Cow<'_, str>, ReadError> {
     let fault = |at, fault| ReadError::Xml { at, fault };
     let wrong = |valid: &str| {
         let what = XmlFault::Syntax("bytes that are not in the document's encoding");
@@ -130,7 +127,7 @@ fn decode_within(bytes: &[u8], most: usize) -> Result<Cow<'_, str>, ReadError> {
 
 impl<'a> Reader<'a> {
     /// A reader of `text`, which [`decode`] made.
-    pub fn new(text: &'a str) -> Self {
+    pub fn new(text: &'a str, most_nodes: usize) -> Self {
         // quick-xml passes over the mark without counting it.
         let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         let mut inner = NsReader::from_str(text);
@@ -142,7 +139,7 @@ impl<'a> Reader<'a> {
             inner,
             depth: 0,
             nodes: 0,
-            most_nodes: MAX_NODES,
+            most_nodes,
             root_seen: false,
             place: 0,
         }
