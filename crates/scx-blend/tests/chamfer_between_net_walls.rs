@@ -268,6 +268,7 @@ fn a_chamfer_under_a_leaning_net_top_ends_on_it_however_the_body_is_turned() {
         let before = volume_of(&body);
         for (d, proofs, promotes) in [
             (1.0, Proofs::Sample, false),
+            (1.0, Proofs::Defer, false),
             (1.0, Proofs::Prove, false),
             (2.0, Proofs::Sample, false),
             (1.0, Proofs::Sample, true),

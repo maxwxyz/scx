@@ -410,7 +410,8 @@ fn tool(
                     },
                 );
                 let to = if way < 0.0 { lo } else { hi };
-                // no point of `W` past the end is farther from the edge than the rails are
+                // about as far as `W` reaches from the edge past the end, read at two stations: it
+                // chooses the cap, and nothing rests on it (a rail may bow out between them)
                 let wide = [t, to]
                     .iter()
                     .flat_map(|t| feet(*t).map(|q| spine.point(*t).distance(q)))
@@ -532,29 +533,11 @@ fn tool(
         continued.push(c);
     }
     let supports = continued;
-    // each rail's distance from its support as `W` writes it: the continuation rounds a net's
-    // points anew, so the bound the trace gave is not of this surface
-    let sampling = face.sampled().is_some() && !matches!(cx.settings.proofs, Proofs::Prove);
-    let mut off = [None; 2];
-    // the most a rail is read off its support itself, where `off` also holds what the trace states
-    // of its section (row `PF9155`: 5.3e-6 stated of rails that stand far closer than that)
-    let mut stands: f64 = 0.0;
-    for ((o, s), r) in off.iter_mut().zip(&supports).zip(face.rails()) {
-        *o = r.bound;
-        let (Surface::Nurbs(_), Some(b)) = (s, r.bound) else {
-            stands = stands.max(r.bound.unwrap_or(0.0));
-            continue;
-        };
-        *o = match crate::geom::rail_gap(s, r, sampling, tol, budget, cx.stop) {
-            Ok(g) => {
-                stands = stands.max(g);
-                Some(b.max(g))
-            }
-            Err(Off::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(Off::Stopped) => return Err(InsertError::Stopped),
-            Err(Off::Gap(_)) => return Ok(None),
-        };
-    }
+    let Some((off, stands)) =
+        rails_off(&face, &supports, cx.settings.proofs, tol, budget, cx.stop)?
+    else {
+        return Ok(None);
+    };
     let Some(along) = along_edge(&spine, stations) else {
         return Ok(None);
     };
@@ -663,6 +646,50 @@ fn tool(
         held,
         sampled,
     }))
+}
+
+/// What `W` states of each rail's distance from its support, and the most one is read off it.
+type RailsOff = ([Option<f64>; 2], f64);
+
+/// How far each of `face`'s rails stands off its support in `supports`, as `W` states it, and the
+/// most a rail is read off its support itself, which the ends share the tolerance with (row
+/// `PF9155`: 5.3e-6 stated by the trace, of its section, on rails that stand far closer than that).
+/// `None` where a gap is not enclosed. The continuation rounds a net's points anew, so the bound the
+/// trace gave is not of this surface, and the gap is read again: at stations only where `proofs`
+/// samples and the round's net is sampled, else enclosed. A net may owe a proof in every mode
+/// (`Owed::ChamferAlong`), and only [`Proofs::Sample`] takes the stations' word for its rails.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn rails_off(
+    face: &crate::BlendFace,
+    supports: &[Surface],
+    proofs: Proofs,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RailsOff>, InsertError> {
+    let sampling = face.sampled().is_some() && proofs.samples();
+    let mut off = [None; 2];
+    let mut stands: f64 = 0.0;
+    for ((o, s), r) in off.iter_mut().zip(supports).zip(face.rails()) {
+        *o = r.bound;
+        let (Surface::Nurbs(_), Some(b)) = (s, r.bound) else {
+            stands = stands.max(r.bound.unwrap_or(0.0));
+            continue;
+        };
+        *o = match crate::geom::rail_gap(s, r, sampling, tol, budget, stop) {
+            Ok(g) => {
+                stands = stands.max(g);
+                Some(b.max(g))
+            }
+            Err(Off::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(Off::Stopped) => return Err(InsertError::Stopped),
+            Err(Off::Gap(_)) => return Ok(None),
+        };
+    }
+    Ok(Some((off, stands)))
 }
 
 /// An end of the edge whose cap [`past_end`] places.
@@ -844,8 +871,8 @@ struct Sheet {
     /// The end face's surface as the cut ([`crate::on_edge::end_cut`], as the end of a round
     /// rolled on an edge is cut).
     cut: EndCut,
-    /// How far the end face stands out past the edge's end beside `W` ([`stands_out`]), along
-    /// the edge, in its parameter.
+    /// About how far the end face stands out past the edge's end beside `W` ([`stands_out`]), along
+    /// the edge, in its parameter: a choice of the cap's place.
     reach: f64,
     /// The station halfway from there to where the rails end.
     past: f64,
@@ -861,9 +888,9 @@ impl Sheet {
 }
 
 /// The end of the edge at `v`, parameter `t`, on an end face that is no plane (row `PF7157`),
-/// the rails ending at `to` and `W` within `wide` of the edge. `None` where the edge is no line,
-/// no one end face is there, its surface is none the cut takes, or it reaches as far as the
-/// rails within `wide` of the edge ([`stands_out`]).
+/// the rails ending at `to` and `W` about `wide` across there. It chooses the cap and proves
+/// nothing of it ([`stands_out`]). `None` where the edge is no line, no one end face is there, its
+/// surface is none the cut takes, or it reads as far out as the rails within `wide` of the edge.
 ///
 /// # Errors
 ///
@@ -915,14 +942,18 @@ fn net_end(
     }))
 }
 
-/// How finely [`stands_out`] reads a face, as a share of the width it asks within: a choice that
-/// places the cap; what `W` is there is proved after ([`cut_back`]).
+/// How finely [`stands_out`] reads a face, as a share of the width it asks within.
 const FINE: f64 = 0.125;
 
-/// At most how far the face `f` stands out past `at` along the unit `out`, within `wide` of the
+/// About how far the face `f` stands out past `at` along the unit `out`, within `wide` of the
 /// line through `at` along it; 0 where it does not (row `PF9155`). What the face does farther
 /// off, where `W` is not, holds no cap off: a wall that leans over a short blend stands out far
 /// past the rails, but not beside them.
+///
+/// This chooses where `W` is capped and proves nothing: `wide` is read at two stations, and the
+/// surface is read in another frame, its points rounded anew. What holds the end is asked of `W`
+/// as it is written: [`cap_past`] and [`nothing_past`], or [`cut_back`], which proves the sheet
+/// across `W` and refuses a piece with a cap left on it or without the point inside.
 ///
 /// The face's own box ([`scx_brep::Face::uv_cover`]) is halved, the part that may stand out
 /// farthest first, and the parts proved farther off than `wide` are left out, until that part is
@@ -1582,6 +1613,114 @@ mod tests {
         Surface::Nurbs(std::sync::Arc::new(
             NurbsSurface::new(knots(), knots(), net, None).unwrap(),
         ))
+    }
+
+    /// The rails of a chamfer held along a net wall owe `ChamferAlong` in every mode, and only under
+    /// Sample is their distance from the continued walls read at stations: Defer encloses it, the
+    /// same bits as Prove (row `PF9155`: it decides whether an end's sheet fits).
+    #[test]
+    fn a_held_chamfers_rails_are_read_at_stations_under_sample_alone() {
+        use scx_num::cert::Owed;
+        use scx_num::units::Length;
+        use scx_planar::{Region, Segment};
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let bowed = Segment::bezier(&[
+            p(0.0, 8.0),
+            p(-1.5, 6.5),
+            p(-1.5, 4.5),
+            p(-0.75, 2.25),
+            p(0.0, 0.0),
+        ]);
+        let outline = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, 8.0)),
+            Segment::line(p(10.0, 8.0), p(0.0, 8.0)),
+            bowed.unwrap(),
+        ];
+        let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+        // turned, so that no rail lies along an axis
+        let up = Vec3::new(1.0, 2.0, 3.0);
+        let at = Frame::new(Point3::new(3.0, -7.0, 11.0), up, Vec3::X).unwrap();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let span = scx_make::Span::new(mm(0.0), mm(10.0));
+        let body = scx_make::extrude(&region, &at, span, &mut plain.cx(&doc)).unwrap();
+        let body = scx_bodyq::nurbs_twin(&body.body, &[]).unwrap().body;
+        let foot = at.origin();
+        let edge = body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let q = curve.point(interval.mid()) - foot;
+                    q.cross(up).length() < 1e-9 && q.length() > 1.0
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            unreachable!()
+        };
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let asks = [BlendAsk {
+            edges: vec![edge.id()],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        }];
+        let (tol, stop) = (doc.resolution().approx(), Stop::new());
+        let read = |proofs: Proofs| {
+            let budget = &mut Budget::unlimited();
+            let faces = [fins[0], fins[1]];
+            let plan = crate::plan::plan_continuing(
+                &body, &asks, faces, [None; 2], tol, budget, &stop, proofs, false,
+            )
+            .unwrap();
+            let run = &plan.chains()[0].trace().unwrap().runs()[0];
+            let [s0, _] = run.faces();
+            let ends = edge.ends();
+            let square = |v: VertexId, t: f64| {
+                let spine = run.blend().spine().single().unwrap();
+                (v, s0, Frame::new(spine.point(t), up, Vec3::X).unwrap())
+            };
+            let face = crate::geom::square_ended(
+                &body,
+                run,
+                [
+                    square(ends[0], interval.min()),
+                    square(ends[1], interval.max()),
+                ],
+                [*interval; 2],
+                0.5 * tol.mm(),
+                Resolution::new(tol * 2.0).unwrap(),
+                budget,
+                &stop,
+            )
+            .unwrap();
+            let owed = face.sampled().and_then(|b| b.owes());
+            assert_eq!(owed, Some(Owed::ChamferAlong), "{proofs:?}");
+            let walls: Vec<Surface> = run
+                .faces()
+                .iter()
+                .zip(face.rails())
+                .map(|(f, r)| {
+                    let wall = body.face(*f).unwrap().surface();
+                    continued_net(wall, r, tol.mm()).unwrap().0
+                })
+                .collect();
+            // the one face, read under each mode
+            [Proofs::Prove, Proofs::Defer, Proofs::Sample].map(|proofs| {
+                let budget = &mut Budget::unlimited();
+                let (_, stands) = rails_off(&face, &walls, proofs, tol.mm(), budget, &stop)
+                    .unwrap()
+                    .unwrap();
+                stands
+            })
+        };
+        for built in [Proofs::Prove, Proofs::Defer] {
+            let [prove, defer, sample] = read(built);
+            assert_eq!(defer.to_bits(), prove.to_bits(), "{built:?}");
+            assert_ne!(sample.to_bits(), prove.to_bits(), "{built:?}");
+        }
     }
 
     /// Row `PF6026`: the space past an edge's end at `y = 10`, a box from `y = 9` to 13, holds

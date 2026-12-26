@@ -163471,12 +163471,14 @@ chamfered 1, on nets: refused `blend_unrolled` in both modes, promotion on or of
   past the edge's end: 15.98, where the rails run on 3.94. But that is on the far side of the face. Beside the edge, within the 1.0 the region is
   wide, it stands out 2.37.
 - **Cure.** `stands_out` reads the face's own box (`Face::uv_cover`) in halves, the part that may stand out farthest first, and leaves out the parts
-  proved farther from the edge's line than the rails are. Nothing is read as a plane. It only places the cap: `cap_past`, `nothing_past` and
-  `carried_end` prove the region's end as before.
+  proved farther from the edge's line than the rails are. Nothing is read as a plane. It chooses the cap and proves nothing (the width is read at two
+  stations, the net in a frame that rounds its points anew): `cap_past` and `nothing_past`, or `cut_back` through `carried_end`, prove the end
+  of the region as it is written.
 - **Turned bodies.** The same block turned 37 degrees about (1, 2, 3) needed three more things that answered by the world's axes:
   `carried_end::Swath` reads the region's pieces along the edge's own axes, not in world boxes, and takes its width from them (1.0, not 7.2);
   two regions are apart where their ranges along the line between them are, not only their boxes; and the ends' share of the tolerance is what
-  the rails' distances, as read, leave of it, not what the trace states of its section.
+  the rails' distances, as read, leave of it, not what the trace states of its section. They are read at stations only under Sample, on a
+  sampled net; Prove and Defer enclose them, also on a chamfer held along a net, which owes `ChamferAlong` in every mode.
 - solidcore builds 71340.019485 on these nets, with one ball's feet (docs/12 `pin-chamfer-on-nurbs-faces-cuts-short`).
 - **Still refused**, for another reason: two upright edges between walls of 10/5 and 20/5 under a top falling at slope 1, chamfered 1 or more. The
   lower edge is 1.6 long, and beside it the top falls below the edge's middle, the section `carried_end` needs whole. solidcore refuses them too.
