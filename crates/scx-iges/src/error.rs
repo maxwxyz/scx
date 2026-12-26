@@ -212,7 +212,9 @@ impl fmt::Display for IgesError {
             Self::Line { line, what } => write!(f, "line {line}: {}", what.describe()),
             Self::UnresolvedUnit { flag, name } => write!(
                 f,
-                "cannot resolve length unit in global fields 14 and 15 (flag {flag:?}, name {name:?})"
+                "cannot resolve IGES length unit '{}' with flag '{}'",
+                name.escape_default(),
+                flag.escape_default()
             ),
             Self::InvalidUnitScale => {
                 f.write_str("millimetres per unit must be finite and positive")
