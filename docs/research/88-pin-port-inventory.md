@@ -167928,19 +167928,29 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   does not hold, and declines if no close does. No second start.
 - What the cut may be asked for is fixed before the march, each with its reason:
   - a standoff: the surfaces may stand apart at the end by up to the tolerance (`hair_off_end`), which at a small angle moves
-    the cut far off it. The cut followed is the one with the end surface moved by that distance. It has the end on it, and
-    each point of it is within that distance of both surfaces. The move grows from nothing at the march's place, a slope
-    that moves the touch by the distance over the angle there, and by no more may the cut pass the end
-    (`sphere_pole_named`: 6e-5, for 9.7e-7 apart at 4e-3 rad). Two branches nearer than that are not told apart.
+    the cut far off it. The cut followed is the one with the end surface moved by that distance, the same vector from the
+    first place on. It has the end on it, and each point of it is within that distance of both surfaces. The move takes it off the
+    march's cut by about the distance over the angle there, and by no more may it pass the end (`sphere_pole_named`: 6e-5, for
+    9.7e-7 apart at 4e-3 rad). An estimate, no bound: the angle changes along the cut. Two branches nearer than that are not
+    told apart.
   - contact of the third order and up (`two_pillars`, `g2_turn_mitre`): the surfaces stop resolving a direction early, the
-    cut closing in as a power of the way left. How far its tangents pass the end falls by one ratio over the last three
-    places, and what that falls to must be within the tolerance.
-  - a fin no deeper than half the accuracy that the run-on takes off (row PF4046): the cut comes back to the rail line at the
-    fin's far end, not at the rib's. `plan::run_on_fin` gives that place, `geom.rs` hands it on (`between_past_fin`), and
-    the cut must come to the rail line along the fin, or to the end. A net's round lands its fit over the kink's slope off the
-    far end (3e-5 on a G2 round at a kink of 1e-5), so the place alone lost right bodies there.
+    cut closing in as a power of the way left. How far its tangents pass the end falls by about one ratio over the last three
+    places (taken as a half at most), and what that falls to must be within the tolerance. An estimate too: the three
+    places do not show the law, and what the cut does past them inside one polynomial piece of the nets is not known. It is
+    not made across a knot (review 1310S: a sheet with a strip that cuts nothing was joined over the strip; a cut that runs
+    along a knot line, as a mitre of two nets does, off it by its rounding, does not cross it), and where the
+    distances do not fall one way (they swing by rounding at a hundred times the size, `mitre_at_scale`) no limit is taken: all
+    three must be within the tolerance as they stand.
+  - a fin no deeper than half the accuracy that the run-on takes off (row PF4046): the cut comes back to the rail line past
+    the end. `plan::run_on_fin` gives the fin, `geom.rs` hands it on (`between_past_fin`), and the cut must come to the rail
+    line along the fin, or to the end. A net's round lands its fit over the kink's slope past the fin (3e-5 on a G2 round at a
+    kink of 1e-5), so the far end alone lost right bodies there. An estimate, at the slope the fin starts with; the fin may
+    also stop at the span read, before the cut is back.
+- A step across a net's knots must find the cut on each piece between them, at its middle: a strip narrower than the step is not
+  passed over.
 - Tests (`rib_march`): `a_close_does_not_join_two_branches` (a crossing on another line, and a touch on two others,
   `z = 200 x (x - 1e-4) y`; both ways along), `a_close_joins_its_own_branch`,
-  `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_along_it`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
+  `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_along_it`,
+  `a_close_is_not_foretold_across_a_knot`, `a_run_along_a_knot_line_does_not_cross_it`, `a_close_does_not_step_over_a_strip_the_cut_ends_at`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
 - The pin joins two branches too (docs/12 `surface-march-joins-two-branches`).
 - sampled: no new site; the rib stays owed what it was. retries: none. splits: none.

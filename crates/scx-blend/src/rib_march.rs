@@ -702,21 +702,24 @@ impl Pair<'_> {
     /// ends at the tangent end `end` (row `PF9032`): where the surfaces cross at a small angle a
     /// chord to an end on another branch can lie within the tolerance of both all along.
     ///
+    /// It is asked by places of the cut and an estimate past the last of them
+    /// ([`Pair::runs_into`]), not proved.
+    ///
     /// The surfaces may stand apart at the end by up to the tolerance (a hair's standoff,
     /// [`Land::Close`]), and at a small angle that moves the cut far off it. So the cut followed is
-    /// the one with the second surface moved by what they stand apart there: it has the end on
-    /// it, and every point of it is within that distance of both surfaces. The move is nothing at
-    /// `cur`, where the march is on both, and that distance at the end, so its slope is
-    /// `gap / length`. Two surfaces whose angle falls from `angle` at `cur` to none over that
-    /// length touch `gap / angle` off where they would without such a slope: so far off the end
-    /// the cut may pass by, beside the tolerance. Where the surfaces do meet at the end that is
-    /// nothing.
+    /// the one with the second surface moved by what they stand apart there, by the same vector
+    /// from the first place on: it has the end on it, and every point of it is within that
+    /// distance of both surfaces. It is not the march's own cut, which it leaves by about
+    /// `gap / angle` at `cur`, so by that much, beside the tolerance, it may pass the end. That is
+    /// the size of the move there and an estimate of it farther on, no bound: the angle changes
+    /// along the cut. Where the surfaces do meet at the end it is nothing.
     ///
     /// Over a fin ([`Pair::fin`]) the cut does not go to the end at all: it comes back to the
-    /// rail line at the fin's far end, and the fin between the two goes with the run-on. So the
-    /// cut may come to any place of that line along the fin. A net's round stands off its exact
-    /// rail by its fit, as the gap at the end says, and lands that over the fin's slope to
-    /// either side of the far end (3e-10 at a kink of `1e-5` is 3e-5): by so much past it too.
+    /// rail line past it, and the fin between the two goes with the run-on. So the cut may come to
+    /// any place of that line along the fin. A net's round stands off its exact rail by its fit,
+    /// as the gap at the end says, which moves where it comes back by about that over the slope
+    /// there (3e-10 at a kink of `1e-5` is 3e-5): by so much past the fin too. That is an estimate
+    /// as well, at the slope the fin starts with ([`Fin::slope`]).
     fn leads_to(&self, cur: &State, end: &State, t: Vec3) -> bool {
         let [a, b] = end.at;
         let Some(angle) = cur.turn().map(Vec3::length) else {
@@ -724,33 +727,74 @@ impl Pair<'_> {
         };
         let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
         let by = self.tol + shift.length() / angle;
-        self.runs_into(cur, t, (end.p, still), by, shift)
+        self.runs_into((cur, end), t, still, by, shift)
             || self.fin.is_some_and(|fin| {
                 let past = 1.0 + shift.length() / (fin.slope * fin.across.length());
-                self.runs_into(cur, t, (end.p, fin.across * past), self.tol, still)
+                self.runs_into((cur, end), t, fin.across * past, self.tol, still)
             })
     }
 
-    /// Whether the cut from `cur` along `t`, the second surface moved by `shift`, passes within
-    /// `by` of `to`, the place of a line (its start and its run, none for a point) nearest to
-    /// where the cut has come. It is followed by steps of half the way left, until it is there or
-    /// abreast of `to`. Each step sets out along the cut's tangent as it bent over the step before, the first,
-    /// an eighth, along the tangent alone: where two branches close in on `to` on either side of
-    /// one line, as `y = x^2` and `y = -x^2`, the tangent alone comes down midway between them.
+    /// Where on the straight run in the parameters from `a` to `b` a net passes from one piece to
+    /// the next, in shares of the run, increasing. `None` where a net's lines cannot be told there
+    /// or are too many ([`lines_within`]), or the run enters a piece too narrow to read.
     ///
-    /// Where the surfaces no longer resolve a direction before that, its last three places tell,
-    /// by how far their tangents pass `to`. A cut that ends there in contact of any order closes
-    /// in as a power of the way left, so over halves of it these distances fall by one ratio, at
-    /// most a half, and what they fall to is how far off the cut passes. Where fewer than three
-    /// places past the start are found nothing is shown, and the answer is no.
+    /// A run that moves along an axis by no more than its places are found to
+    /// ([`Pair::crossing`]) crosses no line of that axis: a cut that runs along a knot line, as a
+    /// mitre does along the line two nets share, stands to either side of it by its rounding.
+    fn lines_between(&self, a: [Point2; 2], b: [Point2; 2]) -> Option<Vec<f64>> {
+        let mut at = Vec::new();
+        for (k, ((s, a), b)) in self.s.iter().zip(a).zip(b).enumerate() {
+            let Some(net) = net_of(s) else { continue };
+            let (from, to) = (self.eval(k, a)?, self.eval(k, b)?);
+            let speed = |x: Vec3, y: Vec3| x.length().max(y.length());
+            for (axis, a, b, speed) in [
+                (ParamAxis::U, a.x, b.x, speed(from.su, to.su)),
+                (ParamAxis::V, a.y, b.y, speed(from.sv, to.sv)),
+            ] {
+                if (b - a).abs() * speed <= 1e-2 * self.tol {
+                    continue;
+                }
+                let lines = lines_within(net, axis, (a.min(b), a.max(b)))?;
+                if !lines.narrow.is_empty() {
+                    return None;
+                }
+                at.extend(lines.crossed.into_iter().map(|line| (line - a) / (b - a)));
+            }
+        }
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        Some(at)
+    }
+
+    /// Whether the cut from `cur` along `t`, the second surface moved by `shift`, passes within
+    /// `by` of the tangent end `end`, or of the place nearest to where it has come on the line
+    /// from there over `run` (nothing: the end alone). It is followed by steps of half the way
+    /// left, until it is there or abreast of it. Each step sets out along the cut's tangent as it
+    /// bent over the step before, the first, an eighth, along the tangent alone: where two
+    /// branches close in on the end on either side of one line, as `y = x^2` and `y = -x^2`, the
+    /// tangent alone comes down midway between them. A step across a net's knots must find the cut
+    /// on each piece between them too, at its middle: it may end on one side of a knot line and
+    /// another start on the other.
+    ///
+    /// Where the surfaces no longer resolve a direction before that, its last three places are
+    /// asked, by how far their tangents pass the end. A cut that ends there in contact of any order
+    /// closes in about as a power of the way left, so over halves of it these distances fall by
+    /// one ratio, at most a half, and what they fall to is how far off the cut passes. That is an
+    /// estimate: three places do not show such a law, nor what the cut does past the last of them
+    /// inside its piece of the nets. It is made only on the piece those places are on: where a
+    /// knot lies between the last and the end nothing is known past it, and the answer is no. Where
+    /// the distances do not fall one way (a ratio under zero, or none: they swing by rounding, or
+    /// stand still) there is no such law to go by and none is used: all three tangents must pass
+    /// the end within `by` as they stand. Fewer than three places past the start show nothing.
     fn runs_into(
         &self,
-        cur: &State,
+        (cur, end): (&State, &State),
         t: Vec3,
-        (from, run): (Point3, Vec3),
+        run: Vec3,
         by: f64,
         shift: Vec3,
     ) -> bool {
+        let from = end.p;
         let nearest = |p: Point3| {
             let share = (p - from).dot(run) / run.dot(run);
             // no run, no share
@@ -798,16 +842,51 @@ impl Pair<'_> {
             let Some(next) = next else {
                 break;
             };
+            let Some(lines) = self.lines_between(uv, next.0) else {
+                return false;
+            };
+            // the middle of each piece between them, the first's and the last's too
+            let starts = [0.0].into_iter().chain(lines.iter().copied());
+            let middles = starts.zip(lines.iter().copied().chain([1.0]));
+            let on_each = middles.filter(|_| !lines.is_empty()).all(|(a, b)| {
+                let f = 0.5 * (a + b);
+                let guess = [uv[0].lerp(next.0[0], f), uv[1].lerp(next.0[1], f)];
+                self.crossing(guess, p.lerp(next.1, f), t, shift).is_some()
+            });
+            if !on_each {
+                return false;
+            }
             bend = Some((next.2 - t) * (1.0 / (next.1 - p).length()));
             (uv, p, t) = next;
         }
         let [Some(first), Some(second), Some(third)] = last else {
             return false;
         };
+        // the end's own feet, or over a fin those of the place on it the cut makes for
+        let to = nearest(p);
+        let feet = if to == from {
+            Some(end.uv)
+        } else {
+            let foot = |k: usize, at| Some(self.nearest(k, at, to)?.0);
+            foot(0, end.uv[0])
+                .zip(foot(1, end.uv[1]))
+                .map(<[_; 2]>::from)
+        };
+        // a line no farther from the end than its feet are found to is the end's own
+        let short = |share: f64| (1.0 - share) * (to - p).length() > 1e-4 * self.tol;
+        let one_piece = feet
+            .and_then(|feet| self.lines_between(uv, feet))
+            .is_some_and(|lines| !lines.into_iter().any(short));
+        if !one_piece {
+            return false;
+        }
         let (before, now) = (second - first, third - second);
         let ratio = now.dot(before) / before.dot(before);
-        // no fall at all: it stays where it is
-        let ratio = if ratio > 0.0 { ratio.min(0.5) } else { 0.0 };
+        if ratio.is_nan() || ratio <= 0.0 {
+            // no fall one way: nothing is foretold, and each must pass it as it stands
+            return [first, second, third].iter().all(|d| d.length() <= by);
+        }
+        let ratio = ratio.min(0.5);
         (third + now * (ratio / (1.0 - ratio))).length() <= by
     }
 
@@ -6441,6 +6520,106 @@ mod tests {
             };
             let got = over_flat_at(&[-0.02, 0.02], 0.0, ends, Some(fin));
             assert_eq!(got.is_ok(), joined, "{to}: {got:?}");
+        }
+    }
+
+    /// The rib over the plane `z = 0` of the sheet of degree one each way over `x` from -1 to 1 and
+    /// `y` from 0 to 0.1, `rows` its places `y` with the heights `z = a + b x` there, between
+    /// `(0, 0.1, 0)` and the origin, both ways.
+    fn over_rows(rows: [(f64, [f64; 2]); 5]) -> [Result<Marched, Miss>; 2] {
+        let flat = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+        let y = rows.map(|(y, _)| y);
+        let points = [-1.0, 1.0]
+            .iter()
+            .flat_map(|x| rows.map(|(y, [a, b])| [*x, y, a + b * x]))
+            .collect();
+        let ku = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, [&y[..1], &y[..], &y[4..]].concat()).unwrap();
+        let net = Net::new(2, 5, points).unwrap();
+        let sheet = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        let end = |y: f64| (Point3::new(0.0, y, 0.0), [Point2::new(0.0, y); 2]);
+        [[end(0.1), end(0.0)], [end(0.0), end(0.1)]].map(|ends| {
+            between(
+                &sheet,
+                &flat,
+                [None, None],
+                ends,
+                5e-6,
+                1e-6,
+                None,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+        })
+    }
+
+    /// A run across a knot line crosses it; one along it, off to either side by less than a place
+    /// is found to (`5e-8` here), does not.
+    #[test]
+    fn a_run_along_a_knot_line_does_not_cross_it() {
+        let points = [-1.0, 0.0, 1.0]
+            .iter()
+            .flat_map(|x| [[*x, 0.0, 0.0], [*x, 1.0, 0.0]])
+            .collect();
+        let ku = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let sheet = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+        let (sheet, flat) = (
+            Surface::Nurbs(Arc::new(sheet)),
+            plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+        );
+        let pair = Pair {
+            s: [&sheet, &flat],
+            dom: [None, None],
+            tol: 5e-6,
+            fin: None,
+        };
+        for (off, lines) in [(1e-9, vec![]), (1e-6, vec![0.5])] {
+            let run = [Point2::new(-off, 0.5), Point2::new(off, 0.1)].map(|q| [q; 2]);
+            assert_eq!(pair.lines_between(run[0], run[1]), Some(lines), "{off}");
+        }
+    }
+
+    /// Review 1310S: the cut comes down `x = 0` to a strip `h <= y <= 2h` where the sheet stands
+    /// `1e-8` over the plane and nothing is cut. Its places before the strip are in line with the
+    /// origin, and say nothing of what lies past the strip's knots.
+    #[test]
+    fn a_close_is_not_foretold_across_a_knot() {
+        for h in [5e-5, 1e-4, 2e-4, 4e-4, 8e-4] {
+            let (off, on) = ([1e-8, 0.0], [0.0, 0.002]);
+            let rows = [
+                (0.0, [0.0; 2]),
+                (h, off),
+                (2.0 * h, off),
+                (2.1 * h, on),
+                (0.1, on),
+            ];
+            for got in over_rows(rows) {
+                assert_eq!(got.err(), Some(Miss::Declined), "{h}");
+            }
+        }
+    }
+
+    /// The same where the strip is narrower than a step, wherever a step may fall, and the sheet
+    /// crosses the plane again below it, at `1e-4` rad, on a cut of its own that ends at the origin.
+    /// With no strip, the sheet through the same knots, the cut is `x = 0` all along and is joined.
+    #[test]
+    fn a_close_does_not_step_over_a_strip_the_cut_ends_at() {
+        for i in 0..24 {
+            let h = 1e-4 * f64::from(100 + 5 * i) / 100.0;
+            let (low, on) = ([0.0, 1e-4], [0.0, 0.002]);
+            for (strip, joined) in [([1e-10, 0.0], false), (low, true)] {
+                let rows = [
+                    (0.0, low),
+                    (h, strip),
+                    (1.2 * h, strip),
+                    (1.3 * h, on),
+                    (0.1, on),
+                ];
+                for got in over_rows(rows) {
+                    assert_eq!(got.is_ok(), joined, "{h} {strip:?}: {got:?}");
+                }
+            }
         }
     }
 

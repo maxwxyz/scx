@@ -7336,11 +7336,13 @@ pub(crate) struct RunOnFin {
 pub(crate) struct Fin {
     /// How deep it is, square to `e` continued, in mm.
     pub(crate) depth: f64,
-    /// How far past the vertex it runs, along `e`'s tangent, in mm.
+    /// How far past the vertex it runs, along `e`'s tangent, in mm: to where `o` comes back to
+    /// `e` continued by the second order of the two, or over the span read, if that is shorter.
     pub(crate) length: f64,
-    /// From the vertex to its far end, on `o`.
+    /// From the vertex to `o` at that length, by `o`'s first three orders.
     pub(crate) across: Vec3,
-    /// The slope `o` leaves `e` continued at, and comes back to it at the far end.
+    /// The slope `o` leaves `e` continued at. It comes back at that slope only where both are
+    /// parabolas and the span reaches so far.
     pub(crate) slope: f64,
 }
 
