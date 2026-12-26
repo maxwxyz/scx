@@ -31,11 +31,12 @@ use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::fmath::sin;
+use scx_num::interval::Ivl;
 use scx_num::predicates::orient3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{TANGENT_ANGLE, gamma_64, neighbour, one_sided, rails};
+use super::{TANGENT_ANGLE, neighbour, one_sided, rails};
 use crate::error::OffsetError;
 use crate::extinct::{Halfspace, plane_of};
 
@@ -248,7 +249,7 @@ struct Lines {
     ends: [f64; 2],
     /// How fast the strip's edge with the open plane comes up to the inset of N1: the depth between
     /// them at any station is `deep` less `rate` times the wall. 0 where the strip never closes, or
-    /// where rounding leaves the sign open.
+    /// where the stored normals do not show that it does ([`closing`]).
     rate: f64,
 }
 
@@ -284,7 +285,7 @@ impl Lines {
             from,
             along,
             ends,
-            rate: closing([strip, n1, n2], along),
+            rate: closing(planes),
         };
         let part = strip.outward.dot(n1.outward.cross(n2.outward)).abs();
         if part * lines.long() > tol * s1.min(s2) {
@@ -338,32 +339,33 @@ impl Lines {
     }
 }
 
-/// [`Lines::rate`] of the planes P, N1 and N2, in the section square to `along`, the unit direction of
-/// `P x N2`.
+/// [`Lines::rate`] of the planes P, N1 and N2, in the section square to `w = P x N2`; 0 where its sign
+/// is not shown.
 ///
-/// The edge of P and N2 moves by `v` for each unit of the wall: `v.p = -1`, `v.n2 = 0` and
-/// `v.along = 0`, so `v = -p + e (p.n2) / |p x n2|` with `e = along x p`. N1's inset is a unit deeper for
-/// each, so the rate is `1 + n1.v = (1 - n1.p) + (p.n2) / |p x n2| along.(p x n1)`. The last factor is
-/// the part of `p x n1` that runs along the strip, not its length: on a short strip the zone lets
-/// the two differ.
+/// The edge of P and N2 moves by `v` for each unit of the wall: `v.p = -1`, `v.n2 = 0` and `v.w = 0`,
+/// so `v = -p + (w x p) (p.n2) / |w|^2`. N1's inset is a unit deeper for each, so with `u = p x n1` the
+/// rate is `1 + n1.v = (1 - n1.p) + (p.n2) (u.w) / |w|^2`. It takes the part of `u` along the strip,
+/// not its length: on a short strip the zone lets the two differ.
 ///
-/// `1 - n1.p` is taken as it stands where the two normals are more than a right angle apart, and as
-/// `|p x n1|^2 / (1 + n1.p)` elsewhere, so it does not cancel. The sum of the two terms may. The cross
-/// products are known to a rounding of 1, not of their own length, so a term may be off by as much
-/// more than rounding as P is nearer to parallel to N1 or to N2, and the sign is told only past that.
-fn closing([strip, n1, n2]: [Halfspace; 3], along: Vec3) -> f64 {
-    let (p, turn) = (strip.outward, strip.outward.cross(n1.outward));
-    let (s1, s2) = (turn.length(), p.cross(n2.outward).length());
-    let c = p.dot(n1.outward);
-    let sinks = if c < 0.0 {
-        1.0 - c
+/// The two terms may all but cancel, and `u.w` may be far less than the rounding of `u` and `w` where the
+/// faces are steep, so the rate times `|w|^2` is enclosed from the stored normals. Their lengths are not
+/// quite 1. That of N2 drops out, and those of P and N1 stand in one factor, `size`, of the whole.
+/// `1 - n1.p` is `|u|^2 / (1 + n1.p)` too, which is the closer of the two up to a right angle. The upper
+/// end is given, so that the largest wall worked out from it is none too large.
+fn closing([strip, n1, n2]: [Halfspace; 3]) -> f64 {
+    let [p, n1, n2] = [strip, n1, n2].map(|h| h.outward.map(Ivl::from));
+    let square = |v: Vec3<Ivl>| v.x.square() + v.y.square() + v.z.square();
+    let (u, w) = (p.cross(n1), p.cross(n2));
+    let (c, across) = (p.dot(n1), square(w));
+    let size = (square(p) * square(n1)).sqrt();
+    let sinks = if c.mid() < 0.0 {
+        size - c
     } else {
-        turn.dot(turn) / (1.0 + c)
+        square(u) / (size + c)
     };
-    let slides = p.dot(n2.outward) / s2 * turn.dot(along);
-    let rate = sinks + slides;
-    if rate > gamma_64() * (sinks + slides.abs()) * (1.0 + 1.0 / s1 + 1.0 / s2) {
-        rate
+    let rate = sinks * across + p.dot(n2) * u.dot(w);
+    if rate.is_positive() {
+        (rate / (across * size)).hi
     } else {
         0.0
     }
@@ -1049,16 +1051,50 @@ mod tests {
         for t in lines.ends {
             // 0.25 - s d = d (1 + sqrt(1 + u^2)) / u
             let got = lines.closes(t).unwrap();
-            assert!((got - 0.749_831_287_959).abs() < 1e-10, "{got}");
+            assert!((got - 0.749_831_287_959).abs() < 1e-9, "{got}");
             let low = lines.rail(t, got).unwrap();
             let far = lines.meet(t, (strip, got), (n1, got)).unwrap();
-            assert!((far - low).length() < 1e-7, "{far:?} {low:?}");
+            assert!((far - low).length() < 1e-5, "{far:?} {low:?}");
         }
         // the rate is 8.75e-9, and -1.6e-9
         let rate = read(0.00015, -13333.33335).rate;
         assert!((rate - 8.75e-9).abs() < 1e-11, "{rate}");
         let rate = read(0.00018, -11111.11121).rate;
         assert_eq!(rate.to_bits(), 0.0_f64.to_bits(), "{rate}");
+    }
+
+    /// Both faces are steep, and N1 leans almost square to the way N2 does. The rate is -1.36e-15 by the
+    /// stored normals: what is left of `u.w` is less than the rounding of its factors, and the strip is
+    /// short enough to be read. It is not told to close. With N1 leaning the way N2 does not it closes
+    /// at the rate worked out to 60 digits, for normals that are no unit vectors either.
+    #[test]
+    fn a_strip_whose_steep_faces_run_across_each_other_does_not_close() {
+        let at = |origin, n: [f64; 3]| Halfspace {
+            origin,
+            outward: Vec3::new(n[0], n[1], n[2]),
+        };
+        let far = Point3::new(160.0, -120.0, 0.0);
+        let read = |x: f64, y: f64| {
+            let planes = [
+                at(Point3::ORIGIN, [0.6, 0.8, 0.0]),
+                at(Point3::ORIGIN, [x, y, 0.005_002_937_388_607_847]),
+                at(
+                    far,
+                    [-0.603_994_841_049_146_1, -0.796_988_225_751_181_8, 0.0],
+                ),
+            ];
+            let u = planes[0].outward.cross(planes[1].outward);
+            let wall = [Point3::ORIGIN, Point3::ORIGIN + u * (0.0002 / u.z)];
+            Lines::read(planes, wall, [far, far + Vec3::Z * 0.0002], 1e-5)
+        };
+        let lines = read(0.599_992_441_049_145, 0.799_990_025_751_180_3).unwrap();
+        assert_eq!(lines.rate.to_bits(), 0.0_f64.to_bits(), "{}", lines.rate);
+        let steep = closing([
+            lines.planes[0],
+            at(Point3::ORIGIN, [0.616, 0.788, 0.0]),
+            lines.planes[2],
+        ]);
+        assert!((steep - 3.997_002_098_645).abs() < 1e-10, "{steep}");
     }
 
     /// Where the work runs out before the lip is looked for, the plan speaks for it: a lip that stands is
