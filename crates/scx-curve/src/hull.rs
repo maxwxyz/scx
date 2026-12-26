@@ -389,6 +389,17 @@ fn blossoms_of<const D: usize>(
     let left = *knots.get(s)?;
     let right = *knots.get(s + 1)?;
     let at_a = weights(left, right, a, p <= lead);
+    // perf: a line's points are one step each, with no row to share or factor to reuse.
+    if p == 1 {
+        let [d0, d1, ..] = d;
+        let mut q = Vec::with_capacity(count);
+        q.push(d0.lerp(d1, at_a.0, at_a.1));
+        if !derivative {
+            let (alpha, beta) = weights(left, right, b, false);
+            q.push(d0.lerp(d1, alpha, beta));
+        }
+        return Some(q);
+    }
     let at_b = if count == 1 {
         at_a
     } else {
@@ -1411,6 +1422,76 @@ mod tests {
             out.push(d[p]);
         }
         out
+    }
+
+    /// Factors used again, and the line's short way, give the bounds of a triangle per blossom
+    /// bit for bit: every degree to nine and the highest, in the plane and in space, with and
+    /// without weights, over knots repeated any number of times on either side of the span, over
+    /// a net with no repeated knot at all (a periodic curve's), and at a zero knot of both signs.
+    #[test]
+    fn reused_factors_equal_a_triangle_per_blossom() {
+        fn check<const D: usize>(p: usize, knots: &[f64], s: usize) -> usize {
+            let n = knots.len() - p - 1;
+            let pts: Vec<[f64; D]> = (0..n)
+                .map(|i| core::array::from_fn(|j| ((7 * i + 3 * j) % 11) as f64 * 0.31 - 1.0))
+                .collect();
+            let ws = (0..n).map(|i| 1.0 + 0.19 * (i % 5) as f64).collect();
+            let bits = |h: &Homog<D>| {
+                let x = h.p.iter().chain([&h.w]);
+                x.flat_map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+                    .collect::<Vec<_>>()
+            };
+            let (l, r) = (knots[s], knots[s + 1]);
+            let at = |t: f64| l + (r - l) * t;
+            let mut seen = 0;
+            for weights in [None, Some(ws)] {
+                let kv = KnotVector::new(p, knots.to_vec()).unwrap();
+                let c = NurbsCurve::<D>::new(kv, pts.clone(), weights).unwrap();
+                for (a, b) in [
+                    (l, r),
+                    (l, at(0.3)),
+                    (at(0.7), r),
+                    (at(0.2), at(0.9)),
+                    (at(0.4), at(0.4).next_up()),
+                ] {
+                    for derivative in [false, true] {
+                        let got = blossoms(&c, s, a, b, None, derivative).unwrap();
+                        let want = each_triangle(&c, s, a, b, derivative);
+                        assert_eq!(got.len(), want.len());
+                        for (g, w) in got.iter().zip(&want) {
+                            assert_eq!(
+                                bits(g),
+                                bits(w),
+                                "degree {p} {knots:?} span {s} [{a}, {b}] derivative {derivative}"
+                            );
+                            seen += 1;
+                        }
+                    }
+                }
+            }
+            seen
+        }
+        let both = |p, knots: &[f64], s| check::<2>(p, knots, s) + check::<3>(p, knots, s);
+        let mut seen = 0;
+        for p in (1..=9).chain([MAX_DEGREE]) {
+            let some = |m: usize| p <= 9 || m == 1 || m + 1 >= p;
+            for left in (1..=p).filter(|&m| some(m)) {
+                for right in (1..=p).filter(|&m| some(m)) {
+                    let mut knots = vec![-0.7; p + 1];
+                    knots.extend(core::iter::repeat_n(0.1, left));
+                    knots.extend(core::iter::repeat_n(0.43, right));
+                    knots.extend(vec![1.9; p + 1]);
+                    seen += both(p, &knots, p + left);
+                }
+            }
+            let single: Vec<f64> = (0..2 * p + 4).map(|i| 0.37 * i as f64).collect();
+            seen += both(p, &single, p + 1);
+            let mut signed = vec![-0.0; p + 1];
+            signed[p] = 0.0;
+            signed.extend(vec![1.0; p + 1]);
+            seen += both(p, &signed, p);
+        }
+        assert!(seen > 50_000, "{seen}");
     }
 
     /// Sharing the triangle at `a` across blossoms runs the same interval operations on
