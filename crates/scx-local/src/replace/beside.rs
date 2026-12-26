@@ -19,11 +19,11 @@
 //!
 //! The wall need not be a plane, nor known as one: a wall that stands still beside a moved round
 //! may be held as a net (row `PF9483`). Its side is then read crossing by crossing, from the wall's
-//! own normal there ([`Side::past`]). Of crossings that stand apart, with none told to lie on the
-//! round's side or at the touch, none is taken: the vertex is refused ([`keep`]). The side of a
-//! crossing that stands alone is not asked, nor that of crossings which are one place, and of
-//! sections joined through a crossing node the one that runs along the old edge is chosen among all
-//! of them (`Work::along`).
+//! own normal there ([`Side::past`]). Two crossings or more are all asked; where some lie on the round's
+//! side or at the touch, only those are chosen among. Where none does, crossings that stand apart
+//! refuse the vertex, and crossings that are one place are all kept ([`keep`]). One crossing alone
+//! is taken without asking. Of sections joined through a crossing node the one that runs along the
+//! old edge is chosen among all of them (`Work::along`).
 //!
 //! The old edge may stand beside the line the plane touches the round along (row `PF8594`: a
 //! conic corner a hair off a circle, held as the cylinder that touches both its sides 2.4e-5 past
@@ -112,7 +112,8 @@ impl Side {
 
 /// Which of the crossings `ps` to choose among: those on every one of `sides`, if there are any,
 /// and beside a wall that is not a plane those where it touches the round too.
-/// Else all of them where every wall is a plane or they are one place.
+/// Else all of them where every wall is a plane or they are one place (each within twice `tol` of the
+/// first). One crossing alone is kept without its side being read.
 ///
 /// # Errors
 ///

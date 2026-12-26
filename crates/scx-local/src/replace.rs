@@ -3973,7 +3973,7 @@ impl Work<'_, '_> {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
         let Some(c) = ps
-            .pick(e, |ps| {
+            .try_pick(e, |ps| {
                 nearest_piece(ps, apex, &mut self.feet, self.budget, self.stop)
             })?
             .map(|pc| pc.curve.clone())
@@ -5846,9 +5846,13 @@ impl Work<'_, '_> {
             let mut d = [f64::INFINITY; 2];
             let mut on = [f64::NAN; 2];
             for ((dk, tk), &p) in d.iter_mut().zip(&mut on).zip(&ends) {
-                if let Ok(i) = self.feet.invert(&pc.curve, p, None, self.budget, self.stop) {
-                    *dk = i.foot().distance;
-                    *tk = i.foot().at;
+                match self.feet.invert(&pc.curve, p, None, self.budget, self.stop) {
+                    Ok(i) => (*dk, *tk) = (i.foot().distance, i.foot().at),
+                    Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
+                        return Err(e.into());
+                    }
+                    // A piece with no foot misses the end.
+                    Err(_) => {}
                 }
             }
             let [d0, d1] = d;
@@ -7175,17 +7179,19 @@ fn sphere_beside_cylinder(body: &Brep, faces: &BTreeSet<FaceId>, tol: f64) -> Op
     (!more && off.cross(axis.z().as_vec()).length() <= tol).then_some(face)
 }
 
-/// The piece whose curve passes nearest `p`.
+/// The piece whose curve passes nearest `p`; `None` for no pieces.
+///
+/// # Errors
+///
+/// Those of a piece's foot: one left unread could be the nearest.
 fn nearest_piece(
     ps: &[IntersectionCurve],
     p: Point3,
     feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Curve> {
+) -> Result<Option<Curve>, LocalError> {
     nearest_piece_toward(ps, p, (&[], None, 0.0), feet, budget, stop)
-        .ok()
-        .flatten()
 }
 
 /// The piece whose curve passes nearest `p`; pieces as near `p` as each other (within `tol`)
@@ -7283,6 +7289,34 @@ mod piece_tie_tests {
             Extent1d::new(0.0, 10.0).unwrap(),
             analytic::Contact::Transversal,
         )
+    }
+
+    /// Of a line that takes no search and a net nearer the point, a stop or a spent budget on the
+    /// net's foot is the answer in either order, never the line; no pieces give none.
+    #[test]
+    fn a_piece_left_unread_ends_the_choice_of_the_nearest() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let bow = vec![[0.0, 0.0, 0.0], [0.5, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let bow = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, bow, None).unwrap()));
+        let line = Curve::Line(Line::new(Point3::new(0.0, 2.0, 0.0), Vec3::X).unwrap());
+        let of =
+            |c: &Curve| IntersectionCurve::new(c.clone(), unit, analytic::Contact::Transversal);
+        let ask = |ps: &[IntersectionCurve], limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let p = Point3::new(0.5, 0.4, 0.0);
+            nearest_piece(ps, p, &mut Feet::default(), &mut budget, stop)
+        };
+        let (go, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        for ps in [[of(&line), of(&bow)], [of(&bow), of(&line)]] {
+            assert_eq!(ask(&ps, u64::MAX, &go).unwrap(), Some(bow.clone()));
+            let e = ask(&ps, u64::MAX, &stopped).unwrap_err();
+            assert!(matches!(e, LocalError::Stopped), "{e:?}");
+            let e = ask(&ps, 0, &go).unwrap_err();
+            assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+        }
+        assert_eq!(ask(&[], 0, &stopped).unwrap(), None);
     }
 
     fn picked(ps: &[IntersectionCurve], prefer: &[Point3]) -> f64 {
