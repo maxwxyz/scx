@@ -678,24 +678,20 @@ impl<'a> Held<'a> {
 }
 
 impl<'a> Set<'a> {
-    /// Finds what is written for [`Self::nets`]: their records with all these name, and the lists
+    /// Finds what is written for [`Self::nets`]: their records, and the lists
     /// that named one, with their contexts. `has` says whether the file can have a record.
     fn settle(&mut self, has: impl Fn(&Instance) -> bool) {
         let kept = self.kept;
+        // A net lists all that its records name, so nothing comes in that `check` has not seen.
         let of = |net: &(usize, Editions)| kept.records_of(net.0);
-        let mut open: Vec<u64> = self.nets.iter().flat_map(of).copied().collect();
-        let mut records: BTreeMap<u64, &'a Instance> = BTreeMap::new();
-        while let Some(id) = open.pop() {
-            if let Some(e) = kept.record(id).filter(|_| !records.contains_key(&id)) {
-                records.insert(id, e);
-                open.extend(refs_of(e));
-            }
-        }
+        let ids = self.nets.iter().flat_map(of);
+        let records = ids.filter_map(|id| Some((*id, kept.record(*id)?)));
+        let mut records: BTreeMap<u64, &'a Instance> = records.collect();
         self.of_nets = records.len();
         let mut contexts = Contexts {
             kept,
             more: BTreeMap::new(),
-            without: BTreeSet::new(),
+            looked: BTreeMap::new(),
         };
         // The first net that has a record.
         let mut first: BTreeMap<u64, usize> = BTreeMap::new();
@@ -829,8 +825,8 @@ struct Contexts<'a> {
     kept: &'a KeptNets,
     /// The records of them that no net written has.
     more: BTreeMap<u64, &'a Instance>,
-    /// The records that something is missing of.
-    without: BTreeSet<u64>,
+    /// The records looked at: `None` for one that cannot be written, or that needs one such.
+    looked: BTreeMap<u64, Option<&'a Instance>>,
 }
 
 impl<'a> Contexts<'a> {
@@ -842,25 +838,58 @@ impl<'a> Contexts<'a> {
         records: &BTreeMap<u64, &'a Instance>,
         has: impl Fn(&Instance) -> bool,
     ) -> bool {
-        let (mut found, mut open) = (BTreeMap::new(), vec![id]);
+        self.look(id, records, has);
+        if matches!(self.looked.get(&id), Some(None)) {
+            return false;
+        }
+        let mut open = vec![id];
         while let Some(id) = open.pop() {
-            if [records, &self.more, &found]
-                .iter()
-                .any(|r| r.contains_key(&id))
+            if let Some(Some(e)) = self.looked.get(&id)
+                && self.more.insert(id, *e).is_none()
             {
+                open.extend(refs_of(e));
+            }
+        }
+        true
+    }
+
+    /// Looks at the record `id` and all it names, but for those in `records`: each once, whatever
+    /// lists need it. One that cannot be written takes with it those that need it and no others.
+    fn look(
+        &mut self,
+        id: u64,
+        records: &BTreeMap<u64, &'a Instance>,
+        has: impl Fn(&Instance) -> bool,
+    ) {
+        let mut named_by: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        let (mut open, mut without) = (vec![id], Vec::new());
+        while let Some(id) = open.pop() {
+            if records.contains_key(&id) || self.looked.contains_key(&id) {
                 continue;
             }
             let e = self.kept.list(id).or_else(|| self.kept.record(id));
-            let Some(e) = e.filter(|e| has(e) && !self.without.contains(&id)) else {
-                self.without.insert(id);
-                self.without.extend(found.into_keys());
-                return false;
+            let e = e.filter(|e| has(e));
+            self.looked.insert(id, e);
+            let Some(e) = e else {
+                without.push(id);
+                continue;
             };
-            found.insert(id, e);
-            open.extend(refs_of(e));
+            for to in refs_of(e) {
+                // One that was looked at for another list and cannot be written.
+                if matches!(self.looked.get(&to), Some(None)) {
+                    without.push(to);
+                }
+                named_by.entry(to).or_default().push(id);
+                open.push(to);
+            }
         }
-        self.more.extend(found);
-        true
+        while let Some(id) = without.pop() {
+            for by in named_by.remove(&id).into_iter().flatten() {
+                if self.looked.insert(by, None).flatten().is_some() {
+                    without.push(by);
+                }
+            }
+        }
     }
 }
 

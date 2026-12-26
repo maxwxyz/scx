@@ -53,6 +53,7 @@ use super::graph::size;
 use super::{Anchor, LeftOut, Limit, Net, Nets, PartRecord, PmiEntity, Source, UseRecord};
 use crate::pmi;
 use crate::unused::editions::Editions;
+use crate::unused::refs;
 
 /// How a text of saved nets begins, before its version.
 const BEGINS: &str = "SCX-STEP-NETS ";
@@ -185,6 +186,17 @@ pub enum LoadError {
         /// Its entity id.
         id: u64,
     },
+    /// A record of a net names one that the net does not have: neither among its records nor among
+    /// its anchors, nor as one that the file did not have.
+    Outside {
+        /// The root of the net.
+        root: u64,
+        /// What is named, by its entity id.
+        id: u64,
+    },
+    /// The records of the nets name more, those that several nets have counted for each, than the
+    /// limits have bytes.
+    Work,
     /// Something is two of a record of a net, an anchor and a record the file did not have.
     Both {
         /// Its entity id.
@@ -199,12 +211,14 @@ impl LoadError {
         match self {
             Self::Version { .. } => ErrorKind::Unsupported,
             Self::Text(e) => e.kind(),
+            Self::Work => ErrorKind::Exhausted,
             Self::NotNets
             | Self::Changed
             | Self::Sections
             | Self::Damaged(_)
             | Self::Entry { .. }
             | Self::Missing { .. }
+            | Self::Outside { .. }
             | Self::Both { .. } => ErrorKind::Refused,
         }
     }
@@ -221,6 +235,8 @@ impl LoadError {
             Self::Sections => "saved_nets_sections",
             Self::Entry { .. } => "saved_nets_entry",
             Self::Missing { .. } => "saved_nets_missing",
+            Self::Outside { .. } => "saved_nets_outside",
+            Self::Work => "saved_nets_work",
             Self::Both { .. } => "saved_nets_both",
         }
     }
@@ -242,6 +258,11 @@ impl fmt::Display for LoadError {
                 write!(f, "entry {at} of the saved nets is not as it was written")
             }
             Self::Missing { id } => write!(f, "#{id} is missing in the saved nets"),
+            Self::Outside { root, id } => write!(
+                f,
+                "the saved net of #{root} names #{id} and does not have it"
+            ),
+            Self::Work => f.write_str("the saved nets share more than the limits allow"),
             Self::Both { id } => {
                 write!(f, "#{id} is two things in the saved nets")
             }
@@ -352,13 +373,19 @@ impl Nets {
         limits
     }
 
-    /// The nets that [`Nets::to_text`] wrote as `text`. The work grows with the text, and `limits`
-    /// are those of its reader: [`Self::text_limits`], or a caller's own.
+    /// The nets that [`Nets::to_text`] wrote as `text`. `limits` are those of its reader, for the
+    /// whole of `text`: [`Self::text_limits`], or a caller's own. The work grows with the text and
+    /// with [`Limits::bytes`], which is also the most references that are followed, those of a
+    /// record that several nets have for each of them.
     ///
     /// # Errors
     ///
     /// [`LoadError`], where it is not such a text, not a whole one or beyond `limits`.
     pub fn from_text(text: &str, limits: Limits) -> Result<Self, LoadError> {
+        if text.len() > limits.bytes {
+            // The same refusal that the reader gives, before any of the text is gone through.
+            scx_p21::parse_with(text, limits, &Unwatched)?;
+        }
         let (first, text) = text.split_once('\n').ok_or(LoadError::NotNets)?;
         let first = first.trim_end().strip_prefix(BEGINS);
         let mut words = first.ok_or(LoadError::NotNets)?.split(' ');
@@ -366,10 +393,6 @@ impl Nets {
         let found: u32 = found.ok_or(LoadError::NotNets)?;
         if found != VERSION {
             return Err(LoadError::Version { found });
-        }
-        if text.len() > limits.bytes {
-            // The same refusal that the reader gives, before the text is gone through.
-            scx_p21::parse_with(text, limits, &Unwatched)?;
         }
         let value = (words.next(), words.next());
         if value != (Some(format!("{:016X}", check_value(text)).as_str()), None) {
@@ -435,6 +458,7 @@ impl Nets {
             return Err(LoadError::Entry { at });
         }
         out.complete()?;
+        out.closed(limits.bytes)?;
         Ok(out)
     }
 
@@ -551,6 +575,65 @@ impl Nets {
         }
         if let Some(id) = anchors.keys().find(|id| find(**id).is_ok()) {
             return Err(LoadError::Both { id: *id });
+        }
+        Ok(())
+    }
+
+    /// Whether each net has all that its records name, as [`read`](super::read) gives them: what a
+    /// net needs of an edition or of the caller's items is told from its own lists. Of all nets
+    /// together `most` references are followed.
+    fn closed(&self, most: usize) -> Result<(), LoadError> {
+        let records = self.exchange.instances();
+        let missing = self.given.iter().flat_map(|net| &net.missing);
+        let mut ids: Vec<u64> = records.map(|(id, _)| id).collect();
+        ids.extend(self.anchors.keys().chain(missing));
+        ids.sort_unstable();
+        ids.dedup();
+        let place = |id: &u64| ids.binary_search(id).ok();
+        // What each names, by place and once, however often a list repeats it.
+        let mut names: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+        // The records that name something that is nowhere, with that.
+        let mut nowhere = BTreeMap::new();
+        for (id, e) in self.exchange.instances() {
+            let Some(at) = place(&id) else { continue };
+            let params = e.records().iter().flat_map(|r| &r.params);
+            let mut to = Vec::new();
+            for id in params.flat_map(refs) {
+                match place(&id) {
+                    Some(there) => to.push(there),
+                    None => {
+                        nowhere.entry(at).or_insert(id);
+                    }
+                }
+            }
+            to.sort_unstable();
+            to.dedup();
+            if let Some(names) = names.get_mut(at) {
+                *names = to;
+            }
+        }
+        let mut left = most;
+        // The last net that has each.
+        let mut last: Vec<Option<usize>> = vec![None; ids.len()];
+        for (n, net) in self.given.iter().enumerate() {
+            let outside = |id: u64| LoadError::Outside { root: net.root, id };
+            let all = net.records.iter().chain(&net.anchors).chain(&net.missing);
+            for at in all.filter_map(place) {
+                if let Some(last) = last.get_mut(at) {
+                    *last = Some(n);
+                }
+            }
+            for at in net.records.iter().filter_map(place) {
+                if let Some(id) = nowhere.get(&at) {
+                    return Err(outside(*id));
+                }
+                let names = names.get(at).map_or(&[][..], Vec::as_slice);
+                left = left.checked_sub(names.len()).ok_or(LoadError::Work)?;
+                let not_in = |to: &&usize| last.get(**to) != Some(&Some(n));
+                if let Some(id) = names.iter().find(not_in).and_then(|to| ids.get(*to)) {
+                    return Err(outside(*id));
+                }
+            }
         }
         Ok(())
     }

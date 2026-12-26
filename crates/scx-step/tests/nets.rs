@@ -1207,6 +1207,15 @@ fn a_damaged_text_is_refused() {
     for text in sections {
         assert_eq!(cause(&text), LoadError::Sections);
     }
+    // A record that leads out of its net: to one of the other net, and to nothing at all.
+    let status = "#900031=APPROVAL(#900032,";
+    for id in [900_036, 77_777_778] {
+        let outside = LoadError::Outside { root: 900_011, id };
+        assert_eq!(
+            changed(status, &format!("#900031=APPROVAL(#{id},")),
+            outside
+        );
+    }
     let missing = text.replacen("(#77777777)", "(#900032)", 1);
     assert_ne!(missing, text);
     assert_eq!(cause(&missing), LoadError::Both { id: 900_032 });
@@ -1341,7 +1350,10 @@ DATA('LISTS',());\nENDSEC;\nEND-ISO-10303-21;\n"
     assert!(matches!(deep, LoadError::Text(_)), "{deep:?}");
     let count = 200_000;
     let each = |of: &dyn Fn(usize) -> String| (1..=count).map(of).collect::<String>();
-    let nets = each(&|n| format!("NET(#{n},(),(#{n}),(),());\n"));
+    let nets = each(&|n| match n {
+        1 => "NET(#1,(),(#1),(),());\n".to_owned(),
+        n => format!("NET(#{n},(),(#1,#{n}),(),());\n"),
+    });
     let records = each(&|n| format!("#{n}=ODD(#1);\n"));
     let nets = load(&made(&nets, &records)).unwrap();
     assert_eq!((nets.len(), nets.records()), (count, count));
@@ -1357,4 +1369,42 @@ DATA('LISTS',());\nENDSEC;\nEND-ISO-10303-21;\n"
     );
     let refused = load(&made(&named, &records)).unwrap_err();
     assert!(matches!(refused, LoadError::Missing { .. }), "{refused:?}");
+
+    // The first line counts too, and is not gone through before its length is known.
+    let text = made("", "");
+    let mut whole = Nets::text_limits();
+    whole.bytes = text.len();
+    assert!(Nets::from_text(&text, whole).is_ok());
+    let padded = text.replacen('\n', &format!("{}\n", " ".repeat(1000)), 1);
+    assert!(load(&padded).is_ok());
+    let over = Nets::from_text(&padded, whole).unwrap_err();
+    assert!(matches!(over, LoadError::Text(_)), "{over:?}");
+
+    // Many nets that share one long list: of the same record over and over, which counts once, and
+    // of many. What they would take together is held to the limits.
+    let sharing = |nets: usize, many: usize, list: &str| {
+        let shared: Vec<String> = (1..=many).map(|n| format!("#{n}")).collect();
+        let shared = shared.join(",");
+        let ids = || 1_000_000..1_000_000 + nets;
+        let roots: String = ids()
+            .map(|n| format!("NET(#{n},(),({shared},#{n}),(),());\n"))
+            .collect();
+        let records: String = (1..=many)
+            .map(|n| format!("#{n}=ODD(({list}));\n"))
+            .chain(ids().map(|n| format!("#{n}=ODD(#1);\n")))
+            .collect();
+        made(&roots, &records)
+    };
+    let again = vec!["#1"; count].join(",");
+    let nets = load(&sharing(20_000, 1, &again)).unwrap();
+    assert_eq!((nets.len(), nets.records()), (20_000, 20_001));
+    let each: Vec<String> = (1..=100).map(|n| format!("#{n}")).collect();
+    let text = sharing(1000, 100, &each.join(","));
+    assert_eq!(load(&text).unwrap().len(), 1000);
+    let mut few = Nets::text_limits();
+    few.bytes = 1 << 20;
+    assert!(text.len() < few.bytes);
+    let refused = Nets::from_text(&text, few).unwrap_err();
+    assert_eq!(refused, LoadError::Work);
+    assert_eq!(refused.name(), "saved_nets_work");
 }

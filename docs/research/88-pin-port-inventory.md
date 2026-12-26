@@ -168101,7 +168101,8 @@ Not a port: scx's own, by maxwxyz, on PF9434.
 Not a port: scx's own, by maxwxyz, on PF9499.
 - **`Nets::to_text` and `Nets::from_text`.** The text has all that a `Nets` has. It is in the syntax of part 21 behind a first line of its own, so no reader takes it for a model: a version and a check value of what follows,
   whatever its line ends. What does not read gives a named `LoadError`: changed, cut, from a later version, over the limits of its reader (64 MiB of text by default, which scx-p21 puts at 2 GiB), an entry that is
-  missing, twice, out of order or unknown, another set of sections, an id that is two things or none.
+  missing, twice, out of order or unknown, another set of sections, an id that is two things or none, a net that does not have all that its records name (`LoadError::Outside`, t2 1316Y: a record that only
+  another net lists would else be written in an edition that does not have it). The limit on bytes is for the whole text, its first line too, and is also the most references followed over all nets (`LoadError::Work`).
 - **`WriteOptions::nets` writes them back** after everything else in the file, under new ids, each reference to an anchor led to the entity of the item the caller says it is now (`KeptNets`, `NewItem`). A net is written whole or not
   at all, and each that is not is in `Written::omitted` with its cause; a strict write refuses. What named a record of a net and does not any more, as a tolerance that has a shape aspect of its own now, is listed too
   (`Omitted::Unnamed`) and refuses a strict write.
@@ -168112,6 +168113,7 @@ Not a port: scx's own, by maxwxyz, on PF9499.
 - **An import with other settings** can lack an item that is an anchor (t2 1315G): the anchors are those of a default import. Who pairs the two has to look whether each item is there, and keep the file or report it. The writer does not rely on the pairing: an anchor that the caller
   has no item for, and every free curve, leaves its net out with a cause.
 - In an assembly of several files a net is in the file that has all its anchors, else the structure file lists it. Meshes are counted per file; a net's mesh is found by its place among all.
+- The context of a list is written again where the file can have all of it. One that cannot be written takes only the lists that need it with it, whatever the order.
 - The check value finds damage, not intent. A text that was changed on purpose and sealed again can say of its file what a STEP file can, and every reference that is written leads to a record of the file.
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-step` `nets` (saved text, damage, hostile texts, the stored text `nets_v1.txt`) and `write` `nets` (each kind of anchor written and read again, split, merged, two files with the same ids, meshes per file).

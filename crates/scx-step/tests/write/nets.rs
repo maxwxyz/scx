@@ -384,6 +384,168 @@ fn a_net_the_edition_does_not_have_is_left_out() {
     assert_eq!(now.forms(), was.forms()[..1]);
 }
 
+/// A record that only the lists of another net have is none of a net, so an edition cannot get one
+/// that way: such a text is refused, whichever of its nets a write would ask for. With the record
+/// in the lists of both, each net needs its edition.
+#[test]
+fn a_net_has_what_its_records_name() {
+    let file = |first: &str| {
+        boxed(&format!(
+            "#900010=REQUIREMENT_ASSIGNMENT('A','','',{first});
+#900020=REQUIREMENT_ASSIGNMENT('B','','',#900021);
+#900021=V4_UUID_ATTRIBUTE('0b3f6a8e-37f0-4f0e-9a39-5d5a4b1f9d10',(@PRODUCT_DEFINITION));"
+        ))
+    };
+    let apart = file("''");
+    let text = apart.nets.to_text().unwrap();
+    let a = "#900010=REQUIREMENT_ASSIGNMENT('A','','','')";
+    assert!(text.contains(a), "{text}");
+    let named = text.replacen(a, "#900010=REQUIREMENT_ASSIGNMENT('A','','',#900021)", 1);
+    let load = |text: &str| Nets::from_text(&sealed(text), Nets::text_limits());
+    let outside = nets::LoadError::Outside {
+        root: 900_010,
+        id: 900_021,
+    };
+    assert_eq!(load(&named).unwrap_err(), outside);
+    // In its records it brings its own anchor, which the net has to have too.
+    let at = named.find("NET(#900010,").unwrap();
+    let net_a = &named[at..at + named[at..].find(";\n").unwrap()];
+    let more = net_a.replacen("(#900010)", "(#900010,#900021)", 1);
+    assert_ne!(more, net_a);
+    let definition = all_of(&apart.ex, "PRODUCT_DEFINITION")[0];
+    let outside = nets::LoadError::Outside {
+        root: 900_010,
+        id: definition,
+    };
+    assert_eq!(load(&named.replacen(net_a, &more, 1)).unwrap_err(), outside);
+    let whole = more.replacen(",(),())", &format!(",(#{definition}),())"), 1);
+    assert_ne!(whole, more);
+    let saved = load(&named.replacen(net_a, &whole, 1)).unwrap();
+
+    // The same as from a file in which both name it.
+    let was = file("#900021");
+    let lists = |nets: &Nets| -> Vec<(Vec<u64>, Vec<u64>, Option<Ap242Edition>)> {
+        let of = |n: &Net| (n.records().to_vec(), n.anchors().to_vec(), n.edition());
+        nets.iter().map(of).collect()
+    };
+    assert_eq!(lists(&saved), lists(&was.nets));
+    let (first, last) = (Ap242Edition::Fourth, Ap242Edition::Fourth);
+    let cause = NetCause::Edition { first, last };
+    let in_first = |kept| keeping(kept).in_edition(Ap242Edition::First);
+    let (w, now) = was.with(&in_first(was.kept()));
+    assert_eq!(left(&w), [(net(0), cause), (net(1), cause)]);
+    assert_eq!(now.nets.len(), 0);
+    let (w, _) = was.with(&in_first(was.kept().only(|n| n.root() == 900_010)));
+    assert_eq!(left(&w), [(net(0), cause)]);
+    let (w, now) = was.again();
+    assert_eq!(
+        (left(&w), w.nets.nets.len(), w.nets.records),
+        (vec![], 2, 3)
+    );
+    assert_eq!(all_of(&now.ex, "V4_UUID_ATTRIBUTE").len(), 1);
+    assert_eq!(now.forms(), was.forms());
+}
+
+/// The representations of two parts whose contexts share a unit, one of them with a unit that no
+/// file can have beside it: only the list of that one is not written again, whichever is looked at
+/// first and wherever the bad unit is.
+#[test]
+fn a_context_that_cannot_be_written_takes_no_other_with_it() {
+    let (_, tree) = tree();
+    let mut text = scx_p21::write(&tree.ex).unwrap();
+    // Each representation has a plane too, and a context of its own.
+    let reps = all_of(&tree.ex, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    for (k, rep) in reps.iter().enumerate() {
+        let items = tree.ex.get(*rep).unwrap().records()[0].params[1].clone();
+        let items = items.as_list().unwrap().iter().filter_map(Param::as_ref_id);
+        let items: String = items.map(|id| format!(",#{id}")).collect();
+        let from = text
+            .find(&format!(
+                "
+#{rep}="
+            ))
+            .unwrap();
+        let end = from
+            + text[from..]
+                .find(
+                    ";
+",
+                )
+                .unwrap();
+        let own = format!(
+            "
+#{rep}=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#91000{}{items}),#90013{k})",
+            k + 1
+        );
+        text.replace_range(from..end, &own);
+    }
+    let (bad, good) = ("#900120", "#900123");
+    for (bad_at, units) in [
+        (0, [bad, good]),
+        (0, [good, bad]),
+        (1, [bad, good]),
+        (1, [good, bad]),
+    ] {
+        let context = |k: usize| {
+            let own = if k == bad_at {
+                units.join(",")
+            } else {
+                good.to_owned()
+            };
+            format!(
+                "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((@LENGTH_UNIT,\
+@PLANE_ANGLE_UNIT,@SOLID_ANGLE_UNIT,{own}))REPRESENTATION_CONTEXT('',''))"
+            )
+        };
+        let records = format!(
+            "#910001=PLANE('one',#910003);
+#910002=PLANE('two',#910003);
+#910003=AXIS2_PLACEMENT_3D('',#910004,$,$);
+#910004=CARTESIAN_POINT('',(1.,2.,3.));
+#900120=(CONVERSION_BASED_UNIT('odd',#900121)MASS_UNIT()NAMED_UNIT(#900122));
+#900121=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(1.E999),#900123);
+#900122=DIMENSIONAL_EXPONENTS(0.,1.,0.,0.,0.,0.,0.);
+#900123=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.));
+#900130={};
+#900131={};",
+            context(0),
+            context(1),
+        );
+        let was = Was::new(beside(&text, &records));
+        let planes: Vec<u64> = was.nets.iter().map(Net::root).collect();
+        assert!(planes.ends_with(&[910_001, 910_002]), "{planes:?}");
+        let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| tree_now(&was, anchor));
+        let kept = kept.only(|net| [910_001, 910_002].contains(&net.root()));
+        let built: Vec<Brep> = was.imp.built.iter().map(|b| b.body.clone()).collect();
+        let built: [Brep; 2] = built.try_into().unwrap();
+        let w = run(|cx| write(&tree_parts(&built), 0, &keeping(kept), cx)).unwrap();
+        let unnamed: Vec<_> = w.omitted.iter().map(|(_, o)| o).collect();
+        let [Omitted::Unnamed(unnamed)] = unnamed[..] else {
+            panic!("{bad_at} {units:?}: {unnamed:?}")
+        };
+        let lost = (planes[planes.len() - 2 + bad_at], reps[bad_at]);
+        assert_eq!((unnamed.record, unnamed.by), lost);
+        // The list of the other is there, in a context with the unit of that.
+        let ex = w.into_parts().0.exchange;
+        let listed = |name: &str| {
+            let named =
+                |id: &u64| ex.get(*id).unwrap().records()[0].params[0] == Param::Str(name.into());
+            let planes: Vec<u64> = all_of(&ex, "PLANE").into_iter().filter(named).collect();
+            let [plane] = planes[..] else {
+                panic!("{name}: {planes:?}")
+            };
+            let list = Param::List(vec![Param::Ref(plane)]);
+            let reps = all_of(&ex, "SHAPE_REPRESENTATION").into_iter();
+            reps.filter(|id| ex.get(*id).unwrap().records()[0].params[1] == list)
+                .count()
+        };
+        let mut lists = [1, 1];
+        lists[bad_at] = 0;
+        assert_eq!(["one", "two"].map(listed), lists);
+        assert_eq!(all_of(&ex, "MASS_UNIT").len(), 1);
+    }
+}
+
 /// An entity type that a later edition dropped: the nets that need two editions are not in one
 /// file, and one with both types is in none.
 #[test]
