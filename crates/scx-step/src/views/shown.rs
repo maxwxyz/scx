@@ -133,11 +133,11 @@ impl Views {
                     }
                 }
             }
-            let listed = |item: u64, by: &[u64]| {
+            let mapped_here = |item: u64, by: &[u64]| {
                 bodies_of.contains(&item) || by.first().is_some_and(|m| bodies_of.contains(m))
             };
             let out_of_view = |item: u64, representation: u64, by: &[u64], way: &Way| {
-                let mapped = listed(item, by)
+                let mapped = mapped_here(item, by)
                     || shapes
                         .of(representation)
                         .is_some_and(|s| related.contains(&s))
@@ -164,7 +164,7 @@ impl Views {
                         .collect(),
                     // A sketch is no part of the shape: a view shows it where it lists it itself.
                     meshes: meshes
-                        .filter(|(_, p)| !p.construction || listed(p.mesh, &p.mapped_by))
+                        .filter(|(_, p)| !p.construction || mapped_here(p.mesh, &p.mapped_by))
                         .filter(|(_, p)| is(p.mesh, p.representation, &p.mapped_by, p.instance))
                         .map(|(k, _)| k)
                         .collect(),

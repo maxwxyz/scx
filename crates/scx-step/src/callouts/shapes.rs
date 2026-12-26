@@ -63,12 +63,16 @@ impl Shapes {
         let Ok(products) = scx_p21::product::read(ex) else {
             return out;
         };
-        let plain = crate::products::plain_links(&products);
+        let plain = crate::products::plain_links(|id| ex.get(id), &products);
         let entity = |k: usize| products.representations.get(k).map(|r| r.entity);
         let mut todo: VecDeque<(usize, u64)> = (0..products.representations.len())
             .filter_map(|k| Some((k, *out.parts.get(&entity(k)?)?)))
             .collect();
         while let Some((k, part)) = todo.pop_front() {
+            // Parts that share a sketch are not one shape: the walk ends at construction geometry.
+            if products.construction.binary_search(&k).is_ok() {
+                continue;
+            }
             for &next in plain.get(k).into_iter().flatten() {
                 let Some(rep) = entity(next) else { continue };
                 if !out.parts.contains_key(&rep) && !out.through.contains_key(&rep) {

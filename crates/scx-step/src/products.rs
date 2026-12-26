@@ -49,7 +49,7 @@ use crate::turned::{Made, Turned};
 
 mod related;
 
-pub(crate) use related::Related;
+pub(crate) use related::{Related, plain_links};
 use related::{Copies, Duplicates, Listing, Searches};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which

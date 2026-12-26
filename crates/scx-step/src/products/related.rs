@@ -560,7 +560,7 @@ fn groups(links: &[Vec<usize>], ends: impl Fn(usize) -> bool) -> Vec<usize> {
 
 /// The representations related to each by a relationship without a transformation, each once, in
 /// the order of the relationships.
-fn plain_links<'a>(
+pub(crate) fn plain_links<'a>(
     get: impl Fn(u64) -> Option<&'a Instance>,
     ps: &ProductStructure,
 ) -> Vec<Vec<usize>> {
