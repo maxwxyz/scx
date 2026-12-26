@@ -24,6 +24,7 @@ use scx_surface::Surface;
 use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
+use crate::nets::PmiEntity;
 use crate::pmi::counts::Count;
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Record,
@@ -130,6 +131,8 @@ pub(crate) struct Written {
     pub unstated: Vec<Unstated>,
     /// The entity each record is: a datum's `DATUM_FEATURE`, a composite tolerance's top frame.
     pub entities: Vec<(Record, u64)>,
+    /// The others of a record: its `DATUM`, and the frames below the top one.
+    pub others: Vec<(Record, PmiEntity, u64)>,
     pub owed: Option<Owed>,
     /// The elements whose affected area is written on sampled gaps ([`Owed::FigureGaps`]).
     pub sampled: usize,
@@ -343,6 +346,7 @@ impl Out<'_, '_, '_> {
         self.done.entities.push((rec, feature));
         self.usages(rec, feature, &d.items)?;
         let datum = self.datum_of(&d.letters, feature)?;
+        self.done.others.push((rec, PmiEntity::Datum, datum));
         self.element(rec, datum, &d.items, None)
     }
 
@@ -439,6 +443,7 @@ impl Out<'_, '_, '_> {
                     debug_assert_eq!(feature, me);
                     self.usages(rec, feature, items)?;
                     let datum = self.datum_of(letters, feature)?;
+                    self.done.others.push((rec, PmiEntity::Datum, datum));
                     self.element(rec, datum, items, None)?;
                     feature
                 }
@@ -780,10 +785,11 @@ impl Out<'_, '_, '_> {
         let upper = self.frame(rec, t)?;
         self.done.entities.push((rec, upper));
         // Each frame is written before its frames below, so a relationship names both.
-        let mut stack = vec![(upper, t)];
+        let (mut stack, mut below) = (vec![(upper, t)], 0..);
         while let Some((above, t)) = stack.pop() {
-            for lower in &t.lower {
+            for (lower, n) in t.lower.iter().zip(&mut below) {
                 let id = self.frame(rec, lower)?;
+                self.done.others.push((rec, PmiEntity::Lower(n), id));
                 self.add(
                     "GEOMETRIC_TOLERANCE_RELATIONSHIP",
                     vec![s("composite"), s(""), r(above), r(id)],

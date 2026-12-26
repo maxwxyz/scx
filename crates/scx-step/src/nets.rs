@@ -30,14 +30,17 @@
 //! **What a net does not say.** An anchor can name a record of a net that does not name it back:
 //! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
 //! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named`] has
-//! these. And a net can hold what a reader of this crate gives as well, as an attribute with a
+//! these, and [`Nets::lists`] what a list says beside what is in it. And a net can hold what a reader of this crate gives as well, as an attribute with a
 //! value it reads and another it does not.
+//!
+//! A caller that keeps them hands them to the next write with what each anchor is then
+//! ([`KeptNets`](crate::write::KeptNets)).
 //!
 //! [`read`] is a call of its own, which reads the file again; an import that does not ask for the
 //! nets does nothing for them.
 mod about;
 mod anchors;
-mod editions;
+pub(crate) mod editions;
 mod graph;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +65,7 @@ pub struct Limits {
     /// fit too.
     pub records: usize,
     /// The most bytes of the records given, each once: those of their names, texts and binaries,
-    /// and eight for each other value and list.
+    /// and eight for each other value and list. What is left of them is for [`Nets::lists`].
     pub bytes: usize,
 }
 
@@ -94,6 +97,12 @@ pub struct Nets {
     /// do not say so themselves. Not told of a context, which every representation names, nor of
     /// what a body or a mesh is made of.
     pub named: BTreeMap<u64, Vec<u64>>,
+    /// The lists among the anchors in [`Self::named`], as records under their ids: a
+    /// representation of a part, the styled items, a layer, the hidden items. Each is as the file
+    /// has it but for its list, which is empty here. With a representation goes its context, which
+    /// says in which units its items are, and what that needs. One that is not here has more than
+    /// one list, names something else that the import used, or is over [`Limits::bytes`].
+    pub lists: DataSection,
     /// The nets that are not given, in the same order. With [`Self::nets`] these are all.
     pub left_out: Vec<LeftOut>,
 }
@@ -188,6 +197,8 @@ pub enum Anchor {
         shape: u64,
         /// Its record in [`PartPmi::pmi`](crate::pmi::PartPmi::pmi).
         record: pmi::Record,
+        /// Which of the entities it is.
+        entity: PmiEntity,
     },
     /// The document of an external file, by
     /// [`ExternalFile::document`](crate::external::ExternalFile::document).
@@ -223,6 +234,18 @@ pub enum UseRecord {
     Placement,
 }
 
+/// An entity of a dimension, a tolerance, a datum or a datum target ([`Anchor::Pmi`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PmiEntity {
+    /// Its own: of a datum its `DATUM_FEATURE`, of a composite tolerance its top frame.
+    Own,
+    /// The `DATUM` that a datum is, or that a size establishes.
+    Datum,
+    /// A frame below the top one of a composite tolerance, counted from 0: first those right
+    /// below it, in their order, then in the same way those below the last of these, and so back.
+    Lower(usize),
+}
+
 /// The records of `ex` that [`read`](crate::read()) with `opts` does not use, as nets.
 ///
 /// The work grows with the file and with `limits`, whatever the records refer to.
@@ -248,6 +271,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, 
         }
     }
     out.named = graph.named(&room);
+    (out.lists, _) = DataSection::new(None, graph.lists(&out.named, &mut room));
     let anchors = out.nets.iter().flat_map(|n| &n.anchors);
     let anchors = anchors.chain(out.named.values().flatten()).copied();
     let anchors: BTreeSet<u64> = anchors.collect();

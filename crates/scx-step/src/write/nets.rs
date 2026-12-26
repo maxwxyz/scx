@@ -1,0 +1,1134 @@
+// Written for solidcorex (scx#561). Apache-2.0.
+//! The unused records of files that were read ([`crate::nets`]), written back with the parts
+//! ([`WriteOptions::nets`](super::WriteOptions::nets)).
+//!
+//! The caller hands in the nets and says what each of their anchors is now ([`KeptNets`],
+//! [`NewItem`]): the face a requirement was on is this face of that body. The records are written
+//! as they were read, under new entity ids and with the references to the anchors led to the
+//! entities the new items have. **Nothing here interprets or checks them**: whether a requirement
+//! still holds for a part that has changed is for the caller to say, by handing its net in or not.
+//!
+//! **Which.** A net is written whole or not at all. One is left out where an anchor has no new
+//! item or its item is not in the file, where a record is missing, and where the edition of the
+//! file does not have the entity types of all its records. That is decided before the file is
+//! begun, and each is listed with its cause ([`Written::omitted`](super::Written::omitted)) or
+//! refuses the file. A record that several nets of one [`KeptNets`] have is written once.
+//!
+//! **Where a reference leads.** An anchor becomes the entity of the same kind: a `DATUM` that of
+//! the new datum, a `PRODUCT_DEFINITION_SHAPE` that of the new part. Of an item with several
+//! entities, as a face between two solids or a body of several, it is the first. A representation
+//! of a part becomes the one that has the item which the same record names, as the usage of a face
+//! does; where it names none, the one with the part's solids, else that with its sheets or its
+//! meshes, and for a part with children the one that places them.
+//!
+//! **The lists.** What named a record of a net from outside is written again where it is a list: a
+//! layer, what is hidden, the styled items, and a representation of a part with free curves, which
+//! is related to the part's. Each has the records that are written and nothing else, beside the
+//! file's own lists. Such a representation keeps its context, and so do the records of a net: the
+//! units their numbers are in. What else named one, as the tolerance that was on a shape aspect,
+//! has entities of its own in the file and does not name it any more; [`WrittenNets::unnamed`]
+//! says so.
+//!
+//! They come after everything else in the file, which keeps its entity ids but where the seam of a
+//! whole sphere is an anchor ([`WriteOptions::ids`](super::WriteOptions::ids) says why).
+
+use core::fmt;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
+
+use scx_num::hash::FixedState;
+use scx_p21::Writer;
+use scx_p21::exchange::{Instance, Param, Record as P21Record};
+use scx_p21::protocol::Ap242Edition;
+
+use super::edition::{Element, Needs, Taken};
+use super::error::NetCause;
+use super::ids::{self, Target, There};
+use super::topology::Named;
+use super::{Part, WriteError, pmi, r, refs, s};
+use crate::nets::{Anchor, Net, Nets, PartRecord, PmiEntity, UseRecord, editions};
+use crate::pmi::{FileItem, Item, On, Record, Tolerance};
+use crate::unused::{ap242, refs as named_in};
+
+/// The nets of one file that was read, and what their anchors are now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptNets {
+    nets: Arc<Nets>,
+    /// The new item of each anchor, by its entity id where it was read.
+    items: BTreeMap<u64, NewItem>,
+    /// The nets that are not to be written, by index.
+    dropped: BTreeSet<usize>,
+}
+
+impl KeptNets {
+    /// `nets` as [`crate::nets::read`] gave them, with what `now` says of each anchor: the item it
+    /// is, or `None` where that is no longer there, and the nets that need it are left out. It is
+    /// asked once for each entity, so for a part once for each of its records that are anchors,
+    /// and not for an [`Anchor::List`] or an [`Anchor::File`], which have no new item.
+    #[must_use]
+    pub fn new(nets: impl Into<Arc<Nets>>, mut now: impl FnMut(Anchor) -> Option<NewItem>) -> Self {
+        let nets = nets.into();
+        let anchors = nets.anchors.iter();
+        let items = anchors
+            .filter(|(_, anchor)| !matches!(anchor, Anchor::List | Anchor::File(_)))
+            .filter_map(|(id, anchor)| Some((*id, now(*anchor)?)))
+            .collect();
+        Self {
+            nets,
+            items,
+            dropped: BTreeSet::new(),
+        }
+    }
+
+    /// These without the nets that `keep` is false for: an approval that no longer holds, say.
+    /// Nothing is said of them when the file is written. The others keep their index.
+    #[must_use]
+    pub fn only(mut self, mut keep: impl FnMut(&Net) -> bool) -> Self {
+        let nets = self.nets.nets.iter().enumerate();
+        let dropped = nets.filter(|(_, net)| !keep(net)).map(|(n, _)| n);
+        self.dropped.extend(dropped);
+        self
+    }
+
+    // What the write asks of the nets, all of it.
+
+    /// The nets to write, with their index.
+    fn nets(&self) -> impl Iterator<Item = (usize, &Net)> {
+        let nets = self.nets.nets.iter().enumerate();
+        nets.filter(|(n, _)| !self.dropped.contains(n))
+    }
+
+    fn net(&self, at: usize) -> Option<&Net> {
+        self.nets.nets.get(at)
+    }
+
+    /// The record `id` of a net.
+    fn record(&self, id: u64) -> Option<&Instance> {
+        self.nets.records.get(id)
+    }
+
+    /// The list `id` without what it lists, or a record of the context of one.
+    fn list(&self, id: u64) -> Option<&Instance> {
+        self.nets.lists.get(id)
+    }
+
+    fn anchor(&self, id: u64) -> Option<Anchor> {
+        self.nets.anchors.get(&id).copied()
+    }
+
+    /// The new item of the anchor `id`.
+    fn item(&self, id: u64) -> Option<NewItem> {
+        self.items.get(&id).copied()
+    }
+
+    /// Each record of a net that anchors name, with these.
+    fn named(&self) -> impl Iterator<Item = (u64, &[u64])> {
+        let named = self.nets.named.iter();
+        named.map(|(record, by)| (*record, by.as_slice()))
+    }
+
+    /// The anchors that name the record `id`.
+    fn named_by(&self, id: u64) -> &[u64] {
+        self.nets.named.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the anchor `id` is of a part or a use of one: what it lists has to do with it, so a
+    /// net needs it as it needs its own anchors.
+    fn is_of_part(&self, id: u64) -> bool {
+        let anchor = self.anchor(id);
+        matches!(
+            anchor,
+            Some(Anchor::Part { .. } | Anchor::Occurrence { .. })
+        )
+    }
+}
+
+/// What an [`Anchor`] is in what is written. It has to be the same kind of thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NewItem {
+    /// A part, by its index in the list of parts, for any record of one ([`Anchor::Part`]).
+    Part(usize),
+    /// A use of a part in another, for any record of one ([`Anchor::Occurrence`]).
+    Occurrence {
+        /// The index of the part that has the child.
+        part: usize,
+        /// The index of the child in its children.
+        child: usize,
+    },
+    /// A body ([`Anchor::Body`]).
+    Body {
+        /// The index of the part.
+        part: usize,
+        /// The index of the body in the part's bodies.
+        body: usize,
+    },
+    /// A mesh, by its index in [`WriteOptions::meshes`](super::WriteOptions::meshes)
+    /// ([`Anchor::Mesh`]).
+    Mesh(usize),
+    /// A face, an edge or a vertex ([`Anchor::Item`]).
+    Item {
+        /// The index of the part.
+        part: usize,
+        /// The item, its body the index in the part's bodies.
+        on: On,
+    },
+    /// A dimension, a tolerance, a datum or a datum target ([`Anchor::Pmi`]).
+    Record {
+        /// The index of the part.
+        part: usize,
+        /// The record in the part's PMI.
+        record: Record,
+    },
+}
+
+impl NewItem {
+    /// The part it is of; none for a mesh, which has it itself.
+    pub(super) const fn part(self) -> Option<usize> {
+        match self {
+            Self::Part(part)
+            | Self::Occurrence { part, .. }
+            | Self::Body { part, .. }
+            | Self::Item { part, .. }
+            | Self::Record { part, .. } => Some(part),
+            Self::Mesh(_) => None,
+        }
+    }
+
+    /// The same in the file of its part alone, where that is part 0.
+    const fn alone(mut self) -> Self {
+        match &mut self {
+            Self::Part(part)
+            | Self::Occurrence { part, .. }
+            | Self::Body { part, .. }
+            | Self::Item { part, .. }
+            | Self::Record { part, .. } => *part = 0,
+            Self::Mesh(_) => {}
+        }
+        self
+    }
+}
+
+/// A net among those handed in with a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NetPlace {
+    /// The index of its [`KeptNets`] in [`WriteOptions::nets`](super::WriteOptions::nets).
+    pub kept: usize,
+    /// Its index in [`Nets::nets`] there.
+    pub net: usize,
+}
+
+impl fmt::Display for NetPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "net {} of the kept nets {}", self.net, self.kept)
+    }
+}
+
+/// What of the nets is in the file ([`Written::nets`](super::Written::nets)).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrittenNets {
+    /// The nets written, in the order they were handed in.
+    pub nets: Vec<WrittenNet>,
+    /// The records of these nets, each once.
+    pub records: usize,
+    /// What named a record of these nets in the file it was read from, and has entities of its own
+    /// here that do not.
+    pub unnamed: Vec<Unnamed>,
+}
+
+/// A net that is in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrittenNet {
+    /// Which.
+    pub at: NetPlace,
+    /// Its root in the file written.
+    pub root: u64,
+}
+
+/// A record written that something named where it was read, and does not here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unnamed {
+    /// The index of the [`KeptNets`] in [`WriteOptions::nets`](super::WriteOptions::nets).
+    pub kept: usize,
+    /// The record, by its entity id where it was read.
+    pub record: u64,
+    /// What named it, by its entity id there ([`Nets::named`]).
+    pub by: u64,
+}
+
+impl fmt::Display for WrittenNets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} net(s) of unused records, {} record(s), written as they were read: neither \
+             interpreted nor checked",
+            self.nets.len(),
+            self.records
+        )
+    }
+}
+
+/// The nets handed in that one file is to have.
+#[derive(Default)]
+pub(super) struct Given<'a> {
+    /// The index of each [`KeptNets`], and which of its nets.
+    sets: Vec<(usize, &'a KeptNets, Vec<usize>)>,
+    /// The part that is alone in the file.
+    alone: Option<usize>,
+}
+
+impl<'a> Given<'a> {
+    /// All nets of `kept`.
+    pub fn all(kept: &'a [KeptNets]) -> Self {
+        let sets = kept.iter().enumerate();
+        let sets = sets.map(|(k, kept)| (k, kept, kept.nets().map(|(n, _)| n).collect()));
+        Self {
+            sets: sets.collect(),
+            alone: None,
+        }
+    }
+
+    fn push(&mut self, k: usize, kept: &'a KeptNets, net: usize) {
+        match self.sets.last_mut() {
+            Some((last, _, nets)) if *last == k => nets.push(net),
+            _ => self.sets.push((k, kept, vec![net])),
+        }
+    }
+}
+
+/// What a net, or a record of one, is about.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    Nothing,
+    /// Things of this part alone.
+    Part(usize),
+    /// Things of several parts, or the use of one in another.
+    Structure,
+}
+
+impl About {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Nothing, about) | (about, Self::Nothing) => about,
+            (a, b) if a == b => a,
+            _ => Self::Structure,
+        }
+    }
+}
+
+/// The nets of `kept` over the files of an assembly: the structure file's, and those of each part
+/// of `own`, which has a file of its own and is part 0 there. `part_of` says of which part a mesh
+/// is.
+///
+/// A net goes whole into one file: that of the part all its anchors are of, and else the structure
+/// file, which has the products and their uses. One on a body of a part with a file and on
+/// something elsewhere is in none, and the structure file lists it.
+pub(super) fn share<'a>(
+    kept: &'a [KeptNets],
+    own: &BTreeSet<usize>,
+    part_of: impl Fn(usize) -> Option<usize>,
+) -> (Given<'a>, BTreeMap<usize, Given<'a>>) {
+    let mut structure = Given::default();
+    let mut files: BTreeMap<usize, Given<'a>> = BTreeMap::new();
+    for (k, set) in kept.iter().enumerate() {
+        let about = |anchor: &u64| match set.item(*anchor) {
+            None => About::Nothing,
+            Some(NewItem::Occurrence { .. }) => About::Structure,
+            Some(NewItem::Mesh(mesh)) => part_of(mesh).map_or(About::Nothing, About::Part),
+            Some(item) => item.part().map_or(About::Nothing, About::Part),
+        };
+        // What a record is about by the part that lists it: once, as many nets may have it.
+        let listed = set.named().map(|(record, by)| {
+            let by = by.iter().filter(|a| set.is_of_part(**a));
+            (record, by.map(about).fold(About::Nothing, About::and))
+        });
+        let listed: BTreeMap<u64, About> = listed.collect();
+        for (n, net) in set.nets() {
+            let named = net.records.iter().filter_map(|id| listed.get(id).copied());
+            let all = net.anchors.iter().map(about).chain(named);
+            match all.fold(About::Nothing, About::and) {
+                About::Part(part) if own.contains(&part) => {
+                    let file = files.entry(part).or_default();
+                    file.alone = Some(part);
+                    file.push(k, set, n);
+                }
+                _ => structure.push(k, set, n),
+            }
+        }
+    }
+    (structure, files)
+}
+
+/// The first and the last edition that has something.
+type Editions = (Ap242Edition, Ap242Edition);
+
+/// The nets that go into the file, and why the others do not.
+#[derive(Default)]
+pub(super) struct Held<'a> {
+    sets: Vec<Set<'a>>,
+    /// In the order they were handed in.
+    pub left: Vec<(NetPlace, NetCause)>,
+    alone: Option<usize>,
+    /// The edges and vertices that are anchors, by part and body.
+    named: BTreeMap<(usize, usize), Named>,
+}
+
+/// Those of one [`KeptNets`], and what is written of it.
+struct Set<'a> {
+    at: usize,
+    kept: &'a KeptNets,
+    /// By their index, with the editions that have them.
+    nets: Vec<(usize, Editions)>,
+    /// The records, by their ids there: those of the nets, and the contexts of the lists.
+    records: Vec<(u64, &'a Instance)>,
+    /// How many of them are of nets.
+    of_nets: usize,
+    /// The lists, each with the records it has.
+    lists: BTreeMap<u64, Vec<u64>>,
+    unnamed: Vec<Unnamed>,
+}
+
+impl<'a> Held<'a> {
+    /// Those of `given` whose records are all there and whose anchors are in the file: things of
+    /// `parts`, the PMI among `records` and the `meshes` written.
+    pub fn check(
+        given: &Given<'a>,
+        parts: &[Part<'_>],
+        records: &BTreeMap<usize, pmi::Held<'_>>,
+        meshes: &[usize],
+    ) -> Self {
+        let mut out = Self {
+            alone: given.alone,
+            ..Self::default()
+        };
+        if given.sets.iter().all(|(.., nets)| nets.is_empty()) {
+            return out;
+        }
+        let names = ap242();
+        let mut there = Anchors {
+            parts,
+            there: There::new(parts, records),
+            meshes,
+            frames: BTreeMap::new(),
+            alone: given.alone,
+        };
+        for (at, kept, nets) in &given.sets {
+            let looked = look(kept, nets, &names, &mut there);
+            let mut whole = Vec::new();
+            for net in nets {
+                match editions_of(kept, *net, &looked) {
+                    Ok(editions) => whole.push((*net, editions)),
+                    Err(cause) => {
+                        let at = NetPlace {
+                            kept: *at,
+                            net: *net,
+                        };
+                        out.left.push((at, cause));
+                    }
+                }
+            }
+            out.sets.push(Set {
+                at: *at,
+                kept,
+                nets: whole,
+                records: Vec::new(),
+                of_nets: 0,
+                lists: BTreeMap::new(),
+                unnamed: Vec::new(),
+            });
+        }
+        out
+    }
+
+    /// Whether none is written.
+    pub fn is_empty(&self) -> bool {
+        self.sets.iter().all(|s| s.nets.is_empty())
+    }
+
+    /// Whether the net `at` is written.
+    pub fn holds(&self, at: NetPlace) -> bool {
+        let set = self.sets.binary_search_by_key(&at.kept, |s| s.at);
+        let set = set.ok().and_then(|k| self.sets.get(k));
+        set.is_some_and(|s| s.nets.binary_search_by_key(&at.net, |n| n.0).is_ok())
+    }
+
+    /// The part of the first anchor of the net `at` that has a new item, by its index in this
+    /// file.
+    pub fn part(&self, at: NetPlace) -> Option<usize> {
+        let set = self.sets.binary_search_by_key(&at.kept, |s| s.at);
+        let kept = self.sets.get(set.ok()?)?.kept;
+        let mut anchors = kept.net(at.net)?.anchors.iter();
+        let part = anchors.find_map(|a| kept.item(*a)?.part())?;
+        Some(if self.alone == Some(part) { 0 } else { part })
+    }
+
+    /// Reports each with the edition it needs.
+    pub fn needs(&self, needs: &mut Needs) {
+        for set in &self.sets {
+            for &(net, (first, _)) in &set.nets {
+                let at = NetPlace { kept: set.at, net };
+                needs.add(Element::Net { at }, first);
+            }
+        }
+    }
+
+    /// Those that a file in the edition `taken` holds, and what is written of them.
+    pub fn within(mut self, taken: &Taken) -> Self {
+        if self.is_empty() {
+            return self;
+        }
+        let names = ap242();
+        let has = |(first, last): Editions| first <= taken.edition && taken.edition <= last;
+        for set in &mut self.sets {
+            let kept = set.at;
+            set.nets.retain(|&(net, editions)| {
+                if !has(editions) {
+                    let (first, last) = editions;
+                    let cause = NetCause::Edition { first, last };
+                    self.left.push((NetPlace { kept, net }, cause));
+                }
+                has(editions)
+            });
+            set.settle(|e| editions::all(e, |name| names.contains(name)).is_some_and(has));
+            for id in set.records.iter().flat_map(|(_, e)| refs_of(e)) {
+                if let Some(NewItem::Item { part, on }) = set.kept.item(id) {
+                    let part = if self.alone == Some(part) { 0 } else { part };
+                    let named = self.named.entry((part, on.body)).or_default();
+                    match on.item {
+                        Item::Edge(e) => named.edges.insert(e),
+                        Item::Vertex(v) => named.vertices.insert(v),
+                        Item::Face(_) | Item::Centre(_) => false,
+                    };
+                }
+            }
+        }
+        self.left.sort_by_key(|(at, _)| *at);
+        self
+    }
+
+    /// Adds to `named` the edges and vertices of body `body` of part `part` that are anchors, so
+    /// that each is given an entity (a whole sphere's seam has none otherwise).
+    pub fn name_items(&self, part: usize, body: usize, named: &mut Named) {
+        if let Some(own) = self.named.get(&(part, body)) {
+            named.edges.extend(&own.edges);
+            named.vertices.extend(&own.vertices);
+        }
+    }
+
+    /// Writes them with their references to the anchors led to `made`, and `ids` for what an
+    /// identifier can stand on too.
+    pub fn write(
+        &self,
+        w: &mut Writer,
+        ids: &ids::Entities,
+        made: &Entities,
+    ) -> Result<WrittenNets, WriteError> {
+        let mut out = WrittenNets::default();
+        for set in self.sets.iter().filter(|s| !s.nets.is_empty()) {
+            let to = Leads {
+                kept: set.kept,
+                alone: self.alone,
+                ids,
+                made,
+            };
+            set.write(w, &to, &mut out)?;
+        }
+        Ok(out)
+    }
+}
+
+impl<'a> Set<'a> {
+    /// Finds what is written for [`Self::nets`]: their records with all these name, and the lists
+    /// that named one, with their contexts. `has` says whether the file's edition has a record.
+    fn settle(&mut self, has: impl Fn(&Instance) -> bool) {
+        let kept = self.kept;
+        let of = |net: &(usize, Editions)| kept.net(net.0).map(|n| n.records.iter());
+        let mut open: Vec<u64> = self.nets.iter().filter_map(of).flatten().copied().collect();
+        let mut records: BTreeMap<u64, &'a Instance> = BTreeMap::new();
+        while let Some(id) = open.pop() {
+            if let Some(e) = kept.record(id).filter(|_| !records.contains_key(&id)) {
+                records.insert(id, e);
+                open.extend(refs_of(e));
+            }
+        }
+        self.of_nets = records.len();
+        let mut contexts = Contexts {
+            kept,
+            more: BTreeMap::new(),
+            without: BTreeSet::new(),
+        };
+        let mut known: BTreeMap<u64, bool> = BTreeMap::new();
+        for id in records.keys() {
+            for by in kept.named_by(*id) {
+                let again = *known.entry(*by).or_insert_with(|| {
+                    let list = kept.list(*by);
+                    let list = list.filter(|e| has(e) && is_empty_list(e));
+                    let fits = match kept.anchor(*by) {
+                        Some(Anchor::List) => true,
+                        Some(Anchor::Part {
+                            record: PartRecord::Representation,
+                            ..
+                        }) => list.is_some_and(|e| shape(e).is_some()),
+                        _ => false,
+                    };
+                    let list = list.filter(|_| fits);
+                    list.is_some_and(|e| refs_of(e).all(|c| contexts.find(c, &records, &has)))
+                });
+                if again {
+                    self.lists.entry(*by).or_default().push(*id);
+                } else {
+                    self.unnamed.push(Unnamed {
+                        kept: self.at,
+                        record: *id,
+                        by: *by,
+                    });
+                }
+            }
+        }
+        records.extend(contexts.more);
+        self.records = records.into_iter().collect();
+    }
+
+    fn write(
+        &self,
+        w: &mut Writer,
+        to: &Leads<'_>,
+        out: &mut WrittenNets,
+    ) -> Result<(), WriteError> {
+        let first = w.len() as u64 + 1;
+        // The records name one another in any order, so each has its id before the first is added.
+        let number = |id: u64| {
+            let at = self.records.binary_search_by_key(&id, |r| r.0).ok()?;
+            Some(first + at as u64)
+        };
+        let lost = |anchor: u64| {
+            // `check` found it there; better no file than one that lost it in silence.
+            let cause = match self.kept.item(anchor) {
+                Some(item) => NetCause::NotWritten { anchor, item },
+                None => NetCause::Missing { record: anchor },
+            };
+            let net = self.nets.first().map_or(0, |n| n.0);
+            let at = NetPlace { kept: self.at, net };
+            WriteError::Net { at, cause }
+        };
+        for (_, e) in &self.records {
+            let beside = to.beside(e);
+            let lead = |id: u64| {
+                let there = number(id).or_else(|| to.entity(id, &beside));
+                there.ok_or_else(|| lost(id))
+            };
+            w.add_distinct(with(e, |p| led(p, &lead))?)?;
+        }
+        for (id, listed) in &self.lists {
+            let Some(e) = self.kept.list(*id) else {
+                continue;
+            };
+            let own = |id: u64| number(id).ok_or_else(|| lost(id));
+            let listed = listed.iter().map(|id| own(*id));
+            let listed = refs(&listed.collect::<Result<Vec<_>, _>>()?);
+            let (Some(part), Some((kind, name, context))) = (to.part(*id), shape(e)) else {
+                w.add_distinct(with(e, |p| match p {
+                    Param::List(_) => Ok(listed.clone()),
+                    p => led(p, &own),
+                })?)?;
+                continue;
+            };
+            let rep = vec![s(name), listed, r(own(context)?)];
+            let rep = w.add_distinct(Instance::simple(kind, rep))?;
+            w.add_distinct(Instance::simple(
+                "SHAPE_REPRESENTATION_RELATIONSHIP",
+                vec![s(""), s(""), r(part.representation), r(rep)],
+            ))?;
+        }
+        out.records += self.of_nets;
+        out.unnamed.extend(&self.unnamed);
+        for (net, _) in &self.nets {
+            let at = NetPlace {
+                kept: self.at,
+                net: *net,
+            };
+            let root = self.kept.net(*net);
+            if let Some(root) = root.and_then(|n| number(n.root)) {
+                out.nets.push(WrittenNet { at, root });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The contexts of the lists that are written again.
+struct Contexts<'a> {
+    kept: &'a KeptNets,
+    /// The records of them that no net written has.
+    more: BTreeMap<u64, &'a Instance>,
+    /// The records that something is missing of.
+    without: BTreeSet<u64>,
+}
+
+impl<'a> Contexts<'a> {
+    /// Takes the record `id` and all it names into [`Self::more`], but for those in `records`.
+    /// `false` where one is not there or `has` says that the file's edition does not have it.
+    fn find(
+        &mut self,
+        id: u64,
+        records: &BTreeMap<u64, &'a Instance>,
+        has: impl Fn(&Instance) -> bool,
+    ) -> bool {
+        let (mut found, mut open) = (BTreeMap::new(), vec![id]);
+        while let Some(id) = open.pop() {
+            if [records, &self.more, &found]
+                .iter()
+                .any(|r| r.contains_key(&id))
+            {
+                continue;
+            }
+            let e = self.kept.list(id).or_else(|| self.kept.record(id));
+            match e.filter(|e| has(e) && !self.without.contains(&id)) {
+                Some(e) => {
+                    found.insert(id, e);
+                    open.extend(refs_of(e));
+                }
+                None => {
+                    self.without.insert(id);
+                    self.without.extend(found.into_keys());
+                    return false;
+                }
+            }
+        }
+        self.more.extend(found);
+        true
+    }
+}
+
+/// A record of the nets handed in, looked at.
+struct Looked {
+    id: u64,
+    editions: Option<Editions>,
+    /// Why no net with it is written.
+    cause: Option<NetCause>,
+}
+
+/// The records of the nets `nets` of `kept`, by their ids. One that names a record with a cause has
+/// that cause too: a net has all that its records name.
+fn look(
+    kept: &KeptNets,
+    nets: &[usize],
+    names: &HashSet<&'static str, FixedState>,
+    there: &mut Anchors<'_, '_>,
+) -> Vec<Looked> {
+    let nets = nets.iter().filter_map(|n| kept.net(*n));
+    let mut ids: Vec<u64> = nets.flat_map(|n| &n.records).copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut known: BTreeMap<u64, Option<NetCause>> = BTreeMap::new();
+    let mut fault = |anchor: u64| {
+        let known = known.entry(anchor);
+        *known.or_insert_with(|| there.fault(kept, anchor))
+    };
+    let mut named_by: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+    let mut out = Vec::with_capacity(ids.len());
+    for (at, &id) in ids.iter().enumerate() {
+        let record = kept.record(id);
+        let mut cause = match record {
+            Some(_) => None,
+            None => Some(NetCause::Missing { record: id }),
+        };
+        for to in record.into_iter().flat_map(refs_of) {
+            let place = ids.binary_search(&to).ok();
+            match place.and_then(|p| named_by.get_mut(p)) {
+                Some(by) => by.push(at),
+                None => cause = cause.or_else(|| fault(to)),
+            }
+        }
+        for by in kept.named_by(id) {
+            if cause.is_none() && kept.is_of_part(*by) {
+                cause = fault(*by);
+            }
+        }
+        out.push(Looked {
+            id,
+            editions: record.and_then(|e| editions::all(e, |name| names.contains(name))),
+            cause,
+        });
+    }
+    let faulty = |(at, l): (usize, &Looked)| l.cause.map(|_| at);
+    let mut open: VecDeque<usize> = out.iter().enumerate().filter_map(faulty).collect();
+    while let Some(at) = open.pop_front() {
+        let cause = out.get(at).and_then(|l| l.cause);
+        for by in named_by
+            .get_mut(at)
+            .map(core::mem::take)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(l) = out.get_mut(by).filter(|l| l.cause.is_none()) {
+                l.cause = cause;
+                open.push_back(by);
+            }
+        }
+    }
+    out
+}
+
+/// The editions that have the net `net` of `kept`, or why it is not written in any.
+fn editions_of(kept: &KeptNets, net: usize, looked: &[Looked]) -> Result<Editions, NetCause> {
+    let net = kept.net(net).ok_or(NetCause::NoEdition)?;
+    let mut editions = Some((Ap242Edition::First, Ap242Edition::Fourth));
+    let mut root = false;
+    for id in &net.records {
+        let at = looked.binary_search_by_key(id, |l| l.id).ok();
+        let missing = NetCause::Missing { record: *id };
+        let record = at.and_then(|at| looked.get(at)).ok_or(missing)?;
+        if let Some(cause) = record.cause {
+            return Err(cause);
+        }
+        let both = editions.zip(record.editions);
+        editions = both.map(|(a, b)| (a.0.max(b.0), a.1.min(b.1)));
+        root |= *id == net.root;
+    }
+    if !root {
+        return Err(NetCause::Missing { record: net.root });
+    }
+    let some = editions.filter(|(first, last)| first <= last);
+    some.ok_or(NetCause::NoEdition)
+}
+
+/// What the file will have for the anchors.
+struct Anchors<'a, 'p> {
+    parts: &'a [Part<'p>],
+    there: There<'a, 'p>,
+    /// The meshes written, ascending.
+    meshes: &'a [usize],
+    /// How many frames a tolerance has below its top one, by part.
+    frames: BTreeMap<(usize, usize), usize>,
+    alone: Option<usize>,
+}
+
+impl Anchors<'_, '_> {
+    /// Why a net that names the anchor `id` of `kept` is not written, if there is a reason.
+    fn fault(&mut self, kept: &KeptNets, id: u64) -> Option<NetCause> {
+        let Some(anchor) = kept.anchor(id) else {
+            return Some(NetCause::Missing { record: id });
+        };
+        if matches!(anchor, Anchor::List) {
+            return Some(NetCause::List { anchor: id });
+        }
+        let Some(item) = kept.item(id) else {
+            return Some(NetCause::NoItem { anchor: id });
+        };
+        let there = match (self.alone, item.part()) {
+            (Some(alone), Some(part)) if alone == part => self.has(anchor, item.alone()),
+            (Some(_), Some(_)) => Some(false),
+            _ => self.has(anchor, item),
+        };
+        match there {
+            None => Some(NetCause::OtherKind { anchor: id, item }),
+            Some(false) => Some(NetCause::NotWritten { anchor: id, item }),
+            Some(true) => None,
+        }
+    }
+
+    /// Whether the file has `item` for `anchor`; `None` where it is no such thing.
+    fn has(&mut self, anchor: Anchor, item: NewItem) -> Option<bool> {
+        Some(match (anchor, item) {
+            (Anchor::Part { .. }, NewItem::Part(part)) => self.there.part(part).is_some(),
+            (Anchor::Occurrence { .. }, NewItem::Occurrence { part, child }) => {
+                let use_of = Target::Occurrence { part, child };
+                self.there.has(use_of).is_ok()
+            }
+            (Anchor::Body(_), NewItem::Body { part, body }) => {
+                self.there.has(Target::Body { part, body }).is_ok()
+            }
+            (Anchor::Mesh(_), NewItem::Mesh(mesh)) => self.meshes.binary_search(&mesh).is_ok(),
+            (Anchor::Item(was), NewItem::Item { part, on }) => match (was, on.item) {
+                (FileItem::Vertex(_), Item::Vertex(v)) => self.there.vertex(part, on.body, v),
+                (FileItem::Face(_), Item::Face(_)) | (FileItem::Edge(_), Item::Edge(_)) => {
+                    self.there.has(Target::Item { part, on }).is_ok()
+                }
+                _ => return None,
+            },
+            (
+                Anchor::Pmi {
+                    record: was,
+                    entity,
+                    ..
+                },
+                NewItem::Record { part, record },
+            ) => {
+                if ids::record_key(was).0 != ids::record_key(record).0 {
+                    return None;
+                }
+                let written = self.there.has(Target::Record { part, record }).is_ok();
+                written && self.has_entity(part, record, entity)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether the PMI record `record` of part `part` is written with an entity as `entity`.
+    fn has_entity(&mut self, part: usize, record: Record, entity: PmiEntity) -> bool {
+        let pmi = self.parts.get(part).map(|p| &p.pmi);
+        match (entity, record) {
+            (PmiEntity::Own, _) | (PmiEntity::Datum, Record::Datum(_)) => true,
+            (PmiEntity::Datum, Record::Dimension(k)) => {
+                let size = pmi.and_then(|p| p.dimensions.get(k));
+                size.is_some_and(|d| d.datum.is_some())
+            }
+            (PmiEntity::Lower(n), Record::Tolerance(k)) => {
+                let below = || {
+                    let mut open: Vec<&Tolerance<On>> =
+                        pmi.and_then(|p| p.tolerances.get(k)).into_iter().collect();
+                    let mut below = 0;
+                    while let Some(t) = open.pop() {
+                        below += t.lower.len();
+                        open.extend(&t.lower);
+                    }
+                    below
+                };
+                n < *self.frames.entry((part, k)).or_insert_with(below)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The entities of a part, in the file.
+pub(super) struct PartEntities {
+    pub product: u64,
+    pub version: u64,
+    pub definition: u64,
+    pub shape: u64,
+    /// The representation that the others are related to and that places the children.
+    pub representation: u64,
+    /// Those of its solids and of its sheets.
+    pub reps: [Option<u64>; 2],
+    pub meshes: Option<u64>,
+    /// The first id of each body's surface model.
+    pub sheets_from: Vec<Option<u64>>,
+    /// Whether it has children.
+    pub assembly: bool,
+}
+
+impl PartEntities {
+    /// The representation that has the item `id` of its body `body`.
+    fn with(&self, body: usize, id: u64) -> Option<u64> {
+        let from = self.sheets_from.get(body).copied().flatten();
+        let [solids, sheets] = self.reps;
+        if from.is_some_and(|from| id >= from) {
+            sheets
+        } else {
+            solids
+        }
+    }
+
+    /// The representation with its shape.
+    fn main(&self) -> u64 {
+        let [solids, sheets] = self.reps;
+        let own = solids.or(sheets).or(self.meshes);
+        own.filter(|_| !self.assembly)
+            .unwrap_or(self.representation)
+    }
+}
+
+/// The entities of the file that an anchor becomes, beside those an identifier can stand on
+/// ([`ids::Entities`]).
+#[derive(Default)]
+pub(super) struct Entities {
+    parts: BTreeMap<usize, PartEntities>,
+    /// The shape and the placement of each child, by part and child.
+    uses: BTreeMap<(usize, usize), [u64; 2]>,
+    /// The part and the solid or shell of each mesh.
+    meshes: BTreeMap<usize, (usize, u64)>,
+    records: BTreeMap<(usize, ids::RecordKey, PmiEntity), u64>,
+}
+
+impl Entities {
+    pub fn part(&mut self, part: usize, entities: PartEntities) {
+        self.parts.insert(part, entities);
+    }
+
+    pub fn occurrence(&mut self, part: usize, child: usize, shape: u64, placement: u64) {
+        self.uses.insert((part, child), [shape, placement]);
+    }
+
+    pub fn meshes(&mut self, part: usize, of: &[(usize, u64)]) {
+        self.meshes
+            .extend(of.iter().map(|&(k, id)| (k, (part, id))));
+    }
+
+    pub fn records(&mut self, part: usize, of: Vec<(Record, PmiEntity, u64)>) {
+        let of = of.into_iter();
+        self.records
+            .extend(of.map(|(record, e, id)| ((part, ids::record_key(record), e), id)));
+    }
+}
+
+/// Where the references of the records of one [`KeptNets`] to its anchors lead.
+struct Leads<'a> {
+    kept: &'a KeptNets,
+    alone: Option<usize>,
+    ids: &'a ids::Entities,
+    made: &'a Entities,
+}
+
+impl Leads<'_> {
+    /// The anchor `id` and its new item, as this file has it.
+    fn item(&self, id: u64) -> Option<(Anchor, NewItem)> {
+        let (anchor, item) = (self.kept.anchor(id)?, self.kept.item(id)?);
+        let alone = self.alone.is_some() && item.part() == self.alone;
+        Some((anchor, if alone { item.alone() } else { item }))
+    }
+
+    /// The part whose representation the anchor `id` is.
+    fn part(&self, id: u64) -> Option<&PartEntities> {
+        match self.item(id)? {
+            (
+                Anchor::Part {
+                    record: PartRecord::Representation,
+                    ..
+                },
+                NewItem::Part(part),
+            ) => self.made.parts.get(&part),
+            _ => None,
+        }
+    }
+
+    /// The representations that have the items `e` names, by part: that of the first. None where it
+    /// names no representation.
+    fn beside(&self, e: &Instance) -> BTreeMap<usize, u64> {
+        let mut out = BTreeMap::new();
+        if !refs_of(e).any(|id| self.part(id).is_some()) {
+            return out;
+        }
+        for id in refs_of(e) {
+            let Some((_, item)) = self.item(id) else {
+                continue;
+            };
+            let on = match item {
+                NewItem::Body { part, body } => Some((part, Some(body))),
+                NewItem::Item { part, on } => Some((part, Some(on.body))),
+                NewItem::Mesh(mesh) => self.made.meshes.get(&mesh).map(|m| (m.0, None)),
+                _ => None,
+            };
+            let Some((part, body)) = on else { continue };
+            let entity = self.entity(id, &BTreeMap::new());
+            let made = self.made.parts.get(&part);
+            let rep = made.zip(entity).and_then(|(made, entity)| match body {
+                Some(body) => made.with(body, entity),
+                None => made.meshes,
+            });
+            if let Some(rep) = rep {
+                out.entry(part).or_insert(rep);
+            }
+        }
+        out
+    }
+
+    /// The entity that the anchor `id` becomes in a record that names items in the representations
+    /// `beside`.
+    fn entity(&self, id: u64, beside: &BTreeMap<usize, u64>) -> Option<u64> {
+        let first = |target| self.ids.get(target).first().copied();
+        match self.item(id)? {
+            (Anchor::Part { record, .. }, NewItem::Part(part)) => {
+                let made = self.made.parts.get(&part)?;
+                Some(match record {
+                    PartRecord::Product => made.product,
+                    PartRecord::Version => made.version,
+                    PartRecord::Definition => made.definition,
+                    PartRecord::Shape => made.shape,
+                    PartRecord::Representation => {
+                        beside.get(&part).copied().unwrap_or_else(|| made.main())
+                    }
+                })
+            }
+            (Anchor::Occurrence { record, .. }, NewItem::Occurrence { part, child }) => {
+                let uses = || self.made.uses.get(&(part, child));
+                match record {
+                    UseRecord::Usage => first(Target::Occurrence { part, child }),
+                    UseRecord::Shape => uses().map(|u| u[0]),
+                    UseRecord::Placement => uses().map(|u| u[1]),
+                }
+            }
+            (_, NewItem::Body { part, body }) => first(Target::Body { part, body }),
+            (_, NewItem::Item { part, on }) => first(Target::Item { part, on }),
+            (_, NewItem::Mesh(mesh)) => self.made.meshes.get(&mesh).map(|m| m.1),
+            (Anchor::Pmi { entity, .. }, NewItem::Record { part, record }) => match entity {
+                PmiEntity::Own => first(Target::Record { part, record }),
+                _ => {
+                    let key = (part, ids::record_key(record), entity);
+                    self.made.records.get(&key).copied()
+                }
+            },
+            _ => None,
+        }
+    }
+}
+
+/// The entity ids that `e` refers to, in its order.
+fn refs_of(e: &Instance) -> impl Iterator<Item = u64> {
+    e.records()
+        .iter()
+        .flat_map(|r| &r.params)
+        .flat_map(named_in)
+}
+
+/// `e` with each parameter as `to` gives it.
+fn with(
+    e: &Instance,
+    mut to: impl FnMut(&Param) -> Result<Param, WriteError>,
+) -> Result<Instance, WriteError> {
+    let mut record = |r: &P21Record| {
+        let params = r.params.iter().map(&mut to).collect::<Result<_, _>>()?;
+        Ok::<_, WriteError>(P21Record::new(&*r.name, params))
+    };
+    Ok(match e {
+        Instance::Simple(r) => Instance::Simple(record(r)?),
+        Instance::Complex(parts) => {
+            Instance::Complex(parts.iter().map(record).collect::<Result<_, _>>()?)
+        }
+    })
+}
+
+/// `p` with each reference as `to` gives it.
+fn led(p: &Param, to: &dyn Fn(u64) -> Result<u64, WriteError>) -> Result<Param, WriteError> {
+    Ok(match p {
+        Param::Ref(id) => Param::Ref(to(*id)?),
+        Param::List(l) => Param::List(l.iter().map(|p| led(p, to)).collect::<Result<_, _>>()?),
+        Param::Typed { name, value } => Param::typed(&**name, led(value, to)?),
+        p => p.clone(),
+    })
+}
+
+/// Whether `e` has one list, and nothing in it.
+fn is_empty_list(e: &Instance) -> bool {
+    let params = e.records().iter().flat_map(|r| &r.params);
+    let mut lists = params.filter_map(Param::as_list);
+    lists.next().is_some_and(<[Param]>::is_empty) && lists.next().is_none()
+}
+
+/// The representations of a part that may have only what a net gives them. The others have rules
+/// for what is in them, as that an `ADVANCED_BREP_SHAPE_REPRESENTATION` has a solid.
+const FREE: [&str; 3] = [
+    "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
+    "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION",
+    "TESSELLATED_SHAPE_REPRESENTATION",
+];
+
+/// The kind that a representation `e` of a part is written as with some of its items, its name and
+/// its context.
+fn shape(e: &Instance) -> Option<(&'static str, &str, u64)> {
+    let own = e.record("REPRESENTATION");
+    let params = own.or_else(|| Some(&*e.records().first()?.params));
+    let [name, Param::List(_), Param::Ref(context), ..] = params? else {
+        return None;
+    };
+    let kind = FREE.iter().find(|k| e.has(k)).copied();
+    Some((
+        kind.unwrap_or("SHAPE_REPRESENTATION"),
+        name.as_str().unwrap_or_default(),
+        *context,
+    ))
+}
