@@ -163644,8 +163644,7 @@ A Boolean returned a body that touches itself at one vertex without a word: two 
 
 ## PF8307 as built (12-24, PR #403 by @jyviko): a torus with a narrow hole is meshed by its tube and its own rings, in a proved mesh
 
-- Proved meshes only: a display (Sample, Defer) keeps the lesser of the tube's radius and the hole's, its spacing, edges and chart, as before. The author's display half waits in PF8585:
-  it draws far more rings and foots right, but some that were clean came out folded, facing away or refused.
+- Proved meshes first; the displays (Sample, Defer) followed with PF8585, below.
 - A ring torus whose hole is narrower than its tube was meshed everywhere as finely as its inner equator asks. Now a triangle's sag is the tube's bound (radius `r`, over its smallest
   enclosing circle) plus `2 d sin^2(span / 4)`, `d` its widest ring, as a horn torus's already was. The lattice's rows, edges along parallels and cut boundary sides use the same two
   parts, and a triangle faces the surface at each corner.
@@ -163664,11 +163663,42 @@ A Boolean returned a body that touches itself at one vertex without a word: two 
   their triangle counts; 14 spline twins are refused as on main.
 - Ours on top, `face::meet`: a chord across an edge's corner that is a side of both faces' triangles was split once. A face meshed again for one chord could lie on another, and one
   meshed again for a fold forgot the chords split and could make new ones; both ended as `Doubled`. The coarser torus met this where main did not. The chords are now split until none
-  is shared, at most `CUT_ROUNDS` times, all asks kept (a display once, its folds alone, as before), and again after the folds. It runs only where a chord is shared or a fold is left.
+  is shared, at most `CUT_ROUNDS` times, all asks kept (a display of a body with no such torus once, its folds alone, as before), and again after the folds. It runs only where a chord is shared or a fold is left.
 - Left: holes under 0.0015 of the tube can end as `Refinement` (30 of 1,114; main gave no mesh of any of them in 60 s and 8 GB).
 - A grid of 3,600 proved meshes (a ring of tube 1, hole 0.2 to 1.5, and a rod across it, chords 0.1 to 0.4): none main makes is lost, 13 it refuses as `Doubled` are made, 4 are
   refused on both (`Duplicate`); 864,364 triangles for 3,387,764.
 - sampled: no new site. Tests: `tight_ring_mesh`, `tight_ring_slant_cut`, `the_sag_bounded_apart_holds_a_torus_with_a_narrow_hole` (the author's), `ring_and_rod_coarse` (ours).
+## PF8585 as built (12-25, the display half of PR #403 by @jyviko): the display of a torus with a narrow hole follows its proved bound
+
+- The author's rule alone drew most narrow holes right, but 37 Sample and 30 Defer displays clean on main were lost on 3,000 bodies. Causes: a display reads a triangle's sag at a few
+  points, which does not show that a triangle reaching round the hole faces away at a corner, nor its sag between them; a boundary side across the hole was never cut; points
+  then went in without end; and the chart meant for narrow holes reached tori with a wide one.
+- Now, on a torus whose hole is narrower than its tube (`Rules::is_apart`), a display is laid out and held as a proved mesh is: no display grid (`with_most`), no refinement cap, no
+  kept folds. A torus with a hole as wide as its tube or wider keeps its display rule and its chart at one scale (`chart_of`).
+- A triangle that faces away at a corner there has its longest inner side halved, proved meshes too: round a hole far under the chord the inner equator is nearly a pole, and a centroid
+  made another such triangle. Rounds in which nothing else failed are counted apart (`TURNS`, 256), each turning a cell or two along the hole.
+- `face::meet`: in a display a chord two faces share is split until it is gone, and stays asked, where such a torus has a triangle on it, as in a proved mesh; such a torus's folds are
+  mended up to four times (`FOLD_ROUNDS`). Every other chord and fold, of the same body too, is mended once, as before: a ring of hole 1.2 of its tube less a block, refused in 5 ms,
+  ran over 150 s under Sample with the longer mending on every face because a separate tight ring was in the body (`a_tight_ring_beside_a_wide_one_leaves_its_display_alone`).
+- "Narrower than its tube" is `tighter_round_axis`: a torus with a pole, its tube reaching the axis, is one too.
+- Displays that are refused, open, folded, facing away or past the chord, main and now; none clean on main is lost in any of them:
+
+  | bodies | Sample | Defer |
+  | --- | --- | --- |
+  | 3,000 random rings and pin feet, whole or cut, with every fourth's spline twin | 633 to 14 | 602 to 12 |
+  | 1,500 others | 294 to 7 | 277 to 6 |
+  | 1,000 with holes 0.0001 to 0.012 of the tube | 319 to 10 | 313 to 10 |
+  | the grid of 3,600 (`PF8307`) | 1,084 to 242 | 1,026 to 233 |
+
+  Main gave no answer in its time limit on 127 bodies of the first three rows; now one has none (it has none on main either). Those clean on main take 5.1 million triangles for 6.0
+  under Sample, in under a third of the time (two machines). Proved meshes of the first row: none lost, 14 refused as before, 3,405 of 3,443 the same bits.
+- Left: the grid's are nearly all `Doubled`, rings with a hole as wide as the tube, which one round of chord splits does not mend; holes under a thousandth of the tube can still
+  be refused.
+- The pin (d917cbe37f) sizes the whole face by its largest curvature, as main did: tube 1.3, chord 0.05, hole 0.023, whole ring 4,096 triangles, 19,728 less a block; 1,036 here.
+- Rejected: reading the corner's facing in the sampled bound (some displays still lost); a row of points on the inner equator (proved meshes lost, two bodies without end);
+  finishing by splitting sides in place (memory without bound, proved meshes lost).
+- sampled: no new site; the sampled bound is no longer read on such a torus. Tests: the author's `tight_ring_mesh`, `tight_ring_slant_cut` in Sample and Defer; ours
+  `a_ring_less_a_rod_is_displayed_coarsely`, `a_ring_of_a_hole_far_under_the_chord_has_a_sound_display_mesh`.
 ## `PF8675` as built (2026-12-25): a tilted profile swept along one line is the exact oblique prism
 
 - The case: a circle of radius 1 leaning by an angle a from square to a line, swept 20 along it, joined to the ball of radius 1 at the line's
