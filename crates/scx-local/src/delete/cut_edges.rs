@@ -14,13 +14,17 @@
 //!
 //! It is read from the topology and exact: no surface is met with another, so neighbours that
 //! run into each other smoothly, whose meet is not theirs to find again, close as any do. The
-//! curve must hold both pieces, within the resolution. An edge the opening takes the end of, a
+//! two pieces must be one curve, or two lines or conics bounded within the resolution over the whole. An edge the opening takes the end of, a
 //! corner in the opening, or two pieces on different curves leave the gap to the other routes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::across_seam::{Ends, Met, Run, Stretch, cover, run_on};
 use super::{
@@ -195,31 +199,78 @@ fn runs(work: &mut Work<'_, '_>, met: &[Met]) -> Result<Option<Vec<Run>>, LocalE
     Ok(Some(out))
 }
 
-/// Whether the ends and the middle of edge `b` lie on the curve of edge `a`.
-fn one_curve(work: &mut Work<'_, '_>, a: EdgeId, b: EdgeId) -> Result<bool, LocalError> {
-    let body = work.body;
+/// Whether edges `a` and `b` are pieces of one curve: the same curve, or two lines, circles or
+/// ellipses nowhere farther apart than the resolution, by a bound over the whole of both (two
+/// lines over both pieces and the gap between) that reads the same either way round. Two nets that
+/// are not one net are not shown to be, however near they pass at places.
+fn one_curve(work: &Work<'_, '_>, a: EdgeId, b: EdgeId) -> Result<bool, LocalError> {
     let shape = |e: EdgeId| -> Result<_, LocalError> {
-        Ok(body.edge(e).ok_or_else(|| absent(e.into()))?.shape())
+        Ok(work.body.edge(e).ok_or_else(|| absent(e.into()))?.shape())
     };
     let (
-        EdgeShape::Curve { curve, .. },
         EdgeShape::Curve {
-            curve: on,
-            interval,
+            curve: p,
+            interval: i,
+        },
+        EdgeShape::Curve {
+            curve: q,
+            interval: j,
         },
     ) = (shape(a)?, shape(b)?)
     else {
         return Ok(false);
     };
-    if curve == on {
-        return Ok(true);
-    }
-    for t in [interval.min(), interval.mid(), interval.max()] {
-        if work.foot_on(curve, on.point(t))?.foot().distance > work.tol {
-            return Ok(false);
+    Ok(p == q || apart((p, i), (q, j)).is_some_and(|d| d <= work.tol))
+}
+
+/// A bound on how far two lines over their stretches, circles or ellipses are apart; `None` for
+/// any other two.
+fn apart((p, i): (&Curve, &Extent1d), (q, j): (&Curve, &Extent1d)) -> Option<f64> {
+    // how far a point turned by the frames' lean moves, `reach` out along each axis
+    let lean = |f: &Frame, g: &Frame, [x, y]: [f64; 2]| {
+        let along = |u: Vec3, v: Vec3| (u - v).length().min((u + v).length());
+        (f.origin() - g.origin()).length()
+            + x * along(f.x().as_vec(), g.x().as_vec())
+            + y * along(f.y().as_vec(), g.y().as_vec())
+    };
+    Some(match (p, q) {
+        (Curve::Line(_), Curve::Line(_)) => {
+            // the distance of a line's point from another line is convex along it: its most over
+            // a stretch is at an end
+            let ends = |c: &Curve, i: &Extent1d| [c.point(i.min()), c.point(i.max())];
+            let ([a0, a1], [b0, b1]) = (ends(p, i), ends(q, j));
+            let off = |x: Point3, [o, e]: [Point3; 2]| {
+                let v = e - o;
+                (x - o).cross(v).length() / v.length()
+            };
+            [
+                off(b0, [a0, a1]),
+                off(b1, [a0, a1]),
+                off(a0, [b0, b1]),
+                off(a1, [b0, b1]),
+            ]
+            .into_iter()
+            .fold(
+                0.0,
+                |m: f64, d| if d.is_nan() { f64::INFINITY } else { m.max(d) },
+            )
         }
-    }
-    Ok(true)
+        (Curve::Circle(c), Curve::Circle(d)) => {
+            let (f, g) = (c.frame(), d.frame());
+            let (r, s) = (c.radius().mm(), d.radius().mm());
+            // a circle has no x of its own: only its centre and its plane's turn count
+            let turn = f.z().as_vec().cross(g.z().as_vec()).length();
+            (f.origin() - g.origin()).length() + (r - s).abs() + 2.0 * r.max(s) * turn
+        }
+        (Curve::Ellipse(c), Curve::Ellipse(d)) => {
+            let ([x, y], [u, v]) = (
+                [c.semi_x().mm(), c.semi_y().mm()],
+                [d.semi_x().mm(), d.semi_y().mm()],
+            );
+            lean(c.frame(), d.frame(), [x.max(u), y.max(v)]) + (x - u).abs() + (y - v).abs()
+        }
+        _ => return None,
+    })
 }
 
 /// The loops of `met` edited in `plan`: each stretch gives way to the run between its ends.
@@ -255,4 +306,45 @@ fn write(body: &Brep, met: &[Met], runs: Vec<Run>, plan: &mut Plan) -> Result<()
     }
     plan.edges.extend(runs.into_iter().map(Run::edge));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Line;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    /// The cubic crosses the line at both ends and the middle and is 0.0028 off at a quarter.
+    #[test]
+    fn a_curve_that_meets_a_line_at_places_is_not_the_line() {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cubic = NurbsCurve::new(
+            knots,
+            vec![
+                [0.0; 3],
+                [1.0 / 3.0, 0.01, 0.0],
+                [2.0 / 3.0, -0.01, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        let cubic = Curve::Nurbs(cubic.into());
+        for t in [0.0, 0.5, 1.0] {
+            assert!(cubic.point(t).y.abs() < 1e-15);
+        }
+        assert_eq!(apart((&line, &over), (&cubic, &over)), None);
+        assert_eq!(apart((&cubic, &over), (&line, &over)), None);
+        // a short piece of a leaning line near the crossing is judged over the long one too
+        let lean = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 1e-4, 0.0)).unwrap());
+        let (short, long) = (
+            Extent1d::new(0.0, 0.01).unwrap(),
+            Extent1d::new(0.0, 100.0).unwrap(),
+        );
+        let d = apart((&line, &long), (&lean, &short)).unwrap();
+        assert!(d > 9e-3, "{d}");
+        assert_eq!(apart((&lean, &short), (&line, &long)), Some(d));
+    }
 }

@@ -368,6 +368,11 @@ pub enum HoleWhy {
     SecondWall,
     /// The moved body has no material left where it was.
     Gone,
+    /// Another solid of the body stands in the drill's way and is not told from the hole's own, or
+    /// touches it, or one lies in a hollow of the other.
+    OtherSolid,
+    /// The drill would take away a whole hollow or loose piece past the hole's end.
+    Swallows,
 }
 
 /// Why an asked NURBS face's offset has no stand-in ([`OffsetUnsupported::Net`]).
@@ -651,6 +656,12 @@ impl fmt::Display for OffsetUnsupported {
                 }
                 HoleWhy::SecondWall => {
                     "a hole through a round beside the moved face would go through a second wall of the moved part"
+                }
+                HoleWhy::OtherSolid => {
+                    "a hole through a round beside the moved face cannot be drilled again clear of another solid"
+                }
+                HoleWhy::Swallows => {
+                    "a hole through a round beside the moved face would take away a hollow or a loose piece whole"
                 }
                 HoleWhy::Gone => {
                     "the move leaves nothing of a hole through a round beside the moved face"

@@ -167196,10 +167196,15 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 - `scx_offset::bend_holes`. A hole is taken where it opens on a round along a straight line (a cylinder tangent to an asked plane) and that round follows the move once the hole is filled. It is chosen before the move and nothing is tried twice, where the pin
   (#37621, `offset_faces/through_holes.rs`) moves first and takes this route on a refusal.
 - In a thin bend (outside radius under the inside one times the square root of two) the flats' corner lies past the outside round, so that round comes off with the inside one, and holes on it are taken too. A hole that only touches
-  the line between flat and round is taken as well. NURBS faces are read as the planes and cylinders they are.
+  the line between flat and round is taken as well. NURBS faces are read as the planes and cylinders they are, where the operation promotes geometry.
 - What is read as a hole: walls that turn about one axis (a plain hole, a countersink, a stepped hole) or that run along one direction and close (a slot, a square hole), open at one end or both. The pin reads one cylinder.
 - The tool is the hole's own profile on its own axis, run on past each open end by the farthest the move takes the round and the hole's half width. A tool that ends in the material, goes through a second wall or meets nothing refuses the move
   and names the hole (`OffsetUnsupported::Hole`, `HoleWhy`). The new wall comes from the old one in the changes.
+- **Only the hole's own solid is cut.** Another solid of the body in the tool's box is set aside before the cut and put back unchanged. The owner is the solid the hole's walls bounded, followed through the changes; where the two are not told apart, touch,
+  or lie one in a hollow of the other, the move is refused. A hollow or a loose piece the tool would take whole is refused too, and so is a face opened that is neither beside the hole's old mouths nor one step from that.
+- **What decides the geometry is bounded, not sampled:** a wall's heights by the curves' axial range, a corner's line over its whole edge, two walls by how far they part over the length they run (not by angle), a cone's point by its collapsed edge.
+  Points along an edge only propose directions.
+- **Two pieces of a cut edge are one curve** when they are the same curve, or two lines or conics bounded within the resolution over the whole. Two different nets are not joined.
 - `scx_local`, `delete/cut_edges.rs`: the deletion of a hole that cuts the edge between two of its neighbours. The edge runs on across the opening on its own curve. Before, only holes clear of every edge, or in sharp edges with one opening, closed. The pin
   lays a patch in each opening instead.
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.

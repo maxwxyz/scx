@@ -374,3 +374,88 @@ fn a_hole_under_a_plate_close_to_the_bend_is_named() {
         made.err()
     );
 }
+
+/// Another solid over the hole, in the way of the drill as it runs on past the bend, stays as it
+/// is: a cube smaller than the bore, one with a hollow, and a plate wider than the bore. Each
+/// face of it comes from the face it was.
+#[test]
+fn another_solid_over_the_hole_stays() {
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
+    let cube = |z: f64| block([54.5, 19.9, z], [0.2; 3]);
+    let hollow = cut(&cube(3.7), &block([54.55, 19.95, 3.75], [0.1; 3]));
+    let plate = block([50.0, 15.0, 4.0], [5.5, 10.0, 0.5]);
+    let ask = ([10.0, 25.0, 3.0], -0.6);
+    let alone = offset_at(&b, &[ask]).unwrap();
+    for (name, other, size) in [
+        ("near", cube(3.7), 0.008),
+        ("over", cube(4.0), 0.008),
+        ("clear", cube(7.0), 0.008),
+        ("hollow", hollow, 0.007),
+        ("plate", plate, 27.5),
+    ] {
+        let both = union(&b, &other);
+        assert_eq!(
+            moved(&both, ask.0, ask.1, vol(&alone) + size),
+            None,
+            "{name}"
+        );
+        let asks = [(face_at(&both, ask.0), mm(ask.1))];
+        let done = with_cx(|cx| offset_faces(&both, &asks, Join::Extend, cx)).unwrap();
+        for f in both
+            .faces()
+            .filter(|f| other.faces().any(|g| g.surface() == f.surface()))
+        {
+            let now = done.changes.faces.kept(f.id());
+            assert!(
+                matches!(now.as_slice(), &[n] if done.body.face(n).unwrap().surface() == f.surface()),
+                "{name}: {:?} is now {now:?}",
+                f.id()
+            );
+        }
+    }
+}
+
+/// A bore stored as a net in an analytic sheet is read as the cylinder it is only where the
+/// operation promotes geometry.
+#[test]
+fn a_net_bore_is_read_as_a_cylinder_only_where_geometry_is_promoted() {
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 1.2));
+    let wall = face_at(&b, [53.4, 20.0, 1.5]);
+    let net = scx_bodyq::nurbs_twin_of(&b, &[wall]).unwrap().body;
+    let want = vol(&b) - (WIDTH * 57.0 - PI * 1.44) * 0.9;
+    assert_eq!(moved(&net, [10.0, 25.0, 3.0], -0.9, want), None);
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [(face_at(&net, [10.0, 25.0, 3.0]), mm(-0.9))];
+    let made = offset_faces(&net, &asks, Join::Extend, &mut cx);
+    assert!(
+        matches!(&made, Err(e) if !matches!(e, OffsetError::Unsupported(OffsetUnsupported::Hole { .. }))),
+        "{:?}",
+        made.map(|d| vol(&d.body))
+    );
+}
+
+/// A bridge of the same solid over the hole, with a hollow the drill would take whole as it runs
+/// on past the bend: the move is refused, and the hole named.
+#[test]
+fn a_hollow_in_the_drills_way_refuses_the_move() {
+    // from the sheet's side, under the moved top, up and over
+    let foot = block([45.0, -2.0, 0.5], [2.0, 2.0, 1.5]);
+    let post = block([45.0, -2.0, 0.5], [2.0, 1.0, 3.6]);
+    let over = block([45.0, -2.0, 3.7], [10.8, 23.0, 0.4]);
+    let bridge = union(&union(&foot, &post), &over);
+    let bridge = cut(&bridge, &block([54.55, 19.95, 3.85], [0.1; 3]));
+    let b = union(&cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8)), &bridge);
+    let wall = face_at(&b, [53.8, 20.0, 1.5]);
+    let made = offset_at(&b, &[([10.0, 25.0, 3.0], -0.6)]);
+    assert!(
+        matches!(
+            &made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Hole { faces, why: HoleWhy::Swallows }))
+                if *faces == [wall]
+        ),
+        "{:?}",
+        made.map(|b| vol(&b))
+    );
+}

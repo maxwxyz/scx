@@ -24,45 +24,77 @@
 //! opening on its own surface. The tool is made of the hole's own profile, so it keeps its axis,
 //! size and seam. At an open end it runs on past the wall by the farthest the move takes a round
 //! and the hole's own half width; the walls go on as they are, a countersink opening wider.
-//! Nothing is taken on trust: an end of the tool left in the material, or a second wall drilled,
-//! refuses the move by name ([`HoleWhy`]).
+//!
+//! **Only its own wall.** The run past an open end crosses what was free space. Another solid of
+//! the body standing there is set aside before the cut and put back as it was ([`apart`]); one
+//! that cannot be told from the hole's own, or touches it, refuses the move. So does an end of the
+//! tool left in the material, a second wall drilled, a face opened that is not beside the hole's
+//! own mouths, and a whole hollow or piece swallowed ([`HoleWhy`]).
+//!
+//! **Bounded, not sampled.** What decides the geometry is read from proved bounds: a wall's
+//! heights ([`scx_curve::AxialRange`]), a corner's line over its whole edge, and how far two walls
+//! part over the length they run, not the angle between them. Points along an edge only propose
+//! directions, which these then test. Nets are read as planes, cylinders and cones only where the
+//! operation promotes geometry ([`Cx::promotes`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, Edge, EdgeShape, Entity, Face, FaceId, Origin, UseGeom};
-use scx_local::{LocalError, Offsetting};
+use scx_boolean::BooleanOp;
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{
+    Brep, Changes, Document, Edge, EdgeShape, Entity, EntityChanges, Face, FaceId, FaceSide, IdMap,
+    Origin, Origins, RegionId, Tracked, UseGeom, Vertex,
+};
+use scx_curve::AxialRange;
+use scx_local::Offsetting;
 use scx_make::{Made, MakeError, Span, Turn};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Place, Region, Segment};
 use scx_surface::{Cylinder, Surface, recognize};
 
-use crate::error::{HoleWhy, OffsetError, OffsetUnsupported};
+use crate::error::{HoleWhy, OffsetDefect, OffsetError, OffsetUnsupported};
 use crate::join::Offset;
 use crate::margin::outward_sign;
 use crate::shell::solid_boolean;
 use crate::standing::{beside, renamed, tangent};
 
-/// The steps an edge is read in for a hole's extent. The tool runs on past what is read by the
-/// hole's half width, and an end that falls short is refused.
+/// The steps an edge is read in where it proposes a direction ([`hole_from`]); [`straight`] then
+/// proves the corners along it.
 const STEPS: u32 = 16;
 
-/// How far apart two unit directions may turn and still count as parallel: the rounding of a
-/// recognized axis (the body's resolution over a millimetre).
+/// How far apart two unit directions may turn before they are worth reading as two. It decides no
+/// wall: those are held to a distance over their run ([`Axis::square`], [`ring`], [`alike`]).
 const PARALLEL: f64 = 1e-6;
+
+/// How a face's surface is read.
+#[derive(Debug, Clone, Copy)]
+struct Reads<'a> {
+    stop: &'a Stop,
+    /// Whether nets may be read as the plane, cylinder or cone they are proved to be.
+    promotes: bool,
+}
+
+/// How the operation `cx` reads surfaces.
+const fn reads<'a>(cx: &Cx<'a>) -> Reads<'a> {
+    Reads {
+        stop: cx.stop,
+        promotes: cx.promotes(),
+    }
+}
 
 /// A line in space the heights along a hole are measured on.
 #[derive(Debug, Clone, Copy)]
 struct Axis {
     origin: Point3,
     along: Vec3,
+    unit: UnitVec3,
     /// Where the hole's first wall has its seam.
     x: Vec3,
 }
@@ -76,8 +108,9 @@ impl Axis {
         self.origin + self.along * h
     }
 
-    fn parallel(&self, v: Vec3) -> bool {
-        v.cross(self.along).length() <= PARALLEL
+    /// Whether a plane of unit normal `n` is square to the axis within `tol` over `size` across.
+    fn square(&self, n: Vec3, size: f64, tol: f64) -> bool {
+        n.cross(self.along).length() * size <= tol
     }
 }
 
@@ -139,15 +172,15 @@ struct Hole {
     half: f64,
 }
 
-/// The surface face `f` lies on: its own, or for a NURBS or procedural face the plane, cylinder
-/// or cone it is proved to be within the body's resolution.
-fn surface_of(body: &Brep, f: FaceId, stop: &Stop) -> Option<Surface> {
+/// The surface face `f` lies on: its own, or for a NURBS or procedural face, where the operation
+/// promotes geometry, the plane, cylinder or cone it is proved to be within the body's resolution.
+fn surface_of(body: &Brep, f: FaceId, rd: Reads<'_>) -> Option<Surface> {
     let face = body.face(f)?;
     match face.surface() {
-        s @ (Surface::Nurbs(_) | Surface::Procedural(_)) => {
+        s @ (Surface::Nurbs(_) | Surface::Procedural(_)) if rd.promotes => {
             let zone = Accuracy::new(body.resolution().zone())?;
             // O(the face's patches): one certificate, a leaf query.
-            recognize(s, &face.uv_box()?, zone, &mut Budget::unlimited(), stop)
+            recognize(s, &face.uv_box()?, zone, &mut Budget::unlimited(), rd.stop)
                 .ok()?
                 .map(|r| r.surface)
         }
@@ -156,8 +189,8 @@ fn surface_of(body: &Brep, f: FaceId, stop: &Stop) -> Option<Surface> {
 }
 
 /// A point of `face` and its normal out of the material, where it is a plane or reads as one.
-fn flat_of(body: &Brep, face: Face<'_>, stop: &Stop) -> Option<(Point3, Vec3)> {
-    matches!(surface_of(body, face.id(), stop)?, Surface::Plane(_))
+fn flat_of(body: &Brep, face: Face<'_>, rd: Reads<'_>) -> Option<(Point3, Vec3)> {
+    matches!(surface_of(body, face.id(), rd)?, Surface::Plane(_))
         .then(|| outward(face, |_| true))?
 }
 
@@ -199,8 +232,16 @@ fn across(edge: Edge<'_>, f: FaceId) -> Option<FaceId> {
     }
 }
 
-/// `s` as a ring about `axis`: a coaxial cylinder or cone.
-fn ring(axis: &Axis, s: &Surface, tol: f64) -> Option<(f64, f64)> {
+/// The length across face `f`'s box, which no two of its points are farther apart than.
+fn size(body: &Brep, f: FaceId) -> f64 {
+    body.face(f)
+        .and_then(Face::bounding_box)
+        .map_or(f64::INFINITY, |b| (b.max() - b.min()).length())
+}
+
+/// `s` as a ring about `axis`: a cylinder or cone whose axis stays within `tol` of it over the
+/// heights `over`, the turn of the wall's own circles counted in.
+fn ring(axis: &Axis, s: &Surface, over: [f64; 2], tol: f64) -> Option<(f64, f64)> {
     let (frame, r, slope) = match s {
         Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
         Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
@@ -208,34 +249,47 @@ fn ring(axis: &Axis, s: &Surface, tol: f64) -> Option<(f64, f64)> {
     };
     let z = frame.z().as_vec();
     let off = frame.origin() - axis.origin;
-    let h = off.dot(axis.along);
-    if !axis.parallel(z) || (off - axis.along * h).length() > tol {
+    let (h, c) = (off.dot(axis.along), z.dot(axis.along));
+    if c.abs() < 0.5 {
         return None;
     }
-    let slope = slope * z.dot(axis.along).signum();
-    Some((r - slope * h, slope))
+    let slope = slope * c.signum();
+    let own = (r - slope * h, slope);
+    let turn = z.cross(axis.along).length();
+    // the distance between two lines is convex along them: its most is at an end
+    over.iter()
+        .all(|&at| {
+            let v = off + z * ((at - h) / c);
+            let apart = (v - axis.along * v.dot(axis.along)).length();
+            apart + turn * (own.0 + slope * at).abs() * (1.0 + slope.abs()) <= tol
+        })
+        .then_some(own)
 }
 
-/// Whether two walls along one direction lie on one plane or one cylinder: both walls touch, so
-/// only their turn and size are read.
-fn alike(p: &Surface, q: &Surface, tol: f64) -> bool {
+/// Whether the walls `f` and `g` along one direction, which touch, lie on one plane or one
+/// cylinder within `tol` over both their boxes.
+fn alike(body: &Brep, (f, p): (FaceId, &Surface), (g, q): (FaceId, &Surface), tol: f64) -> bool {
+    let over = size(body, f) + size(body, g);
     match (p, q) {
         (Surface::Plane(p), Surface::Plane(q)) => {
-            p.frame()
-                .z()
-                .as_vec()
-                .cross(q.frame().z().as_vec())
-                .length()
-                <= PARALLEL
+            let turn = p.frame().z().as_vec().cross(q.frame().z().as_vec());
+            turn.length() * over <= tol
         }
         (Surface::Cylinder(p), Surface::Cylinder(q)) => {
-            let (z, off) = (
-                p.frame().z().as_vec(),
-                q.frame().origin() - p.frame().origin(),
-            );
-            (p.radius().mm() - q.radius().mm()).abs() <= tol
-                && z.cross(q.frame().z().as_vec()).length() <= PARALLEL
-                && (off - z * off.dot(z)).length() <= tol
+            let Some(b) = body.face(f).and_then(Face::bounding_box) else {
+                return false;
+            };
+            let mid = b.min() + (b.max() - b.min()) * 0.5;
+            // the feet of one point near both on the two axes
+            let foot = |c: &Cylinder| {
+                let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+                o + z * (mid - o).dot(z)
+            };
+            let turn = p.frame().z().as_vec().cross(q.frame().z().as_vec());
+            (p.radius().mm() - q.radius().mm()).abs()
+                + (foot(p) - foot(q)).length()
+                + turn.length() * (over + p.radius().mm())
+                <= tol
         }
         _ => false,
     }
@@ -255,21 +309,34 @@ fn span(at: impl IntoIterator<Item = f64>) -> [f64; 2] {
         })
 }
 
-/// The heights face `f`'s rim runs over.
-fn rise(body: &Brep, f: FaceId, axis: &Axis) -> [f64; 2] {
-    span(
-        body.face(f)
-            .into_iter()
-            .flat_map(|w| w.uses().flat_map(|u| points(u.edge())).collect::<Vec<_>>())
-            .map(|p| axis.height(p)),
-    )
+/// The heights the wall `f`, which turns about `axis` or runs along it, reaches: its rim's, each
+/// end within `tol` of the true one. `None` where they are not bounded so.
+fn rise(body: &Brep, f: FaceId, axis: &Axis, tol: f64) -> Option<[f64; 2]> {
+    let mut range = AxialRange::new(axis.origin, axis.unit, tol)?;
+    for u in body.face(f)?.uses() {
+        match u.edge().shape() {
+            EdgeShape::Curve { curve, interval } => range.add(curve, *interval)?,
+            EdgeShape::Collapsed => range.add_point(u.edge().start().point())?,
+        }
+    }
+    range
+        .extent()
+        .filter(|e| e.within_tolerance)
+        .map(|e| e.range)
 }
 
 /// Whether plane face `f` is square to `axis` and every face beside it is in `walls`: a floor,
 /// or the flat ring between two bores.
-fn flat_within(body: &Brep, f: FaceId, axis: &Axis, walls: &BTreeSet<FaceId>, stop: &Stop) -> bool {
+fn flat_within(
+    body: &Brep,
+    f: FaceId,
+    axis: &Axis,
+    walls: &BTreeSet<FaceId>,
+    rd: Reads<'_>,
+) -> bool {
     body.face(f).is_some_and(|face| {
-        flat_of(body, face, stop).is_some_and(|(_, n)| axis.parallel(n))
+        flat_of(body, face, rd)
+            .is_some_and(|(_, n)| axis.square(n, size(body, f), body.resolution().zone().mm()))
             && face
                 .uses()
                 .all(|u| across(u.edge(), f).is_some_and(|g| g == f || walls.contains(&g)))
@@ -277,9 +344,9 @@ fn flat_within(body: &Brep, f: FaceId, axis: &Axis, walls: &BTreeSet<FaceId>, st
 }
 
 /// The hole whose walls turn about the axis of the cylinder or cone `start`.
-fn turned(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
+fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
     let tol = body.resolution().zone().mm();
-    let first = surface_of(body, start, stop)?;
+    let first = surface_of(body, start, rd)?;
     let frame = match &first {
         Surface::Cylinder(c) => *c.frame(),
         Surface::Cone(c) => *c.frame(),
@@ -288,11 +355,17 @@ fn turned(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
     let axis = Axis {
         origin: frame.origin(),
         along: frame.z().as_vec(),
+        unit: frame.z(),
         x: frame.x().as_vec(),
+    };
+    let ring_of = |f: FaceId| {
+        let s = surface_of(body, f, rd)?;
+        matches!(s, Surface::Cylinder(_) | Surface::Cone(_))
+            .then(|| ring(&axis, &s, rise(body, f, &axis, tol)?, tol))?
     };
     // the rings, reached from wall to wall and across the flats between them
     let mut walls: BTreeMap<FaceId, (f64, f64)> = BTreeMap::new();
-    walls.insert(start, ring(&axis, &first, tol)?);
+    walls.insert(start, ring_of(start)?);
     let mut near: BTreeSet<FaceId> = BTreeSet::new();
     let mut todo = vec![start];
     while let Some(f) = todo.pop() {
@@ -301,18 +374,20 @@ fn turned(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
             if walls.contains_key(&g) || !near.insert(g) {
                 continue;
             }
-            if let Some(r) = surface_of(body, g, stop).and_then(|s| ring(&axis, &s, tol)) {
+            if let Some(r) = ring_of(g) {
                 walls.insert(g, r);
                 near.remove(&g);
                 todo.push(g);
-            } else if flat_of(body, body.face(g)?, stop).is_some_and(|(_, n)| axis.parallel(n)) {
+            } else if flat_of(body, body.face(g)?, rd)
+                .is_some_and(|(_, n)| axis.square(n, size(body, g), tol))
+            {
                 // a flat ring: every face beside it turns about the axis too
                 let round: Option<Vec<(FaceId, (f64, f64))>> = body
                     .face(g)?
                     .uses()
                     .map(|u| {
                         let h = across(u.edge(), g).filter(|&h| h != g)?;
-                        Some((h, ring(&axis, &surface_of(body, h, stop)?, tol)?))
+                        Some((h, ring_of(h)?))
                     })
                     .collect();
                 for (h, r) in round.into_iter().flatten() {
@@ -327,21 +402,24 @@ fn turned(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
     let ids: BTreeSet<FaceId> = walls.keys().copied().collect();
     let flats: Vec<FaceId> = near
         .into_iter()
-        .filter(|&g| flat_within(body, g, &axis, &ids, stop))
+        .filter(|&g| flat_within(body, g, &axis, &ids, rd))
         .collect();
     // the pieces of one surface that touch are one ring
     let mut rings: Vec<(Ring, [f64; 2])> = Vec::new();
     let mut left = ids.clone();
     while let Some(f) = left.pop_first() {
-        let (own, mut at) = (*walls.get(&f)?, rise(body, f, &axis));
+        let (own, mut at) = (*walls.get(&f)?, rise(body, f, &axis, tol)?);
         let mut faces = vec![f];
         let mut next = 0;
         while let Some(&g) = faces.get(next) {
             next += 1;
             for u in body.face(g)?.uses() {
                 let h = across(u.edge(), g)?;
-                let over = rise(body, h, &axis);
-                if left.contains(&h) && same_ring(own, *walls.get(&h)?, over, tol) {
+                if !left.contains(&h) {
+                    continue;
+                }
+                let over = rise(body, h, &axis, tol)?;
+                if same_ring(own, *walls.get(&h)?, over, tol) {
                     left.remove(&h);
                     at = [at[0].min(over[0]), at[1].max(over[1])];
                     faces.push(h);
@@ -392,40 +470,47 @@ fn turned(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
         }
         joints.push(lo);
     }
+    // the one below lies below the joint and the one above it above: no order taken from middles
+    let stacked = rings.windows(2).zip(&joints).all(|(pair, j)| {
+        matches!(pair, [(_, a), (_, b)] if a[1] <= j + 2.0 * tol && b[0] >= j - 2.0 * tol)
+    });
+    if !stacked {
+        return None;
+    }
     if joints.windows(2).any(|w| !matches!(w, [a, b] if b > a)) {
         return None;
     }
-    // each end: a floor, a point or open
+    // each end: a floor, which faces up at the low end and down at the high one, a cone's point,
+    // or open
     let end = |(r, at): &(Ring, [f64; 2]), high: bool, joint: Option<f64>| -> Option<End> {
-        let h = if high { at[1] } else { at[0] };
         for &g in &flats {
             let face = body.face(g)?;
-            let level = axis.height(flat_of(body, face, stop)?.0);
+            let (p, n) = flat_of(body, face, rd)?;
+            let level = axis.height(p);
             let on_ring = beside(face).iter().all(|(_, w)| r.faces.contains(w));
-            if on_ring && joint.is_none_or(|j| (level - j).abs() > tol) {
+            if on_ring
+                && (n.dot(axis.along) < 0.0) == high
+                && joint.is_none_or(|j| (level - j).abs() > tol)
+            {
                 return Some(End::Floor(level, g));
             }
         }
-        if r.radius(h).abs() <= tol && r.slope != 0.0 {
-            return Some(End::Point(-r.at / r.slope));
-        }
-        Some(End::Open(h))
+        let narrows = if high { r.slope < 0.0 } else { r.slope > 0.0 };
+        let pointed = r.faces.iter().filter_map(|&f| body.face(f)).any(|f| {
+            f.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        });
+        Some(if narrows && pointed {
+            End::Point(-r.at / r.slope)
+        } else {
+            End::Open(if high { at[1] } else { at[0] })
+        })
     };
-    let lone = rings.len() == 1;
     let (low, high) = (rings.first()?, rings.last()?);
-    let mut ends = [
+    let ends = [
         end(low, false, joints.first().copied())?,
         end(high, true, joints.last().copied())?,
     ];
-    // a floor of a lone ring closes the end it is at
-    if lone && let (End::Floor(h, f), true) = (ends[0], ends[0] == ends[1]) {
-        let [lo, hi] = low.1;
-        ends = if (h - lo).abs() <= (h - hi).abs() {
-            [End::Floor(h, f), End::Open(hi)]
-        } else {
-            [End::Open(lo), End::Floor(h, f)]
-        };
-    }
     let half = rings
         .iter()
         .flat_map(|(r, at)| at.map(|h| r.radius(h)))
@@ -444,17 +529,18 @@ fn turned(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
     })
 }
 
-/// Whether `s` runs along `along`: a plane that holds it, or a cylinder about it.
-fn runs_along(s: &Surface, axis: &Axis) -> bool {
+/// Whether `s` runs along `along`: a plane that holds it, or a cylinder about it,
+/// within `tol` over the length `over`.
+fn runs_along(s: &Surface, axis: &Axis, over: f64, tol: f64) -> bool {
     match s {
-        Surface::Plane(p) => p.frame().z().as_vec().dot(axis.along).abs() <= PARALLEL,
-        Surface::Cylinder(c) => axis.parallel(c.frame().z().as_vec()),
+        Surface::Plane(p) => p.frame().z().as_vec().dot(axis.along).abs() * over <= tol,
+        Surface::Cylinder(c) => axis.square(c.frame().z().as_vec(), over + c.radius().mm(), tol),
         _ => false,
     }
 }
 
 /// The hole whose walls run along `along` from the wall `start`, and close round it.
-fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole> {
+fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Hole> {
     let tol = body.resolution().zone().mm();
     let side = if along.x.abs() < 0.9 {
         Vec3::X
@@ -466,21 +552,24 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
     let axis = Axis {
         origin,
         along: frame.z().as_vec(),
+        unit: frame.z(),
         x: frame.x().as_vec(),
     };
     let flat = |p: Point3| {
         let v = p - origin;
         Point2::new(v.dot(frame.x().as_vec()), v.dot(frame.y().as_vec()))
     };
+    // an edge that stays within `tol` of a line along the axis, whole
     let ruling = |e: Edge<'_>| {
-        let (a, b) = (e.start().point(), e.end().point());
-        let v = b - a;
-        let len = v.length();
-        len > tol
-            && axis.parallel(v * (1.0 / len))
-            && points(e)
-                .iter()
-                .all(|&p| (flat(p) - flat(a)).length() <= tol)
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let a = e.start().point();
+        let len = (e.end().point() - a).dot(axis.along);
+        len.abs() > tol
+            && curve
+                .farthest_from_segment(interval.min(), interval.max(), a, a + axis.along * len)
+                .is_some_and(|d| d <= tol)
     };
     // round the hole from corner to corner
     let mut sides: Vec<(Segment, Vec<FaceId>)> = Vec::new();
@@ -490,7 +579,7 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
     let mut at = start;
     loop {
         // the pieces of this wall's surface that touch, and the rulings it meets other walls at
-        let own = surface_of(body, at, stop).filter(|s| runs_along(s, &axis))?;
+        let own = surface_of(body, at, rd).filter(|s| runs_along(s, &axis, size(body, at), tol))?;
         let mut faces = vec![at];
         let mut corners: Vec<(Point2, FaceId)> = Vec::new();
         let mut next = 0;
@@ -501,7 +590,7 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
                 if faces.contains(&g) {
                     continue;
                 }
-                if surface_of(body, g, stop).is_some_and(|s| alike(&s, &own, tol)) {
+                if surface_of(body, g, rd).is_some_and(|s| alike(body, (g, &s), (at, &own), tol)) {
                     faces.push(g);
                 } else if ruling(u.edge()) {
                     let p = flat(u.start().point());
@@ -583,7 +672,7 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
     let half = 0.5 * fmath::hypot(boxed[2] - boxed[0], boxed[3] - boxed[1]).max(tol)
         + sides
             .iter()
-            .filter_map(|(_, f)| match surface_of(body, *f.first()?, stop)? {
+            .filter_map(|(_, f)| match surface_of(body, *f.first()?, rd)? {
                 Surface::Cylinder(c) => Some(c.radius().mm()),
                 _ => None,
             })
@@ -593,7 +682,11 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
     if !matches!(region.classify(step), Ok(Place::Inside)) {
         return None;
     }
-    let [lo, hi] = span(walls.iter().flat_map(|&f| rise(body, f, &axis)));
+    let mut heights: Vec<f64> = Vec::new();
+    for &f in &walls {
+        heights.extend(rise(body, f, &axis, tol)?);
+    }
+    let [lo, hi] = span(heights);
     let mut ends = [End::Open(lo), End::Open(hi)];
     let mut faces = walls.clone();
     for g in walls
@@ -603,11 +696,11 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
         .filter(|g| !walls.contains(g))
         .collect::<BTreeSet<_>>()
     {
-        if flat_within(body, g, &axis, &walls, stop) {
-            let h = axis.height(flat_of(body, body.face(g)?, stop)?.0);
-            let low = (h - lo).abs() <= (h - hi).abs();
+        if flat_within(body, g, &axis, &walls, rd) {
+            // a floor faces into the hole: up at the low end, down at the high one
+            let (p, n) = flat_of(body, body.face(g)?, rd)?;
             let [bottom, top] = &mut ends;
-            *(if low { bottom } else { top }) = End::Floor(h, g);
+            *(if n.dot(axis.along) > 0.0 { bottom } else { top }) = End::Floor(axis.height(p), g);
             faces.insert(g);
         }
     }
@@ -621,9 +714,9 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, stop: &Stop) -> Option<Hole
 }
 
 /// The hole that has `start` as a wall, open at one end at least, or `None`.
-fn hole_from(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
-    let made = turned(body, start, stop).or_else(|| {
-        let s = surface_of(body, start, stop)?;
+fn hole_from(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
+    let made = turned(body, start, rd).or_else(|| {
+        let s = surface_of(body, start, rd)?;
         let along: Vec<Vec3> = match &s {
             Surface::Cylinder(c) => vec![c.frame().z().as_vec()],
             Surface::Plane(_) => {
@@ -647,9 +740,7 @@ fn hole_from(body: &Brep, start: FaceId, stop: &Stop) -> Option<Hole> {
             }
             _ => return None,
         };
-        along
-            .into_iter()
-            .find_map(|a| straight(body, start, a, stop))
+        along.into_iter().find_map(|a| straight(body, start, a, rd))
     })?;
     made.ends
         .iter()
@@ -672,7 +763,7 @@ fn opened(face: Face<'_>) -> bool {
 /// the round `face`, where it is nearer than the corner `face`'s two flats run on to: the other
 /// side of a sheet's bend. The flats meet there while the round is off, past the far side, so
 /// both rounds come off and go back together. A far side that the corner stays within is left.
-fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, stop: &Stop) -> Vec<FaceId> {
+fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, rd: Reads<'_>) -> Vec<FaceId> {
     let across: BTreeSet<FaceId> = beside(face)
         .into_iter()
         .filter_map(|(_, g)| body.face(g))
@@ -686,18 +777,22 @@ fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, stop: &Stop) -> Vec<F
     let axis = Axis {
         origin: own.frame().origin(),
         along: own.frame().z().as_vec(),
+        unit: own.frame().z(),
         x: own.frame().x().as_vec(),
     };
     let tol = body.resolution().zone().mm();
     let r = own.radius().mm();
     let flats: Vec<Vec3> = beside(face)
         .into_iter()
-        .filter_map(|(_, g)| flat_of(body, body.face(g)?, stop))
-        .filter(|(p, n)| {
-            n.dot(axis.along).abs() <= PARALLEL
+        .filter_map(|(_, g)| {
+            let (p, n) = flat_of(body, body.face(g)?, rd)?;
+            Some((p, n, size(body, g)))
+        })
+        .filter(|(p, n, over)| {
+            n.dot(axis.along).abs() * over <= tol
                 && ((*p - axis.origin).dot(*n).abs() - r).abs() <= tol
         })
-        .map(|(_, n)| n)
+        .map(|(_, n, _)| n)
         .collect();
     let corner = flats
         .iter()
@@ -708,9 +803,9 @@ fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, stop: &Stop) -> Vec<F
     across
         .into_iter()
         .filter(|&h| {
-            surface_of(body, h, stop)
+            surface_of(body, h, rd)
                 .filter(|s| matches!(s, Surface::Cylinder(_)))
-                .and_then(|s| ring(&axis, &s, tol))
+                .and_then(|s| ring(&axis, &s, rise(body, h, &axis, tol)?, tol))
                 .is_some_and(|(far, _)| far > r && far < corner)
         })
         .collect()
@@ -732,7 +827,7 @@ fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rou
     let mut out = Rounds::default();
     for &(f, _) in asks {
         let Some(face) = body.face(f) else { continue };
-        let Some((_, n)) = flat_of(body, face, cx.stop) else {
+        let Some((_, n)) = flat_of(body, face, reads(cx)) else {
             continue;
         };
         for (e, g) in beside(face) {
@@ -743,11 +838,16 @@ fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rou
             // A round along a straight line, its axis along the plane. A rim's round (a ring) comes
             // off with its holes in it (`scx_local`'s mouths) and is left to that; a wall that
             // stands on the plane, as each hole of a plate does, is told here too.
-            let own = match surface_of(body, g, cx.stop) {
-                Some(Surface::Cylinder(c)) if n.dot(c.frame().z().as_vec()).abs() <= PARALLEL => c,
+            let own = match surface_of(body, g, reads(cx)) {
+                Some(Surface::Cylinder(c))
+                    if n.dot(c.frame().z().as_vec()).abs() * size(body, g)
+                        <= body.resolution().zone().mm() =>
+                {
+                    c
+                }
                 _ => continue,
             };
-            let mut found = other_side(body, round, &own, cx.stop);
+            let mut found = other_side(body, round, &own, reads(cx));
             found.extend(opened(round).then_some(g));
             found.retain(|h| !asked(*h));
             if !found.is_empty()
@@ -792,7 +892,7 @@ fn holes(
             {
                 continue;
             }
-            let hole = hole_from(body, g, cx.stop);
+            let hole = hole_from(body, g, reads(cx));
             // a wall whose proof was stopped is no hole: the stop is the answer
             cx.stop.check().map_err(|_| OffsetError::Stopped)?;
             if let Some(hole) = hole
@@ -811,13 +911,13 @@ fn holes(
 
 /// The farthest the move takes a point of a round between two planes, each asked by its
 /// distance or standing: the travel of their edge.
-fn travel(body: &Brep, asks: &[(FaceId, Length)], rounds: &BTreeSet<FaceId>, stop: &Stop) -> f64 {
+fn travel(body: &Brep, asks: &[(FaceId, Length)], rounds: &BTreeSet<FaceId>, rd: Reads<'_>) -> f64 {
     let by = |f: FaceId| asks.iter().find(|a| a.0 == f).map_or(0.0, |a| a.1.mm());
     let mut far = asks.iter().map(|a| a.1.mm().abs()).fold(0.0, f64::max);
     for face in rounds.iter().filter_map(|&r| body.face(r)) {
         let flats: Vec<(FaceId, Vec3)> = beside(face)
             .into_iter()
-            .filter_map(|(_, g)| Some((g, flat_of(body, body.face(g)?, stop)?.1)))
+            .filter_map(|(_, g)| Some((g, flat_of(body, body.face(g)?, rd)?.1)))
             .collect();
         for &(f, n) in flats.iter().filter(|p| asks.iter().any(|a| a.0 == p.0)) {
             for &(g, m) in flats.iter().filter(|p| p.0 != f) {
@@ -838,6 +938,171 @@ fn refused(hole: &Hole, why: HoleWhy) -> OffsetError {
         faces: hole.faces.iter().copied().collect(),
         why,
     })
+}
+
+/// The refusal of the holes `all` together for `why`.
+fn refused_all(all: &[Placed], why: HoleWhy) -> OffsetError {
+    let faces: BTreeSet<FaceId> = all.iter().flat_map(|p| p.hole.faces.clone()).collect();
+    OffsetError::Unsupported(OffsetUnsupported::Hole {
+        faces: faces.into_iter().collect(),
+        why,
+    })
+}
+
+/// A stop or a spent budget, which is no answer about a hole and is passed on as it is.
+const fn unanswered(kind: ErrorKind) -> Option<OffsetError> {
+    match kind {
+        ErrorKind::Cancelled => Some(OffsetError::Stopped),
+        ErrorKind::Exhausted => Some(OffsetError::Exhausted),
+        _ => None,
+    }
+}
+
+/// The faces that `of`, faces of the body `changes` were given, went to.
+fn onward(changes: &Changes, of: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+    of.iter().flat_map(|&f| changes.faces.kept(f)).collect()
+}
+
+/// The faces on region `r`.
+fn faces_on(body: &Brep, r: RegionId) -> BTreeSet<FaceId> {
+    body.region(r)
+        .into_iter()
+        .flat_map(|r| {
+            r.shells()
+                .flat_map(|s| s.faces().map(|(f, _)| f.id()).collect::<Vec<_>>())
+        })
+        .collect()
+}
+
+/// The solids of a body a tool may cut, and those it must not.
+struct Apart {
+    /// The body to cut, its ids the whole body's.
+    own: Brep,
+    /// The other solids the tool's box meets, none where it meets none.
+    others: Option<Brep>,
+}
+
+/// `body` with every solid but the hole's own taken out that the box of `tool` meets. `at` is
+/// where the hole stood in the body as given, which `changes` lead from.
+///
+/// # Errors
+///
+/// [`HoleWhy::OtherSolid`] where a solid the box meets is not told to be the hole's own or
+/// another, touches across that line, or one lies in a hollow of the other.
+fn apart(
+    body: &Brep,
+    changes: &Changes,
+    at: &Stood,
+    tool: &Brep,
+    doc: Document,
+) -> Result<Option<Apart>, HoleWhy> {
+    let lumps: Vec<RegionId> = body.lumps().collect();
+    if lumps.len() < 2 {
+        return Ok(None);
+    }
+    let over = tool
+        .faces()
+        .map(Face::bounding_box)
+        .reduce(|a, b| Some(a?.union(b?)))
+        .flatten();
+    // the boxes of the two meet, or one has none
+    let near = |fs: &BTreeSet<FaceId>| {
+        let own = fs
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .map(Face::bounding_box)
+            .reduce(|a, b| Some(a?.union(b?)))
+            .flatten();
+        match (own, over) {
+            (Some(b), Some(t)) => b.intersect(t).is_some(),
+            _ => true,
+        }
+    };
+    let mut kept: Vec<RegionId> = Vec::new();
+    let mut others: Vec<RegionId> = Vec::new();
+    let mut owned = false;
+    let (solid, rest) = (onward(changes, &at.solid), onward(changes, &at.rest));
+    for l in lumps {
+        let fs = faces_on(body, l);
+        let (own, other) = (!fs.is_disjoint(&solid), !fs.is_disjoint(&rest));
+        owned |= own;
+        if own && !other || !near(&fs) {
+            kept.push(l);
+        } else if other && !own {
+            others.push(l);
+        } else {
+            return Err(HoleWhy::OtherSolid);
+        }
+    }
+    if !owned {
+        return Err(HoleWhy::OtherSolid);
+    }
+    if others.is_empty() {
+        return Ok(None);
+    }
+    let split = |a: RegionId, b: RegionId| others.contains(&a) != others.contains(&b);
+    if body.region_contacts().iter().any(|c| {
+        let [a, b] = c.regions;
+        split(a, b)
+    }) {
+        return Err(HoleWhy::OtherSolid);
+    }
+    // one inside a hollow of the other has no place outside to be put back to
+    for hollow in body.regions().filter(|r| !r.is_solid() && !r.is_outside()) {
+        let on = faces_on(body, hollow.id());
+        let beside: BTreeSet<bool> = on
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
+            .filter(|r| r.is_solid())
+            .map(|r| others.contains(&r.id()))
+            .collect();
+        if beside.len() > 1 {
+            return Err(HoleWhy::OtherSolid);
+        }
+    }
+    let part = |regions: &[RegionId]| body.part(regions, &doc).map_err(|_| HoleWhy::OtherSolid);
+    Ok(Some(Apart {
+        own: part(&kept)?.0,
+        others: Some(part(&others)?.0),
+    }))
+}
+
+/// `cut` with the solids `others` put back as they were: each of their faces, edges and vertices
+/// gets a new id and comes from the one it was.
+fn put_back(cut: Done<Offset>, others: &Brep, cx: &Cx<'_>) -> Result<Done<Offset>, OffsetError> {
+    fn from<I: Tracked>(c: &mut EntityChanges<I>, was: Vec<I>, map: &IdMap) {
+        c.created = was
+            .iter()
+            .filter_map(|&i| Some((i.renumbered(map)?, Origins::new(vec![i.origin()]))))
+            .collect();
+        c.created.sort_by_key(|c| c.0);
+        c.removed = was;
+        c.removed.sort_unstable();
+    }
+    let mut draft = cut.body.edit();
+    let map = draft
+        .append(others)
+        .map_err(|e| OffsetError::Defect(OffsetDefect::Table(e)))?;
+    let (body, mut changes) = draft
+        .finish(cx.doc)
+        .map_err(|u| OffsetError::Defect(OffsetDefect::Finish(u.cause)))?;
+    from(
+        &mut changes.faces,
+        others.faces().map(Face::id).collect(),
+        &map,
+    );
+    from(
+        &mut changes.edges,
+        others.edges().map(Edge::id).collect(),
+        &map,
+    );
+    from(
+        &mut changes.vertices,
+        others.vertices().map(Vertex::id).collect(),
+        &map,
+    );
+    Ok(cut.then(Done::new(body, changes, Report::empty(0))))
 }
 
 /// What a tool's faces are: the faces of the hole each stands for, none for an open end.
@@ -950,24 +1215,34 @@ impl Hole {
     }
 
     /// `moved` with the hole drilled in it, `past` its open ends.
+    ///
+    /// `at` is where it stood in the body as given.
     fn drilled(
         &self,
         moved: Done<Offset>,
         past: f64,
+        at: &Stood,
         cx: &mut Cx<'_>,
     ) -> Result<Done<Offset>, OffsetError> {
         let (tool, roles) = self
             .tool(past, cx)
-            .map_err(|e| match e {
-                MakeError::Stopped(_) => OffsetError::Stopped,
-                _ => refused(self, HoleWhy::Tool),
-            })?
+            .map_err(|e| unanswered(e.kind()).unwrap_or_else(|| refused(self, HoleWhy::Tool)))?
             .ok_or_else(|| refused(self, HoleWhy::Tool))?;
-        let mut cut = match solid_boolean(&moved.body, &tool, BooleanOp::Subtract, cx) {
-            Ok(cut) => cut,
-            Err(BooleanError::Cancelled) => return Err(OffsetError::Stopped),
-            Err(_) => return Err(refused(self, HoleWhy::Drill)),
-        };
+        let parted = apart(&moved.body, &moved.changes, at, &tool, *cx.doc)
+            .map_err(|why| refused(self, why))?;
+        let on = parted.as_ref().map_or(&moved.body, |a| &a.own);
+        let mut cut = solid_boolean(on, &tool, BooleanOp::Subtract, cx)
+            .map_err(|e| unanswered(e.kind()).unwrap_or_else(|| refused(self, HoleWhy::Drill)))?;
+        // a hollow or a loose piece the tool holds whole leaves no wall to be seen by: its faces
+        // are gone and nothing came of them
+        let swallowed = on
+            .lumps()
+            .filter_map(|l| on.region(l))
+            .flat_map(scx_brep::Region::shells)
+            .any(|s| {
+                s.faces()
+                    .all(|(f, _)| cut.changes.faces.kept(f.id()).is_empty())
+            });
         // what the tool left: its walls in one piece, and no open end
         let left: BTreeMap<FaceId, FaceId> = cut
             .body
@@ -987,6 +1262,21 @@ impl Hole {
         let Some((&start, _)) = left.first_key_value() else {
             return Err(refused(self, HoleWhy::Gone));
         };
+        if swallowed {
+            return Err(refused(self, HoleWhy::Swallows));
+        }
+        // it opens where it opened, or on a face beside that: a face from anywhere else that is on
+        // its rim was drilled by the run past its end
+        let now = |fs: &BTreeSet<FaceId>| onward(&cut.changes, &onward(&moved.changes, fs));
+        let (near, far) = (now(&at.near), now(&at.far));
+        let strange = left
+            .keys()
+            .filter_map(|&f| cut.body.face(f))
+            .flat_map(beside)
+            .any(|(_, g)| !left.contains_key(&g) && far.contains(&g) && !near.contains(&g));
+        if strange {
+            return Err(refused(self, HoleWhy::SecondWall));
+        }
         let mut seen = BTreeSet::from([start]);
         let mut todo = vec![start];
         while let Some(f) = todo.pop() {
@@ -1000,13 +1290,27 @@ impl Hole {
             return Err(refused(self, HoleWhy::SecondWall));
         }
         named(&mut cut.changes, &roles);
-        Ok(moved.then(cut.kind()))
+        let mut cut = cut.kind();
+        if let Some(others) = parted.and_then(|a| a.others) {
+            cut = put_back(cut, &others, cx)?;
+        }
+        Ok(moved.then(cut))
     }
 
     /// Whether the tool's face `t`, which stands for no face of the hole, is a flat ring between
     /// two of its walls and not an open end.
     fn flat(&self, tool: &Brep, t: FaceId) -> bool {
-        let Some((p, _)) = tool.face(t).and_then(|f| flat_of(tool, f, &Stop::new())) else {
+        let Some((p, _)) = tool.face(t).and_then(|f| {
+            let stop = Stop::new();
+            flat_of(
+                tool,
+                f,
+                Reads {
+                    stop: &stop,
+                    promotes: false,
+                },
+            )
+        }) else {
             return false;
         };
         let Profile::Turned { joints, .. } = &self.profile else {
@@ -1032,13 +1336,78 @@ fn named(changes: &mut Changes, roles: &Roles) {
     });
 }
 
+/// Where a hole stood, in faces of the body as given.
+struct Stood {
+    /// The faces of the solid it is drilled in.
+    solid: BTreeSet<FaceId>,
+    /// The faces of every other solid.
+    rest: BTreeSet<FaceId>,
+    /// The faces it opens on and those beside them.
+    near: BTreeSet<FaceId>,
+    /// Every other face but its own.
+    far: BTreeSet<FaceId>,
+}
+
+/// A hole and where it stood.
+struct Placed {
+    hole: Hole,
+    at: Stood,
+}
+
+impl Placed {
+    /// `hole` in `body`; `None` where its walls bound no one solid.
+    fn of(body: &Brep, hole: Hole) -> Option<Self> {
+        let solids: BTreeSet<RegionId> = hole
+            .faces
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
+            .filter(|r| r.is_solid())
+            .map(scx_brep::Region::id)
+            .collect();
+        let mut one = solids.into_iter();
+        let (Some(own), None) = (one.next(), one.next()) else {
+            return None;
+        };
+        let step = |fs: &BTreeSet<FaceId>| -> BTreeSet<FaceId> {
+            fs.iter()
+                .filter_map(|&f| body.face(f))
+                .flat_map(beside)
+                .map(|(_, g)| g)
+                .filter(|g| !hole.faces.contains(g))
+                .collect()
+        };
+        let mut near = step(&hole.faces);
+        near.extend(step(&near));
+        let solid = faces_on(body, own);
+        // a face both solids lie on is in both sets, and so tells neither
+        let rest = body
+            .lumps()
+            .filter(|&l| l != own)
+            .flat_map(|l| faces_on(body, l))
+            .collect();
+        let far = body
+            .faces()
+            .map(Face::id)
+            .filter(|f| !near.contains(f) && !hole.faces.contains(f))
+            .collect();
+        let at = Stood {
+            solid,
+            rest,
+            near,
+            far,
+        };
+        Some(Self { hole, at })
+    }
+}
+
 /// A body with the holes through the rounds that follow a move filled, and the holes.
 pub(crate) struct Filled {
     /// The body without the holes.
     pub(crate) cut: Done<Offset>,
     /// The asked faces on it.
     pub(crate) asks: Vec<(FaceId, Length)>,
-    holes: Vec<Hole>,
+    holes: Vec<Placed>,
     past: f64,
 }
 
@@ -1058,30 +1427,42 @@ pub(crate) fn filled(
         return Ok(None);
     }
     let rounds = rounds(body, asks, cx)?;
-    let holes = holes(body, asks, &rounds.opened, cx)?;
-    let Some(first) = holes.first() else {
+    let found = holes(body, asks, &rounds.opened, cx)?;
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    // a hole whose walls bound no one solid is none this reads
+    let Some(holes) = found
+        .into_iter()
+        .map(|h| Placed::of(body, h))
+        .collect::<Option<Vec<Placed>>>()
+        .filter(|h| !h.is_empty())
+    else {
         return Ok(None);
     };
-    let faces: Vec<FaceId> = holes.iter().flat_map(|h| h.faces.iter().copied()).collect();
+    let faces: Vec<FaceId> = holes
+        .iter()
+        .flat_map(|h| h.hole.faces.iter().copied())
+        .collect();
     let cut = match scx_local::delete_faces(body, &faces, cx) {
         Ok(cut) => cut,
-        Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
-        Err(_) => {
-            // Read for the refusal's name alone: the first hole that does not close by itself.
+        Err(e) => {
+            if let Some(e) = unanswered(e.kind()) {
+                return Err(e);
+            }
+            // Read for the refusal's name alone: the first hole that does not close by itself, or
+            // all of them where each does and they do not together.
             // perf: one deletion for each of several holes, on a refusal only.
-            let mut which = first;
-            for hole in holes.iter().filter(|_| holes.len() > 1) {
+            if let [only] = holes.as_slice() {
+                return Err(refused(&only.hole, HoleWhy::Fill));
+            }
+            for Placed { hole, .. } in &holes {
                 let own: Vec<FaceId> = hole.faces.iter().copied().collect();
-                match scx_local::delete_faces(body, &own, cx) {
-                    Ok(_) => {}
-                    Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
-                    Err(_) => {
-                        which = hole;
-                        break;
-                    }
+                if let Err(e) = scx_local::delete_faces(body, &own, cx) {
+                    return Err(
+                        unanswered(e.kind()).unwrap_or_else(|| refused(hole, HoleWhy::Fill))
+                    );
                 }
             }
-            return Err(refused(which, HoleWhy::Fill));
+            return Err(refused_all(&holes, HoleWhy::Fill));
         }
     };
     let mut on: Vec<(FaceId, Length)> = Vec::new();
@@ -1100,8 +1481,8 @@ pub(crate) fn filled(
     if !crate::blends::follow_asks(&cut.body, &on, offsetting, &stood, cx)? {
         return Ok(None);
     }
-    let far = travel(&cut.body, &on, &stood, cx.stop);
-    let past = far + holes.iter().map(|h| h.half).fold(0.0, f64::max);
+    let far = travel(&cut.body, &on, &stood, reads(cx));
+    let past = far + holes.iter().map(|h| h.hole.half).fold(0.0, f64::max);
     Ok(Some(Filled {
         cut: cut.kind(),
         asks: on,
@@ -1122,9 +1503,31 @@ impl Filled {
         cx: &mut Cx<'_>,
     ) -> Result<Done<Offset>, OffsetError> {
         let mut done = self.cut.then(moved);
-        for hole in &self.holes {
-            done = hole.drilled(done, self.past, cx)?;
+        for Placed { hole, at } in &self.holes {
+            done = hole.drilled(done, self.past, at, cx)?;
         }
         Ok(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lean of 8e-7 is under any angle worth reading, and 4e-5 off after 50 mm.
+    #[test]
+    fn a_leaning_wall_is_held_to_its_distance_over_its_run() {
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let axis = Axis {
+            origin: up.origin(),
+            along: up.z().as_vec(),
+            unit: up.z(),
+            x: up.x().as_vec(),
+        };
+        let lean = Frame::new(Point3::ORIGIN, Vec3::new(8e-7, 0.0, 1.0), Vec3::X).unwrap();
+        let wall =
+            Surface::Cylinder(Cylinder::new(lean, Length::from_mm(1.0), Sense::Forward).unwrap());
+        assert!(ring(&axis, &wall, [0.0, 50.0], 1e-5).is_none());
+        assert!(ring(&axis, &wall, [0.0, 1.0], 1e-5).is_some());
     }
 }
