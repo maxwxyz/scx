@@ -749,7 +749,9 @@ fn own_end([a, b]: [Point3; 2], s: &scx_surface::Sphere) -> [bool; 2] {
 
 /// Whether the round of edge `e` is the face of `fill` on `surface`: a ball takes every edge; a
 /// capsule's cylinder those it touches both faces of all along, and a half ball those it does so at
-/// its own end alone ([`held`]).
+/// its own end alone ([`held`]). Where the rounds take a face whole and neither ball touches all the planes,
+/// the two ends can count alike, and the cylinder is named although one plane is clear of it. Only
+/// the name follows from it, no geometry.
 fn lies_on(body: &Brep, lump: &Lump, e: EdgeId, fill: Filled, surface: &Surface) -> bool {
     let Filled::Capsule { ends, .. } = fill else {
         return true;

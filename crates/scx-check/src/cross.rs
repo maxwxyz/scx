@@ -6585,7 +6585,7 @@ impl From<BodyqError> for Halt {
 /// there over the box is the difference of the two `n`: all enclosed, from the planes' numbers as
 /// they stand. So neither where an origin is written on its plane, nor how far it or the box lies,
 /// counts for the limit, and a turn is paid for from the origin it is about. Planes proved apart
-/// somewhere in the box by less than the limit are not one either.
+/// throughout the box by less than the limit are not one either.
 fn one_plane([a, b]: [&scx_surface::Plane; 2], over: &Extent3d) -> bool {
     let normal = |p: &scx_surface::Plane| {
         let [[ux, uy, uz], [vx, vy, vz]] =
