@@ -711,27 +711,53 @@ fn put(
         let edges = lump
             .edges
             .iter()
-            .filter(|e| lies_on(body, **e, fill, f.surface()));
+            .filter(|e| lies_on(body, lump, **e, fill, f.surface()));
         rounds.extend(edges.map(|&e| (e, id, blend.clone())));
     }
     Ok(rounds)
 }
 
+/// Which of `ends`, a capsule's, the round of what the faces `beside` meet in ends at: the ball
+/// stands at an end where it touches all their planes, so at both along a side and at one beside a
+/// cap. Where it touches one of them at neither (a face the rounds take whole) the end that lies
+/// less deep under them. Ends no further apart in depth than [`capsule`]'s sides are count alike.
+fn held(
+    body: &Brep,
+    lump: &Lump,
+    ends: [Point3; 2],
+    beside: &dyn Fn(scx_brep::Face<'_>) -> bool,
+) -> [bool; 2] {
+    let mut over = [f64::INFINITY; 2];
+    for (f, q) in lump.faces.iter().zip(&lump.planes) {
+        if body.face(*f).is_some_and(beside) {
+            for (o, c) in over.iter_mut().zip(ends) {
+                *o = o.min(q.over(c));
+            }
+        }
+    }
+    let [a, b] = over;
+    let slack = 4.0 * lump.accuracy;
+    [a >= b - slack, b >= a - slack]
+}
+
+/// Which end of the capsule about `ends` the half ball `s` closes, as [`held`] says it.
+fn own_end([a, b]: [Point3; 2], s: &scx_surface::Sphere) -> [bool; 2] {
+    let c = s.frame().origin();
+    let first = (a - c).length() < (b - c).length();
+    [first, !first]
+}
+
 /// Whether the round of edge `e` is the face of `fill` on `surface`: a ball takes every edge; a
-/// capsule's cylinder those along it, whose ends are nearer different ends of it, and a half ball
-/// those at its own end.
-fn lies_on(body: &Brep, e: EdgeId, fill: Filled, surface: &Surface) -> bool {
-    let Filled::Capsule { ends: [a, b], .. } = fill else {
+/// capsule's cylinder those it touches both faces of all along, and a half ball those it does so at
+/// its own end alone ([`held`]).
+fn lies_on(body: &Brep, lump: &Lump, e: EdgeId, fill: Filled, surface: &Surface) -> bool {
+    let Filled::Capsule { ends, .. } = fill else {
         return true;
     };
-    let Some(e) = body.edge(e) else {
-        return false;
-    };
-    let near = |p: Point3| (p - a).length() < (p - b).length();
-    let [p, q] = [e.start().point(), e.end().point()].map(near);
+    let at = held(body, lump, ends, &|f| f.uses().any(|u| u.edge().id() == e));
     match surface {
-        Surface::Sphere(s) => p == q && p == near(s.frame().origin()),
-        _ => p != q,
+        Surface::Sphere(s) => at == own_end(ends, s),
+        _ => at == [true; 2],
     }
 }
 
@@ -755,30 +781,28 @@ fn square_to(at: Point3, z: Vec3) -> Result<Frame, InsertError> {
     Frame::new(at, z, x).ok_or(InsertError::BallFilled { cause: None })
 }
 
-/// What the face on `surface` was made at: a cylinder along the edges beside it, a ball at the
-/// corners it stands at, those nearer its end of a capsule.
+/// What the face on `surface` was made at: a cylinder along its edges ([`lies_on`]), a ball at the
+/// corners it stands at, a capsule's at those of its own end ([`held`]).
 fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Origin> {
-    let corners = |mine: &dyn Fn(Point3) -> bool| {
+    let corners = |mine: &dyn Fn(VertexId) -> bool| {
         lump.vertices
             .iter()
-            .filter(|v| body.vertex(**v).is_some_and(|v| mine(v.point())))
+            .filter(|v| mine(**v))
             .map(|v| Origin::Vertex(*v))
             .collect()
     };
     match (surface, fill) {
-        (Surface::Sphere(s), Filled::Capsule { ends: [a, b], .. }) => {
-            let c = s.frame().origin();
-            let other = if (a - c).length() < (b - c).length() {
-                b
-            } else {
-                a
+        (Surface::Sphere(s), Filled::Capsule { ends, .. }) => corners(&|v| {
+            let meets = |f: scx_brep::Face<'_>| {
+                f.uses()
+                    .any(|u| [u.edge().start().id(), u.edge().end().id()].contains(&v))
             };
-            corners(&|p| (p - c).length() < (p - other).length())
-        }
+            held(body, lump, ends, &meets) == own_end(ends, s)
+        }),
         (Surface::Cylinder(_), Filled::Capsule { .. }) => lump
             .edges
             .iter()
-            .filter(|e| lies_on(body, **e, fill, surface))
+            .filter(|e| lies_on(body, lump, **e, fill, surface))
             .map(|e| Origin::Edge(*e))
             .collect(),
         _ => corners(&|_| true),

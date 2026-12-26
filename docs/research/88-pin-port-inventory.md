@@ -167216,7 +167216,8 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 
 - Every edge of a cube of 20 rounded by 10 is the ball since PF8765, 3811.209795 off, clean. Its result named no made face, so SolidCraft, which takes a blend that made none for
   one that did nothing, refused it ("built no face") and then named 10 as the largest that fits. The size named is right: it builds.
-- Now each edge of a filled part has a `MadeFace` with `MadeBlend::Filled`: the ball; of a capsule the cylinder for an edge along it, the half ball for one at that end. In the rounds that end in a ball at a
+- Now each edge of a filled part has a `MadeFace` with `MadeBlend::Filled`: the ball; of a capsule the cylinder for an edge along it, the half ball for one at that end. Which one is
+  read from the edge's two planes, by which ends of the centre segment the ball touches both at (`held`, t2 1312P): both, the cylinder; one, that end's ball; the nearer of the edge's corners says neither. The faces' origins are read the same way. In the rounds that end in a ball at a
   face not rounded (PF8803, PF8908) the made faces are listed under the asked edges and asks of the part itself, not of the longer part they are built on, and an edge whose round has no length left names
   none, as PF5591 has it at a plate's corner, but where that is every asked edge each names the nearest ball, so rounds that made a face never name none. Edges of a corner face taken whole there still may;
   the face's `FeatureRemoved` warning says so.
