@@ -309,14 +309,15 @@ pub(super) fn filling(
             if l == 1 && matches!(rounds, Rounds::One { .. }) {
                 continue;
             }
+            let seat = shop.seat;
             let across = |t: f64| {
                 let p = rounds.level_point(half, 1.0 - 2.0 * t, z)?;
-                Some(shop.at(p))
+                Some(seat.place(p))
             };
             let [Some(a), Some(b)] = [0, 1].map(|i| along_wall(shop, rounds, (half, i), z)) else {
                 return Err(lost());
             };
-            let curve = through(&across, unit, shop.fine(), [Some(a), Some(b)])?;
+            let curve = through(shop, &across, unit, [Some(a), Some(b)])?;
             let ends = [corner(l, half, 0)?, corner(l, half, 1)?];
             out.push((parts.edge(curve, unit, ends), half));
         }
@@ -327,19 +328,20 @@ pub(super) fn filling(
         for i in (0..2).filter(|&i| rounds.cut(i)) {
             let end = rounds.rail_at(0, i, z).ok_or_else(lost)?;
             let over = Extent1d::new(-end, end).ok_or_else(lost)?;
+            let seat = shop.seat;
             let along = |p: f64| {
                 let s = if p.abs() >= end {
                     *one(&END, i)
                 } else {
                     track.arc_at_level(p, i, z)?
                 };
-                Some(shop.at(track.station(Run::Over, p)?.on_arc(s)))
+                Some(seat.place(track.station(Run::Over, p)?.on_arc(s)))
             };
             let [Some(a), Some(b)] = [1, 0].map(|half| along_wall(shop, rounds, (half, i), z))
             else {
                 return Err(lost());
             };
-            let curve = through(&along, over, shop.fine(), [Some(a), Some(b)])?;
+            let curve = through(shop, &along, over, [Some(a), Some(b)])?;
             let ends = [corner(1, 1, i)?, corner(1, 0, i)?];
             high.push((parts.edge(curve, over, ends), i));
         }
@@ -529,7 +531,7 @@ pub(super) fn on_surfaces(bound: f64) -> Option<Arc<Recorded>> {
 impl Shop<'_> {
     /// The point at `p` of the seat's coordinates.
     pub(super) fn at(&self, p: Vec3) -> Point3 {
-        self.seat.at(Point2::new(p.x, p.y), p.z)
+        self.seat.place(p)
     }
 
     /// How near the fits of closed forms are held.
@@ -674,15 +676,15 @@ pub(super) fn along_wall(
 }
 
 /// The curve through `f` over `over`, along the lines `ends` at its ends where they are given,
-/// refined until it is within `aim` of `f` between the places it is fitted at.
+/// refined until it is within the shop's [`Shop::fine`] of `f` between the places it is fitted at.
 ///
 /// An end with a line is where it touches a circle of a wall. Off by an angle `a` there, it would
 /// cross that circle a second time about `2 a` radii farther on, which a Boolean reads as a corner
 /// of its own.
 pub(super) fn through(
+    shop: &mut Shop<'_>,
     f: &dyn Fn(f64) -> Option<Point3>,
     over: Extent1d,
-    aim: f64,
     ends: [Option<Vec3>; 2],
 ) -> Result<Curve, BetweenError> {
     let step = (over.max() - over.min()) / 1024.0;
@@ -704,50 +706,67 @@ pub(super) fn through(
         }
     }
     let g = |t: f64| f(t).map(|p| p.to_vec().to_array());
-    fitted(&g, over, aim, slopes)
-        .map(|c| Curve::Nurbs(Arc::new(c)))
-        .ok_or_else(lost)
+    let aim = shop.fine();
+    fitted(shop, &g, over, aim, slopes).map(|c| Curve::Nurbs(Arc::new(c)))
 }
 
 /// The interpolant of `f` over `over`, with `ends` its derivatives there where they are known,
-/// on twice as many spans until it is within `aim` of `f` at two places inside every span.
+/// on twice as many spans until it is within `aim` of `f` at two places inside every span. The
+/// shop's budget is charged a unit for each place `f` is read at, before each pass over them.
 pub(super) fn fitted<const N: usize>(
+    shop: &mut Shop<'_>,
     f: &dyn Fn(f64) -> Option<[f64; N]>,
     over: Extent1d,
     aim: f64,
     ends: [Option<[f64; N]>; 2],
-) -> Option<NurbsCurve<N>> {
-    let at = |k: f64, n: usize| {
-        let t = k / n as f64;
-        over.min() + (over.max() - over.min()) * t
-    };
+) -> Result<NurbsCurve<N>, BetweenError> {
     let [first, most] = SPANS;
     let mut n = first;
     while n <= most {
-        let mut ts: Vec<f64> = (0..=n).map(|k| at(k as f64, n)).collect();
-        *ts.last_mut()? = over.max();
-        let data: Vec<[f64; N]> = ts.iter().map(|&t| f(t)).collect::<Option<_>>()?;
-        let [start, end] = ends.map(|d| d.map_or(End::Point, |d1| End::Tangent { d1 }));
-        let curve = interpolate(&data, &ts, DEGREE, &start, &end)
-            .ok()?
-            .into_curve()
-            .ok()?;
-        let near = (0..n).all(|k| {
-            [0.3, 0.7].iter().all(|share| {
-                let t = at(k as f64 + share, n);
-                f(t).zip(curve.point(t, Approach::Above).ok())
-                    .is_some_and(|(want, got)| {
-                        let off = got.iter().zip(&want).map(|(a, b)| (a - b) * (a - b));
-                        off.sum::<f64>().sqrt() <= aim
-                    })
-            })
-        });
+        shop.stop.check()?;
+        shop.budget
+            .charge(3 * n as u64 + 1)
+            .map_err(BetweenError::Exhausted)?;
+        let (curve, near) = pass(f, over, aim, ends, n).ok_or(BetweenError::Definition)?;
         if near {
-            return Some(curve);
+            return Ok(curve);
         }
         n *= 2;
     }
-    None
+    Err(BetweenError::Definition)
+}
+
+/// One pass of [`fitted`]: the interpolant on `n` spans, and whether it is within `aim`.
+fn pass<const N: usize>(
+    f: &dyn Fn(f64) -> Option<[f64; N]>,
+    over: Extent1d,
+    aim: f64,
+    ends: [Option<[f64; N]>; 2],
+    n: usize,
+) -> Option<(NurbsCurve<N>, bool)> {
+    let at = |k: f64| {
+        let t = k / n as f64;
+        over.min() + (over.max() - over.min()) * t
+    };
+    let mut ts: Vec<f64> = (0..=n).map(|k| at(k as f64)).collect();
+    *ts.last_mut()? = over.max();
+    let data: Vec<[f64; N]> = ts.iter().map(|&t| f(t)).collect::<Option<_>>()?;
+    let [start, end] = ends.map(|d| d.map_or(End::Point, |d1| End::Tangent { d1 }));
+    let curve = interpolate(&data, &ts, DEGREE, &start, &end)
+        .ok()?
+        .into_curve()
+        .ok()?;
+    let near = (0..n).all(|k| {
+        [0.3, 0.7].iter().all(|share| {
+            let t = at(k as f64 + share);
+            f(t).zip(curve.point(t, Approach::Above).ok())
+                .is_some_and(|(want, got)| {
+                    let off = got.iter().zip(&want).map(|(a, b)| (a - b) * (a - b));
+                    off.sum::<f64>().sqrt() <= aim
+                })
+        })
+    });
+    Some((curve, near))
 }
 
 /// A round's definition: the ball's [`Blend`] along `run` of its path over `over`, with a knot of
@@ -769,7 +788,8 @@ pub(super) fn rolled(
     };
     let [first, last] = [over.min(), over.max()].map(|p| stations(p).map(|s| turned(s.along)));
     let ends = [first.ok_or_else(lost)?, last.ok_or_else(lost)?];
-    let mut spine = fitted(&centre, over, shop.fine(), ends.map(Some)).ok_or_else(lost)?;
+    let aim = shop.fine();
+    let mut spine = fitted(shop, &centre, over, aim, ends.map(Some))?;
     // The net is the ball's own round at the knots of its path and within its bound between them.
     // Where it stands on a circle of a wall it touches that circle: off by `e` there, it would
     // meet the circle again about `sqrt(2 e r)` farther on, past the resolution for an `e` far
@@ -782,12 +802,13 @@ pub(super) fn rolled(
         }
     }
     let mut supports = Vec::with_capacity(2);
-    for (i, surface) in shop.walls.iter().enumerate() {
-        let contact = |p: f64| on_wall(surface, shop.at(*one(&stations(p)?.feet, i)));
+    let walls = shop.walls;
+    for (i, surface) in walls.iter().enumerate() {
+        let contact = |p: f64| on_wall(surface, seat.place(*one(&stations(p)?.feet, i)));
         // Newton starts a section's feet here and solves them, so the resolution will do. `u` has a
         // jump in its second derivative at each quarter turn, which a finer fit would only chase
         let aim = shop.doc.resolution().zone().mm();
-        let rail = fitted(&contact, over, aim, [None; 2]).ok_or_else(lost)?;
+        let rail = fitted(shop, &contact, over, aim, [None; 2])?;
         let rail = Curve2::Nurbs(Arc::new(rail));
         supports.push(Support::new(Arc::new(surface.clone()), Side::Front, rail));
     }
@@ -892,5 +913,58 @@ fn reach(rounds: &Rounds, half: usize, [low, high]: [f64; 2]) -> Option<Extent1d
     match run {
         Run::Over => Extent1d::new(lo - past, hi + past),
         Run::Half { .. } => Extent1d::new(lo - past, hi + past.min(room)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A corner no polynomial comes near is fitted on twice as many spans again and again: each
+    /// pass is charged for the places it reads, and ends where the budget or the caller does.
+    #[test]
+    fn a_fit_is_charged_for_each_pass_and_stops() {
+        let frame = Frame::WORLD;
+        let seat = Seat {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            x: Vec3::new(1.0, 0.0, 0.0),
+            y: Vec3::new(0.0, 1.0, 0.0),
+            z: Vec3::new(0.0, 0.0, 1.0),
+        };
+        let walls = [0, 1].map(|_| Surface::Plane(Plane::new(frame)));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let fit = |limit: u64, stop: &Stop, f: &dyn Fn(f64) -> Option<[f64; 1]>| {
+            let mut budget = Budget::new(limit);
+            let mut shop = Shop {
+                seat: &seat,
+                walls: &walls,
+                doc: Document::default(),
+                budget: &mut budget,
+                stop,
+            };
+            let made = fitted(&mut shop, f, over, 1e-9, [None; 2]);
+            (made.map(|_| ()), budget.used())
+        };
+        let corner = |t: f64| Some([(t - 0.37).abs()]);
+        // 8 spans to 1024, each pass its ends and two places inside every span
+        let all: u64 = (3..=10).map(|k| (3 << k) + 1).sum();
+        let (made, used) = fit(1 << 20, &Stop::new(), &corner);
+        assert!(matches!(made, Err(BetweenError::Definition)), "{made:?}");
+        assert_eq!(used, all);
+        let (made, _) = fit(100, &Stop::new(), &corner);
+        assert!(matches!(made, Err(BetweenError::Exhausted(_))), "{made:?}");
+        // stopped while the first pass reads
+        let stop = Stop::new();
+        let (made, used) = fit(1 << 20, &stop, &|t| {
+            stop.set();
+            corner(t)
+        });
+        assert!(matches!(made, Err(BetweenError::Stopped)), "{made:?}");
+        assert_eq!(used, 25);
+        // and a line takes one pass
+        let (made, used) = fit(1 << 20, &Stop::new(), &|t| Some([t]));
+        assert!(made.is_ok() && used == 25, "{made:?} {used}");
     }
 }
