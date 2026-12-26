@@ -21,8 +21,11 @@
 //!
 //! **Which sizes.** The ball reaches from wall to wall for `r > (D - R1 - R2) / 2`. That is
 //! not enough: up to a larger radius the round in front and the one behind cross, no material
-//! stays between them and the ball rolls through the gap ([`section::Pair::bridging`], for
-//! equal walls `((D/2)^2 - R^2) / (2 R)`). Both refusals name that radius.
+//! stays between them and the ball rolls through the gap ([`section::waist`]; for equal walls
+//! and equal balls up to `((D/2)^2 - R^2) / (2 R)`). Two balls of different size are judged
+//! together: a ball that would cross one of its own size can stand beside a larger one. Both
+//! refusals name a radius only where the gap was filled with it, in this body and against the
+//! other ball as asked ([`fill`]).
 //!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own ends, whose
@@ -33,7 +36,9 @@
 //! **What is in the way.** The filling is united with the body, and what the union did decides:
 //! it may touch the two sides and the flat faces at its two ends. Any other face it swallows,
 //! cuts or lies flush with is a refusal naming the face ([`BetweenError::InTheWay`]), and so is a filling that
-//! stands past the end of the face under it ([`BetweenError::NoFloor`]). As in
+//! stands past the end of the face under it ([`BetweenError::NoFloor`]). A hole under the filling
+//! or a pin inside it is found this way though the union closes the one and swallows the other
+//! and is a sound body. As in
 //! [`blend`](crate::blend), only the space the round fills is asked to be free, not the space
 //! the ball rolls in.
 
@@ -86,7 +91,8 @@ pub struct BetweenAsk {
     /// The cross-section.
     pub section: Section,
     /// A point near the wanted round. Without one the ask is for every round of the gap
-    /// between the sides that no other ask names by a point.
+    /// between the sides that no other ask names by a point. The side it is on does not
+    /// depend on which wall is named first, nor on the faces a wall is divided into.
     pub near: Option<Point3>,
 }
 
@@ -95,8 +101,15 @@ pub struct BetweenAsk {
 pub struct BlendedBetween {
     /// The body, what changed and the work done.
     pub done: Done<NoItems>,
-    /// The rounds made, gap by gap in the order asked, in front before behind (the side of
-    /// `z x (B - A)`, with `z` side A's axis).
+    /// The rounds made, gap by gap in the order asked: a list, not two faces for each gap.
+    ///
+    /// Where a gap has two separate rounds, the one in front comes before the one behind
+    /// (in front is the side of `z x (B - A)`, with `z` side A's axis). Where the sides leave
+    /// room for one round that runs all the way about, there is no front and no behind: a point
+    /// has nothing to choose, and two sizes are refused ([`BetweenError::AskedTwice`]). Two
+    /// straight boss walls always have two separate rounds, so nothing built today meets that
+    /// case; read each round by [`MadeBetween::ask`] and [`MadeBetween::between`], not by
+    /// its place.
     pub made: Vec<MadeBetween>,
 }
 
@@ -172,12 +185,13 @@ struct Gap {
 /// A [`BetweenError`], `body` as it was:
 ///
 /// - refused, for the caller to change the ask: a face or size that is none, sides that share
-///   an edge, one round alone, a ball that does not reach or rolls through (naming the
-///   radius that works), walls no ball touches or that stand over no common height, another
-///   face in the way, no floor under the filling;
+///   an edge, one round alone, a ball that does not reach or rolls through (naming a radius
+///   that fills the gap, where one was found), walls no ball touches or that stand over no
+///   common height, another face in the way, no floor under the filling;
 /// - unsupported: a side that is no straight boss wall, axes that lean to each other, an end on
 ///   a face that is none of those the module docs name or on two that cross in the gap, another
-///   size or section, an edge that parts a wall in the gap;
+///   size or section, an edge that parts a wall in the gap, such as a groove's, which leaves
+///   two stretches of height to choose from;
 /// - a spent budget, a stop, or a defect where the filling is not made or united.
 pub fn blend_between(
     body: &Brep,
@@ -389,7 +403,53 @@ struct Filled {
 }
 
 /// The gap between `sides` (of `body`, ascending) filled between the rounds `gap` asks.
+///
+/// A refusal of a ball that is too small names a radius only where that radius fills the gap
+/// here: it is tried, in place of the ask's and with everything else as asked. A larger ball
+/// fills more, so the least radius the section allows is the one with the best chance; it is
+/// tried first rounded up to a short number.
 fn fill(
+    body: &Brep,
+    sides: &[Vec<FaceId>; 2],
+    gap: &[(usize, Option<Point3>)],
+    asks: &[BetweenAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Filled, BetweenError> {
+    let refusal = match fill_as_asked(body, sides, gap, asks, budget, cx) {
+        Err(e) => e,
+        filled => return filled,
+    };
+    let (BetweenError::TooSmall {
+        ask,
+        fits: Some(least),
+        ..
+    }
+    | BetweenError::RollsThrough {
+        ask,
+        fits: Some(least),
+        ..
+    }) = refusal
+    else {
+        return Err(refusal);
+    };
+    let mut tried = asks.to_vec();
+    for size in [section::short_above(least.mm()), least.mm()].map(Length::from_mm) {
+        if let Some(ask) = tried.get_mut(ask) {
+            ask.size = Size::Radius(size);
+        }
+        match fill_as_asked(body, sides, gap, &tried, budget, cx) {
+            Ok(_) => return Err(refusal.with_fit(Some(size))),
+            Err(BetweenError::Stopped) => return Err(BetweenError::Stopped),
+            Err(_) => {}
+        }
+    }
+    Err(refusal.with_fit(None))
+}
+
+/// [`fill`] at the sizes asked. A ball that is too small is refused with the least radius the
+/// section allows in its place, which nothing has tried yet.
+fn fill_as_asked(
     body: &Brep,
     sides: &[Vec<FaceId>; 2],
     gap: &[(usize, Option<Point3>)],
@@ -504,7 +564,8 @@ fn shared_edge(body: &Brep, a: &[FaceId], b: &[FaceId]) -> Option<EdgeId> {
         .min()
 }
 
-/// The balls in front and behind, or why they close no filling.
+/// The balls in front and behind, or why they close no filling: where one is too small, with
+/// the least radius in its place that leaves material between the two.
 fn balls(
     pair: &Pair,
     [front, behind]: [usize; 2],
@@ -518,7 +579,19 @@ fn balls(
     if gap <= LEAST_ZONES * zone {
         return Err(BetweenError::WallsCross);
     }
-    let above = Length::from_mm(pair.bridging());
+    let apart = |f: &Ball, b: &Ball| waist(f, b) > LEAST_ZONES * zone;
+    // the least radius for `ask`, the other round as asked
+    let fits = |ask: usize| {
+        let at = |of: usize, r: f64| if of == ask { r } else { radius(asks, of) };
+        pair.least(zone / (64.0 * f64::EPSILON), |r| {
+            let (f, b) = (
+                pair.ball(at(front, r), false),
+                pair.ball(at(behind, r), true),
+            );
+            f.zip(b).is_some_and(|(f, b)| apart(&f, &b))
+        })
+        .map(Length::from_mm)
+    };
     let ball = |ask: usize, behind: bool| {
         let r = radius(asks, ask);
         // the feet are placed within a few roundings of the radius
@@ -528,7 +601,7 @@ fn balls(
         let ball = pair.ball(r, behind).ok_or_else(|| BetweenError::TooSmall {
             ask,
             gap: Length::from_mm(gap),
-            above,
+            fits: fits(ask),
         })?;
         // a round that bows less than the zone between its feet is no cylinder there
         if ball.bow() <= zone {
@@ -537,10 +610,12 @@ fn balls(
         Ok(ball)
     };
     let (f, b) = (ball(front, false)?, ball(behind, true)?);
-    if waist(&f, &b) <= LEAST_ZONES * zone {
+    if !apart(&f, &b) {
+        let ask = if b.radius < f.radius { behind } else { front };
         return Err(BetweenError::RollsThrough {
             asks: [front, behind],
-            above,
+            ask,
+            fits: fits(ask),
         });
     }
     // two large balls meet again beyond the smaller wall
