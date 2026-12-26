@@ -14833,7 +14833,7 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<TangentClose>, TraceError> {
-        let Some((end, tol)) = self.end_feet(cur, ends, budget, stop)? else {
+        let Some((end, tol)) = self.end_feet(cur, t_end, ends, budget, stop)? else {
             return Ok(None);
         };
         if self.blend.held_along() {
@@ -14894,15 +14894,9 @@ impl<'a> Tracer<'a> {
             {
                 budget.charge(1)?;
                 let surface = support.surface();
-                let f = match surface.invert(p, Some(a + (b - a) * s), None, budget, stop) {
-                    Ok(f) => f,
-                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
-                        return Err(TraceError::Exhausted(x));
-                    }
-                    Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
-                    Err(_) => return Ok(None),
+                let Some(foot) = foot_near(surface, p, a + (b - a) * s, budget, stop)? else {
+                    return Ok(None);
                 };
-                let foot = f.foot();
                 let jet = surface.jet::<1>(foot.at, ABOVE);
                 let n = jet
                     .get(1, 0)
@@ -14922,44 +14916,79 @@ impl<'a> Tracer<'a> {
 
     /// The feet on each support of the end's first point ([`Self::end_points`]), each found
     /// from `cur`'s and taken on its own turn ([`same_turn`]), with the tolerance left for the
-    /// closing piece; `None` where a foot is not found. A foot read a rounding past the knot
-    /// line the run arrives at is placed on it ([`Blend::end_on_line`], row PF6047), and how
-    /// far the placed foot stands from the end's points is taken off the tolerance, so that it
-    /// is spent once. With no foot placed the tolerance is whole.
+    /// closing piece; `None` where a foot is not found. A foot read a little past the knot
+    /// line the run arrives at is placed on it ([`Blend::end_on_line`], row PF6047), and the
+    /// other support's is then read at the placed one's point, so that the piece still ends at
+    /// one point (row PF9556). How far the feet then stand from the end's points is taken off the
+    /// tolerance, so that it is spent once: both enclosed ([`Blend::end_off`]), the rest rounded
+    /// down, and `None` where that of the other foot is not proved within the tolerance. With no
+    /// foot placed the tolerance is whole.
     fn end_feet(
         &self,
         cur: &RailKnot,
+        t_end: f64,
         ends: [Point3; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([Point2; 2], f64)>, TraceError> {
         let [p, _] = ends;
-        let x = cur.x();
-        let mut end = [Point2::ORIGIN; 2];
-        let mut off = 0.0_f64;
-        for (k, (s, slot)) in self.blend.supports().iter().zip(&mut end).enumerate() {
+        let (x, control) = (cur.x(), cur.closing_control(t_end));
+        let supports = self.blend.supports();
+        let foot = |k: usize, p: Point3, budget: &mut Budget| {
             budget.charge(1)?;
-            let seed = Point2::new(
-                x.get(2 * k).copied().unwrap_or(0.0),
-                x.get(2 * k + 1).copied().unwrap_or(0.0),
+            let Some(s) = supports.get(k).map(Support::surface) else {
+                return Ok::<_, TraceError>(None);
+            };
+            let of = |x: [f64; 4]| {
+                Point2::new(
+                    x.get(2 * k).copied().unwrap_or(0.0),
+                    x.get(2 * k + 1).copied().unwrap_or(0.0),
+                )
+            };
+            let seed = of(x);
+            let run = [seed, of(control)];
+            let Some(f) = foot_near(s, p, seed, budget, stop)? else {
+                return Ok(None);
+            };
+            let at = same_turn(
+                f.at,
+                seed,
+                s.domain(),
+                self.unrolled.get(k).copied().flatten(),
             );
-            match s.surface().invert(p, Some(seed), None, budget, stop) {
-                Ok(f) => {
-                    *slot = same_turn(
-                        f.foot().at,
-                        seed,
-                        s.surface().domain(),
-                        self.unrolled.get(k).copied().flatten(),
-                    );
-                    if let Some(on) = self.blend.end_on_line(k, seed, *slot, ends, self.tol) {
-                        *slot = on.foot;
-                        off = off.max(on.off);
-                    }
-                }
-                Err(_) => return Ok(None),
-            }
-        }
-        Ok(Some((end, self.tol - off)))
+            let on = self.blend.end_on_line(k, run, at, ends, self.tol);
+            Ok(Some((
+                on.map_or(at, |on| on.foot),
+                on.map(|on| on.off),
+                run,
+            )))
+        };
+        let (Some((a, on_a, _)), Some((b, on_b, _))) = (foot(0, p, budget)?, foot(1, p, budget)?)
+        else {
+            return Ok(None);
+        };
+        // the support whose foot was moved farther, and the other's index
+        let (k, moved, off) = match (on_a, on_b) {
+            (None, None) => return Ok(Some(([a, b], self.tol))),
+            (Some(off), other) if other.is_none_or(|o| off >= o) => (1, a, off),
+            (_, off) => (0, b, off.unwrap_or(0.0)),
+        };
+        let Some(s) = supports.get(1 - k).map(Support::surface) else {
+            return Ok(None);
+        };
+        let Some((other, on, run)) = foot(k, s.point(moved), budget)? else {
+            return Ok(None);
+        };
+        let Some(off_other) = on.or_else(|| self.blend.end_off(k, run, other, ends, self.tol))
+        else {
+            return Ok(None);
+        };
+        let end = if k == 1 {
+            [moved, other]
+        } else {
+            [other, moved]
+        };
+        Ok(Some((end, (self.tol - off.max(off_other)).next_down())))
     }
 
     /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
@@ -15091,7 +15120,8 @@ impl<'a> Tracer<'a> {
             return Ok(None);
         };
         // the end's feet, as the closing piece from `k0` takes them
-        let Some((end, tol)) = self.end_feet(k0, self.end_points(t_end, v), budget, stop)? else {
+        let Some((end, tol)) = self.end_feet(k0, t_end, self.end_points(t_end, v), budget, stop)?
+        else {
             return Ok(None);
         };
         let from = k0.near().uv;
@@ -15976,10 +16006,17 @@ impl<'a> Tracer<'a> {
                                 // a closed edge the limit at its own vertex is no end: the rail
                                 // runs on across it into the other leg, from the same foot, so
                                 // a foot held there is a touch (row PF2463)
+                                // Nor at an end with no speed, where the leg can go no farther
+                                // (row PF9545): the foot is on the face's boundary at the end's
+                                // vertex, in or out by rounding, and only that foot reads off.
+                                // Both readings are a rail that runs out there
                                 (None, Some(h))
                                     if t1 == limit
                                         && knot.t() == t1
-                                        && !here.runs_on_round(join) =>
+                                        && !here.runs_on_round(join)
+                                        && !(join.is_none()
+                                            && h.out.0 == limit
+                                            && here.stops_still(limit)) =>
                                 {
                                     if h.spans < leg.spans.len()
                                         && let Some(r) = rewound.get_mut(j)
@@ -16494,6 +16531,12 @@ impl<'a> Tracer<'a> {
             (ta, ga, t) = (t, g, next);
         }
         Ok(t1)
+    }
+
+    /// Whether the leg's `limit` is an end of the spine with no speed (row `PF1246`), past which
+    /// no station is read.
+    fn stops_still(&self, limit: f64) -> bool {
+        self.blend.lead_at(limit).is_some_and(|l| l.t0() == limit)
     }
 
     /// The step `h` from `cur` along `dir` cut at the bounds of the supports' extended domains
@@ -18040,6 +18083,23 @@ fn valley_gap(
         .max(jump * jump / (8.0 * radius.abs()))
 }
 
+/// The foot of `p` on `s` nearest `seed`; `None` where the search finds none. A stop and a spent
+/// budget are the caller's, not a foot that is missing.
+fn foot_near(
+    s: &Surface,
+    p: Point3,
+    seed: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<scx_surface::Foot<Point2>>, TraceError> {
+    match s.invert(p, Some(seed), None, budget, stop) {
+        Ok(f) => Ok(Some(*f.foot())),
+        Err(scx_surface::SurfaceError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -18135,6 +18195,37 @@ mod tests {
             let got = one_bend(&body, [rim[0], rim[1]], v.id(), 1.0, 5e-6);
             assert_eq!(got, Some(one), "{over} over {under}");
         }
+    }
+
+    /// Row PF9556 (review 1316S): a stop and a spent budget met while a foot is read are the
+    /// caller's, not a foot that is missing.
+    #[test]
+    fn a_foot_read_near_hands_on_a_stop_and_a_spent_budget() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 4.0, 4.0]).unwrap();
+        let net = [[0.0, 0.0], [0.0, 4.0], [4.0, 0.0], [4.0, 4.0]].map(|[x, y]| [x, y, x * y]);
+        let net = Net::new(2, 2, net.to_vec()).unwrap();
+        let s = NurbsSurface::new(line(), line(), net, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(s));
+        let read = |budget: &mut Budget, stop: &Stop| {
+            foot_near(
+                &s,
+                Point3::new(1.0, 1.5, 1.0),
+                Point2::new(1.0, 1.0),
+                budget,
+                stop,
+            )
+        };
+        let found = read(&mut Budget::unlimited(), &Stop::new());
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(&mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(TraceError::Stopped)), "{stopped:?}");
+        let spent = read(&mut Budget::new(0), &Stop::new());
+        assert!(matches!(spent, Err(TraceError::Exhausted(_))), "{spent:?}");
     }
 
     /// Row `PF7374` (review 1271J): a link whose middle is a start and whose march is refused
