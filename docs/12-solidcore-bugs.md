@@ -58,6 +58,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`flat-cap-corner-filled`](#flat-cap-corner-filled): two cap rounds that meet over a rounded concave edge on a flat cap are joined by a filled patch, not by the ball rolling on round the edge, so the body is up to 0.456 mm3 off.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
+- [`surface-march-joins-two-branches`](#surface-march-joins-two-branches): a surface marched against a plane it crosses at a small angle ends on another branch of the cut.
 - [`surface-march-passes-over-a-short-bow`](#surface-march-passes-over-a-short-bow): a surface marched against a plane passes over a bow of the surface between two of its reading places.
 - [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
@@ -815,6 +816,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: `two_pnts_intersection` and `surface_plane_curve` both give the straight line, 1e-3 and 4e-8 off, with no failure. `surface_plane_curve` reads each span at its quarter points; neither looks at the surface's knots there.
 - scx: follows the bow within the tolerance, or refuses where no step above the tolerance holds.
 - Evidence: scx-blend `rib_march::tests::a_step_does_not_pass_over_a_bow_between_two_knots`; research 88, "PF8995 as built". No body from the public operations shows it.
+- Seen: pin d917cbe37f.
+
+### `surface-march-joins-two-branches`
+
+**The curve two surfaces meet in, marched to an end on another branch at a small angle, leaves its own branch for a chord between the two.**
+
+- Input: `z = 200 x (x - 1e-4) y` and the plane `z = 0`, from `(0, 0.1, 0)` to `(1e-4, 0, 0)`, tolerance 5e-6 (`two_pnts_intersection`).
+- Truth: the cut is the lines `x = 0`, `x = 1e-4` and `y = 0`. The march leaves on `x = 0`, which passes the end 1e-4 off.
+- solidcore: a curve 3.1e-5 off the nearest of the three lines, no failure. (`surface_plane_curve` refuses it.) The other way along it follows the lines.
+- scx: refuses, both ways along.
+- Evidence: scx-blend `rib_march::tests::a_close_does_not_join_two_branches`; research 88, "PF9032 as built". No body from the public operations shows it.
 - Seen: pin d917cbe37f.
 
 ### `rim-rounds-corner-joined-low`

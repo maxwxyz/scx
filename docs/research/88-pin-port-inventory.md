@@ -167916,3 +167916,26 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - Cost, whole test files in instructions, with PF9032's first form on top: eight that march or round nets moved by 0.02 % at most
   (before the narrow pieces and the limits were added).
 - sampled: no new site. retries: none. splits: none.
+
+## PF9032 as built (2026-12-26): a march closes on a tangent end only where its own branch leads
+
+- Was: a march from an end over 1e-3 rad closed on any far end under it by a chord within the tolerance of both surfaces. At
+  so small an angle a chord to another branch is that too: on `z = 0.02 x y` over `z = 0`, from `(0, 0.1)` to `(1e-4, 0)` on
+  the other line, 5e-5 off either branch, ten tolerances.
+- Built: before a close is taken the cut is followed on (`Pair::leads_to`, `Pair::runs_into`), by steps of half the way left
+  along its own tangent. It must pass within the tolerance of the end. Where it does not the march steps on, as where a chord
+  does not hold, and declines if no close does. No second start.
+- What the cut may be asked for is fixed before the march, each with its reason:
+  - a standoff: the surfaces may stand apart at the end by up to the tolerance (`hair_off_end`), which at a small angle moves
+    the cut far off it. The cut followed is the one with the end surface moved by that distance. It has the end on it, and
+    each point of it is within that distance of both surfaces. No allowance is made for the angle.
+  - contact of the third order (`two_pillars`): the surfaces stop resolving a direction early, the cut closing in as the
+    square of the way left. The parabola through the last three places must meet the end within the tolerance.
+  - a fin no deeper than half the accuracy that the run-on takes off (row PF4046): the cut comes back to the rail line at the
+    fin's far end, not at the rib's. `plan::run_on_fin` gives that place, `geom.rs` hands it on (`between_past_fin`), and
+    the cut must lead there or to the end.
+- Tests (`rib_march`): `a_close_does_not_join_two_branches` (a crossing on another line, and a touch on two others,
+  `z = 200 x (x - 1e-4) y`; both ways along), `a_close_joins_its_own_branch`,
+  `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_at_its_far_end`.
+- The pin joins two branches too (docs/12 `surface-march-joins-two-branches`).
+- sampled: no new site; the rib stays owed what it was. retries: none. splits: none.
