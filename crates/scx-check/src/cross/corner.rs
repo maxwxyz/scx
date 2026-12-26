@@ -7765,6 +7765,30 @@ mod tests {
     }
     use super::*;
 
+    /// Holes whose sides differ by a rounding are brought to the innermost of them, so no hole
+    /// grows; a hole that is wider or narrower by more keeps its sides.
+    #[test]
+    fn holes_a_rounding_apart_get_one_side() {
+        let hole = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let bx = hole(0.0, 0.0, 10.0, 4.0);
+        // two on the side y = 0, a rounding apart at the top, and one on it twice as deep
+        let was = [
+            hole(0.0, 0.0, 1.0, 0.5),
+            hole(9.0, 0.0, 10.0, 0.5 + 1e-15),
+            hole(4.0, 0.0, 5.0, 1.0),
+        ];
+        let mut now = was;
+        levelled(bx, now.iter_mut());
+        assert_eq!((now[0], now[2]), (was[0], was[2]));
+        assert_eq!(now[1], hole(9.0, 0.0, 10.0, 0.5));
+        // the same whichever comes first
+        let mut turned = [was[1], was[0]];
+        levelled(bx, turned.iter_mut());
+        assert_eq!(turned, [now[1], now[0]]);
+    }
+
     /// Row PF2913: a hole's copy a period across a seam holds the hole's points moved
     /// exactly. The hole's low side plus the period rounds up by an ulp (checked by the exact
     /// sum's error term), so a copy moved without rounding outward would lose the moved side.

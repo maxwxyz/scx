@@ -50,7 +50,7 @@ use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{AlongKept, Surface};
@@ -355,5 +355,207 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         let (lo, hi) = (room.lo.max(by.lo), room.hi.min(by.hi));
         Ivl::from(if lo > hi { 0.0 } else { lo.abs().max(hi.abs()) })
     };
-    held(surface, c, cell, (ta, tb), n, (d, past), rise, allowed)
+    let decided =
+        |known| held(surface, c, cell, (ta, tb), (n, known), (d, past), rise, allowed);
+    // perf: the heights' own form only where the jet's axis by axis leaves the cell undecided
+    decided(None) || climb_of(surface, cell, p, n, across_u).is_some_and(|k| decided(Some(k)))
+}
+
+/// An enclosure of the climb `n . J d` over the hull of `cell` and the edge's range `p`, `d` the
+/// chart's axis across the edge, from the Bernstein form of the heights `n . S` themselves.
+///
+/// The jet's three coordinates, each enclosed for itself, lose what they have in common: in a
+/// plane that leans across the world's axes their sum is as wide as the partial turns within the
+/// plane, and beside the point where a ridge dies out, where the climb goes to zero with the
+/// distance, it then keeps no sign however small the cell. `None` for a surface that is no net.
+///
+/// Along a side of the net the edge's range is outside the net's domain by a rounding, and the
+/// form over a strip that narrow says nothing. The box is taken on past such an end by its own
+/// width, where the net's end piece runs on: a larger box holds the smaller one's climbs.
+fn climb_of(
+    surface: &Surface,
+    cell: Extent2d,
+    p: Point2<Ivl>,
+    n: Vec3,
+    across_u: bool,
+) -> Option<Ivl> {
+    let Surface::Nurbs(net) = surface else {
+        return None;
+    };
+    let domain = net.domain();
+    let past = |cell: [f64; 2], p: Ivl, [from, to]: [f64; 2]| {
+        let (lo, hi) = (cell[0].min(p.lo), cell[1].max(p.hi));
+        let width = hi - lo;
+        let narrow = |by: f64| by > 0.0 && by <= f64::EPSILON * width;
+        let lo = if narrow(from - lo) { lo - width } else { lo };
+        let hi = if narrow(hi - to) { hi + width } else { hi };
+        [lo, hi]
+    };
+    let [u0, u1] = past(
+        [cell.x_min(), cell.x_max()],
+        p.x,
+        [domain.x_min(), domain.x_max()],
+    );
+    let [v0, v1] = past(
+        [cell.y_min(), cell.y_max()],
+        p.y,
+        [domain.y_min(), domain.y_max()],
+    );
+    let hull = Extent2d::from_bounds(u0, v0, u1, v1)?;
+    let heights = [[n.x, n.y, n.z], [0.0; 3], [0.0; 3]];
+    let jet = surface.jet_over_mapped(hull, &heights)?;
+    Some(if across_u { jet.su.x } else { jet.sv.x })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Closed forms: the sheet `(10 u, 5 v, -4 u v)`, flat at `u = 0` and ever steeper from there,
+    //! and its mirror image in the plane `y = 0`. They meet along the x axis alone, in a ridge that
+    //! runs out in a point at the origin, where the two have one tangent plane.
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::Finding;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+        UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::budget::Stop;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    /// A bilinear sheet's corners at `(u, v)` = `(0, 0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
+    type Sheet = [[f64; 3]; 4];
+
+    const HALF: Sheet = [
+        [0.0; 3],
+        [0.0, 5.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 5.0, -4.0],
+    ];
+    const MIRRORED: Sheet = [
+        [0.0; 3],
+        [0.0, -5.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, -5.0, -4.0],
+    ];
+
+    /// The two sheets joined along their sides `v = 0`, the x axis from 0 to 10. The net of the
+    /// second starts at `from`, not above zero, its face at zero.
+    fn joined(sheets: [Sheet; 2], from: f64) -> (Brep, EdgeId) {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
+        let ends = [sheets[0][0], sheets[0][2]].map(point);
+        let v = ends.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let line = |d: &mut Draft, [p, q]: [Point3; 2], ends| {
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                interval: unit,
+            };
+            d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+        };
+        let shared = line(&mut d, ends, v);
+        for (sheet, from) in sheets.into_iter().zip([0.0, from]) {
+            let far = [sheet[3], sheet[1]].map(point);
+            let w = far.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+            let edges = [
+                shared,
+                line(&mut d, [ends[1], far[0]], [v[1], w[0]]),
+                line(&mut d, far, w),
+                line(&mut d, [far[1], ends[0]], [w[1], v[0]]),
+            ];
+            let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+            let uses = edges.into_iter().zip(corners.windows(2)).map(|(e, c)| {
+                let way = Vec2::new(c[1][0] - c[0][0], c[1][1] - c[0][1]);
+                let trim = Line2::new(Point2::new(c[0][0], c[0][1]), way).unwrap();
+                let geom = UseGeom::Pcurve {
+                    curve: Curve2::Line(trim),
+                    interval: unit,
+                };
+                EdgeUse::new(e, Sense::Forward, geom)
+            });
+            let loops = vec![LoopRecord::new(uses.collect())];
+            let start = |a: [f64; 3], b: [f64; 3]| {
+                let at = |i: usize| a[i] + (b[i] - a[i]) * from;
+                [at(0), at(1), at(2)]
+            };
+            let points = vec![
+                start(sheet[0], sheet[1]),
+                sheet[1],
+                start(sheet[2], sheet[3]),
+                sheet[3],
+            ];
+            let net = NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![from, from, 1.0, 1.0]).unwrap(),
+                Net::new(2, 2, points).unwrap(),
+                None,
+            );
+            let surface = Surface::Nurbs(Arc::new(net.unwrap()));
+            d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+                .unwrap();
+        }
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, shared)
+    }
+
+    fn decided(b: &Brep, edge: EdgeId, budget: &mut Budget) -> bool {
+        let faces: Vec<Face<'_>> = b.faces().collect();
+        let zone = b.resolution().zone().mm();
+        let faces = [faces[0], faces[1]];
+        halves_clean(faces, &[edge], zone, zone, &mut BTreeMap::new(), budget)
+    }
+
+    fn crossings(b: &Brep) -> crate::Findings {
+        let doc = Document::with_resolution(b.resolution());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        crate::faces_cross(b, &mut cx).unwrap()
+    }
+
+    #[test]
+    fn a_ridge_that_runs_out_in_a_point_is_proved() {
+        let (b, edge) = joined([HALF, MIRRORED], 0.0);
+        assert!(decided(&b, edge, &mut Budget::new(1 << 20)));
+        let f = crossings(&b);
+        assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+        // the first charge is past this one
+        assert!(!decided(&b, edge, &mut Budget::new(0)));
+    }
+
+    /// The second sheet's net runs on 2 mm past the plane, outside its face: the first sheet's
+    /// cells are told from it by the side their heights lie on.
+    #[test]
+    fn a_net_that_runs_past_the_plane_outside_its_face_is_proved() {
+        let (b, edge) = joined([HALF, MIRRORED], -0.4);
+        assert!(decided(&b, edge, &mut Budget::new(1 << 20)));
+        let f = crossings(&b);
+        assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    }
+
+    /// `(10 u, 5 v (2 u - 1), -3 v (1 - u))` hangs steeply through the plane at its middle and
+    /// lies above the first sheet at `u = 1`: it crosses it on the way.
+    #[test]
+    fn a_sheet_that_crosses_the_other_is_not_proved() {
+        let through = [
+            [0.0; 3],
+            [0.0, -5.0, -3.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 5.0, 0.0],
+        ];
+        let (b, edge) = joined([HALF, through], 0.0);
+        assert!(!decided(&b, edge, &mut Budget::new(1 << 20)));
+        let f = crossings(&b);
+        let cross = |x: &Finding| matches!(x, Finding::FacesCross { .. });
+        assert!(f.list.iter().any(cross), "{f:?}");
+    }
 }

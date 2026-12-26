@@ -821,7 +821,7 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
             let e = Ivl::from(c.rise.hi);
             beyond.map_or(e, |b| e + b)
         };
-        return held(surface, c, cell, (ta, tb), n, (d, past), e, allowed);
+        return held(surface, c, cell, (ta, tb), (n, None), (d, past), e, allowed);
     }
     false
 }
@@ -829,12 +829,13 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
 /// The bound of "Beside the edge" over the range `(ta, tb)` that brackets `cell` along `d`, but
 /// for `past` ("Past an end"): whether it is within `allowed`. `rise` bounds `|s (n . J d)|` from
 /// the climb `n . J d` over the hull and what the way past an end adds to it, where there is one.
+/// `known` is another enclosure of that climb, met with the jet's own; `None` where there is none.
 fn held(
     surface: &Surface,
     c: &Crease<'_>,
     cell: Extent2d,
     (ta, tb): (f64, f64),
-    n: Vec3,
+    (n, known): (Vec3, Option<Ivl>),
     (d, past): (Vec2, f64),
     rise: impl Fn(Ivl, Option<Ivl>) -> Ivl,
     allowed: f64,
@@ -865,6 +866,9 @@ fn held(
         let length = |x: [Ivl; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt().hi;
         let jd = along(du, dv);
         let climb = height(jd);
+        let climb = known.map_or(climb, |k| {
+            Ivl::new(climb.lo.max(k.lo), climb.hi.min(k.hi))
+        });
         let g = climb.mig();
         if g.is_nan() || g <= 0.0 || !climb.is_finite() {
             return None;
