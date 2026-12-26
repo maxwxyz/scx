@@ -167231,3 +167231,28 @@ standing wall is a plane; PR #580's test is taken over. A standing wall held as 
 - Not covered: a round that itself stands as a net.
 - Tests: scx-offset `rail::an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge` (PR #580), `moved_round::a_standing_net_wall_meets_a_moved_round_on_the_same_side`; scx-local `replace::beside`, a net that bends just before its border.
 - sampled: none. retries: none. slow-downs: one inversion a crossing, only beside a wall that is not a plane.
+
+### PF9497 and PF9498 as built (12-26, from PR #584 and PR #586, on PF9428)
+
+**The shortcut for a round wall of four oblique cuts (`loops::band_apart`) proves what it says about neighbours.** Two claims PF9428 brought were not proved:
+
+- `waves_join` (PR #584), two cuts that turn back at their joint: it looked for a second crossing, not for a return to within the zone. Now the cuts part at the joint once, strictly, until they are a zone apart in height, and
+  stay so to the far end.
+- `advancing_joint` (PR #586), two cuts that run on the same way: "only the joined ends can meet" left out that the ends may overlap by up to the zone. On a steep cut the crossing can then lie many zones from the joint in height.
+  The outgoing cut over the overlap must stay within the zone of its start in height.
+- What neither decides goes to the general check, as before.
+
+**No answer changes today.** The first fault is in the function alone: the shortcut also asks for padded boxes of opposite sides apart, and that already keeps the far ends a zone from each other. The second the shortcut does reach, on a
+face whose joints overlap, but the general check passes the same faces: `along` and `one_way` take a joint that overlaps by up to the zone as unbroken. That is main's, row PF9509. The two cuts are less than a zone apart, measured across, over
+that stretch, and no body is known that shows it; our own operations put the ends on the joint.
+
+- **Bodies** (6000 requests: a sector of a cylinder, both walls and both ends leaned, radius 0.01 to 1000, cuts to a slope of about 1000): 3605 built, 2395 refused by name or as a defect, and the same one by one with no shortcut, with #571's, with #584's and
+  with #586's. The shortcut answered 2162 times with each of the three. All 3605 are clean at Full and have the volume of an integral of their own; 31 of them reach past the cylinder on its far side, where the round wall is not, and
+  were integrated with that part taken in.
+- **Faces made by hand** (240,000 tries with four oblique cuts, slopes to 100, joints exact or overlapping by under a zone; not all could be made): with exact joints #571's shortcut took none that crosses or returns. With overlapping joints it took 436
+  with a crossing past the joint's zone in height, and with #586 none; the general check takes all 436.
+- **Cost** (instructions to read one face of four oblique cuts, mean of 200 faces, radius 1 to 1000, assertions on): general check alone 233,000; with #571's shortcut 286,000; with #584 296,000; with #586 302,000. So the two cost 6 %
+  of that reading, and on such faces the shortcut is slower than the check it saves. It gives the same answer there but for a few faces some tens of zones wide, which only the shortcut passes. Whether it can go is row PF9519; bodies whose cuts touch tangentially were not tried without it.
+- `waves_join` stops at 128 steps. A cut that ends close to where it would come back, on a large cylinder, goes to the general check.
+- Tests: the two of the pull requests and `two_oblique_cuts_stay_apart_for_most_of_a_turn` in scx-local `loops`; scx-offset `leaned_sector.rs` (nine bodies, volumes by quadrature).
+- sampled: none. retries: none.
