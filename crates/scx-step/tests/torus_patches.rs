@@ -40,7 +40,9 @@ struct File {
     unit: f64,
     /// The uncertainty it states, mm.
     uncertainty: f64,
-    /// Added to every point written.
+    /// The angle every point and direction written is turned by, about an axis askew to all three.
+    lean: f64,
+    /// Added to every point written, once turned.
     shift: Vec3,
 }
 
@@ -54,8 +56,19 @@ impl File {
             last: 100,
             unit,
             uncertainty: 1e-6,
+            lean: 0.0,
             shift: Vec3::new(0.0, 0.0, 0.0),
         }
+    }
+
+    /// `v` turned by the file's lean.
+    fn leant(&self, v: Vec3) -> Vec3 {
+        if self.lean == 0.0 {
+            return v;
+        }
+        let (s, c) = fmath::sin_cos(self.lean);
+        let k = Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt());
+        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
     }
 
     fn add(&mut self, entity: &str) -> usize {
@@ -65,7 +78,7 @@ impl File {
     }
 
     fn point(&mut self, p: Vec3) -> usize {
-        let p = (p + self.shift) * (1.0 / self.unit);
+        let p = (self.leant(p) + self.shift) * (1.0 / self.unit);
         self.add(&format!(
             "CARTESIAN_POINT('',({:?},{:?},{:?}))",
             p.x, p.y, p.z
@@ -79,8 +92,9 @@ impl File {
 
     fn axes(&mut self, at: Vec3, z: Vec3, x: Vec3) -> usize {
         let at = self.point(at);
-        let [z, x] =
-            [z, x].map(|d| self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z)));
+        let [z, x] = [z, x]
+            .map(|d| self.leant(d))
+            .map(|d| self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z)));
         self.add(&format!("AXIS2_PLACEMENT_3D('',#{at},#{z},#{x})"))
     }
 
@@ -118,10 +132,12 @@ impl File {
         self.add(&format!("FACE_OUTER_BOUND('',#{l},{})", flag(!backwards)))
     }
 
-    fn face(&mut self, bounds: &[usize], surface: usize) -> usize {
+    /// A face on `surface`, looking the way its normal does or, where not `same`, the other.
+    fn face(&mut self, bounds: &[usize], surface: usize, same: bool) -> usize {
         self.add(&format!(
-            "ADVANCED_FACE('',{},#{surface},.T.)",
-            list(bounds)
+            "ADVANCED_FACE('',{},#{surface},{})",
+            list(bounds),
+            flag(same)
         ))
     }
 
@@ -271,6 +287,11 @@ struct Ring<'a> {
     unit: f64,
     /// Whether each face lies on a rational spline of the ring.
     spline: bool,
+    /// Whether the faces look against their torus's normal: a spindle torus's lemon, which that points
+    /// into.
+    against: bool,
+    /// The angle the whole file is turned by ([`File::lean`]).
+    lean: f64,
     /// Added to every point written.
     shift: Vec3,
 }
@@ -284,12 +305,21 @@ const RING: Ring<'static> = Ring {
     backwards: false,
     unit: 1.0,
     spline: false,
+    against: false,
+    lean: 0.0,
     shift: Vec3::new(0.0, 0.0, 0.0),
 };
 
 impl Ring<'_> {
     fn volume(&self) -> f64 {
         2.0 * PI * PI * self.major * self.minor * self.minor
+    }
+
+    /// The ring's point at the angles `u` and `v`, and its unit normal there.
+    fn on(&self, u: f64, v: f64) -> (Vec3, Vec3) {
+        let (s, c) = fmath::sin_cos(v);
+        let n = about(u) * c + Vec3::new(0.0, 0.0, s);
+        (about(u) * self.major + n * self.minor, n)
     }
 
     fn surface(&self, file: &mut File, start: f64) -> usize {
@@ -339,14 +369,11 @@ impl Ring<'_> {
 
     fn text(&self) -> String {
         let mut file = File {
+            lean: self.lean,
             shift: self.shift,
             ..File::new(self.unit)
         };
-        let on = |u: f64, v: f64| {
-            let (s, c) = fmath::sin_cos(v);
-            let n = about(u) * c + Vec3::new(0.0, 0.0, s);
-            (about(u) * self.major + n * self.minor, n)
-        };
+        let on = |u: f64, v: f64| self.on(u, v);
         let (own, rest) = (
             self.surface(&mut file, self.starts),
             self.surface(&mut file, 0.0),
@@ -354,11 +381,16 @@ impl Ring<'_> {
         let (mut faces, mut holes) = (Vec::new(), Vec::new());
         for &p in self.patches {
             let edges = file.patch(&on, p, self.off);
-            let bound = file.bound(&edges, self.backwards);
-            faces.push(file.face(&[bound], own));
-            holes.push(file.bound(&turned(&edges), self.backwards));
+            let (patch, hole) = if self.against {
+                (turned(&edges), edges)
+            } else {
+                (edges.clone(), turned(&edges))
+            };
+            let bound = file.bound(&patch, self.backwards);
+            faces.push(file.face(&[bound], own, !self.against));
+            holes.push(file.bound(&hole, self.backwards));
         }
-        faces.push(file.face(&holes, rest));
+        faces.push(file.face(&holes, rest, !self.against));
         file.solid(&faces)
     }
 }
@@ -510,7 +542,7 @@ fn a_patch_and_the_rest_of_a_ball_are_the_whole_ball() {
         let edges = file.patch(&on, patch, 1e-3);
         let [own, rest] = [edges.clone(), turned(&edges)].map(|l| {
             let bound = file.bound(&l, false);
-            file.face(&[bound], ball)
+            file.face(&[bound], ball, true)
         });
         whole(what, &file.solid(&[own, rest]), 2, 500.0 * PI / 3.0);
     }
@@ -548,69 +580,138 @@ fn a_ring_whose_rest_is_the_patch_again_is_refused_by_name() {
     }
 }
 
-/// On a spindle torus, its tube wider than its ring, the rest round a patch is not found: refused
-/// by name in either mode, exact edges or not, whatever its radii. Under Sample it came in as a solid
-/// of no volume.
+/// The volume of a spindle torus's apple, or of its lemon: discs of radius `s + R` or `s - R` between
+/// the poles, `s = sqrt(r^2 - z^2)`, and past them, on the apple, the rings between `R - s` and
+/// `R + s`.
+fn spindle_volume(major: f64, minor: f64, lemon: bool) -> f64 {
+    let (rr, tt) = (major * major, minor * minor);
+    let c = (tt - rr).sqrt();
+    // The integral of s from 0 to a.
+    let under =
+        |a: f64| 0.5 * (a * (tt - a * a).max(0.0).sqrt() + tt * fmath::asin((a / minor).min(1.0)));
+    let side = if lemon { -major } else { major };
+    let discs = 2.0 * PI * (rr * c + tt * c - c * c * c / 3.0 + 2.0 * side * under(c));
+    if lemon {
+        discs
+    } else {
+        discs + 8.0 * PI * major * (under(minor) - under(c))
+    }
+}
+
+/// A patch of the lemon of a spindle torus of radii 3 and 5.
+const INNER: Patch = [20.0, 80.0, 150.0, 200.0];
+
+/// A spindle torus of radii 3 and 5 as a patch and the rest of its apple.
+const SPINDLE: Ring<'static> = Ring {
+    major: 3.0,
+    minor: 5.0,
+    patches: &[[20.0, 80.0, -20.0, 50.0]],
+    off: 0.0,
+    ..RING
+};
+
+/// On a spindle torus, its tube wider than its ring, the rest round a patch is the rest of the apple
+/// or the lemon the patch is on: exact edges or not, over the seam or most of the way round, whatever
+/// the radii, and where the two faces' own tori start apart. It was refused as folded.
 #[test]
-fn a_spindle_torus_as_a_patch_and_the_rest_is_refused_by_name() {
-    let patches = &[[20.0, 80.0, -20.0, 50.0]];
-    for (major, minor, off) in [
-        (3.0, 5.0, 0.0),
-        (3.0, 5.0, 1e-3),
-        (2.7, 4.3, 0.0),
-        (1.1, 7.9, 0.0),
+fn a_spindle_torus_as_a_patch_and_the_rest_is_the_whole_apple_or_lemon() {
+    let seam: &[Patch] = &[[-30.0, 40.0, -20.0, 50.0]];
+    let wide: &[Patch] = &[[10.0, 340.0, -100.0, 100.0]];
+    for (major, minor, off, patches, against) in [
+        (3.0, 5.0, 0.0, SPINDLE.patches, false),
+        (3.0, 5.0, 1e-3, SPINDLE.patches, false),
+        (2.7, 4.3, 0.0, SPINDLE.patches, false),
+        (1.1, 7.9, 0.0, SPINDLE.patches, false),
+        (3.0, 5.0, 0.0, seam, false),
+        (3.0, 5.0, 0.0, wide, false),
+        (3.0, 5.0, 0.0, &[INNER], true),
     ] {
         let spindle = Ring {
             major,
             minor,
-            patches,
             off,
+            patches,
+            against,
             ..RING
         };
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let what = format!("{major} {minor} {off} {proofs:?}");
-            let imp = read(&spindle.text(), proofs);
-            assert!(imp.built.is_empty(), "{what}");
-            let why = &imp.unbuilt[0].why;
-            assert_eq!(why.name(), "step_folded_faces", "{what}: {why}");
+        let truth = spindle_volume(major, minor, against);
+        let what = format!("{major} {minor} {off} {patches:?}");
+        whole(&what, &spindle.text(), 2, truth);
+    }
+    let apart = Ring {
+        starts: 37.0,
+        ..SPINDLE
+    };
+    // Prove leaves the crossings of two splines of one apple undecided.
+    read_right(
+        "apart",
+        &apart.text(),
+        2,
+        spindle_volume(3.0, 5.0, false),
+        1e-3,
+    );
+}
+
+/// The same apple and lemon 1,000 and 100,000 mm out, across the axis, along it, and turned askew.
+/// Sample built a solid of no volume from the first and said nothing; Prove refused it. The splines'
+/// poles are one point each at every distance: written as they round out there, they were rings of
+/// 1e-11 mm, no pole for the reader and a flaw for the check.
+#[test]
+fn a_spindle_torus_is_whole_however_far_from_the_origin() {
+    for far in [1e3, 1e5] {
+        for (shift, lean) in [
+            (Vec3::new(far, 0.0, 0.0), 0.0),
+            (Vec3::new(0.0, 0.0, far), 0.0),
+            (Vec3::new(0.0, 0.0, far), 0.7),
+            (Vec3::new(far, 0.0, 0.0), 0.7),
+        ] {
+            for against in [false, true] {
+                let spindle = Ring {
+                    patches: if against { &[INNER] } else { SPINDLE.patches },
+                    against,
+                    lean,
+                    shift,
+                    ..SPINDLE
+                };
+                let what = format!("{shift:?} {lean} {against}");
+                whole(&what, &spindle.text(), 2, spindle_volume(3.0, 5.0, against));
+            }
         }
     }
 }
 
-/// Wrong today, and held here until row PF9292 cures it: the same spindle with exact edges 1,000 mm from
-/// the origin, where its apple is not proved closed. Sample builds a solid of no volume and says
-/// nothing; Prove refuses it, its sign undecided.
+/// The apple's rest written the patch's way round: the two faces say they are the same side of their
+/// edges, and the shell is refused by name in either mode wherever it lies, the same torus started at
+/// another angle or not.
 #[test]
-fn a_spindle_torus_far_from_the_origin_is_still_built_empty_under_sample() {
-    let spindle = Ring {
-        major: 3.0,
-        minor: 5.0,
-        patches: &[[20.0, 80.0, -20.0, 50.0]],
-        off: 0.0,
-        shift: Vec3::new(1000.0, 0.0, 0.0),
-        ..RING
-    };
-    let text = spindle.text();
-    let refused = read(&text, Proofs::Prove);
-    assert!(refused.built.is_empty());
-    assert_eq!(refused.unbuilt[0].why.name(), "sign_undecided");
-    let built = read(&text, Proofs::Sample);
-    assert!(built.unbuilt.is_empty(), "{}", built.unbuilt[0].why);
-    assert!(built.built[0].findings.list.is_empty());
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
-    let mut scratch = Scratch::default();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let mut budget = cx.budget();
-    let accuracy = RelAccuracy::new(1e-7).unwrap();
-    let v = volume(
-        &built.built[0].body,
-        accuracy,
-        cx.scratch,
-        &mut budget,
-        cx.stop,
-    )
-    .unwrap();
-    assert!(v.value.abs() < 1e-6, "{}", v.value);
+fn a_spindle_torus_whose_rest_is_the_patch_again_is_refused_wherever_it_lies() {
+    for far in [0.0, 1e3, 1e5] {
+        for starts in [0.0, 37.0] {
+            let spindle = Ring {
+                shift: Vec3::new(far, 0.0, 0.0),
+                starts,
+                ..SPINDLE
+            };
+            let mut file = File {
+                shift: spindle.shift,
+                ..File::new(1.0)
+            };
+            let [own, rest] = [starts, 0.0].map(|t| spindle.surface(&mut file, t));
+            let on = |u: f64, v: f64| spindle.on(u, v);
+            let edges = file.patch(&on, spindle.patches[0], 0.0);
+            let faces = [own, rest].map(|s| {
+                let bound = file.bound(&edges, false);
+                file.face(&[bound], s, true)
+            });
+            let text = file.solid(&faces);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let imp = read(&text, proofs);
+                assert!(imp.built.is_empty(), "{far} {starts} {proofs:?}");
+                let why = &imp.unbuilt[0].why;
+                assert_eq!(why.name(), "step_folded_faces", "{far} {starts} {proofs:?}");
+            }
+        }
+    }
 }
 
 /// Half the gap between two equal surfaces, and the uncertainty the file states: wider than the gap,

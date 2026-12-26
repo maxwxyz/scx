@@ -60,6 +60,7 @@ use outside::Outside;
 pub(super) use beside::Neighbours;
 
 mod about;
+pub(crate) mod apple;
 mod bands;
 mod beside;
 mod folded;
@@ -1650,6 +1651,13 @@ impl Assembler<'_> {
                 // out.
                 if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
                     return self.seam_face(fi, work);
+                }
+                // A face on a spindle torus's part that is the outside of its loops.
+                if let Some(u) = self.spline_outside(fi, &surface, &nat, &lifted, work)? {
+                    let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
+                        return wait(Waits::Seamless);
+                    };
+                    return self.add_seam(fi, entity, seam);
                 }
                 // A torus face that is the outside of its loops: the torus less what they
                 // enclose, its two seams round the rest as its outer bound.
