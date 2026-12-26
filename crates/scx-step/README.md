@@ -27,7 +27,7 @@ them.
   `write::write_files` splits an assembly over several files.
 - `pmi`, `material`, `presentation`, `ids`, `validation`, `tessellated`, `external`: the modules for
   the other data.
-- `nets::read`: the records that the import does not use.
+- `nets::read`: the records that the import does not use. `write::KeptNets` hands them to a write.
 - `StepError`, `BuildError`.
 
 A file that names no length or angle unit is refused unless the caller says what to assume. A body

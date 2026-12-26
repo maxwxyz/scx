@@ -404,6 +404,8 @@ impl Graph<'_> {
     ) -> Vec<(u64, Instance)> {
         let anchors: BTreeSet<u64> = named.values().flatten().copied().collect();
         let mut out = BTreeMap::new();
+        // What is looked at in vain is not looked at without end either.
+        let mut work = room.bytes;
         for id in anchors {
             let lists = matches!(
                 self.anchor(id),
@@ -423,7 +425,7 @@ impl Graph<'_> {
             let params = list.records().iter().flat_map(|r| &r.params);
             let needs: Vec<u64> = params.flat_map(refs).collect();
             let mut needs = needs.into_iter();
-            if needs.all(|n| self.context(n, room, &mut out)) && bytes <= room.bytes {
+            if needs.all(|n| self.context(n, room, &mut work, &mut out)) && bytes <= room.bytes {
                 room.bytes -= bytes;
                 out.insert(id, list);
             }
@@ -432,8 +434,14 @@ impl Graph<'_> {
     }
 
     /// Puts the record `id` and all it holds into `out`, if there is no anchor among them, the
-    /// file has them all and `room` has room for them.
-    fn context(&self, id: u64, room: &mut Room, out: &mut BTreeMap<u64, Instance>) -> bool {
+    /// file has them all and `room` has room for them. What it looks at is taken from `work`.
+    fn context(
+        &self,
+        id: u64,
+        room: &mut Room,
+        work: &mut usize,
+        out: &mut BTreeMap<u64, Instance>,
+    ) -> bool {
         let To::Record(start) = self.to(id) else {
             return false;
         };
@@ -446,9 +454,10 @@ impl Graph<'_> {
                 return false;
             };
             bytes += look.bytes;
-            if bytes > room.bytes {
+            if bytes > room.bytes || look.bytes > *work {
                 return false;
             }
+            *work -= look.bytes;
             for to in self.holds(at) {
                 match to {
                     To::Record(at) => open.push(at),

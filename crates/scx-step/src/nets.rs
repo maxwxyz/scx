@@ -30,8 +30,9 @@
 //! **What a net does not say.** An anchor can name a record of a net that does not name it back:
 //! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
 //! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named`] has
-//! these, and [`Nets::lists`] what a list says beside what is in it. And a net can hold what a reader of this crate gives as well, as an attribute with a
-//! value it reads and another it does not.
+//! these, and [`Nets::lists`] what a list says beside what is in it. And a net can hold what a
+//! reader of this crate gives as well, as an attribute with a value it reads and another it does
+//! not.
 //!
 //! A caller that keeps them hands them to the next write with what each anchor is then
 //! ([`KeptNets`](crate::write::KeptNets)).
