@@ -19,10 +19,13 @@
 //! surface's own.
 //!
 //! Decided before anything is built, from the moved curves and corners: which arcs have lost
-//! their whole length to a corner that passed ([`Work::signed_runs`]), and the first place the
-//! seam's curve, from its other end, meets the rest of the outline. Where it meets the
-//! outline more than once, or not at all (the seam has left the face), nothing is changed and
-//! the arc is refused as before ([`ReplaceRefusal::SeamPassed`](super::ReplaceRefusal)).
+//! their whole length to a corner that passed ([`Work::signed_runs`]), and the one place the
+//! seam's curve, going the way the old seam ran from its other end, meets the rest of the
+//! outline. A notch's side that lies along the seam is one such place, from its floor's corner
+//! up. Where the seam meets the outline again beyond, or not at all (it has left the face),
+//! nothing is changed and the arc is refused as before
+//! ([`ReplaceRefusal::SeamPassed`](super::ReplaceRefusal)). So is every seam but a ruling (a
+//! straight one): on a circle both ways round lead to the old end.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,8 +33,9 @@ use scx_brep::{Absent, Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, SplitErr
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::CurveSurfaceHit;
 
 use super::{GapCause, NewCurve, SignedRuns, Work, absent, flip};
 use crate::error::{LocalDefect, LocalError};
@@ -89,7 +93,7 @@ struct Loose {
     gap: Option<GapCause>,
 }
 
-/// The arc `gone` of `body`, one of the two in which the end of a seam cuts a rim: three
+/// The arc `gone` of `body`, one of the two in which the end of a straight seam cuts a rim: three
 /// edges meet there, the seam and two arcs between the seam's face and one other.
 fn lost(body: &Brep, gone: EdgeId) -> Option<(Loose, Rim)> {
     let arc = body.edge(gone)?;
@@ -111,7 +115,11 @@ fn lost(body: &Brep, gone: EdgeId) -> Option<(Loose, Rim)> {
         for &e in round.iter().filter(|&&e| e != gone) {
             let fs = of(body.edge(e)?);
             match fs.as_slice() {
-                [f, g] if f == g && sides.contains(f) => seam = Some((e, *f)),
+                [f, g] if f == g && sides.contains(f) => {
+                    let ruled = matches!(body.edge(e)?.shape(), EdgeShape::Curve { curve, .. }
+                        if matches!(curve, Curve::Line(_)));
+                    seam = ruled.then_some((e, *f));
+                }
                 _ if fs == sides => stays = Some(e),
                 _ => {}
             }
@@ -178,7 +186,7 @@ impl Left {
 }
 
 impl Work<'_, '_> {
-    /// The seams among `touched` whose end at a corner of their face's outline is left by the
+    /// The straight seams among `touched` whose end at a corner of their face's outline is left by the
     /// corner (module docs), each with that end: three faces or more place the corner, off
     /// the seam's moved curve.
     // perf: nothing but its edges' fins read for a seam that ends on a rim or on another
@@ -207,6 +215,9 @@ impl Work<'_, '_> {
                 (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
                 _ => continue,
             };
+            if !matches!(line, Curve::Line(_)) {
+                continue;
+            }
             for end in [v0, v1] {
                 let Some(&p) = vertices.get(&end).filter(|_| !decided.contains(&end)) else {
                     continue;
@@ -403,9 +414,11 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The first place `l`'s seam meets the rest of its face's outline, from the seam's other
-    /// end on: a corner, or a place inside an edge that nothing else follows. `None` where it
-    /// meets none, meets an edge that did not move, or meets the outline again.
+    /// The one place `l`'s straight seam meets the rest of its face's outline, going from the
+    /// seam's other end the way the old seam ran: a corner, a place inside an edge, or the
+    /// first corner of a stretch of the outline that lies along the seam, each corner joined to
+    /// the next by a straight edge. `None` where it meets none, meets an edge that did not
+    /// move, or meets the outline anywhere else.
     fn seam_meets(
         &mut self,
         l: &Loose,
@@ -424,33 +437,24 @@ impl Work<'_, '_> {
             (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
             _ => return Ok(None),
         };
-        let line = &line;
         let [v0, v1] = seam.ends();
-        if v0 == v1 {
+        if v0 == v1 || !matches!(line, Curve::Line(_)) {
             return Ok(None);
         }
-        // the way along the seam's curve from its other end to where this one was, and how far
-        // on a place of the curve is
-        let foot = |w: &mut Self, p: Point3| -> Result<f64, LocalError> {
-            Ok(w.feet.invert(line, p, None, w.budget, w.stop)?.foot().at)
+        let line = &line;
+        let other = if v0 == l.end { v1 } else { v0 };
+        let from = {
+            let p = self.place(other, vertices)?;
+            let inv = self.feet.invert(line, p, None, self.budget, self.stop)?;
+            inv.foot().at
         };
-        let from = foot(
-            self,
-            self.place(if v0 == l.end { v1 } else { v0 }, vertices)?,
-        )?;
-        let was = body.vertex(l.end).ok_or_else(|| absent(l.end.into()))?;
-        let to = foot(self, was.point())?;
-        let period = line.domain().period();
-        let ahead = |d: f64| period.map_or(d, |p| d.rem_euclid(p));
-        let way = match period {
-            None => (to - from).signum(),
-            Some(p) if ahead(to - from) <= 0.5 * p => 1.0,
-            Some(_) => -1.0,
-        };
-        let along = |t: f64| ahead((t - from) * way);
-        let far = period.map_or(f64::INFINITY, |p| 0.5 * p);
-        let speed = line.jet::<1>(from, Approach::Above).d[0].length();
-        let slack = self.tol / speed.max(f64::MIN_POSITIVE);
+        // the way the old seam ran from its other end to this one
+        let old = |v: VertexId| body.vertex(v).ok_or_else(|| absent(v.into()));
+        let ran = old(l.end)?.point() - old(other)?.point();
+        let along_line = line.jet::<1>(from, Approach::Above).d[0];
+        let way = ran.dot(along_line).signum();
+        let along = |t: f64| (t - from) * way;
+        let slack = self.tol / along_line.length().max(f64::MIN_POSITIVE);
         let face = body.face(l.face).ok_or_else(|| absent(l.face.into()))?;
         let leaves = |u: &EdgeUse| (u.sense == Sense::Forward) == (v0 == l.end);
         let Some((_, rest)) = face
@@ -473,6 +477,19 @@ impl Work<'_, '_> {
                     .or_default() += 1;
             }
         }
+        // the straight edges that bound the face, by their ends
+        let mut straight: Vec<[VertexId; 2]> = Vec::new();
+        for u in rest.iter().filter(|u| !gone(u.edge) && !stays(u.edge)) {
+            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            let curve = match (edges.get(&u.edge), edge.shape()) {
+                (Some((c, _)), _) => c,
+                (None, EdgeShape::Curve { curve, .. }) => curve,
+                _ => continue,
+            };
+            if matches!(curve, Curve::Line(_)) {
+                straight.push(edge.ends());
+            }
+        }
         let mut places = Vec::new();
         for (&v, &uses) in &round {
             let p = self.place(v, vertices)?;
@@ -480,7 +497,7 @@ impl Work<'_, '_> {
             let inv = self.feet.invert(line, p, None, self.budget, self.stop)?;
             let foot = inv.foot();
             let d = along(foot.at);
-            if foot.distance <= self.tol && d > slack && d <= far {
+            if foot.distance <= self.tol && d > slack {
                 // a corner the outline passes twice says nothing of where the seam goes in
                 if uses != 2 {
                     return Ok(None);
@@ -490,13 +507,14 @@ impl Work<'_, '_> {
         }
         for u in rest.iter().filter(|u| !gone(u.edge) && !stays(u.edge)) {
             let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            // a second seam in the outline says nothing of where this one goes
             let Some(beyond) = edge.fins().map(|f| f.face).find(|&f| f != l.face) else {
-                continue;
+                return Ok(None);
             };
             let surface = self.surface_of(beyond)?.clone();
             let near = places.first().copied().unwrap_or(corners[0]);
-            let Some(hits) = self.crossings(line, &surface, near, corners)? else {
-                continue;
+            let Some(hits) = self.curve_hits(line, &surface, near, corners)? else {
+                return Ok(None);
             };
             let old = match edge.shape() {
                 EdgeShape::Curve { curve, interval } => (curve.clone(), *interval),
@@ -504,9 +522,27 @@ impl Work<'_, '_> {
             };
             let moved = edges.get(&u.edge);
             let (curve, ivl) = moved.unwrap_or(&old);
-            for (t, p, _) in hits {
+            // where the seam lies on the face beyond, a straight edge as far from it at both
+            // ends is along it, or beside it and never meets it; of another nothing is known
+            let mut beside = matches!(curve, Curve::Line(_));
+            let mut off: Option<Vec3> = None;
+            for v in edge.ends() {
+                let v = l.rim.filter(|_| v == l.end).map_or(v, |r| r.corner);
+                let p = self.place(v, vertices)?;
+                let inv = self.feet.invert(line, p, None, self.budget, self.stop)?;
+                let away = p - line.point(inv.foot().at);
+                beside &= off.is_none_or(|o| (o - away).length() <= self.tol);
+                off = Some(away);
+            }
+            for hit in hits {
+                let CurveSurfaceHit::Point { t, point: p, .. } = hit else {
+                    if beside {
+                        continue;
+                    }
+                    return Ok(None);
+                };
                 let d = along(t);
-                if !(d > slack && d <= far) || places.iter().any(|q| q.distance(p) <= self.tol) {
+                if d <= slack || places.iter().any(|q| q.distance(p) <= self.tol) {
                     continue;
                 }
                 let inv = self.feet.invert(curve, p, None, self.budget, self.stop)?;
@@ -527,12 +563,14 @@ impl Work<'_, '_> {
             }
         }
         met.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let several = met.len() > 1;
-        Ok(met
-            .into_iter()
-            .next()
-            .map(|m| m.1)
-            .filter(|onto| !several || matches!(onto, Onto::Corner(_))))
+        // past the first place the outline may only go on along the seam, corner to corner
+        let one = met.windows(2).all(|w| match w {
+            [(_, Onto::Corner(a)), (_, Onto::Corner(b))] => {
+                straight.iter().any(|e| e == &[*a, *b] || e == &[*b, *a])
+            }
+            _ => false,
+        });
+        Ok(met.into_iter().next().map(|m| m.1).filter(|_| one))
     }
 }
 
@@ -610,4 +648,63 @@ pub(super) fn build(draft: &mut Draft, ends: &[SeamEnd]) -> Result<(), LocalErro
             .uses = uses;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::fmath;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    use super::*;
+
+    /// The arcs of a body a seam's end cuts from a rim ([`lost`]).
+    fn arcs(body: &Brep) -> usize {
+        body.edges()
+            .filter(|e| lost(body, e.id()).is_some())
+            .count()
+    }
+
+    fn notched(ball: bool, up: f64) -> Brep {
+        let (d, mut cx) = (Document::default(), PlainCx::new());
+        let mm = Length::from_mm;
+        let at = |o: [f64; 3], z: f64| {
+            let o = Point3::new(o[0], o[1], o[2]);
+            Frame::new(o, Vec3::new(0.0, 0.0, z), Vec3::X).unwrap()
+        };
+        let mut cut = |a: &Brep, b: &Brep| {
+            boolean(a, b, BooleanOp::Subtract, &mut cx.cx(&d))
+                .unwrap()
+                .body
+        };
+        let mut own = PlainCx::new();
+        let body = if ball {
+            let whole = scx_make::sphere(&at([0.0; 3], up), mm(10.0), &mut own.cx(&d));
+            let above = scx_make::cylinder(&at([0.0; 3], 1.0), mm(20.0), mm(20.0), &mut own.cx(&d));
+            cut(&whole.unwrap().body, &above.unwrap().body)
+        } else {
+            let foot = [0.0, 0.0, if up > 0.0 { -20.0 } else { 0.0 }];
+            scx_make::cylinder(&at(foot, up), mm(10.0), mm(20.0), &mut own.cx(&d))
+                .unwrap()
+                .body
+        };
+        let (sin, cos) = fmath::sin_cos(9.0_f64.to_radians());
+        let foot = [10.0 * cos, 10.0 * sin, -5.0];
+        let tool = scx_make::cylinder(&at(foot, 1.0), mm(1.2), mm(10.0), &mut own.cx(&d));
+        cut(&body, &tool.unwrap().body)
+    }
+
+    /// Only a straight seam's end goes on: beside a notch, a cylinder's ruling cuts its rim in
+    /// two arcs either of which can go, whichever way its curve runs. A ball's seam is a
+    /// circle, whose two ways round both lead to the old end: it is left to the refusal.
+    #[test]
+    fn a_rim_is_given_up_only_to_a_straight_seam() {
+        for up in [1.0, -1.0] {
+            assert_eq!(arcs(&notched(false, up)), 2, "cylinder {up}");
+            assert_eq!(arcs(&notched(true, up)), 0, "ball {up}");
+        }
+    }
 }

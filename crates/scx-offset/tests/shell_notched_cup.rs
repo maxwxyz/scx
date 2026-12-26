@@ -17,11 +17,12 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::math::{Affine, Point3, Vec3};
 use scx_offset::{Join, shell};
 
-use crate::sc_b11::{cut, face_at, fillet, frame, mm, vol, with_cx};
+use crate::sc_b11::{cut, extrude_in, face_at, fillet, frame, mm, polygon, vol, with_cx};
 
 /// Where the cup's seam stands, in radians.
 const SEAM: f64 = 0.6131;
@@ -56,8 +57,18 @@ fn turned_cylinder(at: [f64; 3], r: f64, h: f64) -> Brep {
     with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
 }
 
-fn cup(notches: &[Notch]) -> Brep {
-    let whole = turned_cylinder([0.0; 3], 10.0, 50.0);
+/// The cylinder r 10 x 50, its seam's curve running up, or `down`.
+fn whole(down: bool) -> Brep {
+    if !down {
+        return turned_cylinder([0.0; 3], 10.0, 50.0);
+    }
+    let x = [fmath::cos(SEAM), fmath::sin(SEAM), 0.0];
+    let f = frame([0.0, 0.0, 50.0], [0.0, 0.0, -1.0], x);
+    with_cx(|cx| scx_make::cylinder(&f, mm(10.0), mm(50.0), cx).unwrap().body)
+}
+
+fn cup(notches: &[Notch], down: bool) -> Brep {
+    let whole = whole(down);
     let notched = notches.iter().fold(whole, |b, &(at, r, deep)| {
         let a = SEAM + at.to_radians();
         let foot = [10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 50.0 - deep];
@@ -73,22 +84,34 @@ fn corner(r: f64, t: f64) -> f64 {
     fmath::acos((100.0 + big * big - r * r) / (20.0 * big)).to_degrees()
 }
 
-/// Shells each cup, open at the top, as it lies and turned in space, in both proof modes with
-/// geometry promotion on and off: a clean solid of the volume worked out here.
+/// Shells each notched cup, its seam running up and down.
 fn all_hold(cases: &[(Vec<Notch>, f64)]) {
+    let mut bodies = Vec::new();
+    for (notches, t) in cases {
+        let want = (solid(notches, 0.0) - solid(notches, *t)).abs();
+        for down in [false, true] {
+            let case = format!("{notches:?} down {down}");
+            bodies.push((case, cup(notches, down), *t, want));
+        }
+    }
+    hold(&bodies, false);
+}
+
+/// Shells each body by its wall, open at the top, as it lies and turned in space, in both proof
+/// modes with geometry promotion on and off: a clean solid of the volume given, built on the
+/// first try, or on the one with the seam turned (`Owed::PinRetry`) where `retried`.
+fn hold(bodies: &[(String, Brep, f64, f64)], retried: bool) {
     let axis = Vec3::new(1.0, 2.0, 0.5) * (1.0 / 5.25_f64.sqrt());
     let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), axis, 0.7).unwrap();
     let mut misses = Vec::new();
-    for (notches, t) in cases {
-        let want = (solid(notches, 0.0) - solid(notches, *t)).abs();
-        let b = cup(notches);
-        let open = face_at(&b, [0.0, 0.0, 50.0]);
+    for (name, b, t, want) in bodies {
+        let open = face_at(b, [0.0, 0.0, 50.0]);
         let turned = with_cx(|cx| {
             let mut d = b.edit();
             d.transform(&turn, cx.doc).unwrap();
             d.finish(cx.doc).unwrap().0
         });
-        for (how, b) in [("upright", &b), ("turned", &turned)] {
+        for (how, b) in [("upright", b), ("turned", &turned)] {
             for (proofs, off) in [
                 (Proofs::Prove, false),
                 (Proofs::Prove, true),
@@ -101,14 +124,20 @@ fn all_hold(cases: &[(Vec<Notch>, f64)]) {
                 let (doc, stop) = (Document::default(), Stop::new());
                 let mut scratch = Scratch::new();
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let case = format!("{notches:?} wall {t} {how} {proofs:?} {off}");
-                let made = match shell(b, &[open], mm(-t), Join::Extend, &mut cx) {
+                let case = format!("{name} wall {t} {how} {proofs:?} {off}");
+                let made = match shell(b, &[open], mm(-*t), Join::Extend, &mut cx) {
                     Ok(d) => d.body,
                     Err(e) => {
                         misses.push(format!("{case}: {e:?}"));
                         continue;
                     }
                 };
+                let turned = made
+                    .edges()
+                    .any(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::PinRetry));
+                if turned != retried {
+                    misses.push(format!("{case}: seam turned {turned}"));
+                }
                 let got = vol(&made);
                 let r = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
                 if (got - want).abs() > 1e-9 * want || !r.is_clean() || r.class != Class::Solid {
@@ -175,4 +204,71 @@ fn a_second_notch_leaves_the_seams_end_to_the_first() {
         (vec![(at, 1.2, 10.0), (at + 180.0, 1.2, 20.0)], 1.0),
         (vec![(at, 1.2, 10.0), (at - 27.0, 1.2, 20.0)], 1.0),
     ]);
+}
+
+/// The cylinder with a slot cut in from the rim to 6 from its axis, 4 across from the seam's
+/// plane: its near side stands `near[0]` from that plane from z 35 to 38, `near[1]` to 44 and
+/// `near[2]` to the rim. Where the middle stands back from the others, a tongue of the wall
+/// reaches in between them.
+fn slotted(near: [f64; 3], down: bool) -> Brep {
+    let (sin, cos) = (fmath::sin(SEAM), fmath::cos(SEAM));
+    let f = frame([0.0; 3], [cos, sin, 0.0], [-sin, cos, 0.0]);
+    let [a, b, c] = near;
+    let mut outline = vec![[a, 35.0], [4.0, 35.0], [4.0, 52.0], [c, 52.0]];
+    if near != [a; 3] {
+        outline.extend([[c, 44.0], [b, 44.0], [b, 38.0], [a, 38.0]]);
+    }
+    cut(
+        &whole(down),
+        &extrude_in(&f, polygon(&outline), Vec::new(), 6.0, 12.0),
+    )
+}
+
+/// The volume of [`slotted`] with every wall and the bottom moved in by `t`.
+fn slotted_volume(near: [f64; 3], t: f64) -> f64 {
+    let big = 10.0 - t;
+    // the disc's area beyond 6 - t from its axis, from `a` to 4 + t across
+    let beyond = |a: f64| {
+        let f = |y: f64| 0.5 * (y * (big * big - y * y).sqrt() + big * big * fmath::asin(y / big));
+        f(4.0 + t) - f(a - t) - (6.0 - t) * (4.0 + t - (a - t))
+    };
+    let [a, b, c] = near;
+    let high = if near == [a; 3] {
+        [0.0, 0.0, 15.0 + t]
+    } else {
+        [3.0 + 2.0 * t, 6.0 - 2.0 * t, 6.0 + t]
+    };
+    PI * big * big * (50.0 - t) - high[0] * beyond(a) - high[1] * beyond(b) - high[2] * beyond(c)
+}
+
+fn slots_hold(nears: &[[f64; 3]], retried: bool) {
+    let mut bodies = Vec::new();
+    for &near in nears {
+        let want = slotted_volume(near, 0.0) - slotted_volume(near, 1.0);
+        for down in [false, true] {
+            bodies.push((
+                format!("slot {near:?} down {down}"),
+                slotted(near, down),
+                1.0,
+                want,
+            ));
+        }
+    }
+    hold(&bodies, retried);
+}
+
+/// A slot's straight side that the wall brings onto the seam lies along it from the floor to
+/// the rim: the seam ends at the floor's corner. One a tongue parts, the seam clear of the
+/// lower stretch, is met once, at the floor of the upper.
+#[test]
+fn a_slots_side_along_the_seam_ends_it_at_the_floor() {
+    slots_hold(&[[1.0; 3], [1.5, 2.0, 0.5]], false);
+}
+
+/// The seam meets the slot's outline at a corner, runs along its side, and meets it again across
+/// the tongue: a crossing there, or a second stretch along the seam. It does not end at the
+/// first corner: the seam's end is not moved on, and the try with the seam turned builds it.
+#[test]
+fn a_slot_met_again_beyond_a_corner_is_not_cut_short() {
+    slots_hold(&[[1.0, 2.0, 0.5], [1.0, 2.0, 1.0], [0.5, 2.0, 0.5]], true);
 }

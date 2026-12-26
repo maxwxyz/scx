@@ -5820,13 +5820,7 @@ impl Work<'_, '_> {
         old: Point3,
         corners: &[Point3; 8],
     ) -> Result<Option<Vec<Crossing>>, LocalError> {
-        let se = self.extent(s, corners)?;
-        let Some(ce) = self.run_about(c, old, corners)? else {
-            return Ok(None);
-        };
-        self.calls += 1;
-        let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
-        Ok(Some(
+        Ok(self.curve_hits(c, s, old, corners)?.map(|hits| {
             hits.iter()
                 .filter_map(|h| match h {
                     CurveSurfaceHit::Point {
@@ -5834,8 +5828,25 @@ impl Work<'_, '_> {
                     } => Some((*t, *point, *contact)),
                     CurveSurfaceHit::Overlap { .. } => None,
                 })
-                .collect(),
-        ))
+                .collect()
+        }))
+    }
+
+    /// Where `c` meets `s` as [`Work::crossings`] asks, with the stretches it lies on `s`.
+    fn curve_hits(
+        &mut self,
+        c: &Curve,
+        s: &Surface,
+        old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Vec<CurveSurfaceHit>>, LocalError> {
+        let se = self.extent(s, corners)?;
+        let Some(ce) = self.run_about(c, old, corners)? else {
+            return Ok(None);
+        };
+        self.calls += 1;
+        let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
+        Ok(Some(hits))
     }
 
     /// The run of `c` that [`Work::crossings`] asks about: a periodic curve's one turn, a
