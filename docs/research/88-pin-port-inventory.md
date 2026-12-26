@@ -169966,7 +169966,7 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 
 ## PF9220 as built (12-26)
 
-A lip thinner than the wall under an open side: scx kept the lip and left the side wall beside it thinner than asked, without a word. It says so now (`WarningKind::ThinBesideOpening`). No body changes.
+A lip thinner than the wall under an open side: scx kept the lip and left the side wall beside it thinner than asked, without a word. It says so now (`WarningKind::ThinBesideOpening`). Bodies change only where planes read from nets, or a taper under the zone, hid the strip before (266 of the 4608 shells below).
 
 - The bound. Lip 0.25 wide and 2.4 high, bar 5 high, wall 0.4, the opening's slope `s`. The wall's inset meets the opening at 2.4 + 0.15 / s, and the cavity ends at 4.6. They meet in the cavity from `s` = 0.15 / 2.2 = 0.0682 on. Below that, at no lean and leaning the other way too, a whole wall would close the opening. So the 0.066 to 0.07 of the row is geometry, and nothing asks for an angle.
 - How thin. Beside the lip's top moved in, the side wall is 0.25 - 0.4 s thick for `s` above 0, 0.25 otherwise. The row's 0.026 was counted from the lip's 0.25, not from the 0.4 asked: no lean at all has a wall 0.15 thinner than asked.
