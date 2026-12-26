@@ -720,18 +720,60 @@ impl Pair<'_> {
     /// as the gap at the end says, which moves where it comes back by about that over the slope
     /// there (3e-10 at a kink of `1e-5` is 3e-5): by so much past the fin too. That is an estimate
     /// as well, at the slope the fin starts with ([`Fin::slope`]).
-    fn leads_to(&self, cur: &State, end: &State, t: Vec3) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`Miss::Exhausted`] and [`Miss::Stopped`] as `budget` and `stop` say.
+    fn leads_to(
+        &self,
+        cur: &State,
+        end: &State,
+        t: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Miss> {
         let [a, b] = end.at;
         let Some(angle) = cur.turn().map(Vec3::length) else {
-            return false;
+            return Ok(false);
         };
         let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
         let by = self.tol + shift.length() / angle;
-        self.runs_into((cur, end), t, still, by, shift)
-            || self.fin.is_some_and(|fin| {
-                let past = 1.0 + shift.length() / (fin.slope * fin.across.length());
-                self.runs_into((cur, end), t, fin.across * past, self.tol, still)
-            })
+        if self.runs_into((cur, end), t, still, by, shift, budget, stop)? {
+            return Ok(true);
+        }
+        let Some(fin) = self.fin else {
+            return Ok(false);
+        };
+        let past = 1.0 + shift.length() / (fin.slope * fin.across.length());
+        let run = fin.across * past;
+        self.runs_into((cur, end), t, run, self.tol, still, budget, stop)
+    }
+
+    /// The most surface `k` moves at along each parameter over the box `over`, enclosed on every
+    /// piece the box meets ([`Patch::jet1_over_pieces`]), its pieces past the first charged to
+    /// `budget`. `None` where that is not enclosed, or the box meets more than [`MOST_LINES`]
+    /// pieces past the first: then none is read.
+    fn speeds(
+        &self,
+        k: usize,
+        [u, v]: [Ivl; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, Miss> {
+        stop.check()?;
+        let Some(s) = self.s.get(k) else {
+            return Ok(None);
+        };
+        let most = MOST_LINES as u64;
+        // no more than the caller has left: what it has not is refused before a piece is read
+        let mut own = Budget::new(most.min(budget.remaining()));
+        let jet = Patch::jet1_over_pieces(s, u, v, &mut own);
+        if own.used() > most {
+            return Ok(None);
+        }
+        budget.charge(own.used())?;
+        let size = |d: Vec3<Ivl>| norm3_upper([d.x, d.y, d.z].map(Ivl::mag));
+        Ok(jet.ok().flatten().map(|j| [size(j.su), size(j.sv)]))
     }
 
     /// Where on the straight run in the parameters from `a` to `b` a net passes from one piece to
@@ -740,45 +782,80 @@ impl Pair<'_> {
     ///
     /// One line alone of an axis may count for nothing, by how far the run moves off it along that
     /// axis: the parameter's way from the line times the most the surface moves at over the box of
-    /// the run, enclosed on every piece it meets ([`Patch::jet1_over_pieces`]). It does where both
+    /// the run ([`Pair::speeds`]), and the step the surface itself takes there. It does where both
     /// ends of the run are no farther off it than a place is found to ([`Pair::crossing`]): a cut
     /// that runs along a knot line, as a mitre does along the line two nets share, stands to
     /// either side of it by its rounding. And it does where `b` is within `own` of it: the line is
     /// `b`'s own place. Two lines or more, or a motion not enclosed, always count.
-    fn lines_between(&self, a: [Point2; 2], b: [Point2; 2], own: f64) -> Option<Vec<f64>> {
+    ///
+    /// The step is at the cut of a net that repeats, whose end rows need not be equal
+    /// ([`NurbsSurface::cut_gap`]), and at a knot past full multiplicity, where no bound of it is
+    /// known: no partial has it in it. An end of the run that stands on such a line reads the row
+    /// above it, so a run that comes to it from below takes the step though it crosses nothing, and
+    /// that line counts too, where the step is more than a place is found to.
+    ///
+    /// # Errors
+    ///
+    /// [`Miss::Exhausted`] and [`Miss::Stopped`] as `budget` and `stop` say.
+    fn lines_between(
+        &self,
+        a: [Point2; 2],
+        b: [Point2; 2],
+        own: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<f64>>, Miss> {
+        let found = 1e-2 * self.tol;
         let mut at = Vec::new();
-        for ((s, a), b) in self.s.iter().zip(a).zip(b) {
+        for (k, ((s, a), b)) in self.s.iter().zip(a).zip(b).enumerate() {
             let Some(net) = net_of(s) else { continue };
             let over = [(a.x, b.x), (a.y, b.y)].map(|(a, b)| Ivl::new(a.min(b), a.max(b)));
-            let rate = |axis| {
-                let mut pieces = Budget::new(MOST_LINES as u64);
-                let [u, v] = over;
-                let jet = Patch::jet1_over_pieces(s, u, v, &mut pieces).ok()??;
-                let along = match axis {
-                    ParamAxis::U => jet.su,
-                    ParamAxis::V => jet.sv,
-                };
-                Some(norm3_upper([along.x, along.y, along.z].map(Ivl::mag)))
-            };
+            // one reading for both axes, made where one asks it
+            let mut speeds: Option<Option<[f64; 2]>> = None;
             for (axis, a, b) in [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)] {
-                let lines = lines_within(net, axis, (a.min(b), a.max(b)))?;
+                let Some(lines) = lines_within(net, axis, (a.min(b), a.max(b))) else {
+                    return Ok(None);
+                };
                 if !lines.narrow.is_empty() {
-                    return None;
+                    return Ok(None);
                 }
-                if let [line] = lines.crossed[..]
-                    && let Some(rate) = rate(axis)
+                let (mut met, mut step) = (lines.crossed, 0.0);
+                for (line, cut) in lines.stepped {
+                    let gap = cut.then(|| net.cut_gap(axis)).flatten();
+                    let gap = gap.unwrap_or(f64::INFINITY);
+                    if met.contains(&line) {
+                        step = gap;
+                    } else if gap > found {
+                        met.push(line.clamp(a.min(b), a.max(b)));
+                        step = gap;
+                    }
+                }
+                if let [line] = met[..]
+                    && step <= found
                 {
-                    let off = |x: f64| ((Ivl::from(x) - Ivl::from(line)) * Ivl::from(rate)).mag();
-                    if off(a).max(off(b)) <= 1e-2 * self.tol || off(b) <= own {
+                    let speeds = match speeds {
+                        Some(read) => read,
+                        None => *speeds.insert(self.speeds(k, over, budget, stop)?),
+                    };
+                    let off = |[su, sv]: [f64; 2], x: f64| {
+                        let speed = match axis {
+                            ParamAxis::U => su,
+                            ParamAxis::V => sv,
+                        };
+                        let way = (Ivl::from(x) - Ivl::from(line)) * Ivl::from(speed);
+                        (Ivl::from(way.mag()) + Ivl::from(step)).hi
+                    };
+                    let own_place = |s| off(s, a).max(off(s, b)) <= found || off(s, b) <= own;
+                    if speeds.is_some_and(own_place) {
                         continue;
                     }
                 }
-                at.extend(lines.crossed.into_iter().map(|line| (line - a) / (b - a)));
+                at.extend(met.into_iter().map(|line| (line - a) / (b - a)));
             }
         }
         at.sort_by(f64::total_cmp);
         at.dedup();
-        Some(at)
+        Ok(Some(at))
     }
 
     /// Whether the cut from `cur` along `t`, the second surface moved by `shift`, passes within
@@ -801,6 +878,14 @@ impl Pair<'_> {
     /// the distances do not fall one way (a ratio under zero, or none: they swing by rounding, or
     /// stand still) there is no such law to go by and none is used: all three tangents must pass
     /// the end within `by` as they stand. Fewer than three places past the start show nothing.
+    ///
+    /// Each line a step crosses is charged to `budget` as the two places asked for it, and the
+    /// pieces [`Pair::speeds`] reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Miss::Exhausted`] and [`Miss::Stopped`] as `budget` and `stop` say.
+    #[allow(clippy::too_many_arguments)]
     fn runs_into(
         &self,
         (cur, end): (&State, &State),
@@ -808,7 +893,9 @@ impl Pair<'_> {
         run: Vec3,
         by: f64,
         shift: Vec3,
-    ) -> bool {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Miss> {
         let from = end.p;
         let nearest = |p: Point3| {
             let share = (p - from).dot(run) / run.dot(run);
@@ -816,22 +903,23 @@ impl Pair<'_> {
             from + run * if share > 0.0 { share.min(1.0) } else { 0.0 }
         };
         let Some((mut uv, mut p, _)) = self.crossing(cur.uv, cur.p, t, shift) else {
-            return false;
+            return Ok(false);
         };
         let mut t = t;
         let mut last = [None; 3];
         // the tangent's rate along the cut over the last step, `None` before there is one
         let mut bend = None;
         for _ in 0..FOLLOWED {
+            stop.check()?;
             let w = nearest(p) - p;
             let ahead = w.dot(t);
             let past = w - t * ahead;
             if w.length() <= self.tol {
-                return true;
+                return Ok(true);
             }
             if ahead <= self.tol {
                 // abreast of it, or past it
-                return ahead >= -self.tol && past.length() <= by;
+                return Ok(ahead >= -self.tol && past.length() <= by);
             }
             let (h, curve) = match bend {
                 Some(bend) => {
@@ -857,39 +945,48 @@ impl Pair<'_> {
             let Some(next) = next else {
                 break;
             };
-            let Some(lines) = self.lines_between(uv, next.0, 0.0) else {
-                return false;
+            let Some(lines) = self.lines_between(uv, next.0, 0.0, budget, stop)? else {
+                return Ok(false);
             };
             // the middle of each piece between them, the first's and the last's too, and the lines
             let starts = [0.0].into_iter().chain(lines.iter().copied());
             let middles = starts.zip(lines.iter().copied().chain([1.0]));
             let middles: Vec<f64> = middles.map(|(a, b)| 0.5 * (a + b)).collect();
             let guess = |f: f64| [uv[0].lerp(next.0[0], f), uv[1].lerp(next.0[1], f)];
+            budget.charge(2 * lines.len() as u64)?;
             // whether the cut is found by the share `f`, on the piece of one of `on`: at a line it
             // may be on either side
-            let found = |f: f64, on: &[f64]| {
-                self.crossing(guess(f), p.lerp(next.1, f), t, shift)
-                    .is_some_and(|(feet, ..)| {
-                        on.iter().any(|m| {
-                            self.lines_between(guess(*m), feet, 1e-2 * self.tol)
-                                .is_some_and(|l| l.is_empty())
-                        })
-                    })
+            let mut found = |f: f64, on: &[f64]| -> Result<bool, Miss> {
+                let at = self.crossing(guess(f), p.lerp(next.1, f), t, shift);
+                let Some((feet, ..)) = at else {
+                    return Ok(false);
+                };
+                for m in on {
+                    let own = 1e-2 * self.tol;
+                    let lines = self.lines_between(guess(*m), feet, own, budget, stop)?;
+                    if lines.is_some_and(|l| l.is_empty()) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
             };
-            let on_each = lines.is_empty()
-                || middles.iter().all(|m| found(*m, &[*m]))
-                    && lines
-                        .iter()
-                        .zip(middles.windows(2))
-                        .all(|(l, on)| found(*l, on));
-            if !on_each {
-                return false;
+            if !lines.is_empty() {
+                for m in &middles {
+                    if !found(*m, &[*m])? {
+                        return Ok(false);
+                    }
+                }
+                for (line, on) in lines.iter().zip(middles.windows(2)) {
+                    if !found(*line, on)? {
+                        return Ok(false);
+                    }
+                }
             }
             bend = Some((next.2 - t) * (1.0 / (next.1 - p).length()));
             (uv, p, t) = next;
         }
         let [Some(first), Some(second), Some(third)] = last else {
-            return false;
+            return Ok(false);
         };
         // the end's own feet, or over a fin those of the place on it the cut makes for
         let to = nearest(p);
@@ -902,20 +999,21 @@ impl Pair<'_> {
                 .map(<[_; 2]>::from)
         };
         // a line no farther from the end than its feet are found to ([`Pair::nearest`]) is its own
-        let one_piece = feet
-            .and_then(|feet| self.lines_between(uv, feet, 1e-4 * self.tol))
-            .is_some_and(|lines| lines.is_empty());
-        if !one_piece {
-            return false;
+        let Some(feet) = feet else {
+            return Ok(false);
+        };
+        let lines = self.lines_between(uv, feet, 1e-4 * self.tol, budget, stop)?;
+        if !lines.is_some_and(|lines| lines.is_empty()) {
+            return Ok(false);
         }
         let (before, now) = (second - first, third - second);
         let ratio = now.dot(before) / before.dot(before);
         if ratio.is_nan() || ratio <= 0.0 {
             // no fall one way: nothing is foretold, and each must pass it as it stands
-            return [first, second, third].iter().all(|d| d.length() <= by);
+            return Ok([first, second, third].iter().all(|d| d.length() <= by));
         }
         let ratio = ratio.min(0.5);
-        (third + now * (ratio / (1.0 - ratio))).length() <= by
+        Ok((third + now * (ratio / (1.0 - ratio))).length() <= by)
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
@@ -1097,6 +1195,10 @@ const NARROW: f64 = 1.0 / (1_u64 << 36) as f64;
 struct Lines {
     /// Where the net passes from one piece to the next, strictly inside the range, increasing.
     crossed: Vec<f64>,
+    /// The lines the range's two ends are read on either side of where the net may take a step no
+    /// partial has in it, and any such line in `crossed`; whether each is the cut of a net that
+    /// repeats, else it is a knot past full multiplicity.
+    stepped: Vec<(f64, bool)>,
     /// The lower knot, on the net's own copy, of each piece the range enters that is narrower
     /// than [`NARROW`].
     narrow: Vec<f64>,
@@ -1112,12 +1214,15 @@ fn lines_within(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) ->
     // each line within a narrow piece of the range, with its knot on the net's own copy; one
     // more than are taken, so that no more are walked
     let (from, to) = (lo - width, hi + width);
-    let lines: Vec<(f64, f64)> = if net.period(axis).is_some() {
-        let lines = net.knot_lines(axis, from, to)?.map(|l| (l.at, l.own));
+    let lines: Vec<(f64, f64, usize)> = if net.period(axis).is_some() {
+        let lines = net.knot_lines(axis, from, to)?;
+        let lines = lines.map(|l| (l.at, l.own, l.times));
         lines.take(MOST_LINES + 1).collect()
     } else if from.is_finite() && to.is_finite() {
         let lines = net.knot_vector(axis).breakpoints_from(from);
-        let lines = lines.map(|(k, _)| (k, k)).take_while(|(k, _)| *k < to);
+        let lines = lines
+            .map(|(k, times)| (k, k, times))
+            .take_while(|(k, ..)| *k < to);
         lines.take(MOST_LINES + 1).collect()
     } else {
         return None;
@@ -1126,17 +1231,37 @@ fn lines_within(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) ->
         return None;
     }
     let open = net.period(axis).is_none();
-    let crossed = lines.iter().filter(|(at, own)| {
-        let end = open && (*own <= d0 || *own >= d1);
-        *at > lo && *at < hi && !end
+    let end = |own: f64| own <= d0 || own >= d1;
+    let inside = |at: f64| at > lo && at < hi;
+    let crossed = lines
+        .iter()
+        .filter(|(at, own, _)| inside(*at) && !(open && end(*own)));
+    // whether `x` is read above the line: beside one on a copy the way home rounds
+    let above = |x: f64, at: f64, own: f64| {
+        if (x - at).abs() > width {
+            return x > at;
+        }
+        let (read, _) = net.home(axis, x, Approach::Above);
+        if end(own) {
+            read - d0 < d1 - read
+        } else {
+            read >= own
+        }
+    };
+    let degree = net.knot_vector(axis).degree();
+    let stepped = lines.iter().filter(|(at, own, times)| {
+        let may = if end(*own) { !open } else { *times > degree };
+        may && (inside(*at) || above(lo, *at, *own) != above(hi, *at, *own))
     });
+    let stepped = stepped.map(|(at, own, _)| (*at, end(*own))).collect();
     let beside = lines.iter().zip(lines.iter().skip(1));
-    let narrow = beside.filter(|((a, _), (b, _))| b - a < width && *b > lo && *a < hi);
+    let narrow = beside.filter(|((a, ..), (b, ..))| b - a < width && *b > lo && *a < hi);
     Some(Lines {
-        crossed: crossed.map(|(at, _)| *at).collect(),
+        crossed: crossed.map(|(at, ..)| *at).collect(),
+        stepped,
         // a copy's start is listed as the end of the one below
         narrow: narrow
-            .map(|((_, own), _)| if *own >= d1 { d0 } else { *own })
+            .map(|((_, own, _), _)| if *own >= d1 { d0 } else { *own })
             .collect(),
     })
 }
@@ -3648,13 +3773,34 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
 /// count of their own. A chord that holds is taken only where the cut leads to the end
 /// ([`Pair::leads_to`]).
 /// Returns the states after `cur` to the end, each with its largest distance.
+///
+/// # Errors
+///
+/// [`Miss::Exhausted`] and [`Miss::Stopped`] as `budget` and `stop` say.
 fn close(
     pair: &Pair<'_>,
     cur: &State,
     last: &State,
     t: Vec3,
     pieces: Pieces,
-) -> Option<Vec<(State, f64)>> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(State, f64)>>, Miss> {
+    let Some((end, run)) = closing(pair, cur, last, t, pieces) else {
+        return Ok(None);
+    };
+    Ok(pair.leads_to(cur, &end, t, budget, stop)?.then_some(run))
+}
+
+/// The chord or arc of [`close`] that holds, with the end on `cur`'s parameters: whether the cut
+/// leads there is not asked yet.
+fn closing(
+    pair: &Pair<'_>,
+    cur: &State,
+    last: &State,
+    t: Vec3,
+    pieces: Pieces,
+) -> Option<(State, Vec<(State, f64)>)> {
     let c = last.p - cur.p;
     let d = c.length();
     if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(CLOSE_TURN) {
@@ -3694,10 +3840,10 @@ fn close(
             Pieces::Bound { left } => u64::try_from(bent.max(n)).is_ok_and(|k| k <= left),
         };
         if room && let Some(run) = close_in(pair, cur, &end, bent.max(n), Some(t)) {
-            return pair.leads_to(cur, &end, t).then_some(run);
+            return Some((end, run));
         }
     }
-    straight.filter(|_| pair.leads_to(cur, &end, t))
+    straight.map(|run| (end, run))
 }
 
 /// The angle between the march's tangent `t` at `cur` and the chord from `cur` to `last`.
@@ -3978,13 +4124,13 @@ fn march(
         budget.charge(1)?;
         stop.check()?;
         if rib.states.len() as u64 > STEPS || run > LONG * len {
-            return arc_rescue(pair, rib, &passed, &last, budget);
+            return arc_rescue(pair, rib, &passed, &last, budget, stop);
         }
         let to_end = last.p - cur.p;
         let lead = Rate::along(&cur, t).ok_or(Miss::Declined)?;
         match land {
             Land::Close if to_end.length() <= 1.5 * h => {
-                if let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
+                if let Some(run) = close(pair, &cur, &last, t, Pieces::One, budget, stop)? {
                     rib.close_with(cur, run).ok_or(Miss::Declined)?;
                     break;
                 }
@@ -4052,7 +4198,7 @@ fn march(
                 // leave the march short of it by more than its longest step (F21: 0.63 mm of a
                 // 4.4 mm seam). Only an end chosen to close ([`Land::Close`]) closes.
                 let near = to_end.length() <= hmax;
-                if near && let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
+                if near && let Some(run) = close(pair, &cur, &last, t, Pieces::One, budget, stop)? {
                     rib.close_with(cur, run).ok_or(Miss::Declined)?;
                     rib.retried = true;
                     break;
@@ -4065,7 +4211,8 @@ fn march(
             if h.is_nan() || h <= tol {
                 let left = STEPS.saturating_sub(rib.states.len() as u64);
                 if land == Land::Close
-                    && let Some(run) = close(pair, &cur, &last, t, Pieces::Bound { left })
+                    && let Some(run) =
+                        close(pair, &cur, &last, t, Pieces::Bound { left }, budget, stop)?
                 {
                     // each piece is charged as the step it stands for
                     budget.charge(run.len() as u64)?;
@@ -4073,7 +4220,7 @@ fn march(
                     rib.retried = true;
                     break;
                 }
-                return arc_rescue(pair, rib, &passed, &last, budget);
+                return arc_rescue(pair, rib, &passed, &last, budget, stop);
             }
         }
     }
@@ -4122,9 +4269,10 @@ fn arc_rescue(
     passed: &[Passed],
     last: &State,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Rib, Miss> {
     for p in passed.iter().rev() {
-        if let Some(run) = close(pair, &p.cur, last, p.t, Pieces::Arc) {
+        if let Some(run) = close(pair, &p.cur, last, p.t, Pieces::Arc, budget, stop)? {
             // each piece is charged as the step it stands for
             budget.charge(run.len() as u64)?;
             rib.states.truncate(p.states);
@@ -4683,7 +4831,11 @@ mod tests {
         let cur = state(rib(0.001));
         let corner = turn_of(&cur, &last, toward(0.001));
         assert!(corner > 0.0 && corner < TURN, "corner {corner}");
-        let run = close(&pair, &cur, &last, toward(0.001), Pieces::One).expect("the chord holds");
+        let closed = |cur: &State, t: Vec3, pieces: Pieces| {
+            let budget = &mut Budget::new(1_000_000);
+            close(&pair, cur, &last, t, pieces, budget, &Stop::new()).unwrap()
+        };
+        let run = closed(&cur, toward(0.001), Pieces::One).expect("the chord holds");
         assert_eq!(run.len(), 1, "one straight piece");
         let (st, gap) = run[0];
         assert!(
@@ -4695,12 +4847,8 @@ mod tests {
         let (cur, t) = (state(rib(0.005)), toward(0.005));
         let corner = turn_of(&cur, &last, t);
         assert!(corner > 0.0 && corner < TURN, "corner {corner}");
-        assert!(
-            close(&pair, &cur, &last, t, Pieces::One).is_none(),
-            "one piece sags"
-        );
-        let run =
-            close(&pair, &cur, &last, t, Pieces::Bound { left: 10_000 }).expect("the pieces hold");
+        assert!(closed(&cur, t, Pieces::One).is_none(), "one piece sags");
+        let run = closed(&cur, t, Pieces::Bound { left: 10_000 }).expect("the pieces hold");
         assert!(run.len() > 1, "cut into pieces");
         let pts: Vec<Point3> = core::iter::once(cur.p)
             .chain(run.iter().map(|(s, _)| s.p))
@@ -6581,6 +6729,100 @@ mod tests {
         })
     }
 
+    /// [`Pair::lines_between`] the two ends of `run`, with work to spare.
+    fn lines_of(pair: &Pair<'_>, run: [[Point2; 2]; 2], own: f64) -> Option<Vec<f64>> {
+        let budget = &mut Budget::new(1_000_000);
+        pair.lines_between(run[0], run[1], own, budget, &Stop::new())
+            .unwrap()
+    }
+
+    /// Review 1314P: a net that repeats with its last row `gap` off its first, 1e6 mm out where its
+    /// period is still proved. A run over the cut takes that step however short it is, and so does
+    /// one that comes to the cut from below and stands on it, which reads the row above; one
+    /// that goes on upward from there takes none. With no gap the run counts as along the line.
+    #[test]
+    fn a_run_over_a_cut_that_steps_crosses_it() {
+        for (gap, step) in [(1e-4, true), (0.0, false)] {
+            let rows = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, gap]];
+            let points = rows
+                .iter()
+                .flat_map(|[x, y]| [0.0, 1.0].map(|z| [1e6 + x, *y, z]))
+                .collect();
+            let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let ring = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
+            let ring = Surface::Nurbs(Arc::new(ring.with_period(ParamAxis::U).unwrap()));
+            let pair = Pair {
+                s: [&ring, &ring],
+                dom: [None, None],
+                tol: 5e-6,
+                fin: None,
+            };
+            let own = 1e-4 * pair.tol;
+            for cut in [0.0, 4.0, -4.0, 40.0] {
+                let run = |a: f64, b: f64| [cut + a, cut + b].map(|u| [Point2::new(u, 0.5); 2]);
+                for (a, b, over) in [
+                    (-1e-9, 1e-9, true),
+                    (1e-9, -1e-9, true),
+                    (-1e-9, 0.0, true),
+                    (0.0, -1e-9, true),
+                    (0.0, 1e-9, false),
+                    (1e-9, 0.0, false),
+                    (0.0, 0.0, false),
+                ] {
+                    for own in [0.0, own] {
+                        let lines = lines_of(&pair, run(a, b), own).unwrap();
+                        assert_eq!(
+                            lines.len(),
+                            usize::from(step && over),
+                            "{gap} {cut} {a} {b}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review 1314P: the pieces read to tell a run along a line are the march's work. One line in
+    /// `u` under `n` in `v` is `2 (n + 1)` pieces, all but the first charged, once for both axes;
+    /// more than [`MOST_LINES`] past the first are not read and the line counts; a caller that has
+    /// not enough left, or stops, is told so.
+    #[test]
+    fn the_pieces_a_run_is_read_over_are_charged() {
+        let flat = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+        let asked = |n: u32, limit: u64, stop: &Stop| {
+            let rows = f64::from(n + 1);
+            let v: Vec<f64> = (0..=n + 1).map(|i| f64::from(i) / rows).collect();
+            let points = [-1.0, 0.0, 1.0]
+                .iter()
+                .flat_map(|x| v.iter().map(|y| [*x, *y, 0.0]))
+                .collect();
+            let net = Net::new(3, v.len(), points).unwrap();
+            let ku = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+            let kv = KnotVector::new(1, [&[0.0], &v[..], &[1.0]].concat()).unwrap();
+            let sheet = NurbsSurface::new(ku, kv, net, None).unwrap();
+            let sheet = Surface::Nurbs(Arc::new(sheet));
+            let pair = Pair {
+                s: [&sheet, &flat],
+                dom: [None, None],
+                tol: 5e-6,
+                fin: None,
+            };
+            let run = [(-1e-9, 1e-4), (1e-9, 0.9999)].map(|(u, v)| [Point2::new(u, v); 2]);
+            let mut budget = Budget::new(limit);
+            let lines = pair.lines_between(run[0], run[1], 0.0, &mut budget, stop);
+            (lines.map(|l| l.unwrap().len()), budget.used())
+        };
+        let go = Stop::new();
+        assert_eq!(asked(127, 1000, &go), (Ok(127), 255));
+        // the line in `u` beside the 130
+        assert_eq!(asked(130, 1000, &go), (Ok(131), 0));
+        assert!(matches!(asked(127, 254, &go).0, Err(Miss::Exhausted(e)) if e.limit == 254));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(asked(127, 1000, &stop), (Err(Miss::Stopped), 0));
+    }
+
     /// A run across a knot line crosses it; one along it, off to either side by less than a place
     /// is found to (`5e-8` here), does not.
     #[test]
@@ -6604,11 +6846,7 @@ mod tests {
         };
         for (off, lines) in [(1e-9, vec![]), (1e-6, vec![0.5])] {
             let run = [Point2::new(-off, 0.5), Point2::new(off, 0.1)].map(|q| [q; 2]);
-            assert_eq!(
-                pair.lines_between(run[0], run[1], 0.0),
-                Some(lines),
-                "{off}"
-            );
+            assert_eq!(lines_of(&pair, run, 0.0), Some(lines), "{off}");
         }
     }
 
@@ -6678,7 +6916,7 @@ mod tests {
         };
         let run = [0.0, 4e-4].map(|v| [Point2::new(0.0, v); 2]);
         for (from, to) in [(run[0], run[1]), (run[1], run[0])] {
-            let lines = pair.lines_between(from, to, 1e-4 * pair.tol).unwrap();
+            let lines = lines_of(&pair, [from, to], 1e-4 * pair.tol).unwrap();
             assert_eq!(lines.len(), 3, "{lines:?}");
         }
     }
