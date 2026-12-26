@@ -28,8 +28,8 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, LoopRecord, Origin, RegionId,
-    VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, LoopRecord, Operand, Origin,
+    RegionId, Tracked, VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
@@ -1497,6 +1497,11 @@ pub enum WarningKind {
         /// Where, x, y and z.
         at: [Mm; 3],
     },
+    /// Two thin ends of material that is joined elsewhere meet along the entity, a straight edge, and
+    /// it is left as one edge with four faces: what giving each end an edge of its own would take off is
+    /// not proved small, as where a side is straight at the line and bends just after it. Such a
+    /// line is opened otherwise ([`Removal::Opened`], row `PF8542`).
+    LineContactKept,
     /// The face, one of the operand (an id of the body given, as
     /// [`FeatureRemoved`](WarningKind::FeatureRemoved)'s), was used up: its neighbours met
     /// over it before the move, offset or draft had gone its whole way, so no face of the
@@ -2689,6 +2694,53 @@ impl<C> Report<C> {
     pub fn is_clean(&self) -> bool {
         self.warnings.is_empty() && self.skipped.is_empty() && self.raised.is_empty()
     }
+}
+
+/// `warnings` of one part, on what each one's entity became in the union with `changes`: the
+/// union's operand 0 (`None`), or the operand given, `out` its result. One on a face, an edge or a
+/// vertex that did not reach the result is dropped with it; one on a region or a shell the
+/// result does not have under that id is the whole body's, on the outside region.
+#[must_use]
+pub fn carried(
+    warnings: &[Warning],
+    from: Option<Operand>,
+    changes: &Changes,
+    out: &Brep,
+) -> Vec<Warning> {
+    fn became<I: Tracked>(k: &EntityChanges<I>, id: I, from: Option<Operand>) -> Vec<Entity> {
+        let Some(from) = from else {
+            return k.kept(id).into_iter().map(Into::into).collect();
+        };
+        let origin = Origin::Operand(from, id.into());
+        let made = k.created.iter().filter(|(_, o)| o.contains(origin));
+        let took = k.merged.iter().filter(|m| m.taken.contains(&origin));
+        let on = |c: &&crate::Coincidence<I>| c.operand == from && c.entity == id;
+        let mut out: Vec<Entity> = made
+            .map(|(y, _)| (*y).into())
+            .chain(took.map(|m| m.survivor.into()))
+            .chain(k.coincident.iter().filter(on).map(|c| c.onto.into()))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    warnings
+        .iter()
+        .flat_map(|w| {
+            let to = match w.entity {
+                Entity::Face(f) => became(&changes.faces, f, from),
+                Entity::Edge(e) => became(&changes.edges, e, from),
+                Entity::Vertex(v) => became(&changes.vertices, v, from),
+                Entity::Region(r) if from.is_none() && out.region(r).is_some() => vec![w.entity],
+                Entity::Shell(s) if from.is_none() && out.shell(s).is_some() => vec![w.entity],
+                Entity::Region(_) | Entity::Shell(_) => vec![Entity::Region(RegionId::OUTSIDE)],
+            };
+            to.into_iter().map(|entity| Warning {
+                entity,
+                kind: w.kind,
+            })
+        })
+        .collect()
 }
 
 /// A finished operation.

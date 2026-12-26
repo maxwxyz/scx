@@ -161461,9 +161461,52 @@ the only link between two parts (and for a raised profile, a union, which nothin
 
 Table: plate 30 x 20 x 5, cone and ball, 23 offsets from 1.5e-5 short to 1.5e-5 past, four orders, Prove and Sample, 368 cuts: every
 one clean, the volume the closed form's to 1e-12 (cone) and 1e-7 (ball, the test's own quadrature). At the contact: cone 2577.958644, ball
-2535.539212. The pin (d917cbe37f) refuses both moves there and builds the cut pinched. Not taken: the PR's opening along a straight contact,
+2535.539212. The pin (d917cbe37f) refuses both moves there and builds the cut pinched. Not taken: the PR's opening along a straight contact (PF8542 has its own),
 which has no sole-link question (two posts over a wedge trough, 234, end `Defect(Build)`), and its exception in `mouth.rs`, which main does not
 need. A net's rims are not opened.
+
+### PF8542 as built (2026-12-25): the same along a straight line
+
+A plane cut that stops at the tip of a triangular hole, or along the end of an oval one, left one edge of four fins, unwarned, where the
+material's two sharp ends are joined elsewhere. `build/cusp/rail.rs` gives each end an edge of its own (`Removal::Opened`, the edge's
+warning). The geometry decides, for every caller: a line that alone holds two parts together (ruling B, PF3057) stays one edge, as two posts
+over a trough. The pin (d917cbe37f) keeps two edges too, coincident and sharing both vertices; four fins is what the contract calls
+`NonManifoldEdge`.
+
+Joined elsewhere is asked of the faces round each end, with every contact taken away: joined across edges of two fins, or bounding one solid
+region as different shells. One region alone does not say it: a cradle cut short keeps its two sides in one region though only the line joins
+them (`trough_touch`). The point contacts of PF8475 ask the same.
+
+A corner's new edge stands off both its sides by `d`, midway between the least that parts the two edges by two zones and the zone; a bent
+wall comes back to where it has turned from the plane by half the zone. An end is never run on past where it was, where a net has no
+surface: short of the tip the new vertex stands off it by what is left, and records it. The edge's record is the proved bound of what it stands off either
+face over its whole length, and it is always written: `scx_mass` closes the strip between the edge and its faces only where there is a
+record. Without it the volume of two posts on a frame was 3.84e-4 short of 938 while the opening stated 5e-9. An upright line does not show it.
+
+What is taken off is enclosed over the whole strip, not read at its ends: each side's discarded end by its first derivative over every span it
+touches, each wall by its partials over the strip, in eight parts across. The strip is measured from where the old use lies on its own face, not
+from the line: the two may stand apart by the zone or a recorded gap. A side that is straight at the line and at the cut and bends between
+them, or a wall that rises between two straight ends, is not opened: the line stays one edge and the warning `LineContactKept` says so. A gap
+search that runs out of work, is stopped or fails is the operation's error, never "no strip" (a limit that ended on the last search gave four
+fins unsaid). An emboss carries what its inner Booleans said to the edges of its result (`op::carried`), so that the warning names the letter's
+own edge.
+
+Tests (`scx-offset` `line_contact`), Prove and Sample, walls stored and as nets: plate 30 x 20 x 5, four triangles and an oval, two orders;
+posts on a frame that joins them far away (two edges) and with the frame cut off (one), laid along y and along (1, 2, 3); troughs of a wedge,
+a cylinder and an oval (one edge). Volumes within the opening's own bound and 1e-8.
+
+A shell or an offset whose walls meet along a line is refused as before, by name (`4711-shell-block-with-hole-clipped-by-notch`):
+`uncontacted` is `manifold` that also reads the opening's warning, named at the edge. A letter raised beside a hole that just meets its side
+builds (rod r 30, hole r 0.5, 5 x 3 raised 1: 14.229732536); it was refused `Unattached`, which stays for one held by the line alone. The pin
+adds 15.174289935 there: it fills the hole (D105, docs/12 `emboss-bridges-an-opening-in-a-wall`).
+
+A rod's touch line half the resolution under a face, made by an intersection, is opened too (`a_mouth_between_leaning_ends_is_bounded_with_them`):
+it was one edge of four fins and the exact volume beside a record of an opened film. The opening has its own record after the film's.
+
+Left as they were: a line that ends inside a wall, as a blind pocket's (PF9030); a letter whose own edges at the line are arcs (PF9037,
+refused); the oval short of the plane, up to 1e-5 (`ThinnerThanResolution`); a move or offset exactly onto a triangle's tip (`LoopsCross`; the
+pin refuses it too); the leaning triangle 9e-6 past, pocket first (`Defect(Build)`), and the square one 1.1e-5 past (`VertexNotManifold`), both
+PF8989.
 
 ### PF8331 as built (12-24): a cube's corner just past a ball's pole
 
@@ -168183,3 +168226,51 @@ where the log's net has stopped at the wall. Three faults, on one family of bodi
   leaves the log's net against the round's end undecided at the corner they share (`SsiRefused`). The volumes are right.
 - sampled: no new site. retries: none. splits: none. slow-downs: one inversion and a few derivatives for each rail end on a net end face; the
   chamfer of 9 on a block 20 wide counts the same instructions as before, within 2 per cent.
+
+## PF9018 as built (2026-12-25): a drill along a flange to its bend leaves each thin end a vertex of its own
+
+- **What was wrong.** A bent plate (1 thick, inner radius 2) less a drill of radius 3 that touches the flange's outer face along a line: the
+  volume was right, the full check found `VertexNotManifold` and nothing was said. The same with drills of 2.5 and 4, plates 1 and 2 thick,
+  and up to the zone past the line. The pin builds one vertex and a doubled edge there and calls the body valid.
+- **Why.** The line ends where the bend begins. `cusp::rail` (PF8542) opens the line; past its end drill and bend cross in two curves. So two thin
+  ends of material meet at that point, each between two faces alone, and one vertex held all four edges. `cusp` read six edges at a contact only.
+- **Now** (`cusp/tip.rs`). A corner of four edge ends, two to each of two thin ends, is opened as the others are: each end gets its own vertex and
+  the result says `Opened`. Read at the contact: the two faces of an end look away from each other with material between, are tangent as nearly as
+  the coincidence tells, and bend apart on the way into the end. One edge of each end runs to the one and the other edge of one opened mouth, a pair of
+  faces that stage 4 opened (`tip::Mouth`), along one of the two, and stands off a wall there. That distance alone says nothing: a use may lag its edge within the
+  zone at a true pinch too (t2 1296M). Where two walls touch at one point alone (a figure of eight, a saddle) there is no mouth and the pinch stays one vertex (PF8581). The plate must be joined elsewhere (`linked`).
+- **How far.** The two vertices stand three zones apart. The build's one vertex may be wide: up to the zone off the line, the curves' ends stand
+  `2 sqrt(2 r off)` apart. A drill short of the plane has each end cut back from where its own curve begins; one through the plane has the
+  ends apart already, and they only get their vertices. What goes lies in a ball about the contact; its area and volume are bounds.
+- **Where only the line holds the two halves** it stays, a line of four faces, as before.
+- **Still open, as before this row.** Such a sole link with the drill through the plane by less than the zone: two parts at one vertex
+  (`VertexNotManifold`). A drill short of the plane by less than the zone: refused at 1e-5 (`ThinnerThanResolution`, or `Defect(Trace)`
+  at radius 4), and at 1e-7 to 5e-6 the check decides radius 3 on the plate above and leaves others undecided (`SsiRefused`, `FacesCross`), or the cut
+  is refused (`SsiPair`).
+- **Tests**, `scx-make/tests/bend_drill.rs`: `a_drill_along_a_flange_to_its_bend_leaves_each_end_its_own_vertex` (three radii, four sheets, 0 to 1e-4
+  through the plane, radius 3 also short of it and under Sample; the volume against quadrature to 4e-6), `a_line_that_alone_holds_the_two_halves_stays`.
+
+## PF9203 as built (2026-12-25): a letter off the middle beside a hole was right; the figure it was held to was not
+
+- **The report.** On a rod of 30 with a hole of radius 0.5 along x at y 2, letters 3 high from y -1.5, -0.5, 0, 0.5 or 1 to 2.5 came out
+  1.6e-3 to 7.4e-3 short raised by 1, and up to 1.5e-3 off sunk by 1, with a vertex at (29.944 to 29.981, 2.5, 10.8), off the wall.
+- **What was wrong is the expected volume.** It took the letter's sides to run along x. A letter is laid on a round wall at its middle's arc
+  length from the sketch, square to the wall there (the module's text; the pin does the same), so one off the middle leans to the hole's
+  axis by `(y0 + y1) / 2 / 30`. Its side then crosses the hole's outermost line at one point, which is the vertex reported, and the
+  hole comes a little out through the side above it. Only the centred letter has its side along the hole.
+- **Shown** by an integral of the laid prism less the hole, made without a kernel. The two expected volumes differ by just the reported errors
+  (1.621e-3, 4.856e-3, 6.320e-3, 7.279e-3 and 7.431e-3 raised). The pin, d917cbe37f, gives the laid volume sunk to 3e-8.
+- **Nothing was cured for it.** Test: scx-plastic `emboss.rs` `a_letter_off_the_middle_beside_a_hole_is_the_one_laid_round_the_wall`, the five
+  letters raised and sunk, beside a hole along x and beside one along the letter's own radius, which does meet the side along a line.
+- **Found where PF9031 and PF8542 met.** With a hole held as a net now run on straight, a raised letter whose side the hole just meets was
+  refused (`Unattached`), and a sunk one said nothing. The edge of the contact was a NURBS curve of degree 1, and `cusp::rail` read only a stored
+  line. That edge is now proved straight by its own first derivative over all of it (`rail::bent`), and is not turned into a line: that
+  would be a promotion (research 112, F2) and the answer would hang on the setting. Tests, in both modes with promotion on and off: scx-offset
+  `line_contact.rs` `a_contact_stored_as_a_net_s_ruling_is_opened_with_promotion_on_and_off`, on the Boolean alone, and
+  `a_hole_that_grazes_a_profile_s_side`, which holds the net to all it asks of the stored hole, raised and sunk.
+- **With promotion off, still open:** sunk under Prove the net-held hole is refused, `SsiPair`: its net and the letter's longer one of the same
+  wall meet in the last cut. PF8542 alone built it, before PF9031 ran the hole on. Raised under Prove the check is undecided there.
+- **Volumes**, 8778 letters and plain Booleans against the integral: each one built has the right volume. Five letters sunk beside a net hole, 1e-5 short of
+  touching at the floor, built right before PF9031 under Prove and are refused since (PF9364).
+- **Apart from the volumes, still open:** ten letters sunk on a skew axis under Sample, 1e-6 past touching at the floor, have edges that overlap
+  (`EdgesOverlap` in the full check) and nothing warns. Those bodies are not sound, whatever their volume. The same on main.

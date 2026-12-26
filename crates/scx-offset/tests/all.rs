@@ -54,6 +54,7 @@ mod holed_block_reblend;
 mod holed_plate;
 mod kept_contact;
 mod left_standing;
+mod line_contact;
 mod loft_tube_offset;
 mod mid_surface;
 mod moved_face_extend;

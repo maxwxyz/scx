@@ -2181,20 +2181,20 @@ fn selected(
     // ([`crate::rejoin`] reads some again). With no such edge it is recorded alone.
     // perf: a pass over the kept faces and the edges for each neck.
     let reach = ops.a.resolution().zone().mm();
+    let pieces = |side: Side, of: FaceId| -> BTreeSet<FaceId> {
+        let own = kept.iter().filter(|(_, k)| (k.side, k.of) == (side, of));
+        let taken = absorbed.iter().filter(|(_, x)| (x.1, x.2) == (side, of));
+        (own.map(|(&f, _)| f))
+            .chain(taken.map(|(_, x)| x.0))
+            .map(|mut f| {
+                while let Some(&g) = collapsed.get(&f) {
+                    f = g;
+                }
+                f
+            })
+            .collect()
+    };
     for (r, line, [fa, fb]) in necks {
-        let pieces = |side: Side, of: FaceId| -> BTreeSet<FaceId> {
-            let own = kept.iter().filter(|(_, k)| (k.side, k.of) == (side, of));
-            let taken = absorbed.iter().filter(|(_, x)| (x.1, x.2) == (side, of));
-            (own.map(|(&f, _)| f))
-                .chain(taken.map(|(_, x)| x.0))
-                .map(|mut f| {
-                    while let Some(&g) = collapsed.get(&f) {
-                        f = g;
-                    }
-                    f
-                })
-                .collect()
-        };
         let sides = [pieces(Side::A, fa), pieces(Side::B, fb)];
         let along: Vec<EdgeId> = m
             .draft
@@ -2214,12 +2214,17 @@ fn selected(
     // PF8475: two thin ends of the material left meeting at one point are each taken back to a
     // vertex of their own. All face and edge joins are final here.
     if !cellular && crate::mouth::Pinch::of(rule).is_some_and(|p| !p.unites()) {
+        let mouths: Vec<_> = (ff.opened.iter())
+            .map(|&[a, b]| [pieces(Side::A, a), pieces(Side::B, b)])
+            .collect();
         cusp::open(
             &mut m.draft,
             &kept,
+            &mouths,
             &m.ends_raised,
             reach,
             &mut warnings,
+            budget,
             stop,
         )?;
     }

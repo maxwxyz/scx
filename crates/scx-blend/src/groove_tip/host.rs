@@ -94,10 +94,10 @@
 //! bisector; on one allowance.
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report, Warning, settle};
+use scx_brep::op::{Cx, Done, Report, Warning, carried, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceSide, Operand, Origin,
-    RegionId, Tracked, UseGeom, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, RegionId, UseGeom,
+    VertexId,
 };
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
@@ -1768,52 +1768,6 @@ fn held(made: &MadeFace) -> bool {
         .is_some_and(|b| matches!(b.size(), Size::Setbacks(_) | Size::Chords(_)))
 }
 
-/// `warnings` of one part, on what each one's entity became in the union with `changes`: the
-/// union's operand 0 (`None`), or the operand given, `out` its result. One on a face, an edge or a
-/// vertex that did not reach the result is dropped with it; one on a region or a shell the
-/// result does not have under that id is the whole body's, on the outside region.
-pub(crate) fn carried(
-    warnings: &[Warning],
-    from: Option<Operand>,
-    changes: &Changes,
-    out: &Brep,
-) -> Vec<Warning> {
-    fn became<I: Tracked>(k: &EntityChanges<I>, id: I, from: Option<Operand>) -> Vec<Entity> {
-        let Some(from) = from else {
-            return k.kept(id).into_iter().map(Into::into).collect();
-        };
-        let origin = Origin::Operand(from, id.into());
-        let made = k.created.iter().filter(|(_, o)| o.contains(origin));
-        let took = k.merged.iter().filter(|m| m.taken.contains(&origin));
-        let on = |c: &&scx_brep::Coincidence<I>| c.operand == from && c.entity == id;
-        let mut out: Vec<Entity> = made
-            .map(|(y, _)| (*y).into())
-            .chain(took.map(|m| m.survivor.into()))
-            .chain(k.coincident.iter().filter(on).map(|c| c.onto.into()))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-    warnings
-        .iter()
-        .flat_map(|w| {
-            let to = match w.entity {
-                Entity::Face(f) => became(&changes.faces, f, from),
-                Entity::Edge(e) => became(&changes.edges, e, from),
-                Entity::Vertex(v) => became(&changes.vertices, v, from),
-                Entity::Region(r) if from.is_none() && out.region(r).is_some() => vec![w.entity],
-                Entity::Shell(s) if from.is_none() && out.shell(s).is_some() => vec![w.entity],
-                Entity::Region(_) | Entity::Shell(_) => vec![Entity::Region(RegionId::OUTSIDE)],
-            };
-            to.into_iter().map(|entity| Warning {
-                entity,
-                kind: w.kind,
-            })
-        })
-        .collect()
-}
-
 /// The solid of `body` that `host` bounds, by itself, its ids and its voids kept; `None` where it is
 /// the only one. The walls' cuts are made on it, so that they meet no other solid of the body.
 ///
@@ -2002,6 +1956,7 @@ mod tests {
     use scx_surface::Torus;
 
     use super::*;
+    use scx_brep::RegionId;
 
     /// A warning on the whole body reaches the result of the step after it: on the same region or
     /// shell where the result still has it, else on the outside region.
