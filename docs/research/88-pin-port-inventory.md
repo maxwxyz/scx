@@ -167375,3 +167375,28 @@ bits as before for every input, so no result changes.
   files read 2% to 13% cheaper; the twisted loft with its rounds, checked, 1,578G to 1,454G. On plain boxes and cylinders within 2% either way.
 - slow-downs: a product whose factor has an end at 0 or within 1e-300 of it pays about 16 instructions for the guard (79 to 95). On nets and read files 9% to 25% of the products do, on plain boxes up to half. `// perf:` in the code.
 - Tests: the author's over the cutoffs and special values, and `direct_products_hold_the_exact_ones` (random, reversed, points, ties, against integers). scx-num's unit tests run on aarch64 and wasm32 too.
+
+### PF9335 as built (12-25)
+
+**One pair's crossing check reads a net edge's directions and a net face's height graph at a corner once, not again for the same question** (outside PR #563, voki6). The bands, the corner's ball and its two holes ask the same reads about one vertex: rounds on a tilted lid over
+rounded uprights spend much of their check there.
+
+- Kept (`scx-check` `cross/corner.rs` `KeptCorners`), for one pair of faces of one body, the last one only: the directions per edge, vertex and end, for the ball's centre and radius bit for bit; the graph per face and vertex, for the same net by
+  allocation (held, so no other net can take its place while it is kept), box, foot, reach, allowance, centre and frame bit for bit. A read that fails is never kept. A surface charted afresh is not kept at all.
+- What the two reads take, function by function, is in the key or fixed by it: `run` and `leaving` read the edge, its end, the body's loops and the ball; `graph_over` and its cells read the net, the face's own trim (by the face), the box, the foot, the reach, the
+  allowance and the frame. Neither takes a budget or a stop, records a debt or a warning, or writes a counter. Each band, ball and hole decides on its own and charges as before.
+- **Compared:** a build that reads every hit again and compares the bits ran the whole suite (30,818 tests, 868 difftest rows, the lab's points) and the Sample rows of the pin tests: none differs.
+- **Cost** (the Full check alone, instructions:u, release; the reports are the same to the last character, units too):
+  | body | mode | before | after | |
+  |---|---|---|---|---|
+  | block 20, four uprights at 5, rim 2, lid up 1 in 16 | Sample | 4.453e9 | 3.607e9 | -19.0% |
+  | the same | Prove | 8.094e9 | 6.746e9 | -16.7% |
+  | the same, one upright | Sample | 1.190e9 | 1.034e9 | -13.1% |
+  | plate 200 with 64 holes, one upright, rim 2, lid tilted | Sample | 1.562e9 | 1.254e9 | -19.7% |
+  | the same | Prove | 2.545e9 | 2.092e9 | -17.8% |
+  | four uprights, lid level | Sample | 3.242e7 | 3.243e7 | +0.02% |
+  | plain block 20 | Sample | 3.300e6 | 3.304e6 | +0.1% |
+- Memory: at most one entry an edge end and one a face and vertex of the pair, about 260 bytes a graph and 48 a piece of an edge; gone with the pair.
+- Tests: `trim_strip_tests` `a_kept_answer_is_read_only_under_its_whole_key` (a wrong answer kept, each of the key's 20 numbers and the net changed in turn; with the frame left out of the key it fails) and
+  `kept_directions_are_read_only_under_their_whole_ball`, beside the author's two.
+- pin: not asked, it is a saving inside our own check. sampled: none. retries: none. slow-downs: the plain block's 0.1%.
