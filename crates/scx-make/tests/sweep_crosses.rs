@@ -126,7 +126,7 @@ fn swept(section: &Region, pieces: &[Piece], placed: &Placed) -> Result<Brep, Ma
     let at = match pieces[0] {
         Piece::Line { from, .. } => from,
         Piece::Arc { start, .. } => start,
-        _ => panic!("a line or an arc"),
+        Piece::Helix { .. } => panic!("a line or an arc"),
     };
     let along = pieces[0].tangents().unwrap().0.as_vec();
     let plane = Frame::new(at, along, placed.axes[2]).unwrap();
@@ -292,7 +292,7 @@ fn legs_that_overlap_between_close_corners_are_united() {
     let v = measured(&swept(&disc, &returns, placed).unwrap());
     let half = 0.5 * d;
     let high = 2.0 * (1.0 - half * half).sqrt();
-    let lens = 2.0 * half.acos() - half * high;
+    let lens = 2.0 * fmath::acos(half) - half * high;
     let (whole, wedge) = (PI * (40.0 + d), 0.05 * 0.1 * high);
     assert!(
         v > whole - 19.05 * lens - 1e-6 && v < whole - 19.0 * lens + wedge,
