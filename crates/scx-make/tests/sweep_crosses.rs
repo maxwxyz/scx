@@ -182,19 +182,28 @@ fn measured(b: &Brep) -> f64 {
     .value
 }
 
-/// The sweep builds under both proof modes, the full check finds nothing, and the volume is `want`
-/// to one part in 1e8.
-fn assert_builds(section: &Region, pieces: &[Piece], placed: &Placed, want: f64, what: &str) {
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let what = format!("{what}, {proofs:?}");
+/// The volumes the sweep builds under the two proof modes, the full check finding nothing under
+/// either.
+fn volumes(section: &Region, pieces: &[Piece], placed: &Placed, what: &str) -> [f64; 2] {
+    [Proofs::Sample, Proofs::Prove].map(|proofs| {
         let b = made(section, pieces, placed, proofs)
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e:?}"))
             .body;
         let found = under(proofs, |cx| {
             scx_check::check(&b, cx, scx_check::Scope::Full).unwrap()
         });
-        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-        let v = measured(&b);
+        assert!(
+            found.list.is_empty(),
+            "{what}, {proofs:?}: {:?}",
+            found.list
+        );
+        measured(&b)
+    })
+}
+
+/// The sweep builds clean ([`volumes`]), its volume `want` to one part in 1e8.
+fn assert_builds(section: &Region, pieces: &[Piece], placed: &Placed, want: f64, what: &str) {
+    for v in volumes(section, pieces, placed, what) {
         assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
     }
 }
@@ -415,15 +424,16 @@ fn legs_that_overlap_between_close_corners_are_united() {
         placed,
     );
     assert_builds(&square, &returns, placed, 21.0 * (2.0 + d) * 2.0, "square");
-    let v = measured(&swept(&disc, &returns, placed).unwrap());
     let half = 0.5 * d;
     let high = 2.0 * (1.0 - half * half).sqrt();
     let lens = 2.0 * fmath::acos(half) - half * high;
     let (whole, wedge) = (PI * (40.0 + d), 0.05 * 0.1 * high);
-    assert!(
-        v > whole - 19.05 * lens - 1e-6 && v < whole - 19.0 * lens + wedge,
-        "{v}, the lens {lens}"
-    );
+    for v in volumes(&disc, &returns, placed, "disc") {
+        assert!(
+            v > whole - 19.05 * lens - 1e-6 && v < whole - 19.0 * lens + wedge,
+            "{v}, the lens {lens}"
+        );
+    }
 }
 
 /// Two legs that cross only seen from above build: the last leg passes over the first, their
@@ -659,16 +669,13 @@ fn a_spring_of_short_legs_builds_when_its_turns_meet() {
         PI * 72.0 * leg(2.05),
         "2.05 a turn",
     );
-    let body = swept(&disc, &spring(1.9), placed).unwrap();
-    let found = under(Proofs::Sample, |cx| {
-        scx_check::check(&body, cx, scx_check::Scope::Full).unwrap()
-    });
-    assert!(found.list.is_empty(), "{:?}", found.list);
     let half = 0.5 * 1.9 * chord / leg(1.9);
     let lens = 2.0 * fmath::acos(half) - 2.0 * half * (1.0 - half * half).sqrt();
     let share = 36.0 * leg(1.9) * lens;
-    let (v, want) = (measured(&body), PI * 72.0 * leg(1.9) - share);
-    assert!((v - want).abs() <= 1e-3 * share, "{v} for {want}");
+    let want = PI * 72.0 * leg(1.9) - share;
+    for v in volumes(&disc, &spring(1.9), placed, "1.9 a turn") {
+        assert!((v - want).abs() <= 1e-3 * share, "{v} for {want}");
+    }
 }
 
 /// A bend as tight as its section allows, drawn as legs of ten degrees at radius 1.1, and a
