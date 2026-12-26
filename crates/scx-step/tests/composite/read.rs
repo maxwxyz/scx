@@ -74,6 +74,48 @@ fn what_a_table_has_of_its_plies_is_no_attribute() {
     assert_eq!(read.left_out, []);
 }
 
+/// A measure a ply states beside its thickness or its share, under a name of its own, is in no
+/// table and in no list of what is not read there: it is an attribute of the ply, also where another
+/// ply has its thickness by the same representation.
+#[test]
+fn a_measure_a_table_passes_over_is_an_attribute() {
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let f = &mut p.file;
+    let one = |f: &mut File, item: &str| {
+        let item = f.add(format!("MEASURE_REPRESENTATION_ITEM({item})"));
+        (item, f.add(format!("REPRESENTATION('',(#{item}),#4)")))
+    };
+    let (allowance, rep) = one(f, "'stock allowance',LENGTH_MEASURE(2.),#1");
+    f.property("stock", p.plies[0], rep);
+    let (shared, rep) = one(f, "'',LENGTH_MEASURE(0.125),#1");
+    f.property("ply thickness", p.plies[1], rep);
+    f.property("nap", p.plies[0], rep);
+    let share = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+    let part = f.definition("PRODUCT_DEFINITION", "0", "", p.formation);
+    f.uses(share, part);
+    let unit = f.add("(NAMED_UNIT(#11)RATIO_UNIT())");
+    let (percent, rep) = one(f, &format!("'percent',RATIO_MEASURE(0.5),#{unit}"));
+    f.property("share", part, rep);
+    let (volume, rep) = one(f, &format!("'fibre volume',RATIO_MEASURE(0.6),#{unit}"));
+    f.property("fibre", part, rep);
+
+    let c = f.composites();
+    assert_eq!(c.unread, []);
+    let ply = |d: u64| c.plies.iter().find(|p| p.definition == d).unwrap();
+    assert_eq!(ply(p.plies[0]).thickness, Some(0.125));
+    assert_eq!(ply(p.plies[1]).thickness, Some(0.125));
+    assert_eq!(ply(part).percentage, Some(0.5));
+    let read = attributes::read(&f.exchange(), &Limits::default());
+    assert_eq!(read.left_out, []);
+    let found: Vec<_> = read.attributes.iter().map(|a| (a.item, &*a.name)).collect();
+    for passed in [(allowance, "stock"), (shared, "nap"), (volume, "fibre")] {
+        assert!(found.contains(&passed), "{passed:?} of {found:?}");
+    }
+    // What a table alone has is still given once.
+    assert!(!found.iter().any(|a| a.0 == percent), "{found:?}");
+    assert!(!found.iter().any(|a| a.1 == "thickness"), "{found:?}");
+}
+
 #[test]
 fn four_plies_are_read_in_order() {
     let p = plate("PLY_LAMINATE", &FOUR, 0.0);

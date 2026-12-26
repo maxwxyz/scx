@@ -16464,6 +16464,8 @@ an import.
   its target keeps stays an attribute. Aspects may share one long list of solids, so
   `material::read` takes up to four items for each entity of the file from these lists; a material
   past that is given as an attribute instead.
+- **A measure of a ply** is left to `composite::read` where a table has it or it is said there as not
+  read. One the table passes over, a `stock allowance` beside the thickness, is an attribute.
 - **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
   and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
   context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
