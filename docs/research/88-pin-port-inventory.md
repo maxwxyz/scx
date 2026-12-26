@@ -168296,3 +168296,78 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 - Tests: `zero_speed_spine::a_still_ended_arc_rounds_at_every_size`, ten radii that main refuses at one end or the other, two of them by the stall, against the closed form.
 - Still owed on this row: a march's knot beside the end of an edge that does not stand still, where the wall's formula changes.
 - sampled: none. retries: none. slow-downs: none by design; not measured.
+## PF8995 as built (2026-12-25): a marched rib's spans are read between their nets' knots
+
+- Was: `rib_march::Pair::span` read a cubic span at three places. A wall straight but for a bow of 4e-8 over the first
+  2.5e-7 of a cut 1e-5 long, marched from the straight end at 1e-9 to 5e-9, gave the chord, 4e-8 off, with no refusal. The
+  same at the default tolerance: a bow 1e-3 high between knots at 0.61 and 0.62 of a cut 1 mm long.
+- Built: a span its three readings hold is read again on each piece between the knots its pcurves cross (a procedural
+  surface's exact net's, a repeating net's seam and knots in every period), at five places a piece, taken as the quartic
+  through them (`knots_on`, `lines_within`, `piece_largest`). A close's chord is read between the knots too (`close_in`). One rule for every
+  span; a span that crosses no knot costs one search of the knots more. A step that does not hold is halved, as before.
+- A piece narrower than `2^-36` of the largest parameter on the span has no place to read that is surely inside it (review
+  1303G: a bow 1e-3 high between 0.625 and the next `f64`). It counts by twice the most its Bezier points let it move
+  (`moved_over`, in enclosures, with the points' own errors: review 1305G), so it is taken where it lies still and declined
+  where it bows, where rounding hides which, and where a net with weights is read past its knots. A net's lines come from `knot_lines` where
+  it repeats; more than 256 on one span, or a range whose copies cannot be told, declines the span before any reading.
+- What stays sampled: a wider piece is read at five places, so one whose difference along the span is of a higher degree than
+  four can hide a part of it from them.
+- The pin passes over the same bows (docs/12 `surface-march-passes-over-a-short-bow`).
+- Tests: `a_step_does_not_pass_over_a_bow_between_two_knots` (six cuts, both ways along, 4000 places on each against the profile),
+  `a_pieces_largest_difference_is_read_with_its_ends`, `a_nets_pieces_meet_at_its_inner_knots`,
+  `a_piece_no_reading_gets_inside_counts_by_its_points`, `a_weighted_piece_moves_no_further_than_its_bound`,
+  `a_repeating_nets_lines_are_told_up_to_a_limit`.
+- No body through the public operations shows it. A round ending on a wall with one bump takes the certified cut, not the
+  march; two rounds that meet beside such a bump gave the same volumes under Sample with and without the change, eight
+  bumps, and Prove refuses all eight either way.
+- Cost, whole test files in instructions, with PF9032's first form on top: eight that march or round nets moved by 0.02 % at most
+  (before the narrow pieces and the limits were added).
+- sampled: no new site. retries: none. splits: none.
+
+## PF9032 as built (2026-12-26): a march closes on a tangent end only where its own branch leads
+
+- Was: a march from an end over 1e-3 rad closed on any far end under it by a chord within the tolerance of both surfaces. At
+  so small an angle a chord to another branch is that too: on `z = 0.02 x y` over `z = 0`, from `(0, 0.1)` to `(1e-4, 0)` on
+  the other line, 5e-5 off either branch, ten tolerances.
+- Built: before a close is taken the cut is followed on (`Pair::leads_to`, `Pair::runs_into`), by steps of half the way left
+  along its own tangent as it bends (the tangent alone lands midway between two branches `y = x^2` and `y = -x^2`, and took
+  them in turn on `two_pillars`). It must pass within the tolerance of the end. Where it does not the march steps on, as where a chord
+  does not hold, and declines if no close does. No second start.
+- What the cut may be asked for is fixed before the march, each with its reason:
+  - a standoff: the surfaces may stand apart at the end by up to the tolerance (`hair_off_end`), which at a small angle moves
+    the cut far off it. The cut followed is the one with the end surface moved by that distance, the same vector from the
+    first place on. It has the end on it, and each point of it is within that distance of both surfaces. The move takes it off the
+    march's cut by about the distance over the angle there, and by no more may it pass the end (`sphere_pole_named`: 6e-5, for
+    9.7e-7 apart at 4e-3 rad). An estimate, no bound: the angle changes along the cut. Two branches nearer than that are not
+    told apart.
+  - contact of the third order and up (`two_pillars`, `g2_turn_mitre`): the surfaces stop resolving a direction early, the
+    cut closing in as a power of the way left. How far its tangents pass the end falls by about one ratio over the last three
+    places (taken as a half at most), and what that falls to must be within the tolerance. An estimate too: the three
+    places do not show the law, and what the cut does past them inside one polynomial piece of the nets is not known. It is
+    not made across a knot (review 1310S: a sheet with a strip that cuts nothing was joined over the strip; a cut that runs
+    along a knot line, as a mitre of two nets does, off it by its rounding, does not cross it), and where the
+    distances do not fall one way (they swing by rounding at a hundred times the size, `mitre_at_scale`) no limit is taken: all
+    three must be within the tolerance as they stand.
+  - a fin no deeper than half the accuracy that the run-on takes off (row PF4046): the cut comes back to the rail line past
+    the end. `plan::run_on_fin` gives the fin, `geom.rs` hands it on (`between_past_fin`), and the cut must come to the rail
+    line along the fin, or to the end. A net's round lands its fit over the kink's slope past the fin (3e-5 on a G2 round at a
+    kink of 1e-5), so the far end alone lost right bodies there. An estimate, at the slope the fin starts with; the fin may
+    also stop at the span read, before the cut is back.
+- A step across a net's knots must find the cut on each piece between them, at its middle, and at each line, its feet on the
+  piece meant: a strip narrower than the step, or one raised row (review 1313F), is not passed over. These are samples: a cut
+  found on each side of a line does not certify that it runs on across it, and where the net jumps there (a repeating net's cut) the
+  size of the jump is not asked on a step. In the last stretch, where the end is foretold, any counted line is a no.
+- A knot line counts for nothing only where it is the one line met along its axis and the run stands off it, by the most the
+  surface moves along that axis over the pieces met (enclosed), by no more than a place is found to (a hundredth of the tolerance)
+  at both ends, or a ten thousandth at the end itself. The step a net that repeats takes at its cut is added (`cut_gap`; review
+  1314P), and a run that comes to stand on such a cut takes it too. That bound is over the other parameter's domain: past an open end
+  of it the cut always counts, unless the end rows are equal to the bit (review 1316N). The pieces read and the places asked at lines are the march's
+  work: charged to its budget, its stop polled.
+- Tests (`rib_march`): `a_close_does_not_join_two_branches` (a crossing on another line, and a touch on two others,
+  `z = 200 x (x - 1e-4) y`; both ways along), `a_close_joins_its_own_branch`,
+  `a_close_over_a_standoff_asks_the_cut_without_it`, `a_close_over_a_fin_comes_ashore_along_it`,
+  `a_close_is_not_foretold_across_a_knot`, `a_run_along_a_knot_line_does_not_cross_it`,
+  `a_close_does_not_step_over_one_raised_row`, `a_run_over_lines_counts_them_where_its_ends_stand_still`,
+  `a_run_over_a_cut_that_steps_crosses_it`, `the_pieces_a_run_is_read_over_are_charged`, `a_close_does_not_step_over_a_strip_the_cut_ends_at`; `kinked_wall_past_arc::a_curvature_continuous_round_runs_on_over_the_least_fins`.
+- The pin joins two branches too (docs/12 `surface-march-joins-two-branches`).
+- sampled: no new site; the rib stays owed what it was. retries: none. splits: none.
