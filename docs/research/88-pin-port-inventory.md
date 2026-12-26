@@ -168192,3 +168192,31 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
+
+### PF9590 as built (12-26): every acid test has a point `final`
+
+Each acid case has one point named `final`: the whole published test, every stage at its published values, both bodies where the test makes two. It stands first in its file, and its note begins "The full acid test, all N stages." with the volume derived without a kernel.
+
+- Four script functions were missing, each through scx's own operations: `mirrored`, `moved` and `scaled` (a placed copy), `screw` (a profile swept along a screw, for test 3's thread), and `bodies([...])`, which holds bodies side by side and joins nothing. A
+  body of `bodies` is checked by itself; the solids are counted, so one lost or added is said.
+- What the finals add to what the lab had: test 1 the bores, the cut into two bodies and the move; test 2 the mirror image joined; test 3 the thread; tests 4 and 6 both bodies in one point; tests 8 and 9 their last stages; test 10 the move by a million.
+- **What they give** (Sample, solidcore 0b976da3bc, volumes in mm3):
+
+| test | derived | scx | solidcore |
+|---|---|---|---|
+| 1 | 4343.759 +- 0.3 | 4343.710317 | 4343.710317 |
+| 2 | 47982.191 | 47982.191173 | 47982.191992 |
+| 3 | 22421 +- 1 | refused at stage 6, the shell (PF9743) | refused there too |
+| 4 | 48737.527 | 48737.526586, three solids for two (PF7694) | 48737.526592, the pair's three not joined |
+| 5 | 591.735 | refused at stage 4, the chamfer of 2e-5 (PF7695) | refused there too |
+| 6 | 523599634.233 | 523599634.233 | 523599634.233 |
+| 7 | 288338.055 +- 0.55 | 288338.050208 | 288338.050208 |
+| 8 | 323837.416 | 323837.416030, 907 faces | 323837.416030, 1003 faces |
+| 9 | 20897.399 +- 2 | 20896.481893, 76 faces | 20896.480250, 78 faces |
+| 10 | 153772.111 +- 0.02 | 153772.110999 | 153772.110999 |
+
+- Test 3's cause is the thread: the groove grown by the wall of 1.2 is wider than the pitch of 1. Without the notch the shell is refused too, without the thread scx builds it.
+- Tests 8 and 9 take minutes, nearly all of it the Full check, so they are marked `runs full`.
+- Test 7's point was there under the name `rounds_pocket`.
+- Test 10's `joined` is gone: the final checks the union before it moves it. Tests 1, 2 and 6 keep the points their finals pass through (`boss_notch_rounds`, `round_bosses_draft_vented`, `ball`, `ring`): the comparison with solidcore allows a share of the whole area, so a small body or an inner wall is only held closely by itself.
+- Tests: scx-lab `moved`, three; `step_round_trip` reads the finals of tests 6 and 10, and test 6's ball by itself.
