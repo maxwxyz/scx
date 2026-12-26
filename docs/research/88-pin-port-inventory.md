@@ -168966,3 +168966,21 @@ finding, and Prove refused it, its sign undecided. Up to 100 mm it was refused a
 - A ball round split into two faces of one sphere is not put together: refused by name, where the stack ran out before.
 - Tests: `adjacent_spheres_are_not_each_others_rounds`, `spheres_beside_spheres_and_a_round_are_each_answered` (three balls, and a cap of two spheres beside a rim round, which is still found). Both abort without the change.
 - sampled: none. retries: none. slow-downs: none.
+
+### PF9356 as built (12-25, outside PR #564 by voki6)
+
+**`scx_local::blend::smooth_run` lists the rounds a caller selects together along a smooth rim.** Nothing in the kernel asks it: a new radius
+on one round still changes that round only (D133, D161), and the application passes all of them where Tangent Chain is on.
+
+- One rule with Tangent Chain. The run goes on across the edge between two rounds of one radius where their rails carry on into one another by less than the
+  caller's angle at both ends of it, read by `scx_bodyq::turn_at` as `tangent_edge_chain` reads the edges. The test runs both on sides that
+  meet at 0.01 to 10 degrees, also slanted, on NURBS copies and with the copy rounded itself: the rounds of the edges the chain picks are the run.
+- As submitted it asked whether the two walls are tangent to 1e-8, on a flat rim with two supports a round and one stored radius. That stopped at a joint
+  of a hundredth of a degree the chain goes across, at a round stored in two pieces, and on every NURBS copy, each without saying so.
+- Every end is named: a mitre with its angle, another radius, no one radius, a ball, a face that is no fillet. A join that can't be told gives
+  `TangencyUndecided`, never a shorter run: so does a rail that is there but has no direction at the joint, unless the other end turns too far
+  already. A rim with one corner is one run whose corner is an end twice, once from each side. Radii are compared from round to round. A run with rounds read at samples carries `Owed::FilletRibs`, as `identify` does.
+- Limit, `identify`'s and the pin's: a net is a round only where it ends at its rails, within ten zones. One that runs past them is no fillet; as a
+  neighbour it is an end named so (`NoRails`).
+- pin: no such question; its application walks edges only.
+- Tests: scx-blend `identify`, the `smooth_run` ones.
