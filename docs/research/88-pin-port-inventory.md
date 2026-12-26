@@ -166127,6 +166127,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
     run on the curves they ran on and every piece of them that is new is shown clear of the other edge (two lines need no showing), or where the old two are shown to touch,
     the allowances taken from the zone; and in both only where the stretch the new two share is no longer. The same spline alone is not enough: another piece of it
     may bow the other way between the same two ends (review 1320F).
+    An end found again off by rounding is no new piece: every coordinate of the piece within the rounding of that coordinate at the old end, and within a
+    thousandth of the zone. The size of the whole edge is not asked: a line that ends `2^32` away had 1.5e-5 excused at z 5 (review 1322A).
     A touch the input had that a move makes longer is refused; before, it was built.
   - Before that is asked, the two edges of the result are shown `clear` where they can be: hulls apart by more than the zone and the rounding (`Curve::proved_apart`),
     and so their ends. The allowance above has no side, so a curve bowed away from the pocket read as near it, and seven moves that left the gap alone were

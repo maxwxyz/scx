@@ -226,9 +226,24 @@ fn piece_clear(
     }
 }
 
+/// Whether the piece `over` of `curve` is no more than its old end `end`, found again: in each coordinate all of the
+/// piece stands off `end` by no more than the rounding of that coordinate there, and by no more than a thousandth of
+/// `zone`, which that rounding passes some kilometres out. Neither the rest of the edge nor the other coordinates count: a
+/// line that ends far away has no more rounding at its near end.
+fn found_again(curve: &Curve, over: Extent1d, end: Point3, zone: f64) -> bool {
+    let on = curve.enclose_over(over.min(), over.max());
+    [(on.x, end.x), (on.y, end.y), (on.z, end.z)]
+        .into_iter()
+        .all(|(on, at)| {
+            // a coordinate at nothing, no larger than the zone, has the zone's
+            let near = rounding_of_copies(at.abs().max(zone)).mm().min(1e-3 * zone);
+            on.hi - at <= near && at - on.lo <= near
+        })
+}
+
 /// Whether the edges `now` of `made` run on the curves the edges `was` of `body` ran on, and come near one another only
-/// where those did: two lines, wherever they end; otherwise each piece of either curve that its edge did not have is
-/// shown clear of the other edge ([`piece_clear`]). What is left is a piece of the one against a piece of the other that
+/// where those did: two lines, wherever they end; otherwise each piece of either curve that its edge did not have, but for
+/// an end [`found_again`], is shown clear of the other edge ([`piece_clear`]). What is left is a piece of the one against a piece of the other that
 /// `body` had both. Another piece of the same spline may run elsewhere over the same stretch of the line between its ends.
 fn run_on(
     body: &Brep,
@@ -262,18 +277,8 @@ fn run_on(
         let before = Extent1d::new(y.min(), y.max().min(x.min()));
         let after = Extent1d::new(y.min().max(x.max()), y.max());
         for (piece, end) in [(before, x.min()), (after, x.max())] {
-            // an end found again is off by rounding: a piece no longer than that is the old end
-            let near = rounding_of_copies(new.size()).mm();
-            let rounded = |p: Extent1d| {
-                let end = b.point(end);
-                let hull = b.hull_points(p.min(), p.max());
-                hull.is_some_and(|(on, by)| on.iter().all(|q| q.distance(end) + 2. * by <= near))
-            };
-            fresh.extend(
-                piece
-                    .filter(|p| p.min() < p.max() && !rounded(*p))
-                    .map(|p| (i, p)),
-            );
+            let new = |p: &Extent1d| p.min() < p.max() && !found_again(b, *p, b.point(end), zone);
+            fresh.extend(piece.filter(new).map(|p| (i, p)));
         }
     }
     if lines {
@@ -435,9 +440,9 @@ mod tests {
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
-    use scx_brep::{Document, UseGeom};
-    use scx_check::Scope;
-    use scx_curve::{Curve2, Line2};
+    use scx_brep::{Document, UseGeom, compound};
+    use scx_check::{Finding, Scope};
+    use scx_curve::{Curve2, Line, Line2};
     use scx_num::frame::Frame;
     use scx_num::math::Affine;
     use scx_num::vector3d::Vec3;
@@ -543,6 +548,8 @@ mod tests {
             d.transform(&turn, &doc).unwrap();
             let f = scx_check::check(&d.finish(&doc).unwrap().0, cx, Scope::Full).unwrap();
             assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+            let touch = |f: &Finding| matches!(f, Finding::ShellsTouch { .. });
+            assert!(f.list.iter().all(touch), "{:?}", f.list);
             !f.list.is_empty()
         };
         for (d, first, last) in [(6e-6, [0., 1.], [2., 3.]), (-6e-6, [2., 3.], [0., 1.])] {
@@ -568,5 +575,88 @@ mod tests {
                 assert!(kept((t, 9.5), (&put(t, id, curve, on), 9.5)));
             }
         }
+    }
+
+    /// A line that grows by nearly a zone towards a spline beside it is a longer edge, however far away its other end is:
+    /// the rounding of that end is none of the near one's. The spline is nearest to the line just below its old end. An
+    /// end found again off by rounding is the old one, at either height (review 1322A).
+    #[test]
+    fn a_far_end_lends_the_near_one_no_rounding() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut made = |lo: [f64; 3], hi: [f64; 3]| {
+            let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+            let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm);
+            scx_make::block(&at, size, cx).unwrap().body
+        };
+        let x = 7. - 14e-6;
+        let on = [
+            [x, 4., 4.],
+            [x, 4., 5. - 11e-6],
+            [7. - 7e-6, 4., 5. - 8.5e-6],
+            [x, 4., 5. - 6e-6],
+            [x, 4., 5.7],
+        ];
+        let [a, b, c, d, e] = on.map(|p| p[2]);
+        let knots = KnotVector::new(1, vec![a, a, b, c, d, e, e]).unwrap();
+        let bent = NurbsCurve::new(knots, on.to_vec(), None).unwrap();
+        let bent = Curve::Nurbs(std::sync::Arc::new(bent));
+        let beside = made([4.; 3], [x, 8., 5.7]);
+        let beside = put(
+            &beside,
+            edge_at(&beside, Point3::new(x, 4., 4.85)),
+            &bent,
+            [a, e],
+        );
+        let line = Curve::Line(Line::new(Point3::new(7., 4., 0.), Vec3::Z).unwrap());
+        let stop = Stop::new();
+        for top in [9., 4_294_967_296.] {
+            let upright = Point3::new(7., 4., 0.5 * (5. + top));
+            let mut from = |z: f64| {
+                let b = made([7., 4., z], [11., 8., top]);
+                let b = put(&b, edge_at(&b, upright), &line, [z, top]);
+                compound(&[&beside, &b], &doc).unwrap().0
+            };
+            let [old, long, again] = [5., 5. - 9.5e-6, 5_f64.next_down()].map(&mut from);
+            let zone = old.resolution().zone().mm();
+            let pair = |b: &Brep| {
+                [Point3::new(x, 4., 4.85), upright]
+                    .map(|p| straight(b, edge_at(b, p), zone).unwrap())
+            };
+            let [p, q] = pair(&old);
+            // apart by sqrt(7^2 + 8.5^2) millionths of a mm, which the check's reach passes at the far end's height
+            assert_eq!(clear(&old, &p, &q, zone, &stop).unwrap(), top < 10.);
+            for (now, same) in [(&old, true), (&again, true), (&long, false)] {
+                let [s, r] = pair(now);
+                assert!(held_twice(now, &s, &r, zone, reach(&s, &r, zone)));
+                assert!(same || !clear(now, &s, &r, zone, &stop).unwrap());
+                let ask = |was: [&Straight; 2], now_: [&Straight; 2]| {
+                    [
+                        run_on(&old, was, now, now_, zone, &stop).unwrap(),
+                        was_there(&old, was, now, now_, zone, &stop).unwrap(),
+                    ]
+                };
+                assert_eq!(ask([&p, &q], [&s, &r]), [same; 2], "{top}");
+                assert_eq!(ask([&q, &p], [&r, &s]), [same; 2], "{top}");
+            }
+        }
+    }
+
+    /// Each coordinate of an end is held to its own rounding, and none to more than a thousandth of the zone.
+    #[test]
+    fn an_end_is_found_again_only_to_the_rounding_of_each_coordinate() {
+        let far = 4_294_967_296.;
+        let zone = 1e-5;
+        let up = |x: f64, z: f64, by: f64| {
+            let line = Curve::Line(Line::new(Point3::new(x, 0., 0.), Vec3::Z).unwrap());
+            let over = Extent1d::new(z - by, z).unwrap();
+            found_again(&line, over, line.point(z), zone)
+        };
+        assert!(up(7., 5., f64::EPSILON * 4.));
+        assert!(!up(7., 5., 1e-13));
+        // a large coordinate that stands still, and one that moves by its own rounding, past the cap
+        assert!(!up(far, 5., 9.5e-6));
+        assert!(!up(7., far, 9.5e-7));
     }
 }
