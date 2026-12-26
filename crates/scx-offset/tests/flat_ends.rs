@@ -33,10 +33,11 @@ use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, draft_faces, offset_faces};
+use scx_offset::{Join, direct, draft_faces, offset_faces, shell};
 use scx_surface::Plane;
 use scx_surface::blend::Section;
 
@@ -517,4 +518,252 @@ fn a_flat_end_in_use_is_not_taken_off() {
         )));
         assert_eq!(off(&x.body, want), None);
     }
+}
+/// `f` over `[a, b]` by Simpson's rule.
+fn sum(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 4000_u32;
+    let step = (b - a) / f64::from(n);
+    let one = |i: u32| {
+        let k = if i == 0 || i == n {
+            1.0
+        } else {
+            f64::from(2 + 2 * (i % 2))
+        };
+        k * f(a + f64::from(i) * step)
+    };
+    (0..=n).map(one).sum::<f64>() * step / 3.0
+}
+
+/// A block on a crown of radius `radius` (the whole log at [`LOG`], a plate `2 * SIDE` wide under
+/// the crown past it), every face at `d` outside its place, `z` of the crown's axis 0.
+struct Crown {
+    radius: f64,
+    d: f64,
+}
+
+/// The plate's half width, and how far its foot lies under the crown's top.
+const SIDE: f64 = 30.0;
+/// How far the block's top stands over the crown's.
+const OVER: f64 = 20.0;
+
+impl Crown {
+    /// The volume with the upright edge at `y = HALF` rounded by `r` over a flat end: with every
+    /// face moved, the flat still touches the crown at `HALF` times the radii's ratio, and past
+    /// that line the crown is the floor. `open`: how far the top is moved.
+    fn volume(&self, r: f64, open: f64) -> f64 {
+        let (big, d) = (self.radius, self.d);
+        let (now, w, r) = (big + d, HALF + d, r + d);
+        let z = (big * big - HALF * HALF).sqrt();
+        let (long, top) = (LONG + 2.0 * d, big + OVER + open);
+        let crown = |y: f64| (now * now - y * y).sqrt();
+        let under = if big == LOG {
+            PI * now * now
+        } else {
+            let foot = big - SIDE - d;
+            sum(-SIDE - d, SIDE + d, |y| crown(y) - foot)
+        };
+        let whole = long * (under + sum(-w, w, |y| top - crown(y)));
+        if r <= 0.0 {
+            return whole;
+        }
+        let touch = HALF * now / big;
+        // over the round's angle from its end face: `y` across, the gap to the end left out
+        let part = |floor: &dyn Fn(f64) -> f64, a: f64, b: f64| {
+            sum(a, b, |t| {
+                let y = w - r + r * t.sin();
+                r * (1.0 - t.cos()) * (top - floor(y)) * r * t.cos()
+            })
+        };
+        let flat = |y: f64| (big * now - HALF * y) / z;
+        let turn = ((touch - (w - r)) / r).min(1.0).asin();
+        // inside, the flat still runs to that line past the wall's own foot
+        let wedge = if touch > w {
+            r * sum(w, touch, |y| flat(y) - crown(y))
+        } else {
+            0.0
+        };
+        whole + wedge - part(&flat, 0.0, turn) - part(&crown, turn, FRAC_PI_2)
+    }
+}
+
+/// The block of [`Crown`], its edge rounded by `r` with a flat end.
+fn crowned(radius: f64, r: f64) -> Brep {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let top = radius + OVER;
+    let sharp = if radius == LOG {
+        on_log(LONG, HALF, top)
+    } else {
+        let edge = (radius * radius - SIDE * SIDE).sqrt();
+        let q = Point2::new;
+        let outline = vec![
+            Segment::line(q(-SIDE, radius - SIDE), q(SIDE, radius - SIDE)),
+            Segment::line(q(SIDE, radius - SIDE), q(SIDE, edge)),
+            Segment::arc(q(0.0, 0.0), q(SIDE, edge), q(-SIDE, edge), Sense::Forward),
+            Segment::line(q(-SIDE, edge), q(-SIDE, radius - SIDE)),
+        ];
+        let plate = with_cx(|cx| {
+            let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+            let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+            let f = Frame::new(p([0.0; 3]), x, y).unwrap();
+            let span = scx_make::Span::new(mm(0.0), mm(LONG));
+            scx_make::extrude(&region, &f, span, cx).unwrap().body
+        });
+        let b = block([0.0, -HALF, radius - 10.0], [LONG, 2.0 * HALF, OVER + 10.0]);
+        join(&plate, &b, BooleanOp::Union)
+    };
+    rounded(&sharp, &[[LONG, HALF, radius + OVER / 2.0]], r, Tangent)
+}
+
+/// The shell of the crowned block by `d`, its top open or none, against [`Crown`]; whether a step
+/// was left out.
+fn shelled(radius: f64, r: f64, d: f64, open: bool) -> bool {
+    let b = crowned(radius, r);
+    let top: Vec<FaceId> = open
+        .then(|| face_at(&b, [LONG / 2.0, 0.0, radius + OVER]))
+        .into_iter()
+        .collect();
+    let name = format!("radius {radius}, round {r}, wall {d}, open {open}");
+    let done = with_cx(|cx| shell(&b, &top, mm(d), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let moved = Crown { radius, d }.volume(r, if open { 0.0 } else { d });
+    let still = Crown { radius, d: 0.0 }.volume(r, 0.0);
+    let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+    assert!(
+        report.is_clean() && report.class == Class::Solid,
+        "{name}: {report:?}"
+    );
+    let (v, want) = (mass(&done.body), (moved - still).abs());
+    // the bodies' own rounding, and a wall's area by the resolution
+    let slack = 1e-9 * want + 1e-10 * still + 2e4 * done.body.resolution().zone().mm() * d.abs();
+    assert!((v - want).abs() <= slack, "{name}: {v:.7}, not {want:.7}");
+    let left = done
+        .report
+        .warnings
+        .iter()
+        .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+    assert_eq!(left, !done.body.removed().is_empty(), "{name}");
+    left
+}
+
+/// Inside, the wall's foot passes the line the flat and the log still touch along, and a small
+/// step closes the corner; outside, the round runs on over the log to that line.
+#[test]
+fn a_shell_keeps_the_flat_end() {
+    for r in [3.0, 9.0] {
+        for d in [-1.0, 1.0, -2.0, 2.0] {
+            for open in [false, true] {
+                assert!(!shelled(LOG, r, d, open), "{r} {d} {open}");
+            }
+        }
+    }
+}
+
+/// The same at each of the block's four upright edges, whose rounds turn four ways.
+#[test]
+fn a_shell_keeps_the_flat_end_at_every_corner() {
+    let sharp = on_log(LONG, HALF, TOP);
+    for r in [1.0, 3.0, 9.0] {
+        for d in [-1.0, 1.0, -0.1, 0.1] {
+            let mut want = None;
+            for at in [[LONG, HALF], [LONG, -HALF], [0.0, HALF], [0.0, -HALF]] {
+                let b = rounded(&sharp, &[[at[0], at[1], 30.0]], r, Tangent);
+                let made = with_cx(|cx| shell(&b, &[], mm(d), Join::Extend, cx));
+                let made = made
+                    .unwrap_or_else(|e| panic!("{at:?} {r} {d}: {e:?}"))
+                    .body;
+                let first = *want.get_or_insert_with(|| {
+                    let moved = Crown { radius: LOG, d }.volume(r, d);
+                    let still = Crown {
+                        radius: LOG,
+                        d: 0.0,
+                    }
+                    .volume(r, 0.0);
+                    (moved - still).abs()
+                });
+                assert_eq!(off(&made, first), None, "{at:?} {r} {d}");
+            }
+        }
+    }
+}
+
+/// The step is as high as the wall squared over the crown's radius: under the resolution it is
+/// left out and said, over it it is a face, with nothing refused between.
+#[test]
+fn a_step_under_the_resolution_is_left_out() {
+    // the walls by which the step's height goes from a tenth of the resolution to ten times it
+    for (radius, d) in [
+        (LOG, 0.01),
+        (LOG, 0.03),
+        (LOG, 0.033),
+        (LOG, 0.04),
+        (LOG, 0.05),
+        (LOG, 0.1),
+        (20_000.0, 1.0),
+        (45_000.0, 1.0),
+        (55_000.0, 1.0),
+    ] {
+        let sine = HALF / radius;
+        let past = d * (1.0 - sine);
+        let height = past * past / (2.0 * radius * (1.0 - sine * sine).powf(1.5));
+        let steps = height / Document::default().resolution().zone().mm();
+        let left = shelled(radius, 9.0, -d, false);
+        // between one and two, a corner midway is within the resolution of both faces: either is right
+        let either = (0.95..2.05).contains(&steps);
+        assert!(
+            either || left == (steps < 1.0),
+            "{radius} {d}: {height:e}, {left}"
+        );
+        assert!(!shelled(radius, 9.0, d, false), "{radius} {d} outside");
+    }
+}
+
+/// The end the flat runs out to is open: the hollow, its round and its step go on to it. The truth is
+/// the quadrature of [`Crown`] with the hollow ending on the part's own end plane.
+#[test]
+fn a_shell_open_at_the_end_keeps_the_flat_end() {
+    for (r, d, want) in [
+        (3.0, -1.0, 18_188.433_273),
+        (3.0, -2.0, 35_333.178_662),
+        (9.0, -1.0, 18_246.276_732),
+        (9.0, -2.0, 35_451.839_217),
+    ] {
+        let b = crowned(LOG, r);
+        let end = [face_at(&b, [LONG, -8.0, 30.0])];
+        let made = with_cx(|cx| shell(&b, &end, mm(d), Join::Extend, cx).unwrap().body);
+        assert_eq!(off(&made, want), None, "{r} {d}");
+    }
+}
+
+/// Outside, with that end open, the grown round passes the end's plane, which stays: the flat and the
+/// round are cut by it, another shape than the moved faces close. Refused by name, never a flat whose
+/// loop crosses itself.
+#[test]
+fn a_shell_open_at_the_end_is_refused_outside() {
+    for r in [1.0, 3.0, 9.0] {
+        for d in [0.1, 1.0, 2.0] {
+            let b = crowned(LOG, r);
+            let end = [face_at(&b, [LONG, -8.0, 30.0])];
+            let e = with_cx(|cx| shell(&b, &end, mm(d), Join::Extend, cx).map(|_| ())).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{r} {d}: {e:?}");
+        }
+    }
+}
+
+/// Shelled past the round's radius: the hollow has no round, and no flat of it.
+#[test]
+fn a_hollow_past_the_round_has_no_flat_end() {
+    let b = rounded(
+        &on_log(LONG, HALF, TOP),
+        &[[LONG, HALF, 30.0]],
+        1.0,
+        Tangent,
+    );
+    let out = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx).unwrap().body);
+    let (w, t, big): (f64, f64, f64) = (HALF - 2.0, TOP - 2.0, LOG - 2.0);
+    let foot = (big * big - w * w).sqrt();
+    let over = 2.0 * w * t - (w * foot + big * big * (w / big).asin());
+    let hollow = (LONG - 4.0) * (PI * big * big + over);
+    assert_eq!(off(&out, mass(&b) - hollow), None);
 }
