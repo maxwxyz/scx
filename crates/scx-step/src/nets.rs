@@ -33,8 +33,8 @@
 //! these. And a net can hold what a reader of this crate gives as well, as an attribute with a
 //! value it reads and another it does not.
 //!
-//! [`read`] is a call of its own and costs about what [`read`](crate::read()) does; an import that
-//! does not ask for the nets does nothing for them.
+//! [`read`] is a call of its own, which reads the file again; an import that does not ask for the
+//! nets does nothing for them.
 mod about;
 mod anchors;
 mod editions;
@@ -57,8 +57,9 @@ use graph::{Graph, Room};
 pub struct Limits {
     /// The most nets.
     pub nets: usize,
-    /// The most records of all nets together, one that several share counted for each. Eight times
-    /// as many references are followed, those of the nets that did not fit among them.
+    /// The most records of all nets together, one that several share counted for each. Of what
+    /// they share, sixteen times as many values are gone through again, for the nets that did not
+    /// fit too.
     pub records: usize,
     /// The most bytes of the records given, each once: those of their names, texts and binaries,
     /// and eight for each other value and list.
@@ -82,6 +83,7 @@ impl Default for Limits {
 pub struct Nets {
     /// The records of all nets, each once, as the file has them: under its header, in one DATA
     /// section. They refer to the anchors, which are not among them, so this is no complete file.
+    /// Empty where there are no nets.
     pub records: Exchange,
     /// The anchors by their entity id, those of all nets and those in [`Self::named`].
     pub anchors: BTreeMap<u64, Anchor>,

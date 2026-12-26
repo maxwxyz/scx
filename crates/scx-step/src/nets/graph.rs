@@ -17,13 +17,15 @@ use scx_p21::{Exchange, Instance, Param};
 use super::about::Links;
 use super::anchors::item;
 use super::{Anchor, Limit, Limits, Net, editions};
+use crate::pmi::FileItem;
 use crate::read::Whole;
 use crate::unused::{Group, Kinds, refs};
 
 /// How the import reports a record.
 #[derive(Clone, Copy)]
-struct Reported<'a> {
-    group: Group<'a>,
+struct Reported {
+    /// Its group, a place in [`Graph::groups`].
+    group: usize,
     /// Whether the report counts it, and not as part of another.
     counted: bool,
 }
@@ -32,13 +34,13 @@ pub(super) struct Graph<'a> {
     kinds: &'a Kinds<'a>,
     records: Vec<(u64, &'a Instance)>,
     /// The unused records, by number.
-    reported: HashMap<u32, Reported<'a>, FixedState>,
-    /// The name of each group among them, which all its nets share.
-    names: BTreeMap<Group<'a>, Arc<str>>,
+    reported: HashMap<u32, Reported, FixedState>,
+    /// The names of their groups, in the order of the report.
+    groups: Vec<Arc<str>>,
     /// The anchors by entity id, without the items of the bodies.
     anchors: BTreeMap<u64, Anchor>,
-    /// What the bodies of the read are made of, by entity id: their items among them.
-    bodies: HashSet<u64, FixedState>,
+    /// The faces, edges and vertices of the bodies of the read, by entity id.
+    items: HashMap<u64, FileItem, FixedState>,
     /// What the import took, or what that is made of, by number: it holds no net.
     taken: HashSet<u32, FixedState>,
     /// The links about each record, by number.
@@ -61,19 +63,25 @@ impl<'a> Graph<'a> {
             kinds,
             records: ex.in_id_order().iter().collect(),
             reported: HashMap::with_hasher(FixedState),
-            names: BTreeMap::new(),
+            groups: Vec::new(),
             anchors: BTreeMap::new(),
-            bodies: kinds.made_of(bodies),
+            items: HashMap::with_hasher(FixedState),
             taken: HashSet::with_hasher(FixedState),
             links: HashMap::with_hasher(FixedState),
         };
+        let items = kinds.made_of(bodies).into_iter();
+        graph.items.extend(items.filter_map(|id| {
+            let (_, e) = graph.records.get(place(&graph.records, id)?)?;
+            Some((id, item(e, id)?))
+        }));
+        let groups: BTreeSet<Group<'_>> = unused.iter().map(|(_, group)| *group).collect();
+        let groups: BTreeMap<Group<'_>, usize> = groups.into_iter().zip(0..).collect();
+        graph.groups = groups.keys().map(|g| g.name().into()).collect();
         for (id, group) in unused {
             anchors.remove(&id);
-            graph.bodies.remove(&id);
-            let name = || group.name().into();
-            graph.names.entry(group).or_insert_with(name);
-            if let Some(at) = graph.number(id) {
-                let counted = !held.contains_key(&id);
+            graph.items.remove(&id);
+            if let (Some(at), Some(group)) = (graph.number(id), groups.get(&group)) {
+                let (group, counted) = (*group, !held.contains_key(&id));
                 graph.reported.insert(at, Reported { group, counted });
             }
         }
@@ -94,7 +102,7 @@ impl<'a> Graph<'a> {
         let mut links: HashMap<u32, Vec<u32>, FixedState> = HashMap::with_hasher(FixedState);
         let mut unused = Vec::new();
         for (link, (id, e)) in (0..).zip(&self.records) {
-            if self.anchor_of(*id, e).is_some() {
+            if self.anchor(*id).is_some() {
                 continue;
             }
             for to in kinds.about(e).flat_map(refs) {
@@ -122,8 +130,7 @@ impl<'a> Graph<'a> {
     }
 
     fn number(&self, id: u64) -> Option<u32> {
-        let at = self.records.binary_search_by_key(&id, |(id, _)| *id).ok()?;
-        u32::try_from(at).ok()
+        u32::try_from(place(&self.records, id)?).ok()
     }
 
     fn record(&self, at: u32) -> Option<(u64, &'a Instance)> {
@@ -137,22 +144,16 @@ impl<'a> Graph<'a> {
 
     /// The anchor `#id`, if it is one.
     pub(super) fn anchor(&self, id: u64) -> Option<Anchor> {
-        let (_, e) = self.record(self.number(id)?)?;
-        self.anchor_of(id, e)
-    }
-
-    fn anchor_of(&self, id: u64, e: &Instance) -> Option<Anchor> {
         let known = self.anchors.get(&id).copied();
-        known.or_else(|| self.bodies.contains(&id).then(|| item(e, id)).flatten())
+        known.or_else(|| Some(Anchor::Item(*self.items.get(&id)?)))
     }
 
     /// What a reference to `#id` leads to.
     fn to(&self, id: u64) -> To {
-        let at = self.number(id);
-        match at.and_then(|at| Some((at, self.record(at)?.1))) {
+        match self.number(id) {
             None => To::Missing(id),
-            Some((_, e)) if self.anchor_of(id, e).is_some() => To::Anchor(id),
-            Some((at, _)) => To::Record(at),
+            Some(_) if self.anchor(id).is_some() => To::Anchor(id),
+            Some(at) => To::Record(at),
         }
     }
 
@@ -281,23 +282,23 @@ impl<'a> Graph<'a> {
         let mut missing = BTreeSet::new();
         let mut new = Vec::new();
         let mut bytes = 0;
+        let (mut lowest, mut highest) = (Ap242Edition::First, Some(Ap242Edition::Fourth));
         let mut open = vec![root];
         while let Some(at) = open.pop() {
             if records.len() > room.records {
                 return Err(Limit::Records);
             }
+            let look = self.look(at, room).ok_or(Limit::Records)?;
             if !room.given.contains(&at) {
-                bytes += self.record(at).map_or(0, |(_, e)| size(e));
+                bytes += look.bytes;
                 if bytes > room.bytes {
                     return Err(Limit::Bytes);
                 }
                 new.push(at);
             }
+            lowest = lowest.max(look.editions.map_or(lowest, |(first, _)| first));
+            highest = highest.min(look.editions.map(|(_, last)| last));
             for to in self.holds(at) {
-                if room.references == 0 {
-                    return Err(Limit::Records);
-                }
-                room.references -= 1;
                 match to {
                     To::Record(to) => {
                         if records.insert(to) {
@@ -320,11 +321,55 @@ impl<'a> Graph<'a> {
         Ok(Net {
             root: self.id(root),
             what: self.what(root, &records),
-            edition: self.edition(&records),
+            edition: highest.is_some_and(|h| lowest <= h).then_some(lowest),
             records: records.into_iter().map(|at| self.id(at)).collect(),
             anchors: anchors.into_iter().collect(),
             missing: missing.into_iter().collect(),
         })
+    }
+
+    /// The record `at` for a net. All of a file's records are gone through once for nothing; what
+    /// several nets share is taken from `room` each time after: `None` where that is used up.
+    fn look(&self, at: u32, room: &mut Room) -> Option<Look> {
+        if let Some(look) = room.looks.get(&at) {
+            room.values = room.values.checked_sub(look.values)?;
+            return Some(*look);
+        }
+        let (_, e) = self.record(at)?;
+        let mut look = Look {
+            values: self.links.get(&at).map_or(0, Vec::len),
+            bytes: 0,
+            editions: Some((Ap242Edition::First, Ap242Edition::Fourth)),
+            context: false,
+        };
+        let mut open = Vec::new();
+        for r in e.records() {
+            look.values += 1;
+            look.bytes += r.name.len();
+            look.context |= r.name.ends_with("_CONTEXT");
+            let of = self.kinds.is_of_ap242(&r.name);
+            let of = of.then(|| editions::of(&r.name));
+            let both = look.editions.zip(of);
+            look.editions = both.map(|(a, b)| (a.0.max(b.0), a.1.min(b.1)));
+            open.extend(&r.params);
+            while let Some(p) = open.pop() {
+                look.values += 1;
+                look.bytes += match p {
+                    Param::Str(s) | Param::Enum(s) | Param::Binary(s) => s.len(),
+                    Param::List(l) => {
+                        open.extend(l);
+                        8
+                    }
+                    Param::Typed { name, value } => {
+                        open.push(value);
+                        name.len()
+                    }
+                    _ => 8,
+                };
+            }
+        }
+        room.looks.insert(at, look);
+        Some(look)
     }
 
     /// The names of the groups that the report counts `records` in, that of `root` first.
@@ -334,29 +379,10 @@ impl<'a> Graph<'a> {
             reported.counted.then_some(reported.group)
         };
         let first = group(&root);
-        let groups: BTreeSet<Group<'_>> = records.iter().filter_map(group).collect();
+        let groups: BTreeSet<usize> = records.iter().filter_map(group).collect();
         let others = groups.into_iter().filter(|g| Some(*g) != first);
         let all = first.into_iter().chain(others);
-        all.filter_map(|g| self.names.get(&g).cloned()).collect()
-    }
-
-    fn edition(&self, records: &BTreeSet<u32>) -> Option<Ap242Edition> {
-        let mut lowest = Ap242Edition::First;
-        let mut highest = Ap242Edition::Fourth;
-        let records = records.iter().filter_map(|at| self.record(*at));
-        let mut seen: HashSet<&str, FixedState> = HashSet::with_hasher(FixedState);
-        for r in records.flat_map(|(_, e)| e.records()) {
-            if !seen.insert(&r.name) {
-                continue;
-            }
-            if !self.kinds.is_of_ap242(&r.name) {
-                return None;
-            }
-            let (first, last) = editions::of(&r.name);
-            lowest = lowest.max(first);
-            highest = highest.min(last);
-        }
-        (lowest <= highest).then_some(lowest)
+        all.filter_map(|g| self.groups.get(g).cloned()).collect()
     }
 
     /// The records of the nets given.
@@ -379,10 +405,8 @@ impl<'a> Graph<'a> {
             let records = e.map_or(&[][..], |(_, e)| e.records());
             for id in records.iter().flat_map(|r| &r.params).flat_map(refs) {
                 let given = self.number(id).filter(|at| room.given.contains(at));
-                let Some((_, e)) = given.and_then(|at| self.record(at)) else {
-                    continue;
-                };
-                if e.records().iter().any(|r| r.name.ends_with("_CONTEXT")) {
+                let look = given.and_then(|at| room.looks.get(&at));
+                if look.is_none_or(|l| l.context) {
                     continue;
                 }
                 let by = named.entry(id).or_default();
@@ -441,8 +465,10 @@ pub(super) struct Room {
     nets: usize,
     records: usize,
     bytes: usize,
-    /// The references that may still be followed, for nets that fit or not.
-    references: usize,
+    /// The values that may still be gone through again, for nets that fit or not.
+    values: usize,
+    /// The records gone through, by number.
+    looks: HashMap<u32, Look, FixedState>,
     /// The records of the nets given, by number.
     given: HashSet<u32, FixedState>,
 }
@@ -453,33 +479,28 @@ impl Room {
             nets: limits.nets,
             records: limits.records,
             bytes: limits.bytes,
-            references: limits.records.saturating_mul(8),
+            values: limits.records.saturating_mul(16),
+            looks: HashMap::with_hasher(FixedState),
             given: HashSet::with_hasher(FixedState),
         }
     }
 }
 
-/// The bytes of a record, as [`Limits::bytes`] counts them.
-fn size(e: &Instance) -> usize {
-    let mut bytes = 0;
-    let mut open = Vec::new();
-    for r in e.records() {
-        bytes += r.name.len();
-        open.extend(&r.params);
-        while let Some(p) = open.pop() {
-            bytes += match p {
-                Param::Str(s) | Param::Enum(s) | Param::Binary(s) => s.len(),
-                Param::List(l) => {
-                    open.extend(l);
-                    8
-                }
-                Param::Typed { name, value } => {
-                    open.push(value);
-                    name.len()
-                }
-                _ => 8,
-            };
-        }
-    }
-    bytes
+/// What a net needs of a record beside what it holds.
+#[derive(Clone, Copy)]
+struct Look {
+    /// How much there is to go through: its values at every depth, and the links about it.
+    values: usize,
+    /// Its bytes, as [`Limits::bytes`] counts them.
+    bytes: usize,
+    /// The first and the last edition of AP242 that has all its entity types; the last can be
+    /// before the first. `None` where one has none.
+    editions: Option<(Ap242Edition, Ap242Edition)>,
+    /// Whether it is a context.
+    context: bool,
+}
+
+/// The place of the record `#id` in `records`.
+fn place(records: &[(u64, &Instance)], id: u64) -> Option<usize> {
+    records.binary_search_by_key(&id, |(id, _)| *id).ok()
 }

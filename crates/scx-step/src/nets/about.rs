@@ -9,8 +9,10 @@
 //! `definition` of a property or of a usage of an item, what has the name, the role or the style,
 //! and the first (`relating`) end of a relationship, with the attributes in the order of the
 //! schema. The association of a drawn callout with the tolerance or the aspect it shows is of the
-//! callout: else what is on that aspect would bring the whole drawing. A kind that is not here is a record like any other: it brings what it refers to and
-//! nothing brings it, so it is a net of its own where it holds an unused record.
+//! callout: else what is on that aspect would bring the whole drawing.
+//!
+//! A kind that is not here is a record like any other: it brings what it refers to and nothing
+//! brings it, so it is a net of its own where it holds an unused record.
 
 use std::collections::HashMap;
 

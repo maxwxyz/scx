@@ -21,8 +21,8 @@ const LISTS: [&str; 5] = [
 ];
 
 /// The item of a body that the record `#id` of it is, where the caller knows it by that id.
-pub(super) fn item(e: &Instance, id: u64) -> Option<Anchor> {
-    let item = if e.has("ADVANCED_FACE") || e.has("FACE_SURFACE") {
+pub(super) fn item(e: &Instance, id: u64) -> Option<FileItem> {
+    Some(if e.has("ADVANCED_FACE") || e.has("FACE_SURFACE") {
         FileItem::Face(id)
     } else if e.has("EDGE_CURVE") {
         FileItem::Edge(id)
@@ -30,8 +30,7 @@ pub(super) fn item(e: &Instance, id: u64) -> Option<Anchor> {
         FileItem::Vertex(id)
     } else {
         return None;
-    };
-    Some(Anchor::Item(item))
+    })
 }
 
 /// The records of `ex` that the caller knows an item by, but for the faces, edges and vertices of
