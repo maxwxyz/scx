@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="492" viewBox="0 0 660 492" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Block from above. The outline of the foot round touches the left edge of the block in one point.</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polygon points="60.00,440.00 460.00,440.00 460.00,40.00 60.00,40.00" stroke="#1f2937" stroke-width="1.6" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="180.00" cy="240.00" r="120.00" stroke="#1d4ed8" stroke-width="1.6" fill="#bfdbfe" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="180.00" cy="240.00" r="100.00" stroke="#1f2937" stroke-width="1.6" fill="#ffffff" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="180.00" y="245.00" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">post R5</text>
+<circle cx="60.00" cy="240.00" r="5" fill="#c2410c"/>
+<text x="472.00" y="160.00" text-anchor="start" fill="#1d4ed8" font-size="13" font-weight="normal">outline of the round,</text>
+<text x="472.00" y="184.00" text-anchor="start" fill="#1d4ed8" font-size="13" font-weight="normal">radius 6</text>
+<text x="310.00" y="310.00" text-anchor="start" fill="#c2410c" font-size="13" font-weight="normal">touches the edge here,</text>
+<text x="310.00" y="328.00" text-anchor="start" fill="#c2410c" font-size="13" font-weight="normal">its start point is here too</text>
+<polyline points="304.00,320.00 68.00,246.00" stroke="#c2410c" stroke-width="1" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="260.00" y="480.00" text-anchor="middle" fill="#6b7280" font-size="13" font-weight="normal">block 20 x 20, from above</text>
+</svg>

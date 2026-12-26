@@ -16,7 +16,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_surface::Surface;
 use scx_tess::{TessSpec, tessellate};
 
-use crate::shapes::{mm, with};
+use crate::shapes::{mm, proving, sampling};
 use crate::{Case, Want};
 
 const HEAD: &str = "area\tid\tfamily\tinput\texpected\texpected_from\tactual\tverdict\tseconds\tnote";
@@ -65,7 +65,7 @@ fn read(b: &Brep, touching: bool) -> Read1 {
     let a = area(b, acc, &mut scratch, &mut Budget::unlimited(), &Stop::new());
     // a pole's edge, collapsed to its vertex, has one use in a closed body
     let open_edges = b.edges().filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }) && e.fins().len() < 2).count();
-    match with(|cx| check(b, cx, Scope::Full)) {
+    match proving(|cx| check(b, cx, Scope::Full)) {
         Ok(f) if f.is_clean() => {}
         Ok(f) => {
             // a body may touch itself in a point (the Boolean's rule BO7): said, and a fault only
@@ -77,7 +77,7 @@ fn read(b: &Brep, touching: bool) -> Read1 {
         Err(e) => faults.push(short(&format!("check failed: {e:?}"), 200)),
     }
     let how = if touching { Contacts::Radial } else { Contacts::Manifold };
-    if let Err(e) = with(|cx| contract(b, cx, how)) {
+    if let Err(e) = proving(|cx| contract(b, cx, how)) {
         let text = short(&format!("contract: {e:?}"), 200);
         if matches!(e, ContractError::EdgeUndecided { .. }) || text.contains("Undecided") { unproved.push(text) } else { faults.push(text) }
     }
@@ -279,6 +279,7 @@ pub fn main(area: &str, cases: Vec<Case>) {
         println!("@@{}", one(c));
         return;
     }
+    let area = if sampling() { format!("{area}-sample") } else { area.to_owned() };
     let only = value("--only");
     let picked: Vec<&Case> = cases.iter().filter(|c| only.as_ref().is_none_or(|o| c.id.contains(o.as_str()))).collect();
     let jobs: usize = value("-j").and_then(|j| j.parse().ok()).unwrap_or(3);

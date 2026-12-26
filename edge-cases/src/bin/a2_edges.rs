@@ -261,6 +261,37 @@ fn cases() -> Vec<Case> {
         });
     }
 
+    // the same two posts with their seams at and off the point where the rounds touch
+    for (gap, r) in [(2.0, 1.0), (2.0, 0.9999), (4.0, 2.0)] {
+        for (s1, s2) in [(0.0, 180.0), (0.0, 0.0), (180.0, 180.0), (37.0, 37.0), (90.0, 90.0), (1.0, 179.0)] {
+            o.add(format!("feet-touch-{gap}-r{r}-s{s1}-s{s2}"), "two rounds just touch", format!("posts R5 x 8, walls {gap} apart, seams {s1} (left post) and {s2} (right post), both feet round R{r}"),
+                solid(8000.0 + 400.0 * PI + 2.0 * ring(5.0, r, 1.0)), "Pappus", move || {
+                    let x = 5.0 + gap / 2.0;
+                    let b = union(&union(&bx([-20.0, -10.0, -10.0], [40.0, 20.0, 10.0])?, &cyl([-x, 0.0, 0.0], 5.0, 8.0, s1)?)?, &cyl([x, 0.0, 0.0], 5.0, 8.0, s2)?)?;
+                    let mut e = edges_where(&b, on_circle(-x, 0.0, 5.0, 0.0))?; e.extend(edges_where(&b, on_circle(x, 0.0, 5.0, 0.0))?);
+                    round(&b, e, r)
+                });
+        }
+    }
+    // a tube's end rounded by half its wall, the two walls' seams at several turns
+    for (s1, s2) in [(0.0, 0.0), (37.0, 37.0), (0.0, 1.0), (0.0, 90.0), (0.0, 180.0), (90.0, 0.0)] {
+        o.add(format!("tube-seams-s{s1}-s{s2}"), "rounds use up a ring", format!("tube R14 / R10 x 10, outer seam {s1}, inner seam {s2}, both rims of one end round R2"),
+            solid(PI * 960.0 - ring(14.0, 2.0, -1.0) - ring(10.0, 2.0, 1.0)), "Pappus", move || {
+                let b = cut(&cyl([0.0; 3], 14.0, 10.0, s1)?, &cyl([0.0, 0.0, -1.0], 10.0, 12.0, s2)?)?; round(&b, edges_where(&b, level(10.0))?, 2.0) });
+    }
+    // the wall round a slot, just short of half its thickness, and in two steps
+    for (r, two) in [(1.9, false), (1.9999, false), (2.0, true)] {
+        o.add(format!("stadium-ring-r{r}{}", if two { "-two-steps" } else { "" }), "rounds use up a ring", format!("a wall 4 thick round a slot (stadium 40 x 20 outside, 32 x 12 inside, 12 high), both top outlines round R{r}{}", if two { ", the outer one first" } else { "" }),
+            solid((20.0 * 4.0 * 2.0 + PI * (100.0 - 36.0)) * 12.0 - 40.0 * corner(r).0 * 2.0 - ring(10.0, r, -1.0) - ring(6.0, r, 1.0)), "straight runs and Pappus", move || {
+                let st = |r: f64, z: f64, h: f64| union(&union(&bx([-10.0, -r, z], [20.0, 2.0 * r, h])?, &cyl([10.0, 0.0, z], r, h, 0.0)?)?, &cyl([-10.0, 0.0, z], r, h, 180.0)?);
+                let b = cut(&st(10.0, 0.0, 12.0)?, &st(6.0, -1.0, 14.0)?)?;
+                if !two { return round(&b, edges_where(&b, level(12.0))?, r) }
+                let out = |p: [f64; 3]| (p[2] - 12.0).abs() < 1e-6 && { let d = (p[0].abs() - 10.0).max(0.0).hypot(p[1]); if p[0].abs() <= 10.0 { p[1].abs() > 8.0 } else { d > 8.0 } };
+                let c = round(&b, edges_where(&b, out)?, r)?;
+                let inner = |p: [f64; 3]| p[2] > 11.0 && { let d = (p[0].abs() - 10.0).max(0.0).hypot(p[1]); d < 6.0 + 1e-6 };
+                round(&c, edges_where(&c, inner)?, r) });
+    }
+
     // ---- outlines with sharp points and cusps, rounded all along
     for d in [6.0, 14.0, 19.0, 19.9] {
         for s in [0.0, 37.0] {

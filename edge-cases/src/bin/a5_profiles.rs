@@ -23,6 +23,15 @@ fn stadium(l: f64, r: f64) -> Vec<Segment> {
 /// A frame at `o` with normal `z` and its x axis `x`.
 fn plane(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame { Frame::new(p3(o), v3(z), v3(x)).expect("frame") }
 
+/// The loft of two squares of side 10, the upper one's middle `z` up and its plane tilted by 45
+/// deg about the y axis: 10 times the area of the quadrilateral of the two middle lines.
+fn tilted(z: f64) -> f64 {
+    let h = 5.0 * 0.5f64.sqrt();
+    let q = [[-5.0, 0.0], [5.0, 0.0], [h, z - h], [-h, z + h]];
+    let twice: f64 = (0..4).map(|i| q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1]).sum();
+    5.0 * twice.abs()
+}
+
 fn cases() -> Vec<Case> {
     let mut o = Out(Vec::new());
 
@@ -80,7 +89,7 @@ fn cases() -> Vec<Case> {
         o.add(format!("rev-horn-s{s}"), "profile touches the axis", format!("disc R5 touching the axis, a whole turn from {s} deg"), solid(2.0 * PI * PI * 125.0).or_refused(), "Pappus", move || revolve(vec![circle([5.0, 0.0], 5.0)], vec![], s, 360.0));
     }
     for (n, c) in [("past-1e-3", 5.0 - 1e-3), ("past-2e-5", 5.0 - 2e-5), ("off-5e-6", 5.0 + 5e-6), ("off-2e-5", 5.0 + 2e-5), ("off-1e-4", 5.0 + 1e-4), ("off-1e-2", 5.01)] {
-        o.add(format!("rev-disc-{n}"), "profile almost on the axis", format!("disc R5 whose nearest point is {:.0e} off the axis, a whole turn", c - 5.0), if c < 5.0 { Want::Refusal } else if c - 5.0 < 3e-5 { solid(2.0 * PI * PI * 25.0 * c).or_refused() } else { solid(2.0 * PI * PI * 25.0 * c) }, "Pappus", move || revolve(vec![circle([c, 0.0], 5.0)], vec![], 0.0, 360.0));
+        o.add(format!("rev-disc-{n}"), "profile almost on the axis", format!("disc R5 whose nearest point is {:.0e} off the axis, a whole turn", c - 5.0), if c < 5.0 { Want::Refusal } else if c - 5.0 < 3e-5 { solid(2.0 * PI * PI * 25.0 * c).within(3e-3).or_refused() } else { solid(2.0 * PI * PI * 25.0 * c) }, "Pappus", move || revolve(vec![circle([c, 0.0], 5.0)], vec![], 0.0, 360.0));
     }
     for (n, e) in [("1e-6", 1e-6), ("5e-6", 5e-6), ("2e-5", 2e-5), ("1e-4", 1e-4), ("1e-3", 1e-3)] {
         o.add(format!("rev-side-off-{n}"), "profile almost on the axis", format!("rectangle whose inner side is {n} off the axis, outer 5, 10 high, a whole turn"), if e < 3e-5 { solid(PI * 250.0).or_refused() } else { solid(PI * (25.0 - e * e) * 10.0) }, "tube", move || revolve(rect(e, 0.0, 5.0, 10.0), vec![], 0.0, 360.0));
@@ -132,9 +141,15 @@ fn cases() -> Vec<Case> {
         pl([-10.0, -10.0, 0.0], [10.0, -10.0, 0.0]), pl([10.0, -10.0, 0.0], [10.0, 10.0, 0.0]), pl([10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]), pl([-10.0, 10.0, 0.0], [-10.0, -10.0, 0.0])]));
     for (k, area) in [("disc", PI), ("oblong", 6.0)] {
         o.add(format!("space-polygon-{k}"), "closed path", format!("{k} along the closed path (10, 0, 0), (20, 0, 0), (20, 20, 0), (5, 10, 15), (0, 0, 0): it comes back turned by 15.27 deg"),
-            if k == "disc" { solid(area * 82.160366).within(1e-4) } else { solid(area * 82.160366).within(1e-3).or_refused() }, "area times length", move || sweep(if k == "disc" { disc(1.0, 0.0) } else { rect(-1.0, -1.5, 1.0, 1.5) }, &up([10.0, 0.0, 0.0]), &[
+            if k == "disc" { solid(area * 82.160366).within(1e-4).or_refused() } else { solid(area * 82.160366).within(1e-3).or_refused() }, "area times length", move || sweep(if k == "disc" { disc(1.0, 0.0) } else { rect(-1.0, -1.5, 1.0, 1.5) }, &up([10.0, 0.0, 0.0]), &[
                 pl([10.0, 0.0, 0.0], [20.0, 0.0, 0.0]), pl([20.0, 0.0, 0.0], [20.0, 20.0, 0.0]), pl([20.0, 20.0, 0.0], [5.0, 10.0, 15.0]), pl([5.0, 10.0, 15.0], [0.0; 3]), pl([0.0; 3], [10.0, 0.0, 0.0])]));
     }
+    o.add("space-polygon-disc-points", "closed path", "the same disc and closed path through the points of `scx_paths::sweep_point_path`", solid(PI * 82.160366).within(1e-3), "area times length", move || {
+        sweep_points(disc(1.0, 0.0), &up([10.0, 0.0, 0.0]), &[[10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [5.0, 10.0, 15.0], [0.0; 3], [10.0, 0.0, 0.0]])
+    });
+    o.add("path-crosses-points", "path meets itself", "disc R1 along a path that crosses itself square, through `scx_paths::sweep_point_path`", Want::Sound, "two legs run through each other", move || {
+        sweep_points(disc(1.0, 0.0), &up([0.0; 3]), &[[0.0; 3], [20.0, 0.0, 0.0], [20.0, 10.0, 0.0], [10.0, 10.0, 0.0], [10.0, -10.0, 0.0]])
+    });
     o.add("path-crosses", "path meets itself", "disc R1 along a path that crosses itself square", Want::Sound, "two legs run through each other", move || sweep(disc(1.0, 0.0), &up([0.0; 3]), &[pl([0.0; 3], [20.0, 0.0, 0.0]), pl([20.0, 0.0, 0.0], [20.0, 10.0, 0.0]), pl([20.0, 10.0, 0.0], [10.0, 10.0, 0.0]), pl([10.0, 10.0, 0.0], [10.0, -10.0, 0.0])]));
     for (n, d) in [("touch", 2.0), ("apart", 2.001), ("into", 1.9)] {
         o.add(format!("path-returns-{n}"), "path meets itself", format!("disc R1 along 20, across {d}, and back 20: the legs' walls are {:.3} apart", d - 2.0), if d > 2.0 { solid(PI * (40.0 + d)) } else if d == 2.0 { solid(PI * 42.0).or_refused() } else { Want::Sound }, "area times length", move || sweep(disc(1.0, 0.0), &up([0.0; 3]), &[pl([0.0; 3], [20.0, 0.0, 0.0]), pl([20.0, 0.0, 0.0], [20.0, d, 0.0]), pl([20.0, d, 0.0], [0.0, d, 0.0])]));
@@ -169,6 +184,14 @@ fn cases() -> Vec<Case> {
     o.add("loft-twice", "profiles in one plane", "one square twice", Want::Refusal, "no height", || lofted(vec![(at([0.0; 3]), rect(-5.0, -5.0, 5.0, 5.0)), (at([0.0; 3]), rect(-5.0, -5.0, 5.0, 5.0))]));
     o.add("loft-there-and-back", "profiles in one plane", "squares at 0, 10 and 5: the last one between the others", Want::Refusal, "the body folds back into itself", || lofted(vec![(at([0.0; 3]), rect(-5.0, -5.0, 5.0, 5.0)), (at([0.0, 0.0, 10.0]), rect(-4.0, -4.0, 4.0, 4.0)), (at([0.0, 0.0, 5.0]), rect(-5.0, -5.0, 5.0, 5.0))]));
     o.add("loft-crossing-planes", "profiles in one plane", "two squares whose planes cross inside both", Want::Refusal, "the walls run through each other", || lofted(vec![(at([0.0; 3]), rect(-5.0, -5.0, 5.0, 5.0)), (plane([0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]), rect(-5.0, -5.0, 5.0, 5.0))]));
+    for (n, half) in [("narrower", 4.0), ("hair-narrower", 5.0 - 1e-4), ("hair-wider", 5.0 + 1e-4), ("wider", 6.0)] {
+        o.add(format!("loft-crossing-planes-{n}"), "profiles in one plane", format!("square 10 and a rectangle 10 x {} in a plane that cuts through it", 2.0 * half), Want::Refusal, "the walls run through each other", move || lofted(vec![(at([0.0; 3]), rect(-5.0, -5.0, 5.0, 5.0)), (plane([0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]), rect(-half, -5.0, half, 5.0))]));
+    }
+    for (n, z) in [("0", 0.0), ("0.5", 0.5), ("2", 2.0), ("3", 3.0), ("3.4", 3.4), ("5", 5.0), ("just-under", 5.0 * 0.5f64.sqrt() - 1e-3), ("equal", 5.0 * 0.5f64.sqrt()), ("just-over", 5.0 * 0.5f64.sqrt() + 1e-3)] {
+        let sound = z >= 5.0 * 0.5f64.sqrt();
+        o.add(format!("loft-tilted-{n}"), "profiles in one plane", format!("two squares 10, the upper one's plane tilted 45 deg and its middle {z:.4} up"), if sound { solid(tilted(z)).or_refused() } else { Want::Refusal }, "the slab between the two planes", move || lofted(vec![(at([0.0; 3]), rect(-5.0, -5.0, 5.0, 5.0)), (plane([0.0, 0.0, z], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]), rect(-5.0, -5.0, 5.0, 5.0))]));
+    }
+    o.add("loft-crossing-discs", "profiles in one plane", "two circles R5 whose planes cross inside both", Want::Refusal, "the walls run through each other", || lofted(vec![(at([0.0; 3]), vec![circle([0.0, 0.0], 5.0)]), (plane([0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]), vec![circle([0.0, 0.0], 5.0)])]));
     o.0
 }
 

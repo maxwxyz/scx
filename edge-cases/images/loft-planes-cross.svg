@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="355" viewBox="0 0 840 355" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Side view of the two squares. With the second one 1 high its plane cuts through the first square.</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polygon points="72.00,220.80 107.15,111.95 276.85,281.65 312.00,220.80" stroke="#6b7280" stroke-width="1" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="72.00,220.80 312.00,220.80" stroke="#1f2937" stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="107.15,111.95 276.85,281.65" stroke="#1d4ed8" stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="216.00" cy="220.80" r="5" fill="#c2410c"/>
+<text x="202.00" y="246.80" text-anchor="end" fill="#c2410c" font-size="14" font-weight="normal">crossing line</text>
+<text x="192.00" y="338.40" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">centre 1 high: the end faces cross</text>
+<polygon points="480.00,220.80 515.15,15.95 684.85,185.65 720.00,220.80" stroke="#6b7280" stroke-width="1" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="480.00,220.80 720.00,220.80" stroke="#1f2937" stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="515.15,15.95 684.85,185.65" stroke="#1d4ed8" stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="600.00" y="338.40" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">centre 5 high: a good solid</text>
+<text x="70.00" y="212.80" text-anchor="end" fill="#1f2937" font-size="13" font-weight="normal">section 1</text>
+<text x="686.80" y="164.00" text-anchor="start" fill="#1d4ed8" font-size="13" font-weight="normal">section 2</text>
+</svg>

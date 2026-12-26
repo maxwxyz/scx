@@ -45,7 +45,26 @@ fn main() {
         "web" => web(x, false),
         "web-bridge" => web(x, true),
         "viviani" => common(&sphere_in(&at([0.0; 3]), 10.0 * x).expect("ball"), &cyl([5.0 * x, 0.0, -15.0 * x], 5.0 * x, 30.0 * x, 0.0).expect("post")),
+        // ball R10 and post R5 through its centre line, both turned by x about (1, 2, 2)
+        "viviani-turned" | "viviani-moved" => {
+            let k = [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
+            let (sn, cs) = x.sin_cos();
+            let turn = |p: [f64; 3]| {
+                let d = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
+                let c = [k[1] * p[2] - k[2] * p[1], k[2] * p[0] - k[0] * p[2], k[0] * p[1] - k[1] * p[0]];
+                [0, 1, 2].map(|i| p[i] * cs + c[i] * sn + k[i] * d * (1.0 - cs))
+            };
+            if a[0] == "viviani-turned" {
+                let ax = turn(Z);
+                common(&sphere_in(&frame([0.0; 3], ax, 0.0), 10.0).expect("ball"), &cyl_in(&frame(turn([5.0, 0.0, -15.0]), ax, 0.0), 5.0, 30.0).expect("post"))
+            } else {
+                let by = affine([0.0; 3], turn([1.0, 0.0, 0.0]), turn([0.0, 1.0, 0.0]), turn(Z));
+                common(&moved(&sphere_in(&at([0.0; 3]), 10.0).expect("ball"), &by).expect("turned"), &moved(&cyl([5.0, 0.0, -15.0], 5.0, 30.0, 0.0).expect("post"), &by).expect("turned"))
+            }
+        }
         "ball-rest" => union(&bx([-10.0, -10.0, 0.0], [20.0; 3]).expect("cube"), &sphere_in(&frame([0.0, 0.0, 25.0], [1.0, 0.0, 0.0], x), 5.0).expect("ball")),
+        // the ball's axis tilted by 30 deg, so that it rests on a point off its equator
+        "ball-rest-tilted" => union(&bx([-10.0, -10.0, 0.0], [20.0; 3]).expect("cube"), &sphere_in(&frame([0.0, 0.0, 25.0], [0.75f64.sqrt(), 0.0, 0.5], x), 5.0).expect("ball")),
         "foot" => {
             let p = union(&bx([-6.0, -10.0, -10.0], [20.0, 20.0, 10.0]).expect("plate"), &cyl([0.0; 3], 5.0, 8.0, x).expect("post")).expect("join");
             let e = vec![edge_at(&p, [0.0, 5.0, 0.0]).expect("foot")];

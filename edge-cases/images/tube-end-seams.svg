@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="726" height="411" viewBox="0 0 726 411" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Tube end from above, with the outer and the inner seam in line and turned.</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<circle cx="176.00" cy="202.40" r="154.00" stroke="#1f2937" stroke-width="1.6" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="176.00" cy="202.40" r="110.00" stroke="#1f2937" stroke-width="1.6" fill="#ffffff" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="176.00" cy="202.40" r="132.00" stroke="#1d4ed8" stroke-width="1.6" fill="none" stroke-dasharray="6 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="308.00,202.40 330.00,202.40" stroke="#c2410c" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="286.00,202.40 308.00,202.40" stroke="#c2410c" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="308.00" cy="202.40" r="4" fill="#c2410c"/>
+<circle cx="308.00" cy="202.40" r="4" fill="#c2410c"/>
+<text x="176.00" y="389.40" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">seams in line: builds</text>
+<circle cx="550.00" cy="202.40" r="154.00" stroke="#1f2937" stroke-width="1.6" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="550.00" cy="202.40" r="110.00" stroke="#1f2937" stroke-width="1.6" fill="#ffffff" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="550.00" cy="202.40" r="132.00" stroke="#1d4ed8" stroke-width="1.6" fill="none" stroke-dasharray="6 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="682.00,202.40 704.00,202.40" stroke="#c2410c" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="637.85,136.20 655.42,122.96" stroke="#c2410c" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="682.00" cy="202.40" r="4" fill="#c2410c"/>
+<circle cx="655.42" cy="122.96" r="4" fill="#c2410c"/>
+<text x="550.00" y="389.40" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">inner seam turned: refused</text>
+<text x="363.00" y="22.00" text-anchor="middle" fill="#1d4ed8" font-size="13" font-weight="normal">dashed: the circle in which the two rounds meet</text>
+</svg>

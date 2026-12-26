@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="682" height="607" viewBox="0 0 682 607" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>The path from above. The last leg runs through the first one.</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polygon points="88.00,286.00 506.00,286.00 506.00,110.00 330.00,110.00 330.00,528.00 286.00,528.00 286.00,66.00 550.00,66.00 550.00,330.00 88.00,330.00" stroke="none" stroke-width="1.6" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="286.00,330.00 330.00,330.00 330.00,286.00 286.00,286.00" stroke="#c2410c" stroke-width="2" fill="#fdba74" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="88.00,286.00 506.00,286.00 506.00,110.00 330.00,110.00 330.00,528.00" stroke="#1f2937" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="88.00,330.00 550.00,330.00 550.00,66.00 286.00,66.00 286.00,528.00" stroke="#1f2937" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="88.00,286.00 88.00,330.00" stroke="#1f2937" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="330.00,528.00 286.00,528.00" stroke="#1f2937" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="88.00,308.00 528.00,308.00 528.00,88.00 308.00,88.00 308.00,528.00" stroke="#1d4ed8" stroke-width="1.4" fill="none" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="80.00" y="313.00" text-anchor="end" fill="#1f2937" font-size="14" font-weight="normal">start</text>
+<text x="308.00" y="552.00" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">end</text>
+<text x="340.00" y="356.00" text-anchor="start" fill="#c2410c" font-size="14" font-weight="normal">counted twice: 16/3</text>
+<text x="363.00" y="30.80" text-anchor="middle" fill="#1f2937" font-size="14" font-weight="normal">bar of radius 1 along the dashed path, from above</text>
+</svg>

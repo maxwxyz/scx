@@ -4,11 +4,12 @@ use std::fmt::Debug;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Entity, FaceId};
 use scx_make::loft::{Loft, Section as LoftSection, loft};
 use scx_make::{PathFrame, Shape, Span, Turn};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -34,8 +35,26 @@ pub fn v3(p: [f64; 3]) -> Vec3 {
     Vec3::new(p[0], p[1], p[2])
 }
 
-/// Runs `f` on a fresh context with the default settings.
+/// Whether operations may decide by samples where a proof is not had ([`Proofs::Sample`]):
+/// asked for by the environment variable `EDGE_CASES_PROOFS=sample`, so that each case's own
+/// process has it too. scx's default is to prove.
+pub fn sampling() -> bool {
+    std::env::var("EDGE_CASES_PROOFS").is_ok_and(|v| v == "sample")
+}
+
+/// Runs `f` on a fresh context with the default settings, or with samples ([`sampling`]).
 pub fn with<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    if sampling() {
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        return f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+    }
+    proving(f)
+}
+
+/// Runs `f` on a fresh context with the default settings, whatever is asked for.
+pub fn proving<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let mut own = PlainCx::new();
     f(&mut own.cx(&doc))
@@ -171,6 +190,15 @@ pub fn pa(centre: [f64; 3], axis: [f64; 3], start: [f64; 3], deg: f64) -> Piece 
 }
 pub fn sweep(outer: Vec<Segment>, plane: &Frame, path: &[Piece]) -> R<Brep> {
     sweep_shaped(outer, plane, path, Shape::PLAIN)
+}
+/// The same through `scx_paths`, which skins a path the exact walls refuse.
+pub fn sweep_points(outer: Vec<Segment>, plane: &Frame, points: &[[f64; 3]]) -> R<Brep> {
+    let g = region(outer, Vec::new())?;
+    let path = scx_paths::PointPath::polyline(points.iter().map(|&p| p3(p)).collect());
+    let mut budget = Budget::unlimited();
+    with(|cx| scx_paths::sweep_point_path(&g, plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx, &mut budget))
+        .map(|m| m.body)
+        .map_err(|e| fail("sweep along points", "PathSweep", e))
 }
 pub fn sweep_shaped(outer: Vec<Segment>, plane: &Frame, path: &[Piece], shape: Shape) -> R<Brep> {
     let g = region(outer, Vec::new())?;

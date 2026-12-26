@@ -95,6 +95,24 @@ fn yoke(g: Gap, z0: f64, z1: f64) -> R<(Brep, f64)> {
     Ok((y, area * h))
 }
 
+/// `b`, whose walls stand at `(o, 0)` and `(o + d, 0)`, joined at the far sides by a yoke over `yz`
+/// that is `s` times as wide as [`yoke`]'s.
+fn join_far(b: &Brep, g: Gap, yz: [f64; 2], o: f64, s: f64) -> R<Brep> {
+    let (l, m, back, w, h) = (-g.a - 20.0 * s, g.d + g.b + 20.0 * s, -g.a - 30.0 * s, 10.0 * s, yz[1] - yz[0]);
+    let part = |x: f64, y: f64, dx: f64, dy: f64| bx([o + x, y, yz[0]], [dx, dy, h]);
+    let mut y = part(l, back, m - l, w)?;
+    for p in [part(l, back, w, 0.5 * w - back)?, part(m - w, back, w, 0.5 * w - back)?, part(l, -0.5 * w, -l, w)?, part(g.d, -0.5 * w, m - g.d, w)?] { y = union(&y, &p)?; }
+    union(&y, b)
+}
+/// What that yoke adds to two upright walls that stand all along `yz`.
+fn far_volume(g: Gap, yz: [f64; 2], s: f64) -> f64 {
+    let (l, m, back, w) = (-g.a - 20.0 * s, g.d + g.b + 20.0 * s, -g.a - 30.0 * s, 10.0 * s);
+    let area = (m - l) * w + 2.0 * w * (0.5 * w - back - w) + w * (-l - w) + w * (m - g.d - w);
+    // an arm wider than its wall stands out beside it: only the wall's half disc counts twice
+    let shared = |r: f64| if r > 0.5 * w { strip(r, 0.5 * w) } else { 0.5 * PI * r * r };
+    (area - shared(g.a) - shared(g.b)) * (yz[1] - yz[0])
+}
+
 /// The two walls over their own heights, joined at the far sides by a yoke over `yz`.
 fn yoked(g: Gap, za: [f64; 2], zb: [f64; 2], yz: [f64; 2], seam: f64) -> R<Brep> {
     let a = cyl([0.0, 0.0, za[0]], g.a, za[1] - za[0], seam)?;
@@ -192,7 +210,7 @@ fn cases() -> Vec<Case> {
                 fill(&cut(&b, &block)?, STD)
             }));
     }
-    {
+    let domed_volume = {
         // both tops on the ball of radius 60 about (20, 0, -10)
         let top = |x: f64, y: f64| (3600.0 - (x - 20.0).powi(2) - y * y).sqrt() - 10.0;
         let posts = 2.0 * integral(&|x: f64| { let w = (225.0 - x * x).max(0.0).sqrt(); integral(&|y| top(x, y), -w, w, 1e-7) }, -15.0, 15.0, 1e-5);
@@ -216,14 +234,16 @@ fn cases() -> Vec<Case> {
                 let b = union(&cyl([0.0; 3], 15.0, 60.0, 0.0)?, &cyl([40.0, 0.0, 0.0], 15.0, 60.0, 0.0)?)?;
                 fill(&common(&b, &sphere_in(&at([20.0, 0.0, -10.0]), 60.0)?)?, STD)
             }));
-    }
+        posts + web + beyond
+    };
     // ---- rims rounded first: the walls end at a tangent edge, 2 below the top
+    let rims_volume = {
+        // a post with both rims rounded: less two rings of the corner area by Pappus
+        let ring = 2.0 * PI * ((4.0 - PI) * (15.0 - 2.0) + 4.0 * (0.5 * 2.0) - PI * (4.0 * 2.0 / (3.0 * PI)));
+        2.0 * (PI * 225.0 * 30.0 - 2.0 * ring) + STD.area() * 26.0
+    };
     v.push(Case::new("a1-rounded-rims", "walls end at a round", format!("{}, free posts 30 high, all four rims rounded R2 first", STD.say()),
-        solid({
-            // a post with both rims rounded: less two rings of the corner area by Pappus
-            let ring = 2.0 * PI * ((4.0 - PI) * (15.0 - 2.0) + 4.0 * (0.5 * 2.0) - PI * (4.0 * 2.0 / (3.0 * PI)));
-            2.0 * (PI * 225.0 * 30.0 - 2.0 * ring) + STD.area() * 26.0
-        }), format!("{sector} over z 2 to 28; Pappus for the rims"), || {
+        solid(rims_volume), format!("{sector} over z 2 to 28; Pappus for the rims"), || {
             let b = union(&cyl([0.0; 3], 15.0, 30.0, 0.0)?, &cyl([40.0, 0.0, 0.0], 15.0, 30.0, 0.0)?)?;
             let rims = edges_where(&b, |p| p[2].abs() < 1e-9 || (p[2] - 30.0).abs() < 1e-9)?;
             fill(&round(&b, rims, 2.0)?, STD)
@@ -320,6 +340,68 @@ fn cases() -> Vec<Case> {
                 format!("{}, 30 high{}", g.say(), if plate { ", on a plate" } else { ", no plate" }), solid(vol),
                 format!("{sector}, the shared lens counted once"), run));
         }
+    }
+
+    // ---- the free posts of the families above once more, joined at the far sides, so that they are one
+    // solid (two solids that touch nowhere may be refused as such)
+    let posts = |g: Gap, h: f64, o: f64| union(&cyl([o, 0.0, 0.0], g.a, h, 0.0)?, &cyl([o + g.d, 0.0, 0.0], g.b, h, 0.0)?);
+    let low = [0.0, 8.0];
+    for (name, r, ok) in [("reach", 5.0, false), ("through", 5.5, false), ("bridge", bridge, false),
+        ("bridge+1e-3", bridge + 1e-3, true), ("bridge+1e-4", bridge + 1e-4, true), ("r100", 100.0, true), ("r10000", 1e4, true)] {
+        let g = Gap { r, ..STD };
+        let want = if ok { solid((2.0 * PI * 225.0 + g.area()) * 30.0 + far_volume(g, low, 1.0)) } else { Want::Refusal };
+        v.push(Case::new(format!("a1-yoked-ball-{name}"), "ball size", format!("{}, 30 high, joined at the far sides over z 0 to 8", g.say()), want,
+            if ok { sector.to_owned() } else { format!("no material stays between the rounds up to {bridge:.6}") }, move || fill(&join_far(&posts(g, 30.0, 0.0)?, g, low, 0.0, 1.0)?, g)));
+    }
+    for g in [Gap { a: 15.0, b: 0.5, d: 20.0, r: 10.0 }, Gap { a: 200.0, b: 2.0, d: 206.0, r: 5.0 }] {
+        v.push(Case::new(format!("a1-yoked-unequal-{}-{}", g.a, g.b), "unequal radii", format!("{}, 30 high, joined at the far sides over z 0 to 8", g.say()),
+            solid((PI * (g.a * g.a + g.b * g.b) + g.area()) * 30.0 + far_volume(g, low, 1.0)), sector, move || fill(&join_far(&posts(g, 30.0, 0.0)?, g, low, 0.0, 1.0)?, g)));
+    }
+    for (name, tilt) in [("across", [0.0, 0.2]), ("along", [0.2, 0.0]), ("slightly", [0.0, 1e-6])] {
+        v.push(Case::new(format!("a1-yoked-tilted-{name}"), "ends on a tilted face",
+            format!("{}, posts z 0 to 60 cut by the plane z = 30 + {} (x - 20) + {} y, joined at the far sides over z 0 to 8", STD.say(), tilt[0], tilt[1]),
+            solid((2.0 * PI * 225.0 + STD.area()) * 30.0 + far_volume(STD, low, 1.0)), format!("{sector}; mean height 30 by symmetry"), move || {
+                let f = frame([20.0, 0.0, 30.0], [-tilt[0], -tilt[1], 1.0], 0.0);
+                let block = block_in(&scx_num::frame::Frame::new(f.to_world(p3([-100.0, -100.0, 0.0])), f.z().as_vec(), f.x().as_vec()).expect("frame"), [200.0, 200.0, 100.0])?;
+                fill(&join_far(&cut(&posts(STD, 60.0, 0.0)?, &block)?, STD, low, 0.0, 1.0)?, STD)
+            }));
+    }
+    v.push(Case::new("a1-yoked-domed", "ends on a curved face", format!("{}, both tops on the ball R60 about (20, 0, -10), joined at the far sides over z 0 to 8", STD.say()),
+        solid(domed_volume + far_volume(STD, low, 1.0)).within(2e-3), "double integral of the ball's height over the section", move || {
+            fill(&join_far(&common(&posts(STD, 60.0, 0.0)?, &sphere_in(&at([20.0, 0.0, -10.0]), 60.0)?)?, STD, low, 0.0, 1.0)?, STD)
+        }));
+    v.push(Case::new("a1-yoked-rounded-rims", "walls end at a round", format!("{}, 30 high, all four rims rounded R2 first, joined at the far sides over z 10 to 20", STD.say()),
+        solid(rims_volume + far_volume(STD, [10.0, 20.0], 1.0)), format!("{sector} over z 2 to 28; Pappus for the rims"), move || {
+            let b = posts(STD, 30.0, 0.0)?;
+            let rims = edges_where(&b, |p| p[2].abs() < 1e-9 || (p[2] - 30.0).abs() < 1e-9)?;
+            fill(&join_far(&round(&b, rims, 2.0)?, STD, [10.0, 20.0], 0.0, 1.0)?, STD)
+        }));
+    {
+        let (s, k) = 10f64.to_radians().sin_cos();
+        // an arm inside its slanted bar: half the bar's section over the arm's width, slice by slice
+        let inside = 2.0 * integral(&|z: f64| integral(&|y: f64| (225.0 - ((y - z * s / k) * k).powi(2)).sqrt(), -5.0, 5.0, 1e-9), 0.0, 8.0, 1e-7);
+        let arms = far_volume(STD, low, 1.0) + 2.0 * strip(15.0, 5.0) * 8.0 - inside;
+        v.push(Case::new("a1-yoked-leaning-together", "slanted axes", "two round bars R15, axes 40 apart, both leaning 10 deg along y, cut flat at z 0 and 30, joined at the far sides over z 0 to 8, ball 10",
+            solid((2.0 * PI * 225.0 + STD.area()) * 30.0 / k + arms).within(1e-5), format!("{sector}, over the slant length 30 / cos 10"), move || {
+                let bar = |x: f64| cyl_in(&frame([x, -40.0 * s, -40.0 * k], [0.0, s, k], 0.0), 15.0, 120.0);
+                let b = common(&union(&bar(0.0)?, &bar(40.0)?)?, &bx([-50.0, -100.0, 0.0], [150.0, 200.0, 30.0])?)?;
+                let b = join_far(&b, STD, low, 0.0, 1.0)?;
+                let sides = [0.0, 40.0].map(|x| faces_where(&b, |f| matches!(f, Surface::Cylinder(c) if (c.frame().origin().x - x).abs() < 1e-6)));
+                between(&b, sides, 10.0)
+            }));
+    }
+    for gap in [1e-4, 1e-3] {
+        let g = Gap { d: 30.0 + gap, r: 4.0, ..STD };
+        v.push(Case::new(format!("a1-yoked-part-{gap:e}"), "walls that touch or cross", format!("{}, 30 high, joined at the far sides over z 0 to 8", g.say()),
+            solid((2.0 * PI * 225.0 + g.area()) * 30.0 + far_volume(g, low, 1.0)), sector, move || fill(&join_far(&posts(g, 30.0, 0.0)?, g, low, 0.0, 1.0)?, g)));
+    }
+    for (name, o, s) in [("far-1e5", 1e5, 1.0), ("tiny-0.01", 0.0, 0.01), ("huge-100", 0.0, 100.0)] {
+        let g = Gap { a: 15.0 * s, b: 15.0 * s, d: 40.0 * s, r: 10.0 * s };
+        v.push(Case::new(format!("a1-yoked-{name}"), "place and scale", format!("{}, {} high, at x = {o}, joined at the far sides", g.say(), 30.0 * s),
+            solid((2.0 * PI * g.a * g.a + g.area()) * 30.0 * s + far_volume(g, [0.0, 8.0 * s], s)), sector, move || {
+                let b = join_far(&posts(g, 30.0 * s, o)?, g, [0.0, 8.0 * s], o, s)?;
+                between(&b, [walls(&b, [o, 0.0], g.a), walls(&b, [o + g.d, 0.0], g.b)], g.r)
+            }));
     }
 
     // ---- the same gap far off, tiny, huge, mirrored, sides swapped

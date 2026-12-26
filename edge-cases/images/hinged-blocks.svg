@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="637" height="585" viewBox="0 0 637 585" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Side view of two cubes, the upper one turned about the left edge into the lower one.</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polygon points="65.00,533.00 325.00,533.00 325.00,273.00 65.00,273.00" stroke="#1f2937" stroke-width="1.6" fill="#e5e7eb" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="65.00,273.00 322.47,309.19 355.04,77.46 97.57,41.28" stroke="#1d4ed8" stroke-width="1.6" fill="#bfdbfe" fill-opacity="0.6" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="65.00" cy="273.00" r="4" fill="#c2410c"/>
+<text x="55.00" y="271.00" text-anchor="end" fill="#c2410c" font-size="13" font-weight="normal">shared</text>
+<text x="55.00" y="286.00" text-anchor="end" fill="#c2410c" font-size="13" font-weight="normal">edge</text>
+<text x="195.00" y="429.00" text-anchor="middle" fill="#1f2937" font-size="18" font-weight="normal">A</text>
+<text x="234.00" y="143.00" text-anchor="middle" fill="#1d4ed8" font-size="16" font-weight="normal">B, turned by φ</text>
+<polyline points="332.80,309.19 353.60,309.19" stroke="#c2410c" stroke-width="1.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="332.80,273.00 353.60,273.00" stroke="#c2410c" stroke-width="1.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="348.40,309.19 348.40,273.00" stroke="#c2410c" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="362.80" y="286.00" text-anchor="start" fill="#c2410c" font-size="13" font-weight="normal">strip 20 sin φ high:</text>
+<text x="362.80" y="306.80" text-anchor="start" fill="#c2410c" font-size="13" font-weight="normal">both end walls lie here, at</text>
+<text x="362.80" y="327.60" text-anchor="start" fill="#c2410c" font-size="13" font-weight="normal">most 10 φ² apart</text>
+<text x="325.00" y="569.40" text-anchor="middle" fill="#6b7280" font-size="13" font-weight="normal">drawn with φ = 8°; the fault is at 0.0006° to 0.06°</text>
+</svg>
