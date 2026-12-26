@@ -19,7 +19,8 @@
 //!
 //! Where no crossing of a line is found in a stretch, one of its ends stands for it only where the
 //! section is shown to run along the line, or to cross it no farther off than a node may stand
-//! ([`runs_along`], [`Graph::crossing`]); else the stretch is halved. Such a section is read
+//! ([`runs_along`], [`Graph::crossing`]), or as near as the net's own points tell it where they are too
+//! coarse for that ([`Met::Rounded`]); else the stretch is halved. Such a section is read
 //! on the span above the line. The line's points are both spans'
 //! own, so the length is the same from either side, on a crease too.
 //!
@@ -329,12 +330,47 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// How near a place on the net can be told to stand to the section's plane by the net's own points
+    /// over `over`: 64 roundings, at each end of the bracket on it, of the largest height any of them has
+    /// along the plane's normal, as it is stored. The surface there is a mean of them, so how far they
+    /// stand from the origin is what is lost, wherever the place itself comes out. Past an end of the net the points are its end spans', as
+    /// those go on there. `None` for a surface read on no net.
+    // perf: visits the box's hulls once for a crossing not located to `WALKED`, which few are
+    fn coarse(&self, cut: &Cut, over: Extent2d) -> Option<f64> {
+        let Surface::Nurbs(n) = cut.net.as_ref().unwrap_or(self.s) else {
+            return None;
+        };
+        // past the net's end its end spans go on, by their own points
+        let on = |axis: ParamAxis, lo: f64, hi: f64| {
+            let (a, b) = n.knot_vector(axis).ends();
+            if n.period(axis).is_some() {
+                (lo, hi)
+            } else {
+                (lo.clamp(a, b), hi.clamp(a, b))
+            }
+        };
+        let (u0, u1) = on(ParamAxis::U, over.x_min(), over.x_max());
+        let (v0, v1) = on(ParamAxis::V, over.y_min(), over.y_max());
+        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        let d = self.d.to_array();
+        let mut most = 0.0_f64;
+        n.visit_hulls_over(&over, |h| {
+            for q in h.points() {
+                let high: f64 = q.iter().zip(d).map(|(x, d)| x.mag() * d.abs()).sum();
+                most = most.max(high);
+            }
+            Some(())
+        })?;
+        Some(128.0 * f64::EPSILON * most / self.d.length())
+    }
+
     /// Where the section crosses the line `k` of `axis` between the places `a` and `b`. `held` is the
     /// box proved to hold the section. In it the plane's distance goes one way along the line, so the
     /// line meets the plane there once at most. The meeting is kept in a bracket of the line that only
     /// a sure side of the plane shrinks ([`Graph::below`]); Newton's steps say where to ask, not where
     /// it is. [`Met::At`] where the bracket is no longer in space than [`WALKED`], by the partial along
-    /// the line enclosed over the box, else [`Met::Near`]. `None` where the plane does not meet the line
+    /// the line enclosed over the box, [`Met::Rounded`] where the net's points tell no more, else
+    /// [`Met::Near`]. `None` where the plane does not meet the line
     /// in the box.
     pub(super) fn crossing(
         &self,
@@ -445,10 +481,14 @@ impl<'a> Graph<'a> {
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let tau = (p - self.from).dot(self.e) / self.ee;
         let (near, tight) = (tau.clamp(b.0, a.0), way.hi <= WALKED);
+        // the net's stored points may be too coarse to say where to that (PF8352 with PF9050)
+        let rounded = !tight && self.coarse(cut, over).is_some_and(|by| way.hi <= by);
         let told = self.told();
         if (tau - near).abs() <= told {
             return Some(if tight {
                 Met::At(near, on(w))
+            } else if rounded {
+                Met::Rounded(near, on(w))
             } else {
                 Met::Near(near, on(w), way.hi / self.ee.sqrt() + told)
             });
@@ -456,6 +496,8 @@ impl<'a> Graph<'a> {
         let end = if tau > a.0 { a } else { b };
         Some(if tight && (end.2.p - p).length() <= WALKED {
             Met::At(end.0, end.1)
+        } else if rounded && (end.2.p - p).length() <= WALKED {
+            Met::Rounded(end.0, end.1)
         } else {
             let far = (tau - near).abs() + way.hi / self.ee.sqrt() + told;
             Met::Near(end.0, end.1, far)
@@ -468,6 +510,9 @@ impl<'a> Graph<'a> {
 pub(super) enum Met {
     /// There, to [`WALKED`] along the line, or at the stretch's end no farther from it than that.
     At(f64, Point2),
+    /// There to the rounding of the net's own points ([`Graph::coarse`]), which hold no place to
+    /// [`WALKED`]: a cut the section is read at, not one proved to that.
+    Rounded(f64, Point2),
     /// Somewhere no farther along the chord from there than the last, as a part of it: the points are
     /// not known well enough to say where, as where the section is at a small angle to the line.
     Near(f64, Point2, f64),
@@ -924,7 +969,7 @@ fn stretch(
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
                 match g.crossing(cut, (axis, k), [a, b], held, work) {
-                    Some(Met::At(tau, at)) => crossed.push((tau, at)),
+                    Some(Met::At(tau, at) | Met::Rounded(tau, at)) => crossed.push((tau, at)),
                     Some(Met::Near(tau, at, part))
                         if runs_along(g, cut, (axis, rate), held, part.min(step), work) =>
                     {

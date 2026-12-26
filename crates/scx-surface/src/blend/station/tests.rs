@@ -2980,7 +2980,8 @@ fn a_point_that_reads_as_on_the_plane_is_no_crossing_located() {
                         assert!(z != 0.0, "{what}: {met:?}");
                         assert!((tau - 0.5).abs() <= part, "{what}: {met:?}");
                     }
-                    None => panic!("{what}: none"),
+                    // the net is told well enough here: what is not known is where along the line
+                    Some(Met::Rounded(..)) | None => panic!("{what}: {met:?}"),
                 }
                 let len =
                     super::alone(|w| super::section_arc(&face, plane.0, plane.1, start, foot, w))
