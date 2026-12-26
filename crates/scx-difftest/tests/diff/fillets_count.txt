@@ -190,8 +190,6 @@
 36165-round-a-rib-s-root-beside-a-boss-seam#6 built sampled pin=built owed=SideFaceTurn
 36165-round-an-upright-edge-beside-a-cylinder-seam#4 built truth pin=built -
 36231-round-on-ball-rim-stops-on-leg-standing-on-ball#6 refused - pin=built blend_too_large
-36240-round-a-rib-s-top-edge-at-a-boss-seam-r1#4 built truth pin=built -
-36240-round-a-rib-s-top-edge-at-a-boss-seam-r2#4 built truth pin=built -
 3650-round-plate-edge-past-a-foot-round-onto-a-curved-rib-r2#0 setback - pin=built NotPlanar
 3655-chamfer-edge-order-box#3 built truth pin=built -
 3662-round-mirror-set-r0-5#2 built sampled pin=built owed=RailBand
