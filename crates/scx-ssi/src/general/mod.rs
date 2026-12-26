@@ -1225,7 +1225,7 @@ fn moved_in(
                 }
                 if tangent
                     && let Some((t, owed)) =
-                        tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+                        tangent::trace([a, b], [ae, be], acc, res, rule.proofs(), budget, stop)?
                     && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
@@ -1848,7 +1848,7 @@ fn leaves_marched(
     let seeds = survey.leaf_seeds(budget, stop)?;
     if seeds.is_empty() {
         return Ok(Traced {
-            owed: sampled_seeds(None, rule, false, found),
+            owed: sampled_seeds(None, rule, false, false, found),
             ..Traced::default()
         });
     }
@@ -1884,7 +1884,7 @@ fn leaves_marched(
         nodes: m.nodes,
         touches: m.grazed,
         coincident: Vec::new(),
-        owed: sampled_seeds(m.owed, rule, false, found),
+        owed: sampled_seeds(m.owed, rule, false, false, found),
         also: Vec::new(),
         beside: false,
         start_unheld: false,
@@ -2286,7 +2286,11 @@ fn settled_to(
         !past
     };
     ends.retain(&mut is_end);
+    // Whether a part beside a crossing was passed over with no proof (row PF7255), and the balls
+    // about crossings no seed was sought in.
+    let mut passed = false;
     let mut unread: Vec<(Point3, f64)> = Vec::new();
+    let mut own: Vec<loops::Proved> = Vec::new();
     let (mut plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
@@ -2296,7 +2300,7 @@ fn settled_to(
         survey.plans_beside(budget, stop)?
     } else {
         let res = found.floor();
-        // The judge answers only yes or no; the budget or the stop running out in it ends
+        // The judge answers what stands there; the budget or the stop running out in it ends
         // the survey with that error (the answer never depends on the budget).
         let mut ended: Option<SsiError> = None;
         let planned = {
@@ -2307,7 +2311,7 @@ fn settled_to(
                     .iter()
                     .any(|o| touch_end::covered([a, b], o, at, size, res))
                 {
-                    return Judged::Node(loops::Held::Whole);
+                    return Judged::Node;
                 }
                 // The pin's torus/cylinder tacnode (#30927): a square about its contact is
                 // the contact's, a touch end the four half-branches arrive at ([`tacnode`]).
@@ -2320,7 +2324,7 @@ fn settled_to(
                             {
                                 ends.push(t);
                             }
-                            return Judged::Node(loops::Held::Whole);
+                            return Judged::Node;
                         }
                         Ok(None) => {}
                         Err(e) => {
@@ -2335,11 +2339,11 @@ fn settled_to(
                 for t in &mut *ends {
                     match t.takes([a, b], uv, space, at, size) {
                         Judged::Refused => {}
-                        Judged::Node(_) => {
+                        Judged::Node => {
                             t.owes = true;
-                            return Judged::Node(loops::Held::Whole);
+                            return Judged::Node;
                         }
-                        Judged::Halve => return Judged::Halve,
+                        more => return more,
                     }
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
@@ -2350,17 +2354,12 @@ fn settled_to(
                         {
                             ends.push(t);
                         }
-                        // A smooth node holds its reach alone (row PF7767); a corner of both
-                        // nets has its own arms, and holds the pair.
-                        let held = if touch_end::arms([a, b], &t).is_empty() {
-                            loops::Held::node(&t, pair, tol)
+                        // A crease corner of both nets has arms of its own.
+                        if touch_end::arms([a, b], &t).is_empty() {
+                            Judged::About(t)
                         } else {
-                            loops::Held::Whole
-                        };
-                        if let loops::Held::Ball(at, r) = held {
-                            unread.push((at, r));
+                            Judged::Node
                         }
-                        Judged::Node(held)
                     }
                     // A refusal beside a corner end the survey has not met yet: that corner,
                     // found from the knots, proved and kept as the node is when the survey
@@ -2374,7 +2373,7 @@ fn settled_to(
                             {
                                 ends.push(t);
                             }
-                            Judged::Node(loops::Held::Whole)
+                            Judged::Node
                         }
                         None => Judged::Refused,
                     },
@@ -2393,7 +2392,21 @@ fn settled_to(
             Some(e) => return Err(e),
             None => {}
         }
-        (planned?, Vec::new())
+        let (plans, beside) = planned?;
+        unread = beside.unread;
+        own = beside.proved;
+        // A part passed over with no proof is owed by an ask under Sample
+        // (`Owed::InteriorStart`, `sampled_seeds`); Prove says it is undecided.
+        if let Some(p) = beside.passed {
+            if !rule.owes_passed() {
+                return Err(SsiError::Unresolved {
+                    at: p.at,
+                    size: p.size,
+                });
+            }
+            passed = true;
+        }
+        (plans, Vec::new())
     };
     // The pin's order again: its start points on the faces' own sides
     // (`find_boundary_start_points_under`) are traced before any pair is searched from its
@@ -2490,7 +2503,8 @@ fn settled_to(
     // `search` sets pairs aside under the proved seeding only, so at most one list is filled.
     let inner_pairs: Vec<PiecePair> =
         if loops::Seeding::of(rule) == loops::Seeding::Sampled && !search {
-            plans.iter().map(|p| p.pair).collect()
+            // Those beside a crossing too: a loop there surrounds no node.
+            plans.iter().chain(&about).map(|p| p.pair).collect()
         } else {
             Vec::new()
         };
@@ -2517,7 +2531,7 @@ fn settled_to(
         return Ok((
             Traced {
                 touches,
-                owed: sampled_seeds(None, rule, search, found),
+                owed: sampled_seeds(None, rule, search, passed, found),
                 ..Traced::default()
             },
             searched,
@@ -2559,6 +2573,7 @@ fn settled_to(
             swap,
             traced_by,
             from,
+            &unread,
             keep,
             budget,
             stop,
@@ -2660,7 +2675,6 @@ fn settled_to(
             held: &lacking.held,
             within: &lacking.within,
             lost: &on_arms,
-            unread: &unread,
         };
         (m, walked) = marched(&lacking.seeds, &further, Some(from), true, budget)?;
         seeds.append(&mut lacking.seeds);
@@ -2686,6 +2700,12 @@ fn settled_to(
         let Some((point, uv)) = interior::start([a, b], [ae, be], pair, tol) else {
             continue;
         };
+        // In a crossing's own ball it is on one of the four arms, which are asked for by their
+        // places (`arms_held`, `Marched::arms_at`): beside the crossing it may stand off the curve by
+        // more than the resolution, and a march from it loses the branch it was on.
+        if own.iter().any(|b| b.holds(point, uv)) {
+            continue;
+        }
         match rim_curves::on_branch(point, &m.branches, tol, budget, stop) {
             Ok(false) => {}
             // The pin's point on a curve already found.
@@ -2754,7 +2774,7 @@ fn settled_to(
     if passed_beside {
         m.owe_found_end();
     }
-    m.settle_arms(&states)?;
+    m.settle_arms(&states, rule)?;
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).
     let mut touches: Vec<Touch> = touches
@@ -2794,7 +2814,7 @@ fn settled_to(
     let mut traced = m.traced(touches, None);
     // Each site its own debt, beside the march's.
     let sites = [
-        sampled_seeds(None, rule, search, found),
+        sampled_seeds(None, rule, search, passed, found),
         (!sampled_nodes.is_empty()).then_some(Owed::SampledNode),
         missed.map(|_| Owed::NodeNotCrossing),
     ];
@@ -2837,16 +2857,18 @@ fn arms_held(
 type Known<'k> = dyn FnMut(Point3, [Point2; 2], &mut Budget, &Stop) -> Result<bool, rims::Cut> + 'k;
 
 /// What an answer [`settled`] marches owes: the march's own debt, and `Owed::InteriorStart`
-/// where its pairs were seeded by the sampled arm ([`loops::Seeding::Sampled`], row PF3757),
-/// the lesser kind where both are owed (one record per answer, for determinism).
+/// where its pairs were seeded by the sampled arm ([`loops::Seeding::Sampled`], row PF3757) or
+/// a part beside a crossing was `passed` over with no proof ([`loops::Passed`], row PF7255), the
+/// lesser kind where both are owed (one record per answer, for determinism).
 fn sampled_seeds(
     marched: Option<Owed>,
     rule: Rule,
     search: bool,
+    passed: bool,
     found: &Candidates<'_>,
 ) -> Option<Owed> {
-    let seeded =
-        (!search && rule.samples() && !found.pairs().is_empty()).then_some(Owed::InteriorStart);
+    let seeded = !search && rule.samples() && !found.pairs().is_empty();
+    let seeded = (seeded || passed).then_some(Owed::InteriorStart);
     match (marched, seeded) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),

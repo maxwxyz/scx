@@ -436,6 +436,24 @@ impl Surface {
         self.over_pieces(uv, false, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
+    /// [`Surface::jet_over`]'s parts, not hulled: each piece's jet over its own part of the box.
+    /// What is the surface's own and not its parameters' (a normal, a curvature) is read from each
+    /// and hulled after: an analytic kind's arcs meet with the same normal and curvature but not
+    /// the same second partials, and a hull of the jets mixes one arc's with the other's (a
+    /// cylinder's curvature a fifth off either way over any box across the break, row PF7255).
+    #[must_use]
+    pub fn jets_over(&self, uv: Extent2d) -> Option<Vec<Jet>> {
+        self.over_pieces(
+            uv,
+            false,
+            |p, u, v| Some(vec![p.jet_tight(u, v)?]),
+            |mut a, b| {
+                a.extend(b);
+                a
+            },
+        )
+    }
+
     /// The jet over `uv` of the surface mapped by the linear map `m` (row `i` of the image is
     /// `m[i] . S`), hulled over the knot pieces as [`Surface::jet_over`]: each piece's from
     /// the Bernstein form of its mapped coordinates ([`Patch::jet_mapped`]), so a map that

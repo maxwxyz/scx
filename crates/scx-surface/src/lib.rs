@@ -128,6 +128,7 @@ mod hull;
 mod intersect;
 mod invert;
 mod iso;
+mod joint;
 mod match_side;
 mod meet;
 mod meet_curvature;

@@ -980,6 +980,7 @@ mod algebraic;
 mod apart;
 mod band_astride;
 mod beside_rim;
+mod border_node;
 mod bowed_side;
 mod corner_clip;
 mod corner_graze;
