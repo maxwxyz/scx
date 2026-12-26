@@ -111,6 +111,51 @@ impl Line2 {
 }
 
 impl Circle {
+    /// Sufficient evidence that the ray from the centre through `p`
+    /// lies in the circle plane and meets the open arc of `domain`.
+    /// The same foot must be accepted by the numerical inversion.
+    ///
+    /// Only signed coordinate frames and the principal angle or an
+    /// adjacent turn are tested. A false result is inconclusive, including
+    /// at the centre, the angle cut and an uncertain endpoint.
+    #[must_use]
+    pub fn covers_radial_foot(&self, p: Point3, domain: &Extent1d) -> bool {
+        use scx_num::{interval::Ivl, trig::Trig};
+        let c = self.frame().origin();
+        // Read an exact coordinate, without admitting a small tilt or
+        // rounding a near-plane point to zero in a dot product.
+        let component = |axis: Vec3| match axis.to_point().to_array() {
+            [1., 0., 0.] => Ivl::difference(p.x, c.x),
+            [-1., 0., 0.] => Ivl::difference(c.x, p.x),
+            [0., 1., 0.] => Ivl::difference(p.y, c.y),
+            [0., -1., 0.] => Ivl::difference(c.y, p.y),
+            [0., 0., 1.] => Ivl::difference(p.z, c.z),
+            [0., 0., -1.] => Ivl::difference(c.z, p.z),
+            _ => Ivl::whole(),
+        };
+        if component(self.frame().z().as_vec()) != Ivl::from(0.) {
+            return false;
+        }
+        let x = component(self.frame().x().as_vec());
+        let y = component(self.y3());
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let angle = Ivl::atan2(y, x);
+        if !angle.is_finite() || angle.hi - angle.lo >= PI {
+            return false;
+        }
+        let Inversion::Inside(foot) = self.invert(p, Some(domain)) else {
+            return false;
+        };
+        let turn = Ivl::new(TWO_PI.next_down(), TWO_PI.next_up());
+        [angle, angle.add_ulp(turn), angle.sub_ulp(turn)]
+            .into_iter()
+            .any(|a| {
+                domain.min() < a.lo && a.hi < domain.max() && a.lo <= foot.at && foot.at <= a.hi
+            })
+    }
+
     /// The nearest points to `p`: one, at the angle of `p`'s projection into the plane, or
     /// every point for `p` on the axis.
     #[must_use]
@@ -1069,6 +1114,58 @@ mod tests {
         let l2 = Line2::new(Point2::new(1.0, 1.0), Vec2::new(0.0, 4.0)).unwrap();
         let f = l2.closest(Point2::new(3.0, 3.0));
         assert_eq!((f.at, f.distance), (0.5, 2.0));
+    }
+
+    #[test]
+    fn radial_foot_requires_exact_plane_and_strict_arc_membership() {
+        let arc = Extent1d::new(0., PI).unwrap();
+        let circle = |s| Circle::new(Frame::WORLD, Length::from_mm(2.), s).unwrap();
+        let c = circle(Sense::Forward);
+        let p = Point3::new(1., 1., 0.);
+        assert!(c.covers_radial_foot(p, &arc));
+        assert!(!circle(Sense::Reversed).covers_radial_foot(p, &arc));
+        assert!(circle(Sense::Reversed).covers_radial_foot(p, &Extent1d::new(PI, TWO_PI).unwrap()));
+        for q in [
+            Point3::ORIGIN,
+            Point3::new(1., 0., 0.),
+            Point3::new(-1., 0., 0.),
+            Point3::new(1., 1., f64::from_bits(1)),
+            Point3::new(1., -1., 0.),
+        ] {
+            assert!(!c.covers_radial_foot(q, &arc));
+        }
+        assert!(!c.covers_radial_foot(p, &Extent1d::new(0., PI / 4.).unwrap()));
+    }
+
+    #[test]
+    fn a_radial_foot_is_proved_across_the_angle_cut_and_in_a_moved_frame() {
+        let mm = Length::from_mm;
+        let over = Extent1d::new(1.5 * PI, 2.5 * PI).unwrap();
+        for at in [0., 1e5, 1_099_511_627_776.] {
+            let o = Point3::new(at, -at, at);
+            let frame = Frame::from_axes(o, Vec3::Y, Vec3::Z).unwrap();
+            let c = Circle::new(frame, mm(2.), Sense::Forward).unwrap();
+            let q = |u: f64, v: f64| o + frame.x().as_vec() * u + frame.y().as_vec() * v;
+            for (u, v, on) in [
+                (1., 0., true),
+                (1., 1., true),
+                (1., -1., true),
+                (-1., 0., false),
+                (-1., 1., false),
+                (0., 1., false),
+                (0., -1., false),
+            ] {
+                assert_eq!(c.covers_radial_foot(q(u, v), &over), on, "{at} {u} {v}");
+            }
+            // One place off the plane, the least there is.
+            let p = q(1., 0.);
+            assert!(!c.covers_radial_foot(Point3::new(p.x, p.y, p.z.next_up()), &over));
+        }
+        // A frame turned by anything but quarter turns gives no evidence.
+        let turned = Vec3::new(0.6, 0.8, 0.);
+        let frame = Frame::from_axes(Point3::ORIGIN, turned, Vec3::Z).unwrap();
+        let c = Circle::new(frame, mm(2.), Sense::Forward).unwrap();
+        assert!(!c.covers_radial_foot(Point3::new(3., 4., 0.), &over));
     }
 
     #[test]
