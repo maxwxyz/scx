@@ -178,6 +178,25 @@ fn offset_unsaid(
         }
         _ => None,
     };
+    // All the arcs of a wall that holes cut, moved past one of the holes (the pin's
+    // `cut_cylinder_wall`, #38370), chosen by where the holes stand: the general move keeps every
+    // edge and could only refuse it, so what the ring's Boolean refuses stands.
+    if join == Join::Extend
+        && ring.is_none()
+        && let Some(&(_, d)) = asks.first()
+        && asks.iter().all(|a| a.1 == d && body.face(a.0).is_some())
+        // (a face asked for twice is left to the general move's own refusal)
+        && let faces = asks.iter().map(|a| a.0).collect::<Vec<_>>()
+        && faces.iter().collect::<BTreeSet<_>>().len() == faces.len()
+        && let Some(cut) =
+            scx_local::ring::choose_cut(body, &faces, d).map_err(OffsetError::Local)?
+    {
+        let mut done = scx_local::ring::build(body, &cut, cx)
+            .map_err(OffsetError::Local)?
+            .kind();
+        done.settle(cx.scratch, mark);
+        return Ok(done);
+    }
     let ringed = match &ring {
         Some(r) => match scx_local::ring::build(body, r, cx) {
             Ok(done) => Some(done.kind()),
