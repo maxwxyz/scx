@@ -410,3 +410,22 @@ fn a_long_spline_turned_very_often() {
     );
     assert_eq!(unbuilt(&swept(&record, AS_IT_IS)), "too_many_items");
 }
+
+/// An axis that leans out of the plane by a rounded direction is one of it for a small area, and
+/// for one so large that its far end would be off by more than an end of a curve may be, none.
+#[test]
+fn an_axis_that_leans_too_far_for_its_area() {
+    let axis = "#61=AXIS1_PLACEMENT('',#32,#62);\n#62=DIRECTION('',(0.,1.,5.E-7))";
+    let leaning = ("#61=AXIS1_PLACEMENT('',#32,#60);", "");
+    let long = |to: &str| {
+        let text = swept(&format!("{REVOLVED};\n{axis}"), leaning);
+        text.replace("(15.,20.,0.)", &format!("(15.,{to},0.)"))
+            .replace("(5.,20.,0.)", &format!("(5.,{to},0.)"))
+    };
+    let got = read(&long("1500."));
+    assert_eq!(got.built.len(), 2, "{:?}", got.unbuilt);
+    assert_eq!(unbuilt(&long("2500.")), "solid_axis");
+    // A file that states a greater uncertainty allows as much.
+    let rough = long("2500.").replace("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(0.01)");
+    assert_eq!(read(&rough).built.len(), 2);
+}

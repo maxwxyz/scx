@@ -179,8 +179,9 @@ pub(crate) fn plan(
 ///
 /// # Errors
 ///
-/// [`BuildError::Malformed`] as [`read()`]; the faults of the curves round a swept area and of
-/// that ([`Area::region`]); and [`BuildError::Solid`] with the constructor's refusal: a size within
+/// [`BuildError::Malformed`] as [`read()`], and for an axis that leaves the plane along an area as
+/// large as the one it turns ([`Area::holds_axis`]); the faults of the curves round a swept area and
+/// of that ([`Area::region`]); and [`BuildError::Solid`] with the constructor's refusal: a size within
 /// the document's resolution, an area on both sides of the axis it turns about.
 pub(crate) fn build(
     ex: &Exchange,
@@ -198,6 +199,10 @@ pub(crate) fn build(
         }
         Plan::Revolved(area, angle) => {
             let region = area.region(ex, context, cx, work)?;
+            if !area.holds_axis(&region, near(context)) {
+                let why = EntityCause::Invalid(InvalidValue::SolidAxis);
+                return Err(P21Error::entity(body.entity, why).into());
+            }
             cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx))
         }
     };
