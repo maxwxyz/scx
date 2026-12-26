@@ -70,7 +70,7 @@ fn on_plane(b: &Brep, at: Point3, n: Vec3) -> FaceId {
                 if p.frame().z().as_vec().cross(n).length() < 1e-9
                     && (p.frame().origin() - at).dot(n).abs() < 1e-9)
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     let [f] = found.as_slice() else {
         panic!("{found:?}")

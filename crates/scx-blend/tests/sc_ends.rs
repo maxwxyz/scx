@@ -210,7 +210,7 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
                 crate::sc::b3::chamfer_ask(edges, 0.5)
             };
             let out = with_cx_on(promotes, |cx| {
-                scx_blend::blend_with(body, &[ask], &scx_blend::BlendOptions::default(), cx)
+                blend_with(body, &[ask], &BlendOptions::default(), cx)
             })
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .done
