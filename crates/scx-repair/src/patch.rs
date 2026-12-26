@@ -1380,6 +1380,12 @@ fn place(
                     ),
                 ..
             })) => owed.insert(0, Owed::PinRetry),
+            // Four convex sides whose every grid met its stations and stood off between them:
+            // missed by the field too, and a Coons patch before the field was read (PF9354).
+            // Another loop there is refused, as it was.
+            Err(Fail::Item(PatchCause::OffFill { .. })) if four.is_some() => {
+                owed.insert(0, Owed::PinRetry);
+            }
             Err(e) => return Err(e),
         }
     }
