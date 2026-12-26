@@ -167222,7 +167222,8 @@ after a move along the wall can be the one off the round: the arc then ran on pa
 standing wall is a plane; PR #580's test is taken over. A standing wall held as a net was still read wrong, with geometry promotion on or off, since the rule asked for the wall's plane.
 
 - Beside a wall that is not a plane the side is read crossing by crossing from the wall's own normal there (`replace/beside.rs`, `Side::past`): the round's axis crossed with it, signed as at the ruling. No net is recognised as anything. Past a net's
-  border the border's normal counts only as far as the crossing lies in the tangent plane at that border, within the zone. Where no crossing is told to lie on the round's side the vertex is refused (`ReplaceUnsupported::Undecided`), never placed on the nearest.
+  border the border's normal counts only as far as the crossing lies in the tangent plane at that border, within the zone. A crossing where the wall still touches the round (the two offset
+  together) lies on neither side and stands beside those on the round's; the nearest of these is taken. Where there is none the vertex is refused (`ReplaceUnsupported::Undecided`), never placed on a crossing told to be off the round.
 - **Table** (1320 requests: the four shapes, moves to 5 mm either way, mirrored, both orders, oblique caps, far out; all plain, all on nets, or one wall a net): plain walls, 196 wrong bodies are right and 42 refused; nets, 177 wrong ones are right and 228 refused.
   No right body is lost. 5 stay wrong, as on main: the round, on nets, moved 5 out clear past the side, its end arc run backwards.
   Walls at a slant to each other and walls bent to a radius of 10 or 30, beside the round moved alone: beside a plain or a net bent wall no wrong body was met.

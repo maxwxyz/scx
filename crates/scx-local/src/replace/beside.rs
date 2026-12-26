@@ -92,7 +92,8 @@ impl Side {
     }
 }
 
-/// Which of the crossings `ps` to choose among: those on every one of `sides`, if there are any.
+/// Which of the crossings `ps` to choose among: those on every one of `sides`, if there are any,
+/// and beside a wall that is not a plane those where it touches the round too.
 /// Else all of them where every wall is a plane or they are one place.
 ///
 /// # Errors
@@ -112,9 +113,15 @@ pub(super) fn keep(
     let on: Vec<bool> = ps
         .iter()
         .map(|&p| {
-            sides
-                .iter()
-                .all(|s| s.past(p, tol, budget, stop).is_some_and(|d| d > tol))
+            sides.iter().all(|s| {
+                let least = match s.way {
+                    Way::Flat(_) => tol,
+                    // The round and a wall that bends moved together still touch, on neither side:
+                    // that crossing stands beside one further on, and the nearer is taken.
+                    Way::Bent { .. } => -tol,
+                };
+                s.past(p, tol, budget, stop).is_some_and(|d| d > least)
+            })
         })
         .collect();
     if on.contains(&true) {
@@ -280,8 +287,11 @@ fn beside(face: Face<'_>, edge: EdgeId) -> Option<(Point2, Vec2)> {
 mod tests {
     use std::sync::Arc;
 
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Cylinder;
 
     use super::*;
 
@@ -321,6 +331,33 @@ mod tests {
     fn wall_sign(rise: f64) -> f64 {
         let n = wall(rise).normal(Point2::new(0.5, 0.5), SIDES).unwrap();
         Vec3::Y.cross(*n).x.signum()
+    }
+
+    /// A wall of radius 10 about the axis through (6.1, 0.1), touching the round of 4 at x = 6.1, as
+    /// after both were offset. The touch lies on neither side; a crossing on the wrong side gives way
+    /// to it, and one on the right side does not take its place.
+    #[test]
+    fn a_bent_wall_that_still_touches_the_round_is_told() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let frame = Frame::new(Point3::new(6.1, 0., 0.1), Vec3::Y, Vec3::X).unwrap();
+        let ten = Length::from_mm(10.);
+        let wall = Surface::Cylinder(Cylinder::new(frame, ten, Sense::Forward).unwrap());
+        let touch = Point3::new(6.1, 10., 10.1);
+        let foot = wall.invert(touch, None, None, &mut budget, &stop).unwrap();
+        let normal = wall.normal(foot.foot().at, SIDES).unwrap();
+        let side = Side {
+            vertex: VertexId::from_raw(0),
+            at: Point3::new(6.1, 0., 6.1),
+            way: Way::Bent {
+                axis: Vec3::Y * Vec3::Y.cross(*normal).x.signum(),
+                wall,
+            },
+        };
+        for (x, on) in [(-3.9, false), (16.1, true)] {
+            let ps = [touch, Point3::new(x, 10., 0.1)];
+            let got = keep(&ps, &[&side], ZONE, &mut budget, &stop).unwrap();
+            assert_eq!(got, [true, on], "{x}");
+        }
     }
 
     /// Row PF9483: the round's crossing past a flat net's border is on its side; past a net that
