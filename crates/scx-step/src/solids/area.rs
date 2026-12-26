@@ -266,10 +266,14 @@ impl Area {
         cx: &mut Cx<'_>,
         work: &mut Budget,
     ) -> Result<CurveRegion, BuildError> {
-        let pieces = curves::pieces(ex, context, &self.bounds, cx)?;
-        let loops = curves::chains(&pieces, curves::near(context));
-        if loops > MAX_LOOPS {
-            return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+        let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
+        let zone = cx.doc.resolution().zone().mm();
+        // As the regions join them: in whatever order they stand. No more loops than pieces.
+        if pieces.len() > MAX_LOOPS {
+            let loops = curves::loops(&pieces, zone);
+            if loops > MAX_LOOPS {
+                return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+            }
         }
         let pieces: Vec<(Curve, Extent1d)> =
             pieces.into_iter().map(|p| (p.curve, p.range)).collect();
