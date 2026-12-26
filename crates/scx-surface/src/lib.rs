@@ -175,6 +175,7 @@ mod torus;
 pub mod trace_refit;
 mod trim_image;
 mod trough;
+mod turns;
 mod volume_map;
 
 pub use about_axis::{
@@ -299,6 +300,7 @@ pub use to_nurbs::restricted_from;
 pub use torus::Torus;
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
+pub use turns::{TurnedHit, Turns};
 pub use volume_map::{
     BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
     NotExact, Polar, Twist, Uv, VolumeMap,

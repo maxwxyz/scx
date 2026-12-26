@@ -154,6 +154,7 @@ mod ring_lenses;
 mod ring_union;
 mod rod_sliver_mass;
 mod rod_under_top;
+mod rods_a_hair_apart;
 mod run_along;
 mod same_body;
 mod sc;
