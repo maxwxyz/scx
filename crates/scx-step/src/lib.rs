@@ -86,6 +86,7 @@
 pub mod assemble;
 pub mod attributes;
 mod build;
+pub mod callouts;
 pub mod carriers;
 pub mod composite;
 mod construction;
@@ -110,6 +111,7 @@ mod turned;
 pub mod units;
 mod unused;
 pub mod validation;
+pub mod views;
 pub mod write;
 
 pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};

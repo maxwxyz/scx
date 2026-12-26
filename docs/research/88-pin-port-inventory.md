@@ -167531,3 +167531,19 @@ By maxwxyz (#536); the counting beside alternatives and the limit said once are 
 - A mesh is placed for each unit it is listed in, and units within `SAME_UNIT` are one. That is not transitive: of three, the first and the last can be two while the one between is one with either, so the order decides whether one or two are placed. The units of the mapped items on the way to a mesh count likewise. Where two units of a listing are so close, the second search goes on until one listing at most is left, which is then the last. If it cannot, `ImportWarning::MeshUnitsNotCompared` says so, once for a file.
 - `MAX_LOOKED_AT` was said again by each level of mapped items that was open when it was met. It is said once.
 - Tests: scx-step `products::related::tests`, eleven.
+
+## PF9152 as built (2026-12-25): the PMI a STEP file draws is read (PR #468)
+
+- `scx_step::callouts::read` and `read_until` (maxwxyz): callouts, annotation planes, drawings as lines, arcs, areas and triangles, links and placeholders; docs/research/100, slice 13. A caller asks for it; the import does not.
+- In a file without a `DRAUGHTING_CALLOUT` the annotation occurrences that a model or a plane shows stand for callouts (NIST ftc_08, edition 1: 60).
+- Changed for what was read before: the walk from a shape aspect to its items is a loop; an `INVISIBILITY` hides the items of every kind of shape representation; the set a callout is drawn with is no mesh of the part.
+- Ours on top: a stop; malformed lists listed; each cause once for an entity; the part found through the product tree's relationships; whole turns after a conversion of degrees; bow ties whose halves cancel refused; a long shared style walked once without losing a colour, and an occurrence's own style list once for all the callouts that have it.
+- Tests: scx-step `callouts`, `extras`, `tessellated`.
+
+## PF9153 and PF9154 as built (2026-12-25): saved views are read, and drawn PMI is written (PRs #477 and #478)
+
+- `scx_step::views::read`, `Views::shown` and `views::counts` (maxwxyz): cameras, sections, what each draughting model shows and hides; docs/research/100, slice 14. A caller asks for them.
+- `WriteOptions::drawn` (maxwxyz): planes, callouts, placeholders and saved views of a part, slice 15. What does not write is left out and listed, or refuses the file; the file takes the lowest edition that holds what can be written. With none given the file is unchanged.
+- Ours on top: a view shows what its shape places by a mapped item, and not what an `INVISIBILITY` of that item or of its styled item hides; whether a representation lists geometry is asked of it alone; figures that are not finite never agree; a link to a missing entity is listed.
+- A written view shows the part's meshes as well as its bodies. In several files, the views of a part with bodies and components are left out of the part's file, which has not the components, and listed (`DrawnCause::Components`).
+- Tests: scx-step `views`, `write::drawn` (round trips).

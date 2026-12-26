@@ -56,7 +56,7 @@ impl ToleranceKind {
             .map_or("GEOMETRIC_TOLERANCE", |k| k.1)
     }
 
-    pub(super) fn of(entity: &str) -> Option<Self> {
+    pub(crate) fn of(entity: &str) -> Option<Self> {
         KINDS.iter().find(|k| k.1 == entity).map(|k| k.0)
     }
 

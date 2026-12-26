@@ -19,6 +19,8 @@ use scx_step::pmi::{
 use scx_step::write::{Attribute, PmiCause};
 use scx_surface::Surface;
 
+#[path = "drawn.rs"]
+mod drawn;
 #[path = "edition.rs"]
 pub(super) mod edition;
 #[path = "ids.rs"]

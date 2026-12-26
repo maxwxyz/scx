@@ -45,22 +45,26 @@
 //!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
 //!   needed it. It changes the schema's identifier and the protocol's year alone.
 //!
-//! - **What cannot be written.** A PMI record or a user attribute that does not write is left out
-//!   and listed in [`Written::omitted`] with its cause, with everything that goes because of it,
-//!   or, where the caller asks for [`OnUnwritable::Refuse`], refuses the file. [`plan`] gives that
-//!   list and the edition before anything is written. A fault in the shape always refuses. A
-//!   record that follows the practice and not a rule of the schema is written and in the list too
-//!   ([`Omitted::Rule`]).
+//! - **What cannot be written.** A PMI record, a user attribute or a piece of drawn PMI that does
+//!   not write is left out and listed in [`Written::omitted`] with its cause, with everything
+//!   that goes because of it, or, where the caller asks for [`OnUnwritable::Refuse`], refuses
+//!   the file. [`plan`] gives that list and the edition before anything is written. A fault in
+//!   the shape always refuses. A record that follows the practice and not a rule of the schema is
+//!   written and in the list too ([`Omitted::Rule`]).
 //!
 //! - **Persistent identifiers.** The UUIDs a caller hands in ([`WriteOptions::ids`]) stand on the
 //!   parts, faces, edges and PMI records they are for, in edition 4 only. One that does not write
 //!   is left out and listed in [`Written::omitted`], or refuses the file, as a PMI record
 //!   does; with none handed in the file is unchanged. [`crate::ids`] reads them back.
 //!
+//! - **Drawn PMI** ([`WriteOptions::drawn`], [`drawn`]): annotation planes, callouts,
+//!   placeholders and saved views.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 mod attributes;
 pub mod composite;
+pub mod drawn;
 mod edition;
 mod error;
 mod files;
@@ -93,6 +97,7 @@ use attributes::{Attributes, Bearer};
 pub use attributes::{Attribute, AttributeCounts, AttributePlace};
 
 pub use composite::Composite;
+pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{
     AttributeCause, BodyCause, CompositeCause, IdCause, IdPlace, PmiCause, Unwritable, WriteError,
@@ -128,9 +133,9 @@ pub enum ContextUncertainty {
 /// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
 /// requirement (a dimension of 0), one the writer has no form for, or one the edition named
 /// for the file does not hold; about a persistent identifier the file does not take
-/// ([`IdCause`]); about a user attribute that does not write ([`AttributeCause`]); and about a
-/// mesh of a body that meets a limit of the file ([`Omitted::Mesh`]). A fault in a body or a mesh
-/// refuses the file in either case.
+/// ([`IdCause`]); about a user attribute that does not write ([`AttributeCause`]); about a mesh
+/// of a body that meets a limit of the file ([`Omitted::Mesh`]); and about a piece of drawn PMI
+/// ([`drawn::DrawnCause`]). A fault in a body or a mesh refuses the file in either case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -143,10 +148,11 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record, mesh, identifier or attribute, also a
-    /// record that writes but does not keep a rule of the schema ([`Omitted::Rule`]), and a
-    /// record's check that the edition named does not hold though the record itself does
-    /// ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Id`], [`WriteError::Attribute`]).
+    /// Refuse the whole file with the first such record, mesh, piece of drawn PMI, identifier or
+    /// attribute, also a record that writes but does not keep a rule of the schema
+    /// ([`Omitted::Rule`]), and a record's check that the edition named does not hold though the
+    /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Drawn`],
+    /// [`WriteError::Id`], [`WriteError::Attribute`]).
     Refuse,
 }
 
@@ -189,6 +195,9 @@ pub struct WriteOptions {
     /// whole sphere is only written where something names it, so an identifier on it moves the
     /// numbers after it, as PMI on it does.
     pub ids: Ids,
+    /// The drawn PMI of the parts, at most one of each. What of it does not write is left out
+    /// and listed, or refuses the whole file ([`WriteOptions::unwritable`]).
+    pub drawn: Vec<Drawn>,
 }
 
 /// The name of one face of one body of one part, for its `ADVANCED_FACE`.
@@ -217,6 +226,7 @@ impl Default for WriteOptions {
             face_names: Vec::new(),
             meshes: Vec::new(),
             ids: Ids::default(),
+            drawn: Vec::new(),
         }
     }
 }
@@ -272,6 +282,13 @@ impl WriteOptions {
     #[must_use]
     pub fn identifying(mut self, ids: Ids) -> Self {
         self.ids = ids;
+        self
+    }
+
+    /// These options with the drawn PMI `drawn` of one part.
+    #[must_use]
+    pub fn drawing(mut self, drawn: Drawn) -> Self {
+        self.drawn.push(drawn);
         self
     }
 
@@ -476,7 +493,7 @@ pub struct Written {
     /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
-    /// not keep a rule of the schema ([`Omitted::Rule`]), and its validation properties:
+    /// not keep a rule of the schema ([`Omitted::Rule`]), the drawn PMI, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
     /// could not be measured, then the values of its meshes that are not known well enough. After
     /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
@@ -658,6 +675,22 @@ pub enum Omitted {
         record: crate::pmi::Record,
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
+    },
+    /// A piece of the part's drawn PMI that does not write, that the edition named for the file
+    /// does not hold, or that would mean something else without what is left out.
+    Drawn {
+        /// The piece, by its index in its list.
+        piece: drawn::Piece,
+        /// Why.
+        cause: drawn::DrawnCause,
+    },
+    /// The link of a callout that is in the file to a PMI record that is not: the callout is
+    /// drawn as given, and does not say which record it shows.
+    DrawnLink {
+        /// The callout, by its index.
+        callout: usize,
+        /// The record, an [`Omitted::Pmi`] of its own.
+        record: crate::pmi::Record,
     },
 }
 
@@ -922,8 +955,8 @@ fn loosest(b: &Brep) -> f64 {
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
 /// (a procedural surface, a shell of wires), an instance the exchange structure refuses, only
-/// with [`OnUnwritable::Refuse`] a PMI record that does not write, or `cx.stop` set before the last
-/// part and its validation properties were done.
+/// with [`OnUnwritable::Refuse`] a PMI record or a piece of drawn PMI that does not write, or
+/// `cx.stop` set before the last part and its validation properties were done.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -1163,9 +1196,34 @@ fn instances(
         }),
         _ => Ok(()),
     };
+    // The drawn PMI after the records it shows: what of it writes, and the edition that needs.
+    let mut held_drawn: BTreeMap<usize, drawn::Held<'_>> = BTreeMap::new();
+    for d in &opts.drawn {
+        if !order.contains(&d.part) || held_drawn.contains_key(&d.part) {
+            return Err(WriteError::DrawnPart { part: d.part });
+        }
+        held_drawn.insert(d.part, drawn::Held::all(d));
+    }
+    let refused_drawn = |part: usize, held: &drawn::Held<'_>| match held.left.first() {
+        Some((piece, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Drawn {
+            part,
+            piece: *piece,
+            cause: cause.clone(),
+        }),
+        _ => Ok(()),
+    };
     let ids = ids::Held::check(&opts.ids, parts, &held);
     refused_id(&ids)?;
     ids.needs(&mut needs);
+    let zone = cx.doc.resolution().zone().mm();
+    let mut view_names: BTreeSet<&str> = BTreeSet::new();
+    for (&pi, drawn) in &mut held_drawn {
+        if let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) {
+            drawn.check(&p.bodies, &p.pmi, &held.records, zone, &mut view_names);
+            refused_drawn(pi, drawn)?;
+            drawn.needs(pi, &mut needs);
+        }
+    }
     let mut taken = needs.take(opts.edition);
     let given = laminates;
     let (laminates, ply_of) = laid.kept(given);
@@ -1213,7 +1271,12 @@ fn instances(
     let ids = ids.within(&taken);
     refused_id(&ids)?;
     let mut identified = ids::Entities::default();
-    let zone = cx.doc.resolution().zone().mm();
+    for (&pi, drawn) in &mut held_drawn {
+        if let Some(held) = held.get(&pi) {
+            drawn.within(&held.records, &taken);
+            refused_drawn(pi, drawn)?;
+        }
+    }
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
         ContextUncertainty::Loosest => order
@@ -1294,6 +1357,8 @@ fn instances(
     let mut products = Vec::new();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
+    // The names of the parts' global draughting models: a model's name is no other's (UR1).
+    let mut models: BTreeSet<String> = BTreeSet::new();
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
     let mut attributes = Attributes::new(ctx, unit_ids[0], unit_ids[1]);
@@ -1302,6 +1367,7 @@ fn instances(
             continue;
         };
         let records = &held.records;
+        let pmi_drawn = held_drawn.get(&pi);
         let name = product_name(p);
         let prod = w.add_distinct(Instance::simple(
             "PRODUCT",
@@ -1364,6 +1430,9 @@ fn instances(
             };
             let mut named = pmi::named(records, bi);
             ids.name_edges(pi, bi, &mut named);
+            if let Some(drawn) = pmi_drawn {
+                drawn.name(&mut named, bi);
+            }
             let written = topology::body(
                 &mut w,
                 b.body,
@@ -1562,7 +1631,10 @@ fn instances(
         }
         out.omitted
             .extend(held.omitted(&p.pmi).into_iter().map(|o| (pi, o)));
-        if !records.is_empty() {
+        out.omitted
+            .extend(pmi_drawn.iter().flat_map(|d| d.omitted()).map(|o| (pi, o)));
+        let drawn = pmi_drawn.filter(|d| !d.is_empty());
+        if !records.is_empty() || drawn.is_some() {
             let (faces, edges, vertices) = (
                 out.faces.get(pi).map_or(&[][..], Vec::as_slice),
                 out.edges.get(pi).map_or(&[][..], Vec::as_slice),
@@ -1608,11 +1680,37 @@ fn instances(
                 };
                 (measure, &*checks)
             });
-            let done = pmi::write(&mut w, &anchors, records, validation)?;
+            let done = if records.is_empty() {
+                pmi::Written::default()
+            } else {
+                pmi::write(&mut w, &anchors, records, validation)?
+            };
             identified.records(pi, done.entities);
             out.pmi_owed = out.pmi_owed.or(done.owed);
             for _ in 0..done.sampled {
                 out.provenance.figures();
+            }
+            if let Some(drawn) = drawn {
+                // An assembly is shown whole, through its own representation; a part alone by
+                // its geometry, bodies and meshes.
+                let assembly = (!p.children.is_empty()).then_some(srep);
+                let context = drawn::Context {
+                    at: &anchors,
+                    records: &done.records,
+                    shown: reps
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .chain(meshes.rep)
+                        .chain(assembly)
+                        .collect(),
+                    origin,
+                    edition: taken.edition,
+                    zone,
+                    global: drawn::global_name(&name, &opts.drawn, &mut models),
+                    counts: opts.validation.is_some(),
+                };
+                drawn::write(&mut w, &context, drawn)?;
             }
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
@@ -1843,6 +1941,10 @@ fn instances(
         Element::Table { table } => !laid.holds(table),
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
+        }),
+        // A placeholder goes with its callout, and a default view with the view.
+        Element::Drawn { part, piece } => out.omitted.iter().any(|(p, o)| {
+            *p == part && matches!(o, Omitted::Drawn { piece: x, .. } if x.takes(piece))
         }),
         // A check is asked for only where the record is in the file. An identifier that is left
         // out asked for no edition, or for one the file is not in.

@@ -823,6 +823,124 @@ Tests: `crates/scx-step/tests/write/general.rs`; for slices 13 to 15 together,
 each with its own notes, symbol and general tolerances); the NIST census counts the tolerances of a whole
 part beside the others.
 
+## Slice 16: the PMI a file draws (12-24, #426)
+
+`scx_step::callouts` reads the graphic presentation RP 4.1 §7-9 describes, beside the semantic
+records of `scx_step::pmi`: each callout (`DRAUGHTING_CALLOUT`, or in AP203 and AP214 files the
+annotation occurrence that stands for one), what it is drawn with, the annotation planes it lies
+on, its links and its placeholders. It is not on the import's path: a caller asks for it.
+
+- **What is drawn.** Polylines, circles, trimmed circles and lines and composite curves of them
+  (arcs stay arcs), the boundaries of filled areas, and tessellated line strips and triangles where
+  their placement puts them. Characters, symbols and pictures are not read (§7.1 puts them on
+  hold) and are listed.
+- **Links** name the PMI record, shape aspect, property or part by the file's entity id
+  (`Link::definition`). The items of a linked aspect come from the same walk `pmi::read` uses.
+- **To the record.** `pmi::Read::records` has the record of each entity (`PartPmi::ids`), so a link
+  finds the record it names. Of the NIST files' links to dimensions, tolerances, datums and targets 980 find
+  theirs; 19 name one that is not read.
+- **To a component** (§9.3.4). `Read::paths` has the occurrences a `COMPONENT_PATH_SHAPE_ASPECT`
+  goes through, checked to lead from one to the next, and `Read::components` the instances of the
+  product tree they end at. No NIST file has one; the test is an assembly this crate writes.
+- **A callout's part** is the one its links lead to, else the one part whose shape its models map,
+  else the one part of its context.
+- **For a display** `Drawing::polylines` and `Drawing::areas` give lines and triangles within a
+  distance the caller chooses. Boundaries that cross are refused, not guessed.
+- **Figures** (§10.2.3.1-2). `callouts::figures` compares what a file states of each annotation
+  (lengths, areas, numbers, centres) with what is read. The NIST files state 1026; all agree but
+  the lengths and centres of ten callouts of ctc_05, which leave out what fills a leader's end.
+- **Placeholders** keep edition 3's leader lines with their symbols and faces.
+- **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
+- **Units of tessellated drawings.** Their coordinates are plain numbers (§8.2): the unit is that of
+  the `TESSELLATED_SHAPE_REPRESENTATION` that lists the occurrence or its set, else the model's.
+- **Bounds.** A file may name one curve, point list or aspect any number of times, so points,
+  triangles and items each have a budget for the whole read, asked before memory is taken. So have
+  the entries of the lists, a shared list counted before each walk, whatever comes of its entries.
+
+- **As landed.** `callouts::read_until` takes a stop: a callout or aspect after it is listed as
+  cancelled. What several callouts share and does not read is listed once for a cause, but for a budget that is used up. A list with
+  something that is no entity is listed. Whose shape a representation is follows the product
+  tree's own relationships, however many. A solid, shell, face or wire that an annotation names
+  stays a mesh of the part: the callouts read none.
+- **A long shared style** is walked once and its references kept, so that a file cannot make the
+  import walk it for each item. No colour is lost for it: a search ends after 64 entities, not
+  after a number of references.
+
+Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
+composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.
+
+**Census** (`tests/callouts/corpus.rs`, the 22 NIST files with PMI): every callout, plane,
+placeholder, leader line and link is read, against the files' entity counts. The drawings are
+checked against figures the files state: 223 numbers of segments (equal), 290 tessellated lengths
+and 41 areas (within 2e-5, the rounding of the files' coordinates), 20 polyline lengths of ctc_05
+(exact, but for the filling of ten leader ends that its writer leaves out). What the files get
+wrong and is read all the same: a line spacing of 0 (ctc_02, 17), a leader line of one point
+(stc_08, 14; the schema asks for two).
+
+## Slice 17: saved views (12-24, #426)
+
+`scx_step::views` reads the saved views of RP 4.1 §9.4 on the callouts of slice 16: a `View` is a
+camera and the `DRAUGHTING_MODEL` that lists it; a `Model` is what is shown (callouts,
+representations, components hidden or restyled here), with or without a camera, the global one
+marked.
+
+- **The name** is the `MODEL_GEOMETRIC_VIEW`'s, else the camera's; `Views::unique_names` follows
+  the practice's import rule (the model's name, then letters).
+- **Two setups of a camera.** AP242 files put the eye at the origin and look along +z. The AP203
+  files give no view plane distance and have z point to the viewer (ISO 10303-46). `Camera::looks`,
+  `up` and `right` answer for both; seen from the eye, x of the practice's system is to the left.
+- **A section leaves the side a plane's normal points to** (§9.4.3); unions, intersections and
+  nests of them are kept as they are. `View::keeps` answers for a point.
+- **`Views::shown`** gives the bodies and meshes each model shows as places in the product tree and
+  among the built bodies: those the mapped representations list; all of a part's where its own
+  shape is mapped and lists none (most NIST files), and an assembly's components (§9.4.2.3);
+  without what an override hides on its way through the assembly, or an `INVISIBILITY`. Of the NIST
+  files' 140 views 130 say what they show.
+- **`Views::unshown`** lists the callouts in no view: 61 in the NIST files.
+- **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
+  views and annotations, the scale, and the camera's mapping.
+- **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the
+  overrides, the camera names and the stated figures have a budget too, as many models or
+  properties may name one.
+
+What the NIST files state, 141 counts, 39 scales and 33 mappings, is what is read, except:
+ctc_05 states 10 views and has 2, stc_09 13 and has 5; ftc_07 and stc_06 state the scale with the
+window's whole diagonal, twice the practice's figure (28 views). Two readings of the text were
+settled by the files: all 33 mappings are stated out of the view reference system, not into it as
+§10.2.2.3 says, and in three of the four files from the target instead of the eye; and an
+annotation given as a drawn callout and, of the same name, as a placeholder is one annotation
+(stc_06, stc_07).
+
+## Slice 18: writing drawn PMI (12-24, #426)
+
+`WriteOptions::drawn` takes the drawn PMI of a part (`scx_step::write::drawn`): annotation planes,
+callouts with drawings and placeholders, their links to the part's records, items or whole shape,
+and saved views with sections. It is an option as the face names are, not a field of `Part`, so
+no caller's `Part` changes; with none given a file is the same to the byte.
+
+- **Left out and listed, or refused**, as `WriteOptions::unwritable` says for the records too.
+  Every piece is checked before the first instance; what does not write is in `Written::omitted`
+  with its place and one of 18 causes. With a plane go its callouts. A placeholder and the mark of
+  a default view go alone where the callout is drawn and the view stays. A placeholder whose record
+  is left out goes too; a drawn callout stays and loses the link, which is listed
+  (`Omitted::DrawnLink`).
+- **Editions.** A placeholder asks for edition 3 (RP 4.1 §7.2.2), a default view for edition 2;
+  a named edition without them leaves them out. `MODEL_GEOMETRIC_VIEW` alone asks for none: it is
+  written from edition 2 on, and in edition 1 the view's name is on the camera, as before practice
+  4.0.12.
+- **The schema before the practice's examples**, as in slice 5: an annotation plane has a fill area
+  style or, on a box, a curve style (WR3), not a null style; the mapped shape has no style (WR2 of
+  `DRAUGHTING_MODEL`); a placeholder for a datum is linked to the `DATUM`
+  (`md_pmi_name_and_type_correlation`), a drawing to the datum feature; model names are unique
+  in the file (UR1); nested unions and intersections are flattened to two elements or more.
+- **Polylines or triangles** are the caller's choice for each drawing: one with triangles is
+  tessellated with its lines. The practice asks for one of the two in a file.
+- **Stated:** the numbers of annotations and views, those of each view by kind, and the scale. Not
+  the camera's mapping: the practice's text and the files that state it disagree (slice 17).
+
+Tests: `tests/write/drawn.rs`; among them the drawn PMI of the 22 NIST files written again and
+read back with the same lengths, areas and places.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

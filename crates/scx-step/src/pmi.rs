@@ -356,6 +356,22 @@ pub struct Read {
     pub partial: Vec<Partial>,
 }
 
+impl Read {
+    /// The record each entity of the file is ([`RecordIds::records`]), with the place of its part
+    /// in [`Read::parts`]: what refers to an entity, as a callout's link does
+    /// ([`Link::definition`](crate::callouts::Link::definition)), finds the record.
+    #[must_use]
+    pub fn records(&self) -> BTreeMap<u64, (usize, Record)> {
+        let mut out = BTreeMap::new();
+        for (part, p) in self.parts.iter().enumerate() {
+            for (id, record) in p.ids.records() {
+                out.entry(id).or_insert((part, record));
+            }
+        }
+        out
+    }
+}
+
 /// The semantic PMI of `ex`, each part's on its own entities. A file with none reads as none;
 /// what this reader does not understand is listed in [`Read::skipped`] and the rest is read,
 /// with what a record does not hold in [`Read::partial`].
@@ -669,27 +685,6 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
     "BREP_WITH_VOIDS",
 ];
 
-/// Items in the order they were found, each once.
-#[derive(Default)]
-struct Items {
-    list: Vec<FileItem>,
-    seen: BTreeSet<FileItem>,
-}
-
-impl Items {
-    fn push(&mut self, item: FileItem) {
-        if self.seen.insert(item) {
-            self.list.push(item);
-        }
-    }
-}
-
-/// Takes `n` from `left`; `None`, with nothing taken, where it has fewer.
-fn take(left: &mut usize, n: usize) -> Option<()> {
-    *left = left.checked_sub(n)?;
-    Some(())
-}
-
 /// The documents the dimensioning standards of the file's parts are read from
 /// ([`Pmi::standard`]), also of a part without other PMI, and those its general tolerances
 /// ([`Pmi::general`]) are.
@@ -732,8 +727,29 @@ impl From<FileLimits<'_>> for Limits {
     }
 }
 
+/// Items in the order they are found, each once.
+#[derive(Default)]
+struct Items {
+    list: Vec<FileItem>,
+    seen: BTreeSet<FileItem>,
+}
+
+impl Items {
+    fn push(&mut self, item: FileItem) {
+        if self.seen.insert(item) {
+            self.list.push(item);
+        }
+    }
+}
+
+/// Takes `n` from `left`; `None`, with nothing taken, where it has fewer.
+fn take(left: &mut usize, n: usize) -> Option<()> {
+    *left = left.checked_sub(n)?;
+    Some(())
+}
+
 /// The file's relations the records need, gathered once.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     ex: &'a Exchange,
     /// The file's instances in one id space. An entity, a unit included, is looked up here: a file
     /// may have as many DATA sections as entities, and [`Exchange::get`] asks each in turn.
@@ -788,7 +804,7 @@ fn refers(p: &Param) -> u64 {
 }
 
 impl<'a> Reader<'a> {
-    fn new(ex: &'a Exchange) -> Self {
+    pub(crate) fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
             ex,
             all: InIdOrder::One(&[]),
@@ -1055,7 +1071,7 @@ impl<'a> Reader<'a> {
     /// [`Reader::items`], with every list on the way (the relationships of an aspect, the entries
     /// of its usages) taken from `left` before it is walked; `None` where one is more than that,
     /// and then no more is taken.
-    fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
+    pub(crate) fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
         Some(match self.walk(aspect, left, true)? {
             Ok((items, _)) if !items.is_empty() => Ok(items),
             Ok(_) => Err(Skip::NoItems),

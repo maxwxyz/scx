@@ -82,6 +82,20 @@ enum Bare {
     Rest(bool),
 }
 
+/// That `on` has an entity in the file: every face of the part's `bodies` has, and the edges and
+/// vertices its faces' loops run on, which each body has with it.
+pub(crate) fn written(bodies: &[(&Brep, Named)], on: On) -> Check {
+    let not = || PmiCause::NotWritten { item: on };
+    let (b, named) = bodies.get(on.body).ok_or_else(not)?;
+    let written = match on.item {
+        Item::Face(f) => b.face(f).is_some(),
+        Item::Edge(e) => named.edges.contains(&e),
+        Item::Vertex(v) => named.vertices.contains(&v),
+        Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+    };
+    if written { Ok(()) } else { Err(not()) }
+}
+
 /// What the records are checked against, and what those checked so far establish.
 struct Seen<'a, 'p> {
     /// The part's bodies, with their edges and vertices that can have an entity.
@@ -100,26 +114,12 @@ struct Seen<'a, 'p> {
 }
 
 impl<'p> Seen<'_, 'p> {
-    /// That `on` has an entity in the file: every face has, and the edges and vertices its
-    /// faces' loops run on.
-    fn item(&self, on: On) -> Check {
-        let not = || PmiCause::NotWritten { item: on };
-        let (b, named) = self.bodies.get(on.body).ok_or_else(not)?;
-        let written = match on.item {
-            Item::Face(f) => b.face(f).is_some(),
-            Item::Edge(e) => named.edges.contains(&e),
-            Item::Vertex(v) => named.vertices.contains(&v),
-            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
-        };
-        if written { Ok(()) } else { Err(not()) }
-    }
-
     /// The items of a feature: at least one, each written.
     fn items(&self, items: &[On]) -> Check {
         if items.is_empty() {
             return Err(PmiCause::NoItems);
         }
-        items.iter().try_for_each(|on| self.item(*on))
+        items.iter().try_for_each(|on| written(&self.bodies, *on))
     }
 
     /// The items of a feature, or the lone centre of a cylinder face.

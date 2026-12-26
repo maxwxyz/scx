@@ -13,6 +13,7 @@ use super::attributes::AttributePlace;
 
 use super::ids::Target;
 
+use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
 use crate::pmi::{Item, On, Record, ToleranceKind};
 
@@ -848,6 +849,20 @@ pub enum WriteError {
         /// Why.
         cause: CompositeCause,
     },
+    /// Drawn PMI of a part the root does not reach, or of one that has some already.
+    DrawnPart {
+        /// The part.
+        part: usize,
+    },
+    /// A piece of a part's drawn PMI does not write; nothing of the file is written.
+    Drawn {
+        /// The part.
+        part: usize,
+        /// The piece.
+        piece: Piece,
+        /// Why.
+        cause: DrawnCause,
+    },
 }
 
 impl BodyCause {
@@ -890,9 +905,11 @@ impl WriteError {
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::Recursive
+            | Self::DrawnPart { .. }
             | Self::FileName { .. }
             | Self::Attribute { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
+            Self::Drawn { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
             Self::Composite { cause } => cause.kind(),
@@ -909,6 +926,7 @@ impl WriteError {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
+            Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
             Self::Body { cause, .. } => cause.name(),
@@ -919,6 +937,7 @@ impl WriteError {
             Self::Pmi { cause, .. } => cause.name(),
             Self::Id { cause, .. } => cause.name(),
             Self::Composite { cause } => cause.name(),
+            Self::Drawn { cause, .. } => cause.name(),
         }
     }
 
@@ -999,6 +1018,9 @@ impl fmt::Display for WriteError {
                 f,
                 "the material of child {child} of part {part}: its density is not a number above 0"
             ),
+            Self::DrawnPart { part } => {
+                write!(f, "part {part} is not written, or has drawn PMI twice")
+            }
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
             Self::FileName { part } => {
                 match part {
@@ -1016,6 +1038,16 @@ impl fmt::Display for WriteError {
                 write!(f, "attribute `{name}` of part {part} does not write")
             }
             Self::Cancelled => f.write_str("STEP export cancelled"),
+            Self::Drawn { part, piece, .. } => {
+                let (what, k) = match piece {
+                    Piece::Plane(k) => ("annotation plane", k),
+                    Piece::Callout(k) => ("callout", k),
+                    Piece::View(k) => ("saved view", k),
+                    Piece::Placeholder(k) => ("the placeholder of callout", k),
+                    Piece::DefaultView(k) => ("the mark of the default view on view", k),
+                };
+                write!(f, "{what} {k} of part {part} does not write")
+            }
             Self::Pmi { part, record, .. } => {
                 let (what, k) = record_words(*record);
                 write!(f, "PMI {what} {k} of part {part} does not write")
@@ -1050,6 +1082,7 @@ impl std::error::Error for WriteError {
             Self::Mesh { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
             Self::Composite { cause } => Some(cause),
+            Self::Drawn { cause, .. } => Some(cause),
             _ => None,
         }
     }
@@ -1176,9 +1209,11 @@ impl scx_brep::Located for WriteError {
             Self::Pmi { cause, .. } => cause.loci(),
             Self::Mesh { cause, .. } => cause.loci(),
             Self::Composite { cause } => cause.loci(),
+            Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
+            | Self::DrawnPart { .. }
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Exchange(..)

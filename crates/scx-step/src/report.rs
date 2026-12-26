@@ -256,6 +256,8 @@ pub enum ImportWarning {
     /// given, or only serve what was read (points, units, links), are not counted.
     /// Nor is what has a reader of its own, which the import does not call: [`crate::attributes`],
     /// [`crate::material`], [`crate::pmi`] and [`crate::validation`].
+    /// Drawn annotations and saved views are given too: [`callouts::read`](crate::callouts::read)
+    /// and [`views::read`](crate::views::read) read them for a caller who asks.
     Unused {
         /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
         /// this crate has no word for.

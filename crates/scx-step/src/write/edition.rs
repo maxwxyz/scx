@@ -29,6 +29,7 @@
 
 use scx_p21::protocol::Ap242Edition;
 
+use super::drawn::Piece;
 use super::error::IdPlace;
 use crate::pmi::Record;
 
@@ -65,6 +66,13 @@ pub enum Element {
         part: usize,
         /// The record in its PMI.
         record: Record,
+    },
+    /// A piece of a part's drawn PMI ([`WriteOptions::drawn`](super::WriteOptions::drawn)).
+    Drawn {
+        /// The part.
+        part: usize,
+        /// The piece.
+        piece: Piece,
     },
     /// The validation properties on a tolerance or an ordinary size itself (RP 4.1 §10.1.2),
     /// which say what it affects; the record is [`Self::Pmi`].

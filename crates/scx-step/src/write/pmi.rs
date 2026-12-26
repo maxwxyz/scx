@@ -23,6 +23,7 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_p21::protocol::Ap242Edition;
 use scx_surface::Surface;
 
+use super::drawn::RecordOut;
 use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
@@ -32,7 +33,7 @@ use crate::pmi::{
     Standard, Target, TargetKind, TargetShape, Tolerance, UNSPECIFIED, Zone,
 };
 
-pub(crate) use check::check;
+pub(crate) use check::{check, written};
 pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
@@ -62,7 +63,7 @@ pub(crate) struct Anchors<'a> {
 
 impl Anchors<'_> {
     /// The written entities of `on` with their representations.
-    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
+    pub(crate) fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
         let not = || PmiCause::NotWritten { item: on };
         let b = self.bodies.get(on.body).ok_or_else(not)?;
         let ids: Vec<u64> = match on.item {
@@ -129,6 +130,8 @@ pub(crate) struct Unstated {
 /// The records' entities, and what the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
+    /// The entity of each record.
+    pub records: Vec<(Record, RecordOut)>,
     pub unstated: Vec<Unstated>,
     /// The entity each record is: a datum's `DATUM_FEATURE`, a composite tolerance's top frame.
     pub entities: Vec<(Record, u64)>,
@@ -302,6 +305,45 @@ impl From<scx_p21::P21Error> for E {
 
 type R<T> = Result<T, E>;
 
+/// The usages naming the entities `named`, each with its representation, as the aspect's: per
+/// representation, one `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an
+/// `ITEM_IDENTIFIED_REPRESENTATION_USAGE` of the set.
+pub(crate) fn write_usages(
+    w: &mut Writer,
+    aspect: u64,
+    named: Vec<(u64, u64)>,
+) -> Result<(), WriteError> {
+    let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (rep, id) in named {
+        if seen.insert((rep, id)) {
+            by_rep.entry(rep).or_default().push(id);
+        }
+    }
+    for (rep, ids) in by_rep {
+        match ids.as_slice() {
+            [one] => add(
+                w,
+                "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+                vec![s(""), Param::Unset, r(aspect), r(rep), r(*one)],
+            )?,
+            _ => add(
+                w,
+                "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                // A defined type in a select is typed (ISO 10303-21 §12.1.8).
+                vec![
+                    s(""),
+                    Param::Unset,
+                    r(aspect),
+                    r(rep),
+                    Param::typed("SET_REPRESENTATION_ITEM", refs(&ids)),
+                ],
+            )?,
+        };
+    }
+    Ok(())
+}
+
 impl Out<'_, '_, '_> {
     fn add(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
         Ok(add(self.w, name, params)?)
@@ -312,39 +354,19 @@ impl Out<'_, '_, '_> {
         vec![s(name), Param::Unset, r(self.at.pds), logical(definitional)]
     }
 
-    /// The usages naming `items` as the aspect's: per representation, one
-    /// `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an `ITEM_IDENTIFIED_REPRESENTATION_USAGE`
-    /// of the set.
+    /// The usages naming `items` as the aspect's ([`write_usages`]).
     fn usages(&mut self, rec: Record, aspect: u64, items: &[On]) -> R<()> {
-        let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        let mut named = Vec::new();
         for on in items {
-            for (rep, id) in self.at.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
-                let v = by_rep.entry(rep).or_default();
-                if !v.contains(&id) {
-                    v.push(id);
-                }
-            }
+            named.extend(self.at.entities(*on).map_err(|c| E::Pmi((rec, c)))?);
         }
-        for (rep, ids) in by_rep {
-            match ids.as_slice() {
-                [one] => self.add(
-                    "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-                    vec![s(""), Param::Unset, r(aspect), r(rep), r(*one)],
-                )?,
-                _ => self.add(
-                    "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-                    // A defined type in a select is typed (ISO 10303-21 §12.1.8).
-                    vec![
-                        s(""),
-                        Param::Unset,
-                        r(aspect),
-                        r(rep),
-                        Param::typed("SET_REPRESENTATION_ITEM", refs(&ids)),
-                    ],
-                )?,
-            };
-        }
-        Ok(())
+        Ok(write_usages(self.w, aspect, named)?)
+    }
+
+    fn did(&mut self, record: Record, drawn: u64, placed: u64) {
+        let out = RecordOut { drawn, placed };
+        self.done.records.push((record, out));
+        self.done.entities.push((record, drawn));
     }
 
     fn relate(&mut self, relating: u64, related: u64) -> R<u64> {
@@ -368,9 +390,9 @@ impl Out<'_, '_, '_> {
         let rec = Record::Datum(k);
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
-        self.done.entities.push((rec, feature));
         self.usages(rec, feature, &d.items)?;
         let datum = self.datum_of(&d.letters, feature)?;
+        self.did(rec, feature, datum);
         self.element(rec, datum, &d.items, None)
     }
 
@@ -528,7 +550,7 @@ impl Out<'_, '_, '_> {
                 )?
             }
         };
-        self.done.entities.push((rec, dimension));
+        self.did(rec, dimension, dimension);
         match self.checks.and_then(|c| c.sizes.get(&k)) {
             // With no figure there is no property for the edition to take, only one to list.
             Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
@@ -780,7 +802,7 @@ impl Out<'_, '_, '_> {
                 s(&t.id),
             ],
         )?;
-        self.done.entities.push((rec, aspect));
+        self.did(rec, aspect, aspect);
         self.add(
             "SHAPE_ASPECT_RELATIONSHIP",
             vec![s(""), s("datum target"), r(aspect), r(datum)],
@@ -823,7 +845,7 @@ impl Out<'_, '_, '_> {
     /// without items is on `rest`.
     fn tolerance(&mut self, rec: Record, t: &Tolerance<On>, rest: &[On]) -> R<()> {
         let upper = self.frame(rec, t, rest)?;
-        self.done.entities.push((rec, upper));
+        self.did(rec, upper, upper);
         // Each frame is written before its frames below, so a relationship names both.
         let mut stack = vec![(upper, t)];
         while let Some((above, t)) = stack.pop() {
