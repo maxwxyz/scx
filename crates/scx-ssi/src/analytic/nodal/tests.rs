@@ -411,6 +411,9 @@ fn cylinders_near_the_tee_state_how_far() {
         (0.0, 1.5 * tol / big, true),
         (0.0, 0.5, true),
         (0.3, 0.5, true),
+        (-0.3, 0.5, true),
+        (0.8, 0.0, false),
+        (-0.8, 0.0, false),
         (1.5, 0.5, false),
     ] {
         let axis = Vec3::new(1.0, 0.0, tilt);
@@ -445,7 +448,21 @@ fn cylinders_near_the_tee_state_how_far() {
                 if exact {
                     assert_eq!(stated, 0.0, "{what}");
                 } else {
-                    assert!(stated > 0.0 && stated <= tol, "{what}: {stated}");
+                    // Even obliquely the gap opens by at most half the tolerance here.
+                    // Charging the full opening and the missing arc together exceeds it.
+                    assert!(stated > 0.0 && stated <= 0.5 * tol, "{what}: {stated}");
+                }
+                if tilt == 0.0 {
+                    // At height h = y + r the true section has x² = h (2r - h)
+                    // and z² = (h - g) (2R + g - h). Squared distance from
+                    // (0, g - r, 0) is h (2r - h) + 2R (h - g), increasing on
+                    // [max(g, 0), 2r] since R > r. Read g from the input axes.
+                    let g = o.y - (big - r);
+                    let h = g.max(0.0);
+                    let d = (h * (2.0 * r - h) + 2.0 * big * (h - g)).sqrt();
+                    let node = Point3::new(0.0, g - r, 0.0);
+                    assert!(points[0].distance(node) <= 1e-12 * big);
+                    assert!(d <= stated, "{what}: node distance {d} past {stated}");
                 }
                 let bar = if exact { 1e-12 * big } else { stated };
                 let (t0, t1) = (c.span.min(), c.span.max());
