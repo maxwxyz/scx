@@ -167361,3 +167361,17 @@ its chain stops at a hole as `tangent_edge_chain` does. A read for the applicati
   `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns` and `strike::tests::faces_left_out_are_not_met_beside_their_edges`.
 - Cost: a pin that goes down through the middle of its own hole takes about 200,000 units for the proof and four times that to narrow the least gap (12 s in a release build), as its end passes the plate's two faces 0.08 from the rim all round. The other ordinary ways of a pin or an arm at a plate take 400 to 8,000.
   A ball at the wall of a countersink takes 12,000 to 67,000 (0.15 to 0.8 s), at a bore 270 to 650: the bound at a cone narrows only with the cells' length along it. Open: a bound that takes a cone's lean into account.
+### PF9325 as built (12-25)
+
+**The product of two intervals is formed directly where all four ends lie in 2^-480 to 2^480** (outside PR #558 by voki6): four products and their least and greatest, with no test of signs and none for subnormal products. The same
+bits as before for every input, so no result changes.
+
+- Why the same: the guard reads the ends' bits without the sign, so it lets no zero, subnormal, infinity or NaN through. The products lie in 2^-960 to 2^960, where the floating product is the one `product` returns and the widening is its
+  plain expression (9e-293 is under 2^-960). None is 0, so equal products have equal bits and the order in which the least is looked for does not matter; the old routes (a point factor, the signs, the four products for a reversed interval)
+  were already the four products bit for bit.
+- Measured: 4,000 million random pairs against the old product and against the exact one in integers (2,534 million took the direct way, 430 million of them with a reversed interval): no bit differs, no exact product outside. 20 million
+  give one hash on x86-64, aarch64 and wasm32.
+- Cost, instructions of the operation alone, release build: box 20 as nets, four top edges rounded 4, 0.418G to 0.386G, its full check 19.83G to 16.98G; a bore cut in it as nets 0.119G to 0.117G, its check 3.85G to 3.40G; four STEP
+  files read 2% to 13% cheaper; the twisted loft with its rounds, checked, 1,578G to 1,454G. On plain boxes and cylinders within 2% either way.
+- slow-downs: a product whose factor has an end at 0 or within 1e-300 of it pays about 16 instructions for the guard (79 to 95). On nets and read files 9% to 25% of the products do, on plain boxes up to half. `// perf:` in the code.
+- Tests: the author's over the cutoffs and special values, and `direct_products_hold_the_exact_ones` (random, reversed, points, ties, against integers). scx-num's unit tests run on aarch64 and wasm32 too.
