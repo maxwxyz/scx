@@ -4,10 +4,10 @@
 
 Two circular arcs that bend opposite ways and meet at a small corner, 0.01 rad for example, are an
 ordinary path for `Path::new`, and the disc is far from the axis of either arc. `scx_make::sweep` works
-on it for one to eight minutes and then refuses it as `corner_join`. At a corner of 0.1 rad the same
+on it for up to eight minutes and then refuses it as `corner_join`. At a corner of 0.1 rad the same
 path is built in 7 s. With a line in place of the first arc it is built in under a second at 0.001 rad.
 
-Corners of this size come from rounded numbers in files.
+Corners of 1e-3 rad and less come from rounded numbers in files.
 
 ## Smallest example
 
@@ -89,6 +89,7 @@ at a time. A positive corner turns the way of the second arc, a negative one the
 | 5e-6 | disc r 2 | `corner_join` | 414 s |
 | 1e-6 | disc r 2 | built | 5 ms |
 | -1e-2 | disc r 2 | `corner_join` | 81 s |
+| -1e-3 | disc r 2 | `corner_join` | 15 s |
 | 1e-3 | disc r 2, both arcs R 10 | `corner_join` | 64 s |
 | 1e-5 | ring r 2, hole r 1 | `corner_join` | 112 s |
 | 1e-3 | disc r 2, line of 8 in place of the first arc | built | 0.44 s |
@@ -109,9 +110,9 @@ Stacks taken from two running calls (5e-6 with the disc, 1e-5 with the ring) wer
 - `crates/scx-ssi/src/general/loops.rs:1836`, `Survey::race`: it halves the pair and solves for critical
   points in turns, down to the resolution. `SURVEY_WORK` (`:2594`, 2^24 units) is what bounds it.
 
-The places in the messages all lie within 0.006 mm of the mitre plane, at the radius of the disc or its hole from the
-joint, so where both walls end. The walls meet there at no more than the angle of the corner. That
-this near tangency is the cause is a reading of the messages, not proved.
+The places in the messages all lie within 0.006 mm of the mitre plane, at the radius of the disc or its
+hole from the joint, so where both walls end. The walls meet there at no more than the angle of the
+corner. That this near tangency is the cause is a reading of the messages, not proved.
 
 ## Expected
 
