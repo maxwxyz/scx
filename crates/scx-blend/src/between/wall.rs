@@ -6,9 +6,11 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
+use scx_bodyq::{Nearest, closest_to_point};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -80,8 +82,6 @@ pub(super) enum End {
 #[derive(Debug, Clone)]
 pub(super) struct Rim {
     pub(super) edge: EdgeId,
-    /// The wall's face it bounds.
-    face: FaceId,
     /// The face across it.
     across: FaceId,
     /// The height, a lid's at the ground's middle.
@@ -256,7 +256,6 @@ impl<'a> Wall<'a> {
                 {
                     let rim = Rim {
                         edge: edge.id(),
-                        face,
                         across,
                         height,
                         lid: tilted(body, across, seat)
@@ -297,7 +296,6 @@ impl<'a> Wall<'a> {
                 {
                     let rim = Rim {
                         edge: edge.id(),
-                        face,
                         across,
                         height: lid.height(ground.middle),
                         lid: Some(lid),
@@ -330,24 +328,34 @@ impl<'a> Wall<'a> {
         Ok(out)
     }
 
-    /// The face of this wall the contact line at `contact` starts on at the height `from`: the
-    /// one of the highest rim at or below it that the line meets.
+    /// The face of this wall the contact line at `contact` starts on at the filling's `lower`
+    /// end: the one it runs on just above it, whichever faces the wall is parted into.
     pub(super) fn face_at(
         &self,
-        read: &Read,
-        strip: &Strip,
-        (contact, from): (Point2, f64),
-        zone: f64,
-    ) -> FaceId {
-        let d = contact - strip.centre;
-        let angle = fmath::atan2(d.y, d.x);
-        read.rims
-            .iter()
-            .rev()
-            .find(|r| r.height <= from + zone && r.covers(angle))
-            .map(|r| r.face)
-            .or_else(|| self.faces.first().copied())
-            .unwrap_or_else(|| unreachable!("a side has a face"))
+        body: &Brep,
+        seat: &Seat,
+        (contact, lower): (Point2, &Level),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<FaceId, BetweenError> {
+        if let [one] = self.faces {
+            return Ok(*one);
+        }
+        let from = (lower.lid.as_ref()).map_or(lower.height, |lid| lid.height(contact));
+        // clear of an edge at the end itself, which may lie a zone off it
+        let clear = body.resolution().zone().mm() * 8.0;
+        let at = seat.at(contact, from + clear);
+        match closest_to_point(body, self.faces, &[], at, budget, stop) {
+            Ok(Some(Nearest {
+                member: Entity::Face(face),
+                ..
+            })) => Ok(face),
+            Err(e) if e.kind() == ErrorKind::Cancelled => Err(BetweenError::Stopped),
+            Err(e) if e.kind() == ErrorKind::Exhausted => Err(BetweenError::Exhausted(Exhausted {
+                limit: budget.limit(),
+            })),
+            _ => Err(BetweenError::Definition),
+        }
     }
 }
 
@@ -494,13 +502,6 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
 }
 
 impl Rim {
-    /// Whether the arc passes the angle `at`.
-    fn covers(&self, at: f64) -> bool {
-        let to = turn(self.span[0], at);
-        // an arc that ends at the angle may start a rounding past it
-        to <= self.span[1] + 1e-12 || to >= TAU - 1e-12
-    }
-
     /// The angle the arc runs within `strip`.
     pub(super) fn within(&self, strip: &Strip) -> f64 {
         let ([from, over], [start, len]) = (strip.span(), self.span);

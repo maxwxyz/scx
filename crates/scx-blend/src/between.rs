@@ -148,8 +148,8 @@ impl MadeBetween {
         self.face
     }
 
-    /// The face of side A and the one of side B the round starts on at its lower end, in the
-    /// body asked.
+    /// The face of side A and the one of side B, as its ask names them, the round starts on at its
+    /// lower end, in the body asked.
     #[must_use]
     pub const fn between(&self) -> [FaceId; 2] {
         self.between
@@ -172,8 +172,18 @@ impl MadeBetween {
 struct Gap {
     /// The two sides' faces in the body asked, ascending, as the first ask names them.
     sides: [Vec<FaceId>; 2],
-    /// The asks, with their points.
-    asks: Vec<(usize, Option<Point3>)>,
+    /// The asks.
+    asks: Vec<Asked>,
+}
+
+/// One ask of a gap.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    ask: usize,
+    /// Its point.
+    near: Option<Point3>,
+    /// Whether it names the gap's two sides the other way round.
+    turned: bool,
 }
 
 /// `body` with the gaps between the faces `asks` name filled between rounds (the module docs),
@@ -269,7 +279,7 @@ fn in_asked(
     made: &[MadeBetween],
     gap: &Gap,
 ) -> BetweenError {
-    let ask = gap.asks.first().map_or(0, |a| a.0);
+    let ask = gap.asks.first().map_or(0, |a| a.ask);
     match e {
         BetweenError::InTheWay { face } | BetweenError::NoFloor { face }
             if made.iter().any(|m| m.face == face) =>
@@ -329,15 +339,23 @@ fn gaps(body: &Brep, asks: &[BetweenAsk]) -> Result<Vec<Gap>, BetweenError> {
         if let Some(&face) = a.iter().find(|f| b.binary_search(f).is_ok()) {
             return Err(BetweenError::BothSides { face });
         }
-        let asked = (i, ask.near);
-        match out.iter_mut().find(|g| {
+        let asked = |turned| Asked {
+            ask: i,
+            near: ask.near,
+            turned,
+        };
+        let same = |g: &Gap| {
             let [c, d] = &g.sides;
             (a, b) == (c, d) || (a, b) == (d, c)
-        }) {
-            Some(gap) => gap.asks.push(asked),
+        };
+        match out.iter_mut().find(|g| same(g)) {
+            Some(gap) => {
+                let [c, _] = &gap.sides;
+                gap.asks.push(asked(a != c));
+            }
             None => out.push(Gap {
+                asks: vec![asked(false)],
                 sides,
-                asks: vec![asked],
             }),
         }
     }
@@ -355,7 +373,7 @@ fn radius(asks: &[BetweenAsk], i: usize) -> f64 {
 /// The ask of the round in front and of the one behind.
 fn rounds_asked(
     seat: &Seat,
-    gap: &[(usize, Option<Point3>)],
+    gap: &[Asked],
     asks: &[BetweenAsk],
     zone: f64,
 ) -> Result<[usize; 2], BetweenError> {
@@ -367,7 +385,7 @@ fn rounds_asked(
         }
     };
     let (mut front, mut behind, mut both) = (None, None, None);
-    for &(ask, near) in gap {
+    for &Asked { ask, near, .. } in gap {
         let slot = match near {
             None => &mut both,
             Some(at) => {
@@ -411,7 +429,7 @@ struct Filled {
 fn fill(
     body: &Brep,
     sides: &[Vec<FaceId>; 2],
-    gap: &[(usize, Option<Point3>)],
+    gap: &[Asked],
     asks: &[BetweenAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -452,7 +470,7 @@ fn fill(
 fn fill_as_asked(
     body: &Brep,
     sides: &[Vec<FaceId>; 2],
-    gap: &[(usize, Option<Point3>)],
+    gap: &[Asked],
     asks: &[BetweenAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -476,11 +494,21 @@ fn fill_as_asked(
     let before = budget.used();
     let read_a = wall_a.over(body, &seat, (strip_a, &ground), budget, cx.stop)?;
     let read_b = wall_b.over(body, &seat, (strip_b, &ground), budget, cx.stop)?;
-    cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
     let [read_a, read_b] = wall::together(body, &seat, &ground, [read_a, read_b]);
     let reads = [&read_a, &read_b];
     let reach = wall::reach(body, &seat, reads, (&strips, &ground), zone)?;
+    // the faces each round starts on
+    let mut starts = |ball: &Ball| {
+        let [foot_a, foot_b] = ball.feet.map(|foot| (foot, &reach.lower));
+        Ok::<_, BetweenError>([
+            wall_a.face_at(body, &seat, foot_a, budget, cx.stop)?,
+            wall_b.face_at(body, &seat, foot_b, budget, cx.stop)?,
+        ])
+    };
+    let [front, behind] = &balls;
+    let on = [starts(front)?, starts(behind)?];
+    cx.scratch
+        .note_charged(budget.used().saturating_sub(before));
     let filling = filling(&seat, apart, &balls, (&reach, &ground), budget, cx)?;
     let united = united(body, &filling.body, budget, cx)?;
     let faces = placed(
@@ -492,21 +520,23 @@ fn fill_as_asked(
         &reach,
     )?;
     let mut made = Vec::with_capacity(2);
-    for (((ball, ask), face), behind) in balls.iter().zip(asked).zip(faces).zip([false, true]) {
+    let rounds = balls.iter().zip(on).zip(asked).zip(faces);
+    for ((((ball, [on_a, on_b]), ask), face), behind) in rounds.zip([false, true]) {
         let [foot_a, foot_b] = ball.feet;
-        let between = [
-            wall_a.face_at(&read_a, strip_a, (foot_a, reach.lower.height), zone),
-            wall_b.face_at(&read_b, strip_b, (foot_b, reach.lower.height), zone),
-        ];
+        let mut feet = [(on_a, foot_a), (on_b, foot_b)];
+        // the ask's own side A first
+        if gap.iter().any(|g| g.ask == ask && g.turned) {
+            feet.reverse();
+        }
         // from the round's lowest point to its highest
         let arc = ground.round(behind);
         let [[from, _], [_, to]] = [&reach.lower, &reach.upper].map(|l| l.along(arc));
         let heights = [from, to];
         let blend =
-            definition(body, &seat, ball, between, heights, cx).ok_or(BetweenError::Definition)?;
+            definition(body, &seat, ball, feet, heights, cx).ok_or(BetweenError::Definition)?;
         made.push(MadeBetween {
             face,
-            between,
+            between: feet.map(|(on, _)| on),
             ask,
             blend: MadeBlend::Rolled(blend),
         });
@@ -1023,13 +1053,14 @@ fn met_along(
     }) && !kept.is_empty()
 }
 
-/// The definition of `ball`'s round between the faces `between`: its spine the line of the
-/// ball's centre over `heights`, its rails the contact lines.
+/// The definition of `ball`'s round between the faces of `a` and `b`, each with the ball's
+/// contact on it: its spine the line of the ball's centre over `heights`, its rails the contact
+/// lines.
 fn definition(
     body: &Brep,
     seat: &Seat,
     ball: &Ball,
-    between: [FaceId; 2],
+    [a, b]: [(FaceId, Point2); 2],
     heights: [f64; 2],
     cx: &Cx<'_>,
 ) -> Option<Blend> {
@@ -1039,7 +1070,7 @@ fn definition(
             .ok()
             .map(Curve::Line)
     };
-    let support = |face: FaceId, foot: Point2| {
+    let support = |(face, foot): (FaceId, Point2)| {
         let surface = body.face(face)?.surface();
         let Surface::Cylinder(c) = surface else {
             return None;
@@ -1052,9 +1083,8 @@ fn definition(
         let rail = pcurve_of(&line(foot)?, surface, over, cx.doc.resolution()).ok()?;
         Some(Support::new(Arc::new(surface.clone()), side, rail))
     };
-    let ([face_a, face_b], [foot_a, foot_b]) = (between, ball.feet);
     Blend::new(
-        [support(face_a, foot_a)?, support(face_b, foot_b)?],
+        [support(a)?, support(b)?],
         line(ball.centre)?,
         scx_surface::blend::Size::Constant(Length::from_mm(ball.radius)),
         Section::Circle,
