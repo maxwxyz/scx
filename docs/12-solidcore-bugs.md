@@ -8676,3 +8676,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): refused, `Status(1001)`, all six.
 - scx builds them, and the way back.
 - Row: PF9467. Evidence: crates/scx-offset/tests/direct/taper.rs.
+
+### `chamfer-past-a-tangent-arc-doubled`
+
+**An equal chamfer that runs past an arc beside its edge onto the smooth side beyond is cut at twice the distance asked or more.**
+
+- Input: a prism 10 high on a 20 x 20 square whose corner at the origin is cut by an arc r 5 about (5, 3), tangent to `x = 0` at height 3, its edge at (1, 0) chamfered 5; the same with an arc r 1 about (1, 0.6), its edge at (0.2, 0) chamfered 2, 2.5 and 5.
+- Truth: each foot the distance asked from the edge along its face (ruling D59): the arc's length and then straight on. The section's area by a polygon of 3000 points on the arc: r 5 at 5 takes 133.912472.
+- solidcore (pin d917cbe37f, every upstream fix on): it takes 490.4376 there, a triangle of legs 10 (body 3500.000000), and triangles of legs 4, 5 and 10 on the smaller arc (bodies 3920, 3875, 3500), all `valid`. The offset is read at the edge's wedge of 127 degrees and rolled into the right angle past the arc. By 10 on both it is refused `TooLarge`.
+- scx: 133.912472 at 5, along the faces. From about 2.5 of the arc's radius it is refused, its first station finding no foot past half the arc's circle.

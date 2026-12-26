@@ -2332,8 +2332,8 @@ impl fmt::Display for InsertError {
             Self::BreaksThrough(b) => write!(f, "{} breaks through the wall behind it", b.by()),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
-                "the size asked along the edge is too large; it builds up to {fits} mm \
-                 (rows BL42, BL43)"
+                "the size asked along the edge is too large; {fits} mm builds, and a larger \
+                 size may too (rows BL42, BL43, PF9047)"
             ),
             Self::TooLarge { .. } => write!(
                 f,
@@ -12036,6 +12036,10 @@ fn blend_metered(
     }
     if let Some(owed) = plan.ends_owed() {
         // its rails' smooth crossings were read in `f64` at their ends (row PF7319)
+        cx.scratch.rest_on(owed);
+    }
+    if let Some(owed) = plan.rolls_owed() {
+        // a side rolls over as the sections of its edge say (row PF9047)
         cx.scratch.rest_on(owed);
     }
     *angle = crate::outline::angle_past(body, &plan, asks, opts, budget, cx.stop)?;

@@ -167775,3 +167775,34 @@ refused at 0.72, 0.8, 0.88 and 1.0, now Full clean with the exact body's volume
 - Refused by name, as on main: spline faces, a bore, a plane turned by 1e-5 or more about the corner's line, a flat leaning by 1e-12 to 1e-7. The way back is refused also past the middle of the flat, after a move of two resolutions, where a tool left a second corner on the end's rim, and when it stops 5e-6 to 5e-5 beside the contact.
 - Not touched: the plane moved the other way, away from the bevel, runs the flat and the cone on past the barrel, a lip outside the bar (radius 11.087 on 11 at 0.5). Main does so too; solidcore refuses it, `Status(1001)`.
 - Tests: scx-offset `direct/taper.rs`, three. sampled: none. retries: none. slow-downs: none; the check is asked only where the inside tests disagree, or a fixed hyperbola closes.
+
+## PF9047 as built (2026-12-25): a round that has outgrown the arc beside its edge rolls on the face beyond
+
+- **Case.** A prism on a 20 x 20 square whose corner is cut by an arc r 5 about (5, 3), tangent to the side `x = 0`, its edge at
+  (1, 0) rounded. solidcore builds every size asked from 3 to 19.9; scx refused from 4 on, naming 2.99.
+- **Cause.** `tangent_roll::decide` reads the ball's contact on the two faces' surfaces at the edge's middle and rolls a side whose
+  contact is off its face. Past r 4 no ball touches the arc's cylinder from inside and the floor, so there was no contact to read
+  and no side rolled. 2.99 is the arc's height less the margin: where the rail leaves the arc, not where the round stops building.
+- **Cure.** `tangent_roll::past_unmet`, the pin's `supports_past_unmet_strip`: with no contact at the middle, the ball is solved on
+  the face beyond each smooth far edge and the other face. It rolls where its foot is on that face at the pin's sections, the face's
+  offset does not fold, and its foot on the face kept is on that face's side of the edge (on the face where it has a smooth far
+  edge too). The pin asks planes and rolls one side; here any faces that carry the ball, and both sides where neither rolls alone.
+- **What is owed.** That the ball clears the face rolled off is proved for one shape (`clears_arc`): an arc of a cylinder, under half
+  a turn, from a plane tangent to it to the asked edge on another plane, the axis along both lines and in both planes. Every other
+  roll owes `Owed::RollSections`, and the body and the report say so. Before, the plan dropped that mark for every roll-over read at
+  sections; one corpus row says it now (`pt-a424ae5842aa9378#0`, the pin's volume to 1e-12). What a trial's reads swallowed is owed
+  apart (`Owed::PinRetry`), a failed trial's too, and so is a middle on the two faces asked that was not solved (r 4.5 here; at 8 it
+  is decided that no ball touches both, and nothing is owed for it).
+  A far edge that ends on the asked edge is left out: the sections do not cross the face to reach it. (The rim of a corner round, the
+  round as large as the corner: the ball stands still there, and rolling it lost eight corpus builds under Sample.)
+- **The size named.** A size named has been built, but `TooLarge` said "it builds up to" it and `IntoThePart` "the largest size that
+  fits", which is false: here 1.49 is named where a chamfer of 13 builds, and a plain cube of 10 refused at 20 names 10 where 10.1
+  builds, right by hand (509.95 taken). Both now say that the size builds and that a larger one may too. The numbers are unchanged.
+  Tried and dropped: naming none where a larger size builds. It took the name from 43 tests' refusals, 27 of them within the fit
+  margin and 16 with a larger size that builds.
+- **Left.** An equal chamfer over about 2.5 of the arc's radius is refused (naming 1.49):
+  its first station has no foot past half the arc's circle. solidcore has none of those checked right (docs/12
+  `chamfer-past-a-tangent-arc-doubled`).
+- **Left, beyond the pin.** The same section turned about an axis (a disc r 30, its rim round of 5 cut 2 above its foot) is refused from
+  3.1 on, here and by solidcore; 2.99, named from 4, is the largest there.
+- **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`: the prism and its NURBS twin, an arc on both sides, and the size named.
