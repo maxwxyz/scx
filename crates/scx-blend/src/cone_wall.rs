@@ -580,7 +580,6 @@ fn tool(
     let pieces = Pieces {
         spine: &spine,
         along: &along,
-        stations,
         tips,
         frames: [f0, f1],
         supports: &supports,
@@ -1467,8 +1466,6 @@ struct Pieces<'a> {
     spine: &'a Curve,
     /// The edge between the stations, and its span ([`along_edge`]).
     along: &'a (Curve, Extent1d),
-    /// The cap stations on the spine, start and end: the edge's ends.
-    stations: [f64; 2],
     /// The edge's ends themselves, each on its cap's plane ([`capped_at`]).
     tips: [Point3; 2],
     /// The caps' planes: the end faces'.
