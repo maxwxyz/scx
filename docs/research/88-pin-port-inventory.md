@@ -167560,3 +167560,18 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+## PF9065 as built (12-26, area-lab-short-shelf-1): an end cut on a leaning wall's own face stops where the wall does
+
+- Case, on PF8917's shelf at `t` 0.6, `s` 2: its foot on the bottom leaves the picked edge's line by 16.7 degrees, so
+  the end is cut on the shelf's own face and `side_trim` left it alone. The shelf to 14, a chamfer of 6 took 900 for 906.48.
+- Rule (`side_trim::ends_short`): where the contact line on the wall's side meets the wall's foot, but the wall's plane
+  reaches the other contact line only past the wall that ends this one, or past the foot's end, the end is refused there
+  and built into the wall, by PF8917's route. That route keeps nothing past the last station the feet cover.
+- The next wall has to face away along the edge. Where the wall's side ends first, at the plate's far face, the blend ends
+  on the wall's plane as before: a leaning window's rim is that case, and a stop at the foot's end would put a step in it.
+  So beside the shelf to 40, whose foot runs out at the block's top at 33.3, a chamfer of 12 takes 2880, on the plane.
+- pin: 0b976da3bc gives the wrong figures (docs/12 `blend-end-runs-on-past-a-short-shelf`).
+- Tests: scx-blend `side_trim`, three: shelves to 5 and 14 on planes and nets, either side of the first size, their ends
+  square and leaning; points either side of the end; the leaning window.
+- sampled: none new. retries: none new. perf: beside a covering wall only, the edge's wedge and one bend more.
