@@ -34,10 +34,14 @@ const SMOOTH: f64 = 0.5 * PI / 180.0;
 /// The elbow with its tubes made as `tube` says and their seams at `seams` (turns about each
 /// axis, as [`elbow_of`] takes them), its joint cut where the crease turns over.
 fn cut_elbow((tube, seams): (Tube, [f64; 2])) -> Brep {
-    let mut b = elbow_of(tube, R, BEND, seams[0], seams[1]);
+    cut_joint(elbow_of(tube, R, BEND, seams[0], seams[1]), BEND)
+}
+
+/// The elbow `b` of bend `bend` with its joint cut where the crease turns over.
+fn cut_joint(mut b: Brep, bend: f64) -> Brep {
     loop {
         let mut cut = None;
-        for e in joint(&b, BEND) {
+        for e in joint(&b, bend) {
             let turns =
                 scx_bodyq::crease_turns(&b, e, SMOOTH, &mut Budget::unlimited(), &Stop::new())
                     .unwrap();
@@ -57,7 +61,12 @@ fn cut_elbow((tube, seams): (Tube, [f64; 2])) -> Brep {
 
 /// The joint's pieces on the inner (`sign` 1) or outer (-1) half: middles with `sign x > 0`.
 fn half(b: &Brep, sign: f64) -> Vec<EdgeId> {
-    joint(b, BEND)
+    half_at(b, BEND, sign)
+}
+
+/// [`half`] on an elbow of bend `bend`.
+fn half_at(b: &Brep, bend: f64, sign: f64) -> Vec<EdgeId> {
+    joint(b, bend)
         .into_iter()
         .filter(|&e| match b.edge(e).unwrap().shape() {
             EdgeShape::Curve { curve, interval } => {
@@ -526,4 +535,50 @@ fn a_net_left_at_the_floor_says_so_and_changes_no_later_answer() {
         .unwrap()
         .body;
     assert_eq!(says_floor(&gone), 0);
+}
+
+/// Row `PF9400`: chamfers of 0.1 on tubes of radius 40 narrow into the tangent points over the last
+/// 0.1 mm, and are what the held distance adds and takes off, with nothing found: bend in degrees,
+/// seams, proofs, the halves asked, and the volume. Volumes as `elbow_record`'s of the two halves
+/// (quadrature of the sections swept by Pappus-Guldin, 400 and 800 steps extrapolated).
+#[test]
+fn small_chamfers_narrow_into_the_tangent_points_cleanly() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Settings};
+    let doc = Document::default();
+    for (bend, seams, proofs, signs, want) in [(
+        45.0,
+        [2.6, 0.61],
+        Proofs::Sample,
+        &[1.0, -1.0][..],
+        0.299_009_286 - 0.299_028_160,
+    )] {
+        let what = format!("{bend} {seams:?} {proofs:?} {signs:?}");
+        let turn = f64::to_radians(bend);
+        let b = cut_joint(elbow_of(Tube::Made, 40.0, turn, seams[0], seams[1]), turn);
+        let ask = BlendAsk {
+            edges: (signs.iter().flat_map(|&sign| half_at(&b, turn, sign))).collect(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.1))),
+            section: Section::Chord,
+        };
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = blend(&b, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+        assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+        // three faces a half
+        assert_eq!(
+            done.faces().len(),
+            b.faces().len() + 3 * signs.len(),
+            "{what}"
+        );
+        // a half's faces, 0.2 wide and up to 194 long, off by a millionth of a millimetre
+        let slack = 0.2 * 194.0 * 1e-6;
+        let v = volume(&done) - volume(&b);
+        assert!((v - want).abs() < slack, "{what}: {v} against {want}");
+    }
 }

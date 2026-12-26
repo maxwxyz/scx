@@ -695,7 +695,11 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// turn tangent, shut it at a hole's tangent end and Newton ran a foot 300 off). Read at the
 /// section's ends: a lead's face between them is not read. Both systems have the same root where
 /// they meet (`L = d`, `g = 0`), so the choice at an iterate near the root does not change the
-/// root; [`wedge_accepts`] checks the root against the law, not the pick. Sampled: the choice is
+/// root; [`wedge_accepts`] checks the root against the law, not the pick. There a score that is
+/// the rounding of the clearance's points (`16 eps` of their size) picks the distances (row
+/// `PF9400`): at the distances' root the clearance rounded to `-1.4e-14`, which picked the taper,
+/// whose root on a radius of 40 asked 0.1 stood 1e-11 past the ask, which picked the distances
+/// again, until Newton's steps ran out on a root past what [`wedge_accepts`] allows. Sampled: the choice is
 /// read in `f64` at `uv` with no enclosure, as the held lengths are (`Owed::ChamferAlong`), and so
 /// is a run's switch between the two systems (a span's ends on either side of it carry no system to
 /// its boxes, [`Held::Read`], which pick one at their middle: the switch is not located, the span
@@ -721,8 +725,10 @@ fn taper_bind(
     let [d1, d2] = w.ask;
     let [l1, l2] = w.len;
     let (o1, o2) = (score(g1, d1, l1), score(g2, d2, l2));
-    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
-    (least < 0.0).then_some(bind)
+    let (bind, least, d) = if o2 < o1 { (1, o2, d2) } else { (0, o1, d1) };
+    // where the two systems meet the distances hold, once, whichever way the clearance rounds
+    let tie = (16.0 * f64::EPSILON * (c.length() + d1 + d2)).min(crate::health::NET_TOL);
+    (least * d < -tie).then_some(bind)
 }
 
 /// The wedge at the feet `uv` ([`taper_bind`]): each foot's clearance `gap`, its section's
