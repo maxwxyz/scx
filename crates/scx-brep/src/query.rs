@@ -470,7 +470,7 @@ impl<S: Stage> Face<'_, S> {
     /// [`Face::uv_box`] for a caller that proves something of the whole face from it: nothing
     /// of the face is left out at the cut of a closed net. The uv box takes off what passes the
     /// cut by a rounding's bar, and that bar grows with the parameters: on a net of period 1
-    /// whose knots start at `2^44` it is 1/64, and a face that really runs that far past the
+    /// whose knots stand about `2^45` it is 1/32, and a face that really runs that far past the
     /// cut lost its end there (row `PF7782`). Here a side is put on the cut only where every use
     /// is proved on the near side of it ([`UseGeom::stays`]; the joins between uses are then
     /// too), and is the loops' own enclosure otherwise.

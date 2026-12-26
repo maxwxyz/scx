@@ -2327,8 +2327,8 @@ mod tests {
     }
 
     /// Row PF9117: a face that runs a little past the cut of a closed net is asked there too,
-    /// however far the net's knots are from zero. On a net of period 1 with its knots from `2^44`
-    /// the uv box takes 1/64 past the cut for a rounding ([`Face::uv_cover`]). The net is a
+    /// however far the net's knots are from zero. On a net of period 1 with its knots about `2^45`
+    /// the uv box takes 1/32 past the cut for a rounding ([`Face::uv_cover`]). The net is a
     /// rounded square, one corner tight (least radius 0.71, in the first 64th of the period), the
     /// others wider than 7; the face runs from a third of the way to 3/256 past the cut, over the tight
     /// corner's middle, so moved 1.2 inward it folds there and nowhere else.
@@ -2375,7 +2375,7 @@ mod tests {
             .with_period(ParamAxis::U)
             .unwrap()
         };
-        let far = scx_num::fmath::powi(2.0, 44);
+        let far = scx_num::fmath::powi(2.0, 45) - 2.0;
         for from in [0.0, far, -far] {
             let said = |past_cut: f64| {
                 let part =
