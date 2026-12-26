@@ -167223,9 +167223,10 @@ standing wall is a plane; PR #580's test is taken over. A standing wall held as 
 
 - Beside a wall that is not a plane the side is read crossing by crossing from the wall's own normal there (`replace/beside.rs`, `Side::past`): the round's axis crossed with it, signed as at the ruling. No net is recognised as anything. Past a net's
   border the border's normal counts only as far as the crossing lies within twice the zone of the tangent plane at that border. A crossing where the wall still touches the round (the two offset
-  together) lies on neither side and stands beside those on the round's; the nearest of these is taken. Of crossings that stand apart, with none such, the vertex is refused
-  (`ReplaceUnsupported::Undecided`). Not every unread side refuses: a crossing that stands alone, or several at one place, are taken without asking, and of sections joined through a crossing node the one along the old edge is chosen among all of them.
-  A set stop, a spent budget or a defect while a side is read, or while the nearest section is looked for, ends the replacement with that error. Before, it counted as a side the crossing is off, or left the section out.
+  together) lies on neither side and stands beside those on the round's; the nearest of these is taken. Two crossings or more are all asked, and where some pass only those are kept.
+  Where none passes, crossings that stand apart refuse the vertex (`ReplaceUnsupported::Undecided`), and crossings within twice the zone of the first are all kept, as they are beside plane walls only. One crossing alone is taken without asking. Of
+  sections joined through a crossing node the one along the old edge is chosen among all of them.
+  A set stop, a spent budget or a defect while a side is read, or while the nearest section is looked for (`nearest_piece` too), ends the replacement with that error. Before, it counted as a side the crossing is off, or left the section out.
 - **Table** (1320 requests: the four shapes, moves to 5 mm either way, mirrored, both orders, oblique caps, far out; all plain, all on nets, or one wall a net): plain walls, 196 wrong bodies are right and 42 refused; nets, 177 wrong ones are right and 228 refused.
   No right body is lost. 5 stay wrong, as on main: the round, on nets, moved 5 out clear past the side, its end arc run backwards.
   Walls at a slant to each other and walls bent to a radius of 10 or 30, beside the round moved alone: beside a plain or a net bent wall no wrong body was met.
