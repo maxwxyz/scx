@@ -143,6 +143,39 @@ fn a_leaning_spline_wall_keeps_its_mitre() {
     ]);
 }
 
+/// A side leaned outward, its round no larger than the wall (row PF9145): the round lies lower
+/// on it than the straight sides' do and runs out convex onto the end walls. It drops as a
+/// straight round there does, and the cavity is the sharp block's: no edge of a moved round is
+/// left. With the bottom closed and open.
+#[test]
+fn an_outward_leaning_wall_s_round_thinner_than_the_wall_drops() {
+    // lean, radius, wall, the volume closed and open
+    let cases = [
+        [-5.0, 0.5, 1.0, 1_018.325_731, 815.221_600],
+        [-5.0, 1.0, 1.0, 1_007.479_851, 804.375_720],
+        [-1.0, 0.5, 1.0, 995.816_965, 793.345_660],
+        [-10.0, 1.5, 2.0, 1_778.821_390, 1_472.322_800],
+    ];
+    for [deg, r, t, closed, bottom] in cases {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let b = block(3.5, deg, r, proofs);
+            let floor = face_at(&b, [10.0, 5.0, 0.0]);
+            for (open, want) in [(vec![], closed), (vec![floor], bottom)] {
+                let case = format!("{deg} deg, r {r}, wall {t}, open {open:?}, {proofs:?}");
+                let made = under(proofs, |cx| shell(&b, &open, mm(-t), Join::Extend, cx))
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                    .body;
+                sound(&case, &made);
+                let got = vol(&made);
+                assert!(
+                    (got - want).abs() <= 4e-7 * want,
+                    "{case}: {got}, want {want}"
+                );
+            }
+        }
+    }
+}
+
 /// Outward the corners move past the ends of the spline's round, which has nothing there:
 /// refused, naming the round, in both modes.
 #[test]

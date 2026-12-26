@@ -548,8 +548,8 @@ impl<const D: usize> NurbsSurface<D> {
         let rounding = 16.0 * f64::EPSILON * reach * largest + f64::from_bits(8) + 2.0 * moved;
         // the same on a point, a product's loss under the normal range and a pole's move divided by
         // its weight
-        let points = 16.0 * f64::EPSILON * reach * farthest
-            + (f64::from_bits(8) + 2.0 * moved) / least;
+        let points =
+            16.0 * f64::EPSILON * reach * farthest + (f64::from_bits(8) + 2.0 * moved) / least;
         Ok((grown, reach * bound + rounding, kept.then_some(points)))
     }
 
