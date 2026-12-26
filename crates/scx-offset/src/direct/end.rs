@@ -429,7 +429,7 @@ fn section(
         PartError::Unfinished(u) => OffsetError::Defect(OffsetDefect::Finish(u.cause)),
         _ => OffsetError::NoSolid,
     })?;
-    let mut made = if isolated.is_some() {
+    let made = if isolated.is_some() {
         let clipped = super::stage(
             cx,
             &mut budget,
@@ -445,6 +445,18 @@ fn section(
             .then(cut.done.kind())
             .then(Done::new(part, changes, Report::empty(0)))
     };
+    capped(made, id, target, request, cx, budget)
+}
+
+/// `made`, just cut at `target`, with the section as the face `id`, gated.
+fn capped(
+    mut made: Done<Moved>,
+    id: FaceId,
+    target: &Surface,
+    request: Option<super::Request<'_>>,
+    cx: &mut Cx<'_>,
+    mut budget: scx_brep::op::StepBudget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     // A cut creates its own surface. It replaces the original support
     // even when one top loop separates into several islands.
     let mut found = false;

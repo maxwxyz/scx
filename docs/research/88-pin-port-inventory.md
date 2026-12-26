@@ -168108,8 +168108,7 @@ over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign unde
 - **Order in `construct`.** The flats that part are read first, then the join of a tip (`tip`), then the deletion. The
   tip is what the neighbours' planes leave over the face, which is wrong where the wall comes back between two of them;
   a search that finds no such corner builds nothing. All three pay from the one allowance.
-- **Nets are left out.** Rims on a circle prove neither what lies between them nor the side the material is on. A bar
-  whose wall is written as nets keeps the local edit, and so the fault where that builds.
+- **Other lumps and nets**: see PF9306 and PF9147 below.
 - **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
   same counts in both: of 553 wrong bodies 328 are right and 16 refused; 376 refusals build; none of the 1,061 right
   bodies is lost. The other 209 are one stock, flats at 8 and 7 square to each other, whose wall goes 176 degrees,
@@ -168118,3 +168117,28 @@ over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign unde
   chamfered rim.
 - **Cost** (instructions, optimised test build): a plain block's end under 0.01%, a bar's flat short of parting
   1.7% (3.30 M to 3.36 M), an edit that parts them 12.0 M.
+
+## PF9306 and PF9167 as built (2026-12-25)
+
+One fault: the reading of flats that part took bodies of one lump only, and any other kept the local edit, silently.
+- **The reading is of one lump**: the wall's patches, what stands in front of a flat, and how far the stock reaches past
+  the plane asked for are read on the lump of the two flats. A second bar in the same edit is read in its own turn.
+- **The cut**: a plane has no end and would part the other lumps too. With more than one lump, the bar's own part past
+  the plane is taken off by itself. A body of one lump is cut as before.
+- **Another lump where the wall would be back** (`alone`): the bar without its flat has to be proved clear of every other
+  lump, no two faces meeting and none inside the other, else the edit is refused and names the two flats. So a lump in
+  front of the flat but short of the wall is refused also where the flat would stop before it.
+- perf: only a body of several lumps pays, and only where flats part: that proof, and two booleans for one split.
+
+## PF9147 as built (2026-12-25)
+
+- **Where the wall leaves** is read from the circles on the rims of the nets, or the
+  ellipses where both ends are oblique, which are the body's own edges. How far it
+  goes is read along the loop of the bar's plane end that holds both flats (`on_the_end`); where no end can be read, or
+  the two ends differ, only a wall whose rims together go no more than half way keeps its square corner.
+- **With geometry promotion on** each net of the wall is proved to be the cylinder of its rims (`flat::net::read`, the
+  proof a single flat on nets already asks), written as one, and the edit is the analytic one.
+- **With promotion off, or where that proof fails**, the edit is refused and names the two flats. No net is read as a
+  cylinder. Flats that still meet inside the rims, and a plate's corners, keep the local edit.
+- **Not read**: a net whose rims are written as nets too, and one that tapers. These
+  keep the local edit.
