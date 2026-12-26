@@ -344,20 +344,18 @@ impl StandIn {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, SurfaceError> {
-        let claimed = self.surface();
-        match Self::proved(support, claimed.clone(), over, within, within, budget, stop) {
-            Ok(_) => {}
-            Err(StandInError::Surface(e)) => return Err(*e),
-            Err(_) => return Ok(false),
+        // an offset's normals are its base's, but not at the same foot of the quadric: a base
+        // 1e-8 to a side of a cylinder of radius 10, offset to 0.1, is 1e-7 off in direction
+        if !matches!(support, Surface::Nurbs(_)) {
+            return Ok(false);
         }
-        match support {
-            Surface::Nurbs(_) => {
-                let off = within.length();
-                leans_from_quadric(support, claimed, &over, off, lean, budget, stop)
-            }
-            // an offset's normals are its base's, but not at the same foot of the quadric: a base
-            // 1e-8 to a side of a cylinder of radius 10, offset to 0.1, is 1e-7 off in direction
-            _ => Ok(false),
+        let claimed = self.surface();
+        // the lean is bounded from the place proved, not from the place allowed: a torus's form
+        // leans from its normal by a third or so of that distance, more than an exact net leans
+        match on_quadric(support, claimed, &over, within, budget, stop) {
+            Ok(off) => leans_from_quadric(support, claimed, &over, off, lean, budget, stop),
+            Err(StandInError::Surface(e)) => Err(*e),
+            Err(_) => Ok(false),
         }
     }
 
@@ -717,6 +715,45 @@ mod tests {
         let off = NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap();
         assert!(follows(off.clone(), 5e-9, 1e-6));
         assert!(!follows(off, 5e-9, 1e-9));
+    }
+
+    /// Row `PF9050`: a groove's torus written as a net follows it as closely as its chamfer asks. Its
+    /// lean is read from the place proved: from the place allowed, 3.6e-9, the torus's own form
+    /// would lean by 1.25e-9 with the net's roundings still to come. One with a row moved by 1e-9
+    /// leans by more, and does not.
+    #[test]
+    fn a_torus_net_leans_by_its_own_place_not_by_the_place_allowed() {
+        let mm = Length::from_mm;
+        let k = Torus::new(Frame::WORLD, mm(12.0), mm(5.0), Sense::Forward).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.3, 0.9, 0.7).unwrap();
+        let n = Surface::Torus(k).to_nurbs(&whole).unwrap();
+        let over = n.domain();
+        let mid = 0.3 * over.y_max() + 0.7 * over.y_min();
+        let n = (0..4).fold(n, |n, i| {
+            n.insert_knot(ParamAxis::V, mid + 0.01 * f64::from(i), 1)
+                .unwrap()
+        });
+        let follows = |n: NurbsSurface<3>| {
+            let s = Surface::Nurbs(Arc::new(n));
+            let claim = of(&s, &over).unwrap();
+            let within = Accuracy::new(mm(3.6e-9)).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            claim
+                .follows(&s, over, within, 1.29e-9, &mut budget, &stop)
+                .unwrap()
+        };
+        assert!(follows(n.clone()));
+        let mut points = n.points().clone();
+        let (rows, across) = (points.rows().count(), points.row(0).unwrap().len());
+        for i in 0..rows {
+            let p = &mut points.row_mut(i).unwrap()[across / 2];
+            p[2] += 1e-9;
+        }
+        let knots = |a| n.knot_vector(a).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        assert!(!follows(
+            NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap()
+        ));
     }
 
     /// Row `PF9050`: a cylinder of radius 10 as a net, 1e-8 to a side of the axis, offset to a

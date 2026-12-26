@@ -163461,3 +163461,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   stands does not enter. The edge itself is proved that close to both quadrics all along (`curve_surface_gap`), so one reading holds at every station. Else each foot is solved station by station on the net (`ChamferAlong`), as it is beside an offset of a net or a surface of revolution, whose normals at the foot are not bounded.
 - The claim the plan reads holds within the body's tolerance, which bounds no bend: a net 1e-7 off a cylinder of r 10 bent 0.09986 for 0.1 at the edge, and a chamfer of 1 stood at 0.999923711 and 0.999879354 with nothing said (row PF9166).
 - A distance and angle beside such a net is refused `AngleNotHeld` (0.999958 built for 1).
+- `theta` is read from the place proved, not from the place allowed (12-26). A torus's form leans from its normal by about a third, in radians, of the millimetres its net is off, and a groove's net, exact to rounding, was charged that of
+  the 3.6e-9 allowed: with the chamfer's reach that is all the lean allowed from a chamfer of about 1.4 on, so the rims of a groove were solved. Lab `torus_groove_rim` `close_rims_chamfer_nurbs`: the net is proved within 8.0e-12 and leans by at most
+  1.5e-10 where 1.3e-9 is asked. Tests: scx-surface `a_torus_net_leans_by_its_own_place_not_by_the_place_allowed`, scx-blend `the_rims_of_a_groove_written_as_nets_are_chamfered_on_its_torus`.
+- What a chamfer solved on the nets loses there, 3.4e-4 mm3 of 104.24, is lost in the net fitted to it, not in its feet: with the fit held to a quarter of its 5e-6 mm the loss is 4.7e-5, and 2.6e-5 where the feet are read on the quadrics. The
+  face is within its tolerance, but errs to one side all along (row PF9596).
