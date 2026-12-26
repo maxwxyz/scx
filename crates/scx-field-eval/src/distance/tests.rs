@@ -1,6 +1,7 @@
 // Written for solidcorex.
 use super::*;
 use scx_field::{Graph, Node, Provider};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn plan(nodes: Vec<Node>) -> Result<Evaluator<'static>, Error> {
     Evaluator::new(
@@ -409,6 +410,102 @@ fn invalid_inputs() -> Result<(), Error> {
         ([0.; 3], cube(1.), 1., 0),
     ] {
         assert_eq!(search(&e, p, cell, tol, cap), Err(Error::Invalid));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_union_hides_neither_a_pole_nor_a_sheet_of_ties() -> Result<(), Error> {
+    // Where y > 1/4 the union of 1/x and y - 1/4 is negative left of the pole and positive
+    // right of it, with no zero between: the union's own value is finite right up to the pole.
+    let e = plan(vec![
+        Node::Constant(1.),
+        Node::X,
+        Node::Div(0, 1),
+        Node::Y,
+        Node::Constant(0.25),
+        Node::Sub(3, 4),
+        Node::Union(2, 5),
+    ])?;
+    let above = Aabb {
+        min: [-1., 0.5, 0.],
+        max: [1., 1., 0.],
+    };
+    let (d, witness, _) = unresolved(search(&e, [0., 0.75, 0.], above, 0.01, 512)?)?;
+    assert_eq!((d.lo, d.hi, witness), (0., f64::INFINITY, None));
+
+    // Two boxes sharing the face x = 0: both fields are zero there, a sheet of zeros with the
+    // union negative on both sides of it.
+    let half = [1.; 3];
+    for s in [1e-6, 1., 1e6] {
+        let block = |x: f64| Node::Box {
+            center: [x * s, 0., 0.],
+            half: half.map(|h| h * s),
+        };
+        let e = plan(vec![block(-1.), block(1.), Node::Union(0, 1)])?;
+        let report = search(&e, [0.3 * s, 0., 0.], cube(3. * s), 0.05 * s, 20_000)?;
+        let (ZeroDistance::Within { distance: d, .. }
+        | ZeroDistance::Unresolved { distance: d, .. }) = report
+        else {
+            return Err(Error::Defect);
+        };
+        assert!(d.lo <= 0.3 * s && 0.3 * s <= d.hi, "{s}: {d:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_smaller_budget_and_every_stop_ends_the_query() -> Result<(), Error> {
+    /// The plane x = 0.3, setting the stop in one of its calls.
+    struct Plane(AtomicUsize);
+    impl Provider for Plane {
+        fn resolve(&self, _: u64, _: u64) -> Result<&dyn Field, Error> {
+            Ok(self)
+        }
+    }
+    impl Field for Plane {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Err(Error::Unsupported)
+        }
+        fn bounds_with(&self, b: Aabb, work: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
+            scx_field::charge(work, stop, 1)?;
+            if self.0.fetch_sub(1, Relaxed) == 0 {
+                stop.set();
+            }
+            let x = Ivl::new(b.min[0], b.max[0]).sub_ulp(Ivl::from(0.3));
+            Ok(Interval { lo: x.lo, hi: x.hi })
+        }
+    }
+    let graph = Graph {
+        nodes: vec![Node::External { id: 1, revision: 1 }],
+        root: 0,
+    };
+    let run = |at: usize, work: &mut Budget| {
+        let plane = Plane(AtomicUsize::new(at));
+        let result = Evaluator::new(&graph, Some(&plane))?.distance_to_zero(
+            [0.; 3].into(),
+            line(-1., 1.),
+            Length::from_mm(0.01),
+            64,
+            work,
+            &Stop::new(),
+        );
+        Ok::<_, Error>((result, at.wrapping_sub(plane.0.load(Relaxed))))
+    };
+    let mut work = Budget::unlimited();
+    let (whole, calls) = run(usize::MAX, &mut work)?;
+    let (d, witness, _) = unresolved(whole?)?;
+    // A plane read through a provider is never proved to be there.
+    assert!(d.lo <= 0.3 && witness.is_none());
+    for at in 0..calls {
+        assert_eq!(run(at, &mut Budget::unlimited())?.0, Err(Error::Cancelled));
+    }
+    assert_eq!(run(usize::MAX, &mut Budget::new(work.used()))?.0, whole);
+    for less in 0..work.used() {
+        assert_eq!(
+            run(usize::MAX, &mut Budget::new(less))?.0,
+            Err(Error::Limit)
+        );
     }
     Ok(())
 }
