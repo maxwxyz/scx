@@ -42168,10 +42168,11 @@ mod past_proof_tests {
 
 #[cfg(test)]
 mod fit_named {
-    use super::{FitIn, InsertError, PlanError, named_fit, unnamed};
+    use super::{FitIn, InsertError, PlanError, named_fit, picked_named, unnamed};
     use crate::{GeomError, Overflow, RollWhy, TraceError};
     use scx_brep::{EdgeId, FaceId, VertexId};
     use scx_num::vector3d::Point3;
+    use std::collections::BTreeMap;
 
     fn trace(cause: TraceError) -> InsertError {
         InsertError::Plan(PlanError::Trace { ask: 0, cause })
