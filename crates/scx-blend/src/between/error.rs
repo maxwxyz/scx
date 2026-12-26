@@ -11,6 +11,10 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_surface::PcurveFitError;
+use scx_surface::blend::NetError;
+
+use crate::region_writer::RegionError;
 
 /// Why [`crate::blend_between`] gives no body. A face or edge is the asked body's.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +101,39 @@ pub enum BetweenError {
         /// The ask.
         ask: usize,
     },
+    /// Two sizes are asked, and the rounds in front and behind run into one round over the
+    /// filling: the walls draw apart upwards, and the ball rolls over from one to the other.
+    OneRound {
+        /// The asks of the round in front and of the one behind.
+        asks: [usize; 2],
+    },
+    /// The rounds in front and behind cross over the filling and leave a sharp ridge there,
+    /// which is not built.
+    Ridge {
+        /// The ask of the round in front.
+        ask: usize,
+        /// The lowest point of the ridge.
+        at: Point3,
+        /// The radius up to which the two run into one smooth round, where there is one.
+        smooth: Option<Length>,
+        /// The radius above which they stay apart over the walls' height, where there is one.
+        apart: Option<Length>,
+    },
+    /// The round only just reaches the plane at the filling's upper end, or only just passes it:
+    /// what would stay between them is thinner than eight of the body's zones.
+    Grazes {
+        /// The ask.
+        ask: usize,
+        /// The point of the round there.
+        at: Point3,
+    },
+    /// The ball rolls past the tip of a side's cone.
+    PastTip {
+        /// The ask.
+        ask: usize,
+        /// The tip.
+        at: Point3,
+    },
     /// An edge of a wall reaches into the part of it the filling covers.
     WallCut {
         /// The edge.
@@ -125,15 +162,15 @@ pub enum BetweenError {
         /// The later ask.
         ask: usize,
     },
-    /// A side that is no straight boss wall: another surface than a cylinder, or a cylinder
-    /// with the material outside (a bore).
+    /// A side that is no boss wall: another surface than a cylinder or a cone, or one with the
+    /// material outside (a bore).
     Wall {
         /// The face.
         face: FaceId,
     },
-    /// The faces of one side do not lie on one cylinder.
+    /// The faces of one side do not lie on one cylinder or cone.
     SeveralWalls {
-        /// The first face off the cylinder of the side's first.
+        /// The first face off the surface of the side's first.
         face: FaceId,
     },
     /// The two walls' axes are not parallel.
@@ -166,6 +203,12 @@ pub enum BetweenError {
     Make(MakeError),
     /// The filling was not united with the body.
     Union(Box<BooleanError>),
+    /// The net of a round between tapered walls was not made.
+    Net(Box<NetError>),
+    /// An edge of a round between tapered walls was not laid onto one of its faces.
+    Edge(Box<PcurveFitError>),
+    /// The filling between tapered walls did not close.
+    Filling(Box<RegionError>),
     /// A round's definition was not made.
     Definition,
     /// The union did not leave each round as one face, or left a wall of the filling.
@@ -199,11 +242,15 @@ impl BetweenError {
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
             | Self::TooLarge { .. }
+            | Self::OneRound { .. }
+            | Self::Grazes { .. }
+            | Self::PastTip { .. }
             | Self::RunsOn { .. }
             | Self::NoFloor { .. }
             | Self::InTheWay { .. }
             | Self::FillsMeet { .. } => ErrorKind::Refused,
             Self::WallCut { .. }
+            | Self::Ridge { .. }
             | Self::Wall { .. }
             | Self::SeveralWalls { .. }
             | Self::AxesLean { .. }
@@ -214,7 +261,8 @@ impl BetweenError {
             Self::Curve(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Union(e) => e.kind(),
-            Self::Definition | Self::NotPlaced => ErrorKind::Defect,
+            Self::Net(_) | Self::Edge(_) | Self::Definition | Self::NotPlaced => ErrorKind::Defect,
+            Self::Filling(e) => e.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -288,6 +336,35 @@ impl fmt::Display for BetweenError {
                 f,
                 "the ball is too large for these sides at the body's resolution"
             ),
+            Self::OneRound { .. } => write!(
+                f,
+                "the rounds in front and behind are one round here: ask it at one size"
+            ),
+            Self::Ridge { smooth, apart, .. } => {
+                write!(
+                    f,
+                    "the rounds in front and behind cross and leave a sharp ridge, which is not \
+                     built"
+                )?;
+                if let Some(r) = smooth {
+                    write!(
+                        f,
+                        "; up to a radius of {} mm they are one smooth round",
+                        r.mm()
+                    )?;
+                }
+                if let Some(r) = apart {
+                    write!(f, "; above a radius of {} mm they stay apart", r.mm())?;
+                }
+                Ok(())
+            }
+            Self::Grazes { .. } => write!(
+                f,
+                "the round only just reaches the end of the sides: change the radius a little"
+            ),
+            Self::PastTip { .. } => {
+                write!(f, "the ball rolls past the tip of a side's cone")
+            }
             Self::WallCut { .. } => {
                 write!(f, "an edge parts a side where the filling would lie on it")
             }
@@ -303,9 +380,12 @@ impl fmt::Display for BetweenError {
             Self::FillsMeet { .. } => {
                 write!(f, "the filling reaches into the one of an earlier ask")
             }
-            Self::Wall { .. } => write!(f, "a side is not the straight round wall of a boss"),
+            Self::Wall { .. } => write!(f, "a side is not the round wall of a boss"),
             Self::SeveralWalls { .. } => {
-                write!(f, "the faces of one side do not lie on one cylinder")
+                write!(
+                    f,
+                    "the faces of one side do not lie on one cylinder or cone"
+                )
             }
             Self::AxesLean { angle } => write!(
                 f,
@@ -326,6 +406,9 @@ impl fmt::Display for BetweenError {
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
             Self::Make(e) => write!(f, "the filling is not made: {e}"),
             Self::Union(e) => write!(f, "the filling is not united with the body: {e}"),
+            Self::Net(e) => write!(f, "a round between tapered walls is not fitted: {e}"),
+            Self::Edge(e) => write!(f, "an edge of a round is not laid onto its face: {e}"),
+            Self::Filling(e) => write!(f, "the filling does not close: {e}"),
             Self::Definition => write!(f, "a round's definition is not made"),
             Self::NotPlaced => write!(f, "the union does not leave each round as one face"),
             Self::Exhausted(e) => write!(f, "{e}"),
@@ -350,7 +433,11 @@ impl scx_brep::Located for BetweenError {
             Self::RunsOn { edge, face } | Self::EndNotSquare { edge, face } => {
                 [edge.loci(), face.loci()].concat()
             }
-            Self::NearBoth { at } => at.loci(),
+            Self::NearBoth { at }
+            | Self::Ridge { at, .. }
+            | Self::Grazes { at, .. }
+            | Self::PastTip { at, .. } => at.loci(),
+            Self::Filling(e) => e.loci(),
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),
             Self::OtherDocument
@@ -366,12 +453,15 @@ impl scx_brep::Located for BetweenError {
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
             | Self::TooLarge { .. }
+            | Self::OneRound { .. }
             | Self::FillsMeet { .. }
             | Self::AxesLean { .. }
             | Self::WallsCross
             | Self::SizeKind { .. }
             | Self::Section { .. }
             | Self::Curve(_)
+            | Self::Net(_)
+            | Self::Edge(_)
             | Self::Definition
             | Self::NotPlaced
             | Self::Exhausted(_)

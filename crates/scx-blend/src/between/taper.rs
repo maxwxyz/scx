@@ -1,0 +1,796 @@
+// Written for solidcorex. Apache-2.0.
+//! The filling between two boss walls of which at least one is a cone.
+//!
+//! The ball's centre no longer runs along the axes. Where the walls draw apart upwards it
+//! climbs in front, crosses over the gap at the *saddle* and comes down behind
+//! ([`super::track`]), so what the straight walls build as two rounds may be one here:
+//!
+//! - **Two rounds**, where the lowest point over the saddle is above both walls' height: as
+//!   between straight walls, and with no lean the same. The two may differ in size.
+//! - **One round**, where it is not. A point then has nothing to choose, and two sizes are
+//!   refused ([`BetweenError::OneRound`]). Where the ball leaves a wall at its upper end
+//!   before it is over the saddle, the filling ends there on that end's plane.
+//! - **A ridge**, where the rounds in front and behind cross below the saddle. It is refused with
+//!   its lowest point and the radii that build ([`BetweenError::Ridge`]).
+//!
+//! Walls that draw apart downwards are read upside down, so the saddle is always above.
+
+use core::f64::consts::PI;
+use std::collections::BTreeSet;
+
+use scx_boolean::NoItems;
+use scx_brep::op::{Cx, Done};
+use scx_brep::{Brep, EdgeShape, FaceId, Origin, RegionId};
+use scx_curve::Curve;
+use scx_num::budget::Budget;
+use scx_num::fmath;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use super::sheet::{Rounds, Shop, filling};
+use super::track::{Flank, Run, Track};
+use super::wall::{Cut, CutKind, End, Level, Reach, Read, Rim, STRAY, Seat, Strip};
+use super::wall::{material, rim, turned_out};
+use super::{
+    BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, operand_origins, placed,
+    radius, rounds_asked, shared_edge, united,
+};
+use crate::MadeBlend;
+
+/// How many places an edge of a wall is read at to see whether it reaches under the filling.
+/// One that does so between them is still met by the union ([`placed`]).
+const READ: usize = 129;
+
+/// How many heights the material between two rounds is measured at.
+const HEIGHTS: usize = 17;
+
+/// Whether a side of the gap is, or holds, a cone.
+pub(super) fn is_tapered(body: &Brep, sides: &[Vec<FaceId>; 2]) -> bool {
+    let cone = |f: &FaceId| {
+        body.face(*f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Cone(_)))
+    };
+    sides.iter().flatten().any(cone)
+}
+
+/// A wall's surface: a cone or a cylinder by its axis, and its radius along it.
+#[derive(Debug, Clone, Copy)]
+struct Round {
+    origin: Point3,
+    axis: Vec3,
+    /// The radius at the origin, and how much it falls per length along the axis.
+    flank: Flank,
+}
+
+impl Round {
+    /// The cylinder or cone of a face, and whether its own normal points away from its axis;
+    /// `None` for any other surface.
+    fn read(surface: &Surface, near: Point3) -> Option<(Self, bool)> {
+        match surface {
+            Surface::Cylinder(c) => Some((
+                Self {
+                    origin: c.frame().origin(),
+                    axis: c.frame().z().into(),
+                    flank: Flank {
+                        radius: c.radius().mm(),
+                        fall: 0.0,
+                    },
+                },
+                turned_out(c),
+            )),
+            Surface::Cone(c) => {
+                let (origin, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
+                let at = Point2::new(0.0, (near - origin).dot(axis));
+                let n = Vec3::from(c.normal(at)?);
+                let from = c.point(at) - origin;
+                let out = from - axis * from.dot(axis);
+                Some((
+                    Self {
+                        origin,
+                        axis,
+                        flank: Flank {
+                            radius: c.radius().mm(),
+                            fall: -c.slope(),
+                        },
+                    },
+                    n.dot(out) > 0.0,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// This wall's radius along `axis` from `origin`, both on its axis's line.
+    fn along(&self, origin: Point3, axis: Vec3) -> Flank {
+        let sign = if self.axis.dot(axis) < 0.0 { -1.0 } else { 1.0 };
+        Flank {
+            radius: self.flank.at((origin - self.origin).dot(self.axis)),
+            fall: self.flank.fall * sign,
+        }
+    }
+
+    /// How far `points` reach along the axis from its origin.
+    fn length(&self, points: &[Point3]) -> f64 {
+        let along = points
+            .iter()
+            .map(|p| (*p - self.origin).dot(self.axis).abs());
+        along.fold(0.0, f64::max)
+    }
+
+    /// Whether `other` is this surface within `tol` over `length` from its own origin.
+    fn same(&self, other: &Self, length: f64, tol: f64) -> bool {
+        let off = (other.origin - self.origin).cross(self.axis).length();
+        let lean = self.axis.cross(other.axis).length();
+        let here = self.along(other.origin, other.axis);
+        let wider = (here.radius - other.flank.radius).abs();
+        let steeper = (here.fall - other.flank.fall).abs();
+        off + lean * length <= tol && wider + steeper * length <= tol
+    }
+}
+
+/// One side of the gap: its faces, on one cylinder or cone.
+struct Wall<'a> {
+    faces: &'a [FaceId],
+    round: Round,
+    solid: RegionId,
+}
+
+/// Points on the edges of `face`: their starts.
+fn starts(body: &Brep, face: FaceId) -> Vec<Point3> {
+    body.face(face)
+        .map(|f| f.uses().map(|u| u.edge().start().point()).collect())
+        .unwrap_or_default()
+}
+
+/// The cylinder or cone `face` is on, and whether its normal points away from the axis.
+fn round_of(body: &Brep, face: FaceId) -> Option<(Round, bool)> {
+    let near = starts(body, face).first().copied()?;
+    Round::read(body.face(face)?.surface(), near)
+}
+
+impl<'a> Wall<'a> {
+    /// The wall `faces` (ascending, at least one, in `body`) are.
+    fn read(body: &Brep, faces: &'a [FaceId]) -> Result<Self, BetweenError> {
+        let tol = body.resolution().zone().mm() * STRAY;
+        let mut first: Option<(Round, RegionId)> = None;
+        for &face in faces {
+            let (round, out) = round_of(body, face).ok_or(BetweenError::Wall { face })?;
+            let (front, solid) = material(body, face).ok_or(BetweenError::NotSolid { face })?;
+            if front == out {
+                return Err(BetweenError::Wall { face });
+            }
+            match &first {
+                None => first = Some((round, solid)),
+                Some((one, _)) if !one.same(&round, round.length(&starts(body, face)), tol) => {
+                    return Err(BetweenError::SeveralWalls { face });
+                }
+                Some((_, one)) if *one != solid => return Err(BetweenError::TwoSolids),
+                Some(_) => {}
+            }
+        }
+        first
+            .map(|(round, solid)| Self {
+                faces,
+                round,
+                solid,
+            })
+            .ok_or(BetweenError::NoFaces)
+    }
+
+    /// How far the wall's corners reach along its axis.
+    fn length(&self, body: &Brep) -> f64 {
+        let all = self.faces.iter().flat_map(|&f| starts(body, f));
+        self.round.length(&all.collect::<Vec<_>>())
+    }
+}
+
+/// The two walls in one seat, with the axes upwards the way the walls draw apart.
+struct Gap {
+    seat: Seat,
+    flanks: [Flank; 2],
+    apart: f64,
+    /// Whether the seat stands against side A's axis: in front is then behind.
+    turned: bool,
+}
+
+impl Gap {
+    /// The seat of two walls, or why they have none.
+    fn read(body: &Brep, [a, b]: [&Wall<'_>; 2]) -> Result<Self, BetweenError> {
+        let zone = body.resolution().zone().mm();
+        let z = a.round.axis;
+        let lean = z.cross(b.round.axis).length();
+        if lean * (a.length(body) + b.length(body)) > zone * STRAY {
+            return Err(BetweenError::AxesLean {
+                angle: fmath::asin(lean.min(1.0)),
+            });
+        }
+        let origin = a.round.origin;
+        let to = b.round.origin - origin;
+        let (apart, x) = (to - z * to.dot(z))
+            .length_and_unit()
+            .filter(|(d, _)| *d > zone)
+            .ok_or(BetweenError::NoBall)?;
+        let x = Vec3::from(x);
+        let up = |z: Vec3| {
+            [
+                a.round.along(origin, z),
+                b.round.along(origin + x * apart, z),
+            ]
+        };
+        let [fa, fb] = up(z).map(|f| f.fall);
+        let turned = fa + fb < 0.0;
+        let z = if turned { -z } else { z };
+        Ok(Self {
+            seat: Seat {
+                origin,
+                x,
+                y: z.cross(x),
+                z,
+            },
+            flanks: up(z),
+            apart,
+            turned,
+        })
+    }
+
+    /// The path of a ball of radius `size`.
+    fn track(&self, size: f64) -> Track {
+        Track {
+            flanks: self.flanks,
+            apart: self.apart,
+            size,
+        }
+    }
+
+    /// The point at `x` between the axes and the height `z`.
+    fn middle(&self, x: f64, z: f64) -> Point3 {
+        self.seat.at(Point2::new(x, 0.0), z)
+    }
+
+    /// Side `i`'s axis in the seat's plane, and the way along x to the other wall.
+    fn axis(&self, i: usize) -> (Point2, f64) {
+        if i == 0 {
+            (Point2::new(0.0, 0.0), 1.0)
+        } else {
+            (Point2::new(self.apart, 0.0), -1.0)
+        }
+    }
+
+    /// The part of side `i`'s wall between its contacts with the balls in front and behind at
+    /// the height `z`; `None` where a ball there is past its saddle.
+    fn strip(&self, tracks: &[Track; 2], i: usize, z: f64) -> Option<Strip> {
+        let s = if i == 0 { 1.0 } else { -1.0 };
+        let contact = |t: &Track, behind: bool| {
+            if t.foot_height(i, t.saddle()) <= z {
+                return None;
+            }
+            let p = t.level_point(Run::Half { behind }, s, z)?;
+            Some(Point2::new(p.x, p.y))
+        };
+        let [front, behind] = tracks;
+        let contacts = [contact(front, false)?, contact(behind, true)?];
+        let (centre, toward) = self.axis(i);
+        Some(Strip {
+            centre,
+            radius: self.flanks.get(i)?.at(z),
+            contacts,
+            toward,
+        })
+    }
+
+    /// What stands on side `i`'s wall under the filling: its rims there and what else cuts it.
+    fn over(&self, body: &Brep, wall: &Wall<'_>, tracks: &[Track; 2], i: usize) -> Read {
+        let zone = body.resolution().zone().mm();
+        let tol = zone * STRAY;
+        let (centre, toward) = self.axis(i);
+        let mut out = Read {
+            rims: Vec::new(),
+            cuts: Vec::new(),
+        };
+        let mut seen = BTreeSet::new();
+        for &face in wall.faces {
+            let Some(f) = body.face(face) else { continue };
+            for edge in f.uses().map(scx_brep::Use::edge) {
+                let two = edge.fins().len() == 2;
+                let other = edge
+                    .fins()
+                    .map(|x| x.face)
+                    .find(|x| *x != face)
+                    .filter(|_| two);
+                // a seam, or an edge between two faces of this side
+                let inner = two && other.is_none_or(|g| wall.faces.binary_search(&g).is_ok());
+                if inner || !seen.insert(edge.id()) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                if let (Some(across), Curve::Circle(c)) = (other, curve) {
+                    let z = self.seat.height(c.frame().origin());
+                    let strip = self.strip(tracks, i, z);
+                    // past the saddle the wall is still read towards the other one
+                    let on = strip.unwrap_or(Strip {
+                        centre,
+                        radius: self.flanks.get(i).map_or(f64::NAN, |f| f.at(z)),
+                        contacts: [centre; 2],
+                        toward,
+                    });
+                    if let Some((height, span)) = rim(&edge, &self.seat, &on, tol) {
+                        let rim = Rim {
+                            edge: edge.id(),
+                            face,
+                            across,
+                            height,
+                            span,
+                        };
+                        let gap = if toward > 0.0 { 0.0 } else { PI };
+                        let under = match &strip {
+                            Some(strip) => rim.within(strip) * strip.radius > zone,
+                            None => rim.covers(gap),
+                        };
+                        if under {
+                            out.rims.push(rim);
+                        }
+                        continue;
+                    }
+                }
+                let (lo, hi) = (interval.min(), interval.max());
+                let mut span: Option<[f64; 2]> = None;
+                for k in 0..READ {
+                    let p = curve.point(lo + (hi - lo) * k as f64 / (READ - 1) as f64);
+                    let z = self.seat.height(p);
+                    let d = p - self.seat.origin;
+                    let q = Vec2::new(d.dot(self.seat.x) - centre.x, d.dot(self.seat.y));
+                    let under = self.strip(tracks, i, z).is_some_and(|s| {
+                        let angle = |v: Vec2| fmath::atan2(v.y, v.x * toward);
+                        let [front, behind] = s.contacts.map(|c| angle(c - centre));
+                        let slack = zone / s.radius;
+                        let at = angle(q);
+                        at >= behind - slack && at <= front + slack
+                    });
+                    if under {
+                        let [a, b] = span.unwrap_or([z, z]);
+                        span = Some([a.min(z), b.max(z)]);
+                    }
+                }
+                let Some(span) = span else { continue };
+                let own = |g: FaceId| {
+                    round_of(body, g)
+                        .is_some_and(|(r, _)| wall.round.same(&r, r.length(&starts(body, g)), tol))
+                };
+                let kind = if other.is_some_and(own) {
+                    CutKind::Join
+                } else if matches!(curve, Curve::Line(_)) {
+                    CutKind::Along
+                } else {
+                    CutKind::End
+                };
+                out.cuts.push(Cut {
+                    edge: edge.id(),
+                    across: other,
+                    kind,
+                    span,
+                });
+            }
+        }
+        out.rims
+            .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
+        out
+    }
+
+    /// The heights both walls stand over under the balls of `tracks`. A wall whose upper end is
+    /// not under them has none.
+    fn levels(
+        &self,
+        reads: [&Read; 2],
+        tracks: &[Track; 2],
+        zone: f64,
+    ) -> Result<[f64; 2], BetweenError> {
+        let stretches = reads.map(|read| {
+            let mut heights: Vec<f64> = Vec::new();
+            for r in &read.rims {
+                if heights.last().is_none_or(|h| r.height - h > zone) {
+                    heights.push(r.height);
+                }
+            }
+            if heights.len() % 2 == 1 {
+                heights.push(f64::INFINITY);
+            }
+            heights.as_chunks::<2>().0.to_vec()
+        });
+        let feet = tracks.iter().flat_map(|t| {
+            let saddle = t.saddle();
+            [0, 1].map(|i| t.foot_height(i, saddle))
+        });
+        let top = feet.fold(f64::NEG_INFINITY, f64::max);
+        let [a, b] = &stretches;
+        let mut common: Vec<[f64; 2]> = Vec::new();
+        for s in a {
+            for t in b {
+                let both = [s[0].max(t[0]), s[1].min(t[1])];
+                if both[1] - both[0] > LEAST_ZONES * zone && (both[0] < top || common.is_empty()) {
+                    common.push(both);
+                }
+            }
+        }
+        let all = [f64::NEG_INFINITY, f64::INFINITY];
+        let cut = |over: [f64; 2]| reads.iter().find_map(|r| r.cut_over(over, zone));
+        let Some(&heights) = common.first() else {
+            return Err(cut(all).unwrap_or(BetweenError::Apart));
+        };
+        if let Some(e) = cut(heights) {
+            return Err(e);
+        }
+        if common.len() > 1 {
+            // the rim that ends the first stretch parts a wall in two
+            let edge = reads
+                .iter()
+                .flat_map(|r| &r.rims)
+                .find(|r| (r.height - heights[1]).abs() <= zone)
+                .map(|r| r.edge);
+            return Err(edge.map_or(BetweenError::Apart, |edge| BetweenError::WallCut { edge }));
+        }
+        Ok(heights)
+    }
+
+    /// The least height at which the ball of radius `size` in front meets the one behind,
+    /// sought up to the height `z`: the lowest point over the saddle, or of a ridge.
+    fn meets(&self, size: f64, [low, z]: [f64; 2]) -> f64 {
+        let t = self.track(size);
+        let floor = t.saddle_floor();
+        // a ball above the height `z + r` does not reach down to `z`
+        let top = t.saddle().min(z + size);
+        let from = self.flanks.map(|f| f.fall).into_iter().fold(0.0, f64::min);
+        let ridge = t.crossing(low + size * from.max(-1.0), top);
+        ridge.map_or(floor, |c| c.z.min(floor))
+    }
+
+    /// The least radius for which the rounds in front and behind do not meet up to the height
+    /// `z`.
+    fn parts_at(&self, low: f64, z: f64) -> Option<f64> {
+        let ok = |r: f64| self.meets(r, [low, z]) > z;
+        let gap = self.apart - self.flanks.iter().map(|f| f.at(low)).sum::<f64>();
+        let mut lo = 0.5 * gap.max(0.0);
+        let mut hi = lo.max(f64::MIN_POSITIVE) * 2.0;
+        while !ok(hi) {
+            lo = hi;
+            hi *= 2.0;
+            if hi > MOST * self.apart {
+                return None;
+            }
+        }
+        for _ in 0..HALVINGS {
+            let mid = 0.5 * (lo + hi);
+            if ok(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Some(hi)
+    }
+
+    /// The largest radius below `size` for which the two rounds run into a smooth one, for walls
+    /// where one of `least` does.
+    fn smooth_to(&self, least: f64, size: f64, low: f64) -> Option<f64> {
+        let ok = |r: f64| {
+            let t = self.track(r);
+            t.saddle_turn() > r && t.saddle_floor() > low && {
+                let from = self.flanks.map(|f| f.fall).into_iter().fold(0.0, f64::min);
+                t.crossing(low + r * from.max(-1.0), t.saddle()).is_none()
+            }
+        };
+        let (mut lo, mut hi) = (least * (1.0 + NEAR), size);
+        if !ok(lo) {
+            return None;
+        }
+        for _ in 0..HALVINGS {
+            let mid = 0.5 * (lo + hi);
+            if ok(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
+    }
+}
+
+/// How large a radius is sought for a refusal, in the distance of the axes.
+const MOST: f64 = 1e3;
+/// How far past the least radius the smooth ones are sought from.
+const NEAR: f64 = 1e-6;
+/// How often a radius is halved for a refusal's text.
+const HALVINGS: usize = 40;
+
+/// What the balls of `gap` close between the heights `levels`, or why they close nothing.
+fn rounds(
+    gap: &Gap,
+    sizes: [f64; 2],
+    asked: &Asked,
+    [low, high]: [f64; 2],
+    zone: f64,
+) -> Result<Rounds, BetweenError> {
+    let least = LEAST_ZONES * zone;
+    let tracks = sizes.map(|r| gap.track(r));
+    let asks = asked.either();
+    let radii = gap.flanks.map(|f| f.at(low));
+    let [ra, rb] = radii;
+    if (ra - rb).abs() >= gap.apart {
+        return Err(BetweenError::NoBall);
+    }
+    let across = gap.apart - ra - rb;
+    if across <= least {
+        return Err(BetweenError::WallsCross);
+    }
+    let above = || {
+        let r = gap.parts_at(low, low).unwrap_or(f64::INFINITY);
+        Length::from_mm(r)
+    };
+    let halves = [Run::Half { behind: false }, Run::Half { behind: true }];
+    for (t, ask) in tracks.iter().zip(asks) {
+        // the feet are placed within a few roundings of the radius
+        if t.size * f64::EPSILON * 64.0 > zone {
+            return Err(BetweenError::TooLarge { ask });
+        }
+        let saddle = t.saddle();
+        if (0..2).any(|i| t.foot_height(i, saddle) <= low) || 2.0 * t.size <= across {
+            return Err(BetweenError::TooSmall {
+                ask,
+                gap: Length::from_mm(across),
+                above: above(),
+            });
+        }
+        if t.saddle_floor() <= low + least {
+            return Err(BetweenError::RollsThrough {
+                asks,
+                above: above(),
+            });
+        }
+        // a round that bows less than the zone between its feet is no round there
+        let first = t
+            .at_level(halves[0], 0.0, low)
+            .and_then(|p| t.station(halves[0], p))
+            .ok_or(BetweenError::TooLarge { ask })?;
+        if t.size * (1.0 - fmath::cos(first.half)) <= zone {
+            return Err(BetweenError::TooLarge { ask });
+        }
+    }
+    let [front, behind] = &tracks;
+    let thick = |z: f64| {
+        front
+            .thickness(behind, halves, z)
+            .ok_or(BetweenError::TooLarge { ask: asks[0] })
+    };
+    if thick(low)?[0] <= least {
+        return Err(BetweenError::RollsThrough {
+            asks,
+            above: above(),
+        });
+    }
+    let ridge = |x: f64, z: f64| {
+        let size = front.size.max(behind.size);
+        let starts = gap.parts_at(low, low);
+        BetweenError::Ridge {
+            ask: asks[0],
+            at: gap.middle(x, z),
+            smooth: starts
+                .and_then(|r| gap.smooth_to(r, size, low))
+                .map(Length::from_mm),
+            apart: (high.is_finite())
+                .then(|| gap.parts_at(low, high))
+                .flatten()
+                .map(Length::from_mm),
+        }
+    };
+    if tracks.iter().all(|t| t.saddle_floor() > high + least) {
+        for k in 1..HEIGHTS {
+            let z = low + (high - low) * k as f64 / (HEIGHTS - 1) as f64;
+            let [thin, x] = thick(z)?;
+            if thin <= least {
+                return Err(ridge(x, z));
+            }
+        }
+        // two large balls meet again beyond the smaller wall
+        for z in [low, high] {
+            for i in 0..2 {
+                let feet = gap.strip(&tracks, i, z).map(|s| s.contacts);
+                if feet.is_none_or(|[f, b]| (f - b).length() <= least) {
+                    return Err(BetweenError::TooLarge { ask: asks[0] });
+                }
+            }
+        }
+        return Ok(Rounds::Two(tracks));
+    }
+    if front.size.to_bits() != behind.size.to_bits() {
+        return Err(BetweenError::OneRound { asks });
+    }
+    let saddle = front.saddle();
+    let turn = front.saddle_turn();
+    let from = low
+        + front.size
+            * gap
+                .flanks
+                .map(|f| f.fall)
+                .into_iter()
+                .fold(0.0, f64::min)
+                .max(-1.0);
+    if let Some(c) = front.crossing(from, saddle) {
+        return Err(ridge(c.x, c.z));
+    }
+    let over = front.station(Run::Over, 0.0).ok_or(BetweenError::NoBall)?;
+    if turn - front.size <= least {
+        return Err(ridge(over.centre.x, front.saddle_floor()));
+    }
+    let mut cut = [false; 2];
+    for (i, cut) in cut.iter_mut().enumerate() {
+        let foot = front.foot_height(i, saddle);
+        if (foot - high).abs() <= least {
+            return Err(BetweenError::Grazes {
+                ask: asks[0],
+                at: gap.middle(over.feet[i].x, foot),
+            });
+        }
+        *cut = foot > high;
+        let flank = gap.flanks[i];
+        if flank.at(foot) <= least {
+            let tip = flank.radius / flank.fall;
+            return Err(BetweenError::PastTip {
+                ask: asks[0],
+                at: gap.middle(gap.axis(i).0.x, tip),
+            });
+        }
+    }
+    if (front.saddle_floor() - high).abs() <= least {
+        return Err(BetweenError::Grazes {
+            ask: asks[0],
+            at: gap.middle(over.centre.x, front.saddle_floor()),
+        });
+    }
+    Ok(Rounds::One { track: *front, cut })
+}
+
+/// The asks of a gap: of the round in front and the one behind as they name them, or, where all
+/// name one size, any of them for a round that is both.
+struct Asked {
+    /// The two rounds' asks, or why only one is asked.
+    halves: Result<[usize; 2], BetweenError>,
+    /// The first ask, where all have one size.
+    one: Option<usize>,
+}
+
+impl Asked {
+    /// The asks to name in a refusal.
+    fn either(&self) -> [usize; 2] {
+        let one = self.one.unwrap_or(0);
+        self.halves.as_ref().copied().unwrap_or([one; 2])
+    }
+}
+
+/// The gap between `sides` (of `body`, ascending), at least one of them tapered, filled between
+/// the rounds `asked` ([`super::fill`]).
+pub(super) fn fill(
+    body: &Brep,
+    sides: &[Vec<FaceId>; 2],
+    near: &[(usize, Option<Point3>)],
+    asks: &[BetweenAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Filled, BetweenError> {
+    let zone = body.resolution().zone().mm();
+    let [a, b] = sides;
+    let walls = [Wall::read(body, a)?, Wall::read(body, b)?];
+    let [wall_a, wall_b] = &walls;
+    if let Some(edge) = shared_edge(body, a, b) {
+        return Err(BetweenError::SharedEdge { edge });
+    }
+    if wall_a.solid != wall_b.solid {
+        return Err(BetweenError::TwoSolids);
+    }
+    let gap = Gap::read(body, [wall_a, wall_b])?;
+    let first = near.first().map(|n| n.0).ok_or(BetweenError::NoAsks)?;
+    let size = radius(asks, first);
+    let alike = near
+        .iter()
+        .all(|n| radius(asks, n.0).to_bits() == size.to_bits());
+    let asked = Asked {
+        halves: rounds_asked(&gap.seat, near, asks, zone),
+        one: alike.then_some(first),
+    };
+    // two sizes are for two rounds, each of which must be asked
+    let sizes = match (&asked.halves, alike) {
+        (Ok(halves), _) => halves.map(|i| radius(asks, i)),
+        (Err(_), true) => [size; 2],
+        (Err(e), false) => return Err(e.clone()),
+    };
+    let tracks = sizes.map(|r| gap.track(r));
+    let reads = [
+        gap.over(body, wall_a, &tracks, 0),
+        gap.over(body, wall_b, &tracks, 1),
+    ];
+    let [read_a, read_b] = &reads;
+    let levels = gap.levels([read_a, read_b], &tracks, zone)?;
+    let rounds = rounds(&gap, sizes, &asked, levels, zone)?;
+    let halves = match (&rounds, asked.halves) {
+        (Rounds::Two(_), halves) => halves?.to_vec(),
+        (Rounds::One { .. }, halves) => vec![halves.map_or(first, |h| h[0])],
+    };
+    let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+        let mut end = End::Cap;
+        for (i, r) in reads.iter().enumerate() {
+            // a plane the filling does not reach may be any
+            if upper && !rounds.cut(i) {
+                continue;
+            }
+            if r.end(body, &gap.seat, (height, upper), zone)? == Some(End::Floor) {
+                end = End::Floor;
+            }
+        }
+        Ok(Level { height, upper, end })
+    };
+    let reach = Reach {
+        lower: level(levels[0], false)?,
+        upper: level(levels[1], true)?,
+    };
+    let before = budget.used();
+    let mut shop = Shop {
+        seat: &gap.seat,
+        doc: *cx.doc,
+        budget,
+        stop: cx.stop,
+    };
+    let made = filling(&mut shop, &rounds, levels)?;
+    cx.scratch
+        .note_charged(budget.used().saturating_sub(before));
+    let united: Done<NoItems> = united(body, &made.body, budget, cx)?;
+    let faces = placed(
+        [body, &united.body],
+        &united.changes,
+        &Placing {
+            start: made.start,
+            ends: &made.ends,
+            walls: &made.walls,
+            rounds: &made.rounds.iter().map(|r| r.0).collect::<Vec<_>>(),
+        },
+        sides,
+        &gap.seat,
+        &reach,
+    )?;
+    let mut out = Vec::with_capacity(faces.len());
+    for (half, ((face, ask), (_, blend))) in
+        faces.into_iter().zip(halves).zip(made.rounds).enumerate()
+    {
+        let on = |i: usize| {
+            let contact = gap
+                .strip(&tracks, i, levels[0])
+                .map(|s| s.contacts[half] - s.centre);
+            let angle = contact.map_or(0.0, |d| fmath::atan2(d.y, d.x));
+            let face = reads[i]
+                .rims
+                .iter()
+                .rev()
+                .find(|r| r.height <= levels[0] + zone && r.covers(angle))
+                .map(|r| r.face);
+            face.or_else(|| walls[i].faces.first().copied())
+                .ok_or(BetweenError::NoFaces)
+        };
+        out.push(MadeBetween {
+            face,
+            between: [on(0)?, on(1)?],
+            ask,
+            blend: MadeBlend::Rolled(blend),
+        });
+    }
+    // in front is told along side A's own axis
+    if gap.turned {
+        out.reverse();
+    }
+    Ok(Filled {
+        body: united.body,
+        // the filling's faces stand for nothing of the body
+        changes: operand_origins(united.changes, |_| vec![Origin::Free]),
+        made: out,
+    })
+}

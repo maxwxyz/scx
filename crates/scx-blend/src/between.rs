@@ -60,6 +60,9 @@ use crate::{MadeBlend, Size};
 
 mod error;
 mod section;
+mod sheet;
+mod taper;
+mod track;
 mod wall;
 
 pub use error::BetweenError;
@@ -390,6 +393,9 @@ fn fill(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Filled, BetweenError> {
+    if taper::is_tapered(body, sides) {
+        return taper::fill(body, sides, gap, asks, budget, cx);
+    }
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
     let (wall_a, wall_b) = (Wall::read(body, a)?, Wall::read(body, b)?);
@@ -413,10 +419,20 @@ fn fill(
     let heights = [reach.lower.height, reach.upper.height];
     let filling = filling(&seat, apart, &balls, heights, budget, cx)?;
     let united = united(body, &filling.body, budget, cx)?;
+    let Some([behind, wall_b_side, front, wall_a_side]) =
+        filling.faces.walls.first().and_then(|w| w.first_chunk())
+    else {
+        return Err(BetweenError::NotPlaced);
+    };
     let faces = placed(
         [body, &united.body],
         &united.changes,
-        &filling.faces,
+        &Placing {
+            start: filling.faces.start,
+            ends: &[filling.faces.end],
+            walls: &[*wall_a_side, *wall_b_side],
+            rounds: &[*front, *behind],
+        },
         sides,
         &seat,
         &reach,
@@ -615,16 +631,27 @@ fn filling(
     })
 }
 
-/// The rounds' faces in the united body, in front and behind, once the union is seen to have
+/// The faces of a filling, as they are looked for in the united body ([`placed`]).
+struct Placing<'a> {
+    /// Its face on the lower plane, and those on the upper one.
+    start: FaceId,
+    ends: &'a [FaceId],
+    /// Its faces on the two sides' walls.
+    walls: &'a [FaceId],
+    /// Its rounds.
+    rounds: &'a [FaceId],
+}
+
+/// The rounds' faces in the united body, in the filling's order, once the union is seen to have
 /// put the filling in the gap and nothing else (module docs, "What is in the way").
 fn placed(
     [body, after]: [&Brep; 2],
     changes: &Changes,
-    filling: &ExtrudeFaces,
+    filling: &Placing<'_>,
     sides: &[Vec<FaceId>; 2],
     seat: &Seat,
     reach: &Reach,
-) -> Result<[FaceId; 2], BetweenError> {
+) -> Result<Vec<FaceId>, BetweenError> {
     let faces = &changes.faces;
     // every face of the result a face of the filling is, or is part of
     let from = |f: FaceId| -> Vec<FaceId> {
@@ -684,7 +711,8 @@ fn placed(
                 && wall::level_face(body, f, seat) == Some(level.faces_up())
         })
     };
-    for (level, end) in [(&reach.lower, filling.start), (&reach.upper, filling.end)] {
+    let ends = filling.ends.iter().map(|&end| (&reach.upper, end));
+    for (level, end) in std::iter::once((&reach.lower, filling.start)).chain(ends) {
         if level.end == End::Floor && !from(end).is_empty() {
             let face = touched.iter().copied().find(|&f| lies_at(f, level));
             return Err(
@@ -701,20 +729,14 @@ fn placed(
     }) {
         return Err(BetweenError::InTheWay { face });
     }
-    let walls = filling.walls.first().ok_or(BetweenError::NotPlaced)?;
-    let (mut front, mut behind) = (None, None);
-    for (i, &wall) in walls.iter().enumerate() {
-        match (i, &from(wall)[..]) {
-            (FRONT, &[face]) => front = Some(face),
-            (BEHIND, &[face]) => behind = Some(face),
-            (FRONT | BEHIND, _) | (_, &[_, ..]) => return Err(BetweenError::NotPlaced),
-            _ => {}
-        }
+    if filling.walls.iter().any(|&wall| !from(wall).is_empty()) {
+        return Err(BetweenError::NotPlaced);
     }
-    match (front, behind) {
-        (Some(front), Some(behind)) => Ok([front, behind]),
+    let round = |&round: &FaceId| match from(round)[..] {
+        [face] => Ok(face),
         _ => Err(BetweenError::NotPlaced),
-    }
+    };
+    filling.rounds.iter().map(round).collect()
 }
 
 /// Whether the filling reached the face `was` of the body asked, which `kept` are of `after`:

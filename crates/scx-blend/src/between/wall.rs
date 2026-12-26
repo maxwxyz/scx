@@ -18,7 +18,7 @@ use super::BetweenError;
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
-const STRAY: f64 = 1e-3;
+pub(super) const STRAY: f64 = 1e-3;
 
 /// One side's wall: the cylinder its faces are on.
 #[derive(Debug, Clone)]
@@ -80,27 +80,27 @@ pub(super) enum End {
 pub(super) struct Rim {
     pub(super) edge: EdgeId,
     /// The wall's face it bounds.
-    face: FaceId,
+    pub(super) face: FaceId,
     /// The face across it.
-    across: FaceId,
-    height: f64,
+    pub(super) across: FaceId,
+    pub(super) height: f64,
     /// The arc's span about the axis: where it starts and how far it turns, up to `2 pi`.
-    span: [f64; 2],
+    pub(super) span: [f64; 2],
 }
 
 /// Another edge of a wall that reaches into the strip's angle, over heights `span`.
 #[derive(Debug, Clone, Copy)]
-struct Cut {
-    edge: EdgeId,
+pub(super) struct Cut {
+    pub(super) edge: EdgeId,
     /// The face across it.
-    across: Option<FaceId>,
-    kind: CutKind,
-    span: [f64; 2],
+    pub(super) across: Option<FaceId>,
+    pub(super) kind: CutKind,
+    pub(super) span: [f64; 2],
 }
 
 /// What a [`Cut`] is to the wall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CutKind {
+pub(super) enum CutKind {
     /// The wall goes on past it, along its own cylinder.
     Join,
     /// It runs along the axis: something stands on the wall, or is cut into it.
@@ -112,8 +112,8 @@ enum CutKind {
 /// A wall over its strip: its rims there, lowest first, and what else reaches into it.
 #[derive(Debug, Clone)]
 pub(super) struct Read {
-    rims: Vec<Rim>,
-    cuts: Vec<Cut>,
+    pub(super) rims: Vec<Rim>,
+    pub(super) cuts: Vec<Cut>,
 }
 
 /// One end of the filling along the axes.
@@ -121,7 +121,7 @@ pub(super) struct Read {
 pub(super) struct Level {
     pub(super) height: f64,
     /// Whether it is the upper end.
-    upper: bool,
+    pub(super) upper: bool,
     /// What closes the gap there.
     pub(super) end: End,
 }
@@ -148,7 +148,7 @@ pub(super) fn turned_out(cylinder: &Cylinder) -> bool {
 
 /// Whether `face`'s material is on its surface's front, and the solid it is, or `None` where
 /// it bounds no solid or has solids on both sides.
-fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
+pub(super) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     let f = body.face(face)?;
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).region());
     match (front.is_solid(), back.is_solid()) {
@@ -398,7 +398,12 @@ fn turn(from: f64, to: f64) -> f64 {
 
 /// `edge` as an arc of the strip's circle square to the axes, within `tol`: its height, and
 /// where it starts about the axis and how far it turns.
-fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f64; 2])> {
+pub(super) fn rim(
+    edge: &Edge<'_>,
+    seat: &Seat,
+    strip: &Strip,
+    tol: f64,
+) -> Option<(f64, [f64; 2])> {
     let EdgeShape::Curve {
         curve: Curve::Circle(circle),
         interval,
@@ -435,14 +440,14 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
 
 impl Rim {
     /// Whether the arc passes the angle `at`.
-    fn covers(&self, at: f64) -> bool {
+    pub(super) fn covers(&self, at: f64) -> bool {
         let to = turn(self.span[0], at);
         // an arc that ends at the angle may start a rounding past it
         to <= self.span[1] + 1e-12 || to >= TAU - 1e-12
     }
 
     /// The angle the arc runs within `strip`.
-    fn within(&self, strip: &Strip) -> f64 {
+    pub(super) fn within(&self, strip: &Strip) -> f64 {
         let ([from, over], [start, len]) = (strip.span(), self.span);
         // the arc as it starts past the strip's start, and as it comes round to it again
         let to = turn(from, start);
@@ -465,7 +470,7 @@ impl Read {
     }
 
     /// The first edge that reaches into the strip over `heights`, as the refusal it is.
-    fn cut_over(&self, heights: [f64; 2], zone: f64) -> Option<BetweenError> {
+    pub(super) fn cut_over(&self, heights: [f64; 2], zone: f64) -> Option<BetweenError> {
         self.cuts
             .iter()
             .filter(|c| c.span[1] >= heights[0] - zone && c.span[0] <= heights[1] + zone)
@@ -479,7 +484,7 @@ impl Read {
     }
 
     /// What the wall ends on at `height`, `None` where it goes on past it.
-    fn end(
+    pub(super) fn end(
         &self,
         body: &Brep,
         seat: &Seat,
