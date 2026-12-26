@@ -167560,3 +167560,17 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+## PF9582 as built (2026-12-26)
+
+Rounds on the uprights where a bore tapered both ways from its middle cuts a block's side, wider than the
+strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
+
+- Cause: a round alone on a cone wall whose rail leaves its face is made by `cone_wall` (rows PT17, PF1290);
+  several are taken only where their regions are proved apart. The two uprights of one side meet at the waist.
+- Built: at a turn of two such rounds of one radius, mirror images in the plane through the vertex halving the
+  turn, each region is capped on that plane (`cone_wall::mitred`), as `crease::mitre` does between planes. Where
+  the rail is off at the edge's middle too, the plan holds no trace and the corner's route is
+  `cone_wall::turns`. The crease between the cones has to be convex.
+- Volumes: an independent quadrature and the pin agree to 1e-6 at r 1.77 to 2.6 (5 degrees) and 1, 2 (10 degrees).
+- Left: one upright alone (the pin builds it), unlike tapers (the pin refuses, `trim_leaks`), chamfers.

@@ -654,6 +654,7 @@ mod unpicked_past_opening;
 mod valley_end_faces;
 mod valley_lune;
 mod vertex_chamfer;
+mod waisted_bore_side;
 mod wall_carried_down;
 mod wall_foot;
 mod wall_foot_setting;

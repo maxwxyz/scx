@@ -36,6 +36,15 @@
 //! trace would run past it), the band ends at the fold, so the march past that end stops
 //! `MARCH_TO` of the way to it.
 //!
+//! **Two rounds that turn at a vertex** (row `PF9582`: the uprights where a bore tapered both
+//! ways from its middle cuts a block's side). Neither ends on a face of its own there: the end
+//! face is the other round's cone. Where the two regions are mirror images in the plane through
+//! the vertex halving the turn ([`mitred`], decided from the plane, the two cones and the sizes
+//! before anything is traced), each is capped on that plane, as [`crate::crease`] caps two
+//! rounds between planes: they lie on either side of it, back to back, and each round runs up
+//! to the crease the two meet along (the pin's mitred corner, its sheets trimmed at the
+//! creases). Two that are no mirror images are not built here.
+//!
 //! The strips and caps are exact. The round is the insert's net, certified, or sampled where
 //! the caller samples: its rails then record what they owe, as the insert's do.
 //! A chamfer's net, held along its faces' sections, is sampled in every mode
@@ -60,7 +69,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::blend::{Blend, Section};
-use scx_surface::{Closed, Plane, Surface};
+use scx_surface::{Closed, Cone, Plane, Surface};
 
 use crate::carry_on::{stopped, stops};
 use crate::crease_trim::{Creased, Cut, end_plane};
@@ -68,8 +77,8 @@ use crate::geom::Off;
 use crate::on_edge::EndCut;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 use crate::{
-    Bend, BlendAsk, Chamfer, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError,
-    Planned, Rib, Size,
+    Bend, BlendAsk, Chamfer, CornerKind, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan,
+    PlanError, Planned, Rib, Size,
 };
 
 /// Where centres fold back past an end, how far the march runs on past that end, as a share
@@ -90,6 +99,8 @@ struct Tool {
     blend: Blend,
     /// The box about `body`.
     held: Extent3d,
+    /// The vertices at which it is capped on the mitre with the round it turns into there.
+    turns: Vec<VertexId>,
     /// What a held chamfer's sampled rails owe, and how far they are off (row `PF1992`).
     sampled: Option<(Basis, f64)>,
 }
@@ -109,7 +120,8 @@ struct Tool {
 /// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
 /// made on `body` as it stands, so they are taken only where no two come within the zone of
 /// each other (their boxes, more than the zone apart): what one takes away then changes
-/// nothing another was made from. Regions not proved apart are not built.
+/// nothing another was made from. Two capped on one mitre ([`mitred`]) lie on either side of
+/// its plane and share only that cap. Regions not proved one or the other are not built.
 ///
 /// # Errors
 ///
@@ -138,7 +150,8 @@ pub(crate) fn cone_wall(
             return Ok(None);
         };
         let apart = |t: &Tool| {
-            scx_num::certified::above(t.held.min_distance_squared(&made.held), zone * zone)
+            t.turns.iter().any(|v| made.turns.contains(v))
+                || scx_num::certified::above(t.held.min_distance_squared(&made.held), zone * zone)
         };
         if !tools.iter().all(apart) {
             return Ok(None);
@@ -277,6 +290,7 @@ fn tool(
     let Some(ask) = asks.get(planned.ask()) else {
         return Ok(None);
     };
+    let whole = asks;
     let asks = [BlendAsk {
         edges: vec![edge],
         ..ask.clone()
@@ -362,7 +376,16 @@ fn tool(
     // at an end face that is not a plane, square to the edge past it ([`past_end`])
     let mut caps = Vec::with_capacity(2);
     let mut run_on = Vec::new();
+    let mut turns = Vec::new();
     for (v, t, way) in [(v0, ts, -1.0), (v1, te, 1.0)] {
+        if plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Turn) {
+            let Some(cap) = mitred(body, plan, planned, whole, (v, tol), budget, cx.stop)? else {
+                return Ok(None);
+            };
+            turns.push(v);
+            caps.push((t, cap));
+            continue;
+        }
         let cap = match end_plane(body, v, &chain_faces, keep) {
             Some(c) => Some((t, c)),
             None if planned.bend() == Bend::Convex
@@ -629,8 +652,171 @@ fn tool(
         edge,
         blend: run.blend().clone(),
         held,
+        turns,
         sampled,
     }))
+}
+
+/// The plane two regions are capped on where the edge of `planned` turns at `v` into another
+/// asked edge, its normal toward the edge of `planned`: through the vertex, halving the turn.
+/// `None` unless the crease between the two cones is convex, as the edges are, and the two
+/// regions are mirror images in the plane (the module docs): both edges
+/// straight, on one plane and each on a cone, the two cones mirrored within `tol` as far from
+/// the vertex as the edges reach, and both sections circles of one radius.
+fn mitred(
+    body: &Brep,
+    plan: &Plan,
+    planned: &Planned,
+    asks: &[BlendAsk],
+    (v, tol): (VertexId, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cut>, InsertError> {
+    // the two edges and the crease between the two cones, no other
+    let Some(([_, _], &[crease])) = plan.corner(v).map(|c| (c.blended(), c.others())) else {
+        return Ok(None);
+    };
+    let Some(cut) = mirrored(body, plan, planned, asks, v, tol) else {
+        return Ok(None);
+    };
+    // a crease that bends the other way from the rounds may be turned about instead (a swept
+    // turn), which is not decided here
+    let size = asks.get(planned.ask()).map_or(0.0, |a| a.size.scale().mm());
+    let convex =
+        crate::plan::convex(body, crease, size, budget, stop).map_err(InsertError::Plan)?;
+    Ok(convex.then_some(cut))
+}
+
+/// Whether `corner` turns between two rounds that [`mitred`] caps on one plane, one of them off
+/// its face with no trace: a turn the routes of a traced corner cannot read ([`crate::corner`]).
+pub(crate) fn turns(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &crate::Corner) -> bool {
+    let tol = body.resolution().approx().mm();
+    let (&[first, second], &[_]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    let legs = [first, second].map(|e| crate::corner::planned_of(plan, e));
+    let [Some(one), Some(two)] = legs else {
+        return false;
+    };
+    (one.trace().is_none() || two.trace().is_none())
+        && mirrored(body, plan, one, asks, corner.vertex(), tol).is_some()
+}
+
+/// [`mitred`]'s plane, whichever way the crease bends.
+fn mirrored(
+    body: &Brep,
+    plan: &Plan,
+    planned: &Planned,
+    asks: &[BlendAsk],
+    v: VertexId,
+    tol: f64,
+) -> Option<Cut> {
+    let corner = plan.corner(v)?;
+    let [link] = planned.chain().links() else {
+        return None;
+    };
+    let edge = link.sole();
+    let next = plan.chains().iter().find(|c| {
+        matches!(c.chain().links(), [l] if l.sole() != edge && corner.blended().contains(&l.sole()))
+    })?;
+    let [turned] = next.chain().links() else {
+        return None;
+    };
+    if next.bend() != planned.bend() {
+        return None;
+    }
+    let at = body.vertex(v)?.point();
+    let one = Leg::read(body, edge, v)?;
+    let two = Leg::read(body, turned.sole(), v)?;
+    let (ask, other) = (asks.get(planned.ask())?, asks.get(next.ask())?);
+    // one radius, both sections circles: a chamfer's corner is a facet or a mitre of its own
+    let radius = |a: &BlendAsk| a.size.radius().filter(|_| a.section == Section::Circle);
+    if one.flat != two.flat || radius(ask)? != radius(other)? {
+        return None;
+    }
+    let normal = (one.along - two.along).normalized()?.as_vec();
+    let mirror = |x: Vec3| x - normal * (2.0 * x.dot(normal));
+    // the plane both edges lie on is its own image where it holds the mitre's normal
+    let reach = one.length.max(two.length);
+    let on = body.face(one.flat)?;
+    let Surface::Plane(p) = on.surface() else {
+        return None;
+    };
+    let square: Vec3 = p.frame().z().into();
+    let (a, b) = (beside(&one.cone, at), beside(&two.cone, at));
+    let same = square.dot(normal).abs() * reach <= tol
+        && (mirror(a.foot - at) - (b.foot - at)).length() <= tol
+        && (mirror(a.opens) - b.opens).length() * (reach + a.radius) <= tol
+        && (a.radius - b.radius).abs() <= tol
+        && (a.slope - b.slope).abs() * reach <= tol;
+    same.then_some(Cut { at, normal })
+}
+
+/// A straight edge between a plane and a cone, seen from the vertex it turns at.
+struct Leg {
+    /// Its direction away from the vertex, and its length.
+    along: Vec3,
+    length: f64,
+    flat: FaceId,
+    cone: Cone,
+}
+
+/// A cone where it stands beside a point: the point's foot on its axis, the radius there, the
+/// way along the axis it opens, and how fast.
+struct Beside {
+    foot: Point3,
+    radius: f64,
+    opens: Vec3,
+    slope: f64,
+}
+
+/// `cone` beside the point `p`.
+fn beside(cone: &Cone, p: Point3) -> Beside {
+    let frame = cone.frame();
+    let z: Vec3 = frame.z().into();
+    let h = (p - frame.origin()).dot(z);
+    let slope = cone.slope();
+    Beside {
+        foot: frame.origin() + z * h,
+        radius: cone.radius().mm() + h * slope,
+        opens: if slope < 0.0 { -z } else { z },
+        slope: slope.abs(),
+    }
+}
+
+impl Leg {
+    fn read(body: &Brep, edge: EdgeId, v: VertexId) -> Option<Self> {
+        let e = body.edge(edge)?;
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval,
+        } = e.shape()
+        else {
+            return None;
+        };
+        let ends = e.ends();
+        let (from, to) = match ends {
+            [a, _] if a == v => (interval.min(), interval.max()),
+            [_, b] if b == v => (interval.max(), interval.min()),
+            _ => return None,
+        };
+        let span = line.point(to) - line.point(from);
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        let &[fa, fb] = faces.as_slice() else {
+            return None;
+        };
+        let (flat, cone) = match (body.face(fa)?.surface(), body.face(fb)?.surface()) {
+            (Surface::Plane(_), Surface::Cone(c)) => (fa, *c),
+            (Surface::Cone(c), Surface::Plane(_)) => (fb, *c),
+            _ => return None,
+        };
+        Some(Self {
+            along: span.normalized()?.as_vec(),
+            length: span.length(),
+            flat,
+            cone,
+        })
+    }
 }
 
 /// An end of the edge whose cap [`past_end`] places.
