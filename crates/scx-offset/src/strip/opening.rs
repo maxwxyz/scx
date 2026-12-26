@@ -4,8 +4,9 @@
 //!
 //! **The event.** A plane strip P has a reflex edge with a face N2 left open, which stays where it
 //! is, and a convex edge with a wall N1. In the section across it, `L` wide, `n`, `n1` and `n2` the
-//! outward normals, the width of P' from N1' to N2 is
-//! `L - d (n.n2 / |n x n2| + |n x n1| / (1 + n.n1))`. Below zero P' runs backwards: it meets the open
+//! outward normals, the width of P' from N1' to N2 is, where the three planes run along one direction,
+//! `L - d (n.n2 / |n x n2| + |n x n1| / (1 + n.n1))`. Planes that part by up to the zone are read
+//! section by section ([`Lines`], [`closing`]). Below zero P' runs backwards: it meets the open
 //! plane past N1', and the cavity made with it cuts into the wall of N1 there, thinner than asked.
 //!
 //! **What is made.** P is left out and N1' ends on N2, where that line is on the open face
@@ -69,7 +70,7 @@ pub(crate) fn eliminated(
 }
 
 /// Where a strip's inset closes: its neighbours, and the largest wall that leaves the strip a width,
-/// `L / rate` (`0.25 / (1 + s)` for a lip 0.25 wide under an opening of slope `s`). That is the
+/// `deep / rate` of its [`Lines`] at the end where that is less (`0.25 / (1 + s)` for a lip 0.25 wide under an opening of slope `s`). That is the
 /// strip's own limit: another face of the body may stop a shell at a thinner wall, and past it, where the
 /// topology has changed, a thicker one may stand.
 #[derive(Clone, Copy, Debug)]
@@ -344,13 +345,24 @@ impl Lines {
 /// `v.along = 0`, so `v = -p + e (p.n2) / |p x n2|` with `e = along x p`. N1's inset is a unit deeper for
 /// each, so the rate is `1 + n1.v = (1 - n1.p) + (p.n2) / |p x n2| along.(p x n1)`. The last factor is
 /// the part of `p x n1` that runs along the strip, not its length: on a short strip the zone lets
-/// the two differ. `1 - n1.p` is taken as `|p x n1|^2 / (1 + n1.p)`, which does not cancel.
+/// the two differ.
+///
+/// `1 - n1.p` is taken as it stands where the two normals are more than a right angle apart, and as
+/// `|p x n1|^2 / (1 + n1.p)` elsewhere, so it does not cancel. The sum of the two terms may. The cross
+/// products are known to a rounding of 1, not of their own length, so a term may be off by as much
+/// more than rounding as P is nearer to parallel to N1 or to N2, and the sign is told only past that.
 fn closing([strip, n1, n2]: [Halfspace; 3], along: Vec3) -> f64 {
     let (p, turn) = (strip.outward, strip.outward.cross(n1.outward));
-    let sinks = turn.dot(turn) / (1.0 + p.dot(n1.outward));
-    let slides = p.dot(n2.outward) / p.cross(n2.outward).length() * turn.dot(along);
+    let (s1, s2) = (turn.length(), p.cross(n2.outward).length());
+    let c = p.dot(n1.outward);
+    let sinks = if c < 0.0 {
+        1.0 - c
+    } else {
+        turn.dot(turn) / (1.0 + c)
+    };
+    let slides = p.dot(n2.outward) / s2 * turn.dot(along);
     let rate = sinks + slides;
-    if rate > gamma_64() * (sinks + slides.abs()) {
+    if rate > gamma_64() * (sinks + slides.abs()) * (1.0 + 1.0 / s1 + 1.0 / s2) {
         rate
     } else {
         0.0
@@ -1009,6 +1021,44 @@ mod tests {
             read(1.0, 0.0, -1.5, false).rate.to_bits(),
             0.0_f64.to_bits()
         );
+    }
+
+    /// A wall that all but faces away from the strip, and an opening as steep the other way: the two terms of
+    /// the closing rate are near 2 and -2 and leave 5e-5 or less. The largest wall is still where the
+    /// inset strip's edges meet, and a rate whose sign is that of a few 1e-9 is told right.
+    #[test]
+    fn a_strip_between_steep_faces_closes_by_the_sign_of_what_is_left() {
+        let read = |u: f64, s: f64| {
+            let flat = |x: f64, n: [f64; 2]| {
+                let n = Vec3::new(n[0], n[1], 0.0);
+                Halfspace {
+                    origin: Point3::new(x, 0.0, 0.0),
+                    outward: n * (1.0 / n.length()),
+                }
+            };
+            let planes = [
+                flat(0.0, [0.0, 1.0]),
+                flat(0.0, [-u, -1.0]),
+                flat(0.25, [-1.0, s]),
+            ];
+            let edge = |x: f64| [0.0, 1.0].map(|z| Point3::new(x, 0.0, z));
+            Lines::read(planes, edge(0.0), edge(0.25), 1e-5).unwrap()
+        };
+        let lines = read(0.00015, -13333.0);
+        let [strip, n1, _] = lines.planes;
+        for t in lines.ends {
+            // 0.25 - s d = d (1 + sqrt(1 + u^2)) / u
+            let got = lines.closes(t).unwrap();
+            assert!((got - 0.749_831_287_959).abs() < 1e-10, "{got}");
+            let low = lines.rail(t, got).unwrap();
+            let far = lines.meet(t, (strip, got), (n1, got)).unwrap();
+            assert!((far - low).length() < 1e-7, "{far:?} {low:?}");
+        }
+        // the rate is 8.75e-9, and -1.6e-9
+        let rate = read(0.00015, -13333.33335).rate;
+        assert!((rate - 8.75e-9).abs() < 1e-11, "{rate}");
+        let rate = read(0.00018, -11111.11121).rate;
+        assert_eq!(rate.to_bits(), 0.0_f64.to_bits(), "{rate}");
     }
 
     /// Where the work runs out before the lip is looked for, the plan speaks for it: a lip that stands is
