@@ -168668,3 +168668,13 @@ surface leaves the plane all its points are on: at `2^-1064` a square with every
   net past its end by the end piece's polynomial.
 - sampled: none new. retries: none. slow-downs: at such an end a station is solved per span up to the cut, and the net is longer by those spans; a net that runs
   past its face's corners is cut once for each corner; not measured.
+## PF9303 as built (12-25), slice 1: a step that ends on a curved side
+
+- **Before:** a round tangent to a shell's open face ends a wall short of it, and the cavity goes on under a flat step. The step's ends were read on planes, and on cylinders standing along the step's plane. A ring rounded at its open end has its bore and its outside cut across by that plane, so no step was found and the vertex had no place (`NoPoint`): 33 of 33 walls refused.
+- **Now** (`scx_local::replace::step`, `Work::side_arc`, `arc_between`): where the plane cuts the side's new surface in a circle or an ellipse, the edge up the end is the arc of it between the two new planes, on the old vertex's side of the conic's highest and lowest points. Closed form. A plane that misses the conic, or touches it within the tolerance, leaves the edge refused as before.
+- pin `step_gaps::plane_section_bridge`, third pass (#35927) -> `side_arc` (whole for circles and ellipses; other sections are left). The pin finds it from the gap left in the side's loop; here it is decided with the step.
+- pin `join_merge_splits`, `empty_parameters` (#35927): not needed, scx makes the arc once for both faces and no split vertex arises.
+- Offset Face takes the same step (a split top between round ends).
+- Truth: each volume integrated in the test from the walls' equations; the ring's by the pin's closed forms. The pin run at 0b976da3bc on the ring, tube and ball bodies agrees wherever it builds (docs/12 `ring-rounded-at-its-open-end-refused-at-odd-walls` for five it refuses).
+- Tests: `crates/scx-offset/tests/shell_step_curved_sides.rs`: the ring, a tube's end between cylinders, a cone or a ball outside, a sloping top (ellipses), a split top.
+- sampled: none. retries: none. slow-downs: not measured (only edges refused before reach the new search).

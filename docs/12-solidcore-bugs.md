@@ -8354,6 +8354,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d, the application's fixes on, run): `EdgeVanishes` at 21; at 22 "an offset edge's extended curve is cut at neither end". At 20, 19, 18, 17 and 14 it builds the truth.
 - scx: 109457.628822854 and 109459.420895963, Full clean; both owe `ScxRetry`.
 - Row: none (scx right). Evidence: run 12-24, PF7863. Seen: pin bce254529d.
+### `ring-rounded-at-its-open-end-refused-at-odd-walls`
+
+**A ring rounded along the edge of its open end shells at most walls and is refused at a few between them.**
+- Input: a ring 5 to 25 about z, 12.5 high, turned 90 or 180 degrees, its open end's edge rounded; shelled inward, open at that end.
+- Truth: closed form (the step under the round's inset is flat, `r - t` high over the first `t`), as in the pin's own test: 5394.077829 (half, round 2, wall 1.9), 3503.737080 (quarter, round 3, wall 2.5), 857.748671 (quarter, round 2 at the lower edge, wall 0.5).
+- solidcore (0b976da3bc, the application's fixes on, run): "not a manifold solid" at wall 1.9 under a round of 2, quarter and half, and at 0.5 with the round at the lower edge, where the upper edge builds; "its pointer check fails" at 2.5 under a round of 3, quarter and half. The other 28 of 33 build the truth.
+- scx (PF9303): all 33 right, Full clean, upright and turned.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/shell_step_curved_sides.rs `a_ring_rounded_at_its_open_end_shells`. Seen: pin 0b976da3bc.
 ### `smaller-corner-round-into-a-larger-rim-takes-too-much`
 
 **On a plain box, rounding the upright corner edges at 3 after the top rim at a larger radius removes too much at the corners.**
