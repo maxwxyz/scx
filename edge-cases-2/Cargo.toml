@@ -1,0 +1,28 @@
+# Written for solidcorex. Apache-2.0.
+# Second round of edge cases for scx: small bodies built from numbers, each with an expected
+# result worked out without scx. Its own workspace, so the repository's lock file and lints stay
+# as they are.
+[package]
+name = "scx-edge-cases-2"
+description = "Edge cases run through scx's public API, printed as one table for each cause"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+scx-num = { path = "../crates/scx-num" }
+scx-planar = { path = "../crates/scx-planar" }
+scx-surface = { path = "../crates/scx-surface" }
+scx-brep = { path = "../crates/scx-brep" }
+scx-make = { path = "../crates/scx-make" }
+scx-boolean = { path = "../crates/scx-boolean" }
+scx-local = { path = "../crates/scx-local" }
+scx-offset = { path = "../crates/scx-offset" }
+scx-paths = { path = "../crates/scx-paths" }
+scx-mass = { path = "../crates/scx-mass" }
+scx-check = { path = "../crates/scx-check" }
+scx-tess = { path = "../crates/scx-tess" }
+
+[workspace]

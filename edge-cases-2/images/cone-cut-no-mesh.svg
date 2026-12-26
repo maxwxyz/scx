@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="307" viewBox="0 0 780 307" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Cone stump R5 to R1, 8 high, from the side, cut along z = 4 + x/2; the part under the cut and the part over it.</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polygon points="104.00,208.00 270.40,124.80 234.00,52.00 182.00,52.00" stroke="#6b7280" stroke-width="1" fill="none" stroke-dasharray="4 4" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="78.00,260.00 338.00,260.00 270.40,124.80 104.00,208.00" stroke="#1f2937" stroke-width="1.8" fill="#e5e7eb" stroke-dasharray="" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="52.00,234.00 327.60,96.20" stroke="#c2410c" stroke-width="1.4" fill="none" stroke-dasharray="7 5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="208.00" y="293.80" text-anchor="middle" fill="#1f2937" font-size="14">kept under the cut</text>
+<text x="330.20" y="96.20" text-anchor="start" fill="#c2410c" font-size="14">z = 4 + x/2</text>
+<polygon points="442.00,260.00 702.00,260.00 634.40,124.80 468.00,208.00" stroke="#6b7280" stroke-width="1" fill="none" stroke-dasharray="4 4" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="468.00,208.00 634.40,124.80 598.00,52.00 546.00,52.00" stroke="#1f2937" stroke-width="1.8" fill="#e5e7eb" stroke-dasharray="" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="416.00,234.00 691.60,96.20" stroke="#c2410c" stroke-width="1.4" fill="none" stroke-dasharray="7 5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="572.00" y="293.80" text-anchor="middle" fill="#1f2937" font-size="14">kept over the cut</text>
+<text x="694.20" y="96.20" text-anchor="start" fill="#c2410c" font-size="14">z = 4 + x/2</text>
+<text x="208.00" y="36.40" text-anchor="middle" fill="#6b7280" font-size="14">R1</text>
+<text x="275.60" y="250.90" text-anchor="middle" fill="#6b7280" font-size="14">R5, 8 high</text>
+</svg>
