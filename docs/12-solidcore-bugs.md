@@ -26,6 +26,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-sphere-face-round-a-pole-unasked`](#step-sphere-face-round-a-pole-unasked): a STEP sphere face whose loop is the wrong way round and goes round a pole of its sphere comes in as the rest of the sphere.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
+- [`pin-skewed-corner-thickened-without-the-walls-foot`](#pin-skewed-corner-thickened-without-the-walls-foot): a sheet of a floor and a wall whose seam is not square to the floor's sides, thickened into the corner, lacks a corner of the sheet itself.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
@@ -510,6 +511,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx (row PF6547): the faces are asked before any is removed. A solid is refused with the sheet's face named (`SolidFault::Crossing`; through printed edges `NestingPending::Touching`), and the sheets are left joined and unfilled where a solid is not asked for.
 - Evidence: `crates/scx-make/tests/stitch_onto_solid.rs` `a_hoods_well_into_its_own_cube_is_refused`, `a_hoods_well_through_edges_printed_on_the_cube_is_not_filled`, `two_hoods_of_one_solid_fill_only_where_they_do_not_cross` (a smaller second hood than B's).
 - Row: none for the crossings (scx right). Seen: pin bce254529d.
+
+### `pin-skewed-corner-thickened-without-the-walls-foot`
+
+**A corner sheet whose seam is not square to its side edges, thickened into the corner, loses the foot of the wall with the floor's end.**
+
+- Input: the floor (0, 0), (100, 0), (100, 50), (0, 40) at z = 0 and the wall 50 high over its slanted side, one sheet with a sharp seam; thickened 3 toward the inside of the corner.
+- Truth: each face's part is the face slid along its normal up to the plane the two meet in, so the solid holds the whole sheet: 27670.324626. `t (floor + wall)` less a strip along the seam, `z` wide at height `z`.
+- solidcore (pin 0b976da3bc, every fix on, run): 27668.524626, valid by its own check, 1.8 less. The wall ends in the floor's end plane, so a corner of the wall's outer face is cut off. Its own test (#37601, #39565) takes that volume for the truth. Away from the corner it refuses (`NotSolid`).
+- scx (PF8955): right to either side, the end closed by a triangle on the plane the two parts meet in.
+- Row: none (scx right). Evidence: `a_skewed_corner_sheet_thickens_to_either_side` in crates/scx-offset/tests/sc_repin_c32_offset.rs. Seen: pin 0b976da3bc.
 
 ### `pin-short-wall-all-on-nets-shelled-thin`
 

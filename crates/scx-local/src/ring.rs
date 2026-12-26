@@ -696,7 +696,8 @@ pub fn build(body: &Brep, ring: &Ring, cx: &mut Cx<'_>) -> Result<Done<NoItems>,
         done => done.map_err(LocalError::Boolean),
     };
     // The holes go on through what is added: each on the hole's own axis and past both ends of all
-    // it takes of the ring, by the ring's height.
+    // it takes of the ring. The ring's height more at each end is a margin for the construction, so
+    // that no end of a drill lies in a plane of the ring; nothing is bounded by it.
     let mut walls: Vec<FaceId> = wall.into_iter().collect();
     let mut work = 0;
     let [lo, hi] = ring.heights;
@@ -759,4 +760,32 @@ pub fn build(body: &Brep, ring: &Ring, cx: &mut Cx<'_>) -> Result<Done<NoItems>,
         changes,
         Report::empty(done.report.work + work),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_num::frame::Sense;
+
+    /// Over a slab 0.002 high a slope of 0.001 moves an axis by 2e-6. A section of radius `r` is
+    /// `5e-7 r` longer than round: with 1e-5 allowed one circle stands for radius 1, 2.5e-6 in all,
+    /// and not for radius 20, 1.2e-5.
+    #[test]
+    fn a_leaning_section_counts_with_the_lean_of_its_axis() {
+        let of = |r: f64, slope: f64| {
+            let z = Vec3::new(slope, 0.0, 1.0);
+            let f = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
+            Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let axis = Round::of(&Surface::Cylinder(of(1600.0, 0.0))).unwrap();
+        let slab = Slab {
+            axis,
+            ends: [0.0, 0.002],
+        };
+        for (r, slope, fits) in [(1.0, 1e-3, true), (20.0, 1e-3, false), (20.0, 0.0, true)] {
+            assert_eq!(slab.upright(&of(r, slope), 1e-5), fits, "{r} {slope}");
+        }
+        assert!(slab.lean(&of(20.0, 1e-3)).hi < 1e-5);
+    }
 }
