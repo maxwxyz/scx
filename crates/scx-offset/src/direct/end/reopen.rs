@@ -6,7 +6,7 @@
 use super::{Brep, Cx, Done, FaceId, FaceSide, Moved, OffsetError, Origin, Report, Surface};
 use scx_brep::{
     EdgeId, Entity,
-    op::{NotHonoured, Warning, WarningKind},
+    op::{NotHonoured, Warning, WarningKind, afresh, of_pcurve_gap},
 };
 use scx_num::{frame::Sense, interval::Ivl};
 use scx_surface::{Cylinder, Plane};
@@ -129,6 +129,8 @@ fn ends<'a>(
 // Give the existing faces the topology of an uncut cylinder before
 // replacing their supports. Each cap's arcs merge into its new rim.
 // A seam on the restored chart need not be on the old trimmed wall.
+// What the arcs and their uses still owe, the rim and its uses owe: a
+// new form settles no decision taken on the old one (PF3475, PF8524).
 fn restore(
     body: &Brep,
     ends: &Ends<'_>,
@@ -153,7 +155,16 @@ fn restore(
             ends.wall
         }
     };
-    let mut rims = BTreeMap::<EdgeId, Vec<EdgeId>>::new();
+    // The face an old one is, or is merged into.
+    let seat = |f: scx_brep::Face<'_>| {
+        if matches!(f.surface(), Surface::Cylinder(_)) {
+            ends.wall
+        } else {
+            f.id()
+        }
+    };
+    // Each old arc by the rim that takes its place.
+    let mut rims = BTreeMap::<EdgeId, EdgeId>::new();
     for e in bar.body.edges() {
         let mut geom = e.geometry().clone();
         for v in &mut geom.ends {
@@ -174,9 +185,11 @@ fn restore(
                 .map(scx_brep::Edge::id)
                 .collect::<Vec<_>>();
             arcs.sort_unstable();
-            let (&edge, rest) = arcs.split_first()?;
-            *draft.edge_mut(edge)? = geom;
-            rims.insert(edge, rest.to_vec());
+            let &edge = arcs.first()?;
+            let kept = draft.edge_mut(edge)?;
+            geom.accuracy = afresh(kept.accuracy.as_deref(), geom.accuracy, |_| false);
+            *kept = geom;
+            rims.extend(arcs.into_iter().map(|arc| (arc, edge)));
             edge
         } else {
             let seam = draft.add_edge(geom).ok()?;
@@ -186,11 +199,24 @@ fn restore(
         edges.insert(e.id(), edge);
     }
     for f in bar.body.faces() {
+        let face = role(f.id());
         let mut loops = f.record().loops.clone();
         for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
             u.edge = *edges.get(&u.edge)?;
+            // A rim has one use in a cap and one in the wall, so what any
+            // use of its arcs there owes is owed by that one, whichever
+            // way the arc ran.
+            let old = body.faces().filter(|o| face == seat(*o));
+            for w in old
+                .flat_map(scx_brep::Face::uses)
+                .map(scx_brep::Use::record)
+            {
+                if rims.get(&w.edge) == Some(&u.edge) {
+                    u.bound = afresh(w.bound.as_deref(), u.bound.take(), of_pcurve_gap);
+                }
+            }
         }
-        draft.edit_face(role(f.id()), |r| {
+        draft.edit_face(face, |r| {
             r.loops = loops;
             r.surface = f.surface().clone();
         })?;
@@ -201,13 +227,14 @@ fn restore(
         }
     }
     for e in body.edges().map(scx_brep::Edge::id) {
-        if rims.contains_key(&e) {
-            continue;
-        }
-        if let Some((&into, _)) = rims.iter().find(|(_, arcs)| arcs.contains(&e)) {
-            draft.merge_edge(e, into)?;
-        } else {
-            draft.remove_edge(e)?;
+        match rims.get(&e) {
+            Some(&rim) if rim == e => {}
+            Some(&rim) => {
+                draft.merge_edge(e, rim)?;
+            }
+            None => {
+                draft.remove_edge(e)?;
+            }
         }
     }
     for v in body.vertices() {
@@ -275,4 +302,189 @@ pub(super) fn part(
         ..done.report
     };
     Ok(Some(done))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_brep::{
+        Changes, Document,
+        op::{PlainCx, owing},
+    };
+    use scx_num::{
+        cert::{Basis, Owed},
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+
+    const RETRY: Basis = Basis::Sampled {
+        owed: Owed::ScxRetry,
+    };
+    const TRACE: Basis = Basis::Decided {
+        owed: Owed::SampledTrace,
+    };
+
+    /// A bar of radius 10 from -3 to 3 whose top, at `3 + 0.78 x`, went through its bottom.
+    struct Cut {
+        body: Brep,
+        caps: [FaceId; 2],
+        level: Surface,
+    }
+
+    impl Cut {
+        fn new(cx: &mut Cx<'_>) -> Self {
+            let mm = Length::from_mm;
+            let foot = Frame::new(Point3::new(0., 0., -3.), Vec3::Z, Vec3::X).unwrap();
+            let bar = scx_make::cylinder(&foot, mm(10.), mm(6.), cx).unwrap();
+            let end = |n| {
+                let at = Frame::new(Point3::new(0., 0., 3.), n, Vec3::Y).unwrap();
+                Surface::Plane(Plane::new(at))
+            };
+            let caps = [bar.faces.bottom, bar.faces.top];
+            let ask = [(caps[1], end(Vec3::new(-0.78, 0., 1.)))];
+            let body = crate::direct::replace_faces(&bar.body, &ask, cx)
+                .unwrap()
+                .body;
+            let level = end(Vec3::Z);
+            Self { body, caps, level }
+        }
+
+        /// The edges of the cap `f` that are arcs of its rim, lowest id first, and the chord.
+        fn arcs(&self, f: FaceId) -> (Vec<EdgeId>, EdgeId) {
+            let [a, b] = self.caps.map(|c| {
+                let uses = self.body.face(c).unwrap().uses();
+                uses.map(|u| u.record().edge).collect::<BTreeSet<_>>()
+            });
+            let chord = *a.intersection(&b).next().unwrap();
+            let own = if f == self.caps[0] { a } else { b };
+            (own.into_iter().filter(|e| *e != chord).collect(), chord)
+        }
+
+        /// The full bar `restore` makes, and what the whole operation gives.
+        fn opened(&self, cx: &mut Cx<'_>) -> [(Brep, Changes); 2] {
+            let id = self.caps[1];
+            let plan = ends(&self.body, id, &self.level, None).unwrap();
+            let c = plan.cylinder;
+            let bar = scx_make::cylinder(c.frame(), c.radius(), c.radius(), cx).unwrap();
+            let full = restore(&self.body, &plan, &bar, 0, cx).unwrap();
+            let made = part(&self.body, id, &self.level, None, cx);
+            let made = made.unwrap().unwrap();
+            [(full.body, full.changes), (made.body, made.changes)]
+        }
+
+        /// The rim of the cap `f` keeps the lowest arc's id and takes the others; the chord is gone.
+        fn rim(&self, f: FaceId, (body, changes): &(Brep, Changes)) -> EdgeId {
+            let (arcs, chord) = self.arcs(f);
+            let rim = *arcs.first().unwrap();
+            for arc in arcs {
+                assert_eq!(changes.edges.kept(arc), [rim]);
+            }
+            assert!(body.edge(chord).is_none() && changes.edges.kept(chord).is_empty());
+            assert_eq!((body.edges().len(), body.vertices().len()), (3, 2));
+            rim
+        }
+    }
+
+    fn debts(r: Option<&scx_num::cert::Recorded>) -> Vec<Owed> {
+        r.map_or_else(Vec::new, |r| {
+            let d = r.basis.debts();
+            d.sampled().chain(d.decided()).collect()
+        })
+    }
+
+    /// PF3475: a mark on any one arc of a cap, the one whose id the new rim keeps or one merged
+    /// into it, is the rim's, on the rim's own length, and no other edge's.
+    #[test]
+    fn a_mark_on_an_arc_is_its_new_rim_s() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cut = Cut::new(&mut pc.cx(&doc));
+        let bare = cut.opened(&mut pc.cx(&doc));
+        let mut absorbed = 0;
+        for cap in cut.caps {
+            for (i, arc) in cut.arcs(cap).0.into_iter().enumerate() {
+                absorbed += usize::from(i > 0);
+                let mut draft = cut.body.edit();
+                let edge = draft.edge_mut(arc).unwrap();
+                edge.accuracy = Some(owing(RETRY, None));
+                let (body, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+                let marked = Cut {
+                    body,
+                    level: cut.level.clone(),
+                    ..cut
+                };
+                let got = marked.opened(&mut pc.cx(&doc));
+                for (got, bare) in got.iter().zip(&bare) {
+                    let rim = marked.rim(cap, got);
+                    for e in got.0.edges() {
+                        let was = bare.0.edge(e.id()).unwrap();
+                        let owed = debts(e.accuracy());
+                        assert_eq!(owed.contains(&Owed::ScxRetry), e.id() == rim, "{owed:?}");
+                        let length = |r: Option<&scx_num::cert::Recorded>| {
+                            r.map_or(0., |r| r.acc.length().mm())
+                        };
+                        assert_eq!(length(e.accuracy()), length(was.accuracy()));
+                    }
+                }
+            }
+        }
+        assert!(absorbed > 0, "no rim was in two arcs");
+    }
+
+    /// PF8524: what a use of any arc owes in a cap or in a piece of the wall, the new rim's use
+    /// in that face owes and no other use, but for its old pcurve's own gap.
+    #[test]
+    fn a_mark_on_an_arc_s_use_is_its_new_rim_s_use_s() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cut = Cut::new(&mut pc.cx(&doc));
+        let gap = Basis::Sampled {
+            owed: Owed::PcurveEdgeGap,
+        };
+        let (mut in_caps, mut in_wall) = (0, 0);
+        for cap in cut.caps {
+            for arc in cut.arcs(cap).0 {
+                let edge = cut.body.edge(arc).unwrap();
+                for face in edge.fins().map(|f| f.face).collect::<Vec<_>>() {
+                    let mut draft = cut.body.edit();
+                    let rec = draft.face_mut(face).unwrap();
+                    for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if u.edge == arc {
+                            u.bound = Some(owing(TRACE.join(gap), u.bound.as_deref()));
+                        }
+                    }
+                    let (body, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+                    let marked = Cut {
+                        body,
+                        level: cut.level.clone(),
+                        ..cut
+                    };
+                    for got in &marked.opened(&mut pc.cx(&doc)) {
+                        let rim = marked.rim(cap, got);
+                        let mut held = 0;
+                        for f in got.0.faces() {
+                            let own = (f.id() == cap) == (face == cap)
+                                && (f.id() == cap || !cut.caps.contains(&f.id()));
+                            for u in f.uses().map(scx_brep::Use::record) {
+                                let owed = debts(u.bound.as_deref());
+                                let here = own && u.edge == rim;
+                                assert_eq!(owed.contains(&Owed::SampledTrace), here, "{owed:?}");
+                                assert!(!owed.contains(&Owed::PcurveEdgeGap), "{owed:?}");
+                                held += usize::from(here);
+                            }
+                        }
+                        assert_eq!(held, 1);
+                    }
+                    if face == cap {
+                        in_caps += 1;
+                    } else {
+                        in_wall += 1;
+                    }
+                }
+            }
+        }
+        assert!(in_caps > 2 && in_wall > 2, "{in_caps} {in_wall}");
+    }
 }
