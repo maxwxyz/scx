@@ -5103,7 +5103,7 @@ impl Work<'_, '_> {
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
-        let into = self.round_sides(v);
+        let into = self.round_sides(v)?;
         let mut cands: Vec<Candidate> = Vec::new();
         for e in round {
             let id = e.id();
@@ -5153,7 +5153,10 @@ impl Work<'_, '_> {
                                 self.budget,
                                 self.stop,
                             )?;
-                            Ok(near.map(|near| self.along(e, v, ps).unwrap_or(near)))
+                            let Some(near) = near else {
+                                return Ok(None);
+                            };
+                            Ok(Some(self.along(e, v, ps)?.unwrap_or(near)))
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
@@ -5436,22 +5439,26 @@ impl Work<'_, '_> {
 
     /// Of two or more sections `ps` joined through a crossing node, which pass about as near the
     /// old vertex `v`, the one that runs along the old edge `e` there.
+    ///
+    /// # Errors
+    ///
+    /// Those of the feet on the sections.
     fn along(
         &mut self,
         e: scx_brep::Edge<'_>,
         v: VertexId,
         ps: &[IntersectionCurve],
-    ) -> Option<Curve> {
+    ) -> Result<Option<Curve>, LocalError> {
         let noded: Vec<&Curve> = ps
             .iter()
             .map(|p| &p.curve)
             .filter(|c| self.noded.iter().any(|n| nodes::is(c, n)))
             .collect();
         if noded.len() < 2 {
-            return None;
+            return Ok(None);
         }
         let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
+            return Ok(None);
         };
         let t = if e.start().id() == v {
             interval.min()
@@ -5459,20 +5466,16 @@ impl Work<'_, '_> {
             interval.max()
         };
         let (p, way) = (curve.point(t), curve.jet::<1>(t, Approach::Above).d[0]);
-        noded
-            .into_iter()
-            .filter_map(|c| {
-                let at = self
-                    .feet
-                    .invert(c, p, None, self.budget, self.stop)
-                    .ok()?
-                    .foot()
-                    .at;
-                let d = c.jet::<1>(at, Approach::Above).d[0];
-                Some((d.dot(way).abs() / d.length(), c))
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, c)| c.clone())
+        let mut best: Option<(f64, &Curve)> = None;
+        for c in noded {
+            let inv = self.feet.invert(c, p, None, self.budget, self.stop)?;
+            let d = c.jet::<1>(inv.foot().at, Approach::Above).d[0];
+            let same = d.dot(way).abs() / d.length();
+            if best.is_none_or(|(b, _)| same.total_cmp(&b).is_ge()) {
+                best = Some((same, c));
+            }
+        }
+        Ok(best.map(|(_, c)| c.clone()))
     }
 
     /// Where a tie between hits is broken toward: the mean of the old corners of the curved
@@ -7201,15 +7204,16 @@ fn nearest_piece_toward(
     fn nearest<'a>(tied: &[(f64, &'a Curve)]) -> Option<(f64, &'a Curve)> {
         tied.iter().copied().min_by(|a, b| a.0.total_cmp(&b.0))
     }
-    let mut foot = |c: &Curve, q: Point3, budget: &mut Budget| {
-        let inv = feet.invert(c, q, None, budget, stop).ok()?;
+    let mut foot = |c: &Curve, q: Point3, budget: &mut Budget| -> Result<_, LocalError> {
+        let inv = feet.invert(c, q, None, budget, stop)?;
         let f = inv.foot();
-        Some((f.distance, f.at))
+        Ok((f.distance, f.at))
     };
-    let mut near: Vec<(f64, f64, &Curve)> = ps
-        .iter()
-        .filter_map(|pc| foot(&pc.curve, p, budget).map(|(d, t)| (d, t, &pc.curve)))
-        .collect();
+    let mut near: Vec<(f64, f64, &Curve)> = Vec::with_capacity(ps.len());
+    for pc in ps {
+        let (d, t) = foot(&pc.curve, p, budget)?;
+        near.push((d, t, &pc.curve));
+    }
     if let Some(side) = into {
         let at: Vec<Point3> = near.iter().map(|&(_, t, c)| c.point(t)).collect();
         let mut on = beside::keep(&at, &[side], tol, budget, stop)?.into_iter();
@@ -7227,8 +7231,8 @@ fn nearest_piece_toward(
         tied.retain(|&(d, _)| d <= near + tol);
         tied = tied
             .into_iter()
-            .filter_map(|(_, c)| Some((foot(c, q, budget)?.0, c)))
-            .collect();
+            .map(|(_, c)| Ok((foot(c, q, budget)?.0, c)))
+            .collect::<Result<_, LocalError>>()?;
         let Some(next) = nearest(&tied) else {
             return Ok(None);
         };
