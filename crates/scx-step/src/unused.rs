@@ -157,7 +157,7 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 /// of others too, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-const THROUGH: [&str; 44] = [
+const THROUGH: [&str; 45] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
@@ -169,6 +169,7 @@ const THROUGH: [&str; 44] = [
     "COMPOSITE_CURVE_SEGMENT",
     "CONNECTED_EDGE_SET",
     "CONNECTED_FACE_SET",
+    "CSG_SOLID",
     "DEFINITIONAL_REPRESENTATION",
     "DEGENERATE_PCURVE",
     "EVALUATED_DEGENERATE_PCURVE",
@@ -503,7 +504,7 @@ impl<'a> Kinds<'a> {
     fn group(&self, id: u64, e: &'a Instance) -> Option<Group<'a>> {
         if let Some(kind) = e.records().iter().find_map(|r| body_kind(&r.name)) {
             // A solid by construction that is no part's is an operand of one no reader takes, or
-            // stands as those do.
+            // stands as those do. One in the tree of a solid taken is used ([`Self::used`]).
             let constructed = self.constructed.filter(|_| kind.is_constructed());
             let group = constructed.map_or(Group::Bodies, Group::Table);
             return (!self.taken.bodies.contains(&id)).then_some(group);
@@ -614,12 +615,14 @@ impl<'a> Kinds<'a> {
         self.walk(outside.into_iter().rev(), used).0
     }
 
-    /// What the construction geometry listed is made of and, where the file lists geometry by
-    /// itself that may be among it, the bodies taken.
+    /// What the construction geometry listed is made of, the trees of the solids taken and, where
+    /// the file lists geometry by itself that may be among it, the other bodies taken.
     pub(crate) fn used(&mut self) -> HashSet<u64, FixedState> {
         let among = !self.placed.is_empty();
-        let taken = self.taken;
-        let bodies = taken.bodies.iter().filter(|_| among);
+        let (ex, taken) = (self.ex, self.taken);
+        // A tree is made of solids, which would be said to be unused.
+        let tree = |id: &u64| ex.get(*id).is_some_and(|e| e.has("CSG_SOLID"));
+        let bodies = taken.bodies.iter().filter(|id| among || tree(id));
         self.made_of(bodies.chain(&taken.listed).copied())
     }
 

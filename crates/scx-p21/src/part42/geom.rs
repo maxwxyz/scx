@@ -468,7 +468,7 @@ pub enum Surface {
 }
 
 /// A solid that a file gives by its construction, not by its faces: a primitive of ISO 10303-42,
-/// or a plane area swept along a line or round an axis.
+/// a plane area swept along a line or round an axis, or the solid of a tree.
 ///
 /// Sizes are above zero and in millimetres, angles in radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -548,6 +548,12 @@ pub enum Solid {
         axis: Axis1,
         /// `angle`: from above zero to 2π, exactly that for the whole turn.
         angle: f64,
+    },
+    /// `CSG_SOLID`: what the root of a tree is.
+    Csg {
+        /// `tree_root_expression` (entity id): a primitive, one of the above or one that is not
+        /// read, or a `BOOLEAN_RESULT`.
+        root: u64,
     },
 }
 
