@@ -928,14 +928,13 @@ impl fmt::Display for TraceError {
             ),
             Self::NoCrossing { .. } => write!(
                 f,
-                "no boundary edge of the face is certified where the rail along the edge \
-                 leaves it"
+                "the rail along the edge leaves the face, and which of the face's edges it crosses \
+                 there is not found"
             ),
             Self::Grazing { .. } => write!(f, "the rail along the edge grazes the boundary edge"),
             Self::Undecided { .. } => write!(
                 f,
-                "the rail along the edge crosses the NURBS face across the boundary edge, \
-                 but the crossing is not certified"
+                "could not determine where the blend rail continues across the boundary or seam"
             ),
             Self::RollOn { .. } => write!(
                 f,

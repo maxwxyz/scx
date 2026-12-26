@@ -2232,7 +2232,10 @@ impl fmt::Display for InsertError {
                 "the NURBS faces at the corner at the vertex are not put on their planes, cylinders or spheres: {cause} (row BL60)"
             ),
             Self::Unbounded { .. } => {
-                write!(f, "the rail of the edge on the face has no certified bound")
+                write!(
+                    f,
+                    "how far the rail of the edge stands off the face is not found"
+                )
             }
             Self::AtSeam { .. } => write!(
                 f,
