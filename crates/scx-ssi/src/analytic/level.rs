@@ -105,7 +105,7 @@ pub(super) fn section(
         for mut kept in clipped(&run, &clip, &sides, tol)? {
             kept.joined(goal, |q| pair.proved(q), |p| pair.space(p))?;
             if kept.length() > tol {
-                let mut curve = written(&kept, &clip, goal, pair.widest(&kept))?;
+                let mut curve = written(&kept, &clip, goal, widest(&kept))?;
                 curve.on_surfaces = Some(Length::from_mm(goal));
                 curves.push(curve);
             }
@@ -351,28 +351,28 @@ impl Pair {
         let under = r * ((rho + m) * (rho + m) - r * r);
         (rho > 0.0 && under > 0.0).then(|| (most + ROUND * large * large) / under)
     }
+}
 
-    /// The length along `run` at the joint farthest out from the tubes' tops, where the tubes cross
-    /// most plainly: at the tops of circles that touch their normals are one.
-    fn widest(&self, run: &Run) -> f64 {
-        let height = |p: &Place| {
-            let [_, _, w] = p.p;
-            w.abs()
-        };
-        let mut best = (f64::INFINITY, 0.0);
-        let mut at = 0.0;
-        for c in &run.cubics {
-            let [from, to] = &c.ends;
-            if height(from) < best.0 {
-                best = (height(from), at);
-            }
-            at += c.length;
-            if height(to) < best.0 {
-                best = (height(to), at);
-            }
+/// The length along `run` at the joint farthest out from the tubes' tops, where the tubes cross
+/// most plainly: at the tops of circles that touch their normals are one.
+fn widest(run: &Run) -> f64 {
+    let height = |p: &Place| {
+        let [_, _, w] = p.p;
+        w.abs()
+    };
+    let mut best = (f64::INFINITY, 0.0);
+    let mut at = 0.0;
+    for c in &run.cubics {
+        let [from, to] = &c.ends;
+        if height(from) < best.0 {
+            best = (height(from), at);
         }
-        best.1
+        at += c.length;
+        if height(to) < best.0 {
+            best = (height(to), at);
+        }
     }
+    best.1
 }
 
 #[cfg(test)]
