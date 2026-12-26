@@ -168603,3 +168603,17 @@ The stated distance was about three times the true one at nearly equal radii, an
 - Still refused though a body exists (1,141 one-call edits of the table): mostly flats at 25 and 30 degrees where one goes, or is left as a sliver at one end, and
   the same edit with a loose lump beside the bar, which the bar alone builds.
 - Test: scx-offset `direct/parting.rs::two_flats_and_the_end_moved_together_leave_the_wall_between_them`. sampled: none. retries: none. slow-downs: none.
+
+## PF9582 as built (2026-12-26)
+
+Rounds on the uprights where a bore tapered both ways from its middle cuts a block's side, wider than the
+strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
+
+- Cause: a round alone on a cone wall whose rail leaves its face is made by `cone_wall` (rows PT17, PF1290);
+  several are taken only where their regions are proved apart. The two uprights of one side meet at the waist.
+- Built: at a turn of two such rounds of one radius, mirror images in the plane through the vertex halving the
+  turn, each region is capped on that plane (`cone_wall::mitred`), as `crease::mitre` does between planes. Where
+  the rail is off at the edge's middle too, the plan holds no trace and the corner's route is
+  `cone_wall::turns`. The crease between the cones has to be convex.
+- Volumes: an independent quadrature and the pin agree to 1e-6 at r 1.77 to 2.6 (5 degrees) and 1, 2 (10 degrees).
+- Left: one upright alone (the pin builds it), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
