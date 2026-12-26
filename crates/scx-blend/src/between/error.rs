@@ -89,7 +89,8 @@ pub enum BetweenError {
         /// The radius above which rounds on both sides leave material between them.
         above: Length,
     },
-    /// The ball is so large that its centre is not placed to the body's resolution.
+    /// The ball is too large for these walls at the body's resolution: its round is flat to
+    /// the zone, or the rounds in front and behind meet again beyond the smaller wall.
     TooLarge {
         /// The ask.
         ask: usize,
@@ -106,9 +107,10 @@ pub enum BetweenError {
         /// The face beyond it.
         face: FaceId,
     },
-    /// The filling reaches past the end of the face it stands on.
+    /// The filling reaches past the end of the flat face it ends on: a plate's end, a hole or a
+    /// step under it, a bridge over only a part of it.
     NoFloor {
-        /// A face at that end, next to a wall.
+        /// A face at that end.
         face: FaceId,
     },
     /// Another face of the body reaches into the filling.
@@ -137,7 +139,7 @@ pub enum BetweenError {
         /// The angle between them, radians.
         angle: f64,
     },
-    /// The walls cross, and share no edge there.
+    /// The walls cross or touch, to the body's resolution, and share no edge there.
     WallsCross,
     /// A wall ends, across the gap, on a face that is not a plane square to its axis.
     EndNotSquare {
@@ -280,7 +282,7 @@ impl fmt::Display for BetweenError {
             ),
             Self::TooLarge { .. } => write!(
                 f,
-                "the ball is too large for its centre to be placed to the body's resolution"
+                "the ball is too large for these sides at the body's resolution"
             ),
             Self::WallCut { .. } => {
                 write!(f, "an edge parts a side where the filling would lie on it")
@@ -291,7 +293,7 @@ impl fmt::Display for BetweenError {
             ),
             Self::NoFloor { .. } => write!(
                 f,
-                "the filling reaches past the end of the face it stands on"
+                "the filling reaches past the end of the flat face it ends on"
             ),
             Self::InTheWay { .. } => write!(f, "another face of the body is in the way"),
             Self::FillsMeet { .. } => {
@@ -306,7 +308,7 @@ impl fmt::Display for BetweenError {
                 "the axes of the two sides lean {} degrees to each other",
                 angle.to_degrees()
             ),
-            Self::WallsCross => write!(f, "the two sides cross"),
+            Self::WallsCross => write!(f, "the two sides cross or touch"),
             Self::EndNotSquare { .. } => write!(
                 f,
                 "a side ends, across the gap, on a face that is not flat and square to it"

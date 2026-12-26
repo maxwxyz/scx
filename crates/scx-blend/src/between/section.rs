@@ -88,6 +88,17 @@ impl Pair {
 }
 
 impl Ball {
+    /// How far the ball's arc bows between its feet.
+    pub(super) fn bow(&self) -> f64 {
+        let [a, b] = self.feet;
+        let half = (b - a).length() / 2.0;
+        half * half
+            / (self.radius
+                + ((self.radius - half) * (self.radius + half))
+                    .max(0.0)
+                    .sqrt())
+    }
+
     /// Whether the direction `to` from the centre is one the ball's arc between its feet
     /// covers (the shorter arc, which faces the gap).
     fn faces(&self, to: Vec2) -> bool {

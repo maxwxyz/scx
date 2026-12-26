@@ -3,6 +3,7 @@
 //! cylinder with the material inside), and what bounds it across the gap it shares with the
 //! other side.
 
+use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide};
@@ -196,6 +197,21 @@ impl<'a> Wall<'a> {
                     continue;
                 };
                 let (lo, hi) = (interval.min(), interval.max());
+                if let (Some(across), Some((height, span))) =
+                    (other, rim(&edge, seat, strip, zone * STRAY))
+                {
+                    let rim = Rim {
+                        edge: edge.id(),
+                        face,
+                        across,
+                        height,
+                        span,
+                    };
+                    if rim.within(strip) * strip.radius > zone {
+                        out.rims.push(rim);
+                    }
+                    continue;
+                }
                 // the strip is the part of the circle past the chord between its contacts
                 let (n, chord) = strip.past_chord();
                 let n3 = seat.x * n.x + seat.y * n.y;
@@ -204,25 +220,7 @@ impl<'a> Wall<'a> {
                     .ends_along_within(lo, hi, n3, budget, stop)
                     .map_err(BetweenError::curve)?
                     .ok_or(BetweenError::WallCut { edge: edge.id() })?;
-                let far = ends
-                    .iter()
-                    .map(|p| (*p - centre).dot(n3))
-                    .fold(f64::NEG_INFINITY, f64::max);
-                if let (Some(across), Some((height, span))) =
-                    (other, rim(&edge, seat, strip, zone * STRAY))
-                {
-                    if far > chord + zone {
-                        out.rims.push(Rim {
-                            edge: edge.id(),
-                            face,
-                            across,
-                            height,
-                            span,
-                        });
-                    }
-                    continue;
-                }
-                if far < chord - zone {
+                if ends.iter().all(|p| (*p - centre).dot(n3) < chord - zone) {
                     continue;
                 }
                 let along = curve
@@ -333,6 +331,26 @@ impl Strip {
         let n = Vec2::new(chord.y, -chord.x) * (self.toward / chord.length());
         (n, (f - self.centre).dot(n))
     }
+
+    /// Where the strip starts about the axis, counter-clockwise, and how far it turns.
+    fn span(&self) -> [f64; 2] {
+        let [front, behind] = self.contacts.map(|p| {
+            let d = p - self.centre;
+            fmath::atan2(d.y, d.x)
+        });
+        let [start, end] = if self.toward > 0.0 {
+            [behind, front]
+        } else {
+            [front, behind]
+        };
+        [start, turn(start, end)]
+    }
+}
+
+/// The turn from the angle `from` counter-clockwise to `to`, in `[0, 2 pi)`.
+fn turn(from: f64, to: f64) -> f64 {
+    let t = (to - from) % TAU;
+    if t < 0.0 { t + TAU } else { t }
 }
 
 /// `edge` as an arc of the strip's circle square to the axes, within `tol`: its height, and
@@ -367,7 +385,7 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
         height,
         [
             fmath::atan2(from.dot(seat.y), from.dot(seat.x)),
-            interval.length().min(core::f64::consts::TAU),
+            interval.length().min(TAU),
         ],
     ))
 }
@@ -375,13 +393,18 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
 impl Rim {
     /// Whether the arc passes the angle `at`.
     fn covers(&self, at: f64) -> bool {
-        const TAU: f64 = core::f64::consts::TAU;
-        let mut turn = (at - self.span[0]) % TAU;
-        if turn < 0.0 {
-            turn += TAU;
-        }
+        let to = turn(self.span[0], at);
         // an arc that ends at the angle may start a rounding past it
-        turn <= self.span[1] + 1e-12 || turn >= TAU - 1e-12
+        to <= self.span[1] + 1e-12 || to >= TAU - 1e-12
+    }
+
+    /// The angle the arc runs within `strip`.
+    fn within(&self, strip: &Strip) -> f64 {
+        let ([from, over], [start, len]) = (strip.span(), self.span);
+        // the arc as it starts past the strip's start, and as it comes round to it again
+        let to = turn(from, start);
+        let shared = |lo: f64, hi: f64| (hi.min(over) - lo.max(0.0)).max(0.0);
+        shared(to, to + len) + shared(to - TAU, to + len - TAU)
     }
 }
 
@@ -419,21 +442,27 @@ impl Read {
         zone: f64,
     ) -> Result<Option<End>, BetweenError> {
         let mut out = None;
+        let mut floor = None;
         for r in &self.rims {
             if (r.height - height).abs() > zone {
                 continue;
             }
-            let not_square = BetweenError::EndNotSquare {
-                edge: r.edge,
-                face: r.across,
-            };
             let Some(up) = level_face(body, r.across, seat) else {
-                return Err(not_square);
+                return Err(BetweenError::EndNotSquare {
+                    edge: r.edge,
+                    face: r.across,
+                });
             };
             // a floor faces into the gap's height, a boss's own end away from it
             let end = if up == upper { End::Cap } else { End::Floor };
-            if out.is_some_and(|o| o != end) {
-                return Err(not_square);
+            if end == End::Floor {
+                floor = floor.or(Some(r.across));
+            }
+            // the wall stands on a flat face in part, and past its end
+            if let (Some(before), Some(face)) = (out, floor)
+                && before != end
+            {
+                return Err(BetweenError::NoFloor { face });
             }
             out = Some(end);
         }
