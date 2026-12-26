@@ -46,6 +46,11 @@ use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
 
+mod related;
+
+pub(crate) use related::Related;
+use related::{Copies, Duplicates, Listing, Searches};
+
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
 /// rest are left out ([`ImportWarning::BodiesLeftOut`]).
@@ -54,6 +59,13 @@ pub const MAX_PLACED: usize = 10_000;
 /// The most bodies, meshes and mapped items the walk looks at, over all the uses of all
 /// representations: a hundred for each of [`MAX_VISITS`]. Those past a limit are looked at too.
 const MAX_LOOKED_AT: usize = 100 * MAX_VISITS;
+
+/// The most relationships looked at for the order of the shapes mapped items copy, where the way
+/// from one representation of a shape to another can lead through other shapes. Past it as many
+/// more are looked at for the listings of what a shape lists in several units; the rest of it is
+/// walked in the order of the file ([`ImportWarning::ListingsNotCompared`],
+/// [`ImportWarning::MeshUnitsNotCompared`]).
+const MAX_SEARCHED: usize = 100 * MAX_VISITS;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
 #[derive(Clone, Debug, PartialEq)]
@@ -350,12 +362,13 @@ impl Lengths {
 /// ratio. `holders` tells which of the meshes are items that a solid or set placed with them
 /// has. `read_in` has the representation each body is read in. The shapes in `alternatives`
 /// ([`shapes::kept_apart`]) are kept apart from the parts' main ones; with none, every shape is
-/// a main one. `plain` has the [`plain_links`] of `ps`, and `ex` is the file it is read from.
+/// a main one. `related` has the representations of `ps` that are one shape, and `ex` is the file
+/// it is read from.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tree(
     ex: &Exchange,
     ps: &ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     lengths: &Lengths,
     read_in: BTreeMap<u64, u64>,
     meshes: &BTreeMap<u64, u64>,
@@ -366,7 +379,7 @@ pub(crate) fn tree(
     tree_within(
         ex,
         ps,
-        plain,
+        related,
         lengths,
         read_in,
         meshes,
@@ -389,7 +402,7 @@ pub(crate) fn old_tree(
     let (tree, _) = tree_within(
         ex,
         whole,
-        &plain_links(|e| ex.get(e), whole),
+        &Related::new(|e| ex.get(e), whole),
         lengths,
         read_in,
         &BTreeMap::new(),
@@ -406,7 +419,7 @@ pub(crate) fn old_tree(
 fn tree_within<'a>(
     ex: &Exchange,
     ps: &'a ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     lengths: &Lengths,
     mut read_in: BTreeMap<u64, u64>,
     meshes: &BTreeMap<u64, u64>,
@@ -452,6 +465,8 @@ fn tree_within<'a>(
         holders,
         had: Had::default(),
         known: BTreeMap::new(),
+        searches: Searches::new(MAX_SEARCHED),
+        too_deep: BTreeSet::new(),
     };
     reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || read_in.is_empty());
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
@@ -486,12 +501,13 @@ fn tree_within<'a>(
         first.collect()
     };
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
-    let Borrowed { units, several } = borrowed(ps, plain, lengths);
+    let Borrowed { units, several } = borrowed(ps, related, lengths);
+    let apart = shapes::apart(ps, related, alternatives);
     let walk = Walk {
         ps,
         borrowed: units,
-        apart: shapes::apart(ps, plain, alternatives),
-        plain,
+        copies: Copies::new(related, &apart),
+        related,
         lengths,
         read_in,
         meshes,
@@ -530,6 +546,19 @@ fn tree_within<'a>(
     // The parts only a sketch copies: walked last, so that they take no other body's number, nor
     // its share of the limits.
     let mut new = Vec::new();
+    // What is the same at every use of a part, or of an occurrence, is made once: a file of a few
+    // kB can use one 100 000 times. The shapes held are those walked, so the walk's limit of
+    // representations is theirs too.
+    let mut given: BTreeMap<usize, Rc<[Given]>> = BTreeMap::new();
+    let mut given = |part: usize, definition: &Definition, full: bool| -> Rc<[Given]> {
+        // Past a limit nothing more is walked.
+        if full {
+            return Rc::default();
+        }
+        let made = || shapes::given(ps, definition, related, alternatives).into();
+        Rc::clone(given.entry(part).or_insert_with(made))
+    };
+    let mut places: BTreeMap<usize, core::result::Result<Affine, Unplaced>> = BTreeMap::new();
     for node in &nodes {
         let definition = ps
             .definitions
@@ -537,21 +566,23 @@ fn tree_within<'a>(
             .ok_or_else(|| missing(0))?;
         let used = node
             .occurrence
-            .map(|o| {
-                ps.occurrences
-                    .get(o)
-                    .ok_or_else(|| missing(definition.entity))
+            .map(|at| {
+                let o = ps.occurrences.get(at);
+                o.map(|o| (at, o)).ok_or_else(|| missing(definition.entity))
             })
             .transpose()?;
         let world = match (used, node.parent.map(|p| instances.get(p))) {
-            (Some(o), Some(Some(parent))) => match parent.world {
-                World::Placed(parent) => match walk.occurrence(o, definition) {
-                    Ok(local) => composed(&parent, &local, o.entity),
-                    Err(why) => World::Unplaced(why),
-                },
+            (Some((at, o)), Some(Some(parent))) => match parent.world {
+                World::Placed(parent) => {
+                    let local = places.entry(at);
+                    match local.or_insert_with(|| walk.occurrence(o, node.definition)) {
+                        Ok(local) => composed(&parent, local, o.entity),
+                        Err(why) => World::Unplaced(*why),
+                    }
+                }
                 unplaced @ World::Unplaced(_) => unplaced,
             },
-            (Some(o), _) => return Err(missing(o.entity)),
+            (Some((_, o)), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
@@ -559,7 +590,7 @@ fn tree_within<'a>(
         if is_new(node) {
             new.push((node.definition, definition, world, instance));
         } else {
-            let of = shapes::given(ps, definition, plain, alternatives);
+            let of = given(node.definition, definition, reach.full);
             walk.shapes(
                 node.definition,
                 &of,
@@ -571,7 +602,7 @@ fn tree_within<'a>(
         }
         instances.push(Instance {
             part: node.definition,
-            by: used.map(|o| Use {
+            by: used.map(|(_, o)| Use {
                 entity: o.entity,
                 id: o.id.clone(),
                 name: o.name.clone(),
@@ -591,7 +622,7 @@ fn tree_within<'a>(
         new.clear();
     }
     for (part, definition, world, instance) in new {
-        let of = shapes::given(ps, definition, plain, alternatives);
+        let of = given(part, definition, reach.full);
         reach.again = 0;
         walk.shapes(part, &of, &world, instance, &mut lists, &mut reach);
     }
@@ -681,6 +712,13 @@ fn several_units<'a>(
 /// `f64`: the factors are all above zero, where the bits are in the order of the numbers. `None`
 /// where it has none that reads.
 type Unit = Option<u64>;
+
+/// That of representation `rep` (entity id) in `lengths`.
+fn unit(lengths: &LengthOf, rep: u64) -> Unit {
+    let mm = lengths.get(&rep)?.as_ref().ok()?;
+    Some(mm.to_bits())
+}
+
 /// Meshes of a shape that others of it have, each with the unit it is listed in: beside one of
 /// another unit it is a mesh of another size.
 type HeldIn = Option<Rc<BTreeSet<(Unit, u64)>>>;
@@ -738,39 +776,6 @@ fn same_unit(a: Unit, b: Unit) -> bool {
         }
         _ => a == b,
     }
-}
-
-/// Representations related to each by a relationship without a transformation: the same shape
-/// written in another representation. `get` gives the records of the file `ps` is read from.
-pub(crate) fn plain_links<'a>(
-    get: impl Fn(u64) -> Option<&'a scx_p21::Instance>,
-    ps: &ProductStructure,
-) -> Vec<Vec<usize>> {
-    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
-    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
-    // component; it does not say two representations are one shape, even without a
-    // transformation, or where the occurrence itself was left out.
-    for (i, link) in ps.links.iter().enumerate() {
-        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
-            continue;
-        }
-        // Nor does one that ties construction geometry to a shape. A complex instance of it was
-        // read as a plain relationship before it was told apart: it is walked still, for the
-        // numbers of the bodies placed then, and what it leads to is told apart by the walk.
-        let complex = |e: &scx_p21::Instance| e.is_complex();
-        if link.construction && !get(link.entity).is_some_and(complex) {
-            continue;
-        }
-        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
-            if let Some(l) = plain.get_mut(link.rep_1) {
-                l.push(link.rep_2);
-            }
-            if let Some(l) = plain.get_mut(link.rep_2) {
-                l.push(link.rep_1);
-            }
-        }
-    }
-    plain
 }
 
 /// Numbers the bodies `tree` places by their places in `whole` ([`PlacedBody::number`]), and adds
@@ -926,6 +931,10 @@ struct Reach<'a> {
     had: Had,
     /// The same of the shapes walked.
     known: BTreeMap<Shape, Had>,
+    /// The shapes mapped items copy, as they are walked.
+    searches: Searches,
+    /// Those met past [`MAX_ASSEMBLY_DEPTH`] ([`Copies::shape`]): each is said once.
+    too_deep: BTreeSet<usize>,
 }
 
 impl Reach<'_> {
@@ -936,7 +945,12 @@ impl Reach<'_> {
 
     /// The items that a solid or set listed with them has in `reps`, the representations of
     /// `shape`, each with whether construction geometry leads to it ([`Had`]).
-    fn had_among(&mut self, ps: &ProductStructure, shape: Shape, reps: &[(usize, bool)]) -> Had {
+    fn had_among(
+        &mut self,
+        ps: &ProductStructure,
+        shape: Shape,
+        reps: impl Iterator<Item = (usize, bool)>,
+    ) -> Had {
         if self.holders.is_empty() {
             return Had::default();
         }
@@ -944,6 +958,7 @@ impl Reach<'_> {
             return known.clone();
         }
         let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
+        let reps: Vec<(usize, bool)> = reps.collect();
         let own = reps.iter().filter(|(r, by)| !by && !constructs(*r));
         let own: Vec<usize> = own.map(|(r, _)| *r).collect();
         let all: Vec<usize> = reps.iter().map(|(r, _)| *r).collect();
@@ -999,8 +1014,7 @@ impl Reach<'_> {
 
     /// The length factor of representation `rep` (entity id).
     fn unit(&self, rep: u64) -> Unit {
-        let mm = self.lengths.get(&rep)?.as_ref().ok()?;
-        Some(mm.to_bits())
+        unit(self.lengths, rep)
     }
 
     /// Takes `mesh`, met by the mapped items being walked: places it, or keeps it until the shape's
@@ -1276,19 +1290,20 @@ impl Named {
 /// representations of the same part, its construction geometry with them, name exactly one: a
 /// body it lists is read in that one. Two different ones say nothing about it. Its construction
 /// geometry is what is tied to it without a transformation, and what is so tied to that in turn,
-/// as [`construction::items`] lists it, but no shape of another part beyond. `plain` is
-/// [`Walk::plain`]. Every relationship is looked at a few times in all.
-fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> Borrowed {
+/// as [`construction::items`] lists it, but no shape of another part beyond. Every relationship is
+/// looked at a few times in all.
+fn borrowed(ps: &ProductStructure, related: &Related, lengths: &Lengths) -> Borrowed {
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     let entity = |rep: usize| ps.representations.get(rep).map_or(0, |r| r.entity);
     let length = |rep: usize| lengths.of(entity(rep));
     let bare =
         |rep: usize| !constructs(rep) && matches!(length(rep), Some(Err(UnitsFault::Missing(_))));
     let mut out = Borrowed::default();
-    if !(0..plain.len()).any(bare) {
+    let all = 0..ps.representations.len();
+    if !all.clone().any(bare) {
         return out;
     }
-    // The sketches `plain` leaves out, and those that each sketch is tied to.
+    // The sketches `related` leaves out, and those that each sketch is tied to.
     let mut sketches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut chained: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, l) in ps.links.iter().enumerate() {
@@ -1324,8 +1339,8 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
         }
         chains.push(named);
     }
-    let mut done = vec![false; plain.len()];
-    for start in (0..plain.len()).filter(|&r| bare(r)) {
+    let mut done = vec![false; all.len()];
+    for start in all.filter(|&r| bare(r)) {
         if done.get(start).is_none_or(|d| *d) {
             continue;
         }
@@ -1341,8 +1356,8 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
                 }
                 *d = true;
             }
-            let next = plain.get(rep).into_iter().chain(sketches.get(&rep));
-            for &near in next.flatten().chain([&rep]) {
+            let next = sketches.get(&rep).into_iter().flatten();
+            for &near in related.links(rep).iter().chain(next).chain([&rep]) {
                 named.add(entity(near), length(near));
                 let chain = chain_of.get(&near).and_then(|&chain| chains.get(chain));
                 for (rep, l) in chain.into_iter().flat_map(|c| [c.first, c.other]).flatten() {
@@ -1365,11 +1380,11 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
 
 pub(crate) struct Walk<'a> {
     pub ps: &'a ProductStructure,
-    /// Representations related to each by a relationship without a transformation: the same
-    /// shape written in another representation.
-    plain: &'a [Vec<usize>],
-    /// What tells a part's alternatives from its main shape ([`shapes::apart`]).
-    apart: Vec<usize>,
+    /// The representations that are one shape.
+    related: &'a Related,
+    /// The shapes mapped items can copy: an alternative of a part is another than its main one,
+    /// related to it or not ([`shapes::apart`]).
+    copies: Copies,
     lengths: &'a Lengths,
     /// The length factor of a shape whose own context names no length unit ([`borrowed`]).
     borrowed: BTreeMap<u64, f64>,
@@ -1413,7 +1428,7 @@ impl Walk<'_> {
             let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
                 continue;
             };
-            let all = shapes::given(self.ps, def, self.plain, alternatives);
+            let all = shapes::given(self.ps, def, self.related, alternatives);
             let main = all
                 .iter()
                 .filter(|g| !g.alternative && (sketches || !g.sketched));
@@ -1503,13 +1518,14 @@ impl Walk<'_> {
                                 continue;
                             }
                             let regular = placement.inverse().is_some();
-                            let mut shapes = self.copied(m.representation);
-                            shapes.retain(|&(_, sketched)| sketches || !sketched);
+                            let own = |r: usize| self.related.is_own(m.representation, r);
+                            let shapes = self.copies.copied(m.representation).iter().copied();
+                            let shapes: Vec<_> = shapes.filter(|&r| sketches || own(r)).collect();
                             *work += shapes.len();
                             if *work > TEMPLATE_WORK {
                                 return None;
                             }
-                            for (shape, _) in shapes {
+                            for shape in shapes {
                                 if regular {
                                     mapped.insert(shape);
                                 }
@@ -1541,78 +1557,86 @@ impl Walk<'_> {
         self.ps.construction.binary_search(&rep).is_ok()
     }
 
-    /// `rep` and every representation reachable from it through plain relationships.
-    pub fn closure(&self, rep: usize) -> Vec<usize> {
-        self.reached(rep, true)
-    }
-
-    /// [`Self::closure`] but for what only construction geometry joins to `rep`: parts that
-    /// share a sketch are not one shape.
+    /// `rep` and those that relationships join to it as the same shape, but for what only
+    /// construction geometry joins to it: parts that share a sketch are not one shape.
     pub fn shape_of(&self, rep: usize) -> Vec<usize> {
-        self.reached(rep, false)
-    }
-
-    /// What a mapped item of `rep` copies: it and those related to it as the same shape, each
-    /// with whether [`Self::shape_of`] leaves it out. An alternative of a part is another shape
-    /// than its main one, related to it or not.
-    fn copied(&self, rep: usize) -> Vec<(usize, bool)> {
-        let mut all = self.closure(rep);
-        let own = self.apart.get(rep);
-        all.retain(|&r| self.apart.get(r) == own);
-        if self.ps.construction.is_empty() || all.len() == 1 {
-            return all.into_iter().map(|r| (r, false)).collect();
-        }
-        let shape: BTreeSet<usize> = self.shape_of(rep).into_iter().collect();
-        all.into_iter().map(|r| (r, !shape.contains(&r))).collect()
-    }
-
-    /// What plain relationships join to `rep` directly, as [`Self::shape_of`] goes on from it.
-    pub fn joined(&self, rep: usize) -> &[usize] {
-        if self.constructs(rep) {
-            return &[];
-        }
-        self.plain.get(rep).map_or(&[][..], Vec::as_slice)
-    }
-
-    /// `rep` and what plain relationships join to it, through construction geometry where
-    /// `sketches` says so.
-    fn reached(&self, rep: usize, sketches: bool) -> Vec<usize> {
         let mut seen = vec![rep];
-        if self.plain.get(rep).is_none_or(Vec::is_empty) {
-            return seen;
-        }
         let mut found = BTreeSet::from([rep]);
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
             at += 1;
             #[cfg(test)]
             self.step();
-            if !sketches && self.constructs(r) {
-                continue;
-            }
-            for &next in self.plain.get(r).map_or(&[][..], Vec::as_slice) {
-                if found.insert(next) {
-                    seen.push(next);
-                }
-            }
+            seen.extend(self.joined(r).iter().filter(|&&next| found.insert(next)));
         }
         seen
     }
 
-    /// The map that places the child of `occurrence` in its parent.
+    /// What relationships join to `rep` directly, as [`Self::shape_of`] goes on from it.
+    pub fn joined(&self, rep: usize) -> &[usize] {
+        if self.constructs(rep) {
+            return &[];
+        }
+        self.related.links(rep)
+    }
+
+    /// What `reps`, representations of one shape, list so that the order of the listings counts.
+    /// The first of a body or mapped item places it, one of the shape's own before one that
+    /// construction geometry leads to. A mesh is placed for each unit it is listed in, those of
+    /// construction geometry after the others ([`Reach::waiting`]), and what a mapped item copies
+    /// has the unit that item is listed in too ([`Reach::place_mesh`]): there the order counts
+    /// where two of the units are one.
+    fn duplicates(&self, reps: &[usize]) -> Duplicates {
+        /// How a listing places what it lists; `None` for a body it does not place.
+        #[derive(PartialEq)]
+        enum Place<'a> {
+            Body(Option<Affine>),
+            Mapped(&'a Frame),
+        }
+        let listed = |&rep: &usize| {
+            let entity = self.ps.representations.get(rep).map_or(0, |r| r.entity);
+            let items = self.items.get(rep).into_iter().flatten();
+            let unit = unit(&self.lengths.meshes, entity);
+            items.map(move |item| {
+                let place = match &item.kind {
+                    ItemKind::Body(_) => {
+                        let own = World::Placed(Affine::IDENTITY);
+                        Some(Place::Body(match self.sized(item.entity, entity, &own) {
+                            World::Placed(at) => Some(at),
+                            World::Unplaced(_) => None,
+                        }))
+                    }
+                    ItemKind::Mapped { target, .. } => Some(Place::Mapped(target)),
+                    _ => None,
+                };
+                let of_mesh = match &item.kind {
+                    ItemKind::Body(_) | ItemKind::Unread(_) => false,
+                    ItemKind::Mapped { .. } => !self.meshes.is_empty(),
+                    _ => true,
+                };
+                Listing {
+                    item: item.entity,
+                    rep,
+                    place,
+                    unit: of_mesh.then_some(unit),
+                }
+            })
+        };
+        let sketches = self.related.sketched(reps);
+        Duplicates::new(reps.iter().flat_map(listed), same_unit, sketches)
+    }
+
+    /// The map that places definition `child`, that of `occurrence`, in its parent.
     fn occurrence(
         &self,
         occurrence: &Occurrence,
-        child: &Definition,
+        child: usize,
     ) -> core::result::Result<Affine, Unplaced> {
         if occurrence.placements.is_empty() {
             return Err(Unplaced::NoRelationship {
                 occurrence: occurrence.entity,
             });
         }
-        let shapes = child.shapes.iter();
-        let own: Vec<usize> = shapes.clone().flat_map(|&s| self.shape_of(s)).collect();
-        let mut wide: Option<Vec<usize>> = None;
         let links: Vec<_> = occurrence
             .placements
             .iter()
@@ -1630,12 +1654,15 @@ impl Walk<'_> {
         }
         let mut maps = Vec::with_capacity(links.len());
         for link in &links {
-            let sides = |reps: &[usize]| (reps.contains(&link.rep_1), reps.contains(&link.rep_2));
-            let (mut first_is_child, mut second_is_child) = sides(&own);
+            let related = self.related;
+            let (mut first_is_child, mut second_is_child) = (
+                related.is_of_part_itself(link.rep_1, child),
+                related.is_of_part_itself(link.rep_2, child),
+            );
             if !first_is_child && !second_is_child {
                 // One that a sketch joins to the child's shape stands for it, as before.
-                let all = || shapes.clone().flat_map(|&s| self.closure(s)).collect();
-                (first_is_child, second_is_child) = sides(wide.get_or_insert_with(all));
+                first_is_child = related.is_of_part(link.rep_1, child);
+                second_is_child = related.is_of_part(link.rep_2, child);
             }
             if first_is_child == second_is_child {
                 return Err(Unplaced::NotAboutChild { link: link.entity });
@@ -1689,9 +1716,9 @@ impl Walk<'_> {
             // placement. An alternative has its own, whatever the main shape has.
             reach.seen.clear();
             reach.bodies.clear();
-            let reps: Vec<(usize, bool)> = same.iter().map(|g| (g.rep, g.sketched)).collect();
+            let reps = same.iter().map(|g| (g.rep, g.sketched));
             let shape = same.first().and_then(|g| g.shape());
-            reach.had = reach.had_among(self.ps, Shape::Part(part, shape), &reps);
+            reach.had = reach.had_among(self.ps, Shape::Part(part, shape), reps);
             for &given in same {
                 reach.of = (part, given);
                 let out = if given.alternative {
@@ -1732,12 +1759,13 @@ impl Walk<'_> {
         }
         let sketched = sketched || self.constructs(rep);
         if via.len() > MAX_ASSEMBLY_DEPTH {
-            reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
-                Limit::TooDeep {
-                    id: r.entity,
-                    limit: MAX_ASSEMBLY_DEPTH,
-                },
-            ))));
+            // Said of each once, as `too_deep` lets each shape come here once.
+            let fault = P21Error::from(Limit::TooDeep {
+                id: r.entity,
+                limit: MAX_ASSEMBLY_DEPTH,
+            });
+            let fault = ImportWarning::AssemblyLeftOut(Box::new(fault));
+            reach.warnings.push(fault);
             return;
         }
         reach.visits += 1;
@@ -1808,13 +1836,30 @@ impl Walk<'_> {
                         reach.leave_out(rep, item.entity, || MappedFault::NotFinite);
                         continue;
                     };
+                    // A shape that nests too deep has nothing to say a second time.
+                    let of = self.copies.shape(m.representation);
+                    if via.len() == MAX_ASSEMBLY_DEPTH && !reach.too_deep.insert(of) {
+                        continue;
+                    }
+                    let searches = &mut reach.searches;
+                    let of = |reps: &[usize]| self.duplicates(reps);
+                    let (shape, unsettled) =
+                        searches.from(self.related, &self.copies, m.representation, of);
+                    let limit = MAX_SEARCHED;
+                    if unsettled.first {
+                        reach.say(ImportWarning::ListingsNotCompared { limit });
+                    }
+                    if unsettled.order {
+                        reach.say(ImportWarning::MeshUnitsNotCompared { limit });
+                    }
                     via.push(item.entity);
                     reach.path.push((item.entity, unit));
-                    let shape = self.copied(m.representation);
-                    let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);
+                    let by_sketch = |r: usize| !self.related.is_own(m.representation, r);
+                    let reps = shape.iter().map(|&r| (r, by_sketch(r)));
+                    let had = reach.had_among(self.ps, Shape::Mapped(m.representation), reps);
                     let above = core::mem::replace(&mut reach.had, had);
-                    for (next, by_sketch) in shape {
-                        let sketched = sketched || by_sketch;
+                    for &next in shape.iter() {
+                        let sketched = sketched || by_sketch(next);
                         self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
                     reach.had = above;
@@ -1989,14 +2034,14 @@ mod tests {
             #21=SHAPE_DEFINITION_REPRESENTATION(#7,#20);ENDSEC;END-ISO-10303-21;";
         let ex = scx_p21::parse(text).unwrap().exchange;
         let ps = scx_p21::product::read_assuming(&ex, None).unwrap();
-        let plain = plain_links(|e| ex.get(e), &ps);
+        let related = Related::new(|e| ex.get(e), &ps);
         let lengths = Lengths::default();
         let within = |look_at| {
             let (holders, none) = (&mut Holders::default(), &Alternatives::new());
             let read_in = BTreeMap::from([(10, 20), (11, 20), (12, 20)]);
             let meshes = &BTreeMap::new();
             tree_within(
-                &ex, &ps, &plain, &lengths, read_in, meshes, holders, none, look_at, false,
+                &ex, &ps, &related, &lengths, read_in, meshes, holders, none, look_at, false,
             )
             .unwrap()
             .0
@@ -2105,15 +2150,11 @@ REPRESENTATION_CONTEXT('',''));
         let ex = scx_p21::parse(&text).unwrap().exchange;
         let ps = scx_p21::product::read(&ex).unwrap();
         assert_eq!((ps.links.len(), ps.construction.len()), (MANY - 1, 1));
-        let mut plain = vec![Vec::new(); ps.representations.len()];
-        for l in &ps.links {
-            plain[l.rep_1].push(l.rep_2);
-            plain[l.rep_2].push(l.rep_1);
-        }
+        let related = Related::new(|e| ex.get(e), &ps);
         let walk = Walk {
             ps: &ps,
-            plain: &plain,
-            apart: vec![0; ps.representations.len()],
+            copies: Copies::new(&related, &[]),
+            related: &related,
             lengths: &Lengths::default(),
             borrowed: BTreeMap::new(),
             read_in: BTreeMap::new(),

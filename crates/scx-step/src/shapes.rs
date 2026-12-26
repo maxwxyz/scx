@@ -14,7 +14,7 @@ use std::sync::Arc;
 use scx_p21::product::{Definition, ItemKind, ProductStructure};
 use scx_p21::{Exchange, Param};
 
-use crate::products::ProductTree;
+use crate::products::{ProductTree, Related};
 
 /// What the `NAME_ATTRIBUTE` of an alternative says.
 const ALTERNATIVE: &str = "alternative shape representation";
@@ -81,14 +81,14 @@ pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> (Alternative
 /// alternative, also where the file gives no shape without the mark.
 pub(crate) fn kept_apart(
     ps: &ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     marked: Alternatives,
 ) -> Alternatives {
     let mut alternatives = marked;
     if alternatives.is_empty() {
         return alternatives;
     }
-    let apart = apart(ps, plain, &alternatives);
+    let apart = apart(ps, related, &alternatives);
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // The representations that map each, and those that list a body.
     let mut mapped_by: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
@@ -115,8 +115,8 @@ pub(crate) fn kept_apart(
             _ => continue,
         }
         todo.extend(mapped_by.get(rep).into_iter().flatten());
-        let related = plain.get(rep).into_iter().flatten();
-        todo.extend(related.filter(|&&r| apart.get(r) == apart.get(rep)));
+        let next = related.links(rep).iter();
+        todo.extend(next.filter(|&&r| apart.get(r) == apart.get(rep)));
     }
     let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
     let assemblies: BTreeSet<usize> = ps.occurrences.iter().map(|o| o.parent).collect();
@@ -124,7 +124,7 @@ pub(crate) fn kept_apart(
         if !marked.contains(&d.entity) || assemblies.contains(&at) {
             continue;
         }
-        let all = given(ps, d, plain, &alternatives);
+        let all = given(ps, d, related, &alternatives);
         let mut with = all
             .iter()
             .filter(|g| !g.sketched && has.get(g.rep) == Some(&true));
@@ -161,13 +161,12 @@ impl Given {
 }
 
 /// The representations of `d`'s shape, each once: those of the main shape by id, then each
-/// alternative with those related to it and to no shape before it. `plain` has the
-/// representations each is related to as the same shape. What a shape is related to through
-/// construction geometry only is its own where no other shape is without that.
+/// alternative with those related to it and to no shape before it. What a shape is related to
+/// through construction geometry only is its own where no other shape is without that.
 pub(crate) fn given(
     ps: &ProductStructure,
     d: &Definition,
-    plain: &[Vec<usize>],
+    related: &Related,
     alternatives: &Alternatives,
 ) -> Vec<Given> {
     let alternative = |rep: usize| {
@@ -179,7 +178,7 @@ pub(crate) fn given(
     let mut met: BTreeSet<usize> = d.shapes.iter().copied().collect();
     let mut roots = met.clone();
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
-    let related = |rep: usize| plain.get(rep).into_iter().flatten().copied();
+    let links = |rep: usize| related.links(rep).iter().copied();
     let mut all: Vec<Given> = Vec::new();
     // Each shape's place among the shapes, the main ones all in one.
     let mut order: BTreeMap<usize, usize> = BTreeMap::new();
@@ -205,14 +204,14 @@ pub(crate) fn given(
             if constructs(rep) {
                 sketches.push(given);
             } else {
-                todo.extend(related(rep).filter(|&next| met.insert(next)));
+                todo.extend(links(rep).filter(|&next| met.insert(next)));
             }
         }
     }
     for from in sketches {
         let mut todo = vec![from.rep];
         while let Some(rep) = todo.pop() {
-            for next in related(rep).filter(|&next| met.insert(next)) {
+            for next in links(rep).filter(|&next| met.insert(next)) {
                 all.push(Given {
                     rep: next,
                     sketched: true,
@@ -223,23 +222,25 @@ pub(crate) fn given(
         }
     }
     all.sort_by_key(|g| (order.get(&g.root).copied(), g.rep));
+    related.looked_at(all.len());
     all
 }
 
-/// Whether the representation `rep` is of an alternative of the definition `d` (entity ids).
-pub(crate) fn is_alternative(
+/// The representations of the alternatives of each definition, by the entity ids of the two.
+pub(crate) fn of_alternatives(
     ps: &ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     alternatives: &Alternatives,
-    d: u64,
-    rep: u64,
-) -> bool {
-    let Some(d) = ps.definitions.iter().find(|x| x.entity == d) else {
-        return false;
+) -> Alternatives {
+    let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
+    let marked = ps.definitions.iter().filter(|d| marked.contains(&d.entity));
+    let of = |d: &Definition| {
+        let given = given(ps, d, related, alternatives).into_iter();
+        let reps = given.filter(|g| g.alternative);
+        let reps = reps.filter_map(|g| Some(ps.representations.get(g.rep)?.entity));
+        reps.map(|rep| (d.entity, rep)).collect::<Vec<_>>()
     };
-    let is = |g: &Given| ps.representations.get(g.rep).map(|r| r.entity) == Some(rep);
-    let mut given = given(ps, d, plain, alternatives).into_iter();
-    given.any(|g| g.alternative && is(&g))
+    marked.flat_map(of).collect()
 }
 
 /// A number for each representation, by its place, that is another for two of one part where
@@ -247,7 +248,7 @@ pub(crate) fn is_alternative(
 /// that are related as the same shape and have one number are one shape of every part.
 pub(crate) fn apart(
     ps: &ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     alternatives: &Alternatives,
 ) -> Vec<usize> {
     let mut numbers = vec![0; ps.representations.len()];
@@ -256,7 +257,7 @@ pub(crate) fn apart(
     for d in ps.definitions.iter().filter(|d| marked.contains(&d.entity)) {
         // Those of one number so far that this part keeps apart have two after it.
         let mut new = BTreeMap::new();
-        for g in given(ps, d, plain, alternatives) {
+        for g in given(ps, d, related, alternatives) {
             if let Some(number) = numbers.get_mut(g.rep) {
                 *number = *new.entry((*number, g.shape())).or_insert_with(|| {
                     last += 1;

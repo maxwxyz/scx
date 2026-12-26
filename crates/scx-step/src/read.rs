@@ -14,7 +14,7 @@ use crate::composite;
 use crate::construction::ConstructionKind;
 use crate::error::StepError;
 use crate::external;
-use crate::products::{self, Lengths, ProductTree};
+use crate::products::{self, Lengths, ProductTree, Related};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
@@ -574,8 +574,8 @@ pub(crate) fn read_with(
         }
     }
     let (marked, marks) = shapes::alternatives(ex, products);
-    let plain = products::plain_links(|e| ex.get(e), products);
-    let alternatives = shapes::kept_apart(products, &plain, marked);
+    let related = Related::new(|e| ex.get(e), products);
+    let alternatives = shapes::kept_apart(products, &related, marked);
     let entity = |(&body, &r): (&u64, &usize)| Some((body, whole.representations.get(r)?.entity));
     let by_sketch = sketched.iter().map(|(body, by)| (body, &by.0));
     let of_layers = layered.iter().filter(|(body, _)| !own.contains_key(body));
@@ -606,7 +606,7 @@ pub(crate) fn read_with(
     let (mut tree, left_out) = products::tree(
         ex,
         products,
-        &plain,
+        &related,
         &lengths,
         read_by(false),
         &read_in,
@@ -621,8 +621,8 @@ pub(crate) fn read_with(
         // A body is read in one representation, wherever it is placed. Only the bodies' places are
         // asked for here.
         let was = products::old_tree(ex, &whole, &lengths, read_by(true))?;
-        let is_alternative =
-            |d, rep| shapes::is_alternative(products, &plain, &alternatives, d, rep);
+        let of_alternatives = shapes::of_alternatives(products, &related, &alternatives);
+        let is_alternative = |d, rep| of_alternatives.contains(&(d, rep));
         products::number_as(&mut tree, was, &lengths, is_alternative);
     }
     if let Some(without) = &without {
@@ -645,7 +645,7 @@ pub(crate) fn read_with(
             item.numbers = Arc::clone(numbers);
         }
     }
-    let (left_out, managed) = external::fill(ex, products, &mut tree.parts);
+    let (left_out, managed) = external::fill(ex, products, &related, &mut tree.parts);
     warnings.extend(left_out);
     if holders.short() {
         warnings.push(ImportWarning::FacesNotCompared {
