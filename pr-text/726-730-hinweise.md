@@ -79,10 +79,10 @@ with them.
 
 ## Checks
 
-- On `635364c30a`: `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass. Run
-  one by one and passed: the three new tests in `crates/scx-step/tests/solids`, eight that stood there and
-  touch the same code, and in the library `an_operand_left_undecided_is_said` and
-  `operations_have_a_limit_of_their_own`.
+- On `635364c30a`: `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass, and
+  in the library `an_operand_left_undecided_is_said` and `operations_have_a_limit_of_their_own`. The three
+  new tests in `crates/scx-step/tests/solids` and eight that stood there and touch the same code passed just
+  before the note on undecided checks was added to it.
 - On `4e4b7acf5b`: the same lint and Clippy pass, and the 14 tests of `solids/discs.rs`.
 - Without the fixes the three new tests of #726 fail, and six of the 14 of #730, each as described above.
   `an_operand_left_undecided_is_said` was not run without its fix, as its note is new.
