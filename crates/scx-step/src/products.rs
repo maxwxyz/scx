@@ -230,9 +230,9 @@ pub struct PlacedBody {
     /// list it in one length unit; else the one of the unit it was placed in. One that construction
     /// geometry places as well has it before that. A body that had no place, as those of a part
     /// that only construction geometry copies, has a number past them
-    /// ([`ProductTree::old_places`]), and those of a `FACE_BASED_SURFACE_MODEL` or a solid by
-    /// construction (`BLOCK`, ...), which were not read once, come after all others. So no two of
-    /// a file have the same.
+    /// ([`ProductTree::old_places`]). Those of a `FACE_BASED_SURFACE_MODEL`, which was not read
+    /// once, come after all others, and after them those of a solid by construction (`BLOCK`,
+    /// ...), which came to be read later. So no two of a file have the same.
     pub number: usize,
 }
 
@@ -881,19 +881,20 @@ fn tree_within<'a>(
     };
     let (mut placed, mut alternatives) = (Vec::new(), Vec::new());
     let mut placed_construction = Vec::new();
-    for (number, (p, _)) in main
-        .iter_mut()
-        .chain(&mut others)
+    // Those of each turn after all of the turns before, and in each the alternatives' last.
+    let all = main.iter_mut().chain(&mut others);
+    let all = all
         .chain(&mut new_bodies.main)
-        .chain(&mut new_bodies.others)
-        .enumerate()
-    {
+        .chain(&mut new_bodies.others);
+    let mut all: Vec<_> = all.map(|(p, _)| p).collect();
+    all.sort_by_key(|p| complete::turn(p.kind));
+    for (number, p) in all.into_iter().enumerate() {
         p.number = number;
     }
     main.append(&mut new_bodies.main);
     others.append(&mut new_bodies.others);
     for (mut list, own) in [(main, &mut placed), (others, &mut alternatives)] {
-        list.sort_by_key(|(p, _)| p.instance);
+        list.sort_by_key(|(p, _)| (p.instance, complete::turn(p.kind)));
         for (p, sketched) in list {
             if sketched {
                 placed_construction.push(p);

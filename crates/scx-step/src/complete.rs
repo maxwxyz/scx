@@ -29,10 +29,20 @@ pub(crate) const NONE: Kinds<bool> = [false; 4];
 /// All of them.
 pub(crate) const ALL: Kinds<bool> = [true; 4];
 
-/// Whether a body of `kind` was not read once: it is numbered after all that were, and changes
-/// nothing of what is read of them.
+/// The turn in which bodies of `kind` came to be read, 0 for those read from the start. What was
+/// saved of a file names a body by its number, so those of a turn are numbered after all of the
+/// turns before, and change nothing of what is read of them.
+pub(crate) const fn turn(kind: BodyKind) -> u8 {
+    match kind {
+        BodyKind::FaceBasedSurfaceModel => 1,
+        kind if kind.is_constructed() => 2,
+        _ => 0,
+    }
+}
+
+/// Whether a body of `kind` was not read from the start.
 pub(crate) const fn is_new(kind: BodyKind) -> bool {
-    matches!(kind, BodyKind::FaceBasedSurfaceModel) || kind.is_constructed()
+    turn(kind) > 0
 }
 
 /// Which of them a body of `kind` is.
