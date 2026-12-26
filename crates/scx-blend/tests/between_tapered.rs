@@ -22,7 +22,8 @@ use scx_blend::{
     BetweenAsk, BetweenError, BlendedBetween, MadeBetween, MadeBlend, Size, blend_between,
 };
 use scx_bodyq::{Tangency, tangent_all_along};
-use scx_brep::op::Outcome;
+use scx_boolean::{Tool, split_faces};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
@@ -751,6 +752,156 @@ fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
         2e-6,
         "two sizes",
     );
+}
+
+/// The names of a round follow its own ask: the faces of side A and side B in the asked body, and
+/// the definition's supports in that order.
+fn named_as_asked(m: &MadeBetween, asks: &[BetweenAsk], axes: [f64; 2]) {
+    let ask = &asks[m.ask()];
+    let MadeBlend::Rolled(blend) = m.blend() else {
+        panic!("{:?}", m.blend());
+    };
+    for i in 0..2 {
+        assert!(ask.sides[i].contains(&m.between()[i]), "{m:?}");
+        let Surface::Cone(c) = blend.supports()[i].surface() else {
+            panic!("{:?}", blend.supports()[i].surface());
+        };
+        assert!((c.frame().origin().x - axes[i]).abs() < 1e-9, "{m:?}");
+    }
+}
+
+#[test]
+fn each_ask_may_name_the_sides_in_its_own_order() {
+    let pair = unlike();
+    let b = pair.body([3.0; 2], true);
+    let sides = pair.sides(&b);
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    let near = |sides: &[Vec<FaceId>; 2], r: f64, y: f64| ask_near(sides, r, p3(30.0, y, 1.0));
+    for front_swapped in [false, true] {
+        let (one, two) = if front_swapped {
+            (&swapped, &sides)
+        } else {
+            (&sides, &swapped)
+        };
+        let asks = [near(one, 15.0, 9.0), near(two, 16.0, -9.0)];
+        let out = run(&b, &asks).unwrap();
+        full_clean(out.body(), "either order");
+        assert_eq!(out.made.len(), 2);
+        for m in &out.made {
+            let turned = (m.ask() == 0) == front_swapped;
+            named_as_asked(m, &asks, if turned { [60.0, 0.0] } else { [0.0, 60.0] });
+        }
+    }
+}
+
+/// The first wall runs on below the second and is parted into three faces: the rounds start on
+/// the middle one, at the second wall's lower end.
+#[test]
+fn a_wall_parted_across_names_the_face_the_round_starts_on() {
+    let pair = unlike();
+    let whole = [
+        frustum(
+            [0.0, 0.0, -4.0],
+            [pair.at(0, -4.0), pair.at(0, 3.0)],
+            7.0,
+            0.0,
+        ),
+        frustum([0.0, 0.0, -40.0], [8.0; 2], 40.0, 0.0),
+        frustum(
+            [60.0, 0.0, 0.0],
+            [pair.at(1, 0.0), pair.at(1, 3.0)],
+            3.0,
+            0.0,
+        ),
+        frustum([60.0, 0.0, -40.0], [8.0; 2], 40.0, 0.0),
+    ]
+    .iter()
+    .fold(block([-2.0, -2.0, -45.0], [62.0, 2.0, -38.0]), |b, part| {
+        union(&b, part)
+    });
+    let walls = |b: &Brep, x: f64| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Cone(c) => (c.frame().origin().x - x).abs() < 1e-9,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let b = [-2.0, 1.0].iter().fold(whole, |b, &z| {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(p3(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(frame));
+        with_cx(|cx| split_faces(&b, &walls(&b, 0.0), &[Tool::Surface(&plane)], cx))
+            .unwrap()
+            .body
+    });
+    full_clean(&b, "parted, before");
+    let sides = [walls(&b, 0.0), walls(&b, 60.0)];
+    assert_eq!(sides.each_ref().map(Vec::len), [3, 1]);
+    let out = run(&b, &both(&pair, &sides, [15.0, 16.0])).unwrap();
+    full_clean(out.body(), "parted");
+    close(
+        vol(out.body()) - vol(&b),
+        pair.volume([15.0, 16.0], [0.0, 3.0]),
+        2e-6,
+        "parted",
+    );
+    assert_eq!(out.made.len(), 2);
+    for m in &out.made {
+        let on = b.face(m.between()[0]).unwrap();
+        let heights: Vec<f64> = on.uses().map(|u| u.edge().start().point().z).collect();
+        let [lo, hi] = [f64::min, f64::max].map(|f| heights.iter().copied().reduce(f).unwrap());
+        assert!(
+            (lo + 2.0).abs() < 1e-9 && (hi - 1.0).abs() < 1e-9,
+            "{lo} {hi}"
+        );
+    }
+}
+
+/// What reads the walls is charged as it is done: a wall that would be refused for the edge it
+/// ends on, a slanting one, is not read past the budget.
+#[test]
+fn reading_the_walls_is_within_the_budget() {
+    let pair = unlike();
+    let slant = {
+        let way = Vec3::new(0.0, -0.1, 1.0);
+        let frame = Frame::new(p3(0.0, 0.0, 10.0), way, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(50.0), mm(60.0), cx))
+            .unwrap()
+            .body
+    };
+    let [a, c] = [0, 1].map(|i| {
+        let x = [0.0, 60.0][i];
+        frustum(
+            [x, 0.0, 0.0],
+            [pair.at(i, 0.0), pair.at(i, 20.0)],
+            20.0,
+            0.0,
+        )
+    });
+    let plate = block([-60.0, -60.0, -10.0], [120.0, 60.0, 0.0]);
+    let b = union(&union(&plate, &cut(&a, &slant)), &c);
+    let all = |x: f64| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Cone(c) => (c.frame().origin().x - x).abs() < 1e-9,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let asks = [ask(&[all(0.0), all(60.0)], 15.0)];
+    let within = |settings: Settings| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_between(&b, &asks, &mut cx).unwrap_err()
+    };
+    let e = within(Settings::new());
+    assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+    let e = within(Settings::new().with_budget(100));
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
 }
 
 /// The filling needs its floor, and nothing it would close or swallow unseen.

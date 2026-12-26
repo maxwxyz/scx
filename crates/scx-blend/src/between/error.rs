@@ -395,12 +395,12 @@ impl fmt::Display for BetweenError {
             Self::Section { .. } => {
                 write!(f, "a round between faces is built with a circular section")
             }
-            Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
-            Self::Make(e) => write!(f, "the filling is not made: {e}"),
-            Self::Union(e) => write!(f, "the filling is not united with the body: {e}"),
-            Self::Net(e) => write!(f, "a round between tapered walls is not fitted: {e}"),
-            Self::Edge(e) => write!(f, "an edge of a round is not laid onto its face: {e}"),
-            Self::Filling(e) => write!(f, "the filling does not close: {e}"),
+            Self::Curve(_) => write!(f, "an edge's extent is not read"),
+            Self::Make(_) => write!(f, "the filling is not made"),
+            Self::Union(_) => write!(f, "the filling is not united with the body"),
+            Self::Net(_) => write!(f, "a round between tapered walls is not fitted"),
+            Self::Edge(_) => write!(f, "an edge of a round is not laid onto its face"),
+            Self::Filling(_) => write!(f, "the filling does not close"),
             Self::Definition => write!(f, "a round's definition is not made"),
             Self::NotPlaced => write!(f, "the union does not leave each round as one face"),
             Self::Exhausted(e) => write!(f, "{e}"),
@@ -409,7 +409,19 @@ impl fmt::Display for BetweenError {
     }
 }
 
-impl std::error::Error for BetweenError {}
+impl std::error::Error for BetweenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Curve(e) => Some(e),
+            Self::Make(e) => Some(e),
+            Self::Union(e) => Some(&**e),
+            Self::Net(e) => Some(&**e),
+            Self::Edge(e) => Some(&**e),
+            Self::Filling(e) => Some(&**e),
+            _ => None,
+        }
+    }
+}
 
 impl scx_brep::Located for BetweenError {
     fn loci(&self) -> Vec<Locus> {
