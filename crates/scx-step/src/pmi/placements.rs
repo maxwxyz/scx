@@ -8,9 +8,8 @@ use std::collections::BTreeSet;
 use scx_p21::Exchange;
 use scx_p21::product::MAX_ASSEMBLY_DEPTH;
 
-use super::dimensions::ENTITIES;
 use super::losses::{Room, attributes};
-use super::{Placements, Reader, Skip, Why};
+use super::{Placements, Reader, Skip, Why, read_by};
 use crate::callouts::{self, COMPONENT_PATH, aspect_of, definition_of, ends, location_of};
 
 /// An end on a component.
@@ -104,28 +103,25 @@ impl Reader<'_> {
     }
 }
 
-/// The ends on components of the dimensions that are read, each with what gives its way.
+/// The ends on components of the dimensions that [`read`](super::read) reads, each with what gives
+/// its way. All records of a file share the room of the read, so only a whole one tells which those
+/// are.
 pub(crate) fn placed_ends(ex: &Exchange) -> BTreeSet<u64> {
-    // Few files have one, and the reader's relations take a pass of their own.
+    // Few files have one, and the read takes passes of its own.
     if !ex.instances().any(|(_, e)| e.has(COMPONENT_PATH)) {
         return BTreeSet::new();
     }
     let r = Reader::new(ex);
-    let mut room = Room::new(ex.instances().count());
+    let read = read_by(&r, Room::new(ex.instances().count()));
     let mut out = BTreeSet::new();
-    let dimensions = r
-        .all
-        .iter()
-        .filter(|(_, e)| ENTITIES.iter().any(|n| e.has(n)));
-    for (id, e) in dimensions {
+    let dimensions = read.parts.iter().flat_map(|p| &p.ids.dimension_entities);
+    for e in dimensions.filter_map(|&id| r.find(id)) {
         let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
-        let ends = [2, 3].map(|k| {
-            let end = p.get(k)?.as_ref_id()?;
-            let e = r.find(end).filter(|e| e.has(COMPONENT_PATH))?;
-            Some([Some(end), location_of(e)])
-        });
-        if ends.iter().any(Option::is_some) && r.dimension(id, e, &mut room).is_ok() {
-            out.extend(ends.into_iter().flatten().flatten().flatten());
+        for end in [2, 3].into_iter().filter_map(|k| p.get(k)?.as_ref_id()) {
+            if let Some(e) = r.find(end).filter(|e| e.has(COMPONENT_PATH)) {
+                out.insert(end);
+                out.extend(location_of(e));
+            }
         }
     }
     out

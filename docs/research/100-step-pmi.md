@@ -1198,7 +1198,8 @@ skipped as `NoItems`.
   before it is gone through.
 - **Not written.** Without its ways the dimension would be one of a part's own, so both writers leave
   it out by name: `PmiCause::Placements` (`step_pmi_placements`) and, in QIF, `Unsaid::Placements`.
-- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used.
+- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used. Which
+  are read it has from the read itself: one that fits the room alone may be skipped behind others.
 - **Not read:** a size, a tolerance, a datum or a datum target on a component is skipped as before
   (`NoItems`). Each record would need a way of its own, and a tolerance a rule for the datums of
   other parts it names by their letters.
