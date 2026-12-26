@@ -168078,8 +168078,8 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   0.338 too large with both flats out by 0.35, clean. Now the wall stands between them, on every one of its moves in the table.
 - **Table**, volumes against an integral over the sections, Full check, Prove, main 1fd30f20f3 against the commit before PF7700. Flats 25, 30, 40, 60, 90 and 120
   degrees apart, equal and unequal, upright and leaning by 0.02 and 0.04, 64 pairs of moves, the end out, in and still; 39,744 edits in one call and as many face by face, some with a loose cube beside the bar.
-  One call: 9,844 with the corner outside are right, 26 are refused by name; 7,433 refusals build; 3 right ones are refused (a sliver of a flat, 25 degrees,
-  leaning by 0.02 or 0.04). No wrong body is left. The 6,484 square corners that stay are all of walls of at most half a turn, PF7700's convention.
+  One call: 10,666 with the corner outside are right, 26 are refused by name; 7,586 refusals build; 3 right ones are refused (a sliver of a flat, 25 degrees,
+  leaning by 0.02 or 0.04). No wrong body is left. The 6,874 square corners that stay are all of walls of at most half a turn, PF7700's convention.
   Two coarser tables (25 to 150 degrees, leaning to 0.1, the end moved by 0.25 and 2) give the same counts in Prove and Sample, and no wrong body in one call. Nets with promotion off: refused by name, or right where the corner stays in.
 - Face by face, a flat that has once left the bar whole is gone: an end moved further out later does not bring it back, so the last body can differ from the one-call body.
 - Still refused though a body exists (1,141 one-call edits of the table): mostly flats at 25 and 30 degrees where one goes, or is left as a sliver at one end, and
