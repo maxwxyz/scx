@@ -167437,3 +167437,25 @@ one build each; the counts of the new build were taken with a temporary print in
   pass so. Without it 8 are asked, each corner with the two rounds along the top (about 15 G in all): the corner's small
   edge at the top dips up to 6.3e-5 under their cylinders carried on, 0.01 past where they end.
 - **Prove still asks those 16 pairs**, about 20 G of its 26.4 G.
+### PF9104 as built (12-25)
+
+**A hit on a side no plane has one way in from is read by one rule, on a torus's tube angle and on a hyperboloid's turn.** A curve that meets a face exactly on such a side was found or lost by the last bit on a hyperboloid, and on a torus by a
+rounding that left out how far off the curve is stated. No body is known that shows it: 896 cuts of a swept block (hyperboloid walls) by a block whose edge crosses the wall's end ruling, and 288 by one whose edge runs along it, build right on the base too,
+as the edge pair finds the meeting; a cut of a horn torus is refused by name (`horn_pole`).
+
+- `Target::angle_side` takes over `tube_side`. Past a side by no more than the rounding of the point's place, it is on the side; the chord between the two directions says how far, round the tube or at the point's distance from the axis. Farther
+  past is no hit, within the tolerance or not, as before. The rounding is no less than the stated error of the point in the surface's axes.
+- On the side, the point's whole distance from the patch decides (`Target::on_side`, `Target::away`): a hit within the zone, none past it, `Undecided` between. On a hyperboloid the side is a stretch of a ruling, so the nearest point is in closed form.
+- A ruling lying along a hyperboloid's side (not one of the other family that crosses it, which is still taken whole on both sides: row PF9261): on the base a ruling along it was dropped, or kept over a part of its length. The distance from a stretch of a line is convex, so the ends of a line, or the Bezier points of a spline, bound it over a piece.
+- A touch at a horn torus's pole: the equation there is the product of both sheets' distances, and a touch was read up to 3.4e-5 along the curve from the pole and on one half of the tube alone. `Target::pole_beside` finds where the curve goes through the pole
+  within the point's error, and the touch is given there where the pole is on the patch asked, else where it was read. The runs are read as before. The pole is the touch's only where the curve is within the tolerance all the way to it: it lies between two of the run's events,
+  or both sheets stay within the tolerance on the way (`Target::at_pole`, a convex place, so a line's ends or a spline's Bezier points prove it). Another piece of the curve through the pole is a run of its own: without this a touch 0.001 to 0.0028 up the wall was
+  given up for that piece's pole (t2 1300Z). (A first form moved the turn itself by the distance's slope, and lost a hit: the distance has a cusp there; t2 1299F.)
+- **Table** against the base (line and spline; low and high side; at the origin, turned, 2^20 off, turned there, stated from 2^20 and 2^28 off; fifteen places from 1e-3 inside to 1e-3 past): the hyperboloid's side lost a hit on or inside the side in
+  every place, up to 1e-10 inside with the line stated from 2^28; now none is lost. Torus `v` is the base's but for curves stated from far off. The horn's axis from 800 places: one half of the tube missed the pole 799 times of 1600, now none. The rest of the table
+  (torus `u`, sphere `u`, cone `u`, and every net) is the base's answer for answer.
+- Of the five cases handed over, two were lost hits (the hyperboloid, the horn). The other three asked for a finer answer than the numbers give: stated from 2^28 off, 5e-6 past a side is `Undecided` (the base said none,
+  which is so, but took the point as known to 3e-13); 4e-6 out from there is a hit within the zone; and a torus at 2^30 keeps the base's crossing 1e-10 past the side, far under the last digit of its own place.
+- pin (d917cbe37f, both surfaces as its nets, `intersect_curve_surface`): it keeps the hyperboloid's crossing and the horn's touch on the side and up to its fixed 0.001 past it. scx keeps its rule that a hit truly past the side is none.
+- Left: a spline lying along a torus's tube side is still asked at its middle, by the last bit.
+- Tests: scx-surface `angle_sides.rs` (nine). sampled: none. retries: none. forgone: none. splits: none.
