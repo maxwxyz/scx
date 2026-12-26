@@ -33,9 +33,11 @@
 //! chance: one that four faces share, two a hair either side of the line, or none. So the
 //! filling leaves each wall before the line and runs straight through the material behind it
 //! ([`wall::through_touch`]). The line and its edges lie inside the filling and go, two solids
-//! that met only there become one, and what is added is still the section alone. Walls within
-//! [`LEAST_ZONES`] of touching, apart or crossing, are filled this way, so nothing jumps at the
-//! line. Walls that cross by more share an edge, which [`blend`](crate::blend) rounds.
+//! that met only there become one, and what is added is still the section alone. A tube's wall may
+//! be thinner than the filling runs deep: it is brought nearer to the line then, until it stays out
+//! of the bore. Walls within [`LEAST_ZONES`] of touching, apart or crossing, are filled this way,
+//! so nothing jumps at the line. Walls that cross by more share an edge, which
+//! [`blend`](crate::blend) rounds.
 //!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own flat ends,
@@ -487,50 +489,110 @@ fn fill_as_asked(
     let asked = rounds_asked(&seat, gap, asks, zone)?;
     let pair = Pair { radii, apart };
     let balls = balls(&pair, asked, asks, zone)?;
-    let mut strips = strips(radii, apart, &balls);
-    if touch {
-        strips = wall::through_touch(body, &seat, strips, (pair.gap(), &shared), zone)?;
-    }
-    let [strip_a, strip_b] = strips;
-    let before = budget.used();
-    let read_a = wall_a.over(body, &seat, &strip_a, budget, cx.stop)?;
-    let read_b = wall_b.over(body, &seat, &strip_b, budget, cx.stop)?;
-    cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
-    let reach = wall::reach(body, &seat, [&read_a, &read_b], zone)?;
-    let heights = [reach.lower.height, reach.upper.height];
-    let filling = filling(&seat, &strips, &balls, heights, budget, cx)?;
-    let united = united(body, &filling.body, budget, cx)?;
-    let faces = placed(
-        [body, &united.body],
-        &united.changes,
-        &filling,
+    let whole = strips(radii, apart, &balls);
+    let place = Place {
+        walls: [wall_a, wall_b],
         sides,
-        &seat,
-        &reach,
-    )?;
-    let mut made = Vec::with_capacity(2);
-    for ((ball, ask), face) in balls.iter().zip(asked).zip(faces) {
-        let [foot_a, foot_b] = ball.feet;
-        let between = [
-            wall_a.face_at(&read_a, &strip_a, (foot_a, reach.lower.height), zone),
-            wall_b.face_at(&read_b, &strip_b, (foot_b, reach.lower.height), zone),
-        ];
-        let blend =
-            definition(body, &seat, ball, between, heights, cx).ok_or(BetweenError::Definition)?;
-        made.push(MadeBetween {
-            face,
-            between,
-            ask,
-            blend: MadeBlend::Rolled(blend),
-        });
+        seat,
+        balls,
+        asked,
+    };
+    if !touch {
+        return place.filled(body, &whole, budget, cx);
     }
-    Ok(Filled {
-        body: united.body,
-        // the filling's faces stand for nothing of the body
-        changes: operand_origins(united.changes, |_| vec![Origin::Free]),
-        made,
-    })
+    // Behind a thin wall the filling comes out again, into the bore of a tube: it is brought
+    // nearer to the touch while another face is in its way.
+    let mut refusal = None;
+    for halvings in 0..=u8::MAX {
+        let share = (pair.gap(), &shared[..]);
+        let through = wall::through_touch(body, &place.seat, whole, share, halvings, zone);
+        let (strips, nearer) = match through {
+            Ok(through) => through,
+            Err(e) => return Err(refusal.unwrap_or(e)),
+        };
+        match place.filled(body, &strips, budget, cx) {
+            Err(e @ BetweenError::InTheWay { .. }) => {
+                let first = refusal.get_or_insert(e);
+                if !nearer {
+                    return Err(first.clone());
+                }
+            }
+            Err(e @ (BetweenError::Stopped | BetweenError::Exhausted(_))) => return Err(e),
+            Err(e) => return Err(refusal.unwrap_or(e)),
+            filled => return filled,
+        }
+    }
+    Err(refusal.unwrap_or(BetweenError::NotPlaced))
+}
+
+/// Two walls with the balls between them, read and ready to be filled.
+struct Place<'a> {
+    walls: [Wall<'a>; 2],
+    sides: &'a [Vec<FaceId>; 2],
+    seat: Seat,
+    /// The balls in front and behind, and the ask of each.
+    balls: [Ball; 2],
+    asked: [usize; 2],
+}
+
+impl Place<'_> {
+    /// `body` with the filling along `strips` of the walls.
+    fn filled(
+        &self,
+        body: &Brep,
+        strips: &[Strip; 2],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Filled, BetweenError> {
+        let zone = body.resolution().zone().mm();
+        let Self {
+            walls: [wall_a, wall_b],
+            sides,
+            seat,
+            balls,
+            asked,
+        } = self;
+        let [strip_a, strip_b] = strips;
+        let before = budget.used();
+        let read_a = wall_a.over(body, seat, strip_a, budget, cx.stop)?;
+        let read_b = wall_b.over(body, seat, strip_b, budget, cx.stop)?;
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        let reach = wall::reach(body, seat, [&read_a, &read_b], zone)?;
+        let heights = [reach.lower.height, reach.upper.height];
+        let filling = filling(seat, strips, balls, heights, budget, cx)?;
+        let united = united(body, &filling.body, budget, cx)?;
+        let faces = placed(
+            [body, &united.body],
+            &united.changes,
+            &filling,
+            sides,
+            seat,
+            &reach,
+        )?;
+        let mut made = Vec::with_capacity(2);
+        for ((ball, ask), face) in balls.iter().zip(*asked).zip(faces) {
+            let [foot_a, foot_b] = ball.feet;
+            let between = [
+                wall_a.face_at(&read_a, strip_a, (foot_a, reach.lower.height), zone),
+                wall_b.face_at(&read_b, strip_b, (foot_b, reach.lower.height), zone),
+            ];
+            let blend = definition(body, seat, ball, between, heights, cx)
+                .ok_or(BetweenError::Definition)?;
+            made.push(MadeBetween {
+                face,
+                between,
+                ask,
+                blend: MadeBlend::Rolled(blend),
+            });
+        }
+        Ok(Filled {
+            body: united.body,
+            // the filling's faces stand for nothing of the body
+            changes: operand_origins(united.changes, |_| vec![Origin::Free]),
+            made,
+        })
+    }
 }
 
 /// The part of each wall between its contacts with the balls in front and behind, for walls

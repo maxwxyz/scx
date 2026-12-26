@@ -398,21 +398,29 @@ impl Through {
 
 /// `strips` of two walls that touch, `gap` apart, with the filling passing the touch
 /// ([`Through`]), or why it does not: the walls are too flat there for the resolution `zone`,
-/// or one of the edges they `share` lies beyond the touch.
+/// or one of the edges they `share` lies beyond the touch. Each of `halvings` brings the filling
+/// half as far from the touch and a quarter as deep into the walls, down to the least depth;
+/// with the strips, whether another halving would bring it nearer still.
 pub(super) fn through_touch(
     body: &Brep,
     seat: &Seat,
     mut strips: [Strip; 2],
     (gap, share): (f64, &[EdgeId]),
+    halvings: u8,
     zone: f64,
-) -> Result<[Strip; 2], BetweenError> {
+) -> Result<([Strip; 2], bool), BetweenError> {
     let least = crate::between::LEAST_ZONES * zone;
     // the walls stand `gap + y^2 (1 / R1 + 1 / R2) / 2` apart, `y` across from the touch
     let bend: f64 = strips.iter().map(|s| 0.5 / s.radius).sum();
     let mut half = ((least - gap).max(0.0) / bend).sqrt();
     let mut turns = [0.0; 2];
+    let mut nearer = false;
     for (turn, strip) in turns.iter_mut().zip(&strips) {
-        *turn = strip.leaves(least).ok_or(BetweenError::WallsCross)?;
+        let (at, more) = strip
+            .leaves(least, halvings)
+            .ok_or(BetweenError::WallsCross)?;
+        *turn = at;
+        nearer |= more;
         half = half.min(strip.radius * fmath::sin(*turn) - zone);
     }
     for (turn, strip) in turns.into_iter().zip(&mut strips) {
@@ -435,16 +443,17 @@ pub(super) fn through_touch(
         .find(|&&e| !body.edge(e).is_some_and(|e| in_touch(&e)))
     {
         Some(&edge) => Err(BetweenError::SharedEdge { edge }),
-        None => Ok(strips),
+        None => Ok((strips, nearer)),
     }
 }
 
 impl Strip {
     /// The angle at which the filling leaves this wall beside a touch ([`Through::turn`]): so
     /// that it runs a hundredth of the radius into the wall, but nearer to the touch than to
-    /// the contacts. On a wall so flat that this is not `least` deep it leaves later, up to
-    /// three quarters of the way to the nearer contact; `None` where that is not enough.
-    fn leaves(&self, least: f64) -> Option<f64> {
+    /// the contacts; then halved `halvings` times. On a wall so flat that this is not `least`
+    /// deep it leaves later, up to three quarters of the way to the nearer contact; `None` where
+    /// that is not enough. With it, whether another halving would still be `least` deep or more.
+    fn leaves(&self, least: f64, halvings: u8) -> Option<(f64, bool)> {
         let turns = self.contacts.map(|p| {
             let d = p - self.centre;
             fmath::atan2(d.y.abs(), d.x * self.toward)
@@ -452,10 +461,10 @@ impl Strip {
         let contact = turns[0].min(turns[1]);
         // straight across a turn `t` either way runs `2 R sin^2(t / 2)` deep
         let across = |deep: f64| 2.0 * fmath::asin((deep / 2.0).sqrt().min(1.0));
-        let turn = (contact / 4.0)
-            .min(across(0.01))
-            .max(across(least / self.radius));
-        (turn <= contact * 0.75).then_some(turn)
+        let far = (contact / 4.0).min(across(0.01));
+        let near = across(least / self.radius);
+        let turn = (0..halvings).fold(far, |t, _| t / 2.0);
+        (turn.max(near) <= contact * 0.75).then_some((turn.max(near), turn > near))
     }
 
     /// The filling's side on this wall, counter-clockwise about the filling: along the circle,
