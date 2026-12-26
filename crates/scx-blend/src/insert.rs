@@ -12105,7 +12105,7 @@ fn blend_metered(
     // row PF7424: the corners of a filling and a cutting chamfer that the flat face closes, on
     // the body as asked; its NURBS faces there are put on their planes only where the operation
     // promotes geometry (asking for the flat face does not ask for that)
-    let unflat = if opts.mixed_chamfers == MixedChamfers::Flat {
+    let (plan, unflat) = if opts.mixed_chamfers == MixedChamfers::Flat {
         let res = cx.doc.resolution();
         let on_planes = if cx.promotes() {
             crate::mixed::chamfer_pair::on_planes(body, &plan, asks, &routes, res, budget, cx.stop)
@@ -12118,9 +12118,21 @@ fn blend_metered(
         {
             return Ok(done);
         }
-        flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?
+        let settled = flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?;
+        if settled.past.is_empty() {
+            (plan, settled.left)
+        } else {
+            // row PF9486: a rail off its face past the end its flat corner gives it is no
+            // overflow of the blend. The corners' routes read the overflows, so they are read
+            // again without it
+            // perf: PF9486: the routes and the flat corners twice, where a rail so leaves
+            let plan = plan.without_leaves(&settled.past);
+            routes = route(body, &plan, asks, opts, budget, cx.stop)?;
+            let left = flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?.left;
+            (plan, left)
+        }
     } else {
-        Vec::new()
+        (plan, Vec::new())
     };
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
@@ -15377,8 +15389,9 @@ fn filled(
 }
 
 /// The corners of `routes` that one flat face closes, routed to it, and those it is asked at
-/// and does not fit, each with why (row `PF7424`, [`crate::mixed::chamfer_pair::settle`]);
-/// nothing where [`MixedChamfers::Flat`] is not asked.
+/// and does not fit, each with why, with the leaves past the ends it gives the rails (rows
+/// `PF7424` and `PF9486`, [`crate::mixed::chamfer_pair::settle`]); nothing where
+/// [`MixedChamfers::Flat`] is not asked.
 fn flat_corners(
     body: &Brep,
     plan: &Plan,
@@ -15387,9 +15400,9 @@ fn flat_corners(
     routes: &mut [(VertexId, CornerRoute)],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<(VertexId, NoFlatCorner)>, InsertError> {
+) -> Result<crate::mixed::chamfer_pair::Settled, InsertError> {
     if opts.mixed_chamfers != MixedChamfers::Flat {
-        return Ok(Vec::new());
+        return Ok(crate::mixed::chamfer_pair::Settled::default());
     }
     let res = cx.doc.resolution();
     crate::mixed::chamfer_pair::settle(body, plan, asks, routes, res, budget, cx.stop)
