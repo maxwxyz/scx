@@ -168984,3 +168984,40 @@ on one round still changes that round only (D133, D161), and the application pas
   neighbour it is an end named so (`NoRails`).
 - pin: no such question; its application walks edges only.
 - Tests: scx-blend `identify`, the `smooth_run` ones.
+
+### PF9287 as built (12-25, PR #548)
+
+**A mixed corner's side on a net round is the line between its ends whichever way the net's `v` runs.** The pin's fill of a concave N x N corner (`mixed::concave_nxn::corner`) took the ends' `u` difference for `du/dv`. On a net whose `v`
+falls from the side's start to its end the side ran past both ends, and the corner's face was wrong with no message.
+
+- Bodies: a notch 5 deep with a flat wall `x = lean y` and a wall of radius 20 bulging into it, so that the concave edge is an ellipse and its round a net. `A`, `B`, `K` of radii (0.5, 1, 0.3), (1, 0.5, 0.3), (0.3, 1, 1), (1, 0.6, 0.8), leans
+  0.3, -0.3 and 0.8; upright, turned and mirrored, both modes. `v` always ran 0 to 1 here, and fell in one of each body and its image.
+- Before, a body and its mirror image differed by 1e-4 to 1.1e-2 mm^3; now by the nets' fits, up to 4e-5.
+- Own integral (divergence theorem over shapes written for it, the corner a bicubic patch of the pin's kind): within 3.3e-3 mm^3 at leans of 0.3 and -0.3 with those of the test. The pin (d917cbe37f) is within 4.4e-3 on them.
+- `v` between the ends is the net's whole width, so the difference is never zero or tiny. The other reader of `net_patch`, `law_coons::net_side`, draws its line by points and never had the fault.
+- Left as it is: lean 0.8 with radii 0.3, 1, 1 under Prove, where Full finds a fold of the corner's face beside the top (`v` 0.9965). It was found on the upright and the turned body before, and on the turned one alone now. The pin builds the
+  body, 1340.487 for scx's 1340.472, and its own check passes it.
+- Test: scx-blend `mixed_net_side::a_corner_beside_a_net_round_is_its_mirror_images_image`. sampled: the pin's fill as before (`Owed::MixedCorner`).
+
+### PF9288 as built (12-25, PR #550)
+
+**A round's class is read where both its rails run.** The station (`blend::exact::seed_param`) was the spine's own middle, or a line's 0, unless a support stood for another surface. Past its ends a rail is its end span continued, so
+with a short end span the point read lay anywhere: no torus between two cones, a cylinder's origin at 1e16 between two planes.
+
+- Main's station stays, to the bit, where it lies on both rails and in every claim. Else it moves to the middle of the run the rails share, or, where a stand-in's claim does not hold there, to the first of that run's quarters down to 64ths
+  and its ends where it does. The PR alone took the middle, which could lie outside a claim: a saved blend and its face that main reads were refused (`OffScope`).
+- Where the claims hold at none of these, or the rails share no run, the station is main's, on the stand-in's or the spindle wall's own rail (rows PF6347, PF7124), so every record main reads is read. The scope check itself is as it was, the
+  whole run of the face included. Where they hold nowhere, a net's claims are proved again to hold the station, as before.
+- No form is gained past its tolerance: the class is still decided from the supports' own surfaces, within the rounding at the points read, which are now nearer.
+- Tests: scx-surface `a_round_over_part_of_a_turn_is_read_where_its_rails_run`, `a_round_along_a_line_is_read_where_its_rails_run`, `rails_that_share_no_run_leave_a_stand_in_read_on_its_own`; scx-record `a_class_is_read_where_its_claim_holds`; scx-blend `rim_across_seam`, whose disc moved to `x = 100`.
+
+### PF9289 as built (12-25, PR #553)
+
+**A swept wall's net proved within its aim reads back certified, whatever bound was stated.** `Procedural::path_written` proves a record's net again. A proof above the stated bound took the certificate away, though it was within the
+sweep's aim, and a shell of the body was refused.
+
+- The surface read holds the bound the reader proved, and that is what is written again. Reading once more proves the net against that larger bound and keeps it: a fixed point, to the bit, in text and binary.
+- A net surely farther than stated is refused as before. One proved only past the aim is unproven.
+- The aim comes from the record's own resolution, which may be any size. A large one never makes a bound false, for the bound is the proof's; a writer could have a large bound certified before too, by stating it.
+- No format changes: formats up to 35 read through the same function. PF7215 and PF8525 (601018ea16) merge with this without a conflict.
+- Tests: scx-surface `a_net_stated_under_its_proof_is_read_certified_within_its_aim`; scx-record `a_bound_stated_too_small_is_read_true_and_then_stays`.

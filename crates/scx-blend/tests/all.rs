@@ -266,6 +266,7 @@ mod mitre_at_scale;
 mod mitre_elbow;
 mod mixed_corner_alone;
 mod mixed_end_overflow;
+mod mixed_net_side;
 mod mixed_saddle;
 mod mixed_setback;
 mod mixed_vertices;
