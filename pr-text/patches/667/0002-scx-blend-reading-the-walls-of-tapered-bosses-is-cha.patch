@@ -1,0 +1,153 @@
+From 4156b284b16ee51d61572a982a4cbe169f79fe72 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 17:32:21 +0000
+Subject: [PATCH 2/3] scx-blend: reading the walls of tapered bosses is charged
+ and stops (issue 610, #667)
+
+An edge that is no arc square to the axes is read at 129 places. That was
+charged to no budget and did not look at the stop.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/scx-blend/src/between/taper.rs     | 23 ++++++++---
+ crates/scx-blend/tests/between_tapered.rs | 47 ++++++++++++++++++++++-
+ 2 files changed, 63 insertions(+), 7 deletions(-)
+
+diff --git a/crates/scx-blend/src/between/taper.rs b/crates/scx-blend/src/between/taper.rs
+index 08a8de9504..333520d0b8 100644
+--- a/crates/scx-blend/src/between/taper.rs
++++ b/crates/scx-blend/src/between/taper.rs
+@@ -22,7 +22,7 @@ use scx_boolean::NoItems;
+ use scx_brep::op::{Cx, Done};
+ use scx_brep::{Brep, EdgeShape, FaceId, Origin, RegionId};
+ use scx_curve::Curve;
+-use scx_num::budget::Budget;
++use scx_num::budget::{Budget, Stop};
+ use scx_num::fmath;
+ use scx_num::frame::{Frame, Sense};
+ use scx_num::units::Length;
+@@ -299,7 +299,14 @@ impl Gap {
+     }
+ 
+     /// What stands on side `i`'s wall under the filling: its rims there and what else cuts it.
+-    fn over(&self, body: &Brep, wall: &Wall<'_>, tracks: &[Track; 2], i: usize) -> Read {
++    fn over(
++        &self,
++        body: &Brep,
++        (wall, i): (&Wall<'_>, usize),
++        tracks: &[Track; 2],
++        budget: &mut Budget,
++        stop: &Stop,
++    ) -> Result<Read, BetweenError> {
+         let zone = body.resolution().zone().mm();
+         let tol = zone * STRAY;
+         let (centre, toward) = self.axis(i);
+@@ -354,6 +361,10 @@ impl Gap {
+                         continue;
+                     }
+                 }
++                stop.check()?;
++                budget
++                    .charge(READ as u64)
++                    .map_err(BetweenError::Exhausted)?;
+                 let (lo, hi) = (interval.min(), interval.max());
+                 let mut span: Option<[f64; 2]> = None;
+                 for k in 0..READ {
+@@ -395,7 +406,7 @@ impl Gap {
+         }
+         out.rims
+             .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
+-        out
++        Ok(out)
+     }
+ 
+     /// The heights both walls stand over under the balls of `tracks`. A wall whose upper end is
+@@ -696,9 +707,10 @@ pub(super) fn fill(
+         (Err(e), false) => return Err(e.clone()),
+     };
+     let tracks = sizes.map(|r| gap.track(r));
++    let before = budget.used();
+     let reads = [
+-        gap.over(body, wall_a, &tracks, 0),
+-        gap.over(body, wall_b, &tracks, 1),
++        gap.over(body, (wall_a, 0), &tracks, budget, cx.stop)?,
++        gap.over(body, (wall_b, 1), &tracks, budget, cx.stop)?,
+     ];
+     let [read_a, read_b] = &reads;
+     let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
+@@ -724,7 +736,6 @@ pub(super) fn fill(
+         lower: level(levels[0], false)?,
+         upper: level(levels[1], true)?,
+     };
+-    let before = budget.used();
+     let away = |i: usize| {
+         let x = gap.seat.x * -gap.axis(i).1;
+         let wall = &one(&walls, i).round;
+diff --git a/crates/scx-blend/tests/between_tapered.rs b/crates/scx-blend/tests/between_tapered.rs
+index 6c82b1cca1..15a669a44f 100644
+--- a/crates/scx-blend/tests/between_tapered.rs
++++ b/crates/scx-blend/tests/between_tapered.rs
+@@ -22,7 +22,7 @@ use scx_blend::{
+     BetweenAsk, BetweenError, BlendedBetween, MadeBetween, MadeBlend, Size, blend_between,
+ };
+ use scx_bodyq::{Tangency, tangent_all_along};
+-use scx_brep::op::Outcome;
++use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+ use scx_brep::{Brep, Document, FaceId, Located};
+ use scx_check::{Class, Scope};
+ use scx_num::budget::{Budget, Stop};
+@@ -753,6 +753,51 @@ fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
+     );
+ }
+ 
++/// What reads the walls is charged as it is done: a wall that would be refused for the edge it
++/// ends on, a slanting one, is not read past the budget.
++#[test]
++fn reading_the_walls_is_within_the_budget() {
++    let pair = unlike();
++    let slant = {
++        let way = Vec3::new(0.0, -0.1, 1.0);
++        let frame = Frame::new(p3(0.0, 0.0, 10.0), way, Vec3::new(1.0, 0.0, 0.0)).unwrap();
++        with_cx(|cx| scx_make::cylinder(&frame, mm(50.0), mm(60.0), cx))
++            .unwrap()
++            .body
++    };
++    let [a, c] = [0, 1].map(|i| {
++        let x = [0.0, 60.0][i];
++        frustum(
++            [x, 0.0, 0.0],
++            [pair.at(i, 0.0), pair.at(i, 20.0)],
++            20.0,
++            0.0,
++        )
++    });
++    let plate = block([-60.0, -60.0, -10.0], [120.0, 60.0, 0.0]);
++    let b = union(&union(&plate, &cut(&a, &slant)), &c);
++    let all = |x: f64| -> Vec<FaceId> {
++        b.faces()
++            .filter(|f| match f.surface() {
++                Surface::Cone(c) => (c.frame().origin().x - x).abs() < 1e-9,
++                _ => false,
++            })
++            .map(scx_brep::Face::id)
++            .collect()
++    };
++    let asks = [ask(&[all(0.0), all(60.0)], 15.0)];
++    let within = |settings: Settings| {
++        let (doc, stop) = (Document::default(), Stop::new());
++        let mut scratch = Scratch::new();
++        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
++        blend_between(&b, &asks, &mut cx).unwrap_err()
++    };
++    let e = within(Settings::new());
++    assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
++    let e = within(Settings::new().with_budget(100));
++    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
++}
++
+ /// The filling needs its floor, and nothing it would close or swallow unseen.
+ #[test]
+ fn a_hole_a_pin_and_a_short_plate_are_named() {
+-- 
+2.43.0
+
