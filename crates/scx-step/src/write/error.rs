@@ -741,6 +741,12 @@ pub enum NetCause {
         /// The record.
         record: u64,
     },
+    /// A record of it has a value with no part-21 form, as a real too large to be read, which is
+    /// infinite ([`scx_p21::Unwritable`]).
+    NoForm {
+        /// The record.
+        record: u64,
+    },
     /// No edition of AP242 has the entity types of all its records: one is of another schema or of
     /// the sender's own ([`Net::edition`](crate::nets::Net::edition)).
     NoEdition,
@@ -774,6 +780,7 @@ impl NetCause {
             Self::OtherKind { .. } => "step_net_other_kind",
             Self::List { .. } => "step_net_list",
             Self::Missing { .. } => "step_net_missing",
+            Self::NoForm { .. } => "step_net_no_form",
             Self::NoEdition => "step_net_no_edition",
             Self::Edition { .. } => "step_net_edition",
         }
@@ -803,6 +810,9 @@ impl fmt::Display for NetCause {
                 )
             }
             Self::Missing { record } => write!(f, "its record #{record} is missing"),
+            Self::NoForm { record } => {
+                write!(f, "its record #{record} has a value with no part-21 form")
+            }
             Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
             Self::Edition {
                 first,
@@ -1243,6 +1253,7 @@ impl scx_brep::Located for NetCause {
             | Self::OtherKind { .. }
             | Self::List { .. }
             | Self::Missing { .. }
+            | Self::NoForm { .. }
             | Self::NoEdition
             | Self::Edition { .. } => Vec::new(),
         }
