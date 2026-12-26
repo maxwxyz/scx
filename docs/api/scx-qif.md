@@ -5,12 +5,13 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 43 (43 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 72 (72 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_qif::read::results` | `fn results(bytes: &[u8], assume_units: Option<scx_p21::units::Units>) -> Result<Results, ReadError>` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The results in a QIF document. |
 | `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit of length and radians. |
 
 ### Types
@@ -51,6 +52,23 @@
 | `Written::left_out` | `const fn left_out(&self) -> &LeftOut` | [write.rs](../../crates/scx-qif/src/write.rs) | What was left out of the text, to be read before it is saved. |
 | `Written::refusing_left_out` | `fn refusing_left_out(self) -> Result<Self, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | This document, if nothing was left out of it. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-qif/src/write.rs) | What in the text is not certified. |
+| `scx_qif::read::Component` | `struct Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A part that was measured (`ActualComponent`). |
+| `scx_qif::read::Malformed` | `enum Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | What is wrong with an element. |
+| `Malformed::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
+| `scx_qif::read::Measurement` | `struct Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A measured characteristic. |
+| `scx_qif::read::Position` | `struct Position` | [error.rs](../../crates/scx-qif/src/read/error.rs) | A place in a document. Lines end at a line feed, a carriage return, or the two together. |
+| `Position::START` | `const START: Self` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The first character of a document. |
+| `scx_qif::read::Quantity` | `enum Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | What a value measures. |
+| `scx_qif::read::Reference` | `struct Reference` | [results.rs](../../crates/scx-qif/src/read/results.rs) | An element by its number and the document it is in. |
+| `scx_qif::read::Requirement` | `struct Requirement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The requirement a measurement answers, as far as the document says. |
+| `scx_qif::read::ResultSet` | `struct ResultSet` | [results.rs](../../crates/scx-qif/src/read/results.rs) | One set of results. |
+| `scx_qif::read::Results` | `struct Results` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The results of a document. |
+| `scx_qif::read::Skipped` | `enum Skipped` | [results.rs](../../crates/scx-qif/src/read/results.rs) | Something of the results that is not read. |
+| `scx_qif::read::Status` | `enum Status` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The verdict on a characteristic (`CharacteristicStatusEnumType`). |
+| `scx_qif::read::Unreadable` | `enum Unreadable` | [results.rs](../../crates/scx-qif/src/read/results.rs) | Why a measured characteristic is not read. |
+| `scx_qif::read::XmlFault` | `enum XmlFault` | [error.rs](../../crates/scx-qif/src/read/error.rs) | How a document is no XML this crate reads. |
+| `XmlFault::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
+| `scx_qif::read::XmlLimit` | `enum XmlLimit` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The limits on a document's XML. |
 
 ### Errors
 
@@ -62,6 +80,10 @@
 | `QifError::one_line` | `fn one_line(&self) -> impl fmt::Display + '_` | [error.rs](../../crates/scx-qif/src/error.rs) | The error with its causes on one line. |
 | `scx_qif::RequirementCause` | `enum RequirementCause` | [error.rs](../../crates/scx-qif/src/error.rs) | What is wrong with a requirement. |
 | `RequirementCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-qif/src/error.rs) | The stable name of the cause. |
+| `scx_qif::read::ReadError` | `enum ReadError` | [error.rs](../../crates/scx-qif/src/read/error.rs) | Why a document is not read. |
+| `ReadError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The class of the error (01 §5). |
+| `ReadError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
+| `ReadError::one_line` | `fn one_line(&self) -> impl fmt::Display + '_` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The error with its causes on one line. |
 
 ### Constants, statics and macros
 
@@ -69,6 +91,19 @@
 |---|---|---|---|
 | `scx_qif::NAMESPACE` | `const NAMESPACE: &str` | [lib.rs](../../crates/scx-qif/src/lib.rs) | The namespace of every QIF 3 element. |
 | `scx_qif::VERSION` | `const VERSION: &str` | [lib.rs](../../crates/scx-qif/src/lib.rs) | The version of the schemas written (`versionQIF`). |
+| `scx_qif::read::MAX_ATTRIBUTES` | `const MAX_ATTRIBUTES: usize` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | The most attributes of one element, its namespace declarations among them. |
+| `scx_qif::read::MAX_BYTES` | `const MAX_BYTES: usize` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | The most bytes a document may have: 1 GiB. |
+| `scx_qif::read::MAX_DEPTH` | `const MAX_DEPTH: usize` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | The deepest elements may be nested; the root is at depth 1. |
+| `scx_qif::read::MAX_ELEMENTS` | `const MAX_ELEMENTS: usize` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | The most elements a reader keeps of one document. The largest of the DMSC's sample models, 3 MB, has under a hundred thousand. |
+| `scx_qif::read::MAX_NAME` | `const MAX_NAME: usize` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | The longest name of an element, attribute, entity, instruction or namespace, in bytes and with its prefix. |
+| `scx_qif::read::MAX_NODES` | `const MAX_NODES: usize` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | The most nodes of a document: elements, attributes, runs of text, references, comments and instructions together. |
+| `scx_qif::read::MAX_WORK` | `const MAX_WORK: usize` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | The most steps a reader takes to follow what a document refers to. Many references may name one large element, so that work is not bounded by the document's size. |
+
+### Public modules
+
+| Module | Source | Description |
+|---|---|---|
+| `scx_qif::read` | [read.rs](../../crates/scx-qif/src/read.rs) | The readers. |
 
 ### Re-exports
 
@@ -93,6 +128,29 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::Requirements` | `Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::read::Component` | `Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_ATTRIBUTES` | `MAX_ATTRIBUTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_BYTES` | `MAX_BYTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_DEPTH` | `MAX_DEPTH` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_ELEMENTS` | `MAX_ELEMENTS` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_NAME` | `MAX_NAME` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_NODES` | `MAX_NODES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_WORK` | `MAX_WORK` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Malformed` | `Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Measurement` | `Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Position` | `Position` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Quantity` | `Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::ReadError` | `ReadError` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Reference` | `Reference` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Requirement` | `Requirement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::ResultSet` | `ResultSet` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Results` | `Results` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Skipped` | `Skipped` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Status` | `Status` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Unreadable` | `Unreadable` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::XmlFault` | `XmlFault` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::XmlLimit` | `XmlLimit` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::results` | `results` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::write` | `write` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 
 <!-- api:end -->

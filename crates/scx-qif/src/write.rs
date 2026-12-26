@@ -19,6 +19,7 @@ use crate::error::{LeftOut, LostIdentifier, LostRequirement, NoElement, Omission
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
 use model::{Ids, Model};
+pub(crate) use xml::is_character;
 
 /// The unit a document states its lengths in. Angles are in radians with either.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
