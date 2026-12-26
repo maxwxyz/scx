@@ -106,7 +106,7 @@ struct Tool {
 ///
 /// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
 /// made on `body` as it stands, so they are taken only where no two come within the zone of
-/// each other (their boxes, more than the zone apart): what one takes away then changes
+/// each other ([`apart`]): what one takes away then changes
 /// nothing another was made from. Regions not proved apart are not built.
 ///
 /// # Errors
@@ -135,15 +135,40 @@ pub(crate) fn cone_wall(
         let Some(made) = tool(body, planned, asks, fold, held, budget, cx)? else {
             return Ok(None);
         };
-        let apart = |t: &Tool| {
-            scx_num::certified::above(t.held.min_distance_squared(&made.held), zone * zone)
-        };
+        let apart = |t: &Tool| apart(t, &made, zone);
         if !tools.iter().all(apart) {
             return Ok(None);
         }
         tools.push(made);
     }
     take(body, plan, &tools, budget, cx)
+}
+
+/// Whether the regions of two edges are proved more than `zone` apart: by their boxes, or by the
+/// ranges of their faces along the line between the boxes' middles. Boxes on the world's axes
+/// alone answer by how the body is turned (row `PF9155`): two upright regions 11 apart and 19
+/// long are apart as they stand, and their boxes meet once the block is tilted.
+// perf: one range of each face of the two regions, only where their boxes meet
+fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
+    if scx_num::certified::above(a.held.min_distance_squared(&b.held), zone * zone) {
+        return true;
+    }
+    let Some(way) = (b.held.mid() - a.held.mid()).normalized() else {
+        return false;
+    };
+    let way = way.as_vec();
+    let over = |t: &Tool| {
+        t.body
+            .faces()
+            .map(|f| f.surface().range_along(way, f.uv_cover()?))
+            .reduce(|m, r| Some(m?.hull(r?)))
+            .flatten()
+    };
+    // (the way is a unit vector to rounding)
+    let zone = zone * (1.0 + 1e-12);
+    over(a)
+        .zip(over(b))
+        .is_some_and(|(a, b)| scx_num::certified::above((b - a).lo, zone))
 }
 
 /// The body less every one of `tools`, one Boolean each in plan order, their changes composed
@@ -371,31 +396,36 @@ fn tool(
             None if planned.bend() == Bend::Convex
                 && crate::crease_trim::end_face(body, v, &chain_faces).is_some() =>
             {
-                let feet = run
-                    .blend()
-                    .supports()
-                    .each_ref()
-                    .map(|s| s.surface().point(s.rail().point(t)));
+                let feet = |t: f64| {
+                    let supports = run.blend().supports().each_ref();
+                    supports.map(|s| s.surface().point(s.rail().point(t)))
+                };
                 let square = past_end(
                     &spine,
                     &End {
                         t,
                         way,
-                        feet,
+                        feet: feet(t),
                         within: [lo, hi],
                     },
                 );
                 let to = if way < 0.0 { lo } else { hi };
+                // no point of `W` past the end is farther from the edge than the rails are
+                let wide = [t, to]
+                    .iter()
+                    .flat_map(|t| feet(*t).map(|q| spine.point(*t).distance(q)))
+                    .fold(0.0, f64::max);
                 let sheet = net_end(
                     body,
                     v,
                     &chain_faces,
                     (curve, *interval, tol),
                     (t, to),
+                    wide,
                     budget,
                     cx,
                 )?;
-                // the cap stands past what the end face holds out past the edge's end
+                // the cap stands past what the end face holds out past the edge's end there
                 let cap = match (square, &sheet) {
                     (Some(c), Some(s)) if (c.0 - t).abs() <= s.reach => s.cap(&spine, way),
                     (None, Some(s)) => s.cap(&spine, way),
@@ -506,13 +536,20 @@ fn tool(
     // points anew, so the bound the trace gave is not of this surface
     let sampling = face.sampled().is_some() && !matches!(cx.settings.proofs, Proofs::Prove);
     let mut off = [None; 2];
+    // the most a rail is read off its support itself, where `off` also holds what the trace states
+    // of its section (row `PF9155`: 5.3e-6 stated of rails that stand far closer than that)
+    let mut stands: f64 = 0.0;
     for ((o, s), r) in off.iter_mut().zip(&supports).zip(face.rails()) {
         *o = r.bound;
         let (Surface::Nurbs(_), Some(b)) = (s, r.bound) else {
+            stands = stands.max(r.bound.unwrap_or(0.0));
             continue;
         };
         *o = match crate::geom::rail_gap(s, r, sampling, tol, budget, cx.stop) {
-            Ok(g) => Some(b.max(g)),
+            Ok(g) => {
+                stands = stands.max(g);
+                Some(b.max(g))
+            }
             Err(Off::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(Off::Stopped) => return Err(InsertError::Stopped),
             Err(Off::Gap(_)) => return Ok(None),
@@ -580,7 +617,8 @@ fn tool(
         end_cuts.push((cut, (spine.point(cap), out.as_vec())));
     }
     // the rails' distances from the supports the body has: each continuation's and each rail's
-    // own share the tolerance with the ends'
+    // own share the tolerance with the ends', the rails' as they are read. The edges state all that
+    // the trace states of the rails, as their uses in `W` do: more than they are off
     let carried = moved + off.iter().flatten().copied().fold(0.0, f64::max);
     let (w, rounds, carried) = if end_cuts.is_empty() {
         (w, vec![round], None)
@@ -588,7 +626,7 @@ fn tool(
         let Some(cut) = cut_back(
             body,
             &w,
-            (round, capped, tol - carried),
+            (round, capped, tol - (moved + stands)),
             (&end_cuts, beside),
             budget,
             cx,
@@ -740,7 +778,7 @@ fn cap_past(
     Ok(true)
 }
 
-/// The most parts [`nothing_past`] halves one face into.
+/// The most parts [`nothing_past`] and [`stands_out`] halve one face into.
 const PARTS: usize = 1024;
 
 /// Whether it is proved that `body` has no material in the part of the box `within` more than
@@ -788,22 +826,10 @@ fn nothing_past(
             {
                 continue;
             }
-            let (lo, hi) = (b.min(), b.max());
-            let m = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-            let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
-            let along_u = across(Point2::new(lo.x, m.y), Point2::new(hi.x, m.y))
-                >= across(Point2::new(m.x, lo.y), Point2::new(m.x, hi.y));
-            let halves = if along_u {
-                [[lo.x, lo.y, m.x, hi.y], [m.x, lo.y, hi.x, hi.y]]
-            } else {
-                [[lo.x, lo.y, hi.x, m.y], [lo.x, m.y, hi.x, hi.y]]
+            let Some(halves) = halves(s, b) else {
+                return Ok(false);
             };
-            for [x0, y0, x1, y1] in halves {
-                let Some(h) = Extent2d::from_bounds(x0, y0, x1, y1) else {
-                    return Ok(false);
-                };
-                open.push(h);
-            }
+            open.extend(halves);
         }
     }
     match classify_point(body, inside, budget, cx.stop) {
@@ -818,7 +844,8 @@ struct Sheet {
     /// The end face's surface as the cut ([`crate::on_edge::end_cut`], as the end of a round
     /// rolled on an edge is cut).
     cut: EndCut,
-    /// How far the end face stands out past the edge's end, along it, in its parameter.
+    /// How far the end face stands out past the edge's end beside `W` ([`stands_out`]), along
+    /// the edge, in its parameter.
     reach: f64,
     /// The station halfway from there to where the rails end.
     past: f64,
@@ -834,8 +861,9 @@ impl Sheet {
 }
 
 /// The end of the edge at `v`, parameter `t`, on an end face that is no plane (row `PF7157`),
-/// the rails ending at `to`. `None` where the edge is no line, no one end face is there, its
-/// surface is none the cut takes, or it reaches as far as the rails.
+/// the rails ending at `to` and `W` within `wide` of the edge. `None` where the edge is no line,
+/// no one end face is there, its surface is none the cut takes, or it reaches as far as the
+/// rails within `wide` of the edge ([`stands_out`]).
 ///
 /// # Errors
 ///
@@ -846,6 +874,7 @@ fn net_end(
     chain_faces: &[FaceId],
     (curve, interval, tol): (&Curve, Extent1d, f64),
     (t, to): (f64, f64),
+    wide: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Sheet>, InsertError> {
@@ -867,15 +896,14 @@ fn net_end(
     let speed =
         (curve.point(interval.max()) - curve.point(interval.min())).length() / interval.length();
     let room = (to - t).abs();
-    // only what stands out past the edge's end holds the cap off, not how far the face
-    // reaches back beside it
-    let Some([back, out]) = body
-        .face(g)
-        .and_then(|f| crate::on_edge::span_along(f, dir, at))
-    else {
+    let Some(f) = body.face(g) else {
         return Ok(None);
     };
-    let reach = if to > t { out } else { -back }.max(0.0) / speed;
+    let out = dir * (to - t).signum();
+    let Some(reach) = stands_out(f, (at, out), wide, budget, cx)? else {
+        return Ok(None);
+    };
+    let reach = reach / speed;
     if !scx_num::certified::above(room, reach) {
         return Ok(None);
     }
@@ -885,6 +913,97 @@ fn net_end(
         reach,
         past: t + past.copysign(to - t),
     }))
+}
+
+/// How finely [`stands_out`] reads a face, as a share of the width it asks within: a choice that
+/// places the cap; what `W` is there is proved after ([`cut_back`]).
+const FINE: f64 = 0.125;
+
+/// At most how far the face `f` stands out past `at` along the unit `out`, within `wide` of the
+/// line through `at` along it; 0 where it does not (row `PF9155`). What the face does farther
+/// off, where `W` is not, holds no cap off: a wall that leans over a short blend stands out far
+/// past the rails, but not beside them.
+///
+/// The face's own box ([`scx_brep::Face::uv_cover`]) is halved, the part that may stand out
+/// farthest first, and the parts proved farther off than `wide` are left out, until that part is
+/// read to [`FINE`], or [`PARTS`] times. The surface is read in a frame along `out`, so the answer turns with the
+/// body. `None` where it cannot be enclosed.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: some tens of boxes of the end net, where its whole box was one
+fn stands_out(
+    f: scx_brep::Face<'_>,
+    (at, out): (Point3, Vec3),
+    wide: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, InsertError> {
+    let read = || {
+        let frame = Frame::toward_first(at, out, &[Vec3::X, Vec3::Y, Vec3::Z])?;
+        let (s, map) = f
+            .surface()
+            .transformed(&frame.to_affine().inverse()?)
+            .ok()?;
+        let uv = f.uv_cover()?;
+        let uv = Extent2d::from_corners(map.apply(uv.min()), map.apply(uv.max()))?;
+        Some((s, uv))
+    };
+    let Some((s, whole)) = read() else {
+        return Ok(None);
+    };
+    // each part not proved off the line, with how far along it runs
+    let mut open: Vec<(Extent2d, [f64; 2])> = Vec::new();
+    let mut next = vec![whole];
+    for left in (0..PARTS).rev() {
+        for uv in next.drain(..) {
+            budget.charge(1)?;
+            cx.stop.check()?;
+            let Some(b) = s.box_over(uv) else {
+                return Ok(None);
+            };
+            let (lo, hi) = (b.min(), b.max());
+            if !(lo.z.is_finite() && hi.z.is_finite()) {
+                return Ok(None);
+            }
+            let off = |lo: f64, hi: f64| lo.max(-hi).max(0.0);
+            let beside = scx_num::fmath::hypot(off(lo.x, hi.x), off(lo.y, hi.y));
+            if beside <= wide && hi.z > 0.0 {
+                open.push((uv, [lo.z, hi.z]));
+            }
+        }
+        let ends = open.iter().map(|(_, [_, hi])| *hi).enumerate();
+        let Some((k, _)) = ends.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            return Ok(Some(0.0));
+        };
+        let (uv, [lo, hi]) = open.swap_remove(k);
+        // (or as far as it was read)
+        if left == 0 || hi - lo.max(0.0) <= FINE * wide {
+            return Ok(Some(hi));
+        }
+        let Some(halves) = halves(&s, uv) else {
+            return Ok(None);
+        };
+        next.extend(halves);
+    }
+    Ok(None)
+}
+
+/// The two halves of `b`, cut across the way `s` runs farther over it.
+fn halves(s: &Surface, b: Extent2d) -> Option<[Extent2d; 2]> {
+    let (lo, hi) = (b.min(), b.max());
+    let m = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
+    let along_u = across(Point2::new(lo.x, m.y), Point2::new(hi.x, m.y))
+        >= across(Point2::new(m.x, lo.y), Point2::new(m.x, hi.y));
+    let [a, b] = if along_u {
+        [[lo.x, lo.y, m.x, hi.y], [m.x, lo.y, hi.x, hi.y]]
+    } else {
+        [[lo.x, lo.y, hi.x, m.y], [lo.x, m.y, hi.x, hi.y]]
+    };
+    let half = |[x0, y0, x1, y1]: [f64; 4]| Extent2d::from_bounds(x0, y0, x1, y1);
+    Some([half(a)?, half(b)?])
 }
 
 /// An end face's surface as the cut that ends `W`, with the cap `W` runs on to: its point and

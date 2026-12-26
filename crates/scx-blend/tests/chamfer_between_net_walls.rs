@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `PF9050`: the upright edge between a hollow and a bulging wall chamfered where every face of
-//! the body is a net, geometry promotion off and on, under a level top and one that falls
-//! beside the edge.
+//! the body is a net, geometry promotion off and on, under a level top, one that falls
+//! beside the edge and one that leans across it (row `PF9155`).
 //!
 //! Each foot stands the distance asked along its own wall (ruling D59). The body is upright, so
 //! what the chamfer takes is the top's height over the plan between the walls and the chord of the
@@ -38,6 +38,27 @@ const HIGH: f64 = 10.0;
 /// How far beside the edge the falling top is level.
 const LEVEL: f64 = 0.1;
 
+/// The body's top, along `(1, -1)` from the edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Top {
+    Level,
+    /// Level for [`LEVEL`], then falling at slope 1.
+    Falls,
+    /// Falling at slope 1 up to [`LEVEL`] and at 1.5 from there: the face the edge ends on rises
+    /// far past the edge's end on the other side.
+    Leans,
+}
+
+impl Top {
+    fn height(self, u: f64) -> f64 {
+        match self {
+            Self::Level => HIGH,
+            Self::Falls => HIGH - (u - LEVEL).max(0.0),
+            Self::Leans => HIGH - u - 0.5 * (u - LEVEL).max(0.0),
+        }
+    }
+}
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -65,9 +86,9 @@ fn volume_of(body: &Brep) -> f64 {
 }
 
 /// The nets of the upright body whose edge at the origin is between the bulging wall of radius
-/// `bulge` about `(bulge, 0)` and the hollow one of radius `hollow` about `(0, -hollow)`, under a
-/// top that is level, or falls from [`LEVEL`] beside the edge at slope 1 along `(1, -1)`.
-fn between_walls(bulge: f64, hollow: f64, falls: bool) -> Brep {
+/// `bulge` about `(bulge, 0)` and the hollow one of radius `hollow` about `(0, -hollow)`, under
+/// `top`.
+fn between_walls(bulge: f64, hollow: f64, top: Top) -> Brep {
     let doc = Document::default();
     let rod = |x: f64, y: f64, r: f64| {
         let at = Frame::new(Point3::new(x, y, -1.0), Vec3::Z, Vec3::X).unwrap();
@@ -82,11 +103,11 @@ fn between_walls(bulge: f64, hollow: f64, falls: bool) -> Brep {
         Vec3::new(k, -k, 0.0),
     )
     .unwrap();
-    let far = if falls { HIGH + LEVEL - 30.0 } else { HIGH };
-    // across the fall and up; level all along where it does not fall
-    let mut ring = vec![[-30.0, -40.0], [30.0, -40.0], [30.0, far], [-30.0, HIGH]];
-    if falls {
-        ring.insert(3, [LEVEL, HIGH]);
+    // across the fall and up
+    let mut ring = vec![[-30.0, -40.0], [30.0, -40.0]];
+    ring.extend([30.0, -30.0].map(|u| [u, top.height(u)]));
+    if top != Top::Level {
+        ring.insert(3, [LEVEL, top.height(LEVEL)]);
     }
     let p = |[u, z]: [f64; 2]| Point2::new(u, z);
     let outline: Vec<Segment> = (0..ring.len())
@@ -160,7 +181,7 @@ fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
 
 /// What a chamfer with each foot `d` along its wall takes. In plan `u` runs along `(1, -1)`, the
 /// way the top falls, and `v` along `(1, 1)`; the walls and the chord are functions of `u`.
-fn taken(bulge: f64, hollow: f64, falls: bool, d: f64) -> f64 {
+fn taken(bulge: f64, hollow: f64, top: Top, d: f64) -> f64 {
     let k = 0.5_f64.sqrt();
     let uv = |x: f64, y: f64| [k * (x - y), k * (x + y)];
     let foot = |r: f64| {
@@ -180,16 +201,9 @@ fn taken(bulge: f64, hollow: f64, falls: bool, d: f64) -> f64 {
             (hollow * hollow - (u - b) * (u - b)).sqrt() - b
         }
     };
-    let height = |u: f64| {
-        if falls {
-            HIGH - (u - LEVEL).max(0.0)
-        } else {
-            HIGH
-        }
-    };
     let chord = |u: f64| v0 + (v1 - v0) * (u - u0) / (u1 - u0);
     [[u0, 0.0], [0.0, LEVEL], [LEVEL, u1]]
-        .map(|[p, q]| integral(p, q, |u| height(u) * (chord(u) - wall(u))))
+        .map(|[p, q]| integral(p, q, |u| top.height(u) * (chord(u) - wall(u))))
         .iter()
         .sum()
 }
@@ -199,9 +213,9 @@ fn taken(bulge: f64, hollow: f64, falls: bool, d: f64) -> f64 {
 /// 4.956117. solidcore's feet there are those of the ball of radius 1, which take 5.040222.
 #[test]
 fn a_chamfer_between_a_hollow_and_a_bulging_net_wall_keeps_its_distances() {
-    assert!((taken(10.0, 10.0, true, 1.0) - 4.956_117).abs() < 1e-6);
-    for (bulge, hollow, falls) in [(10.0, 10.0, true), (5.0, 20.0, false)] {
-        let body = between_walls(bulge, hollow, falls);
+    assert!((taken(10.0, 10.0, Top::Falls, 1.0) - 4.956_117).abs() < 1e-6);
+    for (bulge, hollow, top) in [(10.0, 10.0, Top::Falls), (5.0, 20.0, Top::Level)] {
+        let body = between_walls(bulge, hollow, top);
         let before = volume_of(&body);
         for (d, proofs, promotes) in [
             (0.25, Proofs::Sample, false),
@@ -210,7 +224,7 @@ fn a_chamfer_between_a_hollow_and_a_bulging_net_wall_keeps_its_distances() {
             (1.0, Proofs::Sample, true),
             (1.0, Proofs::Prove, true),
         ] {
-            let name = format!("{bulge} {hollow} {falls}, {d} {proofs:?} {promotes}");
+            let name = format!("{bulge} {hollow} {top:?}, {d} {proofs:?} {promotes}");
             let ask = BlendAsk {
                 edges: vec![upright(&body)],
                 size: Size::Chamfer(Chamfer::Equal(mm(d))),
@@ -226,7 +240,56 @@ fn a_chamfer_between_a_hollow_and_a_bulging_net_wall_keeps_its_distances() {
             .unwrap();
             assert!(report.is_clean(), "{name}: {report:?}");
             assert_eq!(done.faces().count(), body.faces().count() + 1, "{name}");
-            let (took, want) = (before - volume_of(&done), taken(bulge, hollow, falls, d));
+            let (took, want) = (before - volume_of(&done), taken(bulge, hollow, top, d));
+            assert!(
+                (took - want).abs() < 1e-5,
+                "{name}: took {took}, not {want}"
+            );
+        }
+    }
+}
+
+/// Refused before (`blend_unrolled`, row `PF9155`), as it stands and turned: the top the edge ends on
+/// rises 6 past the edge's end on the far side of the body, farther than the chamfer's rails run on,
+/// but 1 beside the edge, where the region is. Turned, the region was read in boxes on the world's
+/// axes, and seemed to reach the top's net where it does not.
+#[test]
+fn a_chamfer_under_a_leaning_net_top_ends_on_it_however_the_body_is_turned() {
+    let (bulge, hollow) = (20.0, 10.0);
+    let body = between_walls(bulge, hollow, Top::Leans);
+    let edge = upright(&body);
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37.0_f64.to_radians(),
+    )
+    .unwrap();
+    for (stands, body) in [("upright", body.clone()), ("turned", placed(&body, &turn))] {
+        let before = volume_of(&body);
+        for (d, proofs, promotes) in [
+            (1.0, Proofs::Sample, false),
+            (1.0, Proofs::Prove, false),
+            (2.0, Proofs::Sample, false),
+            (1.0, Proofs::Sample, true),
+        ] {
+            let name = format!("{stands}, {d} {proofs:?} {promotes}");
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            let done = within(proofs, promotes, |cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .done
+                .body;
+            let report = within(proofs, promotes, |cx| {
+                scx_check::check(&done, cx, Scope::Full)
+            })
+            .unwrap();
+            assert!(report.is_clean(), "{name}: {report:?}");
+            assert_eq!(done.faces().count(), body.faces().count() + 1, "{name}");
+            let took = before - volume_of(&done);
+            let want = taken(bulge, hollow, Top::Leans, d);
             assert!(
                 (took - want).abs() < 1e-5,
                 "{name}: took {took}, not {want}"
@@ -290,14 +353,14 @@ fn bulging_feet(done: &Brep, bulge: f64) -> Vec<f64> {
 /// but for rounding, and keep the constant feet and their proof.
 #[test]
 fn a_net_wall_a_little_off_its_cylinder_leaves_the_other_foot_where_it_was_asked() {
-    for falls in [false, true] {
-        let round = between_walls(10.0, 10.0, falls);
+    for top in [Top::Level, Top::Falls] {
+        let round = between_walls(10.0, 10.0, top);
         for by in [0.0, 1e-7] {
             let body = with_row_moved(&round, 10.0, by);
             let before = volume_of(&body);
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 for promotes in [false, true] {
-                    let name = format!("{falls} {by} {proofs:?} {promotes}");
+                    let name = format!("{top:?} {by} {proofs:?} {promotes}");
                     let ask = BlendAsk {
                         edges: vec![upright(&body)],
                         size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
@@ -318,7 +381,7 @@ fn a_net_wall_a_little_off_its_cylinder_leaves_the_other_foot_where_it_was_asked
                         feet.iter().all(|s| (s - 1.0).abs() < 1e-9),
                         "{name}: {feet:?}"
                     );
-                    let (took, want) = (before - volume_of(&done), taken(10.0, 10.0, falls, 1.0));
+                    let (took, want) = (before - volume_of(&done), taken(10.0, 10.0, top, 1.0));
                     let near = if by > 0.0 { 5e-6 } else { 1e-9 };
                     assert!(
                         (took - want).abs() < near,
@@ -340,7 +403,7 @@ fn a_net_wall_a_little_off_its_cylinder_leaves_the_other_foot_where_it_was_asked
 /// for one, and the foot asked at 1 along the bulging wall stood at 0.999958: refused by name.
 #[test]
 fn an_angle_beside_a_net_a_little_off_its_cylinder_is_refused() {
-    let round = between_walls(10.0, 10.0, false);
+    let round = between_walls(10.0, 10.0, Top::Level);
     for by in [0.0, 1e-7] {
         let body = with_row_moved(&round, 10.0, by);
         let [along, _] = walls(&body, 10.0);
@@ -376,10 +439,13 @@ fn an_angle_beside_a_net_a_little_off_its_cylinder_is_refused() {
 
 /// `body` moved along its upright edge by `up`.
 fn lifted(body: &Brep, up: f64) -> Brep {
+    placed(body, &Affine::translation(Vec3::new(0.0, 0.0, up)))
+}
+
+fn placed(body: &Brep, by: &Affine) -> Brep {
     let doc = Document::default();
     let mut draft = body.edit();
-    let by = Affine::translation(Vec3::new(0.0, 0.0, up));
-    draft.transform(&by, &doc).unwrap();
+    draft.transform(by, &doc).unwrap();
     draft.finish(&doc).unwrap().0
 }
 
@@ -445,7 +511,7 @@ fn hollow_feet(body: &Brep, done: &Brep, hollow: f64) -> Vec<f64> {
 /// is solved on the net, at the origin and up its edge, where the coordinates are 1e3 and 1e6.
 #[test]
 fn a_net_wall_off_its_cylinder_is_held_wherever_it_stands_and_however_it_runs() {
-    let round = between_walls(10.0, 10.0, false);
+    let round = between_walls(10.0, 10.0, Top::Level);
     let bodies = [
         ("round", round.clone()),
         ("moved row", with_row_moved(&round, 10.0, 1e-7)),
