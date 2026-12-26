@@ -170858,3 +170858,17 @@ of 2, 26.096 taken in place of 11.437).
 - On a rim cut near the corner the flat first was still refused (`EndsPassed`), and the end first built. The sweep takes two faces that both cut in the order picked. The end of a notch goes before the wall whose corner it stands at now (`turns`), whatever the picks, as an adding and a cutting face have an order already.
 - Still refused in both orders: the two moved outward together, the end in and the flat out, and the end in by 0.2 with the flat in by 0.4. The end out and the flat in is built.
 - Tests: scx-offset `direct/blend_end.rs`, one. sampled: none. retries: none. slow-downs: none.
+
+## PF9553 as built (12-26): a wide cut and a fill at one corner, asked in two asks
+
+- An L with arms 10 thick, the inside upright filled and the top edge beside it cut, both by chamfers, in one blend. In one ask the corner is the fill's with the cut through it at every size. In two asks it was
+  that below 10, and from 10 on the cut was made first on its own: the fill was refused (`Empty` at 10, `PassesOverEndFace` above), or, where the cut left it a face to end on, ended on the cut.
+- Cause: `overflow_first` blends the asks whose chain is as wide as its face first and the rest on what they leave. With one ask there is nothing to put first.
+- Cure, `mixed_chamfers`: two chamfers that meet at a corner of both bends stay in one pass, as two rounds mitred at a corner do (`mitred_asks`). An ask apart from the corner is made as before.
+- **Bodies that change.** A fill narrower than the cut, the cut 10 or more: fill 3 and cut 11 gave 8836 and now give 9286.666667. At a cut of 9 and less the corner always was the fill's with the cut through it, so
+  the old body broke off at the arm's width. The new one is what the default asks for (`MixedChamfers::FillFirst`), and what the pin gives when the fill is made first in a call of its own.
+- Volumes: 20 f^2 / 2 for the fill, less the integral of (c - t)(20 - f - t) for t from 0 to the least of c, 10 and 20 - f.
+- Two calls stay two calls: the cut made first and the fill in a later one is another body, or refused where the cut took the fill's end.
+- **Rounds are left alone.** They have the same break at 10 the other way round: one ask of both is refused there (`NotStrip`), two asks build with the cut first (9785.398163). Kept, they would be lost.
+- pin (0b976da3bc): in one call the flat corner, to 10.00001 with equal sizes; from 10.01 on refused, naming 9.99. In two calls, the fill first: 3 and 11 give 9286.666667.
+- Tests: scx-blend `mixed_two_asks.rs`. sampled: none. retries: none. slow-downs: none.
