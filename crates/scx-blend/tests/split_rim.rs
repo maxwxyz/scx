@@ -12,9 +12,12 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, PlanError, SetBack, Size,
+    blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, VertexId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_local::split_edge;
@@ -331,4 +334,195 @@ fn a_split_boss_rim_beside_another_rim_builds_as_the_whole_one_does() {
             "{d} {law:?}: {made:?}, not {want}"
         );
     }
+}
+
+/// The part `what` of [`parts`].
+fn part(what: &str) -> Brep {
+    parts().into_iter().find(|p| p.0 == what).unwrap().1
+}
+
+fn rounds(edges: &[EdgeId], r: f64) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }
+}
+
+/// What the rounds `asks` take of `b` with a setback of 1 at each of `at`, edges kept, and the setbacks
+/// said not to be honoured: each by its pick and why.
+fn set_back(
+    b: &Brep,
+    asks: &[BlendAsk],
+    at: &[(EdgeId, Option<VertexId>)],
+) -> Result<(f64, Vec<(Entity, NotHonoured)>), InsertError> {
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::KeepEdges,
+        setbacks: at
+            .iter()
+            .map(|&(edge, vertex)| SetBack {
+                edge,
+                vertex,
+                distance: mm(1.0),
+            })
+            .collect(),
+        ..BlendOptions::default()
+    };
+    let made = with_cx(|cx| blend_with(b, asks, &opts, cx))?;
+    let out = &made.done.body;
+    let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
+    assert!(report.is_clean() && report.class == Class::Solid, "{at:?}");
+    let said = made
+        .done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::PickNotHonoured { why }
+                if !matches!(why, NotHonoured::DistanceStopsAtEdge { .. }) =>
+            {
+                Some((w.entity, why))
+            }
+            _ => None,
+        });
+    Ok((vol(b) - vol(out), said.collect()))
+}
+
+/// Half a ledge, its rim whole and in two pieces, with each piece's outer end and the vertex
+/// between them.
+fn half_in_two() -> (Brep, EdgeId, Brep, [(EdgeId, VertexId); 2], VertexId) {
+    let whole = part("half");
+    let b = split(&whole, 20.0, 0.0, 2);
+    let (one, two) = (rims(&whole, &[(20.0, 0.0)]), rims(&b, &[(20.0, 0.0)]));
+    let ends = |e: EdgeId| b.edge(e).unwrap().ends();
+    let [x, y] = two[..] else { panic!("{two:?}") };
+    let between = ends(x).into_iter().find(|v| ends(y).contains(v)).unwrap();
+    let outer = [x, y].map(|e| (e, ends(e).into_iter().find(|&v| v != between).unwrap()));
+    (whole, one[0], b, outer, between)
+}
+
+/// A setback at an outer end of a rim in two pieces is the whole rim's there, whichever piece goes
+/// into the other: the round only ends there, which is said of the piece it was asked on. Both ends
+/// at once too.
+#[test]
+fn a_setback_at_an_end_of_a_rim_in_pieces_is_the_whole_rims() {
+    let (whole, rim, b, outer, _) = half_in_two();
+    let picks = outer.map(|(e, _)| e);
+    let end = |e: EdgeId, vertex| (Entity::Edge(e), NotHonoured::SetbackAtRoundEnd { vertex });
+    let (plain, _) = set_back(&whole, &[rounds(&[rim], 4.0)], &[]).unwrap();
+    for at in [&outer[..1], &outer[1..], &outer[..]] {
+        let on_whole: Vec<_> = at.iter().map(|&(_, v)| (rim, Some(v))).collect();
+        let (one, mut said) = set_back(&whole, &[rounds(&[rim], 4.0)], &on_whole).unwrap();
+        said.sort();
+        let mut want: Vec<_> = at.iter().map(|&(_, v)| end(rim, v)).collect();
+        want.sort();
+        assert_eq!(said, want);
+        let on_pieces: Vec<_> = at.iter().map(|&(e, v)| (e, Some(v))).collect();
+        for order in [picks, [picks[1], picks[0]]] {
+            let (many, mut said) = set_back(&b, &[rounds(&order, 4.0)], &on_pieces)
+                .unwrap_or_else(|e| panic!("{on_pieces:?}: {e:?}"));
+            assert!(
+                (one - plain).abs() < 1e-9 && (many - one).abs() < 1e-7,
+                "{many} {one}"
+            );
+            said.sort();
+            let mut want: Vec<_> = at.iter().map(|&(e, v)| end(e, v)).collect();
+            want.sort();
+            assert_eq!(said, want);
+        }
+    }
+}
+
+/// A setback that names the vertex between two pieces, or a piece and no vertex, or a vertex that is
+/// not its piece's, is about the pieces: they stay, and it is said of the pick it was asked on. Two arcs
+/// are then rounded past the foot, which is said of each.
+#[test]
+fn a_setback_between_two_pieces_keeps_them_apart() {
+    let (_, _, b, outer, between) = half_in_two();
+    let [(x, vx), (y, vy)] = outer;
+    let asks = [rounds(&[x, y], 4.0)];
+    let on = Entity::Edge;
+    let round_end = |vertex| NotHonoured::SetbackAtRoundEnd { vertex };
+    let join = NotHonoured::SetbackAtJoin { vertex: between };
+    for (at, want) in [
+        (vec![(x, Some(between))], vec![(on(x), join)]),
+        (vec![(y, Some(between))], vec![(on(y), join)]),
+        (
+            vec![(x, None), (y, None)],
+            vec![
+                (on(x), round_end(vx)),
+                (on(x), join),
+                (on(y), round_end(vy)),
+                (on(y), join),
+            ],
+        ),
+        (
+            vec![(x, Some(vy))],
+            vec![(on(x), NotHonoured::SetbackOffItsEdge { vertex: vy })],
+        ),
+    ] {
+        let (_, mut said) = set_back(&b, &asks, &at).unwrap_or_else(|e| panic!("{at:?}: {e:?}"));
+        said.sort();
+        let mut want = want;
+        want.extend([x, y].map(|e| (on(e), NotHonoured::EdgeRolledPast)));
+        want.sort();
+        assert_eq!(said, want, "{at:?}");
+    }
+}
+
+/// Pieces asked at two sizes are two rounds: neither goes into the other, and a setback at the outer
+/// end of either changes nothing of what is built or refused.
+#[test]
+fn pieces_of_two_sizes_keep_their_setbacks() {
+    let (_, _, b, outer, _) = half_in_two();
+    let asks = [rounds(&[outer[0].0], 4.0), rounds(&[outer[1].0], 3.5)];
+    let plain = set_back(&b, &asks, &[]);
+    for (e, v) in outer {
+        let made = set_back(&b, &asks, &[(e, Some(v))]);
+        match (&made, &plain) {
+            (Ok((a, said)), Ok((b, _))) => {
+                assert!((a - b).abs() < 1e-9);
+                assert_eq!(
+                    said[..],
+                    [(
+                        Entity::Edge(e),
+                        NotHonoured::SetbackAtRoundEnd { vertex: v }
+                    )]
+                );
+            }
+            (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
+            _ => panic!("{made:?}, without {plain:?}"),
+        }
+    }
+}
+
+/// The read of the far edges is the operation's work: where the budget (one of fewer units than the
+/// read takes) or a stop ends in it, that is what is said, with the operation's own limit, and
+/// what it spent is counted.
+#[test]
+fn a_budget_or_a_stop_in_the_read_of_the_pieces_is_the_operations() {
+    let b = split(&part("walls"), 20.0, 0.0, 2);
+    let asks = [rounds(&rims(&b, &[(20.0, 0.0)]), 4.0)];
+    let doc = Document::default();
+    for limit in [0, 1, 2] {
+        let mut own = PlainCx::with_budget(limit);
+        let made = blend_with(&b, &asks, &BlendOptions::default(), &mut own.cx(&doc));
+        let Err(InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x))) = made
+        else {
+            panic!("{limit}: {made:?}");
+        };
+        assert_eq!(x.limit, limit);
+        assert!(own.charged() > limit, "{limit}: {}", own.charged());
+    }
+    let (stop, settings, mut scratch) = (Stop::new(), Settings::new(), Scratch::new());
+    stop.set();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = blend_with(&b, &asks, &BlendOptions::default(), &mut cx);
+    assert!(
+        matches!(
+            made,
+            Err(InsertError::Stopped | InsertError::Plan(PlanError::Stopped))
+        ),
+        "{made:?}"
+    );
 }

@@ -60,7 +60,8 @@
 //! other rolls past the same in its pieces, and a whole arc that runs on into straight sides may be
 //! refused, or come out unsound, where its pieces build. A chamfer keeps no outer edge, so its
 //! pieces stay there. A vertex that a setback, a corner's style or a turn's rule names is the
-//! caller's, and stays. Elsewhere the body is left to the rules above.
+//! caller's, and stays; a setback on a piece at its other end goes on with the edge the piece goes
+//! into. Elsewhere the body is left to the rules above.
 //!
 //! **Beside the seam steps** ([`crate::seam_pieces`]). This one takes out edges between two
 //! faces on one surface, and runs first. The other two turn the own seam of a closed face,
@@ -70,8 +71,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Proofs};
-use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::op::{Cx, NotHonoured, Proofs, Warning, WarningKind};
+use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
@@ -85,7 +86,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 
-use crate::corner::{BlendOptions, EdgeTurn};
+use crate::corner::{BlendOptions, EdgeTurn, SetBack};
 use crate::plan::BlendAsk;
 use crate::{Chamfer, InsertError, Size};
 
@@ -107,6 +108,52 @@ pub(crate) struct Clean {
     pub turns: Vec<EdgeTurn>,
     /// Whether the asks are of one size and section, or no edge went into another.
     one_size: bool,
+    /// The joins made, in order: the edge left and the one that went into it.
+    joins: Vec<(EdgeId, EdgeId)>,
+}
+
+impl Clean {
+    /// The edge of [`Clean::body`] that `e` is part of.
+    fn now(&self, e: EdgeId) -> EdgeId {
+        self.joins
+            .iter()
+            .fold(e, |e, &(left, gone)| if e == gone { left } else { e })
+    }
+
+    /// `asked` on [`Clean::body`], each on the edge its own is part of now. Its vertex is an end of
+    /// that edge too: a piece goes at no vertex a setback on it names ([`at_far_edges`]).
+    pub(crate) fn setbacks(&self, asked: &[SetBack]) -> Vec<SetBack> {
+        asked
+            .iter()
+            .map(|&s| SetBack {
+                edge: self.now(s.edge),
+                ..s
+            })
+            .collect()
+    }
+
+    /// Names in `warnings` each of the setbacks `asked` that is not honoured by the edge it was asked
+    /// on, where that went into another.
+    pub(crate) fn name_setbacks(&self, asked: &[SetBack], warnings: &mut [Warning]) {
+        for s in asked {
+            let (now, Some(at)) = (Entity::Edge(self.now(s.edge)), s.vertex) else {
+                continue;
+            };
+            for w in warnings.iter_mut().filter(|w| w.entity == now) {
+                if let WarningKind::PickNotHonoured {
+                    why:
+                        NotHonoured::SetbackAtRoundEnd { vertex }
+                        | NotHonoured::SetbackAtJoin { vertex }
+                        | NotHonoured::SetbackAtBridge { vertex }
+                        | NotHonoured::SetbackAtSweptTurn { vertex },
+                } = w.kind
+                    && vertex == at
+                {
+                    w.entity = Entity::Edge(s.edge);
+                }
+            }
+        }
+    }
 }
 
 /// The relative rounding within which two analytic records of one surface agree (64 ulps
@@ -203,20 +250,30 @@ pub(crate) fn at_far_edges(
             }
         }
     }
-    let named = |v: VertexId, e: EdgeId| {
+    // a setback on a pick at its other end goes on with the edge the pick goes into
+    // ([`Clean::setbacks`]); any other at an edge here holds the vertex
+    let goes_on = |s: &SetBack, v: VertexId| {
+        let Some(edge) = body.edge(s.edge) else {
+            return true;
+        };
+        let on = edge.ends();
+        !on.contains(&v)
+            || s.vertex.is_some_and(|w| w != v && on.contains(&w))
+                && asks.iter().any(|a| a.edges.contains(&s.edge))
+    };
+    let named = |v: VertexId| {
         opts.corner_at.iter().any(|c| c.vertex == v)
             || opts.edge_turns.iter().any(|t| t.vertex == Some(v))
             || opts
                 .setbacks
                 .iter()
-                .any(|s| s.vertex == Some(v) || s.vertex.is_none() && s.edge == e)
+                .any(|s| s.vertex == Some(v) || !goes_on(s, v))
     };
     ends.retain(|&v, at| {
         matches!(at.as_slice(), &[(e, i), (o, j)] if e != o
             && matches!((asks.get(i), asks.get(j)), (Some(a), Some(b))
                 if a.size == b.size && a.section == b.section)
-            && !named(v, e)
-            && !named(v, o)
+            && !named(v)
             && crate::outline::one_curve(body, e, o))
     });
     let mut at: BTreeSet<VertexId> = BTreeSet::new();
@@ -742,6 +799,7 @@ fn joined(
 ) -> Option<Clean> {
     let none = BTreeSet::new();
     let mut gone: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut joins = Vec::new();
     let mut turns = turns.to_vec();
     let held = if hold {
         circles_held(&draft, at)
@@ -771,6 +829,7 @@ fn joined(
             .or_else(|_| draft.join_curves_at(v, cx.doc))
         {
             gone.insert(j.absorbed);
+            joins.push((j.survivor, j.absorbed));
             let end = |e: EdgeId| {
                 pair.iter()
                     .flatten()
@@ -817,6 +876,7 @@ fn joined(
         places,
         turns,
         one_size,
+        joins,
     })
 }
 

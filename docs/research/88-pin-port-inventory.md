@@ -167195,6 +167195,7 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - Which edge is kept was decided by the number of edges asked (`insert::ordinary`), and each piece was then an open arc with no end face. `own_splits::at_far_edges` now runs before anything counts them: where two picks of one size and
   section meet at a vertex with nothing else of the solid there, and one of them comes to a far edge of a face beside it or passes it (`outline::reaches_far_edge`), the pieces are joined, with the splits of one surface that end there. The
   blend is made on that body and its changes are composed with the join's. A vertex a setback, a corner's style or a turn's rule names stays.
+  A setback at a piece's other end goes on with the edge the piece goes into and is still said of the pick; one that names a piece and no vertex keeps that piece apart.
 - Joined only where it decides something: a run that closes on itself, under either option, and an open one where edges are to be kept and it ends as one that keeps them does (`outline::ends_as_one_kept`). A chamfer keeps no outer edge, so
   its pieces stay there. Joined everywhere, right bodies were lost: a whole arc that runs on into straight sides is refused in Sample when chamfered past the foot, and has a finding at Full when the blend just comes to it, where its pieces
   build; and a plate's rim as nets with promotion off is refused whole and builds in pieces.
@@ -167206,5 +167207,6 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   its side keeps the pieces it had.
 - One piece picked alone is read as before: it is an open arc.
 - On nets, a blend that stays inside its side is still fitted piece by piece: the same body to 6e-5 of what it takes, not to the last digit.
+- Budget: the read of the far edges is on the operation's allowance, spent or refused. The proofs that a split's two faces are one surface keep budgets of their own, as in the other joins.
 - sampled: none new. retries: none. slow-downs: `foot_beside` for each pick at a vertex where two meet, up to the first that comes to a far edge, and there one edit of the body; not measured.
 - Tests: scx-blend `split_rim`.

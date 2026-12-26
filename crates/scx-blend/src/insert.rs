@@ -2717,18 +2717,22 @@ pub(crate) fn blend_unplaced(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a line or circle picked in pieces, past a face's far edge: one edge, before anything counts
-    // the picks (rows PF9244, PF9245). On one allowance with the blend
+    // the picks (rows PF9244, PF9245). The read of the far edges is on one allowance with the blend;
+    // the proofs that a split's two faces are one surface have their own, as in the other joins
     let mut left = cx.budget();
-    let whole = crate::own_splits::at_far_edges(body, asks, opts, &mut left, cx)?;
+    let whole = crate::own_splits::at_far_edges(body, asks, opts, &mut left, cx);
     let read = left.used();
     cx.scratch.note_charged(read);
+    let whole = whole?;
     let mut made = match whole {
         Some(clean) => cx.metered(&mut left, |cx| {
-            let opts = BlendOptions {
+            let on_it = BlendOptions {
                 edge_turns: clean.turns.clone(),
+                setbacks: clean.setbacks(&opts.setbacks),
                 ..opts.clone()
             };
-            let made = blend_run_whole(&clean.body, &clean.asks, &opts, cx)?;
+            let mut made = blend_run_whole(&clean.body, &clean.asks, &on_it, cx)?;
+            clean.name_setbacks(&opts.setbacks, &mut made.done.report.warnings);
             Ok(on_given(made, clean))
         }),
         None if read == 0 => return blend_run_whole(body, asks, opts, cx),
