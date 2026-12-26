@@ -265,12 +265,15 @@ fn a_patch_over_a_slot_in_a_hollow_top_closes_it() {
     }
 }
 
-/// The same on the solid's NURBS form.
+/// The same on the solid's NURBS form, a long slot askew with cornered ends and a short one with
+/// ends wider than it too.
 #[test]
 fn a_patch_over_a_nurbs_slot_closes_it() {
     for phi in [0.0, 90.0] {
         closes(slot(SLOTS[0], phi, 0.0), true, Proofs::Prove);
     }
+    closes(slot([2.0, 15.0, 40.0], 30.0, 20.0), true, Proofs::Prove);
+    closes(slot([3.0, 0.3, 20.5], 90.0, -20.0), true, Proofs::Prove);
 }
 
 /// The rule holds for a slot of any length, askew too: a near circle and a long one.

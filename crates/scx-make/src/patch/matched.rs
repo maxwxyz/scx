@@ -365,6 +365,10 @@ pub fn stands_as_height_field(
 /// Stations per side in [`fill_matched`]'s first round, fitted (and as many checked).
 const FIRST_PER_SIDE: usize = 16;
 
+/// How many equal steps [`fill_matched`]'s first round takes along a side: its fitted stations
+/// and its checked ones between them.
+pub const FIRST_SIDE_STATIONS: usize = 2 * FIRST_PER_SIDE;
+
 /// [`PatchRefusal::Count`] for no side or more than the loop's stations allow.
 fn count_sides(sides: usize) -> Result<(), PatchError> {
     if sides == 0 || sides.saturating_mul(FIRST_PER_SIDE) > MAX_LOOP_POINTS / 2 {
