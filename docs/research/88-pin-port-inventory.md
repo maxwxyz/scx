@@ -166102,3 +166102,13 @@ length the check tells two sides apart by and the net's own distance off its sur
 the axis of the net's corners on the face. It is no least length: the gap shrinks with the distance from the axis, toward a cone's
 narrow end below that length.
 solidcore refuses both edits on the bar turned to nets (`ReachUncertified`).
+
+## PF9495 as built (2026-12-26)
+
+A block on a log of radius 20, every face a net: Offset Face of the end by +2 or of the side by -2 or -4 gave the right
+volume and a body the Full check named `SidesOverlap`. The kept net, 304.48 degrees on the face, had been run on to
+360.00004 degrees. PF9376's angle cures it (359.9998), with no change of its own; PF9495 adds the tests. The narrow end of
+a cone's net, where the sides come nearer than the check's length, is not named by it: only a run along both sides is,
+over 1,152 nets with the parameters either way round and with a knot line near that end (472 were named before).
+Of 3,538 moves beside logs, cones, a ring and a ball on nets, 372 unclean bodies are clean, no right one is lost and 428
+stay refused. solidcore builds the log's 24 offsets right, on solids and on nets.

@@ -3286,3 +3286,59 @@ fn a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease() {
         "{to:?}"
     );
 }
+
+/// Row PF9495: the two sides of a cone's net run on round its axis do not run together
+/// where they are nearest, at its narrow end: by its health check, with the parameters either
+/// way round and with a knot line across the net near that end.
+#[test]
+fn a_cone_s_net_run_on_stays_apart_at_its_narrow_end() {
+    use scx_surface::{Flaw, nurbs_health};
+    let mut overlapping = Vec::new();
+    for degrees in [10.0_f64, 45.0, 80.0] {
+        let cone = Cone::new(frame(), mm(0.0), degrees.to_radians(), Sense::Forward).unwrap();
+        let known = Surface::Cone(cone);
+        let turn = known.domain().u.period().unwrap();
+        for open in [286.0, 340.0, 358.0] {
+            for (near, far) in [(2.5, 6.0), (2.0, 20.0), (1.0, 50.0), (0.1, 50.0)] {
+                for split in [None, Some(0.003), Some(0.03), Some(0.3)] {
+                    for swapped in [false, true] {
+                        for within in [1e-6, 1e-5] {
+                            let fb = boxed(0.0, near, turn * open / 360.0, far);
+                            let mut n = cone.to_nurbs(&fb).unwrap();
+                            if let Some(part) = split {
+                                let v = n.domain().y_interval();
+                                let at = v.min() + part * v.length();
+                                n = n.insert_knot(ParamAxis::V, at, 1).unwrap();
+                            }
+                            if swapped {
+                                n = n.swapped();
+                            }
+                            let (fb, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+                            let within = Accuracy::new(mm(within)).unwrap();
+                            for margin in [0.5 * near, 0.2 * far] {
+                                let (grown, _) =
+                                    extend_short_of_itself(&s, fb, margin, &known, within);
+                                let Surface::Nurbs(g) = &grown else {
+                                    panic!("no net");
+                                };
+                                let flaws = nurbs_health(g).flaws;
+                                if flaws.iter().any(|f| matches!(f, Flaw::SidesOverlap { .. })) {
+                                    overlapping.push(format!(
+                                        "cone {degrees} open {open} {near}..{far} split {split:?} \
+                                         swapped {swapped} within {within:?} margin {margin}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        overlapping.is_empty(),
+        "{} {:#?}",
+        overlapping.len(),
+        overlapping.first()
+    );
+}
