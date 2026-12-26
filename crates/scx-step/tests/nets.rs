@@ -334,8 +334,8 @@ fn a_net_over_a_limit_does_not_end_the_others() {
     assert_eq!(left, [(900_100, Limit::Records)]);
 }
 
-/// What many nets share counts for each of them, its records and its references: the work ends at
-/// the limit and not at the product of the two.
+/// What many nets share counts for each of them, its records and its values: the work ends at the
+/// limit and not at the product of the two.
 #[test]
 fn what_many_nets_share_counts_each_time() {
     let given = |shared: &str| {
@@ -356,25 +356,17 @@ fn what_many_nets_share_counts_each_time() {
         assert!(nets.left_out.iter().all(|l| l.over == Limit::Records));
         nets.nets.len()
     };
-    // A chain of 5000 records, and one record that names a face 100,000 times.
-    let chain: String = (1..5000)
-        .map(|i| {
-            format!(
-                "#{}=SHAPE_ASPECT('','',#{},.T.);\n",
-                900_000 + i,
-                900_001 + i
-            )
-        })
-        .collect();
-    assert_eq!(
-        given(&format!("{chain}#905000=PERSON('',$,$,$,$,$);\n")),
-        199
-    );
-    let faces = vec!["@face"; 100_000].join(",");
-    assert_eq!(
-        given(&format!("#900001=PERSON('',$,$,({faces}),$,$);\n")),
-        79
-    );
+    // A chain of 5000 records, and one record that has 100,000 references or as many values that
+    // refer to nothing.
+    let aspect = |i| format!("#{}=SHAPE_ASPECT('','',#{},.T.);\n", i, i + 1);
+    let chain: String = (900_001..905_000).map(aspect).collect();
+    let end = "#905000=PERSON('',$,$,$,$,$);\n";
+    assert_eq!(given(&format!("{chain}{end}")), 199);
+    for value in ["@face", "$"] {
+        let values = vec![value; 100_000].join(",");
+        let person = format!("#900001=PERSON('',$,$,({values}),$,$);\n");
+        assert_eq!(given(&person), 160);
+    }
 }
 
 /// The table of scx#561: a file that scx wrote has no nets.
