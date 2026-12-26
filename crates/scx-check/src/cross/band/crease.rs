@@ -866,9 +866,7 @@ fn held(
         let length = |x: [Ivl; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt().hi;
         let jd = along(du, dv);
         let climb = height(jd);
-        let climb = known.map_or(climb, |k| {
-            Ivl::new(climb.lo.max(k.lo), climb.hi.min(k.hi))
-        });
+        let climb = known.map_or(climb, |k| Ivl::new(climb.lo.max(k.lo), climb.hi.min(k.hi)));
         let g = climb.mig();
         if g.is_nan() || g <= 0.0 || !climb.is_finite() {
             return None;

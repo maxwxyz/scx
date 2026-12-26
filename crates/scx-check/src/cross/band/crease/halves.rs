@@ -355,8 +355,18 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         let (lo, hi) = (room.lo.max(by.lo), room.hi.min(by.hi));
         Ivl::from(if lo > hi { 0.0 } else { lo.abs().max(hi.abs()) })
     };
-    let decided =
-        |known| held(surface, c, cell, (ta, tb), (n, known), (d, past), rise, allowed);
+    let decided = |known| {
+        held(
+            surface,
+            c,
+            cell,
+            (ta, tb),
+            (n, known),
+            (d, past),
+            rise,
+            allowed,
+        )
+    };
     // perf: the heights' own form only where the jet's axis by axis leaves the cell undecided
     decided(None) || climb_of(surface, cell, p, n, across_u).is_some_and(|k| decided(Some(k)))
 }
