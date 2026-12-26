@@ -777,7 +777,7 @@ impl Asked {
 }
 
 /// Whether `sides`, of an ask of the gap `first` asks for first, are named the other way round.
-fn turned(sides: &[Vec<FaceId>; 2], asks: &[BetweenAsk], first: usize) -> bool {
+pub(super) fn turned(sides: &[Vec<FaceId>; 2], asks: &[BetweenAsk], first: usize) -> bool {
     let [a, _] = sides;
     // the two sides of a gap share no face
     asks.get(first)
@@ -785,7 +785,7 @@ fn turned(sides: &[Vec<FaceId>; 2], asks: &[BetweenAsk], first: usize) -> bool {
 }
 
 /// `blend` with its supports the other way round.
-fn swapped(blend: &Blend) -> Option<Blend> {
+pub(super) fn swapped(blend: &Blend) -> Option<Blend> {
     let [a, b] = blend.supports().clone();
     let (spine, size) = (blend.spine().clone(), blend.size().clone());
     Blend::new([b, a], spine, size, blend.section()).ok()
