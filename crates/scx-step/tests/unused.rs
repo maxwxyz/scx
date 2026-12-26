@@ -1037,7 +1037,7 @@ fn what_a_user_has_a_word_for_is_given_under_it() {
         ),
         ("ASSEMBLY_JOINT('','',#8,.T.)", "joints and bonds"),
         (
-            "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('','','',#7,#7,$,$)",
+            "PROMISSORY_USAGE_OCCURRENCE('','','',#7,#7,$)",
             "other uses of parts",
         ),
         (

@@ -195,7 +195,7 @@ impl Bringing {
 /// Whether each definition brings a body, in its main shape (`main`) or by what it places.
 fn definitions(ps: &ProductStructure, main: &[Kinds<bool>]) -> Vec<Kinds<bool>> {
     let mut parents: Vec<Vec<usize>> = vec![Vec::new(); ps.definitions.len()];
-    for o in &ps.occurrences {
+    for o in ps.occurrences.iter().filter(|o| o.is_placement()) {
         if let Some(parents) = parents.get_mut(o.child) {
             parents.push(o.parent);
         }
@@ -311,11 +311,15 @@ pub(crate) fn uses<'a>(
     short.into_iter().filter_map(lacking).filter(some).collect()
 }
 
-/// The uses in each definition that `keep` is true of, in order.
+/// The uses in each definition that `keep` is true of, in order. A higher usage is none of them: it
+/// names a placement that others make ([`Occurrence::is_placement`]), and has no node.
 fn within(ps: &ProductStructure, keep: impl Fn(&Occurrence) -> bool) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); ps.definitions.len()];
     for (at, o) in ps.occurrences.iter().enumerate() {
-        if let Some(uses) = out.get_mut(o.parent).filter(|_| keep(o)) {
+        if let Some(uses) = out
+            .get_mut(o.parent)
+            .filter(|_| o.is_placement() && keep(o))
+        {
             uses.push(at);
         }
     }

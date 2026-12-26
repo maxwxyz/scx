@@ -279,10 +279,14 @@ fn every_occurrence_the_product_reader_takes_is_one() {
     for (kind, rest) in [
         ("NEXT_ASSEMBLY_USAGE_OCCURRENCE", ""),
         ("ASSEMBLY_COMPONENT_USAGE", ""),
-        ("SPECIFIED_HIGHER_USAGE_OCCURRENCE", ",#9,#9"),
+        ("QUANTIFIED_ASSEMBLY_COMPONENT_USAGE", ",#55"),
+        ("SPECIFIED_HIGHER_USAGE_OCCURRENCE", ",#53,#54"),
     ] {
         let ex = exchange(&format!(
             "{PART}#50={kind}('2','2','',#8,#4,$ {rest});#51=PRODUCT_DEFINITION_SHAPE('','',#50);\
+             #52=PRODUCT_DEFINITION('','',#5,#6);#55=MEASURE_WITH_UNIT(COUNT_MEASURE(2.),#97);\
+             #53=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','3','',#8,#52,$);\
+             #54=NEXT_ASSEMBLY_USAGE_OCCURRENCE('4','4','',#52,#4,$);\
              #100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#50)));\
              #101=V5_UUID_ATTRIBUTE('{B}',UUID_SET_ITEM((#51)));"
         ));

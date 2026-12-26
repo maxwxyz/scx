@@ -680,16 +680,20 @@ pub(crate) fn read_with(
         &alternatives,
     )?;
     let uncounted = tree.old_places == products::OldPlaces::Unknown;
-    if without.is_some() || !alternatives.is_empty() || uncounted {
+    let once = products::once_read(ex, &whole);
+    if without.is_some() || !alternatives.is_empty() || uncounted || once.is_some() {
         // perf: a second walk of the bodies, for a file with layers or alternatives, with so many
         // meshes that the first ended at its limit of items looked at, or with an item listed twice
-        // in one representation.
+        // in one representation, or with a usage that was once read otherwise.
         // A body is read in one representation, wherever it is placed. Only the bodies' places are
         // asked for here.
-        let was = products::old_tree(ex, &whole, &lengths, read_by(true))?;
-        products::number_as(&mut tree, was, &lengths, |asked| {
-            shapes::of_alternatives(products, &related, &alternatives, asked)
-        });
+        let none = BTreeSet::new();
+        let once = once.as_ref();
+        let (then, not_read) = once.map_or((&whole, &none), |(then, not)| (then, not));
+        let was = products::old_tree(ex, then, &lengths, read_by(true))?;
+        let alternatives =
+            |asked: &_| shapes::of_alternatives(products, &related, &alternatives, asked);
+        products::number_as(&mut tree, was, &lengths, alternatives, not_read);
     }
     if let Some(without) = &without {
         warnings.push(without.warning.clone());

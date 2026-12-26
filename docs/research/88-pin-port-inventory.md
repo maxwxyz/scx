@@ -167651,7 +167651,7 @@ Not a port: scx's own, by maxwxyz, on PF8559.
 - **A record that only says something about others holds only records of its own group**: whole groups (`POINTERS`), and single kinds of the groups that do hold their content (`ABOUT`, ours). Without `ABOUT` an effectivity or a change that names a free curve or a requirement hid it, which main reports.
 - **Ours, content that was still silent:** an identifier given to anything but documents (`APPLIED_IDENTIFICATION_ASSIGNMENT`, `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT`, `SAME_AS_EXTERNAL_ITEM_ASSIGNMENT`: a customer's part number stands in the link itself), a date without a time (`APPLIED_DATE_ASSIGNMENT`),
   a `CHARACTERIZED_LOCATION_OBJECT`, and a `HYBRID_BREP_SHAPE_REPRESENTATION` with its assignments, whose other surfaces nothing reads and which main names.
-- `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it (PF9412 moves it to `KNOWN`).
+- `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it: PF9412 (below) does, and it is in `KNOWN`.
 - **Open gaps (#561, #427): a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts and a property without a `GENERAL_PROPERTY` are still silent.** Points and placements a shape representation lists are silent on purpose.
 - Cost: linear. 100,000 records in a chain, a ring or a star take up to about twice main's instructions for the whole read (1,727M for 829M at worst, the ring), as grouped records are walked and unknown ones were not.
 - **For the walks and the links to documents, a record many others refer to has its names read once** (`Kinds::traits`; what representations list by itself is PF9528, below): each reference to one outside the group read them again, an unknown name of any length or a record of up to 64 types (t2 1310A). `a_shared_record_is_classified_once` counts it. 100,000 records on one of 20,000 letters: 1,065M instructions, 8,385M before; 100,000 tessellated sets on it: 1,263M, 11,824M before and 11,731M on main.
@@ -167663,3 +167663,24 @@ Not a port: scx's own, by maxwxyz, on PF8559.
 - **PF9528: an item that many representations list by itself has its names read once for each kind of list** (`Kinds::place`), as construction geometry or as a free curve or surface. `an_item_of_many_lists_is_looked_at_once` counts it.
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-step` `unused` and the tests in `unused/kinds.rs`.
+
+## PF9412 as built (2026-12-26): higher usages and usages with a quantity in STEP (PR #573, #560)
+
+**A `SPECIFIED_HIGHER_USAGE_OCCURRENCE` names one placement of a part several levels down and is no node of the tree; a usage written as several types is read by its types; a quantity stays with its usage.** Before, the first put the part in once more, and the second was
+refused (`BadParam`) and its part became a root. The pin has both faults. Read of ISO 10303-44's `specified_higher_usage_occurrence`: the direct path, `WR2` to `WR5`, with `next` a `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `upper` that or another higher one; and the PDM schema usage guide 4.3, §4.1.2.1, one node with its quantity.
+Not followed: the one connecting relationship `WR4` allows between the two usages (said, in `left_out`).
+
+- `Occurrence::higher` has the two usages. One that is no path from its assembly to its part is in `left_out`, as is one that stands on such a one or on itself in a circle. Each is decided once.
+- **A broken one still places its part where nothing else brings that into the tree** (`usage::sole`): its assembly is in the tree and has the part, by what the file says. Without this a part whose own usage names a missing assembly was in no tree, and one with no other usage lost the place the
+  higher usage gives it. Never one that would take a root below itself. Linear in the usages.
+- **The place a higher usage has of its own** (a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` on it) is used where the usages on the way give none (`OwnPlaces`), else it is named (`ImportWarning::OwnPlacesNotUsed`): the two are not compared.
+  Several that name one placement, which `UR1` forbids, are named (`ImportWarning::PlacementNamedTwice`), and a place of theirs is used only where all give the same.
+- `Use::quantity`: the number, whether it counts pieces, the unit. A quantity that cannot be read has no number, and is not taken for one piece. `ImportWarning::OtherAmounts` names the usages that are not for one piece, as the tree has the part once for each.
+  A count in a unit with a factor (a dozen) is no number of pieces. Volume, area and centroid of an assembly above one are `NotChecked` (`Why::Incomplete`).
+- A laminate's layers taken out of the assembly renumber the usages a higher one names (`composite::parts`).
+- **Old body numbers** (`PlacedBody::number`, PF9229) stay: `products::once_read` gives the structure as it was read before, a higher usage one more child and the part of a usage of several types a root, and the old list is walked on that.
+  A higher usage that is left out keeps its place in that list too, and gets no node. perf: one more pass over the instances and a second walk of the bodies for a file with these records.
+- At the join with PF9411: a higher usage is no use that an assembly may lack (`complete::uses` asks `Occurrence::is_placement`), as it has no node; a broken one that places its part is one. `no_use_is_lacking_for_a_higher_usage` has the three.
+- The writer writes neither record. A file read and written again has the tree and the places, not the quantities and the names.
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-p21/tests/usages.rs`, `scx-step/tests/usages.rs`, `validation_assembly::of_a_usage_of_several_pieces_no_centre_is_compared`.

@@ -34,11 +34,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
-    Operator, ProductStructure, Transformation,
+    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Node, Occurrence,
+    OccurrenceKind, Operator, ProductStructure, Transformation, UsageQuantity, occurrence_kind,
+    occurrence_of,
 };
 use scx_p21::units::UnitsFault;
-use scx_p21::{Exchange, P21Error};
+use scx_p21::{Exchange, Instance as Record, P21Error};
 
 use crate::complete::{self, Bringing, Kinds};
 use crate::construction::{self, ConstructionItem};
@@ -108,6 +109,10 @@ pub struct Use {
     pub name: String,
     /// Its reference designator, when it has one.
     pub reference_designator: Option<String>,
+    /// How much of the part it is for, when it says so (four screws, half a kilogram of glue). It
+    /// is one [`Instance`] all the same, as the file gives it one place;
+    /// [`ImportWarning::OtherAmounts`] names those that are not for one piece.
+    pub quantity: Option<UsageQuantity>,
 }
 
 /// One use of a part: a node of the expanded assembly tree.
@@ -711,6 +716,8 @@ fn tree_within<'a>(
     let of_parts = OnceCell::new();
     let of_parts = || of_parts.get_or_init(|| bringing.main(ps, related, alternatives));
     let mut places: BTreeMap<usize, core::result::Result<Affine, Unplaced>> = BTreeMap::new();
+    let mut own_places = OwnPlaces::of(ps);
+    let mut amounts = BTreeSet::new();
     for node in &nodes {
         let definition = ps
             .definitions
@@ -737,6 +744,12 @@ fn tree_within<'a>(
             (Some((_, o)), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
+        let world = own_places.place(&walk, &instances, node, world);
+        if let Some(o) = used
+            && o.quantity.is_some_and(|q| !q.is_one())
+        {
+            amounts.insert(o.entity);
+        }
         let instance = instances.len();
         reach.again = 0;
         if is_new(node) {
@@ -763,6 +776,7 @@ fn tree_within<'a>(
                 id: o.id.clone(),
                 name: o.name.clone(),
                 reference_designator: o.reference_designator.clone(),
+                quantity: o.quantity,
             }),
             parent: node.parent,
             world,
@@ -891,6 +905,14 @@ fn tree_within<'a>(
             placed: alternatives.len(),
         });
     }
+    if !amounts.is_empty() {
+        reach.say(ImportWarning::OtherAmounts {
+            usages: amounts.into_iter().collect(),
+        });
+    }
+    for w in own_places.warnings(ps) {
+        reach.say(w);
+    }
     let (construction, curves, left_out) = if once {
         Default::default()
     } else {
@@ -963,6 +985,173 @@ fn several_units<'a>(
         })
     });
     said.collect()
+}
+
+/// The placements that higher usages ([`Occurrence::higher`]) name, and the places they give them:
+/// the map from such an instance to the assembly the usage starts in. The usages on the way say
+/// where it is; where they do not, this does.
+#[derive(Default)]
+struct OwnPlaces {
+    /// Those that name one placement, by the index here of what the upper one names, or the upper
+    /// one itself, and by the next one (indices into [`ProductStructure::occurrences`]).
+    by: BTreeMap<(Upper, usize), usize>,
+    named: Vec<Named>,
+    /// Whether any has a place.
+    any: bool,
+    /// By instance, the entries of `named` that are of it, each with the instance it starts in. No
+    /// more than the levels above it.
+    names: Vec<Vec<(usize, usize)>>,
+    /// By instance, the usage that places it and the instance it is in.
+    of_instance: Vec<Option<(usize, usize)>>,
+}
+
+/// What a higher usage has above its next one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Upper {
+    /// A usage that places its component.
+    Usage(usize),
+    /// What other higher usages name.
+    Named(usize),
+}
+
+/// The place that higher usages give what they name.
+#[derive(Clone, Copy, Default)]
+enum OwnPlace {
+    #[default]
+    NotAskedFor,
+    /// None is known, or two differ.
+    Unknown,
+    At(Affine),
+}
+
+/// One placement that higher usages name: one of them, by ISO 10303-44 (`UR1`).
+#[derive(Default)]
+struct Named {
+    /// All that name it.
+    usages: Vec<usize>,
+    /// The place they give it.
+    place: OwnPlace,
+    /// Whether that was asked for and the usages on the way had one.
+    not_used: bool,
+}
+
+impl OwnPlaces {
+    fn of(ps: &ProductStructure) -> Self {
+        let mut out = Self::default();
+        let mut entry: BTreeMap<usize, usize> = BTreeMap::new();
+        for (i, o) in ps.occurrences.iter().enumerate() {
+            // Up to one whose entry is known, or that stands on none; `read` leaves no circle.
+            let mut todo = Vec::new();
+            let mut at = Some((i, o));
+            while let Some((i, o)) = at.filter(|(i, _)| !entry.contains_key(i))
+                && let Some(h) = o.higher
+                && todo.len() <= ps.occurrences.len()
+            {
+                todo.push((i, h));
+                at = ps.occurrences.get(h.upper).map(|o| (h.upper, o));
+            }
+            while let Some((i, h)) = todo.pop() {
+                let named = entry.get(&h.upper).copied();
+                let upper = named.map_or(Upper::Usage(h.upper), Upper::Named);
+                let new = out.named.len();
+                let at = *out.by.entry((upper, h.next)).or_insert(new);
+                if at == new {
+                    out.named.push(Named::default());
+                }
+                if let Some(named) = out.named.get_mut(at) {
+                    named.usages.push(i);
+                }
+                entry.insert(i, at);
+            }
+            out.any |= o.higher.is_some() && !o.placements.is_empty();
+        }
+        out
+    }
+
+    /// Where the instance of `node`, the next after `instances`, is: `world` unless that is not
+    /// known and a higher usage says it.
+    fn place(
+        &mut self,
+        walk: &Walk<'_>,
+        instances: &[Instance],
+        node: &Node,
+        mut world: World,
+    ) -> World {
+        if !self.any {
+            return world;
+        }
+        let mut names = Vec::new();
+        if let (Some(next), Some(above)) = (node.occurrence, node.parent) {
+            let direct = self.of_instance.get(above).copied().flatten();
+            let direct = direct.map(|(usage, from)| (Upper::Usage(usage), from));
+            let up = self.names.get(above).into_iter().flatten();
+            let up = up.map(|&(named, from)| (Upper::Named(named), from));
+            for (upper, from) in direct.into_iter().chain(up) {
+                names.extend(self.by.get(&(upper, next)).map(|&n| (n, from)));
+            }
+        }
+        for &(n, from) in &names {
+            let Some(named) = self.named.get_mut(n) else {
+                continue;
+            };
+            if world.placed().is_some() {
+                named.not_used = true;
+            } else if let Some(World::Placed(from)) = instances.get(from).map(|i| i.world)
+                && let Some(local) = named.place(walk, node.definition)
+                && let Some(o) = named
+                    .usages
+                    .first()
+                    .and_then(|&o| walk.ps.occurrences.get(o))
+                && let placed @ World::Placed(_) = composed(&from, &local, o.entity)
+            {
+                world = placed;
+            }
+        }
+        self.names.push(names);
+        self.of_instance.push(node.occurrence.zip(node.parent));
+        world
+    }
+
+    /// What is to be said: the places not used, and the usages that name one placement together.
+    fn warnings(&self, ps: &ProductStructure) -> Vec<ImportWarning> {
+        let entities = |of: &dyn Fn(&Named, &Occurrence) -> bool| {
+            let mut out = Vec::new();
+            for named in &self.named {
+                let usages = named.usages.iter().filter_map(|&o| ps.occurrences.get(o));
+                out.extend(usages.filter(|o| of(named, o)).map(|o| o.entity));
+            }
+            out.sort_unstable();
+            out
+        };
+        let not_used = entities(&|named, o| named.not_used && !o.placements.is_empty());
+        let alike = entities(&|named, _| named.usages.len() > 1);
+        let not_used =
+            (!not_used.is_empty()).then_some(ImportWarning::OwnPlacesNotUsed { usages: not_used });
+        let alike =
+            (!alike.is_empty()).then_some(ImportWarning::PlacementNamedTwice { usages: alike });
+        not_used.into_iter().chain(alike).collect()
+    }
+}
+
+impl Named {
+    /// The place its usages give the instance of definition `child`: none where one of theirs cannot be
+    /// formed or two are not the same to the bit, as nothing says which is meant.
+    fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<Affine> {
+        if let OwnPlace::NotAskedFor = self.place {
+            let usages = self.usages.iter();
+            let usages = usages.filter_map(|&o| walk.ps.occurrences.get(o));
+            let mut places = usages
+                .filter(|o| !o.placements.is_empty())
+                .map(|o| walk.occurrence(o, child).ok());
+            let first = places.next().flatten();
+            let one = first.filter(|_| places.all(|p| p == first));
+            self.place = one.map_or(OwnPlace::Unknown, OwnPlace::At);
+        }
+        match self.place {
+            OwnPlace::At(place) => Some(place),
+            OwnPlace::NotAskedFor | OwnPlace::Unknown => None,
+        }
+    }
 }
 
 /// The length factor of a representation that lists meshes or mapped items, as the bits of the
@@ -1056,16 +1245,97 @@ fn same_unit(a: Unit, b: Unit) -> bool {
     }
 }
 
+/// `ps` as it was once read, and its usages (entity ids) that were not: every higher usage was one
+/// more child, one that is left out now among them, and an instance of several types was read by its
+/// first, which seldom has the parts, so its part was a root. `None` where nothing was read
+/// otherwise. It is only for the places of the bodies ([`old_tree`]): what it alone has gets no node.
+///
+/// perf: one more pass over the instances for a file with such a record.
+pub(crate) fn once_read(
+    ex: &Exchange,
+    ps: &ProductStructure,
+) -> Option<(ProductStructure, BTreeSet<u64>)> {
+    let kind = |e: &Record| {
+        let kind = occurrence_kind(e.name())?;
+        (e.name() != "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE").then_some(kind)
+    };
+    // Those of one type that are no higher ones are read, or not, as they were.
+    let otherwise = |id: u64| {
+        ex.get(id).is_some_and(|e| {
+            occurrence_of(e).is_some_and(|now| {
+                now == OccurrenceKind::SpecifiedHigherUsage || e.is_complex() || kind(e).is_none()
+            })
+        })
+    };
+    let read = ps.occurrences.iter().map(|o| o.entity);
+    if !read
+        .chain(ps.left_out.iter().filter_map(P21Error::id))
+        .any(otherwise)
+    {
+        return None;
+    }
+    let definitions = ps.definitions.iter().enumerate();
+    let definitions: BTreeMap<u64, usize> = definitions.map(|(i, d)| (d.entity, i)).collect();
+    let now: BTreeMap<u64, &Occurrence> = ps.occurrences.iter().map(|o| (o.entity, o)).collect();
+    let mut used = vec![false; ps.definitions.len()];
+    let mut occurrences = Vec::new();
+    let all = ex.in_id_order();
+    for (id, e) in all.iter() {
+        let Some(kind) = kind(e) else { continue };
+        let part = |at: usize| definitions.get(&e.params().get(at)?.as_ref_id()?).copied();
+        let (parent, child) = (part(3), part(4));
+        if let Some(used) = child.and_then(|c| used.get_mut(c)) {
+            *used = true;
+        }
+        let Some((parent, child)) = parent.zip(child) else {
+            continue;
+        };
+        occurrences.push(match now.get(&id) {
+            Some(&o) => Occurrence {
+                higher: None,
+                ..o.clone()
+            },
+            None => Occurrence {
+                entity: id,
+                kind,
+                id: String::new(),
+                name: String::new(),
+                description: String::new(),
+                parent,
+                child,
+                reference_designator: None,
+                higher: None,
+                quantity: None,
+                placements: Vec::new(),
+            },
+        });
+    }
+    let mut not_read: BTreeSet<u64> = now.into_keys().collect();
+    for o in &occurrences {
+        not_read.remove(&o.entity);
+    }
+    let roots = used.iter().enumerate().filter(|(_, used)| !**used);
+    let then = ProductStructure {
+        roots: roots.map(|(i, _)| i).collect(),
+        occurrences,
+        ..ps.clone()
+    };
+    Some((then, not_read))
+}
+
 /// Numbers the bodies `tree` places by their places in `whole` ([`PlacedBody::number`]), and adds
 /// those only `whole` places in one of its instances. `whole` is what [`old_tree`] gives of the
 /// file with the layers of its composite parts for parts. `lengths` is what both were made with;
 /// `alternatives` says which of the representations it is given for each definition are of an
 /// alternative of that (entity ids); it is asked once, for the shapes that `tree` has not met.
+/// `not_read` has the usages that `whole` has not ([`once_read`]): the part of the first of them was
+/// the root it has.
 pub(crate) fn number_as(
     tree: &mut ProductTree,
     whole: ProductTree,
     lengths: &Lengths,
     alternatives: impl FnOnce(&BTreeMap<u64, BTreeSet<u64>>) -> Alternatives,
+    not_read: &BTreeSet<u64>,
 ) {
     let definition = |t: &ProductTree, part: usize| t.parts.get(part).map(|p| p.definition);
     // Each instance of `whole` by its part, the occurrence that places it and its parent.
@@ -1084,7 +1354,11 @@ pub(crate) fn number_as(
             Some(parent) => of.get(&(parent, by, definition(tree, i.part))),
             None => of.get(&(None, by, definition(tree, i.part))),
         }
-        .copied();
+        .copied()
+        .or_else(|| {
+            let root = of.get(&(None, None, definition(tree, i.part))).copied();
+            root.filter(|r| by.is_some_and(|by| not_read.contains(&by)) && !now.contains_key(r))
+        });
         if let Some(same) = same {
             now.insert(same, at);
         }
@@ -2501,13 +2775,25 @@ mod tests {
         assert_eq!(numbers(&cut), [(10, 0)]);
         // The count cut short, for a tree that is not.
         let mut tree = all.clone();
-        number_as(&mut tree, cut.clone(), &lengths, |_| Alternatives::new());
+        number_as(
+            &mut tree,
+            cut.clone(),
+            &lengths,
+            |_| Alternatives::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(tree.old_places, OldPlaces::Unknown);
         let past = [(10, 0), (11, MAX_PLACED), (12, MAX_PLACED + 1)];
         assert_eq!(numbers(&tree), past);
         // And the other way round: what the tree left out has its place beside it.
         let mut tree = cut;
-        number_as(&mut tree, all, &lengths, |_| Alternatives::new());
+        number_as(
+            &mut tree,
+            all,
+            &lengths,
+            |_| Alternatives::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(tree.old_places, OldPlaces::Counted(3));
         let left: Vec<_> = tree
             .placed_layers

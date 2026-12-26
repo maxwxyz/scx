@@ -360,8 +360,8 @@ pub enum Why {
     /// It is so near its limit, or stands so far out, that rounding could decide whether it is
     /// right.
     Uncertain,
-    /// The import does not have all that a part places (an assembly nested too deep is cut), and
-    /// the value depends on it.
+    /// The import does not have all that a part places (an assembly nested too deep is cut, and of
+    /// a usage with a quantity one is placed), and the value depends on it.
     Incomplete {
         /// The part's definition (entity id).
         definition: u64,
