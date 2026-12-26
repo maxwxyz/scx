@@ -15,7 +15,7 @@ use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, Instance, Param, Record};
 
 use super::anchors::{bodies, item};
-use super::{Anchor, Limit, Limits, Net};
+use super::{Anchor, Limit, Limits, Net, PartRecord};
 use crate::read::Whole;
 use crate::unused::editions::Editions;
 use crate::unused::subjects::Links;
@@ -343,7 +343,7 @@ impl<'a> Graph<'a> {
         let look = Look {
             values: values + self.links.get(&at).map_or(0, Vec::len),
             bytes,
-            editions: editions::all(e, |name| self.kinds.is_of_ap242(name)),
+            editions: self.editions.all(e),
             context: e.records().iter().any(|r| r.name.ends_with("_CONTEXT")),
         };
         room.looks.insert(at, look);
@@ -494,7 +494,7 @@ fn emptied(e: &Instance) -> Option<Instance> {
 }
 
 /// How much `e` is: its values at every depth, and its bytes, as [`Limits::bytes`] counts them.
-fn size(e: &Instance) -> (usize, usize) {
+pub(super) fn size(e: &Instance) -> (usize, usize) {
     let (mut values, mut bytes) = (0, 0);
     let mut open = Vec::new();
     for r in e.records() {

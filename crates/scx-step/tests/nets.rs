@@ -11,6 +11,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::hash::Hasher;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -23,7 +24,7 @@ use scx_p21::{Exchange, parse, write};
 use scx_step::nets::{
     self, Anchor, FileId, Limit, Limits, LoadError, Net, Nets, PartRecord, PmiEntity, UseRecord,
 };
-use scx_step::pmi::FileItem;
+use scx_step::pmi::Record;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ImportWarning, ReadOptions, read};
 
@@ -147,7 +148,19 @@ fn consistent(ex: &Exchange, nets: &Nets) {
 
 /// `nets` saved and read again.
 fn again(nets: &Nets) -> Nets {
-    Nets::from_text(&nets.to_text().unwrap()).unwrap()
+    load(&nets.to_text().unwrap()).unwrap()
+}
+
+fn load(text: &str) -> Result<Nets, LoadError> {
+    Nets::from_text(text, Nets::text_limits())
+}
+
+/// The text `text` of saved nets with the check value of what it says now.
+fn sealed(text: &str) -> String {
+    let body = text.split_once('\n').map_or("", |t| t.1);
+    let mut to = scx_num::hash::FixedHasher::default();
+    body.lines().for_each(|line| to.write(line.as_bytes()));
+    format!("SCX-STEP-NETS 1 {:016X}\n{body}", to.finish())
 }
 
 /// The ids in the debug form of a record: `Ref(12)`.
@@ -582,7 +595,7 @@ fn a_tolerance_is_an_anchor() {
     let record = pmi.ids.records()[&tolerance];
     let shape = pmi.shape;
     assert_eq!(
-        nets.anchors[&tolerance],
+        nets.anchor(tolerance).unwrap(),
         Anchor::Pmi {
             shape,
             record,
@@ -1048,6 +1061,8 @@ fn hostile_files_end_within_the_limits() {
         ..limits
     };
     assert_eq!(of(&star(&long, 20_000), small, 20_001), (0, 20_000));
+}
+
 /// Two requirements with one approval, on a face and on an edge, and one that a layer names, with
 /// infinite values, in a file whose header has records with the names that saved nets use.
 fn to_save() -> Exchange {
@@ -1075,23 +1090,23 @@ fn to_save() -> Exchange {
 fn saved_nets_are_read_as_they_were() {
     let ex = to_save();
     let nets = nets_of(&ex);
-    assert_eq!(nets.nets.len(), 2);
-    assert!(!nets.lists.is_empty() && !nets.nets[1].missing.is_empty());
+    assert_eq!(nets.len(), 2);
+    assert!(!all(&nets)[1].missing().is_empty());
     let text = nets.to_text().unwrap();
     assert!(parse(&text).is_err());
-    let read = Nets::from_text(&text).unwrap();
+    let read = load(&text).unwrap();
     assert_eq!(read, nets);
     assert_eq!(read.to_text().unwrap(), text);
-    assert_eq!(Nets::from_text(&text.replace('\n', "\r\n")).unwrap(), nets);
+    assert_eq!(load(&text.replace('\n', "\r\n")).unwrap(), nets);
     assert_eq!(text.matches("\nINFINITE").count(), 3);
-    let reals = format!("{:?}", read.records);
+    let reals = format!("{:?}", read.low_level());
     assert!(reals.contains("Real(inf)") && reals.contains("Real(-inf)"));
     // A person who looks at the text finds the records as the file has them.
     assert!(text.contains("#900032=APPROVAL_STATUS('approved');"));
 
     // The file is known again, and another is not taken for it.
-    assert_eq!(read.file, FileId::of(&ex));
-    assert_eq!(read.file.entities, ex.len());
+    assert_eq!(read.file(), FileId::of(&ex));
+    assert_eq!(read.file().entities, ex.len());
     let was = write(&beside(&requirement(90001, "@face"))).unwrap();
     let id = |text: &str| FileId::of(&exchange(text));
     assert_eq!(id(&was), id(&was.replace(";\n", ";\n\n/* a comment */")));
@@ -1105,7 +1120,8 @@ fn saved_nets_are_read_as_they_were() {
     }
 
     // None at all.
-    let none = Nets::default();
+    let none = nets_of(&exchange(&block()));
+    assert!(none.is_empty());
     assert_eq!(again(&none), none);
 }
 
@@ -1114,30 +1130,37 @@ fn saved_nets_are_read_as_they_were() {
 fn a_damaged_text_is_refused() {
     let nets = nets_of(&to_save());
     let text = nets.to_text().unwrap();
-    let cause = |text: &str| Nets::from_text(text).unwrap_err();
+    let cause = |text: &str| load(&sealed(text)).unwrap_err();
     let without = |line: &str| {
         let at = text.find(line).unwrap();
         let end = at + text[at..].find(";\n").unwrap() + 2;
         format!("{}{}", &text[..at], &text[end..])
     };
-    assert_eq!(cause(""), LoadError::NotNets);
-    assert_eq!(cause(&block()), LoadError::NotNets);
-    let later = text.replacen("NETS 1", "NETS 2", 1);
-    assert_eq!(cause(&later), LoadError::Version { found: 2 });
-    assert_eq!(cause(&later).name(), "saved_nets_version");
-    let header = &text[..text.find("SOURCE()").unwrap()];
-    let entries = header.matches(";\n").count() - 2; // two lines before them
-    assert_eq!(
-        cause(&without("SOURCE()")).to_string(),
-        format!("entry {entries} of the saved nets is not as it was written")
+    let unsealed = |text: &str| load(text).unwrap_err();
+    assert_eq!(unsealed(""), LoadError::NotNets);
+    assert_eq!(unsealed(&block()), LoadError::NotNets);
+    // A later version is told from damage, whatever follows.
+    let later = unsealed("SCX-STEP-NETS 2 some new way\nof saying it");
+    assert_eq!(later, LoadError::Version { found: 2 });
+    assert_eq!(later.name(), "saved_nets_version");
+    assert_eq!(sealed(&text), text);
+    let another = text.replacen("'flat", "'flap", 1);
+    assert_ne!(another, text);
+    assert_eq!(unsealed(&another), LoadError::Changed);
+    let gone = cause(&text.replacen("SOURCE(.F.", "OURS(.F.", 1));
+    assert!(matches!(gone, LoadError::Entry { .. }));
+    let said = gone.to_string();
+    assert!(
+        said.ends_with("of the saved nets is not as it was written"),
+        "{said}"
     );
-    // The file's own header has a `NET` that is none of these, and a `SOURCE`.
+    assert_eq!(cause(&without("FILE(")), LoadError::Entry { at: 0 });
     let twice = |from: &str| {
         let at = text.find(from).unwrap();
         let end = at + text[at..].find(";\n").unwrap() + 2;
         format!("{}{}{}", &text[..end], &text[at..end], &text[end..])
     };
-    for from in ["\nNET(", "\nANCHOR(", "\nNAMED(", "\nINFINITE("] {
+    for from in ["\nFILE(", "\nNET(", "\nANCHOR(", "\nNAMED(", "\nINFINITE("] {
         assert!(
             matches!(cause(&twice(from)), LoadError::Entry { .. }),
             "{from}"
@@ -1154,11 +1177,9 @@ fn a_damaged_text_is_refused() {
         (".RECORDS.,#900034,0,", ".RECORDS.,#900034,1,"),
         (".RECORDS.,#900034,0,", ".RECORDS.,#900034,-1,"),
         ("(#900010,#900011", "(#900011,#900010"),
-        ("LEFT_OUT", "LEFT_OUTS"),
+        ("NAMED(", "NAMES("),
     ] {
-        if text.contains(a) {
-            assert!(matches!(changed(a, b), LoadError::Entry { .. }), "{a}");
-        }
+        assert!(matches!(changed(a, b), LoadError::Entry { .. }), "{a}");
     }
     assert_eq!(
         cause(&without("#900032=")),
@@ -1174,6 +1195,21 @@ fn a_damaged_text_is_refused() {
     ));
     let both = text.replacen("\nANCHOR(", "\nANCHOR(#900032,.LIST.);\nANCHOR(", 1);
     assert_eq!(cause(&both), LoadError::Both { id: 900_032 });
+    // Sections that this crate does not write: one more, one less, another name, an ANCHOR.
+    let end = "END-ISO-10303-21;";
+    let (body, _) = text.rsplit_once(end).unwrap();
+    let sections = [
+        format!("{body}DATA('MORE',());\n#5=ODD('');\nENDSEC;\n{end}\n"),
+        format!("{}{end}\n", &body[..body.rfind("DATA(").unwrap()]),
+        text.replacen("'LISTS'", "'OTHERS'", 1),
+        text.replacen("DATA(", "ANCHOR;\n<a>=#1;\nENDSEC;\nDATA(", 1),
+    ];
+    for text in sections {
+        assert_eq!(cause(&text), LoadError::Sections);
+    }
+    let missing = text.replacen("(#77777777)", "(#900032)", 1);
+    assert_ne!(missing, text);
+    assert_eq!(cause(&missing), LoadError::Both { id: 900_032 });
     let cut = cause(&text[..text.len() / 2]);
     assert!(matches!(cut, LoadError::Text(_)), "{cut:?}");
     assert!(std::error::Error::source(&cut).is_some());
@@ -1195,7 +1231,12 @@ fn random_damage_is_read_or_refused() {
             let end = (at + len).min(bytes.len());
             bytes.splice(at..end, piece);
         }
-        match Nets::from_text(&String::from_utf8(bytes).unwrap()) {
+        // As it is, any change is found; with the right check value the entries tell.
+        let damaged = String::from_utf8(bytes).unwrap();
+        if damaged.lines().ne(text.lines()) {
+            assert!(load(&damaged).is_err());
+        }
+        match load(&sealed(&damaged)) {
             Ok(nets) => {
                 assert_eq!(again(&nets), nets);
                 read += 1;
@@ -1207,4 +1248,113 @@ fn random_damage_is_read_or_refused() {
         }
     }
     assert!(read > 100 && refused > 1000, "{read} {refused}");
+}
+
+/// A stored text of version 1 reads as it did, and is written again as it is. It has every kind of
+/// anchor and of entry.
+#[test]
+fn a_stored_text_of_version_1_reads() {
+    let text = include_str!("data/nets_v1.txt");
+    let nets = load(text).unwrap();
+    assert_eq!(nets.to_text().unwrap(), text);
+    let source = nets.source();
+    assert!(source.ends_early && source.anchor_section && source.reference_section);
+    assert_eq!((nets.len(), nets.records(), nets.reported()), (1, 2, 3));
+    assert_eq!(
+        (nets.file().entities, nets.file().digest),
+        (40, 0x00AB_CDEF)
+    );
+    let [out] = nets.left_out() else { panic!() };
+    assert_eq!((out.root, out.over), (70, Limit::Bytes));
+    let net = all(&nets)[0];
+    assert_eq!((net.root(), net.missing()), (50, &[99][..]));
+    assert_eq!(net.edition(), Some(Ap242Edition::First));
+    assert_eq!(nets.named_by(51), [21]);
+    let part = |record| Anchor::Part {
+        definition: 3,
+        record,
+    };
+    let usage = |record| Anchor::Occurrence { usage: 6, record };
+    let pmi = |record, entity| Anchor::Pmi {
+        shape: 4,
+        record,
+        entity,
+    };
+    let own = PmiEntity::Own;
+    let anchors = [
+        part(PartRecord::Product),
+        part(PartRecord::Version),
+        part(PartRecord::Definition),
+        part(PartRecord::Shape),
+        part(PartRecord::Representation),
+        usage(UseRecord::Usage),
+        usage(UseRecord::Shape),
+        usage(UseRecord::Placement),
+        Anchor::Body(9),
+        Anchor::Mesh(10),
+        Anchor::Face(11),
+        Anchor::Edge(12),
+        Anchor::Vertex(13),
+        Anchor::Construction(14),
+        Anchor::Curves(15),
+        pmi(Record::Datum(0), own),
+        pmi(Record::Datum(0), PmiEntity::Datum),
+        pmi(Record::Dimension(1), own),
+        pmi(Record::Tolerance(2), PmiEntity::Lower(1)),
+        pmi(Record::Target(3), own),
+        Anchor::List,
+        pmi(Record::Note(4), own),
+        pmi(Record::General(5), own),
+        pmi(Record::Overall(6), own),
+        pmi(Record::Unspecified(7), own),
+        Anchor::File(26),
+    ];
+    let all: Vec<_> = nets.anchors().collect();
+    assert_eq!(all, (1..).zip(anchors).collect::<Vec<_>>());
+}
+
+/// Texts made to take long or much: over the limits, deep, with a record that a million entries
+/// name, and with as many nets. They end, refused or read.
+#[test]
+fn large_hostile_texts_end() {
+    let small = Nets::text_limits().with_memory(1 << 20);
+    let text = nets_of(&to_save()).to_text().unwrap();
+    assert!(Nets::from_text(&text, small).is_ok());
+    let long = text.replacen("'flat", &format!("'{}", "x".repeat(1 << 20)), 1);
+    let over = Nets::from_text(&sealed(&long), small).unwrap_err();
+    assert!(matches!(over, LoadError::Text(_)), "{over:?}");
+    let mut bytes = Nets::text_limits();
+    bytes.bytes = 1000;
+    let over = Nets::from_text(&text, bytes).unwrap_err();
+    assert!(matches!(over, LoadError::Text(_)), "{over:?}");
+
+    let made = |head: &str, data: &str| {
+        sealed(&format!(
+            "\nISO-10303-21;\nHEADER;\nFILE(1,\"00000000000000000\");\n{head}\
+SOURCE(.F.,.F.,.F.,0);\nENDSEC;\nDATA('RECORDS',());\n{data}ENDSEC;\n\
+DATA('LISTS',());\nENDSEC;\nEND-ISO-10303-21;\n"
+        ))
+    };
+    assert!(load(&made("", "")).unwrap().is_empty());
+    let deep = format!("#1=ODD({}{});\n", "(".repeat(100_000), ")".repeat(100_000));
+    let deep = load(&made("", &deep)).unwrap_err();
+    assert!(matches!(deep, LoadError::Text(_)), "{deep:?}");
+    let count = 200_000;
+    let each = |of: &dyn Fn(usize) -> String| (1..=count).map(of).collect::<String>();
+    let nets = each(&|n| format!("NET(#{n},(),(#{n}),(),());\n"));
+    let records = each(&|n| format!("#{n}=ODD(#1);\n"));
+    let nets = load(&made(&nets, &records)).unwrap();
+    assert_eq!((nets.len(), nets.records()), (count, count));
+    let infinite = each(&|n| format!("INFINITE(.RECORDS.,#1,{n},.PLUS.);\n"));
+    let zeros = format!("#1=ODD(1.{});\n", ",0.".repeat(count));
+    let nets = load(&made(&infinite, &zeros)).unwrap();
+    assert_eq!(format!("{nets:?}").matches("Real(inf)").count(), count);
+    let ids: Vec<String> = (1..=count).map(|n| format!("#{n}")).collect();
+    let named = format!(
+        "NET(#1,(),({}),(),());\nNAMED(#1,({}));\n",
+        ids.join(","),
+        ids.join(",")
+    );
+    let refused = load(&made(&named, &records)).unwrap_err();
+    assert!(matches!(refused, LoadError::Missing { .. }), "{refused:?}");
 }

@@ -168095,3 +168095,23 @@ Not a port: scx's own, by maxwxyz, on PF9434.
   Hostile files of 100,000 and 200,000 records (chain, ring, star, links on one record, 5,000 records shared by all) end in 0.2 to 3.8 s on a busy machine, and the instructions double with the size (star: 5,422M and 11,270M with parsing and writing).
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-step` `nets`, and those in `unused/editions.rs` and `unused/subjects.rs`.
+
+## PF9598 as built (2026-12-26): the nets of unused records are saved as text and written back (PR #603, #561 step 3)
+
+Not a port: scx's own, by maxwxyz, on PF9499.
+- **`Nets::to_text` and `Nets::from_text`.** The text has all that a `Nets` has. It is in the syntax of part 21 behind a first line of its own, so no reader takes it for a model: a version and a check value of what follows,
+  whatever its line ends. What does not read gives a named `LoadError`: changed, cut, from a later version, over the limits of its reader (64 MiB of text by default, which scx-p21 puts at 2 GiB), an entry that is
+  missing, twice, out of order or unknown, another set of sections, an id that is two things or none.
+- **`WriteOptions::nets` writes them back** after everything else in the file, under new ids, each reference to an anchor led to the entity of the item the caller says it is now (`KeptNets`, `NewItem`). A net is written whole or not
+  at all, and each that is not is in `Written::omitted` with its cause; a strict write refuses. What named a record of a net and does not any more, as a tolerance that has a shape aspect of its own now, is listed too
+  (`Omitted::Unnamed`) and refuses a strict write.
+- **A face that was split** (the caller gives every piece): the net is left out and listed, `NetCause::Split`, and a strict write refuses. That is said in one place, `KeptNets::settled` in write/nets.rs. The question is open as D171.
+- **What the caller has to do.** Save its own lasting name of each anchor beside the text, as the anchors are entity ids of the file that was read. The kernel cannot see a merge: two anchors may lead to one face, and both requirements are
+  written on it. A text that is too new to read has to be kept, not thrown away.
+- A net on construction geometry or on a free curve is left out and listed: the writer has neither. Nor is a net on a layer or another list that the import reads itself.
+- **An import with other settings** can lack an item that is an anchor (t2 1315G): the anchors are those of a default import. Who pairs the two has to look whether each item is there, and keep the file or report it. The writer does not rely on the pairing: an anchor that the caller
+  has no item for, and every free curve, leaves its net out with a cause.
+- In an assembly of several files a net is in the file that has all its anchors, else the structure file lists it. Meshes are counted per file; a net's mesh is found by its place among all.
+- The check value finds damage, not intent. A text that was changed on purpose and sealed again can say of its file what a STEP file can, and every reference that is written leads to a record of the file.
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-step` `nets` (saved text, damage, hostile texts, the stored text `nets_v1.txt`) and `write` `nets` (each kind of anchor written and read again, split, merged, two files with the same ids, meshes per file).

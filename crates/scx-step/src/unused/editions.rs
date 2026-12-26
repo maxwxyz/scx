@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use scx_num::hash::FixedState;
+use scx_p21::Instance;
 use scx_p21::protocol::Ap242Edition;
 
 /// Every entity of AP242 Editions 1 to 4, one a line, by name. The first and the last edition that
@@ -36,6 +37,16 @@ impl Editions {
         };
         let (first, last) = self.0.get(name)?.split_once('-')?;
         Some((edition(first)?, edition(last)?))
+    }
+
+    /// The first and the last edition that have all entity types of `e`; the last can be before
+    /// the first. `None` where one of them is in none.
+    pub(crate) fn all(&self, e: &Instance) -> Option<(Ap242Edition, Ap242Edition)> {
+        let any = (Ap242Edition::First, Ap242Edition::Fourth);
+        e.records().iter().try_fold(any, |(first, last), r| {
+            let (came, ended) = self.of(&r.name)?;
+            Some((first.max(came), last.min(ended)))
+        })
     }
 }
 

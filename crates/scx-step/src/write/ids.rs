@@ -434,8 +434,8 @@ impl<'a, 'p> There<'a, 'p> {
         drawn.is_some_and(|d| d.vertices.contains(&v))
     }
 
-    pub fn has(&mut self, target: Target) -> Result<(), IdCause> {
-        let there = match target {
+    pub fn has(&mut self, target: &Target) -> Result<(), IdCause> {
+        let there = match *target {
             Target::Product { part } | Target::Version { part } => self.part(part).is_some(),
             Target::Occurrence { part, child } => {
                 self.part(part).is_some_and(|p| child < p.children.len())
@@ -461,10 +461,10 @@ impl<'a, 'p> There<'a, 'p> {
                         });
                     }
                     (_, None) => false,
-                    (Item::Face(f), Some(b)) => b.body.face(f).is_some(),
+                    (Item::Face(f), Some(b)) => b.body.face(*f).is_some(),
                     (Item::Edge(e), Some(_)) => {
                         let drawn = self.drawn(part, on.body);
-                        drawn.is_some_and(|d| d.edges.contains(&e))
+                        drawn.is_some_and(|d| d.edges.contains(e))
                     }
                 }
             }
@@ -642,8 +642,8 @@ impl Entities {
             .extend(of.into_iter().map(|(r, id)| ((part, record_key(r)), id)));
     }
 
-    pub(super) fn get(&self, t: Target) -> Vec<u64> {
-        match t {
+    pub(super) fn get(&self, t: &Target) -> Vec<u64> {
+        match *t {
             Target::Product { part } => self.products.get(&part).copied().into_iter().collect(),
             Target::Version { part } => self.versions.get(&part).copied().into_iter().collect(),
             Target::Occurrence { part, child } => {

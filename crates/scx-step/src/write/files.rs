@@ -427,7 +427,7 @@ impl<'a, 'b> Split<'a, 'b> {
             drawn.entry(file).or_default().push(k);
         }
         let of_mesh = |mesh: usize| Some(opts.meshes.get(mesh)?.part);
-        let (shared_nets, nets) = nets::share(&opts.nets, &own, of_mesh);
+        let (shared_nets, nets) = nets::share(&opts.nets, &own, &drawn, of_mesh);
         Ok(Self {
             parts,
             names,
@@ -467,6 +467,11 @@ impl<'a, 'b> Split<'a, 'b> {
             },
             meshes: self.drawn.get(&file).map_or(&[], Vec::as_slice),
         }
+    }
+
+    /// The nets of the file of the part `pi`.
+    fn nets(&self, pi: usize) -> &Given<'b> {
+        self.nets.get(&pi).unwrap_or(&self.no_nets)
     }
 
     /// The options of the file `name`, which has `held`.

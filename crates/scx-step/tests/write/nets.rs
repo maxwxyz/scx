@@ -6,7 +6,6 @@
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::nets::{self, Anchor, FileId, Limits, Net, Nets, PartRecord, PmiEntity};
-use scx_step::pmi::FileItem;
 use scx_step::write::{
     Element, FileNames, KeptNets, NetCause, NetPlace, NewItem, Omitted, plan, plan_files,
     write_files,
@@ -26,11 +25,11 @@ impl Was {
         let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
         assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
         let nets = nets::read(&ex, &ReadOptions::default(), &Limits::default()).unwrap();
-        assert!(nets.left_out.is_empty());
+        assert!(nets.left_out().is_empty());
         // What is written comes from a text, as in a caller that saved its design in between.
-        let saved = Nets::from_text(&nets.to_text().unwrap()).unwrap();
+        let saved = Nets::from_text(&nets.to_text().unwrap(), Nets::text_limits()).unwrap();
         assert_eq!(saved, nets);
-        assert!(nets.nets.is_empty() || saved.file == FileId::of(&ex));
+        assert!(nets.is_empty() || saved.file() == FileId::of(&ex));
         let nets = Arc::new(saved);
         Self { ex, imp, nets }
     }
@@ -52,29 +51,40 @@ impl Was {
     /// What an anchor is in [`Was::part`].
     fn now(&self, anchor: Anchor) -> Option<NewItem> {
         let built = || self.imp.built.iter().enumerate();
-        let on = |body, item| {
-            Some(NewItem::Item {
-                part: 0,
-                on: on(body, item),
-            })
-        };
         match anchor {
             Anchor::Part { .. } => Some(NewItem::Part(0)),
             Anchor::Body(entity) => {
                 let body = built().find(|(_, b)| b.entity == entity)?.0;
                 Some(NewItem::Body { part: 0, body })
             }
-            Anchor::Item(FileItem::Face(id)) => {
-                built().find_map(|(k, b)| on(k, Item::Face(b.faces.iter().find(|f| f.0 == id)?.1)))
-            }
-            Anchor::Item(FileItem::Edge(id)) => {
-                built().find_map(|(k, b)| on(k, Item::Edge(b.edges.iter().find(|e| e.0 == id)?.1)))
-            }
-            Anchor::Item(FileItem::Vertex(id)) => built()
-                .find_map(|(k, b)| on(k, Item::Vertex(b.vertices.iter().find(|v| v.0 == id)?.1))),
+            Anchor::Face(id) => built().find_map(|(k, b)| {
+                Some(NewItem::Face {
+                    part: 0,
+                    body: k,
+                    face: b.faces.iter().find(|f| f.0 == id)?.1,
+                })
+            }),
+            Anchor::Edge(id) => built().find_map(|(k, b)| {
+                Some(NewItem::Edge {
+                    part: 0,
+                    body: k,
+                    edge: b.edges.iter().find(|e| e.0 == id)?.1,
+                })
+            }),
+            Anchor::Vertex(id) => built().find_map(|(k, b)| {
+                Some(NewItem::Vertex {
+                    part: 0,
+                    body: k,
+                    vertex: b.vertices.iter().find(|v| v.0 == id)?.1,
+                })
+            }),
             Anchor::Pmi { record, .. } => Some(NewItem::Record { part: 0, record }),
             _ => None,
         }
+    }
+
+    fn net(&self, k: usize) -> &Net {
+        self.nets.iter().nth(k).unwrap()
     }
 
     fn kept(&self) -> KeptNets {
@@ -94,13 +104,14 @@ impl Was {
 
     /// Which anchor an item is, told by where it is: the ends of an edge, the corners of a face.
     fn told(&self, id: u64) -> String {
-        let anchor = self.nets.anchors[&id];
+        let anchor = self.nets.anchor(id).unwrap();
         let corners = |item: Item, b: &Brep| {
             let ends = |e: EdgeId| b.edge(e).unwrap().ends().to_vec();
             let mut all: Vec<VertexId> = match item {
                 Item::Edge(e) => ends(e),
                 Item::Vertex(v) => vec![v],
-                Item::Face(f) | Item::Centre(f) => {
+                Item::Centre(_) | Item::CentreOf(_) => panic!(),
+                Item::Face(f) => {
                     let face = b.face(f).unwrap();
                     let uses = face.loops().flat_map(scx_brep::Loop::uses);
                     uses.flat_map(|u| ends(u.edge().id())).collect()
@@ -116,7 +127,15 @@ impl Was {
             format!("{all:?}")
         };
         match (anchor, self.now(anchor)) {
-            (_, Some(NewItem::Item { on, .. })) => corners(on.item, &self.imp.built[on.body].body),
+            (_, Some(NewItem::Face { body, face, .. })) => {
+                corners(Item::Face(face), &self.imp.built[body].body)
+            }
+            (_, Some(NewItem::Edge { body, edge, .. })) => {
+                corners(Item::Edge(edge), &self.imp.built[body].body)
+            }
+            (_, Some(NewItem::Vertex { body, vertex, .. })) => {
+                corners(Item::Vertex(vertex), &self.imp.built[body].body)
+            }
             (Anchor::Part { record, .. }, now) => format!("{record:?} {now:?}"),
             (Anchor::Pmi { record, entity, .. }, now) => format!("{record:?} {entity:?} {now:?}"),
             (_, now) => format!("{now:?}"),
@@ -126,18 +145,18 @@ impl Was {
     /// A net without its entity ids: each record with the place in the net or the anchor for each
     /// reference, and the anchors that name it.
     fn form(&self, net: &Net) -> Vec<String> {
-        let label = |id: u64| match net.records.binary_search(&id) {
+        let label = |id: u64| match net.records().binary_search(&id) {
             Ok(k) => format!("<record {k}>"),
             Err(_) => format!("<{}>", self.told(id)),
         };
-        let root = label(net.root);
+        let root = label(net.root());
         let mut out = vec![
-            format!("{:?}", net.what),
-            format!("{:?} {root}", net.edition),
+            format!("{:?}", net.what().collect::<Vec<_>>()),
+            format!("{:?} {root}", net.edition()),
         ];
-        for id in &net.records {
+        for id in net.records() {
             let mut text = String::new();
-            for r in self.nets.records.get(*id).unwrap().records() {
+            for r in self.nets.low_level().get(*id).unwrap().records() {
                 text += &format!("{}{:?}", r.name, r.params);
             }
             let mut pieces = text.split("Ref(");
@@ -146,7 +165,7 @@ impl Was {
                 let (id, rest) = piece.split_once(')').unwrap();
                 said += &(label(id.parse().unwrap()) + rest);
             }
-            for by in self.nets.named.get(id).into_iter().flatten() {
+            for by in self.nets.named_by(*id) {
                 said += &format!(" in {}", self.told(*by));
             }
             out.push(said);
@@ -155,7 +174,7 @@ impl Was {
     }
 
     fn forms(&self) -> Vec<Vec<String>> {
-        self.nets.nets.iter().map(|n| self.form(n)).collect()
+        self.nets.iter().map(|n| self.form(n)).collect()
     }
 }
 
@@ -214,6 +233,15 @@ fn left(w: &Written) -> Vec<(NetPlace, NetCause)> {
     left_of(&w.omitted)
 }
 
+/// The text `text` of saved nets with the check value of what it says now.
+fn sealed(text: &str) -> String {
+    use std::hash::Hasher;
+    let body = text.split_once('\n').unwrap().1;
+    let mut to = scx_num::hash::FixedHasher::default();
+    body.lines().for_each(|line| to.write(line.as_bytes()));
+    format!("SCX-STEP-NETS 1 {:016X}\n{body}", to.finish())
+}
+
 fn left_of(omitted: &[(usize, Omitted)]) -> Vec<(NetPlace, NetCause)> {
     let nets = omitted.iter().filter_map(|(_, o)| match o {
         Omitted::Net { at, cause } => Some((*at, *cause)),
@@ -234,9 +262,8 @@ fn a_net_reads_back_as_it_was() {
     let (w, now) = was.again();
     assert_eq!(w.omitted, vec![]);
     assert_eq!((w.nets.nets.len(), w.nets.records), (1, 4));
-    assert_eq!(w.nets.unnamed, []);
     assert_eq!(w.nets.nets[0].at, net(0));
-    assert_eq!(w.nets.nets[0].root, now.nets.nets[0].root);
+    assert_eq!(w.nets.nets[0].root, now.net(0).root());
     assert_eq!(w.edition, Ap242Edition::First);
     assert_eq!(was.forms(), now.forms());
     let form = now.forms().concat().join("\n");
@@ -299,7 +326,7 @@ fn a_net_without_its_anchor_is_left_out() {
     ));
     let gone = all_of(&was.ex, "ADVANCED_FACE")[0];
     let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| {
-        let there = anchor != Anchor::Item(FileItem::Face(gone));
+        let there = anchor != Anchor::Face(gone);
         was.now(anchor).filter(|_| there)
     });
     let (w, now) = was.with(&keeping(kept.clone()));
@@ -385,7 +412,7 @@ fn a_net_of_a_dropped_entity_type_is_left_out_of_a_later_edition() {
         "only editions 2 to 3 of AP242 have all its entity types"
     );
     // Without the one that needs the fourth, the file is in the second.
-    let opts = keeping(was.kept().only(|net| net.root != 900_020));
+    let opts = keeping(was.kept().only(|net| net.root() != 900_020));
     let (w, now) = was.with(&opts);
     assert_eq!(w.edition, Ap242Edition::Second);
     assert_eq!(left(&w), causes[1..]);
@@ -427,7 +454,7 @@ fn a_long_record_is_written_in_a_few_walks() {
     ));
     let (w, now) = was.again();
     assert_eq!((left(&w), w.nets.records), (vec![], 5));
-    assert_eq!(now.nets.records.len(), 5);
+    assert_eq!(now.nets.records(), 5);
 }
 
 /// Records that refer to themselves and in a ring of 1000.
@@ -457,22 +484,23 @@ fn an_anchor_has_to_be_what_it_was() {
     let face = all_of(&was.ex, "ADVANCED_FACE")[0];
     let shape = all_of(&was.ex, "PRODUCT_DEFINITION_SHAPE")[0];
     let edge = was.imp.built[0].edges[0].1;
-    let none = Item::Face(FaceId::from_raw(7777));
+    let none = FaceId::from_raw(7777);
     let causes = |item: NewItem| {
         let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| match anchor {
-            Anchor::Item(_) => Some(item),
+            Anchor::Face(_) => Some(item),
             anchor => was.now(anchor),
         });
         let (w, now) = was.with(&keeping(kept));
-        assert_eq!((now.nets.nets.len(), w.nets.records), (0, 0));
+        assert_eq!((now.nets.len(), w.nets.records), (0, 0));
         left(&w)
     };
-    let new = |part, body, item| NewItem::Item {
-        part,
-        on: on(body, item),
-    };
+    let new = |part, body, face| NewItem::Face { part, body, face };
     for item in [
-        new(0, 0, Item::Edge(edge)),
+        NewItem::Edge {
+            part: 0,
+            body: 0,
+            edge,
+        },
         NewItem::Part(0),
         NewItem::Mesh(0),
     ] {
@@ -482,11 +510,7 @@ fn an_anchor_has_to_be_what_it_was() {
         );
     }
     let own = was.imp.built[0].faces[0].1;
-    for item in [
-        new(0, 0, none),
-        new(0, 1, Item::Face(own)),
-        new(1, 0, Item::Face(own)),
-    ] {
+    for item in [new(0, 0, none), new(0, 1, own), new(1, 0, own)] {
         assert_eq!(
             causes(item),
             [(net(0), NetCause::NotWritten { anchor: face, item })]
@@ -528,7 +552,7 @@ fn every_record_of_the_part_is_led_to_its_own() {
     }
 }
 
-/// A free curve in the representation of the part, on a layer, hidden and styled: each list is
+/// A free surface in the representation of the part, on a layer, hidden and styled: each list is
 /// written again with what is in it.
 #[test]
 fn the_lists_that_name_a_net_are_written_again() {
@@ -538,27 +562,27 @@ fn the_lists_that_name_a_net_are_written_again() {
     let text = text.replacen(&format!("(#{body},"), &format!("(#900001,#{body},"), 1);
     let was = Was::new(beside(
         &text,
-        "#900001=CIRCLE('axis',#900002,1.);
+        "#900001=PLANE('axis',#900002);
 #900002=AXIS2_PLACEMENT_3D('',#900003,$,$);
 #900003=CARTESIAN_POINT('',(0.,0.,0.));
 #900004=STYLED_ITEM('',(),#900001);
 #900005=PRESENTATION_LAYER_ASSIGNMENT('L','of centre lines',(#900001,@ADVANCED_FACE));
 #900006=INVISIBILITY((#900004));",
     ));
-    assert_eq!(was.nets.nets.len(), 1);
+    assert_eq!(was.nets.len(), 1);
     let (w, now) = was.again();
-    assert_eq!((left(&w), &w.nets.unnamed[..]), (vec![], &[][..]));
+    assert_eq!(w.omitted, vec![]);
     assert_eq!(w.nets.records, 4);
     let lists = |ex: &Exchange, kind: &str| -> Vec<Vec<Param>> {
         let all = all_of(ex, kind).into_iter();
         all.map(|id| ex.get(id).unwrap().records()[0].params.clone())
             .collect()
     };
-    let one = |kind: &str| Param::List(vec![Param::Ref(all_of(&now.ex, kind)[0])]);
+    let one = |kind: &str| Param::List(vec![Param::Ref(*all_of(&now.ex, kind).last().unwrap())]);
     let layer = [
         Param::Str("L".into()),
         Param::Str("of centre lines".into()),
-        one("CIRCLE"),
+        one("PLANE"),
     ];
     assert_eq!(
         lists(&now.ex, "PRESENTATION_LAYER_ASSIGNMENT"),
@@ -568,13 +592,12 @@ fn the_lists_that_name_a_net_are_written_again() {
     assert_eq!(hidden, [vec![one("STYLED_ITEM")]]);
     // The curve is in a representation of its own beside the part's, in the units it was in.
     let reps = lists(&now.ex, "SHAPE_REPRESENTATION");
-    assert_eq!(reps.iter().filter(|r| r[1] == one("CIRCLE")).count(), 1);
+    assert_eq!(reps.iter().filter(|r| r[1] == one("PLANE")).count(), 1);
     // A reader has it as a curve of the part, which it does not use.
     let what = |was: &Was| {
         was.nets
-            .nets
             .iter()
-            .flat_map(|n| n.what.clone())
+            .flat_map(|n| n.what().map(str::to_owned))
             .collect::<Vec<_>>()
     };
     assert_eq!(what(&was), what(&now));
@@ -611,7 +634,7 @@ fn the_usage_of_a_listed_axis_names_its_representation() {
     let solid = |ex: &Exchange| all_of(ex, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0];
 
     let was = Was::new(beside(&text, records));
-    assert_eq!(was.nets.nets.len(), 1);
+    assert_eq!(was.nets.len(), 1);
     let (w, now) = was.again();
     assert_eq!((left(&w), w.nets.nets.len()), (vec![], 1));
     let usage = names(&now.ex, "GEOMETRIC_ITEM_SPECIFIC_USAGE");
@@ -621,20 +644,20 @@ fn the_usage_of_a_listed_axis_names_its_representation() {
     assert_eq!(rep.records()[0].params[1], listed);
     let mapped = names(&now.ex, "REPRESENTATION_MAP");
     assert_eq!(mapped, [usage[2], solid(&now.ex)]);
-    assert_eq!(now.nets.nets.len(), 1);
+    assert_eq!(now.nets.len(), 1);
 
     // A curve that something else names is read with its representation as a net beside that, and
     // writing both adds none.
     let was = Was::new(beside(
         &text,
-        "#900001=CIRCLE('',#900002,1.);
+        "#900001=PLANE('',#900002);
 #900002=AXIS2_PLACEMENT_3D('',#900003,$,$);
 #900003=CARTESIAN_POINT('',(1.,2.,3.));
 #900010=REQUIREMENT_ASSIGNMENT('A','','',#900001);",
     ));
-    assert_eq!(was.nets.nets.len(), 1);
+    assert_eq!(was.nets.len(), 1);
     let (_, now) = was.again();
-    assert_eq!(now.nets.nets.len(), 2);
+    assert_eq!(now.nets.len(), 2);
     let (w, again) = now.again();
     assert_eq!(left(&w), []);
     assert_eq!(again.forms(), now.forms());
@@ -688,9 +711,9 @@ fn each_entity_of_the_pmi_is_led_to_its_own() {
         .enumerate()
         .map(|(k, id)| format!("#{}=REQUIREMENT_ASSIGNED_OBJECT($,(#{id}));\n", 900_000 + k));
     let was = Was::new(beside(&text, &records.collect::<String>()));
-    assert_eq!(was.nets.nets.len(), on.len());
-    let entities = was.nets.anchors.values().map(|a| match a {
-        Anchor::Pmi { record, entity, .. } => (*record, *entity),
+    assert_eq!(was.nets.len(), on.len());
+    let entities = was.nets.anchors().map(|a| match a.1 {
+        Anchor::Pmi { record, entity, .. } => (record, entity),
         a => panic!("{a:?}"),
     });
     let entities: Vec<(Record, PmiEntity)> = entities.collect();
@@ -703,11 +726,7 @@ fn each_entity_of_the_pmi_is_led_to_its_own() {
     assert_eq!(was.forms(), now.forms());
     // By the file itself, too: a record of the same kinds and the same name and value.
     let led = |was: &Was| -> Vec<Vec<String>> {
-        let to = was
-            .nets
-            .nets
-            .iter()
-            .map(|n| was.ex.get(n.anchors[0]).unwrap());
+        let to = was.nets.iter().map(|n| was.ex.get(n.anchors()[0]).unwrap());
         to.map(|e| {
             let words = e.records().iter().flat_map(|r| &r.params);
             let words = words.filter_map(|p| p.as_str().map(str::to_owned));
@@ -801,8 +820,8 @@ fn a_representation_is_the_one_with_the_item() {
     let own = [solids, sheets].map(|k| Param::Ref(all_of(&now.ex, k)[0]));
     assert_eq!(reps.collect::<Vec<_>>(), own);
     // With no item beside it, it is the one of the solids.
-    let last = now.nets.nets.last().unwrap();
-    let [on] = last.anchors[..] else { panic!() };
+    let last = now.net(now.nets.len() - 1);
+    let [on] = last.anchors()[..] else { panic!() };
     assert!(now.ex.get(on).unwrap().has(solids));
 }
 
@@ -814,10 +833,7 @@ fn a_net_on_a_list_is_left_out() {
         "#900001=PRESENTATION_LAYER_ASSIGNMENT('L','',(@ADVANCED_FACE));
 #900002=ID_ATTRIBUTE('layer 7',#900001);",
     );
-    let [net_of] = &was.nets.nets[..] else {
-        panic!()
-    };
-    assert_eq!(net_of.anchors, [900_001]);
+    assert_eq!(was.net(0).anchors(), [900_001]);
     let (w, _) = was.again();
     assert_eq!(left(&w), [(net(0), NetCause::List { anchor: 900_001 })]);
 }
@@ -833,18 +849,19 @@ fn a_net_on_a_spheres_seam_has_it_written() {
         &box_file(),
         "#900001=REQUIREMENT_ASSIGNED_OBJECT($,(@EDGE_CURVE));",
     ));
-    let item = NewItem::Item {
+    let item = NewItem::Edge {
         part: 0,
-        on: on(0, Item::Edge(seam)),
+        body: 0,
+        edge: seam,
     };
     let kept = KeptNets::new(Arc::clone(&nets.nets), |_| Some(item));
     let w = run(|cx| write_bodies("Ball", &[Body::new("Ball", &b)], &keeping(kept), cx)).unwrap();
     assert_eq!(left(&w), []);
     let now = Was::new(w.into_parts().0.exchange);
-    let [on] = now.nets.nets[0].anchors[..] else {
+    let [on] = now.net(0).anchors()[..] else {
         panic!()
     };
-    assert_eq!(now.nets.anchors[&on], Anchor::Item(FileItem::Edge(on)));
+    assert_eq!(now.nets.anchor(on).unwrap(), Anchor::Edge(on));
 }
 
 /// A mesh is an anchor like a body.
@@ -972,9 +989,10 @@ fn tree_now(was: &Was, anchor: Anchor) -> Option<NewItem> {
             Some(NewItem::Occurrence { part: 0, child })
         }
         anchor => match was.now(anchor)? {
-            NewItem::Item { on: o, .. } => Some(NewItem::Item {
-                part: 1 + o.body,
-                on: on(0, o.item),
+            NewItem::Face { body, face, .. } => Some(NewItem::Face {
+                part: 1 + body,
+                body: 0,
+                face,
             }),
             _ => None,
         },
@@ -998,14 +1016,14 @@ fn the_nets_of_an_assembly_are_led_to_each_part() {
     let now = Was::new(w.into_parts().0.exchange);
     let kinds = |was: &Was| -> Vec<Vec<String>> {
         let kind = |a: &u64| was.ex.get(*a).unwrap().records()[0].name.clone();
-        let of = |net: &Net| net.anchors.iter().map(kind).collect();
-        was.nets.nets.iter().map(of).collect()
+        let of = |net: &Net| net.anchors().iter().map(kind).collect();
+        was.nets.iter().map(of).collect()
     };
     assert_eq!(kinds(&was), kinds(&now));
     let same = |was: &Was, net: usize| -> Vec<Option<NewItem>> {
-        let anchors = was.nets.nets[net].anchors.iter();
+        let anchors = was.net(net).anchors().iter();
         anchors
-            .map(|a| tree_now(was, was.nets.anchors[a]))
+            .map(|a| tree_now(was, was.nets.anchor(*a).unwrap()))
             .collect()
     };
     let second = NewItem::Occurrence { part: 0, child: 1 };
@@ -1013,8 +1031,8 @@ fn the_nets_of_an_assembly_are_led_to_each_part() {
     assert_eq!(same(&now, 3), [Some(NewItem::Part(2))]);
     for net in [1, 2] {
         let told = |was: &Was| -> Vec<String> {
-            was.nets.nets[net]
-                .anchors
+            was.net(net)
+                .anchors()
                 .iter()
                 .map(|a| was.told(*a))
                 .collect()
@@ -1046,69 +1064,6 @@ fn the_nets_of_an_assembly_are_led_to_each_part() {
     let refused = opts.refusing_unwritable();
     let refused = run(|cx| write_files(&tree_parts(&built), 0, &names, &refused, cx)).unwrap_err();
     assert!(matches!(refused, WriteError::Net { at, .. } if at == net(2)));
-}
-
-/// Nets that no read gave: a record or a root that is not there, a list with no end, an anchor
-/// that is a record too. Each is left out with its cause and nothing in the file leads nowhere.
-#[test]
-fn made_up_nets_are_left_out() {
-    let was = boxed(&requirement(90001, "@ADVANCED_FACE"));
-    let write_with = |change: &dyn Fn(&mut Nets)| {
-        let mut nets = Nets::clone(&was.nets);
-        change(&mut nets);
-        let kept = KeptNets::new(nets, |anchor| was.now(anchor));
-        let w = run(|cx| write(&[was.part()], 0, &keeping(kept), cx)).unwrap();
-        let ex = w.clone().into_parts().0.exchange;
-        whole(&ex);
-        (
-            left(&w).into_iter().map(|l| l.1).collect::<Vec<_>>(),
-            w.nets,
-        )
-    };
-    let missing = |record| vec![NetCause::Missing { record }];
-    let none =
-        write_with(&|nets| nets.records = Exchange::clone(&parse(&box_file()).unwrap().exchange));
-    assert!(matches!(none.0[..], [NetCause::Missing { .. }]));
-    assert_eq!(write_with(&|nets| nets.nets[0].root = 7).0, missing(7));
-    assert_eq!(
-        write_with(&|nets| nets.nets[0].records.clear()).0,
-        missing(900_011)
-    );
-    assert_eq!(
-        write_with(&|nets| nets.nets[0].records.push(5)).0,
-        missing(5)
-    );
-    let shape = all_of(&was.ex, "PRODUCT_DEFINITION_SHAPE")[0];
-    let lost = write_with(&|nets| {
-        nets.anchors.remove(&shape);
-    });
-    assert_eq!(lost.0, missing(shape));
-    // A record that the net does not list is one that is missing.
-    assert_eq!(
-        write_with(&|nets| nets.nets[0].records.retain(|r| *r != 900_012)).0,
-        missing(900_012)
-    );
-    // An anchor is one also where it is a record too, which names what is not there.
-    let both = write_with(&|nets| {
-        let of_shape = nets.anchors.remove(&shape).unwrap();
-        nets.anchors.insert(900_012, of_shape);
-        nets.nets[0].records.retain(|r| *r != 900_012);
-    });
-    assert_eq!((both.0, both.1.records), (vec![], 3));
-    // What the lists say is not taken for more than it is.
-    let odd = write_with(&|nets| {
-        nets.named
-            .insert(900_010, vec![1, 900_010, shape, u64::MAX]);
-        nets.anchors.insert(1, Anchor::List);
-        nets.lists = nets.records.sections[0].clone();
-    });
-    assert_eq!((odd.0, odd.1.unnamed.len()), (vec![], 4));
-    // Twice the same net is once its records.
-    let twice = write_with(&|nets| nets.nets.push(nets.nets[0].clone()));
-    assert_eq!(
-        (twice.0, twice.1.nets.len(), twice.1.records),
-        (vec![], 2, 4)
-    );
 }
 
 /// Every reference in `ex` is to a record it has.
@@ -1167,16 +1122,14 @@ fn random_nets_are_written_whole_or_not_at_all() {
         let was = Was::new(beside(&text, &records));
         let gone = [faces[next(6) as usize], faces[next(6) as usize]];
         let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| {
-            let there = !gone
-                .iter()
-                .any(|f| anchor == Anchor::Item(FileItem::Face(*f)));
+            let there = !gone.iter().any(|f| anchor == Anchor::Face(*f));
             was.now(anchor).filter(|_| there)
         });
         let (w, now) = was.with(&keeping(kept));
         whole(&now.ex);
-        let nets = was.nets.nets.iter().enumerate();
+        let nets = was.nets.iter().enumerate();
         let (out, stay): (Vec<_>, Vec<_>) = nets.partition(|(_, n)| {
-            !n.missing.is_empty() || n.anchors.iter().any(|a| gone.contains(a))
+            !n.missing().is_empty() || n.anchors().iter().any(|a| gone.contains(a))
         });
         let at = |of: &[(usize, &Net)]| of.iter().map(|n| net(n.0)).collect::<Vec<_>>();
         assert_eq!(
@@ -1190,10 +1143,259 @@ fn random_nets_are_written_whole_or_not_at_all() {
         // A record that one left out named is reported by itself, so the groups are others.
         let form = |was: &Was, net: &Net| was.form(net).split_off(1);
         let before: Vec<_> = stay.iter().map(|(_, n)| form(&was, n)).collect();
-        let after: Vec<_> = now.nets.nets.iter().map(|n| form(&now, n)).collect();
+        let after: Vec<_> = now.nets.iter().map(|n| form(&now, n)).collect();
         assert_eq!(before, after, "{records}");
         wrote += stay.len();
         lost += out.len();
     }
     assert!(wrote > 200 && lost > 100, "{wrote} {lost}");
+}
+
+/// A face that was split in two: the net on it is left out and listed with that cause, and a
+/// strict write refuses. The net on another face is written. The same item given twice is one.
+#[test]
+fn a_net_on_a_split_face_is_left_out_and_listed() {
+    let was = boxed(&format!(
+        "{}{}",
+        requirement(90001, "@ADVANCED_FACE"),
+        requirement(90002, "@ADVANCED_FACE.1"),
+    ));
+    let split = all_of(&was.ex, "ADVANCED_FACE")[0];
+    let pieces = [0, 2].map(|k| NewItem::Face {
+        part: 0,
+        body: 0,
+        face: was.imp.built[0].faces[k].1,
+    });
+    let with = |pieces: &[NewItem]| {
+        let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| {
+            if anchor == Anchor::Face(split) {
+                pieces.to_vec()
+            } else {
+                was.now(anchor).into_iter().collect()
+            }
+        });
+        keeping(kept)
+    };
+    let opts = with(&pieces);
+    let (w, now) = was.with(&opts);
+    let cause = NetCause::Split {
+        anchor: split,
+        items: 2,
+    };
+    assert_eq!(left(&w), [(net(0), cause)]);
+    assert_eq!(now.forms(), was.forms()[1..]);
+    let strict = opts.refusing_unwritable();
+    let refused = run(|cx| write(&[was.part()], 0, &strict, cx)).unwrap_err();
+    assert!(matches!(refused, WriteError::Net { at, cause: c } if at == net(0) && c == cause));
+    assert_eq!(left(&was.with(&with(&[pieces[0]; 2])).0), []);
+}
+
+/// Two faces that were merged into one: both requirements are written, on it.
+#[test]
+fn both_nets_on_a_merged_face_are_written() {
+    let was = boxed(&format!(
+        "{}{}",
+        requirement(90001, "@ADVANCED_FACE"),
+        requirement(90002, "@ADVANCED_FACE.1"),
+    ));
+    let one = NewItem::Face {
+        part: 0,
+        body: 0,
+        face: was.imp.built[0].faces[3].1,
+    };
+    let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| match anchor {
+        Anchor::Face(_) => Some(one),
+        anchor => was.now(anchor),
+    });
+    let (w, now) = was.with(&keeping(kept));
+    assert_eq!(w.omitted, vec![]);
+    let usages = all_of(&now.ex, "GEOMETRIC_ITEM_SPECIFIC_USAGE");
+    let face = all_of(&now.ex, "ADVANCED_FACE")[3];
+    let on = usages.iter().map(|u| now.ex.get(*u).unwrap());
+    let on: Vec<_> = on.map(|e| e.records()[0].params[4].clone()).collect();
+    assert_eq!(on, [Param::Ref(face), Param::Ref(face)]);
+}
+
+/// Two files that use the same entity ids for other things, in one write: each net is led by its
+/// own file's anchors. And the same write twice gives the same bytes.
+#[test]
+fn two_files_with_the_same_ids_are_kept_apart() {
+    let first = boxed(&requirement(90001, "@ADVANCED_FACE"));
+    let second = boxed(&requirement(90001, "@ADVANCED_FACE.4").replace("flat", "round"));
+    assert_ne!(first.nets.file(), second.nets.file());
+    assert_eq!(first.net(0).records(), second.net(0).records());
+    let opts = keeping(first.kept()).keeping(second.kept());
+    let (w, now) = first.with(&opts);
+    assert_eq!(w.omitted, vec![]);
+    let at: Vec<_> = w.nets.nets.iter().map(|n| (n.at.kept, n.at.net)).collect();
+    assert_eq!(at, [(0, 0), (1, 0)]);
+    assert_eq!(now.forms(), [first.forms(), second.forms()].concat());
+    let faces = all_of(&now.ex, "ADVANCED_FACE");
+    let usages = all_of(&now.ex, "GEOMETRIC_ITEM_SPECIFIC_USAGE");
+    let on = usages.iter().map(|u| now.ex.get(*u).unwrap());
+    let on: Vec<_> = on.map(|e| e.records()[0].params[4].clone()).collect();
+    assert_eq!(on, [Param::Ref(faces[0]), Param::Ref(faces[4])]);
+    let text = |w: Written| w.into_parts().0.text;
+    assert_eq!(text(first.with(&opts).0), text(w));
+}
+
+/// A shape aspect that a tolerance is on is a record of a net too. The new tolerance has an aspect
+/// of its own, which is listed, in the plan as well, and refuses a strict write.
+#[test]
+fn a_record_that_lost_what_named_it_is_listed() {
+    let (bodies, pmi) = every_kind();
+    let text = export(&bodies, pmi).unwrap().into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let flat = all_of(&ex, "FLATNESS_TOLERANCE")[0];
+    let aspect = ex.get(flat).unwrap().records().iter();
+    let aspect = aspect.flat_map(|r| &r.params).filter_map(Param::as_ref_id);
+    let aspect = aspect
+        .into_iter()
+        .find(|id| ex.get(*id).unwrap().has("SHAPE_ASPECT"))
+        .unwrap();
+    let was = Was::new(beside(
+        &text,
+        &format!("#900001=REQUIREMENT_ASSIGNED_OBJECT($,(#{aspect}));"),
+    ));
+    let opts = keeping(was.kept());
+    let w = run(|cx| write(&[was.part()], 0, &opts, cx)).unwrap();
+    assert_eq!((left(&w), w.nets.nets.len()), (vec![], 1));
+    let lost = |omitted: &[(usize, Omitted)]| -> Vec<(u64, u64)> {
+        let lost = omitted.iter().filter_map(|(_, o)| match o {
+            Omitted::Unnamed(u) => Some((u.record, u.by)),
+            _ => None,
+        });
+        lost.collect()
+    };
+    assert!(
+        lost(&w.omitted).contains(&(aspect, flat)),
+        "{:?}",
+        w.omitted
+    );
+    let planned = run(|cx| plan(&[was.part()], 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
+    let strict = opts.refusing_unwritable();
+    let refused = run(|cx| write(&[was.part()], 0, &strict, cx)).unwrap_err();
+    assert!(matches!(refused, WriteError::Unnamed(_)), "{refused:?}");
+}
+
+/// Two parts with a mesh each, in files of their own: a net on a mesh is led to that mesh, though
+/// each file counts its meshes from 0.
+#[test]
+fn a_net_on_a_mesh_goes_to_that_mesh_in_the_file_of_its_part() {
+    let corner = |name: &str, size: f64, part: usize| {
+        let p = |x: f64, y: f64, z: f64| Point3::new(x * size, y * size, z * size);
+        let corners = vec![p(0., 0., 0.), p(1., 0., 0.), p(0., 1., 0.), p(0., 0., 1.)];
+        let sides = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let faces = sides.map(|t| scx_step::write::MeshFace::new(vec![t]));
+        let mut mesh = scx_step::write::Mesh::new(name, corners, faces.to_vec());
+        mesh.part = part;
+        mesh
+    };
+    let bodies = [block([0.0; 3], [1.0; 3]), block([0.0; 3], [2.0; 3])];
+    let meshes = vec![corner("small", 1.0, 1), corner("large", 3.0, 2)];
+    let plain = WriteOptions::default()
+        .without_validation()
+        .with_meshes(meshes);
+    let file = run(|cx| write(&tree_parts(&bodies), 0, &plain, cx)).unwrap();
+    let solids: Vec<u64> = file.meshes.iter().map(|m| m.1).collect();
+    assert_eq!(solids.len(), 2);
+    let on = |n: u64, mesh: u64| format!("#{n}=REQUIREMENT_ASSIGNED_OBJECT('{n}',(#{mesh}));\n");
+    let records = on(900_001, solids[0]) + &on(900_002, solids[1]);
+    let ex = beside(&file.into_parts().0.text, &records);
+    let nets = nets::read(&ex, &ReadOptions::default(), &Limits::default()).unwrap();
+    let kept = KeptNets::new(nets, |anchor| match anchor {
+        Anchor::Mesh(id) => solids.iter().position(|s| *s == id).map(NewItem::Mesh),
+        a => panic!("{a:?}"),
+    });
+    let names = FileNames::of_parts("top.stp", &tree_parts(&bodies));
+    let opts = plain.keeping(kept);
+    let files = run(|cx| write_files(&tree_parts(&bodies), 0, &names, &opts, cx)).unwrap();
+    assert_eq!(left(&files.structure), []);
+    assert_eq!(files.parts.len(), 2);
+    for (k, p) in files.parts.iter().enumerate() {
+        assert_eq!(left(&p.written), []);
+        let at: Vec<_> = p.written.nets.nets.iter().map(|n| n.at).collect();
+        assert_eq!(at, [net(k)]);
+        let [(mesh, solid)] = p.written.meshes[..] else {
+            panic!()
+        };
+        assert_eq!(mesh, k);
+        let ex = p.written.clone().into_parts().0.exchange;
+        let object = ex
+            .get(all_of(&ex, "REQUIREMENT_ASSIGNED_OBJECT")[0])
+            .unwrap();
+        let on = Param::List(vec![Param::Ref(solid)]);
+        assert_eq!(object.records()[0].params[1], on);
+        whole(&ex);
+    }
+}
+
+/// Texts that someone changed and gave the right check value: what they say is refused, or what is
+/// written of it leads nowhere that is not in the file.
+#[test]
+fn a_forged_text_leads_nowhere() {
+    let was = boxed(&requirement(90001, "@ADVANCED_FACE"));
+    let text = was.nets.to_text().unwrap();
+    let mut rng = scx_num::hash::Rng::new(603);
+    let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
+    let ids: Vec<(usize, usize)> = text
+        .match_indices('#')
+        .map(|(at, _)| {
+            let digits = text[at + 1..].bytes().take_while(u8::is_ascii_digit);
+            (at + 1, at + 1 + digits.count())
+        })
+        .collect();
+    let (mut read, mut wrote) = (0, 0);
+    for _ in 0..400 {
+        // One id in place of another.
+        let ((a, b), (c, d)) = (ids[below(ids.len())], ids[below(ids.len())]);
+        let forged = sealed(&format!("{}{}{}", &text[..a], &text[c..d], &text[b..]));
+        let Ok(nets) = Nets::from_text(&forged, Nets::text_limits()) else {
+            continue;
+        };
+        read += 1;
+        let kept = KeptNets::new(nets, |anchor| was.now(anchor));
+        let w = run(|cx| write(&[was.part()], 0, &keeping(kept), cx)).unwrap();
+        wrote += w.nets.nets.len();
+        whole(&w.into_parts().0.exchange);
+    }
+    assert!(read > 20 && read < 380 && wrote > 0, "{read} {wrote}");
+}
+
+/// The anchors are those of a default import. One with no budget does not make a curve that is an
+/// anchor: the net on it, which has no copy of the curve, is listed, and refuses a strict write.
+#[test]
+fn a_net_on_a_curve_that_an_import_did_not_make_is_listed() {
+    let records = format!(
+        "{}#900101=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#900103),\
+@GEOMETRIC_REPRESENTATION_CONTEXT);
+#900102=SHAPE_REPRESENTATION_RELATIONSHIP('','',@ADVANCED_BREP_SHAPE_REPRESENTATION,#900101);
+#900103=GEOMETRIC_CURVE_SET('',(#900104));
+#900104=TRIMMED_CURVE('',#900105,(#900106),(#900108),.T.,.CARTESIAN.);
+#900105=B_SPLINE_CURVE_WITH_KNOTS('',2,(#900106,#900107,#900108),.UNSPECIFIED.,.F.,.F.,(3,3),\
+(0.,1.),.UNSPECIFIED.);
+#900106=CARTESIAN_POINT('',(0.,0.,0.));
+#900107=CARTESIAN_POINT('',(1.,0.,0.));
+#900108=CARTESIAN_POINT('',(1.,1.,0.));",
+        requirement(90001, "#900104")
+    );
+    let was = boxed(&records);
+    assert_eq!(was.nets.anchor(900_104), Some(Anchor::Curves(900_104)));
+    assert!(was.nets.low_level().get(900_104).is_none());
+    let made = |settings: Settings| {
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::default());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let import = import(&was.ex, &ReadOptions::default(), &mut cx).unwrap();
+        import.curves.iter().map(|s| s.curves.len()).sum::<usize>()
+    };
+    assert_eq!(made(Settings::new()), 1);
+    assert_eq!(made(Settings::new().with_budget(0)), 0);
+    let opts = keeping(was.kept());
+    let (w, _) = was.with(&opts);
+    let cause = NetCause::NoItem { anchor: 900_104 };
+    assert_eq!(left(&w), [(net(0), cause)]);
+    let strict = opts.refusing_unwritable();
+    let refused = run(|cx| write(&[was.part()], 0, &strict, cx)).unwrap_err();
+    assert!(matches!(refused, WriteError::Net { cause: c, .. } if c == cause));
 }

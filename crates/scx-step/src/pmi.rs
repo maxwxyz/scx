@@ -68,8 +68,8 @@ use scx_p21::exchange::{InIdOrder, Instance, Param};
 use scx_p21::units::{UnitKind, unit_factor};
 
 use crate::import::Built;
-use crate::units::scaled;
 use crate::nets::PmiEntity;
+use crate::units::scaled;
 
 mod body_contexts;
 mod contradiction;
@@ -358,19 +358,25 @@ impl RecordIds {
             is,
         );
         put(&mut out, own(&self.target_entities), Record::Target, is);
-        for (k, top) in self.tolerances.iter().enumerate() {
-            let record = Record::Tolerance(k);
-            out.entry(top.entity).or_insert((record, is));
-            // In the order the writer has them, by which they are counted.
-            let (mut frames, mut below) = (vec![top], 0..);
-            while let Some(frame) = frames.pop() {
-                for (lower, n) in frame.lower.iter().zip(&mut below) {
-                    let lowered = (record, PmiEntity::Lower(n));
-                    out.entry(lower.entity).or_insert(lowered);
-                    frames.push(lower);
+        put(&mut out, own(&self.notes), Record::Note, is);
+        put(&mut out, own(&self.general), Record::General, is);
+        let mut frames = |tops: &[FrameIds], record: fn(usize) -> Record| {
+            for (k, top) in tops.iter().enumerate() {
+                out.entry(top.entity).or_insert_with(|| (record(k), is));
+                // In the order the writer has them, by which they are counted.
+                let (mut frames, mut below) = (vec![top], 0..);
+                while let Some(frame) = frames.pop() {
+                    for (lower, n) in frame.lower.iter().zip(&mut below) {
+                        let lowered = (record(k), PmiEntity::Lower(n));
+                        out.entry(lower.entity).or_insert(lowered);
+                        frames.push(lower);
+                    }
                 }
             }
-        }
+        };
+        frames(&self.tolerances, Record::Tolerance);
+        frames(&self.overall, Record::Overall);
+        frames(&self.unspecified, Record::Unspecified);
         put(&mut out, own(&self.datums), Record::Datum, datum);
         let established = self.dimensions.iter().copied();
         put(&mut out, established, Record::Dimension, datum);

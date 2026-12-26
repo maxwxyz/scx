@@ -15,9 +15,8 @@ use super::ids::Target;
 
 use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
+use super::nets::{NetPlace, NewItem, Unnamed};
 use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
-use super::nets::{NetPlace, NewItem};
-use crate::pmi::{Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -884,6 +883,14 @@ pub enum NetCause {
         /// The anchor.
         anchor: u64,
     },
+    /// An anchor is several items now, as a face that was split. Its records do not say whether
+    /// they hold for each, for one or for all together.
+    Split {
+        /// The anchor.
+        anchor: u64,
+        /// How many items it is.
+        items: usize,
+    },
     /// The new item for an anchor is not in the file: one that the parts do not have, one of a
     /// part the root does not reach, or a PMI record or a mesh that is itself left out.
     NotWritten {
@@ -947,6 +954,7 @@ impl NetCause {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NoItem { .. } => "step_net_no_item",
+            Self::Split { .. } => "step_net_split",
             Self::NotWritten { .. } => "step_net_not_written",
             Self::OtherKind { .. } => "step_net_other_kind",
             Self::List { .. } => "step_net_list",
@@ -962,6 +970,9 @@ impl fmt::Display for NetCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoItem { anchor } => write!(f, "there is no new item for its anchor #{anchor}"),
+            Self::Split { anchor, items } => {
+                write!(f, "its anchor #{anchor} is {items} items now")
+            }
             Self::NotWritten { anchor, .. } => {
                 write!(
                     f,
@@ -1098,6 +1109,10 @@ pub enum WriteError {
         /// Why.
         cause: NetCause,
     },
+    /// A net would write, but something that named a record of it does not any more
+    /// ([`Omitted::Unnamed`](crate::write::Omitted::Unnamed)), and the options leave nothing out:
+    /// there is no file.
+    Unnamed(Unnamed),
     /// The layers of the composite parts do not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)), or a body of a ply does not:
     /// there is no file.
@@ -1163,6 +1178,7 @@ impl WriteError {
             | Self::Recursive
             | Self::DrawnPart { .. }
             | Self::FileName { .. }
+            | Self::Unnamed(_)
             | Self::Attribute { .. }
             | Self::Standard { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
@@ -1196,6 +1212,7 @@ impl WriteError {
             Self::Pmi { cause, .. } => cause.name(),
             Self::Id { cause, .. } => cause.name(),
             Self::Net { cause, .. } => cause.name(),
+            Self::Unnamed(_) => "step_net_unnamed",
             Self::Composite { cause } => cause.name(),
             Self::Drawn { cause, .. } => cause.name(),
         }
@@ -1324,6 +1341,7 @@ impl fmt::Display for WriteError {
                 }
             },
             Self::Net { at, .. } => write!(f, "{at} does not write"),
+            Self::Unnamed(unnamed) => unnamed.fmt(f),
             Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
         }
     }
@@ -1483,17 +1501,11 @@ impl scx_brep::Located for IdCause {
 impl scx_brep::Located for NetCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::NotWritten {
-                item: NewItem::Item { on, .. },
-                ..
+            Self::NotWritten { item, .. } | Self::OtherKind { item, .. } => {
+                item.on().map_or_else(Vec::new, |(_, on)| on.loci())
             }
-            | Self::OtherKind {
-                item: NewItem::Item { on, .. },
-                ..
-            } => on.loci(),
             Self::NoItem { .. }
-            | Self::NotWritten { .. }
-            | Self::OtherKind { .. }
+            | Self::Split { .. }
             | Self::List { .. }
             | Self::Missing { .. }
             | Self::NoForm { .. }
@@ -1520,6 +1532,7 @@ impl scx_brep::Located for WriteError {
             | Self::FileName { .. }
             | Self::Standard { .. }
             | Self::Exchange(..)
+            | Self::Unnamed(_)
             | Self::Cancelled => Vec::new(),
             Self::Id { cause, .. } => cause.loci(),
             Self::Net { cause, .. } => cause.loci(),

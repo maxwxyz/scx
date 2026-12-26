@@ -28,10 +28,8 @@ use super::drawn::RecordOut;
 use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, r, refs, s};
-use crate::pmi::counts::{Count, of_notes};
-use super::{WriteError, geometry, p42, r, refs, s};
 use crate::nets::PmiEntity;
-use crate::pmi::counts::Count;
+use crate::pmi::counts::{Count, of_notes};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Measured, NoteOn, On, Record, Standard, Target,
     TargetKind, TargetShape, Tolerance, UNSPECIFIED,
@@ -715,7 +713,7 @@ impl Out<'_, '_, '_> {
         let (mut stack, mut below) = (vec![(upper, t)], 0..);
         while let Some((above, t)) = stack.pop() {
             for (lower, n) in t.lower.iter().zip(&mut below) {
-                let id = self.frame(rec, lower)?;
+                let id = self.frame(rec, lower, rest)?;
                 self.done.others.push((rec, PmiEntity::Lower(n), id));
                 self.add(
                     "GEOMETRIC_TOLERANCE_RELATIONSHIP",

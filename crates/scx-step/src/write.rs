@@ -526,7 +526,8 @@ pub struct Written {
     /// could not be measured, then the values of its meshes that are not known well enough. After
     /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
     /// identifiers, in the order they were handed in ([`Omitted::Id`]), then the nets, in theirs
-    /// ([`Omitted::Net`]).
+    /// ([`Omitted::Net`]), and the records of those written that lost what named them
+    /// ([`Omitted::Unnamed`]).
     pub omitted: Vec<(usize, Omitted)>,
     /// The nets of [`WriteOptions::nets`] that are in the file.
     pub nets: WrittenNets,
@@ -627,6 +628,9 @@ pub enum Omitted {
         /// Why.
         cause: NetCause,
     },
+    /// A record of a net that is written, and that something in the file named where it was read
+    /// and does not here. Its part is the root.
+    Unnamed(Unnamed),
     /// Layers of a composite part ([`write_composite`]) that do not write, or that the edition
     /// named for the file does not hold. A table left out takes with it the plies, materials and
     /// rosettes that no table in the file has. A record of no one part has the root's index.
@@ -1371,6 +1375,9 @@ fn instances(
     }
     let nets = nets.within(&taken);
     refused_net(&nets)?;
+    if let (true, Some(unnamed)) = (refuse, nets.unnamed().next()) {
+        return Err(WriteError::Unnamed(unnamed));
+    }
     let mut identified = ids::Entities::default();
     for (&pi, drawn) in &mut held_drawn {
         if let Some(held) = held.get(&pi) {
@@ -1702,7 +1709,7 @@ fn instances(
             };
             anchored.part(pi, entities);
         }
-        out.meshes.extend(meshes.items);
+        out.meshes.extend(&meshes.items);
         let left = drawn.left.iter();
         let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
         out.omitted.extend(left.map(|(mesh, cause)| {
@@ -2069,6 +2076,10 @@ fn instances(
         let part = nets.part(at).filter(|p| *p < parts.len());
         (part.unwrap_or(root), Omitted::Net { at, cause })
     }));
+    let unnamed = nets
+        .unnamed()
+        .map(|unnamed| (root, Omitted::Unnamed(unnamed)));
+    out.omitted.extend(unnamed);
     out.needing = taken.needing(|element| match element {
         Element::Table { table } => !laid.holds(table),
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
