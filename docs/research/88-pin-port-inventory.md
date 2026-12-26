@@ -167214,4 +167214,19 @@ after a move along the wall can be the one off the round: the arc then ran on pa
 - Still refused by name: walls that no longer reach the round, a round used up at an end, two walls touching at opposite ends where the round is used up between, a touch at one end on nets, and a depth below about 1e-5.
 - pin (0b976da3bc, every fix on), the block, both walls, nine requests: right wherever both walls cut the round; refused, `Status(1001)`, wherever they touch it at one end. docs/12 `a-moved-round-touched-at-one-end-refused`.
 - Tests: scx-offset `rail::leaning_walls_cut_the_moved_round_on_its_own_side` (PR #571), `moved_round.rs` (three, volumes by quadrature); scx-local `loops`, three.
-- sampled: none. retries: none. slow-downs: none known; the proof ends before any subdivision where it holds.
+- sampled: none. retries: none. slow-downs: on faces with four oblique cuts the shortcut costs more than the general check it stands before (mean of 200 made faces, instructions per reading: 233,000 for the general check alone, 286,000 with the shortcut first). Faces with a level rim or a ruling: not measured.
+
+### PF9483 as built (12-26, from PR #580)
+
+**A round moved past a wall that stands still.** The block above, the round moved 0.1 out and 0.1 up with the top, the side left alone: main answered 7980.515500, clean at Full; the section gives 7978.139325. PF9428's one rule covers it where the
+standing wall is a plane; PR #580's test is taken over. A standing wall held as a net was still read wrong, with geometry promotion on or off, since the rule asked for the wall's plane.
+
+- Beside a wall that is not a plane the side is read crossing by crossing from the wall's own normal there (`replace/beside.rs`, `Side::past`): the round's axis crossed with it, signed as at the ruling. No net is recognised as anything. Past a net's
+  border the border's normal counts only as far as the crossing lies in the tangent plane at that border, within the zone. Where no crossing is told to lie on the round's side the vertex is refused (`ReplaceUnsupported::Undecided`), never placed on the nearest.
+- **Table** (1320 requests: the four shapes, moves to 5 mm either way, mirrored, both orders, oblique caps, far out; all plain, all on nets, or one wall a net): plain walls, 196 wrong bodies are right and 42 refused; nets, 177 wrong ones are right and 228 refused.
+  No right body is lost. 5 stay wrong, as on main: the round, on nets, moved 5 out clear past the side, its end arc run backwards.
+  Walls at a slant to each other and walls bent to a radius of 10 or 30, beside the round moved alone: beside a plain or a net bent wall no wrong body was met.
+- Refused by name for now: a net wall whose cut lies past its border by more than the net is continued (tangent neighbours add nothing to that margin, `replace/reach.rs`). The commonest such request is the example above on nets.
+- Not covered: a round that itself stands as a net.
+- Tests: scx-offset `rail::an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge` (PR #580), `moved_round::a_standing_net_wall_meets_a_moved_round_on_the_same_side`; scx-local `replace::beside`, a net that bends just before its border.
+- sampled: none. retries: none. slow-downs: one inversion a crossing, only beside a wall that is not a plane.

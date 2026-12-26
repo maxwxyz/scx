@@ -6,7 +6,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Settings};
 use scx_brep::{Brep, Document, FaceId, op::Scratch};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -245,5 +245,51 @@ fn a_net_wall_beside_a_moved_round_meets_it_on_the_same_side() {
             },
             cx,
         );
+    }
+}
+
+/// The round moved with the top past a side that stands, the side a net or the whole body on nets,
+/// whether a net may be read as a plane or not (PF9483). Moved toward the side's far end the cut is
+/// within its net. Moved the other way it lies past the net's end: a body, if there is one, is
+/// right.
+#[test]
+fn a_standing_net_wall_meets_a_moved_round_on_the_same_side() {
+    let doc = Document::default();
+    for promotion_off in [false, true] {
+        let settings = Settings::new().with_geometry_promotion_disabled(promotion_off);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for shape in SHAPES {
+            let plain = body(shape, cx);
+            let side = plain
+                .faces()
+                .find(|f| match f.surface() {
+                    Surface::Plane(p) => {
+                        p.frame().z().as_vec().dot(V::Y).abs() > 0.99
+                            && (p.frame().origin().y - 10.).abs() < 1e-9
+                    }
+                    _ => false,
+                })
+                .unwrap()
+                .id();
+            let case = |by| Case {
+                shape,
+                by,
+                depth: [Some([0., 0.]), None],
+            };
+            for nets in [
+                scx_bodyq::nurbs_twin(&plain, &[]),
+                scx_bodyq::nurbs_twin_of(&plain, &[side]),
+            ] {
+                let nets = nets.unwrap().body;
+                // the block's side runs down from its round, the drop's up to its corner
+                let far = if shape == Shape::Block { -0.1 } else { 0.1 };
+                builds(&nets, &plain, &case([far, 0.1]), cx);
+                let past = case([-far, 0.1]);
+                if replace_faces(&nets, &request(&plain, &past), cx).is_ok() {
+                    builds(&nets, &plain, &past, cx);
+                }
+            }
+        }
     }
 }
