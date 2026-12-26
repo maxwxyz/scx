@@ -41,6 +41,42 @@ fn trees_and_other_sweeps_are_still_reported() {
     );
 }
 
+/// A solid by its faces that a skipped tree is done on is of that tree, as its primitives are: the
+/// report says of the tree that it was skipped. One that nothing has is in it.
+#[test]
+fn what_a_skipped_tree_is_done_on() {
+    let records = format!(
+        "{}#40={BLOCK};
+#41=CSG_SOLID('',#42);
+#42=BOOLEAN_RESULT('',.UNION.,#43,#50);
+#43=BOOLEAN_RESULT('',.DIFFERENCE.,#44,#51);
+#44=MANIFOLD_SOLID_BREP('',#45);
+#45=CLOSED_SHELL('',(#46));
+#46=FACE_SURFACE('',(#47),#48,.T.);
+#47=FACE_OUTER_BOUND('',#49,.T.);
+#48=PLANE('',#30);
+#49=POLY_LOOP('',(#32,#54,#55));
+#50=SOLID_REPLICA('',#53,#52);
+#51=BLOCK('',#30,5.,5.,5.);
+#52=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#32,1.,$);
+#53=MANIFOLD_SOLID_BREP('',#45);
+#54=CARTESIAN_POINT('',(1.,0.,0.));
+#55=CARTESIAN_POINT('',(0.,1.,0.));\n",
+        PLAIN.records()
+    );
+    for (more, left) in [
+        ("", &[][..]),
+        ("#56=MANIFOLD_SOLID_BREP('',#45);", &[("bodies", 1, 56)]),
+    ] {
+        let got = read(&part(Unit::Mm, "#40,#41", &format!("{records}{more}")));
+        assert_eq!(got.built.len(), 1);
+        assert_eq!(got.read.skipped.len(), 1);
+        assert_eq!(got.read.skipped[0].entity, 41);
+        let warnings = &got.read.report.warnings;
+        assert_eq!(unused(&got.read.report), left, "{warnings:?}");
+    }
+}
+
 /// A solid by construction is numbered after the bodies that were read before it could be: what
 /// was kept of a file then still names the same bodies.
 #[test]
