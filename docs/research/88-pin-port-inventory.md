@@ -168955,3 +168955,14 @@ finding, and Prove refused it, its sign undecided. Up to 100 mm it was refused a
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+### PF9372 as built (12-25, PR #568)
+
+**`scx_local::blend::identify` answers for a sphere beside a sphere.** Two overlapping balls, united, cut or intersected, ran the stack out when either face was read: the first asked whether the second is a round, which asked for the first.
+
+- A sphere is never a round, so across an edge to another sphere the face is no ball round: `BallOffRound` at that edge, before the neighbour is read. No answer that came back before is lost: such a face never read as a ball.
+- That covers every ring. A face's reading asks for another face's only for a ball (`Reader::ball`); cylinders, cones, tori, nets and stored blends read only the surfaces and tangencies beside them. So a reading is two faces deep at most, and the chain's walk keeps its own list.
+- One answer is firmer: a sphere beside a sphere whose own reading was undecided was undecided too; it is now `BallOffRound`, which holds either way.
+- A ball round split into two faces of one sphere is not put together: refused by name, where the stack ran out before.
+- Tests: `adjacent_spheres_are_not_each_others_rounds`, `spheres_beside_spheres_and_a_round_are_each_answered` (three balls, and a cap of two spheres beside a rim round, which is still found). Both abort without the change.
+- sampled: none. retries: none. slow-downs: none.

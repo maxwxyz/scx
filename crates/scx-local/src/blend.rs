@@ -584,6 +584,9 @@ impl Reader<'_, '_, '_> {
     }
 
     /// The face read on its own, memoised.
+    ///
+    /// A face's reading asks for another face's only in [`Reader::ball`], and there never for a
+    /// sphere's, so no ring of neighbours can make it ask for itself: it is two deep at most.
     fn local(&mut self, f: FaceId) -> Result<Local, LocalError> {
         if let Some(l) = self.local.get(&f) {
             return Ok(l.clone());
@@ -852,6 +855,16 @@ impl Reader<'_, '_, '_> {
         }
         let mut rounds = Vec::new();
         for (e, g) in across {
+            // A ball needs a round across every edge. A sphere can
+            // only be a ball itself. Reading that ball here would ask
+            // for this unfinished face again across the same edge.
+            // This is what ends the recursion of `local`.
+            if matches!(
+                self.body.face(g).map(scx_brep::Face::surface),
+                Some(Surface::Sphere(_))
+            ) {
+                return Ok(Local::Not(NotAFillet::BallOffRound { edge: e }));
+            }
             let fits = match self.local(g)? {
                 Local::Round(r) => r.radius.is_some_and(|x| (x - radius).abs() <= self.zone),
                 // row PF1097: a face across that is a round but for an undecided rail
