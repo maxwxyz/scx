@@ -168410,3 +168410,30 @@ A closed net that records no period has a seam since those rows. Two form twins 
   coil's end at 0.25 of a turn and refuses it at 0.6 and 1.
 - **Still refused.** An auger's end out past its inner radius, 3: the plane misses the shaft. And by 2.7 and 2.9, just
   short of it: the flank run on straight meets the shaft there on a line that starts far inside it, past the continued net.
+## PF8936, PF9117 as built (2026-12-25)
+
+**PF8936.** `scx_offset`'s gates (`join::check_pairs`: offsets, shells, thickened sheets, direct
+edits' whole gates) read of the crossing search only `Undecided::FacesCross`. A pair whose
+intersection the intersector refused (`SsiRefused`) or whose bends tie along a shared edge
+(`FacesTangent`) passed without a word. Such a body now owes `Owed::EditPairs`, on the body as a
+whole and on no edge's record, in every mode, as a direct edit's local gate already did. No body is
+refused for it. `FacesCross` left open is still `offset_faces_undecided`, a crossing found still a
+change of topology. A gate takes the body mutably to note it. A pair refused in one ask after
+another ask of it found a crossing is still reported as refused by the check (`cross.rs` returns at
+the refusal): the debt covers it, no body is known.
+
+**PF9117.** The fold of a wall's offset is proved absent over the source face, not past it. Asked
+now of what the built face takes (`meets::folds_past`): a fold proved is
+`offset_continuation_undefined`, a search ended undecided is owed (`Owed::FoldPast`). No body was
+found that the base builds folded: past a parted edge a wall runs on Ruled, straight along its end's
+tangents, so its offset folds first at the far crease, and there no crease can be made. On a neck
+narrowing up into a plate (front `y = -c(z) x^2`) the base builds up to the wall where the front
+folds, `2 d c(3 + d) = 1`, and refuses past it, as a defect (`Pcurves(Fit)`) or
+`Section(Uncertified)`. Those refusals keep their names.
+
+Only a proof refuses there. `Offset::fold_on`, asked of source faces, refuses at a middle whose
+factors are not shown positive, and a distance a rounding short of the least radius is one though
+nothing folds. `Offset::fold_proof` refuses at a factor proved zero or below at a point proved
+inside the face, and splits on otherwise. The box asked is the face's whole cover
+(`Face::uv_cover`, past a closed net's cut too); a face with no box, or one that runs out of the
+definition's domain, owes the proof.

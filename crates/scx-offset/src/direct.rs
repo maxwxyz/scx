@@ -743,7 +743,9 @@ fn construct(
             && let Some(mut made) =
                 cx.metered(&mut remaining, |cx| crate::tip::joined(body, &asks, cx))?
         {
-            cx.metered(&mut remaining, |cx| crate::join::gate_moved(&made.body, cx))?;
+            cx.metered(&mut remaining, |cx| {
+                crate::join::gate_moved(&mut made.body, cx)
+            })?;
             made.report = scx_brep::op::Report {
                 work: remaining.used(),
                 ..made.report
@@ -761,7 +763,9 @@ fn construct(
             },
             |d| Some(&d.report),
         )?;
-        cx.metered(&mut remaining, |cx| crate::join::gate_moved(&made.body, cx))?;
+        cx.metered(&mut remaining, |cx| {
+            crate::join::gate_moved(&mut made.body, cx)
+        })?;
         // The local report counts intersections. The shared meter also
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {

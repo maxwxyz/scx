@@ -631,7 +631,9 @@ pub(crate) fn past_flush(
     };
     let ends: Vec<_> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     made.report.closed = passed(b, &ends, &made);
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut made.body, cx)
+    })?;
     Ok(Some(made))
 }
 

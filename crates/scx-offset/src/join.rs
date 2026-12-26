@@ -79,7 +79,9 @@ use crate::error::{
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
-use crate::meets::{Meet, MeetFits, continued_ruled, folds_first, meet_revolved, meet_surface};
+use crate::meets::{
+    Meet, MeetFits, continued_ruled, folds_first, folds_past, meet_revolved, meet_surface,
+};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
@@ -497,7 +499,7 @@ fn offset_faces_as(
             // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
                 match crate::smooth::carry(body, asks, cx)? {
-                    Some(c) => gate_as(&c.body, offsetting, cx).map(|()| {
+                    Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
                         cx.scratch.owe(Owed::ScxRetry, None);
                         Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
                     }),
@@ -506,7 +508,7 @@ fn offset_faces_as(
             }
             made => made,
         },
-        Ok(Some(c)) if c.rest.is_empty() => gate_as(&c.body, offsetting, cx)
+        Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
             .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
         Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|g| {
             g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
@@ -748,8 +750,8 @@ pub(crate) fn extend_resolved(
     // Where every moved plane lands on a face that stays, the move is made there, the faces
     // joined (`crate::passes::landing`).
     match crate::passes::squeezed(body, asks, cx)? {
-        Some(crate::passes::Squeezed::Landed(done)) => {
-            gate_as(&done.body, offsetting, cx)?;
+        Some(crate::passes::Squeezed::Landed(mut done)) => {
+            gate_as(&mut done.body, offsetting, cx)?;
             Ok(Gated::passed(done))
         }
         Some(crate::passes::Squeezed::Closed(pre)) => {
@@ -795,9 +797,9 @@ fn gated(
 ) -> Result<Gated, OffsetError> {
     let since = cx.scratch.unreported();
     if matches!(offsetting, Offsetting::Faces)
-        && let Some(done) = swept(body, asks, cx)?
+        && let Some(mut done) = swept(body, asks, cx)?
     {
-        gate_moved(&done.body, cx)?;
+        gate_moved(&mut done.body, cx)?;
         return Ok(Gated::passed(done));
     }
     let mut budget = cx.budget();
@@ -805,7 +807,7 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
-    let done = match extended(body, asks, offsetting, &mut budget, cx) {
+    let mut done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
@@ -827,7 +829,7 @@ fn gated(
                 Read::Clear(clear) => clear,
             }
         };
-        let Err(e) = gate_keeping_contacts(body, &done.body, clear, cx) else {
+        let Err(e) = gate_keeping_contacts(body, &mut done.body, clear, cx) else {
             return Ok(Gated::passed(done));
         };
         e
@@ -968,7 +970,7 @@ fn gate_one_loops(
 ) -> Result<Done<Offset>, OffsetError> {
     let mut tried: BTreeSet<FaceId> = BTreeSet::new();
     loop {
-        let refused = match gate(&done.body, cx) {
+        let refused = match gate(&mut done.body, cx) {
             Ok(()) => return Ok(done),
             Err(e) => e,
         };
@@ -1515,6 +1517,17 @@ fn replaced_on_nets(
         cx,
     );
     if let Ok(done) = &mut made {
+        // a face run on past its source to where its offset has turned back (row PF9117)
+        for face in folds_past(
+            (&done.body, &done.changes.faces),
+            &with,
+            &exacts,
+            budget,
+            stop,
+        )? {
+            cx.scratch
+                .owe(Owed::FoldPast, Some(scx_brep::Entity::Face(face)));
+        }
         if !rounds.is_empty() {
             done.body = moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)?;
         }
@@ -1606,8 +1619,8 @@ fn resolve(
             Err(_) => OffsetError::Exhausted,
         }),
         Ok(Some(Planar::Solid(built))) => {
-            let (brep, changes, warnings) = *built;
-            gate(&brep, cx)?;
+            let (mut brep, changes, warnings) = *built;
+            gate(&mut brep, cx)?;
             let mut report = Report::empty(budget.used());
             report.warnings = warnings;
             let mut done = Done::new(brep, changes, report);
@@ -1771,7 +1784,7 @@ fn tangent_end_outside(
 ///
 /// For a body made whole, a shell or a body offset whole. Where faces moved and the rest were kept
 /// [`gate_moved`] is asked.
-pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+pub(crate) fn gate(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     gated_pairs(body, Asked::All, cx)
 }
 
@@ -1782,14 +1795,14 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
 /// Not asked of a body made whole. The hollow that is grown past does not arise there, and the
 /// loops of a shell's rim are the pairs' to settle, whose refusal the shell does not answer with
 /// another construction.
-pub(crate) fn gate_moved(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+pub(crate) fn gate_moved(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     loops_hold(body, face_loops_hold, |_| Ok(()))?;
     pairs_asked(body, Asked::All, cx)
 }
 
 /// The gate of a body made as `offsetting` says: [`gate_moved`] or [`gate`].
 pub(crate) fn gate_as(
-    body: &Brep,
+    body: &mut Brep,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1807,7 +1820,7 @@ pub(crate) fn gate_as(
 /// recorded contacts. The pairs `clear` are already proved not to cross.
 pub(crate) fn gate_keeping_contacts(
     input: &Brep,
-    body: &Brep,
+    body: &mut Brep,
     clear: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1928,13 +1941,13 @@ fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
 /// `copied` is asked for only once every face's loops hold, so a body the loops refuse pays
 /// nothing for it. Chosen from the topology and identities before any pair is asked.
 pub(crate) fn gate_new(
-    body: &Brep,
+    body: &mut Brep,
     kept: &BTreeSet<FaceId>,
-    copied: impl FnOnce() -> BTreeSet<FaceId>,
+    copied: impl FnOnce(&Brep) -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     loops_hold(body, plane_loops_hold, |_| Ok(()))?;
-    let copied = copied();
+    let copied = copied(body);
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
 
@@ -1943,7 +1956,7 @@ pub(crate) fn gate_new(
 /// tangent-ended crease, row `PF1465`): every face's loops are read, but a pair in `decided`
 /// is not asked. Chosen before anything is asked.
 pub(crate) fn gate_except(
-    body: &Brep,
+    body: &mut Brep,
     decided: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1965,7 +1978,7 @@ enum Asked<'a> {
 }
 
 /// [`gate`], asking the pairs `asked` names.
-fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     loops_hold(body, plane_loops_hold, |_| Ok(()))?;
     pairs_asked(body, asked, cx)
 }
@@ -1973,7 +1986,7 @@ fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
 /// Check the result against the construction's remaining allowance.
 /// Charge before reconstructing each planar region, including its holes.
 pub(crate) fn gate_in(
-    body: &Brep,
+    body: &mut Brep,
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<(), OffsetError> {
@@ -2037,16 +2050,17 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
 /// verdict is marked, the pairs beside a round moved in place left out
 /// ([`sampled::beside_moved`]); the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
-fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+fn pairs_asked(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let met = prior_pairs(body, || Ok(()))?;
     check_pairs(body, asked, met, None, cx)
 }
 
 /// [`pairs_asked`] on the pairs `met` leaves to ask, a crossing found between two faces read
 /// against the contacts `input` records where it is given ([`contact_kept`]); then the closed
-/// cavities ([`cavities_hold`]).
+/// cavities ([`cavities_hold`]). A body that passes with a pair left open owes it
+/// ([`owe_open`], [`Owed::EditPairs`]; before row PF8936 it passed without a word).
 fn check_pairs(
-    body: &Brep,
+    body: &mut Brep,
     asked: Asked<'_>,
     met: BTreeSet<(FaceId, FaceId)>,
     input: Option<&Brep>,
@@ -2054,7 +2068,9 @@ fn check_pairs(
 ) -> Result<(), OffsetError> {
     let (crossing, undecided) = crossings(body, asked, met, input, cx)?;
     faces_verdict(&crossing, &undecided)?;
-    cavities_hold(body, cx)
+    cavities_hold(body, cx)?;
+    owe_open(&undecided, body, cx);
+    Ok(())
 }
 
 /// Every closed cavity of `body` stands in its material ([`crate::breakthrough::cavities_stand`],
@@ -2490,7 +2506,8 @@ mod sampled {
 /// change of topology; with none found, the first pair left undecided is
 /// [`OffsetError::FacesUndecided`], naming the pair and why the search could not settle it
 /// (PF2490; it was [`OffsetError::Exhausted`] whatever the cause, though most causes spend no
-/// budget).
+/// budget). A pair left open any other way ([`left_open`]: an intersection refused, bends that
+/// tie) is no verdict: the body stands and [`check_pairs`] owes it ([`owe_open`], row PF8936).
 fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), OffsetError> {
     for finding in list {
         if let Finding::FacesCross { a, b, .. } = finding {

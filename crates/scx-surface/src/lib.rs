@@ -262,8 +262,8 @@ pub use pcurve::{
 pub use pieces::FormPiece;
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator,
-    InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
+    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, FoldProof,
+    Generator, InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
     MAX_WALL_ORDER, MeridianError, Motion, NetProof, NetRevolution, NetScrew,
     OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
     PathMotion, Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw,
