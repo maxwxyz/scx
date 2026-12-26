@@ -8768,3 +8768,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): refused, `Status(1001)`, at whichever end they touch. With both ends inside, 0.01 and 0.1, it builds 7975.053546, right.
 - scx (PF9428): builds all of them, Full clean.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/moved_round.rs.
+
+### `rounds-on-edges-that-touch`
+
+**Two edges of one side that touch where they meet are refused at every size, together, and build one after the other.**
+
+- Input: a block 60 x 20 x 20 less a cylinder of 20 along y through (60, ., 20); the bottom edge and the cylinder's edge of the side y = 0, in one ask.
+- Truth: the rounds meet in a crease that runs out at (60, r, 0): 17647.094859 at 2, 17310.773967 at 5, 16223.053416 at 10, one integral of the side's area over the depth.
+- solidcore (0b976da3bc, every fix on, run): refuses 0.1 to 12, and chamfers of 0.5, 2 and 5: the side narrows to a point there "and no fillet of any size fits" (`face_closes_to_a_point`, `walls_touch_beside_closing_face`). The bottom edge first and the cylinder's edge after it builds, and is that very body: 17712.190887 at 0.5, 17647.094859 at 2, 17310.773967 at 5.
+- scx: builds every size, one ask, Full clean.
+- Evidence: crates/scx-blend/tests/touching_edges.rs. Row: PF9558.
