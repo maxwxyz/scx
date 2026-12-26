@@ -364,6 +364,100 @@ fn a_sampled_knot_at_a_run_s_end_reads_past_it_from_its_own_feet() {
     }
 }
 
+/// The step into a run from a knot beside an end the blend narrows into (row `PF9401`): away from
+/// that end, from the nearer one where both are near, short of the other end after two steps, and
+/// none from a knot off the run, or where the edge's own range is not known.
+#[test]
+fn a_knot_beside_a_narrow_end_steps_into_the_run_and_stays_in_it() {
+    let step = 1e-5;
+    let of = |over: [f64; 2], narrows: [bool; 2]| {
+        let line = Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let mut b = square(1.0, Section::Circle, Curve::Line(line)).narrowing_to(narrows);
+        b.opens.over = over;
+        b
+    };
+    // a run shorter than the step's reach, from a knot nearer either end
+    let short = [1.0, 1.000_015];
+    for (t, up) in [(1.000_009, false), (1.000_006, true)] {
+        let h = of(short, [true; 2]).step_off_narrow_end(t, step).unwrap();
+        assert_eq!(h > 0.0, up, "{t}: {h}");
+        assert!(h.abs() < step, "{h}");
+        for at in [t + h, t + 2.0 * h] {
+            assert!(short[0] < at && at < short[1], "{at} from {t}");
+        }
+    }
+    // the only end that narrows is stepped away from, though the other is nearer
+    let h = of(short, [true, false]).step_off_narrow_end(1.000_009, step);
+    assert!(h.unwrap() > 0.0, "{h:?}");
+    // with room, the whole step
+    let long = of([1.0, 2.0], [true; 2]);
+    assert_eq!(long.step_off_narrow_end(1.000_001, step), Some(step));
+    assert_eq!(long.step_off_narrow_end(1.999_999, step), Some(-step));
+    // away from both ends, on one, past one, and at an end that does not narrow
+    for t in [1.5, 1.0, 2.0, 0.999_999, 2.000_001] {
+        assert_eq!(long.step_off_narrow_end(t, step), None, "{t}");
+    }
+    let one = of([1.0, 2.0], [false, true]);
+    assert_eq!(one.step_off_narrow_end(1.000_001, step), None);
+    // no known range: its default is no end at 0
+    assert_eq!(
+        of([0.0; 2], [true; 2]).step_off_narrow_end(1e-6, step),
+        None
+    );
+}
+
+/// The derivative read into the run (row `PF9401`): exact on a quadratic from two rows, up and down;
+/// of the first order, at its own distance, from the farther row where the nearer does not read;
+/// and refused with the nearer row's cause where neither does. No row is asked for outside the run.
+#[test]
+fn an_inward_derivative_reads_only_the_run() {
+    let over = [1.0, 1.5];
+    let value = |t: f64| vec![[2.0 * t * t - t, 3.0, t, 1.0]];
+    let sum = |rows: &[(&Vec<Hom<f64>>, f64)], h: f64| -> Vec<Hom<f64>> {
+        vec![core::array::from_fn(|i| {
+            rows.iter().map(|(r, c)| c * r[0][i]).sum::<f64>() / h
+        })]
+    };
+    let lost = |t| super::StationError::Undecided {
+        t,
+        residual: Some(1.0),
+    };
+    for (t, h) in [(1.125, 0.125), (1.375, -0.125)] {
+        let read = |fails: &[f64]| {
+            let mut asked = Vec::new();
+            let out = super::inward(&value(t), t, h, over, sum, |at| {
+                asked.push(at);
+                if fails.contains(&at) {
+                    Err(lost(at))
+                } else {
+                    Ok(Some(value(at)))
+                }
+            });
+            assert!(
+                asked.iter().all(|&x| over[0] < x && x < over[1]),
+                "{asked:?}"
+            );
+            out
+        };
+        let near = |got: &[Hom<f64>], want: f64| {
+            let [x, y, z, w] = got[0];
+            assert!((x - want).abs() < 1e-12, "{x} against {want}");
+            assert!(y == 0.0 && w == 0.0 && (z - 1.0).abs() < 1e-12, "{got:?}");
+        };
+        // d/dt (2 t^2 - t) = 4 t - 1; over a chord of length d from t, 2 d more
+        near(&read(&[]).unwrap(), 4.0 * t - 1.0);
+        near(&read(&[t + 2.0 * h]).unwrap(), 4.0 * t - 1.0 + 2.0 * h);
+        near(&read(&[t + h]).unwrap(), 4.0 * t - 1.0 + 4.0 * h);
+        let none = read(&[t + h, t + 2.0 * h]).unwrap_err();
+        assert_eq!(none, NetError::Station(lost(t + h)));
+    }
+    // a step that would leave the run reads nothing past it
+    let out = super::inward(&value(1.25), 1.25, 0.5, over, sum, |at| {
+        panic!("read at {at}, off the run")
+    });
+    assert!(matches!(out, Err(NetError::Station(_))), "{out:?}");
+}
+
 /// A cubic spine in the plane `z = 1` along `x`, with a knot of multiplicity `m` at `t = 1`
 /// where the derivative of order `4 - m` is the first to jump: at 3 the two pieces share only
 /// their point and tangent line, one twice as fast as the other.

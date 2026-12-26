@@ -15,7 +15,8 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeTurn, Size, TurnChoice, blend_with,
+    BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeTurn, InsertError, Size, TurnChoice,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -238,6 +239,54 @@ fn both_halves_of_solidcrafts_elbow_chamfer_in_one_ask() {
                 );
             }
         }
+    }
+}
+
+/// Row `PF9400`: the outer half with one of the inner half's two edges. Only tube A's seam parts the
+/// inner two, so a chamfer of either runs on into the other (pin #2864), and by the inner
+/// half's turn they are one edge under one of their two ids. Either pick is both halves' chamfer,
+/// not that of the surviving id alone. Asked by itself at another size, the inner edge runs on just
+/// so. With the second inner edge asked at a third size nothing runs on: the one edge would take
+/// one of the two sizes, and it is refused, in either order of the asks.
+#[test]
+fn a_part_of_the_inner_half_beside_the_outer_is_decided_as_on_the_elbow() {
+    let doc = Document::default();
+    let elbow = body();
+    let ask = |ids: &[u32], d: f64| BlendAsk {
+        edges: ids.iter().map(|&i| EdgeId::from_raw(i)).collect(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    };
+    let opts = BlendOptions::default();
+    let built = |asks: &[BlendAsk]| blend_with(&elbow, asks, &opts, &mut PlainCx::new().cx(&doc));
+    let [(small, thin, _), (d, adds, takes), _] = HALVES;
+    for (asks, want) in [
+        (vec![ask(&[19, 16], d)], -takes),
+        (vec![ask(&[19, 16, 14], d)], adds - takes),
+        (vec![ask(&[19, 16, 20], d)], adds - takes),
+        (vec![ask(&[19, 16, 14, 20], d)], adds - takes),
+        (vec![ask(&[19, 16], d), ask(&[14], small)], thin - takes),
+        (vec![ask(&[19, 16], d), ask(&[20], small)], thin - takes),
+    ] {
+        let what = format!("{:?}", asks.iter().map(|a| &a.edges).collect::<Vec<_>>());
+        let done = built(&asks).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let v = volume(&done.done.body) - volume(&elbow);
+        assert!(
+            (v - want).abs() < TAPER_REL * (adds + takes),
+            "{what}: added {v} against {want}"
+        );
+        // each made face is of an edge that was asked
+        let named = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+        assert!(done.made.iter().all(|m| named(m.edge())), "{what}");
+    }
+    for ids in [[14, 20], [20, 14]] {
+        let asks = [ask(&[19, 16], d), ask(&[ids[0]], d), ask(&[ids[1]], small)];
+        let e = built(&asks).map(|_| ()).unwrap_err();
+        // the edge picked is named, by its own ask, whether or not its id is the one kept
+        let edge = EdgeId::from_raw(ids[0]);
+        let cause = scx_blend::TraceError::NoEdge { edge };
+        let want = InsertError::Plan(scx_blend::PlanError::Trace { ask: 1, cause });
+        assert_eq!(e, want, "{ids:?}");
     }
 }
 

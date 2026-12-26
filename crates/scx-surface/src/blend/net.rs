@@ -2697,28 +2697,22 @@ fn sampled_knot(
         });
     }
     // A held chamfer narrowing into a tangent end closes there, and past it the sections are no
-    // part of it: a knot short of that end by less than the step is read away from it, on the
-    // chamfer (row PF9401: across it a straight rail's rate read -255 for 92, the spans then
-    // halved to 7e-8 and zigzagged).
-    if let Some(end) = blend.narrow_end_within(t, step) {
-        let away = if t < end { -step } else { step };
-        if let Some(near) = side(away) {
-            let far = side(2.0 * away);
-            rows_alike(
-                &q,
-                [Some(&near), far.as_ref()].into_iter().flatten(),
-                [t.min(t + 2.0 * away), t.max(t + 2.0 * away)],
-            )?;
-            let dq = breaks::one_sided(&q, &near, far.as_ref(), away, combine);
-            return Ok(Knot {
-                t,
-                x,
-                q,
-                after: Side { dq, exact: None },
-                before: None,
-                q_below: None,
-            });
-        }
+    // part of it: a knot nearer that end than the step is read into the run only (row PF9401:
+    // across it a straight rail's rate read -255 for 92, the spans then halved to 7e-8 and
+    // zigzagged). A knot on a crease has its two sides read above, before this.
+    if let Some(h) = blend.step_off_narrow_end(t, step) {
+        let dq = inward(&q, t, h, blend.opens.over, combine, |at| {
+            let s = station_from_as(blend, at, x, how)?;
+            Ok(section_controls(blend, layout, &s, Approach::Above, memo).ok())
+        })?;
+        return Ok(Knot {
+            t,
+            x,
+            q,
+            after: Side { dq, exact: None },
+            before: None,
+            q_below: None,
+        });
     }
     let (lo, hi) = (side(-step), side(step));
     rows_alike(&q, [&lo, &hi].into_iter().flatten(), [t - step, t + step])?;
@@ -2736,6 +2730,52 @@ fn sampled_knot(
         before: None,
         q_below: None,
     })
+}
+
+/// The derivative at `t` of the rows `q` read into the run `over` only: from the rows `row` gives at
+/// `t + h` and `t + 2h`, `h` signed ([`Blend::step_off_narrow_end`]). Of the second order from both, of
+/// the first from the one that reads; the steps taken are those between the parameters as stored.
+///
+/// # Errors
+///
+/// Where neither reads, or neither is inside the run and off `t` as stored, there is no estimate, and none is made from
+/// outside the run: the nearer row's own cause, or [`StationError::Undecided`] at `t`.
+fn inward(
+    q: &Vec<Hom<f64>>,
+    t: f64,
+    h: f64,
+    over: [f64; 2],
+    combine: impl Fn(&[(&Vec<Hom<f64>>, f64)], f64) -> Vec<Hom<f64>>,
+    mut row: impl FnMut(f64) -> Result<Option<Vec<Hom<f64>>>, StationError>,
+) -> Result<Vec<Hom<f64>>, NetError> {
+    let mut cause = StationError::Undecided { t, residual: None };
+    let mut read = |k: f64, first: bool| {
+        let at = t + k * h;
+        if at == t || !(over[0] < at && at < over[1]) {
+            return None;
+        }
+        match row(at) {
+            Ok(r) => r.map(|r| (r, at - t)),
+            Err(e) => {
+                if first {
+                    cause = e;
+                }
+                None
+            }
+        }
+    };
+    let (near, far) = (read(1.0, true), read(2.0, false));
+    let rows = [&near, &far].into_iter().flatten().map(|(r, _)| r);
+    rows_alike(q, rows, [t.min(t + 2.0 * h), t.max(t + 2.0 * h)])?;
+    match (&near, &far) {
+        // `a` and `b` off `t`: `(x_a - x) b / (a (b - a)) - (x_b - x) a / (b (b - a))`
+        (Some((n, a)), Some((f, b))) if a != b => {
+            let (wn, wf) = (b / a, -a / b);
+            Ok(combine(&[(q, -wn - wf), (n, wn), (f, wf)], b - a))
+        }
+        (Some((r, a)), _) | (None, Some((r, a))) => Ok(combine(&[(q, -1.0), (r, 1.0)], *a)),
+        (None, None) => Err(NetError::Station(cause)),
+    }
 }
 
 /// Rails that meet at an end of the run (the pin's WR-594,

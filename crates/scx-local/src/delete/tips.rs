@@ -27,7 +27,7 @@
 //! that is not the other neighbour's.
 
 use core::f64::consts::TAU;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
@@ -147,7 +147,10 @@ struct Seam {
 /// So with the rail gone the seam runs on along its line to the tip. `mid` is each run's rail on the
 /// deleted face the meeting was found at: a seam ending between it and an end of the run goes to
 /// the tip there. `None` where any other edge ends on a run, or a seam whose line the rails from its end
-/// to the tip do not lie on.
+/// to the tip do not lie on, read at three points of each. That is a screen, no proof that a rail is the
+/// seam's ruling: a curve can leave the line between the points read. Nothing made
+/// rests on it: the seam runs on along its own line, a ruling of its neighbour, and the tip is within the
+/// tolerance of that line, the last rail's end being one of the points.
 fn seams_ending(
     work: &Work<'_, '_>,
     runs: &[Run],
@@ -197,7 +200,7 @@ fn seams_ending(
             {
                 return Ok(None);
             }
-            // the rails from the seam's end to the tip, on the seam's line
+            // the rails from the seam's end to the tip, on the seam's line at three points each: a screen
             let (o, end) = (curve.point(interval.min()), curve.point(interval.max()));
             let Some(along) = unit(end - o) else {
                 return Ok(None);
@@ -296,21 +299,29 @@ pub(super) fn close(
             EdgeShape::Collapsed => None,
         })
     };
-    let mut between: Option<(f64, Point3, [usize; 2])> = None;
+    // each rail of the first run with its middle, by the deleted face it bounds
+    let mut rails: BTreeMap<FaceId, Vec<(usize, Point3)>> = BTreeMap::new();
     for (i0, b0) in r0.bounds.iter().enumerate() {
-        let g = gap_face(body, &gone, *b0)?;
-        for (i1, b1) in r1.bounds.iter().enumerate() {
-            if gap_face(body, &gone, *b1)? != g {
-                continue;
-            }
-            let (Some(m0), Some(m1)) = (middle(*b0)?, middle(*b1)?) else {
-                continue;
-            };
-            let (Some(n0), Some(n1)) = (q0.normal(m0), q1.normal(m1)) else {
-                continue;
-            };
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        if let Some(m0) = middle(*b0)? {
+            let of = rails.entry(gap_face(body, &gone, *b0)?).or_default();
+            of.push((i0, m0));
+        }
+    }
+    let mut between: Option<(f64, Point3, [usize; 2])> = None;
+    for (i1, b1) in r1.bounds.iter().enumerate() {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        let Some(across) = rails.get(&gap_face(body, &gone, *b1)?) else {
+            continue;
+        };
+        let Some(m1) = middle(*b1)? else { continue };
+        let Some(n1) = q1.normal(m1) else { continue };
+        for &(i0, m0) in across {
+            work.stop.check().map_err(|_| LocalError::Stopped)?;
+            let Some(n0) = q0.normal(m0) else { continue };
             let sine = n0.cross(n1).length();
-            if between.is_none_or(|(s, ..)| sine > s) {
+            // of two alike, the first along the first run
+            if between.is_none_or(|(s, _, at)| sine > s || (sine == s && [i0, i1] < at)) {
                 between = Some((sine, m0 + (m1 - m0) * 0.5, [i0, i1]));
             }
         }
