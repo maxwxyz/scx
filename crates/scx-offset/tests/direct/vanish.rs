@@ -2907,3 +2907,126 @@ fn a_persistent_notch_carries_its_arc_across_a_recut() {
         }
     }
 }
+
+/// Block 30 x 20 x 20 less the ball of radius `r` whose centre is 5 inside the walls y = 20 and
+/// z = 20, their ridge sqrt(50) away, less `others` first.
+fn recessed(r: f64, others: &[Brep], cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    use scx_boolean::{BooleanOp::Subtract, boolean};
+    let mut body = scx_make::block(&frame(0., 0., 0.), [mm(30.), mm(20.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(15., 15., 15.), mm(r), cx)
+        .unwrap()
+        .body;
+    for tool in others.iter().chain([&ball]) {
+        body = boolean(&body, tool, Subtract, cx).unwrap().body;
+    }
+    let id = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    (body, id)
+}
+
+/// The rest of the body is none of the recess's business: a bore through the top, a slot across
+/// the same ridge and two voids, a box and a ball, all stay while the mouths part and join again.
+#[test]
+fn a_recess_parts_and_rejoins_beside_other_features() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let bore = scx_make::cylinder(&frame(4., 5., -1.), mm(2.), mm(22.), cx)
+        .unwrap()
+        .body;
+    let mut block = |o: [f64; 3], s: [f64; 3]| {
+        scx_make::block(&frame(o[0], o[1], o[2]), s.map(mm), cx)
+            .unwrap()
+            .body
+    };
+    let slot = block([2., 17., 17.], [3., 5., 5.]);
+    let void = block([22., 2., 2.], [3.; 3]);
+    let pearl = scx_make::sphere(&frame(24., 4., 14.), mm(2.), cx)
+        .unwrap()
+        .body;
+    let (body, _) = recessed(7.5, &[bore, slot, void, pearl], cx);
+    let id = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(s) if s.radius() == mm(7.5)))
+        .unwrap()
+        .id();
+    let whole = valid(&body, cx);
+
+    // Radius 6: two windows, each a cap 1 high off the ball, and the ridge is whole again.
+    let parted = direct::move_faces(&body, &[id], Motion::Offset(mm(1.5)), cx).unwrap();
+    let pi = std::f64::consts::PI;
+    let stock = 12000. - 80. * pi - 2. * 27. - 32. / 3. * pi;
+    let want = stock - (4. / 3. * pi * 216. - 2. * pi * 17. / 3.);
+    assert!((valid(&parted.body, cx) - want).abs() < 1e-6);
+    assert_eq!(parted.body.faces().len(), body.faces().len());
+    let [next] = parted.changes.faces.kept(id)[..] else {
+        panic!("{:?}", parted.changes.faces.kept(id))
+    };
+    no_tool(&parted.changes);
+    let others = |b: &Brep| {
+        b.faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Cylinder(_))
+                    || f.uses().all(|u| u.start().point().y < 18.)
+            })
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    for f in others(&body) {
+        assert_eq!(parted.changes.faces.kept(f), [f]);
+    }
+
+    let joined = direct::move_faces(&parted.body, &[next], Motion::Offset(mm(-1.5)), cx).unwrap();
+    assert!((valid(&joined.body, cx) - whole).abs() < 1e-6);
+    assert_eq!(joined.body.edges().len(), body.edges().len());
+    assert_eq!(joined.body.vertices().len(), body.vertices().len());
+}
+
+/// At the event itself the two windows touch in a point of the ridge, and a ball that has just
+/// left a wall touches it in one: both are refused, naming the ball.
+#[test]
+fn a_recess_that_only_touches_a_ridge_or_a_wall_is_refused() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    for (from, to) in [(7.5, 50_f64.sqrt()), (6., 50_f64.sqrt()), (7.5, 5.)] {
+        let (body, id) = recessed(from, &[], cx);
+        let out = direct::move_faces(&body, &[id], Motion::Offset(mm(from - to)), cx);
+        assert!(
+            matches!(
+                out,
+                Err(scx_offset::OffsetError::Unsupported(_) | scx_offset::OffsetError::Local(_))
+            ),
+            "{from} -> {to}: {out:?}"
+        );
+    }
+    for to in [7.06, 7.08, 5.01] {
+        let (body, id) = recessed(if to > 7.07 { 6. } else { 7.5 }, &[], cx);
+        let from = if to > 7.07 { 6. } else { 7.5 };
+        let out = direct::move_faces(&body, &[id], Motion::Offset(mm(from - to)), cx).unwrap();
+        let (want, _) = recessed(to, &[], cx);
+        let gap = valid(&out.body, cx) - valid(&want, cx);
+        assert!(gap.abs() < 1e-6, "{from} -> {to}: {gap}");
+    }
+}
+
+/// A hole that opens into the recess is part of its wall: nothing is healed over it.
+#[test]
+fn a_recess_with_a_bore_in_it_is_not_filled_across_a_ridge() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let bore = scx_make::cylinder(&frame(15., 15., -1.), mm(2.), mm(22.), cx)
+        .unwrap()
+        .body;
+    for (from, to) in [(7.5, 6.), (6., 7.5)] {
+        let (body, id) = recessed(from, std::slice::from_ref(&bore), cx);
+        let out = direct::move_faces(&body, &[id], Motion::Offset(mm(from - to)), cx);
+        assert!(out.is_err(), "{from} -> {to}");
+    }
+}

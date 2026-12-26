@@ -8,6 +8,7 @@ use super::{Brep, Cx, Done, FaceId, FaceSide, Length, Moved, OffsetError, Surfac
 use scx_brep::{EdgeShape, Origin, Origins, Use, VertexId, op::Report};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Sphere;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,31 +45,11 @@ fn crosses(
     let zone = body.resolution().zone().mm();
     for edge in body.edges() {
         tick(cx, budget)?;
-        if !matches!(
-            edge.shape(),
-            EdgeShape::Curve {
-                curve: scx_curve::Curve::Line(_),
-                ..
-            }
-        ) {
-            continue;
-        }
-        let p = edge.start().point();
-        let span = edge.end().point() - p;
-        let Some(axis) = span.normalized() else {
+        let Some((p, axis, length)) = segment(edge) else {
             continue;
         };
-        let gap = |s: &Sphere| {
-            let v = s.frame().origin() - p;
-            let t = v.dot(*axis);
-            let h = if finite {
-                t.clamp(0., span.length())
-            } else {
-                t
-            };
-            (v - *axis * h).length() - s.radius().mm()
-        };
-        let (before, after) = (gap(old), gap(new));
+        let length = finite.then_some(length);
+        let (before, after) = (gap(old, p, axis, length), gap(new, p, axis, length));
         if (before < -zone && after > zone) || (before > zone && after < -zone) {
             return Ok(true);
         }
@@ -76,6 +57,140 @@ fn crosses(
     Ok(false)
 }
 
+/// How the ball stands to a wall or a ridge `gap` away from its surface
+/// (negative where the ball reaches past it).
+fn touches(gap: f64, zone: f64) -> bool {
+    gap.abs() <= zone
+}
+
+/// Whether every face near either ball is a plane with both centres on
+/// its material side. The rest of the body, its other features and other
+/// solids, does not matter. `None` for any other body. Otherwise whether
+/// the new ball only touches one of the walls.
+///
+/// With [`ridges`] this makes the stock convex about each of its boundary
+/// points in the ball, so each piece of it there is convex (Tietze and
+/// Nakajima). Each holds the centre, which is inside all its walls: there
+/// is one piece, and the old recess was the whole ball in it.
+fn walls(
+    body: &Brep,
+    id: FaceId,
+    balls: [&Sphere; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<bool>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let mut grazed = false;
+    for wall in body.faces().filter(|f| f.id() != id) {
+        tick(cx, budget)?;
+        let near = |s: &Sphere| {
+            wall.bounding_box().is_none_or(|b| {
+                let far = b.min_distance_to_point(s.frame().origin()) > s.radius().mm() + zone;
+                !far
+            })
+        };
+        if !balls.into_iter().any(near) {
+            continue;
+        }
+        let Some((p, n)) = crate::thin::outward_plane(wall) else {
+            return Ok(None);
+        };
+        let depth = balls.map(|s| (p - s.frame().origin()).dot(n));
+        let out = |(h, s): (f64, &Sphere)| h > s.radius().mm() + zone;
+        // The plane itself is out of reach of both.
+        if depth.into_iter().zip(balls).all(out) {
+            continue;
+        }
+        if depth.into_iter().any(|h| h.is_nan() || h <= zone) {
+            return Ok(None);
+        }
+        let [_, new] = balls;
+        grazed |= near(new) && touches(depth[1] - new.radius().mm(), zone);
+    }
+    Ok(Some(grazed))
+}
+
+/// Whether every edge of the stock in reach of either ball is a straight
+/// convex ridge and every corner is out of reach. Losing a corner can
+/// separate a second piece of the ball from the one the caller selected.
+/// `None` for any other stock. Otherwise whether the new ball only
+/// touches one of the ridges.
+fn ridges(
+    stock: &Brep,
+    balls: [&Sphere; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<bool>, OffsetError> {
+    let zone = stock.resolution().zone().mm();
+    for v in stock.vertices() {
+        tick(cx, budget)?;
+        if balls
+            .iter()
+            .any(|s| v.point().distance(s.frame().origin()) <= s.radius().mm() + zone)
+        {
+            return Ok(None);
+        }
+    }
+    let mut grazed = false;
+    for edge in stock.edges() {
+        tick(cx, budget)?;
+        if let Some((p, axis, length)) = segment(edge) {
+            let gaps = balls.map(|s| gap(s, p, axis, Some(length)));
+            if gaps.iter().all(|&g| g > zone) {
+                continue;
+            }
+            if !matches!(
+                scx_bodyq::convex_mid(stock, edge.id(), scx_num::math::EFF_ZERO_RAD),
+                Ok(scx_bodyq::Convexity::Convex)
+            ) {
+                return Ok(None);
+            }
+            grazed |= touches(gaps[1], zone);
+        } else if matches!(edge.shape(), EdgeShape::Collapsed) {
+            // A pole is its corner, read above.
+        } else if balls.iter().any(|s| {
+            edge.bounding_box().is_none_or(|b| {
+                let far = b.min_distance_to_point(s.frame().origin()) > s.radius().mm() + zone;
+                !far
+            })
+        }) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(grazed))
+}
+
+/// The start, direction and length of a straight edge.
+fn segment(edge: scx_brep::Edge<'_>) -> Option<(Point3, Vec3, f64)> {
+    let EdgeShape::Curve {
+        curve: scx_curve::Curve::Line(_),
+        ..
+    } = edge.shape()
+    else {
+        return None;
+    };
+    let p = edge.start().point();
+    let span = edge.end().point() - p;
+    Some((p, *span.normalized()?, span.length()))
+}
+
+/// How far the ball stays from the line through `p`, or from its first
+/// `length`: negative where it reaches past it.
+fn gap(s: &Sphere, p: Point3, axis: Vec3, length: Option<f64>) -> f64 {
+    let v = s.frame().origin() - p;
+    let t = v.dot(axis);
+    let h = length.map_or(t, |l| t.clamp(0., l));
+    (v - axis * h).length() - s.radius().mm()
+}
+
+/// The recess `ids` recut with its new ball, where that takes it across a
+/// ridge of the stock: one notch parts into two windows, or two windows
+/// join. The event is read from the two balls and the stock before
+/// anything is moved; every other edit is the local one's.
+///
+/// perf: a body with a ball recess reads each face and edge once per edit
+/// of it, and is healed once where a ridge line, run on past its ends,
+/// changes sides.
 pub(in crate::direct) fn recut(
     body: &Brep,
     ids: &[FaceId],
@@ -99,37 +214,23 @@ pub(in crate::direct) fn recut(
     if new.radius().mm() <= zone || !crosses(body, old, &new, false, cx, budget)? {
         return Ok(None);
     }
-    // The same cavity must account for the whole missing ball.
-    // Exclude other curved features, outside centres and split balls.
-    for wall in body.faces().filter(|f| f.id() != *id) {
-        tick(cx, budget)?;
-        let Some((p, n)) = crate::thin::outward_plane(wall) else {
-            return Ok(None);
-        };
-        if [old, &new]
-            .iter()
-            .any(|s| (p - s.frame().origin()).dot(n) <= zone)
-        {
-            return Ok(None);
-        }
-    }
+    let Some(grazed) = walls(body, *id, [old, &new], cx, budget)? else {
+        return Ok(None);
+    };
     let doc = *cx.doc;
     let Some(base) = super::super::end::scan(cx, budget, |pay| stock(body, *id, doc, pay))? else {
         return Ok(None);
     };
-    if !crate::polygons::convex(&base.body) || !crosses(&base.body, old, &new, true, cx, budget)? {
+    if !crosses(&base.body, old, &new, true, cx, budget)? {
         return Ok(None);
     }
-    // Keep all stock corners. Losing a corner can separate a second
-    // piece of the ball from the one the caller selected.
-    for v in base.body.vertices() {
-        tick(cx, budget)?;
-        if [old, &new]
-            .iter()
-            .any(|s| v.point().distance(s.frame().origin()) <= s.radius().mm() + zone)
-        {
-            return Ok(None);
-        }
+    let Some(met) = ridges(&base.body, [old, &new], cx, budget)? else {
+        return Ok(None);
+    };
+    // A ball that only touches a wall or a ridge leaves a rim or a
+    // neck below the resolution.
+    if grazed || met {
+        return Err(topology(ids));
     }
     let tool = cx
         .metered(budget, |cx| scx_make::sphere(new.frame(), new.radius(), cx))
@@ -210,9 +311,10 @@ fn carry_ridges(
     carry_notches(body, made, &tips, pay)
 }
 
-/// The ball is the only curved face of this stock. On a plane a
-/// notch runs between two straight trims, possibly in several arcs
+/// On a plane a notch runs between two straight trims, possibly in several arcs
 /// where the sphere's seam cuts the plane. A window has no such ends.
+/// Another feature's arcs can run so too: only a run between two of
+/// the ball's own ridge ends is followed.
 fn notches<'a>(
     wall: scx_brep::Face<'a>,
     pay: &mut dyn FnMut() -> Option<()>,
@@ -369,7 +471,8 @@ fn common_seams(
     (!joins.is_empty() && joins.iter().map(|&(_, j)| j).is_sorted()).then_some(joins)
 }
 
-/// A convex stock wall has at most one inner loop from the ball.
+/// A wall has at most one whole loop from the ball, whatever other
+/// holes it has: the ball's section of its plane is one circle.
 /// A complete window that stays open keeps its wall. Transfer its
 /// rim across the temporary closure, never to a different wall or to
 /// the outer boundary of a notch.
@@ -379,13 +482,24 @@ fn carry_windows(
     made: &mut Done<Moved>,
     pay: &mut dyn FnMut() -> Option<()>,
 ) -> Option<()> {
-    for wall in body.faces() {
-        pay()?;
-        if wall.id() == sphere || wall.loops().len() != 2 {
-            continue;
+    // The faces of the new ball; a corner cut free can hold a second one.
+    let balls = made.changes.faces.kept(sphere);
+    let mut walls = BTreeSet::new();
+    for u in body.face(sphere)?.uses() {
+        for f in u.edge().fins() {
+            pay()?;
+            if f.face != sphere {
+                walls.insert(f.face);
+            }
         }
-        let old = wall.loops().nth(1)?;
-        let Some(new) = made.body.face(wall.id()).and_then(|f| f.loops().nth(1)) else {
+    }
+    for id in walls {
+        let Some(after) = made.body.face(id) else {
+            continue;
+        };
+        let old = windows(body.face(id)?, &[sphere], pay)?;
+        let new = windows(after, &balls, pay)?;
+        let ([old], [new]) = (old.as_slice(), new.as_slice()) else {
             continue;
         };
         // A chart seam can split a circle. Only assign individual
@@ -411,6 +525,26 @@ fn carry_windows(
         }
     }
     Some(())
+}
+
+/// The loops of `wall` that run along `balls` alone.
+fn windows<'a>(
+    wall: scx_brep::Face<'a>,
+    balls: &[FaceId],
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<scx_brep::Loop<'a>>> {
+    let mut found = Vec::new();
+    for lp in wall.loops() {
+        let mut whole = true;
+        for u in lp.uses() {
+            pay()?;
+            whole &= u.edge().fins().any(|f| balls.contains(&f.face));
+        }
+        if whole {
+            found.push(lp);
+        }
+    }
+    Some(found)
 }
 
 fn inherit<I: Ord + Copy>(created: &mut [(I, Origins)], id: I, from: &[Origin]) -> Option<()> {
@@ -499,12 +633,15 @@ fn stock(
         return None;
     }
     draft.remove_face(id)?;
-    // A single plane can have split into islands. Walk its remaining
-    // directed edges once, requiring exactly one closed circuit.
+    // A single plane can have split into islands. Walk what is left of
+    // the loops the ball cut once, requiring one closed circuit.
     while let Some(wall) = walls.pop_first() {
         let face = body.face(wall)?;
         let mut next = BTreeMap::new();
         let mut group = vec![wall];
+        // Loops the ball does not cut stay as they are, holes included.
+        let mut loops = Vec::new();
+        let mut first = None;
         for &other in &walls {
             pay()?;
             let f = body.face(other)?;
@@ -517,31 +654,48 @@ fn stock(
                 walls.remove(&f);
                 draft.merge_face(f, wall)?;
             }
-            for u in body.face(f)?.record().loops.iter().flat_map(|lp| &lp.uses) {
-                pay()?;
-                if rim.contains(&u.edge) || removed.contains_key(&u.edge) {
+            for lp in &body.face(f)?.record().loops {
+                let mut cut = false;
+                for u in &lp.uses {
+                    pay()?;
+                    cut |= rim.contains(&u.edge);
+                }
+                if !cut {
+                    loops.push(lp.clone());
                     continue;
                 }
-                let g = lines.get(&u.edge).unwrap_or(body.edge(u.edge)?.geometry());
-                if next
-                    .insert(g.start(u.sense), (g.end(u.sense), u.clone()))
-                    .is_some()
-                {
-                    return None;
+                for u in &lp.uses {
+                    pay()?;
+                    if rim.contains(&u.edge) || removed.contains_key(&u.edge) {
+                        continue;
+                    }
+                    first.get_or_insert(loops.len());
+                    let g = lines.get(&u.edge).unwrap_or(body.edge(u.edge)?.geometry());
+                    if next
+                        .insert(g.start(u.sense), (g.end(u.sense), u.clone()))
+                        .is_some()
+                    {
+                        return None;
+                    }
                 }
             }
         }
-        let start = *next.keys().next()?;
-        let mut at = start;
-        let mut uses = Vec::new();
-        while let Some((end, u)) = next.remove(&at) {
-            uses.push(u);
-            at = end;
+        if let (Some(&start), Some(place)) = (next.keys().next(), first) {
+            let mut at = start;
+            let mut uses = Vec::new();
+            while let Some((end, u)) = next.remove(&at) {
+                uses.push(u);
+                at = end;
+            }
+            if !next.is_empty() || at != start {
+                return None;
+            }
+            loops.insert(place, scx_brep::LoopRecord::new(uses));
         }
-        if !next.is_empty() || at != start {
+        if loops.is_empty() {
             return None;
         }
-        draft.edit_face(wall, |r| r.loops = vec![scx_brep::LoopRecord::new(uses)])?;
+        draft.edit_face(wall, |r| r.loops = loops)?;
         draft.write_pcurves(wall, &doc).ok()?;
     }
     for e in rim {
