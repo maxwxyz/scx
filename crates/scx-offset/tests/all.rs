@@ -102,6 +102,7 @@ mod offset_sheets;
 mod offset_shell;
 mod offset_smooth;
 mod offset_split_corner;
+mod offset_split_loft;
 mod offset_split_sides;
 mod offset_step_walls;
 mod offset_swept_bar;
