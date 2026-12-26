@@ -3667,7 +3667,7 @@ fn runs_from(
             placed.push(first);
         }
     }
-    reach_poles(out.fs, &mut placed);
+    reach_poles(out.fs, out.fe, out.bar.min(out.tol), &mut placed);
     if !closed {
         ends_at_poles(out.fs, out.fe, out.bar, &mut placed);
     }
@@ -4193,18 +4193,30 @@ fn pole_v(pole: &Pole, near: f64, period: Option<f64>, fe: &Extent2d) -> Option<
 /// the chord is cut at the pole is read off the bound ([`ends_at_poles`], [`pole_on`]). A run along
 /// a net's side is bounded across that side alone, by nothing where the side is a ruling, though
 /// it ends `4e-13` past the apex: it kept a `u` a quarter turn off, and its image was then as far
-/// off as the ruling is long (row PF9329). A foot is the pole where its point is, within the
-/// rounding of the two places; one told from it, however near, keeps its bound and its own `u`.
-fn reach_poles(fs: &Surface, vs: &mut [Placed]) {
+/// off as the ruling is long (row PF9329).
+///
+/// A foot is the pole where its `v` is, within the rounding of `v` itself: that has no part of
+/// where the surface stands in the world. A foot told from the pole, however near, keeps its bound
+/// and its own `u`, for a wider one would cut its ruling where it does not end. So does one whose
+/// distance, its rounding included, is past `tol`: `2^34` away the rounding of a place alone is
+/// `3e-5`, and no such place is shown to be at the pole.
+fn reach_poles(fs: &Surface, fe: &Extent2d, tol: f64, vs: &mut [Placed]) {
     let poles = field_poles(fs);
+    if poles.is_empty() {
+        return;
+    }
+    let [_, pv] = periods(fs, fe, tol);
     for v in vs {
-        let foot = fs.point(v.q);
         let at_pole = |pole: &Pole| {
-            let size = v.p.max_dimension().max(pole.point.max_dimension()).max(1.0);
-            (foot - pole.point).length() <= up(gamma(16) * size)
+            let off = v.q.y - pole.v;
+            let off = pv.map_or(off, |p| off - p * (off / p).round());
+            off.abs() <= up(gamma(16) * v.q.y.abs().max(pole.v.abs()).max(1.0))
         };
         if poles.iter().any(at_pole) {
-            v.err = v.err.max(foot_off(fs, v.q, v.p));
+            let off = foot_off(fs, v.q, v.p);
+            if off <= tol {
+                v.err = v.err.max(off);
+            }
         }
     }
 }
@@ -4214,10 +4226,11 @@ fn reach_poles(fs: &Surface, vs: &mut [Placed]) {
 /// `u` is the pole's, and the foot search returns the one its rounding falls on: a section that
 /// ended on a ball's pole there turned `0.015` of a period over its last chord, `3e-5` off the
 /// ball. The residual covers the foot so given. An end is left as it is where the extent holds no
-/// copy of the pole, and where its foot is more than an eighth of a period off: that is
-/// [`seam_cut`]'s, which cuts the branch at the pole and names the node the proof reads. A vertex
-/// where the chain runs on through a pole keeps its foot's `u`: the branch is cut there, each side
-/// with its own.
+/// copy of the pole, where the pole is past its bound and only the rounding of its place, more than
+/// `bar` with its distance, would reach it (row PF9329), and where its foot is more than an eighth
+/// of a period off: that is [`seam_cut`]'s, which cuts the branch at the pole and names the node the
+/// proof reads. A vertex where the chain runs on through a pole keeps its foot's `u`: the branch is
+/// cut there, each side with its own.
 fn ends_at_poles(fs: &Surface, fe: &Extent2d, bar: f64, vs: &mut [Placed]) {
     let poles = field_poles(fs);
     if poles.is_empty() {
@@ -4225,9 +4238,10 @@ fn ends_at_poles(fs: &Surface, fe: &Extent2d, bar: f64, vs: &mut [Placed]) {
     }
     let on = |v: &Placed| {
         let rounding = gamma(16) * v.p.max_dimension().max(1.0);
-        poles
-            .iter()
-            .find(|pole| up((v.p - pole.point).length()) <= up(v.err + rounding))
+        poles.iter().find(|pole| {
+            let off = up((v.p - pole.point).length());
+            off <= v.err || off <= up(v.err + rounding) && up(off + rounding) <= bar
+        })
     };
     let [pu, pv] = periods(fs, fe, bar);
     let settle = |v: &mut Placed, u: f64| {
