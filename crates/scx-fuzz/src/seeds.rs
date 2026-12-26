@@ -200,8 +200,10 @@ pub fn product_data() -> Result<String, String> {
         name: "Part",
         part_number: "",
         revision: "",
+        description: "",
         bodies: vec![Body::new("Block", &block)],
         children: Vec::new(),
+        attributes: Vec::new(),
         pmi,
     };
     let opts = WriteOptions::default().without_validation();

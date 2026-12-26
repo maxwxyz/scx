@@ -156525,6 +156525,10 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
   wide as the end cap stay refused.
 - Test change: `net_end_overflow` and `overflow`'s round past a wall written as nets expected the
   round rolled past by default; the wider ones ask for `RollPast` now, their sizes unchanged.
+- A side past the edge's end that turns out from it by up to 10 degrees does not end the kept round (row PF9250, 12-25): it ends square at the vertex, on
+  planes and nets. Since this row a net side there was read as an end wall and the round cut on its plane: on an edge 10 long and a top 10 wide, 11 took 37.77 at 5
+  degrees and 67.80 at 10, for 254.9616, the check clean. On planes the strip was put before the side in place of behind it, and refused (`KeptEdge`). Turned in, or in line, is as it was. A side whose normal is not read at the
+  vertex is told by its two edges there and the outward side of the face beside them; where neither shows its turn the round kept is refused (`SideUnread`).
 
 
 ## PF7889 as built, first landing (2026-12-24): a pole a face passes twice is one pole
@@ -161900,10 +161904,7 @@ each. At 9.9999 as at 9.9.
   the bores as nets) against an integral outside the kernel: 171 right on main stay right, 251 wrong
   and 11 refused on main are right, clean under the full check. The other 71 have a mouth in the wall alone and
   are unchanged.
-- **Open (PF8899).** A bore up through a tube standing on the floor, 0.5 in radius and 0.2 high: a direct blend
-  refuses it from a chamfer of 1 on, before and after this row alike. SolidCraft reports bodies through its
-  application, 168.866211 at 3 and 300.873780 at 4 for 168.866604 and 301.281891; that route is not
-  reproduced here, so whether this row changes it is not known.
+- **A tube round the bore's mouth**: PF8899, its own section below.
 ## PF8852 as built (2026-12-25)
 
 - **The fault.** A straight edge 10 long whose next wall turns out by `e` over 5 mm: that wall's plane, carried
@@ -161912,13 +161913,10 @@ each. At 9.9999 as at 9.9.
   "its corners take the whole of the edge". scx refused it too (`PassesOverEndFace`), but only after every route had
   failed; since PF7818 the crease trim cuts an end on the wall its edge runs into (`crease::ends_on_wall`), so
   the trim built it and the question was not asked. With both ends turned it was built before that as well.
-- **Now** (`crease/whole_edge.rs`): asked in `insert::once` before a route is chosen. On each face beside the edge, the
-  lengths the two end planes take of the contact line are read in closed form. Where nothing is left to
-  the edge's accuracy, and at least one of the planes is carried on into the part there, it is refused `PassesOverEndFace`, naming
-  the size that leaves some, less the fit margin of 1000 accuracies (1.99 for a limit of 2). Sizes between the two build; the
-  limit itself is refused. Rounds and chamfers, one end or both, planes and nets.
-- **Not refused.** Walls that stand where the contact line ends (a face closing to a point); a line longer than its
-  edge because the other wall leans out, which counts at its own length.
+- **First** it was refused again (`PassesOverEndFace`), before any route. **Since PF9124** (t2 1299D, area-lab-side-out-1) it is
+  built: the section between the two ends' planes, clipped to the part, at every size, with the warning `BlendLostContact` from the
+  size on at which they meet. That refusal, and with it the rounds as wide as the top beside a side turned out by 10.1 to 45
+  degrees (PF9251: 152.859 kept, 154.174 rolled past at 11 and 30 degrees), are gone. What stays is PF8942's (`crease/end_piece.rs`).
 - **Not asked.** An edge that meets another picked edge, a chain not on one line, a curved wall, a changing size.
 - **One side at both ends.** The two ends' lengths are added per side, so the sides are matched as a pair: the
   two contact feet of every edge of the chain lie at the same places from the line, one way round only. Face ids do not say it: where a
@@ -165871,6 +165869,77 @@ Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are 
   `sliver_passed_over`. A failed read: `past_opening::tests::an_unread_edge_does_not_clear_an_unpicked_piece`.
 - slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
   one End's read; on the route, a containment read of the edges to be blended per unpicked edge beside the rim. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.
+
+## PF8833 as built (12-25, area-lab-side-trim-5): a chamfer as wide as its face, beside a side that turns out
+
+A prism 20 high, its top 10 wide beside an edge 10 long, the side past the edge's end turned out by 0.1 over 5: a
+chamfer of 10 took 9.9333 for 500, and so at a millionth either side; the full check clean, nothing said.
+
+- **Causes.** At full width the plan has no crossing to cap the smooth end by, and only a ball round went to the crease
+  trim there: the chamfer was refused at the corner. The later route into a wall then took the turned side for a wall
+  leaning over the face (PF6516) and carried it on through the part.
+- **Fix.** One reading, `side_trim`'s `foot_past`: does the foot past the edge's end cover a station of the edge (PF8917's
+  rule, t2 1284G)? Where it covers none and the edge runs on smoothly, that wall is no column of `round_into_wall`'s
+  plan (`past_the_ends`), and a chamfer ends on its section at the vertex by the crease trim, as a round does (`clear`,
+  in `corner.rs`). It does not ask how wide the face is, so the sizes either side of full width take the same way.
+- A foot whose later walls turn back over the edge is not read, and its end is as before.
+- **Not cured: a side that starts as a curve past the edge's end** (an arc of 30, the edge 10 long). Its foot is not read:
+  turned out by 5 or 30 degrees 9.9 is right, 10 and 11 are refused (`AtSmooth`, `TooLarge`; 11 took 953.1 and 891.8 for 600
+  until PF9226); turned in by 5, 5 takes 186.1 for 125 and 10 takes 768.4 for 500, clean, nothing said.
+- **Table** (prisms with the side turned by -0.5 to 0.5, a box, steps, far faces leaning and bent; 9.9 to 15; planes and
+  nets; Prove and Sample; 3360 chamfers): 265 wrong and 1285 refused on the base are right, none wrong, none lost.
+- **Open.** Nets at exactly 10 where both faces are used up at once are refused (`CapShort`, `Crossing`), with no lean too.
+- pin: d917cbe37f is right at 10 and wrong past it (docs/12 `chamfer-wider-than-its-face-beside-a-turned-side`).
+- Tests: scx-blend `side_trim`, volumes in closed form.
+- sampled: none new. retries: none new.
+
+## PF9124 as built (12-25, area-lab-side-trim-5): a blend whose ends' planes meet before its contact line says so
+
+A side turned out by more than 10 degrees past the edge's end ends the blend on its own plane, here and in the pin.
+Off the edge that plane leans back along it, `x / tan a` at `x` in. On an edge 10 long beside a side turned by
+`tan a = 0.19` it meets the edge's other end at 1.9: a chamfer of 6 takes 50.98 there, 180 with a square end, and has no
+line left on the top.
+
+- **Rule** (t2 1299D): a blend is its section between its two ends' planes, clipped to the part, at every size, through
+  the one at which they meet. scx built that already; a refusal past the meeting, as first written for this row, is dropped.
+- **Through the meeting** (PF9282, `turned_wall::ends_meet`): from the size at which the ends' planes meet, the crease trim
+  takes the region between them from the part as it stands. The routes before it ran a rail out to the one end's plane,
+  past the other's: `RunOut` from there to 1.6 to 1.8 times that size where both ends' sides run on (edge 10, 10.8
+  degrees: 1.91 and 2.00), `EdgeTooShort` or `Empty` at the meeting itself. A part the trim does not take (nets with a
+  pocket or a notch under the top where the planes meet) goes on to the routes that built it before. A conic is still
+  refused there, by name: the crease trim takes none.
+- **Beside an arc** (PF9251): a side that turns out as a circle or a NURBS curve covers none of the edge either, where its
+  ends and turns, or its poles, lie past the edge's end and outside the face. A rational foot is held by its stored products over its weights, bounded outward: its points can all keep out where the curve comes back (t2 1302Y). A chamfer of 10 and wider on a top 10
+  wide is its whole section there; it was refused (`AtSmooth`).
+- **Nets, long edges** (PF9160, `round_into_wall::carried_under`): the box in which a leaning wall is carried on into the
+  part reached four sizes past its foot. At 10.8 degrees the wall stands 5.2 sizes on where the blend is a size deep,
+  so a sliver past its plane stayed uncut (edge 60, chamfer 3.093: 258.644 for 258.300). The box now holds the
+  wall down to that depth, or as far on as the edge is long.
+- **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
+  which it does. The two planes meet along a line; the contact is lost to them where the section takes a point of that
+  line with material beside it, in the angle between the planes. The line is met with every face near it and each
+  stretch between is read at its middle. Inside the part that is the region there. On its skin (a square end's own face
+  holds the line) it is what lies under the plane faces there against the angle: all of them at a convex edge, any at a
+  concave one (t2 1300K; a line moved off the skin missed a lip thinner than the move). On a face narrower than that, or
+  over a hole or a notch there, the blend ends on the part's own faces and nothing is said, whatever the part does
+  elsewhere. What a section takes is in closed form for the chord, the circle and a conic.
+- **Not known** (`WarningKind::BlendContactsUnread`, on the edge, no face): the budget ended in the read, or the part or the
+  section could not be told where the loss hangs on it (a face the line is not met with, a curved face along it, a Gn
+  section below its faces past where a chord would take the line). `BlendLostContact` with no size: the loss is known
+  and an earlier one can't be ruled out.
+- **Which walls.** One that lies past the edge's end and covers none of the edge: its foot leaves the end square to the edge or
+  away from it. A wall whose foot runs back over a part of the edge bounds the blend only there (PF8917).
+- **Beside a curved wall** (t2 1301U): a round ends on its tangent plane at the edge's end, and is told of alike. One that ends
+  on the wall's own surface (asked to follow it, or `EndFollowsFace`), and a chamfer, which always does, is read on no
+  tangent plane (t2 1302Y): the wall carried on comes over the edge sooner than its plane, 3.60 in for 5.77 beside an arc of 30
+  at 30 degrees. It is `BlendContactsUnread`, unless the wall is a cylinder shown to stop short of the edge's other end over the
+  whole section (`stops_short`); a net wall followed is never shown to. So is a wall whose side is not read at the vertex.
+- Not told: an edge with another asked edge at its end, a curved edge, a size by a law, a corner of more than three
+  edges.
+- pin: d917cbe37f refuses such sizes (`too large`) or builds a leftover (2.15 at 11).
+- Tests: scx-blend `side_trim`, every size by its integral.
+- sampled: none new. retries: none new.
+
 ## PF8876 as built (2026-12-25)
 
 A round or a chamfer as wide as a column's side, beside a shelf that slopes and runs on into a tangent
@@ -166228,7 +166297,8 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
 - The layers hang on the records an assembly is built of, so an import took them for parts. They are left out of the product tree
   (`composite/parts.rs`), their bodies are `Imported::layers` / `Import::layers`, and `ImportWarning::PliesNotParts` names tables,
   definitions and bodies. A layer that is also a component of a part, or that a table only listed uses, stays a part.
-- **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others;
+- **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others (the placed ones with the
+  alternatives among them too, PF9229 below);
   `Imported::numbered` and `Import::all_built` find by it. The next lists of this kind (construction geometry) share the one counter.
 - Tables under the names before AP209 edition 2 and smeared materials are listed, not read; their layers stay parts.
 - What the reader takes or names itself is not named as unused content (`Parted::taken`): the import runs the reader's own walk with no geometry
@@ -167029,3 +167099,90 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+### PF9229 as built (12-25)
+
+**A placed body's number is its old place with the alternatives counted too.** Since PR #487 the bodies of alternative shapes are no longer in `ProductTree::placed`, so a place a program saved from that list could
+be another body's. `PlacedBody::number` counted the layers of composite parts in and put the alternatives past the end. Now one number has both.
+
+- **The rule.** For a file with layers or with alternatives that are kept apart, the tree is walked a second time with every layer a part and every shape a main one. That is the old list (release a141f51a92): in an instance
+  the representations of all its shapes in one list by id, each walked depth first through its mapped items, a body met again by the same mapped items counted once. `products::number_as` gives each entry its place there.
+  Sorting `placed` and `alternatives` by instance and representation is not that order: a mapped body's `representation` is the inner one.
+- **A body in two shapes** had one place. The main shape's entry has the number, before the first alternative's; where they list it in different length units, the entry of the old size has it. The other has a number past the end.
+- **`ProductTree::old_places`** (new, `OldPlaces::Counted`) is how long the old list was: numbers from it on are no old places. A program that went on counting its loose meshes after `placed` counts them from there.
+- **`placed_layers`** has every place an instance had and has in neither list now: the layers' and, new, the bodies of an alternative that a mapped item once copied with the shape it maps, and those a limit
+  keeps the walk from now. Their `shape` is now a place in `ProductTree::shapes`; before it was one in the list of the second walk, which is not given out.
+- **A place can be gone:** that of an instance the tree no longer has (a layer's product; a part whose main shape is only there to be copied, which its alternative, or the uses of layers in the file, once kept a part). No other body has its number.
+- **Limits.** The old list held `MAX_PLACED` bodies for all shapes together and counted a body met again; `old_places` ends where it ended, also in a file with neither layers nor alternatives. At `MAX_VISITS` the old walk still
+  placed what the representations it was in list themselves; the walk does so again, for bodies and meshes. It lost those since the limit of items looked at came in, and the numbers after them would have moved. That limit
+  (`MAX_LOOKED_AT`) the old walk did not have. A walk that ends at it, for its meshes say, is followed by one of the bodies alone, also in a file with neither layers nor alternatives. Where that one ends at it
+  too, the length is `OldPlaces::Unknown`: the places found are right, the other bodies have numbers from `MAX_PLACED` on, and nothing counted on after the old list can be found by its place.
+- `ImportedBody::number`, `Built::number`, `Imported::numbered` and `Import::all_built`: no change. Alternatives never left `Imported::bodies`, so those numbers are the old places already.
+- pin (d917cbe37f): no code for the mark or for layers, so nothing to number (searched for PF8841 and PF8669, not run again).
+- Tests: `scx-step/tests/composite/numbers.rs`, the old lists recorded from a141f51a92, and `products.rs` for a count that ends at its limit. Beside them, 6000 files made at random (parts, assemblies, alternatives,
+  relations, copies, loops of copies, two units, a quarter of them with a laminate) read by both releases: 49 are refused by both alike, and in the 5951 others every old place found has the body it had, `old_places` is the
+  length of the old list and `bodies` is the same. In 354 of them some places are gone, each of a part that has no instance now, in files without an assembly.
+- **An item listed twice** in one representation (a set, so the standard forbids it) was walked twice for the old list's limits. The count walks it so; a file with such an item has the second walk too. 1500 more random files, with items listed twice: 11 refused by both releases, 1489 agree.
+- sampled: none. retries: none. slow-downs: a second walk of the placed bodies, without meshes, for a file with alternatives or one that ends at `MAX_LOOKED_AT` (one with layers had it already).
+
+## PF8899 as built (12-25): a bore with a mouth in a tube's end is one bore across the corner too
+
+- **The fault.** An upright bore of 0.25 at 1 from the edge goes up through a tube (radius 0.5, 0.2 high) and
+  into a wall leaning 1 in 3. PF8695 keeps the tube under the fill and opens the bore from the tube's end, and PF8843
+  looked for a bore's other mouth in the edge's two faces alone. The tube's end is neither, so the wall's
+  mouth found no partner and was carried along the wall's normal, through fill beside the bore: 0.015406 lost at a chamfer of 3,
+  0.582783 at 4, up to 3.207184 with a bore of 0.45, with a clean full check. Where the fill reaches the wall's
+  mouth and not the tube's foot the bore stayed closed in part, 0.055044 too much at 3.2 (before PF8695 too).
+- **The rule.** The other mouth is looked for in the edge's other face, as in PF8843, and where that has none by the bore's own walls
+  (`opposite`): a convex edge, anywhere in the body, on a face that is one surface with one of them, ahead of the mouth and on the bore's line, whose
+  other face looks back at the mouth. Which boss holds it, on how many feet, or whether its foot is in the floor's outer outline is not
+  asked. A whole mouth proved one outline with this one is the partner; an edge on a mouth that is not told refuses the bore `BoreNotCarried`, unless its
+  walls stand square on the face, where both laws agree. A bore that goes away from the edge's other faces does not cross the corner and is not
+  looked for: a post on its line changes nothing.
+  So a tube on the floor, on the wall or on each, a stepped tube, and a bore that leans in its tube go along the bore's axis.
+- **A counterbore** square to the floor goes on up as wide as it is and opens the bore's mouth in the wall (`open_into_others`, PF8696's rule, now
+  also for a bore whose other mouth is no kept cut's, along that prism's line only).
+- **A countersink** round the mouth, in the floor or in a tube's end, is a mouth that is not told. Where its rim's prism runs along the bore it opens the
+  bore's mouth in the wall the same way, as wide as the rim. Where no prism does (a countersink in a floor the bore leans to, or in a tube whose foot the fill does not
+  reach) the bore is refused `BoreNotCarried`; those that were built before were wrong (0.055044 too much at 3.2).
+- **The shape** (Brett, D160 `cover`): the fill goes over what of the tube is lower than it, also over a part of the ring
+  alone; what stands higher stays; the bore is open. For the tube above: 142.901558 at 2.75, 170.126820 at 3,
+  181.684682 at 3.1, 193.624201 at 3.2, 231.732567 at 3.5, 302.871797 at 4, by two integrals (chords along the axis;
+  level slices in closed form).
+- **Measured** in 23 bodies (tube walls thin and thick, leans -45 to 60 degrees, blind and through bores, a counterbore), chamfers 0.5 to 4 and rounds 1 to 5,
+  Sample and Prove, and Sample on NURBS round walls: all right and clean under the full check, but for four rows, below.
+  Before PF8695 nearly all are refused (`Consumed`, `TooLarge`).
+- **Open.** On NURBS round walls, where the contact line crosses the wall's mouth and the tube's foot is out of reach, the
+  Boolean refuses the prism (`Kept`, `Unsupported`), four rows of the table; built wrong before. A tube grown together with the
+  wall is refused (`Consumed`, `TooLarge`), as before.
+- **An application that carries the floor on as a slab** and cuts the result back closes the bore's lower mouth by that slab, so the
+  bore has a mouth in the wall alone and goes along the wall's normal, PF7800's law. Rebuilt from plain values that gives 168.866211 at 3 and 300.873780 at 4,
+  and the reported volumes at 3.1, 3.2 and 3.5 too, to the last digit. The direct call builds, so that route is not needed here.
+- pin (d917cbe37f): refuses the tube and the bore alone at chamfers 1, 2, 2.75, 3, 3.1, 3.2, 3.5, 4 and rounds 2 and 3. Nothing to port.
+- **A boss with more than one foot** (t2, 1304C). The walk over a boss's faces was thrown away whole where it came to the support
+  again, so a tube tied to the floor at a second foot gave no mouth and the bore was closed in part (194.266037 for 194.210993 at 3.2, clean). A
+  walk that only looks (`Walk::Look`) ends at the support's other inner loops; one that takes faces off the body (`Walk::Own`) is as before. A boss
+  that is still not told (it runs over the floor's edge into the part) gives no mouth and says so: a cut elsewhere on the same walls, or on walls not told from
+  them, that does not lie beside the bore seen along it is then a possible partner, and the bore is refused `BoreNotCarried` (`hidden_mouth`). Where there is none, as beside
+  a boss that has nothing to do with the bore, the blend is built as before.
+- Tests: scx-blend `tube_at_mouth.rs` (11). sampled: none new. retries: none.
+- slow-downs: for each cut under a concave fill, the bends of the feet on the edge's other face and a walk over each boss's faces, and beside a boss that is not told a look at every loop of the body (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+## PF9323 as built (12-25): a piece on one face of the other operand is no strip with a second
+
+- A round of a bar's top rim (r 12) whose contact circle ends 0.1 inside the far side of a boss: boss 7 at 0.5 off the axis under a round of 4.6, boss 10 at 0.5 under 1.6. The boss hangs over the round by a slit up to 1.1e-3 and 3.1e-3
+  deep, and its walls carried down fill it (`keep_features`). Both were right until PF7411 and PF6749, and refused as too large since.
+- No crossing was lost: the tracer's answer for the torus and the column's wall is the same before and after both. The last union, the column under the boss, failed (`Defect(Build)`). At the slit's tip three pieces have the same edges: the
+  round's, the boss's underside and the column's end, which lies on the underside. `classify::strips` reads a bent piece within the coincidence of a plane as one place with it (since PF7411; PF6749 halves the cells, so it reads the
+  deeper tip of the second shape too). So the round's piece took the class of the column's end, stood as a boundary, and nothing closed.
+- A piece found lying on a face of the other operand is one place with that face, and with no second face of the same operand: those two bound a slit of their own. The round's piece is then placed by its exact height off the column's end
+  (`exact_side`, past the rounding, no tolerance), or as any other piece where that proves nothing. Before PF7411 it was placed by its inside point, after a looser box did not show it to lie on the end: right, and not proved.
+- Volumes against an integral of the slit: within 2e-5 for slits of 1.5e-4 and 6.2e-4 mm3, checked in full, upright, turned and as nets, in both modes.
+- Tests: scx-blend `rim_under_boss`. The tests and tables of PF7411 and PF6749 are as they were.
+- **Two earlier forms of the rule** walked the bosses on the other face and lost the mouth without a word where the walk was not told: a tube tied to the
+  floor at a second foot (t2, 1304C), and a rib grown together with the tube and flush with the part's side, whose foot is in the outer
+  outline (t2, 1304X). Both gave 194.266037 for 194.210993 at 3.2 with a clean check. Hence the search by walls.
+- **Plain bodies**: 36 with a leaning bore and no tube (bore in the wall alone, crossing, leaving the floor away from the wall through and
+  blind; each alone and with a post, a flush rib, a plate, a foot over the edge, a leg below, a flush rib and a plate on the wall, a post on the line), chamfer 3.2 and
+  round 2, both modes: every volume as without the search, none refused.
+- Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
+- slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
