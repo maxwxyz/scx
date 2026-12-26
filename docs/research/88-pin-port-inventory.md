@@ -168526,8 +168526,7 @@ where the log's net has stopped at the wall. Three faults, on one family of bodi
 - **Apart from the volumes, still open:** ten letters sunk on a skew axis under Sample, 1e-6 past touching at the floor, have edges that overlap
   (`EdgesOverlap` in the full check) and nothing warns. Those bodies are not sound, whatever their volume. The same on main.
 Refused by scx and built by the pin, held by the tests to be no wrong body: a crease at an inside corner, moved or drafted (#39690); a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621); an end beside a law round with a corner (#39879).
-Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The end beside a law round (#39879) is PF9350. The crease at an inside corner (#39690) is PF9348 below.
-Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The crease at an inside corner (#39690) and the end beside a law round (#39879) are PF9348 and PF9350 below.
+Refused by scx and built by the pin, held by the tests to be no wrong body: a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621). Seven rounds in one run along a notched rim (#38836) stay open (PF9351). The end beside a law round (#39879) is PF9350. The crease at an inside corner (#39690) stays open: its cure, PF9348, was taken out again for a wrong pocket floor.
 
 ### Second part
 
@@ -169446,19 +169445,6 @@ the first two causes below, cured here; one reading is open ("Not settled").
 - `scx-boolean` `imprint_curves::uv::touching_end`: a round's section leaves the edge of the wall it is tangent to along that edge; such an end is the one meet over the curve's range next to it, by an enclosure: the first part lies whole in the end's merge ball, and past it the determinant with the line's direction is clear of 0 and moves on away from it. It is asked only where the two have no proved shared end (`shared_end`, `bends_apart`). The rest is the halving search's. A curve that comes back to the line 25 to 100 merge distances on is left undecided (review 1302V: the first version told the end as the only meet).
 - A cone's pocket rounded past the plate's side with its planes as nets and geometry promotion disabled is built too (`sc_d3_ball_rims`, the closed form to 1e-6 of what it takes off); refused before.
 - Volume at cut 6: 71291.397419 on scx and the pin; an integral without a kernel removes 0.132556, both kernels 0.132556.
-
-## PF9348 as built (12-26)
-
-The pin's #39690 (`first_cut_from_far_end`, `by_turns`). Four faces meet at a corner, one or two of them move, and the four planes no longer meet in one point: the corner becomes an edge between two opposite faces. Which two follows from the kinds of the four edges.
-
-- Inside and outside edges by turns (an inside corner of two walls under a top that dips there): two solids are bounded by the moved planes. The one taken has each inside edge run on to the last plane it reaches, so the crease stays and no face passes it. It is the union of the two faces at one inside edge, intersected with that at the other; its new corners stand outside every plane they are not on.
-- One edge unlike three (#28040): only the winding route had it. The replacement has it too now, which a draft and a direct move need.
-- Where: `scx_local::replace::split` (`corner_sides`; `curved_sides` where a face is curved or on a net) and `scx_offset::planar::by_turns`. Nothing is tried twice, and nothing is sampled.
-- Before, plane bodies were refused, but bodies on nets and beside a cylinder were built the other way, a face run on past the crease, without a word.
-
-Tests: `crates/scx-offset/tests/crease_at_a_corner.rs`, against closed forms.
-
-Open, as before: a wall whose other end meets an outside crease, on a body with a curved face or by the direct move, is pushed out as a prism and leaves a lip past the crease; beside a cylinder, the second wall and the end face over the first moved together give a body a little short.
 
 ## PF9350 as built (12-26)
 
