@@ -20,11 +20,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::interval::Ivl;
+use scx_num::vector3d::Vec3;
 
 use super::across_seam::{Ends, Met, Run, Stretch, cover, run_on};
 use super::{
@@ -223,6 +224,28 @@ fn one_curve(work: &Work<'_, '_>, a: EdgeId, b: EdgeId) -> Result<bool, LocalErr
     Ok(p == q || apart((p, i), (q, j)).is_some_and(|d| d <= work.tol))
 }
 
+/// A bound on how far the ends of line `l` over `i` are from the whole line `m`; `None` where none
+/// is finite. It is taken from the lines as stored: an end of a short piece, rounded far from the
+/// origin, no longer has the piece's slope.
+fn off_line(l: &Line, i: &Extent1d, m: &Line) -> Option<f64> {
+    let along = m.direction().map(Ivl::from);
+    let (from, to) = (m.origin(), l.origin());
+    let between = Vec3::new(
+        Ivl::difference(to.x, from.x),
+        Ivl::difference(to.y, from.y),
+        Ivl::difference(to.z, from.z),
+    );
+    let square = |v: Vec3<Ivl>| v.x.square() + v.y.square() + v.z.square();
+    [i.min(), i.max()]
+        .into_iter()
+        .map(|t| {
+            let end = between + l.direction().map(Ivl::from) * Ivl::from(t);
+            let off = (square(end.cross(along)) / square(along)).sqrt().hi;
+            off.is_finite().then_some(off)
+        })
+        .try_fold(0.0, |most: f64, off| Some(most.max(off?)))
+}
+
 /// A bound on how far two lines over their stretches, circles or ellipses are apart; `None` for
 /// any other two.
 fn apart((p, i): (&Curve, &Extent1d), (q, j): (&Curve, &Extent1d)) -> Option<f64> {
@@ -234,27 +257,9 @@ fn apart((p, i): (&Curve, &Extent1d), (q, j): (&Curve, &Extent1d)) -> Option<f64
             + y * along(f.y().as_vec(), g.y().as_vec())
     };
     Some(match (p, q) {
-        (Curve::Line(_), Curve::Line(_)) => {
-            // the distance of a line's point from another line is convex along it: its most over
-            // a stretch is at an end
-            let ends = |c: &Curve, i: &Extent1d| [c.point(i.min()), c.point(i.max())];
-            let ([a0, a1], [b0, b1]) = (ends(p, i), ends(q, j));
-            let off = |x: Point3, [o, e]: [Point3; 2]| {
-                let v = e - o;
-                (x - o).cross(v).length() / v.length()
-            };
-            [
-                off(b0, [a0, a1]),
-                off(b1, [a0, a1]),
-                off(a0, [b0, b1]),
-                off(a1, [b0, b1]),
-            ]
-            .into_iter()
-            .fold(
-                0.0,
-                |m: f64, d| if d.is_nan() { f64::INFINITY } else { m.max(d) },
-            )
-        }
+        // the distance of a line's point from another line is convex along it: its most over a
+        // stretch is at an end
+        (Curve::Line(l), Curve::Line(m)) => off_line(l, i, m)?.max(off_line(m, j, l)?),
         (Curve::Circle(c), Curve::Circle(d)) => {
             let (f, g) = (c.frame(), d.frame());
             let (r, s) = (c.radius().mm(), d.radius().mm());
@@ -311,7 +316,7 @@ fn write(body: &Brep, met: &[Met], runs: Vec<Run>, plan: &mut Plan) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_curve::Line;
+    use scx_num::vector3d::Point3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     /// The cubic crosses the line at both ends and the middle and is 0.0028 off at a quarter.
@@ -346,5 +351,25 @@ mod tests {
         let d = apart((&line, &long), (&lean, &short)).unwrap();
         assert!(d > 9e-3, "{d}");
         assert_eq!(apart((&lean, &short), (&line, &long)), Some(d));
+    }
+
+    /// A short piece keeps its slope however far from the origin it lies: 2e-7 over the 101 to the
+    /// far end of the other line, there and mirrored.
+    #[test]
+    fn a_short_lines_slope_counts_far_from_the_origin() {
+        let long = Extent1d::new(0.0, 100.0).unwrap();
+        let short = Extent1d::new(0.0, 1e-4).unwrap();
+        for height in [0.0, 1e6] {
+            for side in [1.0, -1.0] {
+                let line = |x: f64, slope: f64| {
+                    let from = Point3::new(side * x, height, 0.0);
+                    Curve::Line(Line::new(from, Vec3::new(side, slope, 0.0)).unwrap())
+                };
+                let (a, b) = (line(0.0, 0.0), line(101.0, 2e-7));
+                let d = apart((&a, &long), (&b, &short)).unwrap();
+                assert!((d - 2.02e-5).abs() < 1e-12, "{height} {side}: {d}");
+                assert_eq!(apart((&b, &short), (&a, &long)), Some(d));
+            }
+        }
     }
 }

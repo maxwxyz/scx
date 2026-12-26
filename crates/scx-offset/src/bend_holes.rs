@@ -988,7 +988,8 @@ struct Apart {
 /// # Errors
 ///
 /// [`HoleWhy::OtherSolid`] where a solid the box meets is not told to be the hole's own or
-/// another, touches across that line, or one lies in a hollow of the other.
+/// another, touches across that line, or one lies in a hollow of the other, and where the body holds a
+/// sheet, a wire or a vertex in space beside them.
 fn apart(
     body: &Brep,
     changes: &Changes,
@@ -1062,9 +1063,28 @@ fn apart(
         }
     }
     let part = |regions: &[RegionId]| body.part(regions, &doc).map_err(|_| HoleWhy::OtherSolid);
+    let (own, others) = (part(&kept)?.0, part(&others)?.0);
+    // a part leaves out what bounds no solid of it: a sheet, a wire or a vertex in space is on
+    // neither side, and could not be put back
+    let one = |a: bool, b: bool| a != b;
+    let whole = body
+        .faces()
+        .all(|f| one(own.face(f.id()).is_some(), others.face(f.id()).is_some()))
+        && body
+            .edges()
+            .all(|e| one(own.edge(e.id()).is_some(), others.edge(e.id()).is_some()))
+        && body.vertices().all(|v| {
+            one(
+                own.vertex(v.id()).is_some(),
+                others.vertex(v.id()).is_some(),
+            )
+        });
+    if !whole {
+        return Err(HoleWhy::OtherSolid);
+    }
     Ok(Some(Apart {
-        own: part(&kept)?.0,
-        others: Some(part(&others)?.0),
+        own,
+        others: Some(others),
     }))
 }
 
@@ -1513,6 +1533,10 @@ impl Filled {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{Draft, EdgeGeom, ShellRecord, VertexRecord};
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
 
     /// A lean of 8e-7 is under any angle worth reading, and 4e-5 off after 50 mm.
     #[test]
@@ -1529,5 +1553,71 @@ mod tests {
             Surface::Cylinder(Cylinder::new(lean, Length::from_mm(1.0), Sense::Forward).unwrap());
         assert!(ring(&axis, &wall, [0.0, 50.0], 1e-5).is_none());
         assert!(ring(&axis, &wall, [0.0, 1.0], 1e-5).is_some());
+    }
+
+    /// Two blocks part where the tool meets both. With a vertex, a wire or a sheet in space beside
+    /// them, which is part of neither, they do not.
+    #[test]
+    fn a_body_parts_only_where_nothing_is_left_out() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut block = |x: f64, size: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [Length::from_mm(size); 3];
+            scx_make::block(&at, size, &mut cx).unwrap().body
+        };
+        let (a, b, tool, far) = (
+            block(0.0, 1.0),
+            block(2.0, 1.0),
+            block(0.0, 3.0),
+            block(50.0, 1.0),
+        );
+        let in_space = |ends: &[f64]| {
+            let mut d = Draft::new();
+            let point = |x: f64| Point3::new(50.0 + x, 0.0, 0.0);
+            let vs: Vec<_> = ends
+                .iter()
+                .map(|&x| d.add_vertex(VertexRecord::new(point(x))).unwrap())
+                .collect();
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            if let [v, w] = vs[..] {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(point(ends[0]), Vec3::X).unwrap()),
+                    interval: Extent1d::new(0.0, ends[1] - ends[0]).unwrap(),
+                };
+                let e = d.add_edge(EdgeGeom::new(shape, [v, w])).unwrap();
+                shell.wires.push(e);
+            } else {
+                shell.lone_vertices.extend(vs);
+            }
+            d.add_shell(shell).unwrap();
+            d.finish(&doc).unwrap().0
+        };
+        let rest: Vec<FaceId> = far.faces().skip(1).map(Face::id).collect();
+        let sheet = far.without_faces(&rest, &doc).unwrap();
+        let split = |loose: Option<&Brep>| {
+            let bodies: Vec<&Brep> = [Some(&a), Some(&b), loose].into_iter().flatten().collect();
+            let (body, _) = scx_brep::compound(&bodies, &doc).unwrap();
+            let solid: BTreeSet<FaceId> = a.faces().map(Face::id).collect();
+            let rest = body
+                .lumps()
+                .flat_map(|l| faces_on(&body, l))
+                .filter(|f| !solid.contains(f))
+                .collect();
+            let at = Stood {
+                solid,
+                rest,
+                near: BTreeSet::new(),
+                far: BTreeSet::new(),
+            };
+            apart(&body, &Changes::default(), &at, &tool, doc)
+                .map(|p| p.map(|p| (p.own.faces().len(), p.others.map(|o| o.faces().len()))))
+        };
+        assert_eq!(split(None), Ok(Some((6, Some(6)))));
+        for loose in [in_space(&[0.0]), in_space(&[0.0, 2.0]), sheet] {
+            assert_eq!(split(Some(&loose)), Err(HoleWhy::OtherSolid));
+        }
     }
 }

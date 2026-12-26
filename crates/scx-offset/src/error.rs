@@ -369,7 +369,8 @@ pub enum HoleWhy {
     /// The moved body has no material left where it was.
     Gone,
     /// Another solid of the body stands in the drill's way and is not told from the hole's own, or
-    /// touches it, or one lies in a hollow of the other.
+    /// touches it, or one lies in a hollow of the other, or the body holds a sheet, a wire or a vertex
+    /// in space that setting the solid aside would lose.
     OtherSolid,
     /// The drill would take away a whole hollow or loose piece past the hole's end.
     Swallows,

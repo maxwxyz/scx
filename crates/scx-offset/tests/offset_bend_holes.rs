@@ -8,11 +8,15 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, Origin};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeShape, FaceId, Origin, RegionId, ShellRecord, VertexRecord,
+};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve, Line};
 use scx_make::Turn;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{HoleWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
@@ -458,4 +462,58 @@ fn a_hollow_in_the_drills_way_refuses_the_move() {
         "{:?}",
         made.map(|b| vol(&b))
     );
+}
+
+/// A vertex, a wire or a sheet in space, far from the drill, is not lost where another solid is set
+/// aside for it: the move is refused and the hole named. A vertex or a wire already keeps the hole
+/// from closing.
+#[test]
+fn what_is_in_space_is_not_lost_when_a_solid_is_set_aside() {
+    let doc = Document::default();
+    let at = |x: f64| Point3::new(x, 5.0, 20.0);
+    let loose = |ends: &[f64]| {
+        let mut d = Draft::new();
+        let vs: Vec<_> = ends
+            .iter()
+            .map(|&x| d.add_vertex(VertexRecord::new(at(x))).unwrap())
+            .collect();
+        let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+        match vs[..] {
+            [a, b] => {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(at(ends[0]), Vec3::X).unwrap()),
+                    interval: Extent1d::new(0.0, ends[1] - ends[0]).unwrap(),
+                };
+                shell
+                    .wires
+                    .push(d.add_edge(EdgeGeom::new(shape, [a, b])).unwrap());
+            }
+            _ => shell.lone_vertices.extend(vs),
+        }
+        d.add_shell(shell).unwrap();
+        d.finish(&doc).unwrap().0
+    };
+    let slab = block([5.0, 5.0, 20.0], [2.0; 3]);
+    let gone: Vec<FaceId> = slab.faces().skip(1).map(scx_brep::Face::id).collect();
+    let sheet = slab.without_faces(&gone, &doc).unwrap();
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
+    let both = union(&b, &block([54.5, 19.9, 3.7], [0.2; 3]));
+    let wall = face_at(&both, [53.8, 20.0, 1.5]);
+    for (name, loose, want) in [
+        ("vertex", loose(&[5.0]), HoleWhy::Fill),
+        ("wire", loose(&[5.0, 7.0]), HoleWhy::Fill),
+        ("sheet", sheet, HoleWhy::OtherSolid),
+    ] {
+        let body = scx_brep::compound(&[&both, &loose], &doc).unwrap().0;
+        let made = offset_at(&body, &[([10.0, 25.0, 3.0], -0.6)]);
+        assert!(
+            matches!(
+                &made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Hole { faces, why }))
+                    if *faces == [wall] && *why == want
+            ),
+            "{name}: {:?}",
+            made.map(|b| vol(&b))
+        );
+    }
 }
