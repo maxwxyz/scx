@@ -87,7 +87,7 @@ fn nets(ex: &Exchange) -> Nets {
         ImportWarning::Unused { what, .. } => Some(what.as_str()),
         _ => None,
     });
-    let what = nets.nets.iter().flat_map(|n| &n.what).map(String::as_str);
+    let what = nets.nets.iter().flat_map(|n| &n.what).map(|w| &**w);
     assert_eq!(
         what.collect::<BTreeSet<_>>(),
         reported.collect::<BTreeSet<_>>()
@@ -141,6 +141,10 @@ fn refs(record: &str) -> Vec<u64> {
         .collect()
 }
 
+fn words(net: &Net) -> Vec<&str> {
+    net.what.iter().map(|w| &**w).collect()
+}
+
 fn roots(nets: &Nets) -> Vec<u64> {
     nets.nets.iter().map(|n| n.root).collect()
 }
@@ -175,7 +179,7 @@ fn a_requirement_on_a_face_is_one_net() {
     let nets = nets(&ex);
     assert_eq!(roots(&nets), [900_011]);
     let net = &nets.nets[0];
-    assert_eq!(net.what, ["requirements and evidence"]);
+    assert_eq!(words(net), ["requirements and evidence"]);
     assert_eq!(net.records, [900_010, 900_011, 900_012, 900_013]);
     let face = ids(&ex, "ADVANCED_FACE")[0];
     assert_eq!(items(&nets, net), [FileItem::Face(face)]);
@@ -218,16 +222,14 @@ fn what_two_nets_share_is_given_once() {
     let nets = nets(&ex);
     assert_eq!(roots(&nets), [900_011, 900_021]);
     let shared = [900_031, 900_032, 900_033, 900_034, 900_037];
+    let what = ["requirements and evidence", "administrative data"];
     for (net, own) in nets.nets.iter().zip([
         [900_010, 900_011, 900_012, 900_013, 900_035],
         [900_020, 900_021, 900_022, 900_023, 900_036],
     ]) {
         let all: BTreeSet<u64> = own.into_iter().chain(shared).collect();
         assert_eq!(net.records, all.into_iter().collect::<Vec<_>>());
-        assert_eq!(
-            net.what,
-            ["requirements and evidence", "administrative data"]
-        );
+        assert_eq!(words(net), what);
     }
     let faces = &ids(&ex, "ADVANCED_FACE")[..2];
     assert_eq!(items(&nets, &nets.nets[0]), [FileItem::Face(faces[0])]);
@@ -280,46 +282,37 @@ fn a_loop_is_one_net() {
 /// and with those left out they are all.
 #[test]
 fn a_million_unused_records_keep_to_the_limits() {
-    let mut records = String::new();
-    for i in 0..1_000_000 {
-        records += &format!(
-            "#{}=REQUIREMENT_ASSIGNMENT('R','','',@definition);\n",
-            1_000_000 + i
-        );
-    }
-    let ex = beside(&records);
-    let of = |limits: Limits| {
-        let nets = nets::read(&ex, &ReadOptions::default(), &limits).unwrap();
-        assert_eq!(nets.nets.len() + nets.left_out.len(), 1_000_000);
+    let records = |count: u64| -> String {
+        let one = |i| format!("#{i}=REQUIREMENT_ASSIGNMENT('R','','',@definition);\n");
+        (1_000_000..1_000_000 + count).map(one).collect()
+    };
+    let of = |ex: &Exchange, count: u64, limits: Limits| {
+        let nets = nets::read(ex, &ReadOptions::default(), &limits).unwrap();
+        assert_eq!((nets.nets.len() + nets.left_out.len()) as u64, count);
         assert_eq!(nets.records.len(), nets.nets.len());
         let all = roots(&nets).into_iter();
         let all = all.chain(nets.left_out.iter().map(|l| l.root));
-        assert!(all.eq(1_000_000..2_000_000));
+        assert!(all.eq(1_000_000..1_000_000 + count));
         let over: Vec<Limit> = nets.left_out.iter().map(|l| l.over).collect();
         assert!(over.windows(2).all(|w| w[0] == w[1]));
         (nets.nets.len(), over.first().copied())
     };
     let limits = Limits::default();
-    assert_eq!(of(limits), (100_000, Some(Limit::Nets)));
-    let (nets, records) = (usize::MAX, 5000);
-    assert_eq!(
-        of(Limits {
-            nets,
-            records,
-            ..limits
-        }),
-        (5000, Some(Limit::Records))
-    );
+    let ex = beside(&records(1_000_000));
+    assert_eq!(of(&ex, 1_000_000, limits), (100_000, Some(Limit::Nets)));
+    drop(ex);
+    let count = 10_000;
+    let ex = beside(&records(count));
+    assert_eq!(of(&ex, count, limits), (10_000, None));
+    let records = 5000;
+    let few = Limits { records, ..limits };
+    assert_eq!(of(&ex, count, few), (5000, Some(Limit::Records)));
     // Each has 22 bytes of name, 1 of text and 8 for the reference.
     let bytes = 31 * 7000 + 30;
-    assert_eq!(
-        of(Limits {
-            nets,
-            bytes,
-            ..limits
-        }),
-        (7000, Some(Limit::Bytes))
-    );
+    let small = Limits { bytes, ..limits };
+    assert_eq!(of(&ex, count, small), (7000, Some(Limit::Bytes)));
+    let none = Limits { nets: 0, ..limits };
+    assert_eq!(of(&ex, count, none), (0, Some(Limit::Nets)));
 }
 
 /// A net that does not fit is left out, and the next one that does is given.
@@ -339,6 +332,49 @@ fn a_net_over_a_limit_does_not_end_the_others() {
     assert_eq!(roots(&nets), [900_200]);
     let left: Vec<_> = nets.left_out.iter().map(|l| (l.root, l.over)).collect();
     assert_eq!(left, [(900_100, Limit::Records)]);
+}
+
+/// What many nets share counts for each of them, its records and its references: the work ends at
+/// the limit and not at the product of the two.
+#[test]
+fn what_many_nets_share_counts_each_time() {
+    let given = |shared: &str| {
+        let mut records = shared.to_owned();
+        for i in 0..1000 {
+            records += &format!(
+                "#{}=REQUIREMENT_ASSIGNMENT('','',#900001,$);\n",
+                950_000 + i
+            );
+        }
+        let nets = nets::read(
+            &beside(&records),
+            &ReadOptions::default(),
+            &Limits::default(),
+        );
+        let nets = nets.unwrap();
+        assert_eq!(nets.nets.len() + nets.left_out.len(), 1000);
+        assert!(nets.left_out.iter().all(|l| l.over == Limit::Records));
+        nets.nets.len()
+    };
+    // A chain of 5000 records, and one record that names a face 100,000 times.
+    let chain: String = (1..5000)
+        .map(|i| {
+            format!(
+                "#{}=SHAPE_ASPECT('','',#{},.T.);\n",
+                900_000 + i,
+                900_001 + i
+            )
+        })
+        .collect();
+    assert_eq!(
+        given(&format!("{chain}#905000=PERSON('',$,$,$,$,$);\n")),
+        199
+    );
+    let faces = vec!["@face"; 100_000].join(",");
+    assert_eq!(
+        given(&format!("#900001=PERSON('',$,$,({faces}),$,$);\n")),
+        79
+    );
 }
 
 /// The table of scx#561: a file that scx wrote has no nets.
@@ -382,7 +418,7 @@ fn a_document_on_a_part_is_one_net() {
     let nets = nets(&ex);
     let [net] = &nets.nets[..] else { panic!() };
     assert_eq!(net.records, (900_001..=900_008).collect::<Vec<_>>());
-    assert_eq!(net.what, ["documents", "administrative data"]);
+    assert_eq!(words(net), ["documents", "administrative data"]);
     let definition = ids(&ex, "PRODUCT_DEFINITION")[0];
     assert_eq!(net.anchors, [definition]);
 }
@@ -409,7 +445,7 @@ fn a_list_that_names_a_net_is_told() {
         panic!("{:?}", nets.nets)
     };
     assert_eq!(net.root, 900_008);
-    assert_eq!(net.what, ["curves"]);
+    assert_eq!(words(net), ["curves"]);
     assert_eq!(
         nets.named.into_iter().collect::<Vec<_>>(),
         [(900_001, vec![900_005]), (900_004, vec![900_006])]
@@ -532,4 +568,153 @@ fn a_tolerance_is_an_anchor() {
     let record = pmi.ids.records()[&tolerance];
     let shape = pmi.shape;
     assert_eq!(nets.anchors[&tolerance], Anchor::Pmi { shape, record });
+}
+
+/// A callout shows a requirement's aspect: the callout has the association, and the requirement
+/// does not bring the drawing. A name of the drawing goes with it, one of the aspect is by itself.
+#[test]
+fn a_requirement_does_not_bring_the_drawing() {
+    let ex = beside(&format!(
+        "{}#900101=DRAUGHTING_MODEL('',(#900102),@context);
+#900102=DRAUGHTING_CALLOUT('',(#900103));
+#900103=ANNOTATION_OCCURRENCE('',(),#900104);
+#900104=GEOMETRIC_CURVE_SET('',());
+#900105=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#900012,#900101,#900102);
+#900106=ID_ATTRIBUTE('drawing',#900101);
+#900107=ID_ATTRIBUTE('aspect',#900012);",
+        requirement(90001, "@face"),
+    ));
+    let nets = nets(&ex);
+    assert_eq!(roots(&nets), [900_011, 900_102, 900_107]);
+    let [requirement, drawing, name] = &nets.nets[..] else {
+        panic!()
+    };
+    assert_eq!(requirement.records.len(), 4);
+    let drawn = drawing.records.iter().filter(|r| **r > 900_100);
+    assert!(drawn.eq(&(900_101..=900_106).collect::<Vec<_>>()));
+    assert!(drawing.records.contains(&900_012));
+    assert_eq!(name.records, [900_012, 900_013, 900_107]);
+}
+
+/// A tolerance the import reads has a measure that a net says more about: the net does not lead to
+/// the tolerance, and [`Nets::named`] does.
+#[test]
+fn an_anchor_that_names_a_net_is_told() {
+    let plate = include_str!("data/plate_pmi.step");
+    let ex = exchange(plate);
+    let pmi = scx_step::pmi::read(&ex).parts.remove(0);
+    let tolerance = pmi.ids.tolerances[0].entity;
+    let e = ex.get(tolerance).unwrap();
+    let magnitude = e.records().iter().find(|r| r.params.len() > 2).unwrap();
+    let magnitude = magnitude.params[2].as_ref_id().unwrap();
+    let (data, end) = plate.rsplit_once("ENDSEC;").unwrap();
+    let ex = exchange(&format!(
+        "{data}#900001=MEASURE_QUALIFICATION('','',#{magnitude},(#900002));
+#900002=VALUE_FORMAT_TYPE_QUALIFIER('NR2 1.2');\nENDSEC;{end}"
+    ));
+    let nets = nets(&ex);
+    let [net] = &nets.nets[..] else { panic!() };
+    assert_eq!((net.root, &net.anchors[..]), (magnitude, &[][..]));
+    assert!(nets.named[&magnitude].contains(&tolerance));
+    assert!(matches!(nets.anchors[&tolerance], Anchor::Pmi { .. }));
+}
+
+/// Records in several DATA sections are one id space, of which the first section counts.
+#[test]
+fn several_sections_are_read_as_one() {
+    let text = write(&beside(&requirement(90001, "@face"))).unwrap();
+    let (data, end) = text.rsplit_once("ENDSEC;").unwrap();
+    let ex = exchange(&format!(
+        "{data}ENDSEC;
+DATA;
+#900010=REQUIREMENT_ASSIGNMENT('second','','','');
+#900020=REQUIREMENT_ASSIGNMENT('R2','','','');
+ENDSEC;{end}"
+    ));
+    assert_eq!(ex.sections.len(), 2);
+    let nets = nets(&ex);
+    assert_eq!(roots(&nets), [900_011, 900_020]);
+    let name = nets.records.get(900_010).unwrap().params()[0].as_str();
+    assert_eq!(name, Some("R90001"));
+}
+
+/// Records that refer to one another at random, with links among them: every net is whole and none
+/// is within another, whatever the references do.
+#[test]
+fn nets_of_random_references_are_whole() {
+    let mut seed = 561_u64;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let block = block();
+    let (data, end) = block.rsplit_once("ENDSEC;").unwrap();
+    let face = ids(&exchange(&block), "ADVANCED_FACE")[0];
+    let mut most = 0;
+    for _ in 0..150 {
+        let count = 2 + next(40);
+        let mut records = String::new();
+        for i in 0..count {
+            // Now and then a face, or a record that is not there.
+            let mut to = || match next(12) {
+                0 => face,
+                1 => 900_999,
+                _ => 900_000 + next(count),
+            };
+            let (a, b) = (to(), to());
+            let record = match next(7) {
+                0 => format!("REQUIREMENT_ASSIGNMENT('','',#{a},$)"),
+                1 => "PERSON('',$,$,$,$,$)".to_owned(),
+                2 => format!("SHAPE_ASPECT('',#{a},#{b},.T.)"),
+                3 => format!("GROUP_RELATIONSHIP('','',#{a},#{b})"),
+                4 => format!("REQUIREMENT_ASSIGNED_OBJECT(#{a},(#{b}))"),
+                5 => format!("ROLE_ASSOCIATION(#{a},#{b})"),
+                _ => format!("ID_ATTRIBUTE('',#{a})"),
+            };
+            records += &format!("#{}={record};\n", 900_000 + i);
+        }
+        let ex = exchange(&format!("{data}{records}ENDSEC;{end}"));
+        most = most.max(nets(&ex).nets.len());
+    }
+    assert!(most > 5, "{most}");
+}
+
+/// NIST's `nist_ctc_01` (US Government work, fetched by `cargo xtask corpus fetch nist-pmi`, never
+/// committed): its one saved view with the whole drawing is one net and the curve set beside the
+/// solid another. Without `SCX_CORPUS_CACHE` (or the file) the test says so and passes.
+#[test]
+fn nist_ctc_01_is_a_drawing_and_a_curve() {
+    let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
+        eprintln!("SCX_CORPUS_CACHE not set: the NIST PMI file is not read");
+        return;
+    };
+    let file = dir.join("nist-pmi/NIST-PMI-STEP-Files/nist_ctc_01_asme1_ap242-e1.stp");
+    let Ok(bytes) = std::fs::read(&file) else {
+        eprintln!("no {}: not read", file.display());
+        return;
+    };
+    let ex = exchange(&String::from_utf8_lossy(&bytes));
+    let nets = nets(&ex);
+    let what: Vec<_> = nets.nets.iter().map(|n| n.what.join(", ")).collect();
+    assert_eq!(what, ["drawn annotations, saved views", "curves"]);
+    let kinds = |net: &Net, kind: &str| {
+        let records = net.records.iter().map(|r| nets.records.get(*r).unwrap());
+        records.filter(|e| e.has(kind)).count()
+    };
+    assert_eq!(kinds(&nets.nets[0], "DRAUGHTING_CALLOUT"), 23);
+    assert_eq!(kinds(&nets.nets[0], "CAMERA_MODEL_D3"), 1);
+}
+
+/// A body that no part has is a net, which ends at the faces it shares with one that is read.
+#[test]
+fn a_body_of_no_product_is_a_net() {
+    let ex = exchange(&block());
+    let shell = ids(&ex, "CLOSED_SHELL")[0];
+    let ex = beside(&format!("#900001=MANIFOLD_SOLID_BREP('second',#{shell});"));
+    let nets = nets(&ex);
+    let [net] = &nets.nets[..] else { panic!() };
+    assert_eq!(words(net), ["bodies"]);
+    assert_eq!(net.records, [shell, 900_001]);
+    let faces = ids(&ex, "ADVANCED_FACE").into_iter().map(FileItem::Face);
+    assert_eq!(items(&nets, net), faces.collect::<Vec<_>>());
 }

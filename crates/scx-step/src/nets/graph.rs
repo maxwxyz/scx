@@ -8,6 +8,7 @@
 //! The records are numbered in the order of their ids; a number is a place in [`Graph::records`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use scx_num::hash::FixedState;
 use scx_p21::protocol::Ap242Edition;
@@ -32,6 +33,8 @@ pub(super) struct Graph<'a> {
     records: Vec<(u64, &'a Instance)>,
     /// The unused records, by number.
     reported: HashMap<u32, Reported<'a>, FixedState>,
+    /// The name of each group among them, which all its nets share.
+    names: BTreeMap<Group<'a>, Arc<str>>,
     /// The anchors by entity id, without the items of the bodies.
     anchors: BTreeMap<u64, Anchor>,
     /// What the bodies of the read are made of, by entity id: their items among them.
@@ -58,6 +61,7 @@ impl<'a> Graph<'a> {
             kinds,
             records: ex.in_id_order().iter().collect(),
             reported: HashMap::with_hasher(FixedState),
+            names: BTreeMap::new(),
             anchors: BTreeMap::new(),
             bodies: kinds.made_of(bodies),
             taken: HashSet::with_hasher(FixedState),
@@ -66,6 +70,8 @@ impl<'a> Graph<'a> {
         for (id, group) in unused {
             anchors.remove(&id);
             graph.bodies.remove(&id);
+            let name = || group.name().into();
+            graph.names.entry(group).or_insert_with(name);
             if let Some(at) = graph.number(id) {
                 let counted = !held.contains_key(&id);
                 graph.reported.insert(at, Reported { group, counted });
@@ -142,10 +148,11 @@ impl<'a> Graph<'a> {
 
     /// What a reference to `#id` leads to.
     fn to(&self, id: u64) -> To {
-        match self.number(id) {
+        let at = self.number(id);
+        match at.and_then(|at| Some((at, self.record(at)?.1))) {
             None => To::Missing(id),
-            Some(_) if self.anchor(id).is_some() => To::Anchor(id),
-            Some(at) => To::Record(at),
+            Some((_, e)) if self.anchor_of(id, e).is_some() => To::Anchor(id),
+            Some((at, _)) => To::Record(at),
         }
     }
 
@@ -180,7 +187,7 @@ impl<'a> Graph<'a> {
         let mut met = 0;
         // The records met and not in a component yet, and those that are being gone through.
         let mut loose: Vec<u32> = Vec::new();
-        let mut open: Vec<Step<_>> = Vec::new();
+        let mut open: Vec<Step> = Vec::new();
         for start in (0..).take(self.records.len()) {
             let reported = self.reported.contains_key(&start);
             let known = matches!(state.get(start as usize), Some(State::Unmet));
@@ -195,18 +202,23 @@ impl<'a> Graph<'a> {
                         *s = State::Loose(met);
                     }
                     loose.push(at);
+                    let to = self.holds(at).filter_map(|to| match to {
+                        To::Record(at) => Some(at),
+                        _ => None,
+                    });
+                    let to: Vec<u32> = to.collect();
                     open.push(Step {
                         at,
                         met,
                         low: met,
                         reaches: self.reported.contains_key(&at),
-                        to: self.holds(at),
+                        to: to.into_iter(),
                     });
                     met += 1;
                 }
                 let Some(step) = open.last_mut() else { break };
                 match step.to.next() {
-                    Some(To::Record(to)) => match state.get(to as usize) {
+                    Some(to) => match state.get(to as usize) {
                         Some(State::Unmet) => next = Some(to),
                         Some(State::Loose(other)) => step.low = step.low.min(*other),
                         Some(State::In(part)) => {
@@ -217,7 +229,6 @@ impl<'a> Graph<'a> {
                         }
                         None => {}
                     },
-                    Some(_) => {}
                     None => {
                         let (at, low, reaches) = (step.at, step.low, step.reaches);
                         let closed = low == step.met;
@@ -309,7 +320,7 @@ impl<'a> Graph<'a> {
     }
 
     /// The names of the groups that the report counts `records` in, that of `root` first.
-    fn what(&self, root: u32, records: &BTreeSet<u32>) -> Vec<String> {
+    fn what(&self, root: u32, records: &BTreeSet<u32>) -> Vec<Arc<str>> {
         let group = |at: &u32| {
             let reported = self.reported.get(at)?;
             reported.counted.then_some(reported.group)
@@ -318,7 +329,7 @@ impl<'a> Graph<'a> {
         let groups: BTreeSet<Group<'_>> = records.iter().filter_map(group).collect();
         let others = groups.into_iter().filter(|g| Some(*g) != first);
         let all = first.into_iter().chain(others);
-        all.map(|g| g.name().to_owned()).collect()
+        all.filter_map(|g| self.names.get(&g).cloned()).collect()
     }
 
     fn edition(&self, records: &BTreeSet<u32>) -> Option<Ap242Edition> {
@@ -397,13 +408,14 @@ enum State {
 }
 
 /// A record that [`Graph::roots`] goes through.
-struct Step<I> {
+struct Step {
     at: u32,
     met: u32,
     /// The first met of the loose records it leads to.
     low: u32,
     reaches: bool,
-    to: I,
+    /// The records it holds that are still to be gone to.
+    to: std::vec::IntoIter<u32>,
 }
 
 /// Records that hold one another.

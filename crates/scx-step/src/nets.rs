@@ -23,9 +23,9 @@
 //! **What is a root.** Each unused record that no other holds in this sense, and what the import
 //! passes over in silence but holds one: the assignment of a document to a part, the
 //! representation that lists a free curve. Of records that hold one another in a ring there is
-//! one, the first the report counts. So every record the report counts is in a net or in
-//! [`Nets::left_out`], and a net has no other within it. What several nets need, as a person that
-//! two requirements name, is in each of them and only once in [`Nets::records`].
+//! one, the first that the report counts or else the first. So every record the report counts is
+//! in a net or in [`Nets::left_out`], and a net has no other within it. What several nets need, as
+//! a person that two requirements name, is in each of them and only once in [`Nets::records`].
 //!
 //! **What a net does not say.** An anchor can name a record of a net that does not name it back:
 //! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
@@ -41,6 +41,7 @@ mod editions;
 mod graph;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{DataSection, Exchange};
@@ -56,8 +57,8 @@ use graph::{Graph, Room};
 pub struct Limits {
     /// The most nets.
     pub nets: usize,
-    /// The most records of all nets together, one that several share counted for each; and an
-    /// eighth of the references followed for them, with those of the nets that did not fit.
+    /// The most records of all nets together, one that several share counted for each. Eight times
+    /// as many references are followed, those of the nets that did not fit among them.
     pub records: usize,
     /// The most bytes of the records given, each once: those of their names, texts and binaries,
     /// and eight for each other value and list.
@@ -116,7 +117,7 @@ pub struct Net {
     pub root: u64,
     /// What it is, in the words of [`ImportWarning::Unused`](crate::ImportWarning::Unused): the
     /// root's group first, then those of the other records the report counts, in its order.
-    pub what: Vec<String>,
+    pub what: Vec<Arc<str>>,
     /// Its records (entity ids, ascending), the root among them: each is in [`Nets::records`].
     pub records: Vec<u64>,
     /// Its anchors (entity ids, ascending): each is in [`Nets::anchors`]. Without one of them the
