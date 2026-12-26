@@ -1115,10 +1115,11 @@ fn a_ribs_top_edge_rounds_with_the_boss_seam_beside_it() {
                 let what = format!("seam {seam}, r {r}, {proofs:?}");
                 let (want, made) = (whole - taken, round(&part, &[e], r, proofs));
                 if let Ok(o) = &made {
-                    let solids = o.regions().filter(|q| q.is_solid()).count();
-                    let shells = o.shells().count();
-                    if (solids, shells) != (1, 1) {
-                        wrong.say(format!("{what}: {solids} solids, {shells} shells"));
+                    // the shells of each solid: a cavity would be a second one
+                    let solids = o.regions().filter(|q| q.is_solid());
+                    let shells: Vec<_> = solids.map(|q| q.shells().count()).collect();
+                    if shells != [1] {
+                        wrong.say(format!("{what}: solids with {shells:?} shells"));
                     }
                 }
                 wrong.volume(&what, &made, want, 1e-8 * want);
