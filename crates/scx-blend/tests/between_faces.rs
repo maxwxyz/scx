@@ -27,7 +27,6 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
-use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -67,6 +66,26 @@ fn section_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
             d * y / 2.0 - (a * a * at_a + b * b * at_b + r * r * at_ball) / 2.0
         })
         .sum()
+}
+
+/// The filling alone, over the heights `span`, for the balls in front and behind.
+fn section_filling([a, b]: [f64; 2], d: f64, balls: [f64; 2], span: [f64; 2]) -> Brep {
+    let [front, behind] = balls.map(|r| centre([a, b], d, r));
+    let foot = |[x, y]: [f64; 2], at: f64, wall: f64, r: f64| {
+        let t = wall / (wall + r);
+        [at + (x - at) * t, y * t]
+    };
+    let on = |[x, y]: [f64; 2], sign: f64| p2(x, sign * y);
+    let arc = |c, s, e| Segment::arc(c, s, e, Sense::Reversed);
+    let [fa, fb] = [(0.0, a), (d, b)].map(|(at, r)| foot(front, at, r, balls[0]));
+    let [ba, bb] = [(0.0, a), (d, b)].map(|(at, r)| foot(behind, at, r, balls[1]));
+    let outline = vec![
+        arc(on(behind, -1.0), on(ba, -1.0), on(bb, -1.0)),
+        arc(p2(d, 0.0), on(bb, -1.0), on(fb, 1.0)),
+        arc(on(front, 1.0), on(fb, 1.0), on(fa, 1.0)),
+        arc(p2(0.0, 0.0), on(fa, 1.0), on(ba, -1.0)),
+    ];
+    extrude_on(&plane_xy(), outline, Vec::new(), span[0], span[1])
 }
 
 /// A plate with its top at z = 0.
@@ -339,6 +358,26 @@ fn a_later_round_runs_along_the_new_edges() {
     }
 }
 
+/// `asks` with the size the refusal `e` names in place of its ask's, or `None` where it names
+/// none.
+fn at_named_size(asks: &[BetweenAsk], e: &BetweenError) -> Option<Vec<BetweenAsk>> {
+    let (BetweenError::TooSmall { ask, fits, .. } | BetweenError::RollsThrough { ask, fits, .. }) =
+        e
+    else {
+        panic!("{e:?}");
+    };
+    assert_eq!(e.kind(), ErrorKind::Refused);
+    let size = (*fits)?;
+    assert!(e.to_string().contains(&size.mm().to_string()), "{e}");
+    let Size::Radius(asked) = asks[*ask].size else {
+        panic!("{:?}", asks[*ask]);
+    };
+    assert!(asked < size, "{asked:?} {size:?}");
+    let mut asks = asks.to_vec();
+    asks[*ask].size = Size::Radius(size);
+    Some(asks)
+}
+
 /// The least radius: `((D/2)^2 - R^2) / (2 R)` for equal walls. Below half the gap the ball
 /// does not reach, up to that radius it rolls through, just past it a thin web is left.
 #[test]
@@ -346,31 +385,25 @@ fn the_ball_must_leave_material_between_the_rounds() {
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
     let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
     let least = 175.0 / 30.0;
-    let named = |above: Length| {
-        assert!((above.mm() - least).abs() < 1e-12, "{above:?}");
-        above.mm()
-    };
     for r in [0.1, 3.0, 5.0] {
         let e = refused(&b, &[ask(sides.clone(), r)]);
-        let BetweenError::TooSmall { ask: 0, gap, above } = e else {
+        let BetweenError::TooSmall { ask: 0, gap, fits } = e else {
             panic!("{r}: {e:?}");
         };
         assert!((gap.mm() - 10.0).abs() < 1e-12);
-        named(above);
-        assert_eq!(e.kind(), ErrorKind::Refused);
+        assert_eq!(fits, Some(mm(5.84)), "{r}");
     }
     for r in [5.0 + 1e-6, 5.5, 5.8, least] {
         let e = refused(&b, &[ask(sides.clone(), r)]);
         let BetweenError::RollsThrough {
             asks: [0, 0],
-            above,
+            ask: 0,
+            fits,
         } = e
         else {
             panic!("{r}: {e:?}");
         };
-        named(above);
-        assert_eq!(e.kind(), ErrorKind::Refused);
-        assert!(e.to_string().contains("5.83333"), "{e}");
+        assert_eq!(fits, Some(mm(5.84)), "{r}");
     }
     for r in [least + 1e-3, 5.9, 6.0, 25.0, 300.0] {
         let out = run(&b, &[ask(sides.clone(), r)]).unwrap();
@@ -393,8 +426,105 @@ fn the_ball_must_leave_material_between_the_rounds() {
     );
 }
 
+/// A size a refusal names builds, judged with the other round and in the body as it stands; one
+/// that does not is not named.
+#[test]
+fn a_size_is_named_only_where_it_builds() {
+    let (r, d) = ([15.0, 15.0], 40.0);
+    let b = bosses(r, d, [30.0, 30.0]);
+    let sides = |b: &Brep| [walls(b, [0.0, 0.0], 15.0), walls(b, [d, 0.0], 15.0)];
+    let built = |b: &Brep, asks: &[BetweenAsk], balls: [f64; 2], what: &str| {
+        let out = run(b, asks).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full_clean(out.body(), what);
+        let want = 30.0 * section_area(r, d, balls);
+        close(vol(out.body()) - vol(b), want, 1e-7, what);
+    };
+    // 5.2 on both sides rolls through, beside 10 it does not
+    let e = refused(&b, &[ask(sides(&b), 5.2)]);
+    assert!(matches!(e, BetweenError::RollsThrough { .. }), "{e:?}");
+    built(&b, &both(&sides(&b), 10.0, 5.2), [10.0, 5.2], "10 and 5.2");
+
+    // each round is held against the other one as asked: beside 10 any ball that reaches does.
+    // The least radii, found apart from this code by sampling both arcs: 5.0000, 5.76998 and
+    // 6.28571
+    for (balls, at, size) in [
+        ([10.0, 4.0], 1, Some(5.01)),
+        ([4.0, 10.0], 0, Some(5.01)),
+        ([10.0, 5.0], 1, Some(5.01)),
+        ([5.2, 5.9], 0, Some(5.78)),
+        ([5.9, 5.2], 1, Some(5.78)),
+        ([5.5, 5.5], 0, Some(6.29)),
+        // neither reaches, and one size alone does not help
+        ([4.0, 4.5], 0, None),
+        ([4.5, 4.5], 0, None),
+    ] {
+        let what = format!("{balls:?}");
+        let asks = both(&sides(&b), balls[0], balls[1]);
+        let e = refused(&b, &asks);
+        let (BetweenError::TooSmall { ask, fits, .. }
+        | BetweenError::RollsThrough { ask, fits, .. }) = e
+        else {
+            panic!("{what}: {e:?}");
+        };
+        assert_eq!((ask, fits), (at, size.map(mm)), "{what}");
+        if let Some(asks) = at_named_size(&asks, &e) {
+            let mut balls = balls;
+            balls[at] = size.unwrap();
+            built(&b, &asks, balls, &what);
+            // it is the least one of three digits
+            balls[at] /= 1.011;
+            refused(&b, &both(&sides(&b), balls[0], balls[1]));
+        }
+    }
+
+    // nothing is named where the least filling already meets something
+    let post = |y: f64| cylinder([20.0, y, 0.0], UP, 1.0, 12.0);
+    for (what, b) in [
+        ("a post in the gap", union(&b, &post(0.0))),
+        (
+            "a hole in the plate",
+            cut(&b, &cylinder([20.0, 0.0, -20.0], UP, 1.0, 40.0)),
+        ),
+        (
+            "a slot across the plate",
+            cut(&b, &block([19.0, -80.0, -4.0], [21.0, 80.0, 0.0])),
+        ),
+    ] {
+        for ball in [3.0, 5.5] {
+            let e = refused(&b, &[ask(sides(&b), ball)]);
+            assert_eq!(at_named_size(&[ask(sides(&b), ball)], &e), None, "{what}");
+        }
+    }
+    // a post the filling at 5.84 reaches and the one at the least radius does not: the radius
+    // named is one between them
+    let close_by = union(&b, &post(1.01));
+    let asks = [ask(sides(&close_by), 3.0)];
+    let e = run(&close_by, &[ask(sides(&close_by), 5.84)]).unwrap_err();
+    assert!(matches!(e, BetweenError::InTheWay { .. }), "{e:?}");
+    let asks = at_named_size(&asks, &refused(&close_by, &asks)).unwrap();
+    let Size::Radius(size) = asks[0].size else {
+        panic!("{:?}", asks[0]);
+    };
+    assert!(size.mm() > 175.0 / 30.0 && size.mm() < 5.84, "{size:?}");
+    built(&close_by, &asks, [size.mm(); 2], "beside a post");
+
+    // a budget that ends before a size is tried names none
+    let within = |limit: u64| {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_between(&b, &[ask(sides(&b), 3.0)], &mut cx).unwrap_err()
+    };
+    let named = |e: &BetweenError| match e {
+        BetweenError::TooSmall { fits, .. } => fits.is_some(),
+        e => panic!("{e:?}"),
+    };
+    assert!(!named(&within(1)) && named(&within(1 << 30)));
+}
+
 /// Many pairs of walls and sizes, beyond what the figures in the issue cover: each is built
-/// with the closed-form volume, or refused for the size with a radius above it.
+/// with the closed-form volume, or refused for the size with one that builds.
 #[test]
 fn every_size_is_built_or_refused_by_name() {
     let mut built = 0;
@@ -416,11 +546,11 @@ fn every_size_is_built_or_refused_by_name() {
                         );
                         built += 1;
                     }
-                    Err(
-                        BetweenError::TooSmall { above, .. }
-                        | BetweenError::RollsThrough { above, .. },
-                    ) => assert!(ball <= above.mm(), "{what}: {above:?}"),
-                    Err(e) => panic!("{what}: {e:?}"),
+                    Err(e) => {
+                        let asks = at_named_size(&[ask(sides.clone(), ball)], &e);
+                        let out = run(&b, &asks.expect(&what));
+                        full_clean(out.unwrap().body(), &what);
+                    }
                 }
             }
         }
@@ -566,14 +696,7 @@ fn a_face_in_the_way_is_named() {
 #[test]
 fn a_post_is_in_the_way_exactly_where_it_meets_the_filling() {
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
-    let arc = |c, s, e| Segment::arc(c, s, e, Sense::Reversed);
-    let outline = vec![
-        arc(p2(20.0, -15.0), p2(12.0, -9.0), p2(28.0, -9.0)),
-        arc(p2(40.0, 0.0), p2(28.0, -9.0), p2(28.0, 9.0)),
-        arc(p2(20.0, 15.0), p2(28.0, 9.0), p2(12.0, 9.0)),
-        arc(p2(0.0, 0.0), p2(12.0, 9.0), p2(12.0, -9.0)),
-    ];
-    let filling = extrude_on(&plane_xy(), outline, Vec::new(), 0.0, 30.0);
+    let filling = section_filling([15.0, 15.0], 40.0, [10.0, 10.0], [0.0, 30.0]);
     let (mut met, mut clear) = (0, 0);
     for x in [16.4, 20.0, 22.7] {
         for y in [-13.1, -7.7, -6.6, -4.0, 0.3, 5.2, 7.1, 11.0] {
@@ -606,6 +729,76 @@ fn a_post_is_in_the_way_exactly_where_it_meets_the_filling() {
         }
     }
     assert!(met >= 20 && clear >= 8, "{met} met, {clear} clear");
+}
+
+/// A hole in the plate and a pin that lie wholly within the filling, touching neither wall nor
+/// round. The bare union closes the hole and swallows the pin and is a sound body, so nothing
+/// but the check for it tells: refused, with the plate's face or one of the pin's.
+#[test]
+fn a_hole_or_a_pin_wholly_within_the_filling_is_refused() {
+    let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
+    let filling = section_filling([15.0, 15.0], 40.0, [10.0, 10.0], [0.0, 30.0]);
+    let rod = |[x, y, r]: [f64; 3], [lo, hi]: [f64; 2]| cylinder([x, y, lo], UP, r, hi - lo);
+    let hole = |b: &Brep, at, to: f64| cut(b, &rod(at, [to, 5.0]));
+    let hidden = |b: &Brep, what: &str| {
+        let bare = union(b, &filling);
+        full_clean(&bare, what);
+        assert_eq!(shells(&bare), 1, "{what}");
+        let sides = [walls(b, [0.0, 0.0], 15.0), walls(b, [40.0, 0.0], 15.0)];
+        [
+            refused(b, &[ask(sides.clone(), 10.0)]),
+            refused(b, &both(&sides, 10.0, 10.5)),
+        ]
+    };
+    for at in [
+        [20.0, 0.0, 0.5],
+        [20.0, 0.0, 4.9],
+        [20.0, 3.0, 1.5],
+        [17.5, -4.8, 0.4],
+        [22.5, 4.8, 0.4],
+    ] {
+        // wholly within: the filling gains nothing from it
+        let inside = vol(&union(&filling, &rod(at, [0.0, 29.0]))) - vol(&filling);
+        assert!(inside.abs() < 1e-7, "{at:?}: {inside}");
+        for (kind, to) in [("through", -20.0), ("blind", -3.0)] {
+            let what = format!("a {kind} hole at {at:?}");
+            for e in hidden(&hole(&b, at, to), &what) {
+                assert!(matches!(e, BetweenError::NoFloor { .. }), "{what}: {e:?}");
+            }
+        }
+        for top in [0.01, 12.0, 29.99, 30.0] {
+            let what = format!("a pin at {at:?} up to {top}");
+            let with = union(&b, &rod(at, [-1.0, top]));
+            for e in hidden(&with, &what) {
+                let BetweenError::InTheWay { face } = e else {
+                    panic!("{what}: {e:?}");
+                };
+                let of_pin = walls(&with, [at[0], at[1]], at[2]);
+                let caps = with.face(face).unwrap().uses().any(|u| {
+                    let other = u.edge().fins().any(|x| of_pin.contains(&x.face));
+                    other && !matches!(with.face(face).unwrap().surface(), Surface::Cylinder(_))
+                });
+                assert!(of_pin.contains(&face) || caps, "{what}: {face:?}");
+            }
+        }
+        // a pin that stands in a hole, clear of it, on the hole's floor
+        let what = format!("a pin in a hole at {at:?}");
+        let [x, y, r] = at;
+        let with = union(&hole(&b, at, -3.0), &rod([x, y, r / 2.0], [-3.0, 12.0]));
+        for e in hidden(&with, &what) {
+            let refused = matches!(
+                e,
+                BetweenError::NoFloor { .. } | BetweenError::InTheWay { .. }
+            );
+            assert!(refused, "{what}: {e:?}");
+        }
+    }
+    // the same from above: a hole in a plate the walls run up to
+    let roofed = union(&b, &block([-60.0, -60.0, 30.0], [100.0, 60.0, 40.0]));
+    let holed = cut(&roofed, &rod([20.0, 0.0, 2.0], [25.0, 50.0]));
+    for e in hidden(&holed, "a hole above") {
+        assert!(matches!(e, BetweenError::NoFloor { .. }), "{e:?}");
+    }
 }
 
 /// The filling stands on the plate: a hole, a slot or the plate's end under it is refused, and
@@ -763,6 +956,90 @@ fn without_a_plate_the_rounds_end_flat_at_the_first_rims() {
     }
 }
 
+/// Walls that both stand over two stretches of height, as with a groove or a collar round a
+/// boss, leave two fillings to choose from: refused with an edge that ends a stretch, however
+/// low the second one is. A side that names only the wall below the groove, or above it, has
+/// one stretch and is filled over that.
+#[test]
+fn walls_that_share_two_stretches_of_height_are_refused_with_the_edge() {
+    let (r, d) = ([15.0, 15.0], 40.0);
+    let ring = |x: f64, [inner, outer]: [f64; 2], [lo, hi]: [f64; 2]| {
+        let rod = |r: f64, lo: f64, hi: f64| cylinder([x, 0.0, lo], UP, r, hi - lo);
+        cut(&rod(outer, lo, hi), &rod(inner, lo - 1.0, hi + 1.0))
+    };
+    let b = bosses(r, d, [30.0, 30.0]);
+    let zone = b.resolution().zone().mm();
+    let groove = |b: &Brep, x: f64, span| cut(b, &ring(x, [12.0, 18.0], span));
+    let sides = |b: &Brep| [walls(b, [0.0, 0.0], 15.0), walls(b, [d, 0.0], 15.0)];
+    // the body, and the heights of the edges that part a wall
+    let parted: [(&str, Brep, &[f64]); 6] = [
+        ("one boss", groove(&b, 0.0, [10.0, 14.0]), &[10.0, 14.0]),
+        ("the other", groove(&b, d, [10.0, 14.0]), &[10.0, 14.0]),
+        (
+            "both at one height",
+            groove(&groove(&b, 0.0, [10.0, 14.0]), d, [10.0, 14.0]),
+            &[10.0, 14.0],
+        ),
+        (
+            "both at two heights",
+            groove(&groove(&b, 0.0, [6.0, 9.0]), d, [15.0, 21.0]),
+            &[6.0, 9.0, 15.0, 21.0],
+        ),
+        (
+            "a collar",
+            union(&b, &ring(0.0, [14.0, 17.0], [10.0, 14.0])),
+            &[10.0, 14.0],
+        ),
+        (
+            "hardly a second stretch",
+            groove(&bosses(r, d, [30.0, 14.0 + 4.0 * zone]), 0.0, [10.0, 14.0]),
+            &[10.0, 14.0],
+        ),
+    ];
+    for (what, b, heights) in &parted {
+        full_clean(b, what);
+        let [one, two] = sides(b);
+        assert!(one.len() + two.len() > 2, "{what}");
+        for sides in [[one.clone(), two.clone()], [two, one]] {
+            let e = refused(b, &[ask(sides.clone(), 10.0)]);
+            let BetweenError::WallCut { edge } = e else {
+                panic!("{what}: {e:?}");
+            };
+            let edge = b.edge(edge).unwrap();
+            let z = edge.start().point().z;
+            assert!(heights.iter().any(|h| (z - h).abs() < 1e-9), "{what}: {z}");
+            let wall = |f: &FaceId| sides.iter().any(|s| s.contains(f));
+            assert!(edge.fins().any(|x| wall(&x.face)), "{what}");
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
+        }
+    }
+    // the wall below or above the groove alone
+    let b = &parted[0].1;
+    let [one, two] = sides(b);
+    let area = section_area(r, d, [10.0, 10.0]);
+    let mut added: Vec<f64> = one
+        .iter()
+        .map(|&f| {
+            let out = run(b, &[ask([vec![f], two.clone()], 10.0)]).unwrap();
+            full_clean(out.body(), "one part of the wall");
+            (vol(out.body()) - vol(b)) / area
+        })
+        .collect();
+    added.sort_by(f64::total_cmp);
+    close(added[0], 10.0, 1e-9, "below the groove");
+    close(added[1], 16.0, 1e-9, "above the groove");
+    // one stretch in common, though one wall has two
+    let short = groove(&bosses(r, d, [30.0, 14.0]), 0.0, [10.0, 14.0]);
+    let out = run(&short, &[ask(sides(&short), 10.0)]).unwrap();
+    full_clean(out.body(), "one stretch");
+    close(
+        vol(out.body()) - vol(&short),
+        10.0 * area,
+        1e-9,
+        "one stretch",
+    );
+}
+
 /// Two solids that touch nowhere are not joined, and a wall that ends on a slanting or a
 /// curved face across the gap, an earlier chamfer or round among them, is refused with that
 /// face.
@@ -804,21 +1081,109 @@ fn two_solids_and_ends_that_are_not_flat_are_refused() {
     }
 }
 
+/// A boss at `(x, 0)` whose wall is two faces, parted at the angle `at` from the x axis and
+/// across from it.
+fn halves(x: f64, r: f64, at: f64, h: f64) -> Brep {
+    let c = p2(x, 0.0);
+    let (dx, dy) = (r * fmath::cos(at), r * fmath::sin(at));
+    let (e, w) = (p2(x + dx, dy), p2(x - dx, -dy));
+    let arcs = vec![
+        Segment::arc(c, e, w, Sense::Forward),
+        Segment::arc(c, w, e, Sense::Forward),
+    ];
+    extrude_on(&plane_xy(), arcs, Vec::new(), 0.0, h)
+}
+
+/// The side a point picks is the body's own: it stays the same with the walls named the other
+/// way round, with a wall whose axis runs the other way, and with a wall parted at its seam or
+/// elsewhere, whichever of its faces comes first.
+#[test]
+fn a_point_picks_the_same_side_however_the_walls_are_named() {
+    let (r, d, [front, behind]) = ([15.0, 10.0], 35.0, [10.0, 7.0]);
+    let whole = |x: f64, r: f64| cylinder([x, 0.0, 0.0], UP, r, 30.0);
+    let down = |x: f64, r: f64| cylinder([x, 0.0, 30.0], [0.0, 0.0, -1.0], r, 30.0);
+    // where the round in front leaves the first wall
+    let [x, y] = centre(r, d, front);
+    let contact = fmath::atan2(y, x);
+    let bosses: Vec<(&str, Brep, Brep)> = vec![
+        ("whole", whole(0.0, r[0]), whole(d, r[1])),
+        ("axis down", down(0.0, r[0]), whole(d, r[1])),
+        ("both axes down", down(0.0, r[0]), down(d, r[1])),
+        ("at the seam", halves(0.0, r[0], 0.0, 30.0), whole(d, r[1])),
+        (
+            "both at the seam",
+            halves(0.0, r[0], 0.0, 30.0),
+            halves(d, r[1], 0.0, 30.0),
+        ),
+        (
+            "beside the seam",
+            halves(0.0, r[0], 0.3, 30.0),
+            halves(d, r[1], -0.2, 30.0),
+        ),
+        (
+            "across the seam",
+            halves(0.0, r[0], PI / 2.0, 30.0),
+            down(d, r[1]),
+        ),
+        (
+            "at the contact",
+            halves(0.0, r[0], contact, 30.0),
+            whole(d, r[1]),
+        ),
+    ];
+    for (what, one, two) in bosses {
+        let b = union(&union(&plate(), &one), &two);
+        full_clean(&b, what);
+        let sides = [walls(&b, [0.0, 0.0], r[0]), walls(&b, [d, 0.0], r[1])];
+        assert_eq!(
+            sides[0].len(),
+            if what.contains(" the ") { 2 } else { 1 },
+            "{what}"
+        );
+        let turned = sides.clone().map(|mut s| {
+            s.reverse();
+            s
+        });
+        let [a, c] = sides.clone();
+        let mut bodies = Vec::new();
+        for sides in [sides, turned, [c, a]] {
+            // the one behind by its point alone, and each by its own
+            let near = |ball: f64, y: f64| ask_near(sides.clone(), ball, p3(20.0, y, 3.0));
+            for asks in [
+                vec![near(front, 0.5), near(behind, -0.5)],
+                vec![near(behind, -80.0), ask(sides.clone(), front)],
+            ] {
+                let out = run(&b, &asks).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                full_clean(out.body(), what);
+                let want = 30.0 * section_area(r, d, [front, behind]);
+                close(vol(out.body()) - vol(&b), want, 1e-9, what);
+                assert_eq!(out.made.len(), 2, "{what}");
+                for m in &out.made {
+                    let Size::Radius(ball) = asks[m.ask()].size else {
+                        panic!("{what}");
+                    };
+                    let face = out.body().face(m.face()).unwrap();
+                    let Surface::Cylinder(c) = face.surface() else {
+                        panic!("{what}: {:?}", face.surface());
+                    };
+                    assert_eq!(c.radius(), ball, "{what}");
+                    let in_front = c.frame().origin().y > 0.0;
+                    assert_eq!(in_front, ball == mm(front), "{what}");
+                    tangent_to_both(out.body(), m, ball.mm(), what);
+                }
+                bodies.push(faces(out.body()));
+            }
+        }
+        assert!(bodies.iter().all(|n| *n == bodies[0]), "{what}: {bodies:?}");
+    }
+}
+
 /// A wall made of several faces is one side when all of them are named that the filling
 /// touches; a face left out is a refusal that names it.
 #[test]
 fn a_wall_of_several_faces_is_one_side() {
-    // a boss whose outline is two arcs, split facing the gap
-    let halves = |x: f64, r: f64| {
-        let c = p2(x, 0.0);
-        let (e, w) = (p2(x + r, 0.0), p2(x - r, 0.0));
-        let arcs = vec![
-            Segment::arc(c, e, w, Sense::Forward),
-            Segment::arc(c, w, e, Sense::Forward),
-        ];
-        extrude_on(&plane_xy(), arcs, Vec::new(), 0.0, 30.0)
-    };
-    let b = union(&union(&plate(), &halves(0.0, 15.0)), &halves(40.0, 15.0));
+    let b = union(&plate(), &halves(0.0, 15.0, 0.0, 30.0));
+    let b = union(&b, &halves(40.0, 15.0, 0.0, 30.0));
     let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
     assert_eq!(sides.each_ref().map(Vec::len), [2, 2]);
     let out = run(&b, &[ask(sides.clone(), 10.0)]).unwrap();
