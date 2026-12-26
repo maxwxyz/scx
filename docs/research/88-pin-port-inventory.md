@@ -170914,3 +170914,15 @@ Each acid case has one point named `final`: the whole published test, every stag
 - Test 7's point was there under the name `rounds_pocket`.
 - Test 10's `joined` is gone: the final checks the union before it moves it. Tests 1, 2 and 6 keep the points their finals pass through (`boss_notch_rounds`, `round_bosses_draft_vented`, `ball`, `ring`): the comparison with solidcore allows a share of the whole area, so a small body or an inner wall is only held closely by itself.
 - Tests: scx-lab `moved`, three; `step_round_trip` reads the finals of tests 6 and 10, and test 6's ball by itself.
+
+### PF9817 as built (12-26)
+
+**The interval series of the blend station solve does less work for the same bits** (`net/ser.rs`, PR #673).
+
+- `recip` and `sqrt` make the Taylor factors that `compose` reads, one per order held, and no more. Before they made all six and one after the last.
+- `scaled` by an exact zero gives the zero series of the same order at once.
+- `fused` takes the least and greatest of the end products with `cmin` and `cmax`. `Factor::of` has shown every end finite, so a product may overflow but is never NaN. Which of two zeros of opposite sign is taken does not matter: the sums start at `+0`, and the size takes magnitudes.
+- Every order held keeps its bits. Past the orders held a zero may have the other sign after a scale by zero; nothing reads those.
+- perf, instructions of the round alone: a rim round on a tilted lid over rounded uprights takes 5.0 % fewer with every bound proved and 0.6 % fewer sampled, a wide rim over narrower uprights 0.8 % fewer sampled. Exact rounds do not change.
+- sampled: none. retries: none.
+- Test: `short_series_use_the_same_factors`.
