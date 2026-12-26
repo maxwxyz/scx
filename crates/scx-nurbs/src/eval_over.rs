@@ -972,8 +972,8 @@ fn times<T: Ranged>(x: T, by: f64) -> T {
 }
 
 /// Below this weight a product with it may underflow: [`numerators_about`] takes the weight and its
-/// numerators by [`TO_ONE`], exactly, as the weight is below one still and each numerator below its
-/// control point.
+/// numerators by [`TO_ONE`], a power of two: exactly wherever the scaled number is one a float holds, as the
+/// weight is below one still and each numerator below its control point, so neither overflows.
 const SMALL_WEIGHT: f64 = f64::from_bits((1023 - 600) << 52);
 /// `2^600` and `2^-600`.
 const TO_ONE: (f64, f64) = (

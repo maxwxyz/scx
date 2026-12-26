@@ -938,7 +938,8 @@ impl Chain {
 
     /// The range of the result while each input takes any value in its range, all independent. Each
     /// end is searched for until it is known to within `gap`, in the result's unit, or to four
-    /// roundings of the result where that is more. A search also ends, with the gap still open,
+    /// times the width of the best point's interval evaluation where that is more. A search also
+    /// ends, with the gap still open, when an interval has no representable split left,
     /// when the budget runs out or when it has [`MAX_PARTS`] parts to divide, even with an
     /// unlimited budget. What is proved always holds; [`Extreme::gap`] says how close the search
     /// came.

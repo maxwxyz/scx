@@ -58,8 +58,15 @@
 //! square to `n`. The path is `A`'s section by the plane of `n` and `A`'s normal at `p`: it leaves
 //! `p` at the angle `asin |T / r|` to `n`, and `H` changes along its length `x` by at most `|H'|
 //! |T / r| x + (|H''| + |H'| / k) x^2 / 2`, `1 / k` its curvature. Where that is at most `|T| / 10`,
-//! `|g_B'| >= 3.6 x |T|` at both ends, with opposite signs: at `x = 1.25 t r / (2 |T|)` the path's
-//! ends stand more than `t` off `B'` on its two sides, so the second torus is crossed between them.
+//! `|g_B'| >= 3.6 |m| |T|` at both ends, with opposite signs, `m` an end's height off `M`, which is
+//! less than the way `x`. With `u = |T| / r` the path leaves at the speed `sqrt(1 - u^2)` along `n`,
+//! and over a way of at most a hundredth of `r` and of `q` its curvature takes at most 0.0055 of
+//! that: `|m| >= x (sqrt(1 - u^2) - 0.0055)`. At `x = 1.25 t r / (2 |T|)` and `u <= 0.3` that is
+//! `|g_B'| >= 3.6 * 0.625 * (sqrt(0.91) - 0.0055) t r > 2.13 t r`, over the `(2 + t / r) t r` a
+//! point within `t` of `B'` can have; past 0.3 the step's denominator is held at its value there,
+//! and `u (sqrt(1 - u^2) - 0.0055)` still grows up to `cos 1`, the farthest the way is asked for.
+//! So the path's ends stand more than `t` off `B'` on its two sides, and the second torus is
+//! crossed between them.
 //! [`Mirror::across`] asks for that, with `|H'| <= R / q (1 + |N| / q)` and `|H''| <= 2 R / q^2 (1 +
 //! 1.5 |N| / q)`, `q` the hole's radius and `|N| <= d + r`; elsewhere no crossing is claimed.
 //!
