@@ -4808,16 +4808,8 @@ const fn period(c: &Curve) -> Option<f64> {
 /// most at the end of a curve that has one (PF1769): `i1` shifted by `shift`, a rounding of
 /// the join's own tolerance, would otherwise end a rounding past a NURBS curve's knot range.
 pub(crate) fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Extent1d> {
-    let shift = i0.max() - i1.min();
+    let shift = runs_into(curve, i0, i1, slack)?;
     let period = period(curve);
-    let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
-        || period.is_some_and(|p| {
-            let k = (shift / p).round();
-            k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p) + slack
-        });
-    if !fits {
-        return None;
-    }
     let end = i1.max() + shift;
     if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
         return None;
@@ -4827,6 +4819,18 @@ pub(crate) fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> O
         _ => end,
     };
     Extent1d::new(i0.min(), end)
+}
+
+/// What to add to `i1` for it to start where `i0` ends, whole periods and `slack` as in
+/// [`run_on`]; `None` where it starts elsewhere.
+fn runs_into(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<f64> {
+    let shift = i0.max() - i1.min();
+    let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
+        || period(curve).is_some_and(|p| {
+            let k = (shift / p).round();
+            k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p) + slack
+        });
+    fits.then_some(shift)
 }
 
 /// Whether `b` is the circle `a` written in another frame, each within `reach` of the
@@ -4969,6 +4973,44 @@ fn turned_on(t: f64, turns: f64) -> f64 {
     }
 }
 
+/// A circle's run whose two ends are one vertex, as one whole turn.
+///
+/// Each piece's angles were read off its own copies of the places, so the pieces round a rim add
+/// up to a turn but for a rounding, over it or under. The two outer ends are one place, as the
+/// inner ones are where the pieces join, so they are held to the same limit: the turn between
+/// them, along the arc, is within `reach`, and shorter than either piece (`least`). The run then
+/// ends where it starts. No join moves an outer end to meet the next piece ([`trims_run_on`],
+/// [`circles_run_on`]), so what is read here is this vertex's gap alone, and no sum of others'.
+///
+/// A run that is one turn as [`run_on`] reads it stays as it is, and so does one short of a turn
+/// by more than `reach`. `None` for one past a turn by more.
+fn closed_run(c: &scx_curve::Circle, run: Extent1d, least: f64, reach: f64) -> Option<Extent1d> {
+    let off = run.length() - TAU;
+    if off.abs() <= TAU * 1e-12 {
+        return Some(run);
+    }
+    let gap = turn_between(run.min(), run.max()).abs() + TURN_ROUNDING;
+    if off.abs() < least && gap < least && gap * c.radius().mm() <= reach {
+        return Extent1d::new(run.min(), turned_on(run.min(), 1.0));
+    }
+    (off < 0.0).then_some(run)
+}
+
+/// A run of two pieces of a circle: [`closed_run`] where its ends are one vertex, and else as it
+/// is, if it is no longer than a turn.
+fn within_a_turn(
+    c: &scx_curve::Circle,
+    run: Extent1d,
+    closed: bool,
+    least: f64,
+    reach: f64,
+) -> Option<Extent1d> {
+    if closed {
+        return closed_run(c, run, least, reach);
+    }
+    (run.length() <= TAU * (1.0 + 1e-12)).then_some(run)
+}
+
 /// Two trims of one circle, `a` running into their vertex at `at` and `b` out of it to the vertex
 /// at `outer`, as one.
 ///
@@ -4983,13 +5025,15 @@ fn turned_on(t: f64, turns: f64) -> f64 {
 /// `a`'s outer end stays, and so does `b`'s but where whole turns are added to it. That moves it
 /// by a rounding, and a chain of joins can add those up, so the end moved is held to its own
 /// vertex, which no join moves: within the rounding of copies there and the zone, or the two
-/// trims stay apart. The limits are this rule's alone: where [`run_on`] takes the two, it is not
+/// trims stay apart. Where the outer ends are one vertex (`closed`) the run is one whole turn
+/// ([`closed_run`], row PF9750), within the same limit read there. The limits are this rule's alone: where [`run_on`] takes the two, it is not
 /// asked.
 fn trims_run_on(
     c: &scx_curve::Circle,
     a: Extent1d,
     b: Extent1d,
     [at, outer]: [Point3; 2],
+    closed: bool,
     zone: Length,
 ) -> Option<Extent1d> {
     let reach = |p: Point3| {
@@ -5007,7 +5051,8 @@ fn trims_run_on(
     if turns != 0.0 && c.point(end).distance(outer) > reach(outer) {
         return None;
     }
-    run_on(&Curve::Circle(*c), a, Extent1d::new(a.max(), end)?, 0.0)
+    let run = Extent1d::new(a.min(), end)?;
+    within_a_turn(c, run, closed, a.length().min(b.length()), reach(outer))
 }
 
 /// The faces that the edge with the fins `keep` bounds, each with whether it runs forward there,
@@ -5106,7 +5151,8 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
             run_on(c0, *i0, *i1, 0.0).or_else(|| match c0 {
                 Curve::Circle(c) => {
                     let outer = m.draft.vertex(ends[1])?.point();
-                    trims_run_on(c, *i0, *i1, [at, outer], ops.a.resolution().zone())
+                    let zone = ops.a.resolution().zone();
+                    trims_run_on(c, *i0, *i1, [at, outer], ends[0] == ends[1], zone)
                 }
                 _ => None,
             })?,
@@ -5119,6 +5165,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         (i, accuracy) = circles_run_on(
             (k0, *i0, first.accuracy()),
             (k1, *i1, second.accuracy()),
+            ends[0] == ends[1],
             reach,
             rounding_of_copies(ops.size()).mm(),
         )?;
@@ -5176,6 +5223,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 /// `a`'s circle, where they are one circle within `reach` ([`one_circle`]): its interval, and
 /// what the joined edge claims.
 ///
+/// Each outer end stays where its own piece has it. The gap at the shared vertex, up to `reach`
+/// along the arc, is not added to the far end, where the gaps of a chain would add up. Where the
+/// outer ends are one vertex (`closed`) the run is one whole turn ([`closed_run`], row PF9750).
+///
 /// Pieces of one record join with it. Pieces of two records join only where the joined edge can
 /// claim both (PF6511: a foot round's rail kept a vertex under Sample wherever its pieces owed
 /// different proofs):
@@ -5188,6 +5239,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 fn circles_run_on(
     (a, ia, ra): (&scx_curve::Circle, Extent1d, Option<&Recorded>),
     (b, ib, rb): (&scx_curve::Circle, Extent1d, Option<&Recorded>),
+    closed: bool,
     reach: f64,
     rounding: f64,
 ) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
@@ -5200,7 +5252,10 @@ fn circles_run_on(
         }
     }
     let ib = Extent1d::new(ib.min() + at, ib.max() + at)?;
-    let run = run_on(&Curve::Circle(*a), ia, ib, slack)?;
+    let shift = runs_into(&Curve::Circle(*a), ia, ib, slack)?;
+    let end = turned_on(ib.max(), (shift / TAU).round());
+    let run = Extent1d::new(ia.min(), end)?;
+    let run = within_a_turn(a, run, closed, ia.length().min(ib.length()), reach)?;
     Some((run, accuracy))
 }
 
@@ -5675,6 +5730,7 @@ mod circle_join_tests {
             Extent1d::new(start, 0.0).unwrap(),
             Extent1d::new(gap / r + turns, end + turns).unwrap(),
             [c.point(0.0), c.point(end + turns)],
+            false,
             ZONE,
         )
     }
@@ -5748,7 +5804,7 @@ mod circle_join_tests {
             let b = Extent1d::new(turns.next_down(), turns + 1.0).unwrap();
             let apart = c.point(0.0).distance(c.point(b.min()));
             let ends = [c.point(0.0), c.point(b.max())];
-            let run = trims_run_on(&c, Extent1d::new(-1.0, 0.0).unwrap(), b, ends, ZONE);
+            let run = trims_run_on(&c, Extent1d::new(-1.0, 0.0).unwrap(), b, ends, false, ZONE);
             (apart, run, c, b)
         };
         let (apart, joined, ..) = run(0.6);
@@ -5779,7 +5835,7 @@ mod circle_join_tests {
                 of(1.0 + gap + TAU, 3.0 + TAU),
             ];
             let join = |a: Extent1d, b: Extent1d| {
-                trims_run_on(&c, a, b, [c.point(a.max()), c.point(b.max())], ZONE)
+                trims_run_on(&c, a, b, [c.point(a.max()), c.point(b.max())], false, ZONE)
             };
             let [p, q, s] = trims;
             let first = join(p, q).and_then(|pq| join(pq, s));
@@ -5806,9 +5862,69 @@ mod circle_join_tests {
             let outer = c.point(1.0) + Vec3::Z * (off * copies);
             let a = Extent1d::new(-1.0, 0.0).unwrap();
             let b = Extent1d::new(turns + 0.5 * copies, turns + 1.0).unwrap();
-            let run = trims_run_on(&c, a, b, [c.point(0.0), outer], ZONE);
+            let run = trims_run_on(&c, a, b, [c.point(0.0), outer], false, ZONE);
             assert_eq!(run.is_some(), joins, "{turns} {off}");
         }
+    }
+
+    /// Row PF9750: the last two trims of a far rim, whose outer ends are one vertex, close it: one
+    /// whole turn, whether their angles pass it by the rounding of copies or fall short of it.
+    /// Past the turn by more they stay apart, as they do where the ends are two vertices.
+    #[test]
+    fn the_last_two_trims_of_a_far_rim_are_one_turn() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(FAR, Vec3::Z, Vec3::X).unwrap();
+        for r in [0.05, 1.0, 50.0] {
+            let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let copies = rounding_of_copies(1048576.0 + r).mm() / r;
+            let run = |over: f64, closed: bool| {
+                let a = Extent1d::new(0.5, 2.0).unwrap();
+                let b = Extent1d::new(2.0 + 0.5 * copies, 0.5 + TAU + over * copies).unwrap();
+                let ends = [c.point(2.0), c.point(0.5)];
+                trims_run_on(&c, a, b, ends, closed, ZONE)
+            };
+            for over in [-0.9, 0.9] {
+                let i = run(over, true).unwrap();
+                assert_eq!((i.min(), i.length()), (0.5, TAU), "{r} {over}");
+            }
+            assert_eq!(run(1.1, true), None, "{r}");
+            assert_eq!(run(0.9, false), None, "{r}");
+        }
+    }
+
+    /// Row PF9750, one circle written in two frames: the last two pieces close the rim within the
+    /// pair's own `reach`. In a chain no piece's end moves to meet the next, so gaps just under
+    /// the reach at every vertex are read each at its own, and never add up.
+    #[test]
+    fn pieces_of_two_frames_close_a_rim_and_keep_their_ends() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let (c, d) = (circle(0.0, false), circle(0.0, true));
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        // On `d`, a quarter turn on, the angles are a quarter less.
+        let join = |a: Extent1d, b: Extent1d, closed: bool| {
+            circles_run_on(
+                (&c, a, None),
+                (&d, of(b.min() - FRAC_PI_2, b.max() - FRAC_PI_2), None),
+                closed,
+                REACH,
+                ROUNDING,
+            )
+            .map(|(i, _)| i)
+        };
+        // `REACH` along an arc of radius 10.
+        let g = 0.9 * REACH / 10.0;
+        for way in [-1.0, 1.0] {
+            let gap = way * g;
+            // Every piece starts `gap` past the end of the one before.
+            let i = join(of(0.0, 1.0), of(1.0 + gap, 2.0), false).unwrap();
+            assert!((i.max() - 2.0).abs() <= 1e-14, "{i:?}");
+            let i = join(i, of(2.0 + gap, 3.0), false).unwrap();
+            assert!((i.max() - 3.0).abs() <= 1e-14, "{i:?}");
+            let i = join(i, of(3.0 + gap, TAU + gap), true).unwrap();
+            assert_eq!((i.min(), i.max()), (0.0, TAU));
+        }
+        let over = of(2.0, TAU + 1.2 * REACH / 10.0);
+        assert_eq!(join(of(0.0, 2.0), over, true), None);
     }
 
     fn sampled(mm: f64, owed: Owed) -> Recorded {
@@ -5853,6 +5969,7 @@ mod circle_join_tests {
         let (i, r) = circles_run_on(
             (&circle(0.0, false), quarter, a),
             (&circle(off, true), quarter, b),
+            false,
             REACH,
             ROUNDING,
         )

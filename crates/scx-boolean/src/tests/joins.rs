@@ -666,3 +666,52 @@ fn a_real_gap_between_the_parts_keeps_the_rims_vertices() {
         }
     }
 }
+
+/// Row PF9750: the rims whose last two pieces pass a whole turn by rounding. A block 10 x 10 x 4 in
+/// a turned frame far out, cut across a bore and united again: 11000 mm out with a bore of 0.05, and
+/// 880000 mm out with one of 1. Both rims are one edge, one whole turn long, in either order.
+#[test]
+fn a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.36, 0.48, 0.8), Vec3::new(0.8, -0.6, 0.0));
+    let y = z.cross(x);
+    let mm = Length::from_mm;
+    for (at, r, cut) in [
+        ([10000.0, -3500.0, 11000.0], 0.05, 8.91),
+        ([800000.0, -280000.0, 880000.0], 1.0, 9.75),
+    ] {
+        let sub = |o: [f64; 3]| {
+            let p = pt(at) + x * o[0] + y * o[1] + z * o[2];
+            Frame::new(p, z, x).unwrap()
+        };
+        let drill = made::cylinder(&sub([8.9, 5.0, -1.0]), mm(r), mm(6.0), &doc)
+            .unwrap()
+            .body;
+        let part = |a: f64, b: f64| {
+            let block = made::block(&sub([a, 0.0, 0.0]), [b - a, 10.0, 4.0].map(mm), &doc)
+                .unwrap()
+                .body;
+            checked(&block, &drill, SUBTRACT, doc).body
+        };
+        let (left, right) = (part(0.0, cut), part(cut, 10.0));
+        for (a, b) in [(&left, &right), (&right, &left)] {
+            let body = checked(a, b, UNION, doc).body;
+            let rims: Vec<_> = body
+                .edges()
+                .filter_map(|e| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        interval,
+                    } => Some(interval.length()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rims.len(), 2, "{at:?}");
+            for l in rims {
+                assert!((l - std::f64::consts::TAU).abs() <= 1e-15, "{at:?}: {l}");
+            }
+            let bore = std::f64::consts::PI * r * r * 4.0;
+            near(volume(&body), 400.0 - bore, 1e-7);
+        }
+    }
+}
