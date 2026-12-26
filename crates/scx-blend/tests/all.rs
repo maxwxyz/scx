@@ -557,6 +557,7 @@ mod slot_rim_chamfer;
 mod slotted_hole;
 mod smooth_end_crease;
 mod smooth_end_twice;
+mod smooth_point_vertex;
 mod sphere_box_every_edge;
 mod sphere_box_foot_chamfer;
 mod sphere_box_low_box;
