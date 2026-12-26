@@ -166087,8 +166087,9 @@ cylinder it is, so the local edit was kept, silently.
 - **How far a rim goes** about the axis is read from its control points (`net_rim`): the points of each Bezier span are
   within an open half-plane about the axis, so the angles of its ends follow each other. None where they are not.
 - **Straight edges** written as nets of degree 1 are read as the lines they are.
-- **Height of a net edge** over a plane is bounded in a frame of that plane (`end::heights`): its box in the axes of space
-  is far higher where the bar is turned, and the edit was refused there.
+- **Height of a net edge** over a plane is enclosed by itself (`end::net_heights`): its stored points, weighted, are put
+  on the height and rounded outward before they are cut to the edge, since they may stand far from it. Its box in the
+  axes of space is far higher where the bar is turned, and the edit was refused there.
 - solidcore, the bar turned to nets by its own `turn_to_nurbs`: the wrong 6340.199726 at 0.7, as on the analytic bar.
 - **Not read**: flats written as nets. Such a body keeps the local edit, silently.
 
@@ -166096,6 +166097,8 @@ cylinder it is, so the local edit was kept, silently.
 
 Replace Face runs a kept net on past its face. Round an axis each side went half of the turn left open, so the two sides
 met, about 2e-5 mm from each other: the record at fault was that net, not the face, whose volume was right. The Full
-check names it `SidesOverlap`. `scx_surface::extend_short_of_itself` now stops each side short of half way by the length the check tells
-two sides apart by and the net's own distance off its surface, so the sides stay twice that length apart.
+check names it `SidesOverlap`. `scx_surface::extend_short_of_itself` now holds each side back from half way by an angle: the
+length the check tells two sides apart by and the net's own distance off its surface, over the greatest distance from
+the axis of the net's corners on the face. It is no least length: the gap shrinks with the distance from the axis, toward a cone's
+narrow end below that length.
 solidcore refuses both edits on the bar turned to nets (`ReachUncertified`).

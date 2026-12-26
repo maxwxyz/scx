@@ -55,7 +55,7 @@ const LEAST_ROW: f64 = 4.0;
 /// [`extend_by_margin`] of `s` over the face box `fb`, where [`crate::recognize`] proves `s` the
 /// surface `known` there to `within`, stopped short of coming round onto itself: past each side the
 /// continuation turns round `known`'s axis by at most half of the turn the face leaves open, less
-/// what keeps the two sides apart (row PF9376).
+/// a small angle that keeps the two sides from meeting (row PF9376, [`About::clear`]).
 ///
 /// A net has no period to say so, so without this the wall of a bore open at a plate's side, 286
 /// degrees of a cylinder, is continued past both sides over part of itself. Each point there has
@@ -178,8 +178,8 @@ impl About<'_> {
         let mid = had.mid();
         let face = self.turn(had, had.mid(), 0.0)?;
         let (least, most) = face.range();
-        // the two sides stay apart by more than the length two sides are told apart by: any
-        // nearer they run together ([`crate::health::Flaw::SidesOverlap`])
+        // each side is held back by an angle: sides that come all the way round run together
+        // ([`crate::health::Flaw::SidesOverlap`])
         let half = (0.5 * (TAU - (most - least)) - self.clear(had)).max(0.0);
         // the angle the net's own distance off its surface takes up
         let slack = self.within / face.radius;
@@ -271,9 +271,11 @@ impl About<'_> {
         Extent2d::from_bounds(u0, v0, u1, v1)
     }
 
-    /// The angle each side is held back by from the place half way round to the other, so that
-    /// they stay apart by twice [`SECTION_TOL`] at least where they are farthest from the axis,
-    /// each off its surface by [`About::within`].
+    /// The angle each side is held back by from the place half way round to the other:
+    /// [`SECTION_TOL`] and [`About::within`] over the greatest distance from the axis of the four
+    /// corners of `over`. An angle, not a length: the gap left at the distance `r` is
+    /// `2 r sin` of it, so it shrinks toward a cone's narrow end and may be under the tolerance
+    /// there.
     fn clear(&self, over: Extent2d) -> f64 {
         let (o, z) = (self.axis.origin(), self.axis.z().as_vec());
         let far = [
