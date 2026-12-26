@@ -682,7 +682,7 @@ fn tree_within<'a>(
             .copied()
             .collect()
     };
-    let is_new = |n: &scx_p21::product::Node| n.parent.is_none() && before.contains(&n.definition);
+    let is_new = |n: &Node| n.parent.is_none() && before.contains(&n.definition);
     // Relies on every node's `parent` being `None` for a root: a placed child is never a template.
     let nodes: Vec<_> = nodes
         .into_iter()
@@ -745,7 +745,7 @@ fn tree_within<'a>(
             _ => World::Placed(Affine::IDENTITY),
         };
         let world = own_places.place(&walk, &instances, node, world);
-        if let Some(o) = used
+        if let Some((_, o)) = used
             && o.quantity.is_some_and(|q| !q.is_one())
         {
             amounts.insert(o.entity);
