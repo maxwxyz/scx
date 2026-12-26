@@ -26,9 +26,9 @@
 //! is related to the part's. Each has the records that are written and nothing else, beside the
 //! file's own lists. Such a representation is there once for each net, so that who reads the file
 //! has as many, with the relationship as their roots; it keeps its context, and so do the records
-//! of a net: the units their numbers are in. What else named one, as the tolerance that was on a shape aspect,
-//! has entities of its own in the file and does not name it any more; [`WrittenNets::unnamed`]
-//! says so.
+//! of a net: the units their numbers are in. What else named one, as the tolerance that was on a
+//! shape aspect, has entities of its own in the file and does not name it any more;
+//! [`WrittenNets::unnamed`] says so.
 //!
 //! They come after everything else in the file, which keeps its entity ids but where the seam of a
 //! whole sphere is an anchor ([`WriteOptions::ids`](super::WriteOptions::ids) says why).
@@ -696,17 +696,13 @@ impl<'a> Contexts<'a> {
                 continue;
             }
             let e = self.kept.list(id).or_else(|| self.kept.record(id));
-            match e.filter(|e| has(e) && !self.without.contains(&id)) {
-                Some(e) => {
-                    found.insert(id, e);
-                    open.extend(refs_of(e));
-                }
-                None => {
-                    self.without.insert(id);
-                    self.without.extend(found.into_keys());
-                    return false;
-                }
-            }
+            let Some(e) = e.filter(|e| has(e) && !self.without.contains(&id)) else {
+                self.without.insert(id);
+                self.without.extend(found.into_keys());
+                return false;
+            };
+            found.insert(id, e);
+            open.extend(refs_of(e));
         }
         self.more.extend(found);
         true
@@ -1065,13 +1061,13 @@ impl Leads<'_> {
             (_, NewItem::Body { part, body }) => first(Target::Body { part, body }),
             (_, NewItem::Item { part, on }) => first(Target::Item { part, on }),
             (_, NewItem::Mesh(mesh)) => self.made.meshes.get(&mesh).map(|m| m.1),
-            (Anchor::Pmi { entity, .. }, NewItem::Record { part, record }) => match entity {
-                PmiEntity::Own => first(Target::Record { part, record }),
-                _ => {
-                    let key = (part, ids::record_key(record), entity);
-                    self.made.records.get(&key).copied()
+            (Anchor::Pmi { entity, .. }, NewItem::Record { part, record }) => {
+                if entity == PmiEntity::Own {
+                    return first(Target::Record { part, record });
                 }
-            },
+                let key = (part, ids::record_key(record), entity);
+                self.made.records.get(&key).copied()
+            }
             _ => None,
         }
     }

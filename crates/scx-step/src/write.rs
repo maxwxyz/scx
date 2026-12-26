@@ -129,8 +129,9 @@ pub enum ContextUncertainty {
 /// requirement (a dimension of 0), one the writer has no form for, or one the edition named
 /// for the file does not hold; about a persistent identifier the file does not take
 /// ([`IdCause`]); about a net of unused records that does not write ([`NetCause`]); about a user
-/// attribute that does not write ([`AttributeCause`]); and about a mesh of a body that meets a limit of the file ([`Omitted::Mesh`]). A fault in a body or a mesh
-/// refuses the file in either case.
+/// attribute that does not write ([`AttributeCause`]); and about a mesh of a body that meets a
+/// limit of the file ([`Omitted::Mesh`]). A fault in a body or a mesh refuses the file in either
+/// case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -252,8 +253,8 @@ impl WriteOptions {
         self
     }
 
-    /// These options with the file refused where a PMI record, a mesh, an identifier, a net or a user
-    /// attribute does not write, or the edition named does not hold a record's check
+    /// These options with the file refused where a PMI record, a mesh, an identifier, a net or a
+    /// user attribute does not write, or the edition named does not hold a record's check
     /// ([`OnUnwritable::Refuse`]). A
     /// figure that could not be measured is still only reported ([`Written::omitted`]).
     #[must_use]
@@ -471,8 +472,8 @@ pub struct Written {
     /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
-    /// A whole sphere's seam is not among them unless the part's PMI is on it or on an end of
-    /// it: the face is bounded by a pole instead.
+    /// A whole sphere's seam is not among them unless the part's PMI, an identifier or a net is on
+    /// it or on an end of it: the face is bounded by a pole instead.
     pub edges: Vec<Vec<Vec<(EdgeId, u64)>>>,
     /// Each vertex written and its `VERTEX_POINT`, by part and body.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
