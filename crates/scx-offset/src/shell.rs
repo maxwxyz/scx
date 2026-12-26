@@ -331,6 +331,7 @@ pub fn shell(
             hollowed_once_or_twice(body, open, nets, (thickness, join), cx)
         }
     }
+    .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
     .and_then(|done| declared_openings(body, open, t, done, cx))
     .map(|mut done| {
         let said = repairs.iter().map(|&(f, r)| r.warning(f));
@@ -1461,6 +1462,10 @@ pub(crate) fn hollow_choosing(
         // A plane strip whose inset closes between its rails goes too (the pin's
         // `eliminated_strip`, PF1869: the `strip` module).
         let mut dropped = dropped(body, &asks, cx)?;
+        // A flat beside an opening that the wall runs backwards goes too, or the shell is refused
+        // (the pin's `beside_opening`, solidcraft#37821, row `PF8954`, `crate::strip::opening`).
+        dropped.strips = crate::strip::opening::eliminated(body, &opened, -t, cx.stop)?;
+        dropped.faces.extend(dropped.strips.keys());
         // A convex round a hair over the wall, its inside round below the smallest round,
         // goes from the cavity's source too: its walls meet sharp there (the pin's
         // `sharpen_inside_rounds`, #33441, `crate::sharpen`).

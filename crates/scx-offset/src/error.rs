@@ -787,13 +787,16 @@ pub enum OffsetError {
     /// meets the one across it, pass over each other, so the face would come out inside out
     /// (the pin's `FaceCloses`, #19904; [`crate::closes`]). The three surfaces are planes,
     /// cylinders and cones about one axis, every moved one moved by one distance. Named
-    /// before the join's own refusal, where the join cannot follow the change.
+    /// before the join's own refusal, where the join cannot follow the change. Also a flat between
+    /// a face left open and a wall, whose inset runs backwards past `largest` while the wall's does
+    /// not end on the open face (`crate::strip::opening`).
     FaceCloses {
         /// The face that closes, of the input.
         face: FaceId,
         /// The two faces across its sides.
         beside: [FaceId; 2],
-        /// How far its moved faces could move before it closes.
+        /// How far its moved faces could move before it closes: this face's own limit, not a
+        /// promise that the whole body takes that much, nor that no larger move builds.
         largest: Length,
     },
     /// A moved plane passes where the kept sphere, cylinder or torus beside it ends, so no
