@@ -10,8 +10,10 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
 use super::BetweenError;
@@ -64,6 +66,9 @@ pub(super) struct Strip {
     pub(super) contacts: [Point2; 2],
     /// `1` where the other wall lies along x, `-1` where it lies against it.
     pub(super) toward: f64,
+    /// Where the walls touch: the angle either way of the touch within which the filling does
+    /// not end on the wall but runs straight through the material behind it.
+    pub(super) through: Option<f64>,
 }
 
 /// What a wall ends on across a strip.
@@ -199,12 +204,13 @@ impl<'a> Wall<'a> {
         reach_along(body, self.faces, &self.cylinder)
     }
 
-    /// The wall over `strip` ([`Read`]).
+    /// The wall over `strip` ([`Read`]), without the edges `shared` with the other wall.
     pub(super) fn over(
         &self,
         body: &Brep,
         seat: &Seat,
         strip: &Strip,
+        shared: &[EdgeId],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
@@ -225,7 +231,7 @@ impl<'a> Wall<'a> {
                     .filter(|_| two);
                 // a seam, or an edge between two faces of this side
                 let inner = two && other.is_none_or(|g| self.faces.binary_search(&g).is_ok());
-                if inner || !seen.insert(edge.id()) {
+                if inner || shared.contains(&edge.id()) || !seen.insert(edge.id()) {
                     continue;
                 }
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -363,7 +369,76 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     Ok((Seat { origin, x, y, z }, apart))
 }
 
+/// The first of the edges `shared` by two walls that touch which does not lie inside the
+/// filling, `zone` clear of where it leaves both walls: a line along the axes does.
+pub(super) fn beyond_touch(
+    body: &Brep,
+    shared: &[EdgeId],
+    seat: &Seat,
+    strips: &[Strip; 2],
+    zone: f64,
+) -> Option<EdgeId> {
+    let half = strips
+        .iter()
+        .map(|s| s.radius * fmath::sin(s.through.unwrap_or(0.0)))
+        .fold(f64::INFINITY, f64::min);
+    let inside = |edge: &Edge<'_>| {
+        let line = matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        let ends = [edge.start().point(), edge.end().point()];
+        line && ends
+            .iter()
+            .all(|p| (*p - seat.origin).dot(seat.y).abs() < half - zone)
+    };
+    let beyond = |id: &&EdgeId| !body.edge(**id).is_some_and(|e| inside(&e));
+    shared.iter().find(beyond).copied()
+}
+
 impl Strip {
+    /// Sets [`Strip::through`] for a wall that touches the other one: a quarter of the way to
+    /// the nearer contact. `None` where that is not `least` into the wall.
+    ///
+    /// Beside the touch the filling narrows to nothing between the walls, at no angle. Run
+    /// through the material on both sides instead, it holds the touch inside, and what it adds
+    /// is the same.
+    pub(super) fn run_through(&mut self, least: f64) -> Option<()> {
+        let turns = self.contacts.map(|p| {
+            let d = p - self.centre;
+            fmath::atan2(d.y.abs(), d.x * self.toward)
+        });
+        let turn = turns[0].min(turns[1]) / 4.0;
+        let half = fmath::sin(turn / 2.0);
+        self.through = Some(turn);
+        (2.0 * self.radius * half * half > least).then_some(())
+    }
+
+    /// The filling's side on this wall, counter-clockwise about the filling: along the circle,
+    /// and past a touch straight through the material behind it.
+    pub(super) fn outline(&self) -> Vec<Segment> {
+        let arc = |s: Point2, e: Point2| Segment::arc(self.centre, s, e, Sense::Reversed);
+        let [front, behind] = self.contacts;
+        let (from, to) = if self.toward > 0.0 {
+            (front, behind)
+        } else {
+            (behind, front)
+        };
+        let Some(turn) = self.through else {
+            return vec![arc(from, to)];
+        };
+        let off = Vec2::new(fmath::cos(turn), fmath::sin(turn)) * (self.radius * self.toward);
+        let (leaves, meets) = (self.centre + off, self.centre + Vec2::new(off.x, -off.y));
+        vec![
+            arc(from, leaves),
+            Segment::line(leaves, meets),
+            arc(meets, to),
+        ]
+    }
+
     /// The unit direction square to the chord between the contacts, towards the other wall's
     /// side, and the chord's distance from the centre along it: the strip is the part of the
     /// circle past the chord.
