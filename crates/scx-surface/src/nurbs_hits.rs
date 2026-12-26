@@ -435,7 +435,7 @@ fn intersect_core(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
-    let Some(parts) = seam_parts(n, se) else {
+    let Some(parts) = seam_parts(n, se, tol) else {
         return intersect_in(c, ce, s, n, se, tol, fine, ranged, budget, stop);
     };
     let back = |uv: Point2| seam_home(n, se, uv);
@@ -444,23 +444,15 @@ fn intersect_core(
     for (k, part) in parts.iter().enumerate() {
         let (hits, r) = intersect_in(c, ce, s, n, part, tol, fine, ranged, budget, stop)?;
         any_ranged |= r;
-        found.extend(hits.into_iter().map(|h| match h {
-            CurveSurfaceHit::Point {
-                t,
-                uv,
-                point,
-                contact,
-            } => (
-                k,
-                CurveSurfaceHit::Point {
-                    t,
-                    uv: back(uv),
-                    point,
-                    contact,
-                },
-            ),
-            h @ CurveSurfaceHit::Overlap { .. } => (k, h),
-        }));
+        for mut h in hits {
+            if let CurveSurfaceHit::Point { t, uv, point, .. } = &mut h {
+                *uv = back(*uv);
+                if !stands_at(n, *uv, *point, tol) {
+                    return Err(SurfaceError::Undecided { t: *t });
+                }
+            }
+            found.push((k, h));
+        }
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
     let near = |x: f64, y: f64| c.point(x).distance(c.point(y)) <= tol;
@@ -519,21 +511,58 @@ pub(crate) fn seam_home(n: &NurbsSurface<3>, se: &Extent2d, uv: Point2) -> Point
     )
 }
 
+/// Whether `n` at `uv` is within [`end_reach`] of `point`: asked of a hit's parameter once it is
+/// moved home, where a period, or a copy told by it alone, may have put it elsewhere (row `PF9314`).
+pub(crate) fn stands_at(n: &NurbsSurface<3>, uv: Point2, point: Point3, tol: f64) -> bool {
+    n.point([uv.x, uv.y], [Approach::Above; 2])
+        .is_ok_and(|q| point.distance(Point3::from(q)) <= end_reach(tol))
+}
+
+/// Whether the strip `past` of the parameter `axis`, over `other` of the other one, reaches less
+/// than half of `tol` from its ends, by the net's enclosed partials. What meets the strip is then
+/// within the tolerance of its line at the cut, and the search up to there answers it.
+fn reaches_little(n: &NurbsSurface<3>, axis: ParamAxis, past: Ivl, other: Ivl, tol: f64) -> bool {
+    let (uv, order) = match axis {
+        ParamAxis::U => ([past, other], (1, 0)),
+        ParamAxis::V => ([other, past], (0, 1)),
+    };
+    let Ok(jet) = n.partials_over_lifted::<1>(uv, About::Middle) else {
+        return false;
+    };
+    let wide = Ivl::from(past.hi) - Ivl::from(past.lo);
+    (jet.get(order.0, order.1)).is_some_and(|d| (dot(d, d).sqrt() * wide).hi <= 0.5 * tol)
+}
+
 /// The parts of `se` taken by whole periods into `n`'s domain in each direction `n` repeats
 /// in, where `se` runs past the domain there; `None` where no direction needs it. An end past
-/// the cut by only a rounding is at the cut
-/// ([`cut_rounding`]): a box read off a whole closed net
-/// ends there, and a sliver part past it would read the net's other end again.
-pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d) -> Option<Vec<Extent2d>> {
+/// the cut by only a rounding ([`cut_rounding`]) is at the cut where the strip past it is less than
+/// `tol` in space too ([`reaches_little`]): a box read off a whole closed net ends there, and a
+/// sliver part past it would read the net's other end again. A few steps of a parameter far out can
+/// be many tolerances long, and are searched (row `PF9314`).
+pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option<Vec<Extent2d>> {
     let part = |axis: ParamAxis, lo: f64, hi: f64| {
         if n.read_in_place(axis, lo, hi) {
             return None;
         }
         // The cut at the knots' own ends, which the period need not meet to the bit.
         let (a, b) = n.knot_vector(axis).ends();
-        let past = |cut: f64| cut_rounding(n.period(axis).unwrap_or(0.0), cut);
-        let lo = if a - past(a) <= lo && lo < a { a } else { lo };
-        let hi = if b < hi && hi <= b + past(b) { b } else { hi };
+        let near = |cut: f64| cut_rounding(n.period(axis).unwrap_or(0.0), cut);
+        let other = match axis {
+            ParamAxis::U => Ivl::new(se.min().y, se.max().y),
+            ParamAxis::V => Ivl::new(se.min().x, se.max().x),
+        };
+        // perf: the partials over a strip, only for a box that passes a cut by a rounding.
+        let none = |past: Ivl| reaches_little(n, axis, past, other, tol);
+        let lo = if a - near(a) <= lo && lo < a && none(Ivl::new(lo, a)) {
+            a
+        } else {
+            lo
+        };
+        let hi = if b < hi && hi <= b + near(b) && none(Ivl::new(b, hi)) {
+            b
+        } else {
+            hi
+        };
         if n.read_in_place(axis, lo, hi) {
             return None;
         }
@@ -3321,14 +3350,10 @@ impl<'a> Search<'a> {
         let ce = Ivl::new(self.ce.min(), self.ce.max());
         let t = on_end(rt, ce).unwrap_or_else(|| rt.mid());
         // Within the coincidence of two sides at once the root may stand `sqrt 2` of it from their
-        // corner: past the clip it is on it only where it is not proved farther than `tol` from the
-        // point taken, else the box's feet decide (row PF2812: a hit 1.27 tolerances off).
-        // perf: a point of the surface and one of the curve per root past the clip.
-        if !meets(&[ru, rv], &[su, sv])
-            && self.gap_at([Ivl::from(uv.x), Ivl::from(uv.y)], t).1.lo > self.tol_squared().hi
-        {
+        // corner (row PF2812: a hit 1.27 tolerances off): not a root there, the box's feet decide.
+        let Some(uv) = self.placed_root([ru, rv], uv, t) else {
             return false;
-        }
+        };
         // The stretch within `tol`: `|delta'| >= mig(g) / mag(|N|)` over the region.
         let w = self.system(job, region).map_or(0.0, |e| {
             let slope = e.g.mig() / e.normal.mag();
@@ -5009,6 +5034,31 @@ impl<'a> Search<'a> {
             Point2::new(uv[0], uv[1]),
             distance_squared(q, [c.x, c.y, c.z]),
         )
+    }
+
+    /// The parameter of the root the box `root` holds, at the curve's `t`: `uv`, the side of the
+    /// extent the box holds or its middle, unless the surface there is proved farther than `tol`
+    /// from the curve's point, else the box's middle or the foot from it, whichever is nearest.
+    /// `None` where each is proved farther: no parameter tried is the root's.
+    ///
+    /// Row `PF9314`: with knots from `2^30` a root's box is a few steps of the parameter wide and
+    /// held a side of the extent `2e-3` off it, which was answered.
+    // perf: a point of the surface and one of the curve for each root.
+    fn placed_root(&self, root: [Ivl; 2], uv: Point2, t: f64) -> Option<Point2> {
+        let most = self.tol_squared().hi;
+        let gap = |x: Point2| self.gap_at([Ivl::from(x.x), Ivl::from(x.y)], t);
+        if gap(uv).1.lo <= most {
+            return Some(uv);
+        }
+        let middle = self.gap_at(root, t).0;
+        let foot = self.float_foot(t, [middle.x, middle.y]);
+        [Some(middle), foot.map(|[u, v]| Point2::new(u, v))]
+            .into_iter()
+            .flatten()
+            .map(gap)
+            .filter(|(_, far)| far.lo <= most)
+            .min_by(|a, b| a.1.hi.total_cmp(&b.1.hi))
+            .map(|(x, _)| x)
     }
 
     /// `tol` squared, rounded outward.

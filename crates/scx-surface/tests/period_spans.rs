@@ -186,24 +186,32 @@ fn a_crossing_past_a_rounded_period_is_found() {
     }
 }
 
-/// With knots from `2^30` a box that runs `2^-11` past the cut holds a strip of the surface, and
-/// the line that crosses the strip is found.
-#[test]
-fn a_strip_past_a_cut_far_out_is_searched() {
-    let b = 1_073_741_824.0;
+/// The start of [`far_square`]'s knots.
+const START: f64 = 1_073_741_824.0;
+
+/// A square tube of corners `half` from its axis, closed in u over `[2^30, 2^30 + 4]`.
+fn far_square(half: f64) -> Surface {
+    let b = START;
     let square = [
-        [1.0, 0.0, 1.0],
-        [0.0, 1.0, 1.0],
-        [-1.0, 0.0, 1.0],
-        [0.0, -1.0, 1.0],
-        [1.0, 0.0, 1.0],
+        [half, 0.0, 1.0],
+        [0.0, half, 1.0],
+        [-half, 0.0, 1.0],
+        [0.0, -half, 1.0],
+        [half, 0.0, 1.0],
     ];
     let net = tube(
         &[b, b, b + 1.0, b + 2.0, b + 3.0, b + 4.0, b + 4.0],
         &square,
     );
     assert!(net.period_meets_knots(ParamAxis::U));
-    let s = Surface::Nurbs(Arc::new(net));
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// With knots from `2^30` a box that runs `2^-11` past the cut holds a strip of the surface, and
+/// the line that crosses the strip is found.
+#[test]
+fn a_strip_past_a_cut_far_out_is_searched() {
+    let (b, s) = (START, far_square(1.0));
     let strip = 1.0 / 2048.0;
     for (r, y) in [
         ([b + 3.5, b + 4.0 + strip], 0.5 * strip),
@@ -216,5 +224,37 @@ fn a_strip_past_a_cut_far_out_is_searched() {
         assert_eq!(found.len(), 1, "{r:?}: {found:?}");
         let at = found[0].0;
         assert!(r[0] <= at.x && at.x <= r[1], "{r:?}: {at:?}");
+    }
+}
+
+/// A strip of four steps of the parameter past the cut is `1.4e-3` mm of a tube 1024 mm across its
+/// corner. The line through its middle, two steps past the cut, meets it there, whether the box ends
+/// with the strip or a strip on, on both sides of the cut and on the net's own knots beside it; and
+/// the parameter answered is at the point answered (t2 1307B).
+#[test]
+fn a_strip_of_a_few_steps_is_searched_and_its_crossing_is_where_it_is_said() {
+    let (b, s) = (START, far_square(1024.0));
+    let strip = 1.0 / 1_048_576.0;
+    let half = 0.5 * strip;
+    for (r, at) in [
+        ([b + 3.5, b + 4.0 + strip], b + 4.0 + half),
+        ([b + 3.5, b + 4.0 + 2.0 * strip], b + 4.0 + half),
+        ([b - strip, b + 0.5], b - half),
+        ([b - 2.0 * strip, b + 0.5], b - half),
+        ([b, b + 2.0 * strip], b + half),
+        ([b + 4.0 - 2.0 * strip, b + 4.0], b + 4.0 - half),
+    ] {
+        let p = s.point(Point2::new(at, 0.5));
+        assert_eq!((p.x, p.y.abs()), (1024.0 - 1024.0 * half, 1024.0 * half));
+        let l = Line::new(Point3::new(p.x - 1e-4, p.y, 0.5), Vec3::X)
+            .unwrap()
+            .into();
+        let uv = Extent2d::from_bounds(r[0], 0.0, r[1], 1.0).unwrap();
+        let found = hits(&l, &s, &uv, 2e-4);
+        assert_eq!(found.len(), 1, "{r:?}: {found:?}");
+        let (told, point) = found[0];
+        assert_eq!(told.x, at, "{r:?}");
+        assert!((s.point(told) - point).length() < 1e-6, "{r:?}: {told:?}");
+        assert!((p - point).length() < 1e-6, "{r:?}: {point:?}");
     }
 }
