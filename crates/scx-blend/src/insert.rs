@@ -1650,13 +1650,15 @@ impl InsertError {
             | Self::PastFace { .. }
             // the pin's section mitre refused where the rails graze: the pin's Join over the
             // gap, a route not built yet (row `PF1613`); a side-face turn's cut off the side
-            // face, on its surface continued (row `PF1631`)
+            // face, on its surface continued (row `PF1631`); a rail that ends before it reaches
+            // the other blend's at the corner (row `PF9477`)
             | Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
                         reason: crate::turn::SectionMiss::Grazes,
                     }
-                    | CornerError::SideCutOffFace { .. },
+                    | CornerError::SideCutOffFace { .. }
+                    | CornerError::RailShort { .. },
                 ..
             }
             // the mixed corner's unblended edge neither a line nor a conic between analytic
@@ -1901,6 +1903,10 @@ impl InsertError {
                 cause: CornerError::SideCutOffFace { .. },
                 ..
             } => Some("PF1631"),
+            Self::CornerSolve {
+                cause: CornerError::RailShort { .. },
+                ..
+            } => Some("PF9477"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::CornerPick { .. } => Some("PF5508"),
             Self::Geom {
@@ -7983,7 +7989,7 @@ fn answered(
             e @ (InsertError::Mitre { vertex, .. }
             | InsertError::CornerSolve {
                 vertex,
-                cause: CornerError::Apart { .. },
+                cause: CornerError::Apart { .. } | CornerError::RailShort { .. },
                 ..
             }),
         ) => Err(match corners_fit(body, asks, &[vertex], cx) {
@@ -18643,7 +18649,7 @@ fn once_routed(
                     .map_err(|cause| {
                         // rails that go all the way round their face without crossing have no
                         // mitre to find (row PF1992)
-                        if !matches!(cause, CornerError::Trace(_)) {
+                        if !matches!(cause, CornerError::Trace(_) | CornerError::RailShort { .. }) {
                             return solve(cause);
                         }
                         match crate::turns_passed::uncrossed(body, &all, *v, reach, budget, cx.stop)
