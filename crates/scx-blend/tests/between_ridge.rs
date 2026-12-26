@@ -230,7 +230,10 @@ fn asks_and_names() {
         (vec![ask(&sides, 8.0)], [0.0, 40.0]),
         (vec![ask(&swapped, 8.0)], [40.0, 0.0]),
         // the rounds in front and behind run together: a point has nothing to choose
-        (vec![ask_near(&swapped, 8.0, p3(20.0, 5.0, 3.0))], [40.0, 0.0]),
+        (
+            vec![ask_near(&swapped, 8.0, p3(20.0, 5.0, 3.0))],
+            [40.0, 0.0],
+        ),
         (both(&pair, &sides, [8.0; 2]), [0.0, 40.0]),
     ] {
         let out = run(&b, &asks).unwrap();
@@ -297,6 +300,10 @@ fn what_is_not_built_is_named() {
         let BetweenError::Ridge { ask: 0, at, .. } = e else {
             panic!("{pair:?}: {e:?}");
         };
-        assert!((at.z - pair.lowest(r)).abs() < 1e-3, "{at:?} {}", pair.lowest(r));
+        assert!(
+            (at.z - pair.lowest(r)).abs() < 1e-3,
+            "{at:?} {}",
+            pair.lowest(r)
+        );
     }
 }
