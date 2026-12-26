@@ -77,13 +77,13 @@ impl Pair {
     pub(super) fn least(&self, most: f64, open: impl Fn(f64) -> bool) -> Option<f64> {
         // below half the gap no ball reaches
         let mut closed = self.gap() / 2.0;
-        let mut at = closed * 2.0;
+        let mut at = (closed * 2.0).min(most);
         while !open(at) {
-            closed = at;
-            at *= 2.0;
-            if at > most {
+            if at >= most {
                 return None;
             }
+            closed = at;
+            at = (at * 2.0).min(most);
         }
         loop {
             let mid = f64::midpoint(closed, at);
@@ -190,6 +190,28 @@ mod tests {
         assert!((bridging(&p) - 175.0 / 30.0).abs() < 1e-14);
         assert!(p.ball(5.0, false).is_none(), "touches at the line itself");
         assert!(p.ball(4.0, true).is_none());
+    }
+
+    /// The search tries every radius up to `most` itself, though doubling steps past it.
+    #[test]
+    fn the_least_radius_may_lie_just_below_the_most() {
+        // the gap is 10 wide: 10, 20 and 40 are tried first
+        let p = Pair {
+            radii: [15.0, 15.0],
+            apart: 40.0,
+        };
+        for (least, most, found) in [
+            (30.0, 35.0, true),
+            (35.0, 35.0, true),
+            (36.0, 35.0, false),
+            (30.0, 40.0, true),
+            (7.0, 35.0, true),
+            (7.0, 8.0, true),
+            (9.0, 8.0, false),
+        ] {
+            let got = p.least(most, |r| r >= least);
+            assert_eq!(got, found.then_some(least), "{least} {most}");
+        }
     }
 
     /// The feet lie on their circles, a radius from the centre, and the least bridging radius
