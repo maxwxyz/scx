@@ -28,11 +28,12 @@ use scx_surface::blend::{
     Blend, NetError, NetFit, Section, Side, Size, SpanBound, SpanProof, Support,
 };
 use scx_surface::{
-    Aim, BlendSurface, Cone, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
-    pcurve_edge_gap,
+    Aim, BlendSurface, Cone, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface,
+    fit_pcurve, pcurve_edge_gap,
 };
 
-use super::crest::{Crest, crested};
+use super::crest::Crest;
+use super::ridge::ridged;
 use super::track::{Run, Track};
 use super::wall::Seat;
 use super::{BetweenError, one};
@@ -225,7 +226,7 @@ pub(super) fn filling(
     levels: [f64; 2],
 ) -> Result<Filling, BetweenError> {
     if let Rounds::Crest(crest) = rounds {
-        return crested(shop, crest, levels);
+        return ridged(shop, crest, levels);
     }
     let mut parts = Parts::default();
     let lost = || BetweenError::Definition;
@@ -366,106 +367,107 @@ pub(super) fn filling(
             };
             uses.push(parts.lies(edge, sense, pcurve, bound)?);
         }
-        parts.faces.push(RegionFace {
-            surface: sheet.surface.clone(),
-            uses,
-        });
-        parts.fronts.push(sheet.front);
+        parts.face(sheet.surface.clone(), uses, sheet.front);
     }
-    // the walls: the filling is outside them
-    for (i, (surface, rails)) in shop.walls.iter().zip(&rails).enumerate() {
-        let mut edges = vec![arc(0, i)?];
+    let mut walls = [Vec::new(), Vec::new()];
+    for (i, (edges, rails)) in walls.iter_mut().zip(&rails).enumerate() {
+        edges.push(arc(0, i)?);
         edges.extend(all(rails));
         if rounds.cut(i) {
             edges.push(arc(1, i)?);
         }
-        let ring = parts.ring(&edges).ok_or_else(lost)?;
-        let mut uses = Vec::with_capacity(ring.len());
-        for (edge, sense) in ring {
-            let on_rail = rails.iter().any(|r| r.0 == edge);
-            uses.push(if on_rail {
-                let (pcurve, bound) = shop.pcurve(&parts, edge, surface)?;
-                parts.lies(edge, sense, pcurve, bound)?
-            } else {
-                RegionUse {
-                    edge,
-                    sense,
-                    pcurve: None,
-                    bound: None,
-                }
-            });
-        }
-        parts.faces.push(RegionFace {
-            surface: surface.clone(),
-            uses,
-        });
-        parts.fronts.push(Sense::Reversed);
     }
-    // the planes, each facing out of the filling
-    let mut flats = vec![(0, [vec![arc(0, 0)?, arc(0, 1)?], all(&low)].concat())];
-    match rounds {
-        Rounds::One { .. } => {
-            for i in (0..2).filter(|&i| rounds.cut(i)) {
-                flats.push((1, [vec![arc(1, i)?], only(&high, i)].concat()));
-            }
+    parts.walls(shop, &walls)?;
+    let [bottom, top] = levels;
+    let mut flats = vec![(
+        bottom,
+        false,
+        [vec![arc(0, 0)?, arc(0, 1)?], all(&low)].concat(),
+    )];
+    if let Rounds::One { .. } = rounds {
+        for i in (0..2).filter(|&i| rounds.cut(i)) {
+            flats.push((top, true, [vec![arc(1, i)?], only(&high, i)].concat()));
         }
-        _ => {
-            flats.push((1, [vec![arc(1, 0)?, arc(1, 1)?], all(&high)].concat()));
-        }
+    } else {
+        let edges = [vec![arc(1, 0)?, arc(1, 1)?], all(&high)].concat();
+        flats.push((top, true, edges));
     }
-    for (l, edges) in &flats {
-        let z = if *l == 0 { -shop.seat.z } else { shop.seat.z };
-        let origin = shop.at(Vec3::new(0.0, 0.0, *one(&levels, *l)));
-        let frame = Frame::new(origin, z, shop.seat.x).ok_or_else(lost)?;
-        let uses = parts.ring(edges).ok_or_else(lost)?;
-        parts.faces.push(RegionFace {
-            surface: Surface::Plane(Plane::new(frame)),
-            uses: uses
-                .into_iter()
-                .map(|(edge, sense)| RegionUse {
-                    edge,
-                    sense,
-                    pcurve: None,
-                    bound: None,
-                })
-                .collect(),
-        });
-        parts.fronts.push(Sense::Forward);
-    }
-    let made = rounds.count();
-    let (body, ids) = fronted_region(
-        &parts.points,
-        parts.edges,
-        parts.faces,
-        &parts.fronts,
-        shop.doc,
-    )
-    .map_err(|e| BetweenError::Filling(Box::new(e)))?;
-    let id = |k: usize| ids.get(k).copied().ok_or_else(lost);
-    Ok(Filling {
-        body,
-        start: id(made + 2)?,
-        ends: ids.iter().skip(made + 3).copied().collect(),
-        walls: [id(made)?, id(made + 1)?],
-        rounds: ids
-            .iter()
-            .copied()
-            .zip(sheets.into_iter().map(|s| s.blend))
-            .collect(),
-    })
-}
-
-impl Rounds {
-    /// How many rounds there are.
-    fn count(&self) -> usize {
-        match self {
-            Self::One { .. } => 1,
-            _ => 2,
-        }
-    }
+    parts.planes(shop, &flats)?;
+    parts.close(shop, sheets.into_iter().map(|s| s.blend).collect())
 }
 
 impl Parts {
+    /// Adds a face, its front as `front` says to the filling's outside.
+    pub(super) fn face(&mut self, surface: Surface, uses: Vec<RegionUse>, front: Sense) {
+        self.faces.push(RegionFace { surface, uses });
+        self.fronts.push(front);
+    }
+
+    /// Adds the faces on the walls of A and of B, each within its circles and rails `edges`: the
+    /// filling is outside them.
+    pub(super) fn walls(
+        &mut self,
+        shop: &mut Shop<'_>,
+        edges: &[Vec<usize>; 2],
+    ) -> Result<(), BetweenError> {
+        let lost = || BetweenError::Definition;
+        for (surface, edges) in shop.walls.iter().zip(edges) {
+            let ring = self.ring(edges).ok_or_else(lost)?;
+            let mut uses = Vec::with_capacity(ring.len());
+            for (edge, sense) in ring {
+                let curve = self.edges.get(edge).map(|e| &e.curve);
+                uses.push(if matches!(curve, Some(Curve::Circle(_))) {
+                    free(edge, sense)
+                } else {
+                    let (pcurve, bound) = shop.pcurve(self, edge, surface)?;
+                    self.lies(edge, sense, pcurve, bound)?
+                });
+            }
+            self.face(surface.clone(), uses, Sense::Reversed);
+        }
+        Ok(())
+    }
+
+    /// Adds the faces on the end planes, the lower one first: each at its height, whether it is
+    /// an upper one, and its edges. Each faces out of the filling.
+    pub(super) fn planes(
+        &mut self,
+        shop: &Shop<'_>,
+        flats: &[(f64, bool, Vec<usize>)],
+    ) -> Result<(), BetweenError> {
+        let lost = || BetweenError::Definition;
+        for (height, upper, edges) in flats {
+            let z = if *upper { shop.seat.z } else { -shop.seat.z };
+            let origin = shop.at(Vec3::new(0.0, 0.0, *height));
+            let frame = Frame::new(origin, z, shop.seat.x).ok_or_else(lost)?;
+            let ring = self.ring(edges).ok_or_else(lost)?;
+            let uses = ring.into_iter().map(|(e, s)| free(e, s)).collect();
+            self.face(Surface::Plane(Plane::new(frame)), uses, Sense::Forward);
+        }
+        Ok(())
+    }
+
+    /// The filling of the faces added: its rounds, with their definitions `blends`, then its
+    /// walls, then its planes.
+    pub(super) fn close(
+        self,
+        shop: &Shop<'_>,
+        blends: Vec<Blend>,
+    ) -> Result<Filling, BetweenError> {
+        let made = blends.len();
+        let (body, ids) =
+            fronted_region(&self.points, self.edges, self.faces, &self.fronts, shop.doc)
+                .map_err(|e| BetweenError::Filling(Box::new(e)))?;
+        let id = |k: usize| ids.get(k).copied().ok_or(BetweenError::Definition);
+        Ok(Filling {
+            body,
+            start: id(made + 2)?,
+            ends: ids.iter().skip(made + 3).copied().collect(),
+            walls: [id(made)?, id(made + 1)?],
+            rounds: ids.iter().copied().zip(blends).collect(),
+        })
+    }
+
     /// A use of `edge` within `bound` of its surface, which the edge states too.
     pub(super) fn lies(
         &mut self,
@@ -487,6 +489,27 @@ impl Parts {
             bound: use_bound(Some(bound)).map_err(|_| lost())?,
         })
     }
+}
+
+/// A use of `edge` whose pcurve the writer finds, exactly.
+fn free(edge: usize, sense: Sense) -> RegionUse {
+    RegionUse {
+        edge,
+        sense,
+        pcurve: None,
+        bound: None,
+    }
+}
+
+/// Whether the front of `surface` faces the ball about `centre` where it is `at`.
+pub(super) fn facing(surface: &Surface, at: Point2, centre: Point3) -> Option<Sense> {
+    let n = surface.normal(at, [Approach::Above; 2])?;
+    let towards = centre - surface.point(at);
+    Some(if Vec3::from(n).dot(towards) > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    })
 }
 
 /// An edge's record: its curve is proved within `bound` of the surfaces it lies on.
@@ -549,7 +572,15 @@ impl Shop<'_> {
             allowance,
             width: self.fine(),
         };
-        match pcurve_edge_gap(surface, pcurve, &e.curve, &e.over, aim, self.budget, self.stop) {
+        match pcurve_edge_gap(
+            surface,
+            pcurve,
+            &e.curve,
+            &e.over,
+            aim,
+            self.budget,
+            self.stop,
+        ) {
             Ok(b) if b.upper() <= allowance => Ok(b.upper()),
             _ => {
                 self.stop.check()?;
@@ -630,7 +661,12 @@ pub(super) fn circle(
 
 /// The direction along the circle of side `i`'s wall at the height `z`, where the round of
 /// `half` leaves it: the round touches the wall, so its own curve at that height starts so.
-pub(super) fn along_wall(shop: &Shop<'_>, rounds: &Rounds, (half, i): (usize, usize), z: f64) -> Option<Vec3> {
+pub(super) fn along_wall(
+    shop: &Shop<'_>,
+    rounds: &Rounds,
+    (half, i): (usize, usize),
+    z: f64,
+) -> Option<Vec3> {
     let foot = rounds.level_point(half, *one(&END, i), z)?;
     let apart = rounds.of(half).0.apart;
     let out = Vec2::new(foot.x - if i == 0 { 0.0 } else { apart }, foot.y).normalized()?;
@@ -820,13 +856,7 @@ pub(super) fn sheet(
         .map(|p| Surface::Procedural(Arc::new(p)))
         .map_err(|_| lost())?;
     let at = Point2::new(mid, vs.mid());
-    let n = surface.normal(at, [Approach::Above; 2]).ok_or_else(lost)?;
-    let towards = shop.at(station.centre) - surface.point(at);
-    let front = if Vec3::from(n).dot(towards) > 0.0 {
-        Sense::Forward
-    } else {
-        Sense::Reversed
-    };
+    let front = facing(&surface, at, shop.at(station.centre)).ok_or_else(lost)?;
     Ok(Sheet {
         surface,
         blend,

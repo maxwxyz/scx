@@ -70,6 +70,7 @@ use crate::{MadeBlend, Size};
 
 mod crest;
 mod error;
+mod ridge;
 mod section;
 mod sheet;
 mod taper;
