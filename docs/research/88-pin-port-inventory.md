@@ -166076,5 +166076,18 @@ One fault: the reading of flats that part took bodies of one lump only, and any 
   proof a single flat on nets already asks), written as one, and the edit is the analytic one.
 - **With promotion off, or where that proof fails**, the edit is refused and names the two flats. No net is read as a
   cylinder. Flats that still meet inside the rims, and a plate's corners, keep the local edit.
-- **Not read**: a net whose rims are written as nets too, and one that tapers. These
-  keep the local edit.
+- **Not read**: a net that tapers. It keeps the local edit. A net whose rims are nets too: PF9375 below.
+
+## PF9375 as built (2026-12-26)
+
+A wall written as nets whose rims are NURBS curves too, as in a body that is all nets: no circle or ellipse says which
+cylinder it is, so the local edit was kept, silently.
+- **Which cylinder**: taken from sixteen points and normals of the net (`by_points`). That is a guess: with promotion on
+  the net is proved to be it before anything is built on it (`flat::net::read`), and otherwise the edit is refused.
+- **How far a rim goes** about the axis is read from its control points (`net_rim`): the points of each Bezier span are
+  within an open half-plane about the axis, so the angles of its ends follow each other. None where they are not.
+- **Straight edges** written as nets of degree 1 are read as the lines they are.
+- **Height of a net edge** over a plane is bounded in a frame of that plane (`end::heights`): its box in the axes of space
+  is far higher where the bar is turned, and the edit was refused there.
+- solidcore, the bar turned to nets by its own `turn_to_nurbs`: the wrong 6340.199726 at 0.7, as on the analytic bar.
+- **Not read**: flats written as nets. Such a body keeps the local edit, silently.

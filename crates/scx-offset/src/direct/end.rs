@@ -1015,8 +1015,49 @@ fn edge_height(
     }
     scx_curve::circle_gap::distance_range(curve, *interval, p, n)
         .map(|(_, hi)| hi)
-        .or_else(|| Some(e.curve_box()?.span_along(p, n)[1]))
+        .or_else(|| Some(heights(e, p, n)?[1]))
         .filter(|h| h.is_finite())
+}
+
+/// Heights over the plane through `p` with normal `n` that `e` stays between.
+/// The box of a net's curve in the axes of space is far higher than the curve
+/// where that normal leans in them, so it is enclosed in a frame of the plane.
+fn heights(
+    e: scx_brep::Edge<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<[f64; 2]> {
+    // As many as its box is made of.
+    const PARTS: u32 = 8;
+    let scx_brep::EdgeShape::Curve {
+        curve: curve @ scx_curve::Curve::Nurbs(_),
+        interval,
+    } = e.shape()
+    else {
+        return Some(e.curve_box()?.span_along(p, n));
+    };
+    let far = e.curve_box()?;
+    let axes = [
+        scx_num::vector3d::Vec3::X,
+        scx_num::vector3d::Vec3::Y,
+        scx_num::vector3d::Vec3::Z,
+    ];
+    let frame = scx_num::frame::Frame::toward_first(p, n, &axes)?;
+    let to = frame.to_affine().inverse()?;
+    let own = curve.transformed(&to).ok()?.0;
+    let at = |k: u32| match k {
+        PARTS => interval.max(),
+        _ => interval.min() + interval.length() * f64::from(k) / f64::from(PARTS),
+    };
+    let mut out = [f64::INFINITY, f64::NEG_INFINITY];
+    for k in 0..PARTS {
+        let z = own.enclose_over(at(k), at(k + 1)).z;
+        out = [out[0].min(z.lo), out[1].max(z.hi)];
+    }
+    // What the map rounds.
+    let size = [far.min(), far.max(), p].map(|q| q.to_vec().length());
+    let off = 64. * f64::EPSILON * size.iter().sum::<f64>();
+    Some([out[0] - off, out[1] + off])
 }
 
 /// The greatest height of `e` over the plane through `p` with normal `n`; a collapsed edge is
