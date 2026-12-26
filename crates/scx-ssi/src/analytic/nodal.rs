@@ -91,14 +91,18 @@
 //! negative. Write `g = gap`, `v = r (1 - cos psi)`, `z = r sin psi`. Where both sections are
 //! real at one angle, match the same sign of the root. The squared displacement is
 //! `g^2 + (y - y_0)^2 / s^2 <= 2 R |g| / s^2`: the two arguments of `R^2 - x^2` are in
-//! `[-R,R]` and differ by `g`, so the squared roots differ by at most `(2 R - |g|) |g|`.
+//! `[-R, R]` and differ by `g`, so the squared roots differ by at most `(2 R - |g|) |g|`.
 //!
-//! Only for `g > 0` and `v < g` is an angle missing (we require `|g| <= min(r, R - r)`).
-//! Match the tee there to the end at `v = g` on the same side of the circle, where `y = 0`.
-//! Across `n` the difference is `v`. Since `z^2 = v (2 r - v)` increases up to `r`,
-//! `dz^2 <= 2 r (g - v)`, hence `v^2 + dz^2 + y_0^2 <= 2 R g`. In the other two directions
-//! `dz^2 + (k dz +- y_0)^2 / s^2 <= (1 + |k|) (dz^2 + y_0^2) / s^2`.
-//! So `sqrt(2 R |g| (1 + |k|)) / |s|` covers both directions, including the node.
+//! Only for `g > 0` and `v < g` is an angle missing (`|g|` is far below `r` and `R - r`: the
+//! bound is within a [`SMALL`]th of both). Match the tee there to the end at `v = g` on the
+//! same side of the circle, where `y = 0`. Across `n` the difference is `v`, and
+//! `y_0^2 = 2 R v - v^2`. Since `z^2 = v (2 r - v)` increases up to `v = r`,
+//! `dz^2 <= 2 r (g - v)`. The other two directions give `dz^2 + (k dz +- y_0)^2 / s^2 =
+//! (dz^2 + y_0^2 +- 2 k dz y_0) / s^2`. With `v = g t` the squared displacement is at most
+//! `2 g / s^2` times `r (1 - t) + R t + 2 |k| sqrt(r R t (1 - t))`, whose largest value over `t`
+//! in `[0, 1]` is the larger eigenvalue of `[[r, k sqrt(r R)], [k sqrt(r R), R]]`. That is at
+//! least `R`, so one bound holds at every angle and in both directions, the node included:
+//! `near^2 = |g| (R + r + sqrt((R - r)^2 + 4 k^2 r R)) / s^2`. At square axes it is `2 R |g|`.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -689,8 +693,9 @@ fn crossing_cylinders(
 /// Two cylinders whose axes cross `R - r + gap` apart, `gap` not zero (the tee on the input
 /// doubles is [`tee`]'s): the tee's curve, made with the smaller cylinder moved by `gap`
 /// along the common perpendicular, stands within `near` of the section (module docs,
-/// "Cylinders near the tee"). `Some((triple, near))` where `near`, rounded up, is within the
-/// tolerance and a [`SMALL`]th of `r` and `R - r`; `None` otherwise (the general path's).
+/// "Cylinders near the tee"). `Some((triple, near))` where a coarser bound, which chooses the
+/// path, and `near`, both rounded up, are within the tolerance and a [`SMALL`]th of `r` and
+/// `R - r`; `None` otherwise (the general path's).
 fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Expansion, f64)> {
     let inner = big - r;
     if inner <= 0.0 {
@@ -714,8 +719,11 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let (av, bv, wv) = (ivv(za), ivv(zb), sub(ivp(ob), ivp(oa)));
     let cr = cross(av, bv);
     let cr2 = dot(cr, cr);
-    // Preserve the closed form's admission test. Using the tighter error below to
-    // admit more pairs would replace some resolved general sections with a near node.
+    // Which pairs this closed form takes is asked with a coarser bound than the one stated
+    // below, on purpose: the opening plus the way round the missing arc, both at their
+    // largest. Asked with the stated bound, more pairs would come here, and each would get a
+    // node where the general path resolves two branches that pass each other; faces that
+    // build on those branches were lost so (nearly equal rods, PR #622).
     let projection = dot(wv, cr);
     let dist = Ivl::from(projection.mag()) / cr2.sqrt();
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
@@ -733,14 +741,13 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     if !fits(screen) {
         return None;
     }
-    // The distance can be below R - r. Enclose both ends of the absolute projection
-    // before subtracting, then bound the displacement of the matched section points.
-    let distance = Ivl::from(projection.mig()).hull(Ivl::from(projection.mag())) / cr2.sqrt();
-    let gap = Ivl::from((distance - bi + ri).mag());
-    if gap.hi > r.min(inner * 0.5) {
-        return None;
-    }
-    let near = ((two * bi * gap * (Ivl::from(1.0) + cs)).sqrt() / sn).hi;
+    // How far the section may stand off, stated. The distance may be below `R - r`, where the
+    // projection's lower end gives the larger gap, so both ends are kept.
+    let dist = Ivl::from(projection.mig()).hull(Ivl::from(projection.mag())) / cr2.sqrt();
+    let gap = Ivl::from((dist - bi + ri).mag());
+    let four = Ivl::from(4.0);
+    let spread = ((bi - ri) * (bi - ri) + four * cs * cs * bi * ri).sqrt();
+    let near = ((gap * (bi + ri + spread)).sqrt() / sn).hi;
     fits(near).then_some((triple, near))
 }
 
