@@ -167900,5 +167900,6 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Measured** in Sample, twelve pairs of net rods (5 to 90 degrees, radii 1 to 125), 1.01e-5 to 0.1 mm deep, four places, both orders, all operations: 1224 of 2880 rows were wrong,
   822 of them silent; none is now. Equal rods of 12.5 crossing square were lost to 0.1 mm deep, a lens 3 mm across; at 1 mm it was found. Disabling geometry promotion changes nothing.
 - **Cost:** eight ordinary cuts of nets (tee, cross, lean, graze, ball and rod, two balls, torus and rod, block and ball), instructions of the operation alone: within 0.05% of before.
-- **Not shown:** a loop larger than its pieces whose deepest place lies in no pair of pieces the survey keeps is still found only where a local solve lands (`Owed::InteriorStart`).
+- **Not cured:** a net ball of 5 on a net cylinder of 12.5 or a net ball of 12.5, the contact on an inner knot line, 1.5e-5 to 1e-4 mm deep: 66 of 3888 rows over nine pairs of shapes
+  still lose the lens, 44 of them silent (114 and 76 before). On the ball and cylinder no deepest place reaches the survey's plans, so there is no ray to ask. Prove is right at 1e-4 there.
 - Truth: `pi d^2 sqrt(r_a r_b) / sin t` for the lens `d` deep, and an integral of the lens for the deep ones. Tests: scx-boolean `net_lenses.rs`. sampled: none new. retries: none.
