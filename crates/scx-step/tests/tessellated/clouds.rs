@@ -52,7 +52,7 @@ fn unused(got: &Import) -> Vec<(String, usize)> {
         ImportWarning::Unused { what, count, .. } => Some((what.clone(), *count)),
         _ => None,
     };
-    got.read.warnings.iter().filter_map(group).collect()
+    got.read.report.warnings.iter().filter_map(group).collect()
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn the_product_tree_places_a_point_cloud_with_its_part() {
         }
         assert_eq!(unused(&got), []);
         let only = ImportWarning::OnlyMeshes { meshes: 1 };
-        assert!(got.read.warnings.contains(&only));
+        assert!(got.read.report.warnings.contains(&only));
     }
 }
 
