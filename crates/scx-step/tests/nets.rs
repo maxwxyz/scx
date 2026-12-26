@@ -851,6 +851,8 @@ fn a_damaged_text_is_refused() {
         cause(&twice("#900032=")),
         LoadError::Damaged(scx_p21::Warning::DuplicateId { id: 900_032 })
     ));
+    let both = text.replacen("\nANCHOR(", "\nANCHOR(#900032,.LIST.);\nANCHOR(", 1);
+    assert_eq!(cause(&both), LoadError::Both { id: 900_032 });
     let cut = cause(&text[..text.len() / 2]);
     assert!(matches!(cut, LoadError::Text(_)), "{cut:?}");
     assert!(std::error::Error::source(&cut).is_some());

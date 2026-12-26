@@ -113,9 +113,10 @@ impl KeptNets {
         self.nets.nets.get(net).map_or(&[], |n| &n.anchors)
     }
 
-    /// The record `id` of a net.
+    /// The record `id` of a net. An anchor is none, also where the nets say both of it.
     fn record(&self, id: u64) -> Option<&Instance> {
-        self.nets.records.get(id)
+        let records = &self.nets.records;
+        records.get(id).filter(|_| self.anchor(id).is_none())
     }
 
     /// The list `id` without what it lists, or a record of the context of one.

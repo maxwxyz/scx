@@ -159,6 +159,11 @@ pub enum LoadError {
         /// Its entity id.
         id: u64,
     },
+    /// Something is a record of a net and an anchor.
+    Both {
+        /// Its entity id.
+        id: u64,
+    },
 }
 
 impl LoadError {
@@ -168,9 +173,11 @@ impl LoadError {
         match self {
             Self::Version { .. } => ErrorKind::Unsupported,
             Self::Text(e) => e.kind(),
-            Self::NotNets | Self::Damaged(_) | Self::Entry { .. } | Self::Missing { .. } => {
-                ErrorKind::Refused
-            }
+            Self::NotNets
+            | Self::Damaged(_)
+            | Self::Entry { .. }
+            | Self::Missing { .. }
+            | Self::Both { .. } => ErrorKind::Refused,
         }
     }
 
@@ -184,6 +191,7 @@ impl LoadError {
             Self::Damaged(_) => "saved_nets_damaged",
             Self::Entry { .. } => "saved_nets_entry",
             Self::Missing { .. } => "saved_nets_missing",
+            Self::Both { .. } => "saved_nets_both",
         }
     }
 }
@@ -202,6 +210,9 @@ impl fmt::Display for LoadError {
                 write!(f, "entry {at} of the saved nets is not as it was written")
             }
             Self::Missing { id } => write!(f, "#{id} is missing in the saved nets"),
+            Self::Both { id } => {
+                write!(f, "#{id} is a record and an anchor in the saved nets")
+            }
         }
     }
 }
@@ -473,6 +484,9 @@ impl Nets {
         for (record, by) in &self.named {
             find(*record)?;
             known(by)?;
+        }
+        if let Some(id) = anchors.keys().find(|id| find(**id).is_ok()) {
+            return Err(LoadError::Both { id: *id });
         }
         Ok(())
     }

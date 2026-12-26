@@ -1088,6 +1088,13 @@ fn made_up_nets_are_left_out() {
         write_with(&|nets| nets.nets[0].records.retain(|r| *r != 900_012)).0,
         missing(900_012)
     );
+    // An anchor is one also where it is a record too, which names what is not there.
+    let both = write_with(&|nets| {
+        let of_shape = nets.anchors.remove(&shape).unwrap();
+        nets.anchors.insert(900_012, of_shape);
+        nets.nets[0].records.retain(|r| *r != 900_012);
+    });
+    assert_eq!((both.0, both.1.records), (vec![], 3));
     // What the lists say is not taken for more than it is.
     let odd = write_with(&|nets| {
         nets.named
