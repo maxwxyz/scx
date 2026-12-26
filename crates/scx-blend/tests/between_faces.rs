@@ -49,14 +49,14 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// The centre of the ball of radius `r` in front, the first wall's axis at the origin and the
 /// second's at `(d, 0)`.
-fn centre([a, b]: [f64; 2], d: f64, r: f64) -> [f64; 2] {
+pub(crate) fn centre([a, b]: [f64; 2], d: f64, r: f64) -> [f64; 2] {
     let x = ((a + r) * (a + r) - (b + r) * (b + r) + d * d) / (2.0 * d);
     [x, ((a + r) * (a + r) - x * x).sqrt()]
 }
 
 /// The area of the filling square to the axes: on each side the triangle of the three centres
 /// less the sectors of both walls and of the ball, whose angles are the triangle's.
-fn section_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
+pub(crate) fn section_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
     balls
         .iter()
         .map(|&r| {
@@ -100,7 +100,7 @@ fn bosses(r: [f64; 2], d: f64, h: [f64; 2]) -> Brep {
 }
 
 /// The cylinder faces of radius `r` about the vertical line through `(x, y)`.
-fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
+pub(crate) fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
     b.faces()
         .filter(|f| {
             let Surface::Cylinder(c) = f.surface() else {
@@ -113,7 +113,7 @@ fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
         .collect()
 }
 
-fn ask(sides: [Vec<FaceId>; 2], r: f64) -> BetweenAsk {
+pub(crate) fn ask(sides: [Vec<FaceId>; 2], r: f64) -> BetweenAsk {
     BetweenAsk {
         sides,
         size: Size::Radius(mm(r)),
@@ -122,7 +122,7 @@ fn ask(sides: [Vec<FaceId>; 2], r: f64) -> BetweenAsk {
     }
 }
 
-fn ask_near(sides: [Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
+pub(crate) fn ask_near(sides: [Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
     BetweenAsk {
         near: Some(near),
         ..ask(sides, r)
@@ -130,19 +130,19 @@ fn ask_near(sides: [Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
 }
 
 /// The asks for a round of `front` in front of the plane y = 0 and one of `back` behind it.
-fn both(sides: &[Vec<FaceId>; 2], front: f64, back: f64) -> Vec<BetweenAsk> {
+pub(crate) fn both(sides: &[Vec<FaceId>; 2], front: f64, back: f64) -> Vec<BetweenAsk> {
     vec![
         ask_near(sides.clone(), front, p3(20.0, 5.0, 3.0)),
         ask_near(sides.clone(), back, p3(20.0, -5.0, 3.0)),
     ]
 }
 
-fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
+pub(crate) fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
 }
 
 /// The refusal of `asks` on `b`, which is left as it was.
-fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
+pub(crate) fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
     let before = scx_record::write_text(b).unwrap();
     let e = run(b, asks).unwrap_err();
     assert_eq!(before, scx_record::write_text(b).unwrap());
@@ -152,7 +152,7 @@ fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
 
 /// The round `m` is one face, a cylinder of radius `r`, tangent to a wall of each side along
 /// a whole edge.
-fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
+pub(crate) fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
     let face = b.face(m.face()).unwrap();
     let Surface::Cylinder(c) = face.surface() else {
         panic!("{what}: {:?}", face.surface());
@@ -176,7 +176,7 @@ fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
 }
 
 /// `b` moved by `map`, its entities under their names.
-fn moved(b: &Brep, map: &Affine) -> Brep {
+pub(crate) fn moved(b: &Brep, map: &Affine) -> Brep {
     let (doc, mut draft) = (Document::default(), b.clone().into_draft());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
