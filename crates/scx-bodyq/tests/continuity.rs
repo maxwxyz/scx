@@ -564,7 +564,7 @@ fn a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost() {
 }
 
 /// A degree (6, k) net. Each u span is a Bezier patch. Only the chosen span
-/// has height, 3.2 B_3^6(s) v^k = 64 s^3 (1-s)^3 v^k in local coordinates.
+/// has height, `3.2 B_3^6(s) v^k = 64 s^3 (1-s)^3 v^k` in local coordinates.
 fn bump(k: usize, breaks: &[f64], raised: Option<usize>) -> NurbsSurface<3> {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
