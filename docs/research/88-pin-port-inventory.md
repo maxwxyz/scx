@@ -169033,3 +169033,16 @@ sweep's aim, and a shell of the body was refused.
 - Cost of the round alone, instructions: a plate with rounded uprights under a tilted lid, rim 2: Sample -1.8 %, Prove -11 %; under a level lid, rim 7 over uprights of 5: -7.7 %; exact rounds: none.
 - Tests: `a_plane_foot_has_a_constant_signed_normal_at_every_order`, `a_plane_foot_encloses_the_exact_normal_of_a_rounded_frame` (random frames as far off unit and square as a frame may be, about origins from 1e-12 to 1e12, against exact sums; and inside the series' answer).
 - sampled: none. retries: none.
+
+### PF9357 as built (12-25, outside PR #567 by voki6)
+
+**The nearest-point search on a NURBS curve does less per Bezier piece, with the same bits.** `scx-curve` `nurbs_invert`: the halves of a piece are written over its row
+instead of a new row per level, and the lower bound of the squared distance leaves out the weights' square where a coefficient already makes it zero.
+
+- The bound is 0 for either reason: a coefficient of the numerator at or under its error, with no weight below zero. The denominator left out is then above zero
+  whatever the weights' size, since its rounding allowance is at least the least normal double. A form that is not finite gives 0 either way, and the degree is
+  checked by the three products before it.
+- Work, feet and distances are the same, so are the budget's charges.
+- Bought: the STEP import of `ball_screw_flank` takes 12.4 % fewer instructions (3.49G to 3.06G). Rounds, Booleans and full checks on nets and on the
+  other imports measured stay within 0.5 %.
+- Tests: the author's two, and `a_lower_bound_is_the_plain_quotient_at_the_ends_of_the_range`: zeros, subnormal, huge and nonfinite points and weights, one weight below zero.
