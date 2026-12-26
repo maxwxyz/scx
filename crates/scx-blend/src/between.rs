@@ -14,15 +14,22 @@
 //! each round is an exact cylinder, tangent to each wall along a line. Nothing is sampled or
 //! fitted.
 //!
+//! One of the two sides may be flat: faces of one plane along the other side's axis, facing it.
+//! The ball's centre is then `r` from the plane and `R + r` from the axis, its path a line as
+//! before. Two flat walls leave no such line that closes a gap, and a groove's floor would be
+//! swallowed by one round: both are refused as the walls they are ([`BetweenError::Wall`]).
+//!
 //! **Which rounds.** An ask without a point is for every round of its gap that no other ask
 //! names. An ask with a point is for the round on the point's side of the plane through both
-//! axes, so the two rounds of a gap can differ in size. One round alone closes no filling and
-//! is refused ([`BetweenError::OtherSideOpen`]).
+//! axes, or through the one axis and square to the flat wall, so the two rounds of a gap can
+//! differ in size. One round alone closes no filling and is refused
+//! ([`BetweenError::OtherSideOpen`]).
 //!
 //! **Which sizes.** The ball reaches from wall to wall for `r > (D - R1 - R2) / 2`. That is
 //! not enough: up to a larger radius the round in front and the one behind cross, no material
 //! stays between them and the ball rolls through the gap ([`section::waist`]; for equal walls
-//! and equal balls up to `((D/2)^2 - R^2) / (2 R)`). Two balls of different size are judged
+//! and equal balls up to `((D/2)^2 - R^2) / (2 R)`, beside a flat wall `D` from the axis up to
+//! `(D - R) / (1 + sqrt(2 R / (R + D)))`). Two balls of different size are judged
 //! together: a ball that would cross one of its own size can stand beside a larger one. Both
 //! refusals name a radius only where the gap was filled with it, in this body and against the
 //! other ball as asked ([`fill`]).
@@ -74,7 +81,7 @@ mod wall;
 
 pub use error::BetweenError;
 use lid::{Ground, Lid};
-use section::{Ball, Pair, waist};
+use section::{Ball, Pair, Shape, waist};
 use wall::{End, Level, Reach, Seat, Strip, Wall};
 
 /// The least size built, in zones, of a radius, of the material between two rounds and of
@@ -104,12 +111,12 @@ pub struct BlendedBetween {
     /// The rounds made, gap by gap in the order asked: a list, not two faces for each gap.
     ///
     /// Where a gap has two separate rounds, the one in front comes before the one behind
-    /// (in front is the side of `z x (B - A)`, with `z` side A's axis). Where the sides leave
-    /// room for one round that runs all the way about, there is no front and no behind: a point
-    /// has nothing to choose, and two sizes are refused ([`BetweenError::AskedTwice`]). Two
-    /// straight boss walls always have two separate rounds, so nothing built today meets that
-    /// case; read each round by [`MadeBetween::ask`] and [`MadeBetween::between`], not by
-    /// its place.
+    /// (in front is the side of `z x (B - A)`, with `z` side A's axis, or side B's where A is
+    /// flat). Where the sides leave room for one round that runs all the way about, there is no
+    /// front and no behind: a point has nothing to choose, and two sizes are refused
+    /// ([`BetweenError::AskedTwice`]). Two straight boss walls, or one and a flat wall, always
+    /// have two separate rounds, so nothing built today meets that case; read each round by
+    /// [`MadeBetween::ask`] and [`MadeBetween::between`], not by its place.
     pub made: Vec<MadeBetween>,
 }
 
@@ -188,10 +195,11 @@ struct Gap {
 ///   an edge, one round alone, a ball that does not reach or rolls through (naming a radius
 ///   that fills the gap, where one was found), walls no ball touches or that stand over no
 ///   common height, another face in the way, no floor under the filling;
-/// - unsupported: a side that is no straight boss wall, axes that lean to each other, an end on
-///   a face that is none of those the module docs name or on two that cross in the gap, another
-///   size or section, an edge that parts a wall in the gap, such as a groove's, which leaves
-///   two stretches of height to choose from;
+/// - unsupported: a side that is neither a straight boss wall nor a flat wall along the other's
+///   axis, two flat sides, axes that lean to each other, an end on a face that is none of those
+///   the module docs name or on two that cross in the gap, another size or section, an edge that
+///   parts a wall in the gap, such as a groove's, which leaves two stretches of height to choose
+///   from;
 /// - a spent budget, a stop, or a defect where the filling is not made or united.
 pub fn blend_between(
     body: &Brep,
@@ -460,6 +468,7 @@ fn fill_as_asked(
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
     let (wall_a, wall_b) = (Wall::read(body, a)?, Wall::read(body, b)?);
+    wall::faces_an_axis(body, [&wall_a, &wall_b])?;
     if let Some(edge) = shared_edge(body, a, b) {
         return Err(BetweenError::SharedEdge { edge });
     }
@@ -468,9 +477,9 @@ fn fill_as_asked(
     }
     let (seat, apart) = wall::seat(body, [&wall_a, &wall_b])?;
     let asked = rounds_asked(&seat, gap, asks, zone)?;
-    let radii = [&wall_a, &wall_b].map(|w| w.cylinder.radius().mm());
-    let balls = balls(&Pair { radii, apart }, asked, asks, zone)?;
-    let strips = strips(radii, apart, &balls);
+    let shapes = [&wall_a, &wall_b].map(Wall::shape);
+    let balls = balls(&Pair { shapes, apart }, asked, asks, zone)?;
+    let strips = strips(shapes, apart, &balls);
     let ground = Ground::new(&strips, &balls).ok_or(BetweenError::Definition)?;
     let [strip_a, strip_b] = &strips;
     let before = budget.used();
@@ -481,7 +490,7 @@ fn fill_as_asked(
     let [read_a, read_b] = wall::together(body, &seat, &ground, [read_a, read_b]);
     let reads = [&read_a, &read_b];
     let reach = wall::reach(body, &seat, reads, (&strips, &ground), zone)?;
-    let filling = filling(&seat, apart, &balls, (&reach, &ground), budget, cx)?;
+    let filling = filling(&seat, &strips, &balls, (&reach, &ground), budget, cx)?;
     let united = united(body, &filling.body, budget, cx)?;
     let faces = placed(
         [body, &united.body],
@@ -495,8 +504,18 @@ fn fill_as_asked(
     for (((ball, ask), face), behind) in balls.iter().zip(asked).zip(faces).zip([false, true]) {
         let [foot_a, foot_b] = ball.feet;
         let between = [
-            wall_a.face_at(&read_a, strip_a, (foot_a, reach.lower.height), zone),
-            wall_b.face_at(&read_b, strip_b, (foot_b, reach.lower.height), zone),
+            wall_a.face_at(
+                &read_a,
+                (&seat, strip_a),
+                (foot_a, reach.lower.height),
+                zone,
+            ),
+            wall_b.face_at(
+                &read_b,
+                (&seat, strip_b),
+                (foot_b, reach.lower.height),
+                zone,
+            ),
         ];
         // from the round's lowest point to its highest
         let arc = ground.round(behind);
@@ -520,18 +539,18 @@ fn fill_as_asked(
 }
 
 /// The part of each wall between its contacts with the balls in front and behind.
-fn strips([a, b]: [f64; 2], apart: f64, balls: &[Ball; 2]) -> [Strip; 2] {
+fn strips([a, b]: [Shape; 2], apart: f64, balls: &[Ball; 2]) -> [Strip; 2] {
     let [[front_a, front_b], [behind_a, behind_b]] = balls.map(|ball| ball.feet);
     [
         Strip {
             centre: Point2::new(0.0, 0.0),
-            radius: a,
+            shape: a,
             contacts: [front_a, behind_a],
             toward: 1.0,
         },
         Strip {
             centre: Point2::new(apart, 0.0),
-            radius: b,
+            shape: b,
             contacts: [front_b, behind_b],
             toward: -1.0,
         },
@@ -639,11 +658,11 @@ struct Filling {
 const BEHIND: usize = 0;
 const FRONT: usize = 2;
 
-/// The filling: its section between the two rounds and the two walls' circles, extruded over
-/// `reach`, past an end that is not square to the axes and cut there.
+/// The filling: its section between the two rounds and the two walls, extruded over `reach`,
+/// past an end that is not square to the axes and cut there.
 fn filling(
     seat: &Seat,
-    apart: f64,
+    [wall_a, wall_b]: &[Strip; 2],
     balls: &[Ball; 2],
     (reach, ground): (&Reach, &Ground),
     budget: &mut Budget,
@@ -658,11 +677,15 @@ fn filling(
     let [ba, bb] = back.feet;
     // counter-clockwise: behind from A to B, up B's wall, in front back to A, down A's wall
     let arc = |c: Point2, s: Point2, e: Point2| Segment::arc(c, s, e, Sense::Reversed);
+    let along = |wall: &Strip, s: Point2, e: Point2| match wall.shape {
+        Shape::Round(_) => arc(wall.centre, s, e),
+        Shape::Flat => Segment::line(s, e),
+    };
     let outline = vec![
         arc(back.centre, ba, bb),
-        arc(Point2::new(apart, 0.0), bb, fb),
+        along(wall_b, bb, fb),
         arc(front.centre, fb, fa),
-        arc(Point2::new(0.0, 0.0), fa, ba),
+        along(wall_a, fa, ba),
     ];
     let region =
         Region::new(outline, Vec::new(), cx.doc.resolution()).map_err(|e| make(e.into()))?;
@@ -1041,13 +1064,10 @@ fn definition(
     };
     let support = |face: FaceId, foot: Point2| {
         let surface = body.face(face)?.surface();
-        let Surface::Cylinder(c) = surface else {
-            return None;
-        };
-        let side = if wall::turned_out(c) {
-            Side::Front
-        } else {
-            Side::Back
+        // the ball is out of the material, beside a boss wall as beside a flat one
+        let side = match wall::material(body, face)? {
+            (true, _) => Side::Back,
+            (false, _) => Side::Front,
         };
         let rail = pcurve_of(&line(foot)?, surface, over, cx.doc.resolution()).ok()?;
         Some(Support::new(Arc::new(surface.clone()), side, rail))
