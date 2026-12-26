@@ -11068,9 +11068,9 @@ impl Ctx<'_> {
         let mut feet = [Point2::new(0.0, 0.0); 2];
         let mut to = raw;
         let mut far = false;
-        // the box a walked foot is proved in once the net is carried on; `None`, all of it
-        let mut ways = [None; 2];
-        for ((slot, way), &q) in feet.iter_mut().zip(&mut ways).zip(&p) {
+        // which feet a walk came to
+        let mut walks = [false; 2];
+        for ((slot, walk_to), &q) in feet.iter_mut().zip(&mut walks).zip(&p) {
             let mut foot = match fs.invert(q, None, None, budget, self.stop) {
                 Ok(i) => i.into_foot(),
                 Err(cause) => return off(cause),
@@ -11097,7 +11097,7 @@ impl Ctx<'_> {
                     return Ok(None);
                 };
                 *slot = end;
-                *way = Some(b);
+                *walk_to = true;
                 to = to.union(b);
                 far = true;
                 continue;
@@ -11148,24 +11148,23 @@ impl Ctx<'_> {
                 Ok((x, _)) => x,
                 Err(cause) => return off(cause),
             };
-            for ((slot, way), &q) in feet.iter_mut().zip(&ways).zip(&p) {
-                let within = way.unwrap_or(to);
-                let foot = match wide.invert(q, None, Some(&within), budget, self.stop) {
+            for ((slot, walked), &q) in feet.iter_mut().zip(walks).zip(&p) {
+                // the walked place itself: a net carried on past both its ends may go round more
+                // than once and hold `q` twice, as near on either sheet, and an inversion says one
+                // of them by rounding (rows PF8900 and PF7972)
+                if walked {
+                    if !((wide.point(*slot) - q).length() <= reach) {
+                        return Ok(None);
+                    }
+                    *slot = nearest_turn(&wide, *slot, raw.mid());
+                    continue;
+                }
+                let foot = match wide.invert(q, None, Some(&to), budget, self.stop) {
                     Ok(i) => i.into_foot(),
                     Err(cause) => return off(cause),
                 };
                 if !(foot.distance <= reach) {
                     return Ok(None);
-                }
-                // the walked foot, not another in its box
-                if way.is_some() {
-                    let jet = wide.jet::<1>(foot.at, [Approach::Above; 2]);
-                    let part = |d: Option<Vec3>, by: f64| d.map_or(Vec3::ZERO, |d| d * by);
-                    let off = part(jet.get(1, 0), foot.at.x - slot.x)
-                        + part(jet.get(0, 1), foot.at.y - slot.y);
-                    if !(off.length() <= 2.0 * reach) {
-                        return Ok(None);
-                    }
                 }
                 *slot = nearest_turn(&wide, foot.at, raw.mid());
             }
