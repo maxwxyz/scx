@@ -240,3 +240,51 @@ fn both_halves_of_solidcrafts_elbow_chamfer_in_one_ask() {
         }
     }
 }
+
+/// Row `PF9401`: every face a chamfer of the elbow's joint made, deleted at once, gives the elbow back:
+/// the inner half's three (the held one and a tip at each tangent point), the outer half's, and
+/// both halves'. The tubes' meeting is read across the held face of a half: within a tip of the
+/// inner half's chamfer they lie less than two degrees from each other, and it was taken for no
+/// meeting at all.
+#[test]
+fn a_chamfer_of_solidcrafts_elbow_deletes_with_all_its_faces() {
+    let doc = Document::default();
+    let elbow = body();
+    let whole = volume(&elbow);
+    for d in [0.5, 2.5, 6.0] {
+        for asked in [vec![14, 20], vec![19, 16], vec![14, 20, 19, 16]] {
+            let what = format!("{d} on {asked:?}");
+            let ask = BlendAsk {
+                edges: asked.iter().map(|&e| EdgeId::from_raw(e)).collect(),
+                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+                section: Section::Chord,
+            };
+            let opts = BlendOptions::default();
+            let cut = blend_with(&elbow, &[ask], &opts, &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            let made: Vec<_> = cut
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|&f| elbow.face(f).is_none())
+                .collect();
+            // a half is three faces: the outer's chamfer and its cap at either end
+            let count = 3 * asked.len() / 2;
+            assert_eq!(made.len(), count, "{what}: made {made:?}");
+            let back = scx_local::delete_faces(&cut, &made, &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|e| panic!("{what}, {made:?} deleted: {e:?}"))
+                .body;
+            let report =
+                scx_check::check(&back, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+            assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+            assert_eq!(back.faces().len(), elbow.faces().len(), "{what}");
+            let v = volume(&back);
+            assert!(
+                (v - whole).abs() < 1e-12 * whole,
+                "{what}: {v} against {whole}"
+            );
+        }
+    }
+}

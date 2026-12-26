@@ -147,9 +147,10 @@ struct Blended {
 
 /// `ask` on the joint at `lean` under `proofs`: built, a solid with no finding under the Full
 /// check, nothing undecided under Sample and under Prove at most one touch at a tangent vertex:
-/// the two blends' (row PF6379, module docs), or, for the chamfer of 0.1 at lean 60 alone, that
-/// of a chamfer narrowing into the vertex and the wall it is on, which ends short of the vertex
-/// (row PF8082, module docs).
+/// the two blends' (row PF6379, module docs), or, for a chamfer at lean 60 alone, that of a chamfer
+/// narrowing into the vertex and the wall it is on, which ends short of the vertex (0.1: row
+/// PF8082, module docs; 0.05: row PF9527, a proof lost by row PF9401, which made the far branch's
+/// whole piece one face).
 /// Of scx's counts; its volume, more than the joint's, and allowance (module docs).
 fn blended(
     lean: f64,
@@ -177,7 +178,7 @@ fn blended(
     let at_vertex = |at: Point3, size: f64| tangent.iter().any(|&v| at.distance(v) <= size);
     let narrowed = lean == 60.0
         && ask.section == Section::Chord
-        && matches!(ask.size, Size::Chamfer(Chamfer::Equal(d)) if d.mm() == 0.1);
+        && matches!(ask.size, Size::Chamfer(Chamfer::Equal(d)) if d.mm() == 0.1 || d.mm() == 0.05);
     // `f` has the tangent vertex `at` is by for a vertex
     let comes_to = |f: FaceId, at: Point3, size: f64| {
         let face = out.face(f).unwrap();
@@ -389,12 +390,13 @@ fn tangent_cylinder_walls_chamfer_holds_its_setback() {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("lean {lean} chamfer {d} {proofs:?}");
             // each branch's chamfer in three: whole between, narrowing into either touch. At lean 90
-            // the two of a touch are alike and their shared edge ends both narrowings; at lean 60,
-            // 0.05, the far branch's whole piece is in two, parted at B's seam vertex
-            let counts = match (lean == 90.0, d == 0.05) {
-                (true, _) => (11, 24, 11),
-                (false, true) => (12, 29, 15),
-                (false, false) => (11, 26, 13),
+            // the two of a touch are alike and their shared edge ends both narrowings. The whole piece
+            // is one face at every size: at lean 60, 0.05, where its cuts lie within two degrees of
+            // the touches, the far branch's was in two, parted at B's seam vertex (row PF9401)
+            let counts = if lean == 90.0 {
+                (11, 24, 11)
+            } else {
+                (11, 26, 13)
             };
             let b = blended(lean, &ask, proofs, counts, &what);
             assert!(

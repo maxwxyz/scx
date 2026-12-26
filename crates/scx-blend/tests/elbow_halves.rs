@@ -537,6 +537,62 @@ fn a_net_left_at_the_floor_says_so_and_changes_no_later_answer() {
     assert_eq!(says_floor(&gone), 0);
 }
 
+/// Row `PF9401`: the faces a chamfer made, deleted at once, give the elbow back where the tubes' own
+/// seams run through the tangent points: the inner half's, the outer's and both, on tubes of radius
+/// 40 each turned from a rectangle, as SolidCraft's. A tip of the inner half's chamfer has its feet
+/// on the rulings the seams lie on, so it takes the seams' ends with it. At a bend of 135 degrees the
+/// tips are wider than the held face between them, whose feet stand in a wedge of 45: the meeting is
+/// still read there.
+#[test]
+fn a_chamfer_deletes_with_the_seams_at_the_tangent_points() {
+    let doc = Document::default();
+    // both seams at one tangent point, one at each, and tubes as SolidCraft makes them
+    for (tube, bend, seams, sizes) in [
+        (Tube::Made, BEND, [-FRAC_PI_2, -FRAC_PI_2], [2.5, 6.0]),
+        (Tube::Made, BEND, [FRAC_PI_2, -FRAC_PI_2], [2.5, 6.0]),
+        (Tube::Revolved, BEND, [FRAC_PI_2, -FRAC_PI_2], [2.5, 6.0]),
+        (Tube::Made, 0.75 * PI, [0.5, 2.0], [0.5, 2.5]),
+    ] {
+        let b = cut_joint(elbow_of(tube, 40.0, bend, seams[0], seams[1]), bend);
+        let whole = volume(&b);
+        let [inner, outer] = [1.0, -1.0].map(|sign| half_at(&b, bend, sign));
+        for d in sizes {
+            for (asked, edges) in [
+                ("inner", inner.clone()),
+                ("outer", outer.clone()),
+                ("both", [inner.clone(), outer.clone()].concat()),
+            ] {
+                let what = format!("{tube:?} {bend} {seams:?}, {asked}, {d}");
+                let ask = BlendAsk {
+                    edges,
+                    size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+                    section: Section::Chord,
+                };
+                let cut = blend(&b, &[ask], &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .done
+                    .body;
+                let made: Vec<_> = (cut.faces().map(scx_brep::Face::id))
+                    .filter(|&f| b.face(f).is_none())
+                    .collect();
+                let back = scx_local::delete_faces(&cut, &made, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}, {made:?} deleted: {e:?}"))
+                    .body;
+                let report =
+                    scx_check::check(&back, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+                assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+                assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+                assert_eq!(back.faces().len(), b.faces().len(), "{what}");
+                let v = volume(&back);
+                assert!(
+                    (v - whole).abs() < 1e-12 * whole,
+                    "{what}: {v} against {whole}"
+                );
+            }
+        }
+    }
+}
+
 /// Row `PF9400`: chamfers of 0.1 on tubes of radius 40 narrow into the tangent points over the last
 /// 0.1 mm, and are what the held distance adds and takes off, with nothing found: bend in degrees,
 /// seams, proofs, the halves asked, and the volume. Volumes as `elbow_record`'s of the two halves
@@ -545,13 +601,30 @@ fn a_net_left_at_the_floor_says_so_and_changes_no_later_answer() {
 fn small_chamfers_narrow_into_the_tangent_points_cleanly() {
     use scx_brep::op::{Cx, NoTrace, Proofs, Settings};
     let doc = Document::default();
-    for (bend, seams, proofs, signs, want) in [(
-        45.0,
-        [2.6, 0.61],
-        Proofs::Sample,
-        &[1.0, -1.0][..],
-        0.299_009_286 - 0.299_028_160,
-    )] {
+    for (bend, seams, proofs, signs, want) in [
+        (
+            45.0,
+            [2.6, 0.61],
+            Proofs::Sample,
+            &[1.0, -1.0][..],
+            0.299_009_286 - 0.299_028_160,
+        ),
+        (45.0, [0.5, 2.0], Proofs::Sample, &[1.0], 0.299_009_286),
+        (
+            60.0,
+            [0.5, 2.0],
+            Proofs::Prove,
+            &[1.0, -1.0],
+            0.384_869_836 - 0.384_930_367,
+        ),
+        (
+            120.0,
+            [0.5, 2.0],
+            Proofs::Prove,
+            &[1.0, -1.0],
+            0.692_239_961 - 0.693_399_836,
+        ),
+    ] {
         let what = format!("{bend} {seams:?} {proofs:?} {signs:?}");
         let turn = f64::to_radians(bend);
         let b = cut_joint(elbow_of(Tube::Made, 40.0, turn, seams[0], seams[1]), turn);
