@@ -168304,6 +168304,7 @@ The new pin was run on every body of the first part: right on all of them but tw
   stands does not enter. The edge itself is proved that close to both quadrics all along (`curve_surface_gap`), so one reading holds at every station. Else each foot is solved station by station on the net (`ChamferAlong`), as it is beside an offset of a net or a surface of revolution, whose normals at the foot are not bounded.
 - The claim the plan reads holds within the body's tolerance, which bounds no bend: a net 1e-7 off a cylinder of r 10 bent 0.09986 for 0.1 at the edge, and a chamfer of 1 stood at 0.999923711 and 0.999879354 with nothing said (row PF9166).
 - A distance and angle beside such a net is refused `AngleNotHeld` (0.999958 built for 1).
+
 ## PF9133 and PF9134 as built (2026-12-25): an edge with no speed at an end
 
 An edge written `C(t) = arc(t^2)` (its first two control points equal) has no first derivative at that end, and a blend's spine is not run on past
@@ -168345,3 +168346,14 @@ such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written
 - Tests: `zero_speed_spine` (volumes against an integral taken outside the kernel, and against the same body on planes), scx-curve
   `an_arc_run_by_a_square_runs_along_the_arc`, scx-nurbs `squared`.
 - pin-shape: none. sampled: none new. retries: none. splits: none.
+
+## PF9132 as built (2026-12-25)
+
+A rational curve's control hulls (`scx-curve` `hull.rs`: the point's box, the first derivative's and every higher one's) take their coefficients from the stored numerators, `H - w o`, at every weight. PF8799 did so only below 1e-280.
+
+- **What was false.** A numerator is its control point times its weight, rounded: up to `2^-53 |w P|`, the size of the coordinate and not of the curve. The boxes were of the control points' curve. A derivative takes the rounding over a knot gap: on random curves 1e3 to 1e6 mm out, 1 to 1e-3 mm in size, 6 to 8% of the exact first derivatives lay outside their boxes, and up to 0.2% within 2 mm of the origin. The point's box missed too, but seldom: 2 of 43,200 exact points, by part of a rounding, where the last step's widening is itself rounded down. After the cure none of either.
+- **The interval evaluator had the fault too.** `NurbsCurve::jet_over` over intervals, and every ring over them, read the stored control points, and the combined enclosures (`Curve::enclose_derivs_over`, `enclose_derivs_centred`) met it with the hulls. After `NurbsCurve::new` a control point is one rounding from `H / w` and the terms' widening hides it. `scaled` rounds points and numerators each on their own, every time: after eight scalings by `1 + 2^-52` a line at x = 1 over a knot gap of 2^-40 had derivatives in +-4.1e-4 where the stored one is -4.57e-4. The hull was right there, and the disjoint meet kept the wrong one. Now the sums take `H - w o` for each control point, enclosed by its own size, over the unweighted basis (`Ranged::constant_in` lifts it into the ring). `f64` keeps its arithmetic and bits.
+- **The point beside it.** `point_enclosed_at`, the end of the point search's chords in `gap.rs`, reads the same curve now, as its second derivatives do. The allowances of `numerators_off` in `gap.rs` and `scx-bodyq` `least.rs` are kept and are slack.
+- **What it reached.** On a rational curve moved by repeated scaling: every bound built on an interval jet of it. Read, not shown by a case: curve against curve distances and extremes (`pair.rs`), the gap searches, shape checks and property searches, blend spines, stations and rails, crossings of a curve with a net, and the jets and boxes of walls swept from it. A curve built once was covered in all that was searched.
+- **Not cured, listed.** The area of a rational curve (`area.rs`) allows for the rounding of its moved points and not for the stored ones'. `NurbsCurve::derivs` in `f64` reads the control points.
+- `controls_stored`, the inversion's own reader of the stored numerators, is the same function now and is gone.

@@ -74,6 +74,7 @@ mod sheet_gap;
 mod skinned;
 mod sphere_near_pole;
 mod src_b_truth;
+mod stored_boxes;
 mod surface_shape;
 mod sweep_along;
 mod swept_quadric;

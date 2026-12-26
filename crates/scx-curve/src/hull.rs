@@ -171,7 +171,9 @@ fn hull_with<const D: usize>(
 }
 
 /// The homogeneous Bezier points of span `s`'s piece over `[a, b]`, `a < b` inside the
-/// span, each enclosed (the blossoms `f(a^(p-j), b^j)` by de Boor's recurrence in [`Ivl`]).
+/// span, each enclosed (the blossoms `f(a^(p-j), b^j)` by de Boor's recurrence in [`Ivl`]);
+/// less `w about` where that is given. They are of the curve as it is stored, its numerators
+/// the ones [`NurbsCurve::point`] reads.
 pub(crate) fn controls<const D: usize>(
     curve: &NurbsCurve<D>,
     s: usize,
@@ -180,39 +182,6 @@ pub(crate) fn controls<const D: usize>(
     about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
     blossoms(curve, s, a, b, about, false)
-}
-
-/// [`controls`] about `o` of the curve as it is stored: its homogeneous Bezier points less
-/// `w o`, from the stored numerators `H` that [`NurbsCurve::point`] reads. Each is
-/// `w (P - o) + (H - w P)`, the last exact but for a rounding of its own, so it is as near as
-/// the control point's difference, not only as near as `H`'s size. The weights and numerators
-/// are scaled first, exactly ([`exact_norm`]), so no product underflows that `H` had not lost
-/// before.
-pub(crate) fn controls_stored<const D: usize>(
-    curve: &NurbsCurve<D>,
-    s: usize,
-    a: f64,
-    b: f64,
-    o: [f64; D],
-) -> Option<Vec<Homog<D>>> {
-    let (Some(weighted), Some(weights)) = (curve.weighted_points(), curve.weights()) else {
-        return controls(curve, s, a, b, Some(o));
-    };
-    let first = s.checked_sub(curve.degree())?;
-    let norm = exact_norm(curve, first..=s)?;
-    let control = |k: usize| -> Option<Homog<D>> {
-        let w = *weights.get(k)? * norm;
-        let mut p = [Ivl::from(0.0); D];
-        let at = curve.points().get(k)?.iter().zip(weighted.get(k)?);
-        for ((x, (&c, &h)), &o) in p.iter_mut().zip(at).zip(&o) {
-            *x = (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w);
-            if let Some(off) = numerator_off(h * norm, w, c) {
-                *x = *x + off;
-            }
-        }
-        Some(Homog { p, w: Ivl::from(w) })
-    };
-    blossoms_of(curve, s, a, b, false, control)
 }
 
 /// How far two polynomial curves of one degree are apart at one parameter, at most, over all of
@@ -318,10 +287,9 @@ fn blossoms<const D: usize>(
 ) -> Option<Vec<Homog<D>>> {
     let p = curve.degree();
     let first = s.checked_sub(p)?;
-    // With `about`, each point is `w (P - about)`, the difference taken before the weight:
-    // the blossom is affine in the points, so its result is the blossom's `w (C - about)`,
-    // accurate to the size of that difference rather than of the coordinates. (Where the stored
-    // numerator underflowed it is `H - w about` instead: [`less`].)
+    // With `about`, each point is `H - w about`, `H` the stored numerator ([`less`]): the
+    // blossom is affine in the points, so its result is the blossom's `w (C - about)`, accurate
+    // to the size of that difference rather than of the coordinates.
     //
     // A weight scale is a free factor of a rational curve, so the weights are taken as a
     // power of two times themselves that brings the largest to `[1, 2)` where that is exact
@@ -334,48 +302,36 @@ fn blossoms<const D: usize>(
             Some(w) => *w.get(k)? * norm,
             None => 1.0,
         };
-        let pt = curve.points().get(k)?;
-        let p = match about {
-            Some(o) => match curve.weighted_points() {
-                Some(wp) => less(pt, wp.get(k)?, (w, norm), &o),
-                None => less(pt, pt, (w, norm), &o),
-            },
-            None => match curve.weighted_points() {
-                Some(wp) => wp.get(k)?.map(|x| Ivl::from(x * norm)),
-                None => pt.map(Ivl::from),
-            },
+        let p = match (about, curve.weighted_points()) {
+            (Some(o), Some(wp)) => less(wp.get(k)?, (w, norm), &o),
+            (Some(o), None) => {
+                let mut x = curve.points().get(k)?.map(Ivl::from);
+                for (x, o) in x.iter_mut().zip(o) {
+                    *x = (*x - Ivl::from(o)) * Ivl::from(w);
+                }
+                x
+            }
+            (None, Some(wp)) => wp.get(k)?.map(|x| Ivl::from(x * norm)),
+            (None, None) => curve.points().get(k)?.map(Ivl::from),
         };
         Some(Homog { p, w: Ivl::from(w) })
     };
     blossoms_of(curve, s, a, b, derivative, control)
 }
 
-/// The least size at which a stored numerator is its control point times the weight to a
-/// rounding: below it the product may have lost digits, or all of them, among the subnormals.
-const LEAST_KEPT: f64 = 1e-280;
-
-/// The control point `c`, stored under a weight as the numerators `h`, less `w o`, `w` that
-/// weight times `norm`, a power of two that scales both exactly ([`exact_norm`]): `w (c - o)`, as
-/// near as the difference; but `H - w o`, `H` the numerator `h norm`, in a coordinate whose
-/// product underflowed. There the curve that is read is another than the control points' by all
-/// of the coordinate, and their hull did not hold its points (row PF8799). The point's box and
-/// every derivative's take their coefficients here, so they are boxes of one curve. Above
-/// [`LEAST_KEPT`] that curve is the control points', the stored one's to one rounding of each
-/// numerator.
+/// The stored numerators `h` of a control point under a weight, less `w o`: `H - w o`, `w` that
+/// weight and `H` the numerators times `norm`, a power of two that scales both exactly
+/// ([`exact_norm`]), and the product taken with its error ([`numerator_off`]), so the difference
+/// is as near as its own size and not the coordinates'. Not `w (P - o)`: `H` is only near `w P`,
+/// by a rounding that a derivative takes over a knot gap (row PF9132), and by all of the
+/// coordinate where the product underflowed (row PF8799). The point's box and every derivative's
+/// take their coefficients here, so they are boxes of the one curve that
+/// [`NurbsCurve::point`] reads.
 #[inline]
-fn less<const D: usize>(
-    c: &[f64; D],
-    h: &[f64; D],
-    (w, norm): (f64, f64),
-    o: &[f64; D],
-) -> [Ivl; D] {
+fn less<const D: usize>(h: &[f64; D], (w, norm): (f64, f64), o: &[f64; D]) -> [Ivl; D] {
     let mut out = [Ivl::from(0.0); D];
-    for ((x, (&c, &h)), &o) in out.iter_mut().zip(c.iter().zip(h)).zip(o) {
-        *x = if h.abs() >= LEAST_KEPT || c == 0.0 {
-            (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w)
-        } else {
-            numerator_off(h * norm, w, o).unwrap_or(Ivl::new(0.0, 0.0))
-        };
+    for ((x, &h), &o) in out.iter_mut().zip(h).zip(o) {
+        *x = numerator_off(h * norm, w, o).unwrap_or(Ivl::new(0.0, 0.0));
     }
     out
 }
@@ -758,7 +714,7 @@ fn boxes_over<const D: usize, const K: usize>(
             let o = *points.get(start)?;
             let mut a_boxes = hodograph_boxes(curve, x, y, |i| {
                 let w = ws.get(i)? * norm;
-                Some(less(points.get(i)?, stored.get(i)?, (w, norm), &o))
+                Some(less(stored.get(i)?, (w, norm), &o))
             })?;
             let mut w_boxes =
                 hodograph_boxes(curve, x, y, |i| Some([Ivl::from(ws.get(i)? * norm)]))?;
@@ -913,14 +869,11 @@ mod tests {
             (two_to(90), 257.0 * two_to(-1015)),
             (two_to(100), two_to(-962).next_down()),
         ];
-        let both = cases.into_iter().flat_map(|(x, small)| {
+        let both = cases.into_iter().map(|(x, small)| {
             let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
             let points = vec![[x, 0.0], [x, 1.0], [x, 2.0]];
             let c = NurbsCurve::<2>::new(knots, points, Some(vec![small, big, big])).unwrap();
-            [
-                (small, controls_stored(&c, 2, 0.0, 1.0, [x, 0.0]).unwrap()),
-                (small, controls(&c, 2, 0.0, 1.0, Some([x, 0.0])).unwrap()),
-            ]
+            (small, controls(&c, 2, 0.0, 1.0, Some([x, 0.0])).unwrap())
         });
         for (small, q) in both {
             assert!(holds(q[0].p[0], 0.0), "{:?}", q[0].p);

@@ -3,7 +3,7 @@
 //! curve's Bezier pieces (research 77 RY4; the curve form of `scx-surface`'s `nurbs_invert`).
 //!
 //! - **Pieces.** Each knot span, cut to the domain asked about, is a rational Bezier piece
-//!   whose homogeneous points are enclosed ([`crate::hull::controls_stored`]) as `D = H - w q`
+//!   whose homogeneous points are enclosed ([`crate::hull::controls`]) as `D = H - w q`
 //!   and `w`, `H` the stored numerators a point is read from: summed as `w (P - q)` and what
 //!   `H` is off `w P`, so the enclosure is as wide as `D`, not as the coordinates; each coefficient is the midpoint of its enclosure and a bound of its
 //!   half width.
@@ -52,7 +52,7 @@ use scx_nurbs::span_tree::{SpanBox, SpanTree, span_box};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{CurveError, Unsupported};
-use crate::hull::{controls, controls_stored};
+use crate::hull::controls;
 use crate::invert::{Foot, Inversion};
 
 /// The certified gap relative to the problem's size.
@@ -327,7 +327,7 @@ fn build(
     y: f64,
     q: [f64; 3],
 ) -> Result<Piece, CurveError> {
-    let homog = controls_stored(curve, s, x, y, q).ok_or(UNSUPPORTED)?;
+    let homog = controls(curve, s, x, y, Some(q)).ok_or(UNSUPPORTED)?;
     if homog
         .iter()
         .any(|h| h.w.lo.partial_cmp(&0.0) != Some(Ordering::Greater))
