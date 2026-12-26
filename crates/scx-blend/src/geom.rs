@@ -683,14 +683,14 @@ impl FaceRail {
 /// The box an end face's surface is continued over for a rib past the face (row `PT10c`), and
 /// the surface the rib was made on (row PF6348). The face may take on another continuation
 /// than the rib's, over a larger box where another rib grew the face too. Each is within a
-/// certified bound of the surface's exact continuation ([`scx_surface::extended_within`]), so
+/// certified bound of the surface's exact continuation ([`scx_surface::extend_ruling`]), so
 /// within the two bounds' sum of the other.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Grown {
     /// The box.
     pub(crate) over: Extent2d,
     /// The rib was made on the face's own surface, read past its domain, not on that surface
-    /// continued to `over` ([`scx_surface::extend`]).
+    /// continued to `over` ([`scx_surface::extend_ruling`], as the face takes it).
     pub(crate) on_own: bool,
     /// The net was run on for the rib between ends on the face ([`crate::run_on`], row
     /// `PF6102`), not taken to a rail end past it (row `PT10c`): the face is then held to
@@ -707,7 +707,7 @@ impl Grown {
         if matches!(own, Surface::Procedural(_)) {
             return 0.0;
         }
-        let from = |b: Extent2d| scx_surface::extended_within(own, b).unwrap_or(f64::INFINITY);
+        let from = |b: Extent2d| Self::from_own(own, b);
         if self.on_own {
             from(to)
         } else if self.over == to {
@@ -715,6 +715,13 @@ impl Grown {
         } else {
             round_up(from(self.over) + from(to))
         }
+    }
+
+    /// How far the net a face takes over `to` is, at most, from the exact continuation of `own`, its
+    /// own; infinite where that has no bound.
+    pub(crate) fn from_own(own: &Surface, to: Extent2d) -> f64 {
+        let made = scx_surface::extend_ruling(own, to).ok();
+        made.and_then(|x| x.1).unwrap_or(f64::INFINITY)
     }
 }
 
@@ -11138,8 +11145,8 @@ impl Ctx<'_> {
         }
         // the feet on the continued surface, where a rail end was off the domain
         if far {
-            let wide = match scx_surface::extend(fs, to) {
-                Ok(x) => x.surface,
+            let wide = match scx_surface::extend_ruling(fs, to) {
+                Ok((x, _)) => x,
                 Err(cause) => return off(cause),
             };
             for ((slot, way), &q) in feet.iter_mut().zip(&ways).zip(&p) {
@@ -11170,13 +11177,17 @@ impl Ctx<'_> {
         else {
             return Ok(None);
         };
-        // the continued surface over the cut's whole box, its closed forms' padding too
+        // the continued surface over the cut's whole box, its closed forms' padding too, a ruled
+        // net's rulings kept whole (row PF7972): the net's old end is often the plane the blend's
+        // other rail runs on, which the blend is tangent to, so a knot left there is a line that
+        // grazes the blend for tenths of a millimetre, and the certified cut, which splits at
+        // knots, could not settle it. The face takes the same net ([`Insert::grow`])
         let Some(grown) = padded(&over) else {
             return Ok(None);
         };
         let on = if bounded {
-            match scx_surface::extend(fs, grown) {
-                Ok(x) => Some(x.surface),
+            match scx_surface::extend_ruling(fs, grown) {
+                Ok((x, _)) => Some(x),
                 Err(cause) => return off(cause),
             }
         } else {
@@ -17489,10 +17500,10 @@ mod tests {
             let to = had.unwrap();
             assert_eq!(to, Extent2d::from_bounds(-0.3, 0.0, 1.0, 1.35).unwrap());
             assert!(!holds(ribs[order[1]].0, ribs[order[0]].1));
-            let installed = scx_surface::extend(&own, to).unwrap().surface;
+            let installed = scx_surface::extend_ruling(&own, to).unwrap().0;
             for (over, at) in ribs {
                 assert!(holds(to, at), "{at:?}");
-                let made = scx_surface::extend(&own, over).unwrap().surface;
+                let made = scx_surface::extend_ruling(&own, over).unwrap().0;
                 let owed = Grown {
                     over,
                     on_own: false,

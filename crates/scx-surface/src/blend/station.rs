@@ -2100,6 +2100,167 @@ pub(super) fn sampled(blend: &Blend, t: f64) -> Result<FeetNear, StationError> {
     feet_from(blend, t, [r1.x, r1.y, r2.x, r2.y])
 }
 
+/// Newton's root of the station's system at `t`, started at the feet's parameters `start`;
+/// `c` and `d` are the spine's point and derivative there.
+fn root_near(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    (c, d): (Vec3, Vec3),
+    settle: Settle,
+    work: &mut Work<'_>,
+) -> Result<[f64; 4], StationError> {
+    let size = blend.size();
+    // row PF5145: a chamfer held from the edge reads its held distances at each iterate
+    // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
+    // `PF3837`), not at the first step that does not shrink (a knot 1.3e-3 short of the root on
+    // the leaning wall's run on past its end, when the Jacobian still held the distances fixed;
+    // row PF5609 put their change in it, [`held_columns`])
+    let settle = if matches!(size, Size::Chords(_)) {
+        Settle::Residual
+    } else {
+        settle
+    };
+    // why the iterate read last has no value: a step's end that had none, and was then halved into
+    // one that has, says nothing of why Newton ended (t2 1245A)
+    let mut missing = None;
+    // row PF5703 (t2 1218zzHD): Newton settles within a system ([`linearised_with`] names each
+    // iterate's): at a switch the taper's first correction can exceed the distances' last step,
+    // and a settling test across the switch returned the iterate before taking it
+    let Ok(root) = newton_in_systems(start, settle, |x| {
+        missing = None;
+        Ok::<_, Infallible>(
+            match linearised_with(blend, t, x, (c, d), [ABOVE; 2], work) {
+                Ok(((f, columns), system, _)) => Some((f, columns, system)),
+                Err(m) => {
+                    missing = m;
+                    None
+                }
+            },
+        )
+    });
+    if work.ended() {
+        let support = match missing {
+            Some(Missing::Section(k)) => k,
+            _ => 0,
+        };
+        return Err(unread(t, support, work));
+    }
+    match missing {
+        Some(Missing::Foot(support)) => return Err(StationError::NoFoot { t, support }),
+        Some(Missing::Section(support)) => return Err(StationError::NoSection { t, support }),
+        None => {}
+    }
+    let root = root.ok_or(StationError::Undecided { t, residual: None })?;
+    // row PF5703 (t2 1218zzEJ): a held chamfer's root is the wedge's law's, not only its
+    // chosen system's
+    if matches!(size, Size::Chords(_)) {
+        let held = held_lengths(blend, t, c, d, uvs(root), work)
+            .map_err(|support| unread(t, support, work))?;
+        let accepted = wedge_accepts(blend, t, c, d, uvs(root), held, work);
+        if work.ended() {
+            return Err(unread(t, 0, work));
+        }
+        if !accepted {
+            return Err(StationError::Undecided { t, residual: None });
+        }
+    }
+    Ok(root)
+}
+
+/// The station's system's value and its Jacobian's columns in the feet ([`linearised`]).
+pub(super) type System = ([f64; 4], [[f64; 4]; 4]);
+
+/// What [`linearised_with`] did not find at the feet asked for: a support's foot, or a
+/// held chord's section on a support.
+#[derive(Clone, Copy)]
+enum Missing {
+    Foot(usize),
+    Section(usize),
+}
+
+/// The supports' feet at the parameters `x`, each read on the pieces `pieces` of the knot
+/// lines it lies on ([`jet_on`]).
+fn feet_on(
+    blend: &Blend,
+    x: [f64; 4],
+    pieces: [[Approach; 2]; 2],
+) -> Result<[Foot<f64>; 2], Option<Missing>> {
+    let [s1, s2] = blend.supports();
+    let [x1, x2] = uvs(x);
+    let [on1, on2] = pieces;
+    let read = |k: usize, s: &Support, uv, on| {
+        jet_on(s.surface(), uv, on)
+            .map(|j| foot(&j, s.side().sign()))
+            .filter(|f| vec_finite(f.m) && vec_finite(f.mu) && vec_finite(f.mv))
+            .ok_or(Some(Missing::Foot(k)))
+    };
+    Ok([read(0, s1, x1, on1)?, read(1, s2, x2, on2)?])
+}
+
+/// The station's system at `t` and the feet's parameters `x` (no solve) and its Jacobian's
+/// columns in `x`, as Newton reads them ([`root_near`]), with which system it is: 0 another
+/// size's, 1 the distances', 2 + bind the taper's (row `PF5703`). `c` and `d` are the spine's
+/// point and derivative at `t`, each support read on the pieces `pieces` of the knot lines its
+/// foot lies on ([`jet_on`]), and with the feet's points. `Err(None)` where a value is not finite.
+fn linearised_with(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    (c, d): (Vec3, Vec3),
+    pieces: [[Approach; 2]; 2],
+    work: &mut Work<'_>,
+) -> Result<(System, u8, [Vec3; 2]), Option<Missing>> {
+    let [a, b] = feet_on(blend, x, pieces)?;
+    let at = size_at(blend.size(), t);
+    let read = |v: Value<f64>, system: u8| {
+        let ok = value_finite(&v);
+        ok.then_some(((v.f, v.columns), system, [a.p, b.p]))
+            .ok_or(None)
+    };
+    let SizeAt::Chords(d1, d2) = at else {
+        return read(system(&a, &b, at, c, d), 0);
+    };
+    let held = held_lengths(blend, t, c, d, uvs(x), work).map_err(|k| Some(Missing::Section(k)))?;
+    let [(short1, g1), (short2, g2)] = held;
+    // row PF5703: where the wedge limits the chord the iterate solves the taper's
+    // equations ([`taper_bind`], as [`held_at`] picks them)
+    if let Some(bind) = taper_bind(blend, t, c, d, uvs(x), held, work) {
+        let at = SizeAt::Tapered {
+            d: [d1, d2],
+            short: [short1, short2],
+            bind,
+        };
+        let mut v = system(&a, &b, at, c, d);
+        tapered_columns(&mut v.columns, [(&a, g1, 0), (&b, g2, 2)], [d1, d2]);
+        return read(v, if bind == 0 { 2 } else { 3 });
+    }
+    let (h1, h2) = (d1 - short1, d2 - short2);
+    let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
+    held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
+    read(v, 1)
+}
+
+/// The station's system at `t` and the feet's parameters `x` (no solve) and its Jacobian's
+/// columns in `x`: [`linearised_with`] at the spine's heading there from `side`, each foot read on the
+/// pieces `pieces` (`u1, v1, u2, v2`) of the knot lines it lies on. `None` where a foot, a held
+/// section or a value is missing.
+pub(super) fn linearised(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    pieces: [Approach; 4],
+    side: Approach,
+) -> Option<System> {
+    if !t.is_finite() {
+        return None;
+    }
+    let [a, b, c, d] = pieces;
+    let at = heading_from(blend, t, side);
+    let read = alone(|work| linearised_with(blend, t, x, at, [[a, b], [c, d]], work));
+    read.ok().map(|(system, ..)| system)
+}
+
 /// How many ulps of the largest number a foot is summed from ([`summed_from`]) its point is taken to be
 /// off by in [`held_reading`]: its surface's frame, products and sums, and the spine's point.
 const FOOT_ULPS: f64 = 8.0;

@@ -247,6 +247,48 @@ pub fn extended_within(surface: &Surface, to: Extent2d) -> Option<f64> {
     n.extended_within(to).ok().and_then(|(_, by)| by)
 }
 
+/// [`extend`], but a NURBS surface with a ruled direction (degree 1, two lines across) is
+/// continued along it as itself, each ruling one segment over the grown span
+/// ([`NurbsSurface::extended_ruled_within`]), so no knot is left at its old end. With it, a
+/// certified bound on how far it is from the surface's exact continuation, on the old domain
+/// too: there [`extend`] keeps the surface bit for bit, and this one is within rounding of it.
+/// For any other surface, [`extend`] and [`extended_within`].
+///
+/// A solve that splits at knots reads the line at an old end as a piece's edge, though the
+/// surface has nothing there; one on this continuation does not (row `PF7972`).
+///
+/// # Errors
+///
+/// Those of [`extend`].
+///
+/// [`NurbsSurface::extended_ruled_within`]: scx_nurbs_surface::NurbsSurface::extended_ruled_within
+pub fn extend_ruling(surface: &Surface, to: Extent2d) -> Result<(Surface, Option<f64>)> {
+    let ruled = match surface {
+        Surface::Nurbs(n) if n.ruling_pairs().is_some() => n,
+        _ => return Ok((extend(surface, to)?.surface, extended_within(surface, to))),
+    };
+    // a direction the surface repeats along is not continued, as in `extend`
+    let d = ruled.domain();
+    let round = [ParamAxis::U, ParamAxis::V].map(|axis| ruled.period(axis).is_some());
+    let ask = |round: bool, have: Extent1d, to: Extent1d| if round { have } else { to };
+    let to = Extent2d::from_intervals(
+        ask(round[0], d.x_interval(), to.x_interval()),
+        ask(round[1], d.y_interval(), to.y_interval()),
+    );
+    if to.is_contained_by(&d, 0.0) {
+        return Ok((surface.clone(), Some(0.0)));
+    }
+    let (mut s, within) = ruled
+        .extended_ruled_within(to)
+        .map_err(SurfaceError::Nurbs)?;
+    for (axis, round) in [ParamAxis::U, ParamAxis::V].into_iter().zip(round) {
+        if round && s.period(axis).is_none() {
+            s = s.with_period(axis).map_err(SurfaceError::Nurbs)?;
+        }
+    }
+    Ok((Surface::Nurbs(Arc::new(s)), within))
+}
+
 /// The stations an edge is read at when an extension margin is sized (the pin's
 /// `EDGE_SAMPLES` intervals: `scx_local`'s local reach, `scx_offset`'s face reach).
 pub const MARGIN_STATIONS: u32 = 8;

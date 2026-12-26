@@ -2105,7 +2105,7 @@ pub(crate) fn net_side_turn(
     // topology`'s `extended_sides(.., 10.0 * gap_dist)`, registered by
     // `add_extended_original_surface_with_map`, row `PF1726`): an analytic surface is its own
     // continuation; a net or procedural one is continued by its own pieces ([`scx_surface::
-    // extend`], the same surface on its old domain, so the face's pcurves hold) over the
+    // extend_ruling`], the same surface on its old domain to rounding, which the insert charges) over the
     // face's box grown by ten times the gap, and the side face takes it on with the cut
     // ([`Rib::grown`]). Where x lies within the run, the side surface is read as it is.
     let bounded = matches!(side_f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
@@ -2125,14 +2125,14 @@ pub(crate) fn net_side_turn(
             }
             _ => near,
         };
-        let wide = scx_surface::extend(side_f.surface(), to)
+        let (wide, _) = scx_surface::extend_ruling(side_f.surface(), to)
             .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
         let grown = crate::geom::Grown {
             over: to,
             on_own: false,
             run_on: false,
         };
-        (wide.surface, to, Some(grown))
+        (wide, to, Some(grown))
     } else {
         let (u, w) = (side_box.x_interval(), side_box.y_interval());
         let (du, dw) = (0.5 * u.length(), 0.5 * w.length());

@@ -94,6 +94,7 @@ impl RailSpan {
             cells,
             deviation: [u1, v1, u2, v2],
             bound,
+            fit,
         } = *self;
         Self {
             t,
@@ -101,6 +102,7 @@ impl RailSpan {
             cells: swap(cells),
             deviation: [u2, v2, u1, v1],
             bound: swap(bound),
+            fit: swap(fit),
         }
     }
 }

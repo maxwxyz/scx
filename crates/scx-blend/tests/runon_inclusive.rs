@@ -1049,15 +1049,24 @@ fn a_chamfer_of_two_distances_runs_down_too() {
 /// half a face's length past the end of the column's back, 10 long, where the other rail had 5.015
 /// and more to run down to the cube's round.
 ///
-/// Not here, and still open: from 9.9999 to 10, where the rail runs beside the side's far edge.
+/// Not here, and still open: from 9.99999 to 10, where the rail runs beside the side's far edge.
 /// Planes read that end in closed form; on NURBS faces most of those sizes are refused.
+///
+/// Row `PF7972`: at 9.9999 the round was refused under Prove. Its rail on the column's side stands
+/// 1e-4 from the cube's front, where the cube's round, run on for the cut, kept a knot along the
+/// plane `x = 10` the blend is tangent to there: the arc of that knot grazes the blend, and the
+/// certified cut, split at it, was not settled.
 #[test]
 fn the_column_on_nurbs_faces_rolls_down_as_on_planes_short_of_its_far_edge() {
     let b = scx_bodyq::nurbs_twin(&column_on_round(), &[]).unwrap().body;
     assert!(b.faces().all(|f| matches!(f.surface(), Surface::Nurbs(_))));
     sound("the NURBS part", &b);
     let sizes = [2.0, 9.0, 9.05, 9.07, 9.1, 9.5, 9.99];
-    let wrong = rolls_down(&b, &upright(&b), &sizes);
+    let e = upright(&b);
+    let mut wrong = rolls_down(&b, &e, &sizes);
+    let v0 = vol(&b);
+    let want = |r| v0 - above(r) - below(r);
+    wrong.extend(misses(&b, &e, &[9.99, 9.999, 9.9999], want, 1e-5));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -1322,10 +1331,8 @@ fn a_blend_on_nurbs_faces_beside_a_low_column_runs_down_too() {
         let b = low_column(front, h);
         let (wrong, refused) = against_planes(&b, &on_nets(&b), &edge(&b, h), &sizes);
         assert!(wrong.is_empty(), "{front} {h}: {}", wrong.join("\n"));
-        // under Prove one round's rail on the cube's top is not certified (row `PF7341`)
-        let open = usize::from(front == 5.0);
-        let known = refused.iter().all(|r| r.starts_with("round 9.5 Prove"));
-        assert!(known && refused.len() == open, "{front} {h}: {refused:?}");
+        // the round of 9.5 above the smaller round was refused under Prove until row `PF7972`
+        assert!(refused.is_empty(), "{front} {h}: {refused:?}");
     }
 }
 

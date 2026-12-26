@@ -168026,6 +168026,43 @@ Tests: `a_heading_as_near_two_arms_answers_for_one`, `one_branch_does_not_answer
 
 sampled: none new. retries: none. slow-downs: a plan with a chain off its face beside a net reads the width again; not measured.
 
+## PF7972 as built, part 2 (12-25, area-lab-column-nets-3): a ruled net is run on without a knot where it ended
+
+- The column's round of 9.9999 on exact NURBS faces was refused under Prove (`RibTrace`, `Unresolved`), where Sample builds. The end face there
+  is the cube's round, a net ruled from x 10 to 20. Run on past x 10 for the cut, it kept a knot at its old end. That is the plane of the
+  column's side, which the blend is tangent to: the arc of that knot grazes the blend, the certified cut splits at knots, and no floor settles it.
+  Nothing is there on the surface.
+- Now a net with a ruled direction (degree 1, two lines across) is run on as itself, one segment a ruling (`scx_surface::extend_ruling`). The
+  cut, the installed face (`Insert::grow`), the gap face, the turn's side face and `run_on` all take the same net, so the cut is made on
+  the surface the face has. Any other net is continued as before.
+- The net then moves on its old span too, by rounding. `NurbsSurface::extended_ruled_within` bounds it: where each ruling keeps its weight, as an
+  extrusion's do, the weights are exact and the bound is a few last places of the coordinates, not those times the part's size. The body's own
+  edges on the face are charged that much (`Insert::charge_kept`); one that said it lies on the face exactly keeps no record.
+- The column on nets as drawn and at ten placements, 11 sizes from 2 to 10, rounds and chamfers, both modes (484 blends), against main with
+  PF8754: 9.9999 under Prove builds right and clean at all 11, and at 9.9999 under Sample four bodies the check left open are clean. At 9.99999
+  under Prove four turned or moved parts build right, the check leaving a place open. Nothing is lost.
+- Beside a low column on a round of 5, the round of 9.5 PF7341 left refused under Prove builds as on planes too
+  (`a_blend_on_nurbs_faces_beside_a_low_column_runs_down_too`).
+- Part 1 settled the renaming: of the 209 refusals in that table on main none is named as passing over its end face.
+- The pin marches this rib between its two rail ends (`calc_fillet_int_side_face`), so it has no certified cut to port.
+- Tests: `runon_inclusive` `the_column_on_nurbs_faces_rolls_down_as_on_planes_short_of_its_far_edge` (9.99, 9.999, 9.9999, both modes);
+  scx-surface `a_ruled_net_is_run_on_without_a_knot_where_it_ended`.
+- A net run on past both ends of its arcs can go round more than once, and is then at one place twice. An edge that runs past the net's own
+  last arc is fitted on it again (`Insert::past_last_arc`), and that fit began at the nearest point, a tie between the two. Which it took was
+  rounding: with a knot at the old end it happened to be right, without one 11 of 36 blends at the ends of an arc of 225 degrees were lost
+  (`Jumps`). The fit now starts from the uv the edge had before the net was grown (`PcurveAim::known`).
+- A rational net is run on on its stored homogeneous points, the ones it is evaluated on. Two end rows that only divide to one point stay two,
+  and a coordinate lost under the normal range in the stored product is not read again from the Cartesian point and carried out: with weights
+  of 2^-1052 that stood 3.05e-5 off, 512 spans out, against a stated 3.3e-6. A seam is crossed only where the face's own net closes on itself
+  to the bit too (`run_on::one_sheet`).
+- The coil groove's second rim (chamfer 0.2, Prove) owed `TraceOnFoundCurve` for a start point the march left out as on a curve already found.
+  That point lay on the knot at the net's old end. With no knot there is no such start: the march finds the same curves, walks every start and
+  leaves none out, so nothing is owed.
+- More tests: scx-surface `a_curve_where_the_net_passes_twice_is_fitted_on_the_sheet_it_is_known_on`; scx-nurbs-surface
+  `a_net_given_by_its_homogeneous_points_is_run_on_on_them`; `a_coordinate_lost_in_a_small_weight_is_not_carried_out_along_the_rulings`; `both_ends_of_the_twin_s_arc_are_re_ended_on_its_net` holds the arc.
+
+sampled: none. retries: none. slow-downs: none expected; one net built for its bound as before, not measured.
+
 ## PF8762 as built (12-25, area-lab-column-nets-3): a vertex on the line given for it stays where it is
 
 - Chamfers of the column on nets, moved 4096 or 8192.1 along its edge, were refused with a defect (`Flatten`, `EdgeEndOffVertex`, 2.46e-5 and
