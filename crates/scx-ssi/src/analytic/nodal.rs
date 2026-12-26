@@ -170,10 +170,11 @@ fn answer(
         let at = |c: &NurbsCurve<3>, t| c.derivs::<2>(t, Approach::Above).ok();
         let [p, d] = at(&forward, 0.0)?;
         let backwards = clip.backwards(Point3::from(p), Vec3::from(d));
-        let curve = if backwards {
-            lobe(trig, second, true, tol)?.0
+        // Run backwards the lobe is made anew from its other end, with a bound of its own.
+        let (curve, off) = if backwards {
+            lobe(trig, second, true, tol)?
         } else {
-            forward
+            (forward, off)
         };
         // An exact pair's rounding is not stated, as no closed form's is.
         let near = if near > 0.0 { near + off } else { 0.0 };
@@ -637,6 +638,13 @@ fn crossing_cylinders(
         Some(t) => (t, 0.0),
         None => near_tee(axes, big, r, tol)?,
     };
+    let (trig, p) = crossing_form(axes, big, r, &triple);
+    Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
+}
+
+/// The lobes' form and the node of the tee of radii `big` and `r` on `axes`, `triple` the sign of
+/// its side (module docs).
+fn crossing_form(axes: [(Point3, Vec3); 2], big: f64, r: f64, triple: &Expansion) -> (Trig, V) {
     let [(oa, za), (ob, zb)] = axes;
     let one = Ivl::from(1.0);
     let unit = |v: V| scale(v, one / dot(v, v).sqrt());
@@ -676,8 +684,7 @@ fn crossing_cylinders(
         sub(scale(p, w[3]), scale(n, ru2)),
         neg(scale(c, ri * au * aw)),
     ];
-    let trig = Trig { n: n_, w };
-    Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
+    (Trig { n: n_, w }, p)
 }
 
 /// Two cylinders whose axes cross `R - r + gap` apart, `gap` not zero (the tee on the input

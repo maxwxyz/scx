@@ -832,3 +832,62 @@ fn a_torus_with_a_small_hole_keeps_the_two_lobes() {
         }
     }
 }
+
+/// What a curve beside the tee states covers the rounding of the lobe it is, not of the same lobe
+/// run the other way: at slanted axes the two ends' weights differ and each way is made from its
+/// own first end. Both orders, so that each lobe is returned both ways.
+#[test]
+fn a_near_tees_curves_state_their_own_rounding() {
+    let (r, off_axis) = (3.0, 1.5e-5);
+    let z = Vec3::new(fmath::cos(0.7), 0.0, fmath::sin(0.7));
+    let axes = [
+        (Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)),
+        (Point3::new(0.0, off_axis, 0.0), z),
+    ];
+    let made = |(o, z): (Point3, Vec3), r: f64| {
+        let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
+        cylinder(o, z, [0.0, 1.0, 0.0], r, [-10.0, 10.0])
+    };
+    let small = made(axes[0], r);
+    let large = made(axes[1], r + off_axis);
+    // the form is of the larger first
+    let read = |(s, _): &(Surface, Extent2d)| {
+        let Surface::Cylinder(c) = s else {
+            panic!("{s:?}")
+        };
+        (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm())
+    };
+    let ((ob, zb, rb), (oa, za, ra)) = (read(&small), read(&large));
+    let (tol, axes) = (1e-5, [(oa, za), (ob, zb)]);
+    let (triple, near) = super::near_tee(axes, ra, rb, tol).unwrap();
+    let (trig, _) = super::crossing_form(axes, ra, rb, &triple);
+    let tol_of = Resolution::new(Length::from_mm(tol)).unwrap();
+    let mut ways = [false; 2];
+    for (x, y) in [(&small, &large), (&large, &small)] {
+        let answer = intersect(&x.0, &x.1, &y.0, &y.1, [Accuracy::ZERO; 2], tol_of);
+        let (curves, _) = pieces(&answer);
+        assert_eq!(curves.len(), 2);
+        for c in curves {
+            let Curve::Nurbs(n) = &c.curve else {
+                panic!("{c:?}")
+            };
+            let mut found = 0;
+            for (second, flip) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (own, off) = super::lobe(&trig, second, flip, tol).unwrap();
+                let (_, other) = super::lobe(&trig, second, !flip, tol).unwrap();
+                if own.points() == n.points() && own.weights() == n.weights() {
+                    found += 1;
+                    ways[usize::from(flip)] = true;
+                    assert!((off - other).abs() > 1e-13, "{off:e} {other:e}");
+                    assert!(
+                        c.near.mm() >= near + off,
+                        "{:e} {near:e} {off:e}",
+                        c.near.mm()
+                    );
+                }
+            }
+            assert_eq!(found, 1);
+        }
+    }
+    assert_eq!(ways, [true; 2]);
+}
