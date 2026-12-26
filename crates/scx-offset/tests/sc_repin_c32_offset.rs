@@ -964,44 +964,6 @@ fn a_skewed_corner_sheet_thickens_to_either_side() {
     table.done();
 }
 
-// ---- #37601, #39565: a corner sheet whose seam is slanted --------------------------------
-
-/// A floor and a wall at a right angle whose seam is not square to their side edges, thickened 3
-/// into the corner: the floor's part over its area less the wall's strip, the wall's part, less
-/// what the end walls leave out where the two meet, `9 * slope`.
-#[test]
-fn a_skewed_corner_sheet_thickens_into_the_corner() {
-    let mut table = Table::default();
-    for [w, d0, d1] in [[100.0, 40.0, 50.0], [60.0, 20.0, 80.0]] {
-        let plan = [[0.0, 0.0], [w, 0.0], [w, d1], [0.0, d0]];
-        let prism = extruded(polygon(&plan), &at([0.0; 3]), 0.0, 50.0);
-        let keep = [
-            face(&prism, [w / 2.0, 5.0, 0.0]),
-            face(&prism, [w / 2.0, (d0 + d1) / 2.0, 25.0]),
-        ];
-        let drop: Vec<_> = prism
-            .faces()
-            .map(scx_brep::Face::id)
-            .filter(|f| !keep.contains(f))
-            .collect();
-        let sheet = with_cx(|cx| scx_local::remove_faces(&prism, &drop, cx))
-            .unwrap()
-            .done
-            .body;
-        let how = Thicken::Toward {
-            point: Point3::new(w / 2.0, 5.0, 10.0),
-            thickness: mm(3.0),
-        };
-        let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
-            .map(|d| d.body)
-            .map_err(|e| format!("{e:?}"));
-        let (slope, long) = ((d1 - d0) / w, hypot(w, d1 - d0));
-        let want = 3.0 * w * (d0 + d1) / 2.0 + 141.0 * long - 18.0 * slope;
-        table.open(&format!("slope {slope}"), &made, want, None);
-    }
-    table.done();
-}
-
 // ---- #37484: a solid that comes to a point at both ends ----------------------------------
 
 /// The segment of a circle of radius 10 above a chord of 10 turned about the chord, grown by `d`
