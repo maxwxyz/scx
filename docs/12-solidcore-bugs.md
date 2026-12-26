@@ -7732,6 +7732,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Cause (row `PF9050`, 12-25, pin d917cbe37f): `two_offsets.rs` `section_is_exact` reads a face's symmetry from its analytic kind (`symmetry`), and a net has none. The sizes are then taken in the tangent planes at the edge's wedge, as one ball's offsets, and the feet are that ball's. Nets that lie flat lose nothing by it.
 - An upright edge between a bulging and a hollow wall, both r 10 and square to each other, under the falling top of [`chamfer-section-chord-setback`](#chamfer-section-chord-setback)'s PF8943 body, chamfered 1: 304.143133 is right; on nets solidcore leaves 304.059027. The integral with the feet of the ball of radius 1 takes 5.040222, solidcore 5.040223; right is 4.956117.
 - The case lab's `angled_corner_block`, point `side_chamfer_1_corner_20_nurbs`: right 71776.152594, solidcore 71777.370974, too little off.
+- The same case, point `side_chamfer_1_corner_15_nurbs` (pin 0b976da3bc): right 71339.301058, solidcore 71340.019485.
 - Row: none for the pin's answer; PF6008 for scx's refusal. Seen: pin 0711cd35e3.
 
 ### `pin-edge-between-two-rounds-past-its-resolution`

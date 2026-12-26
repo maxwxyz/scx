@@ -170014,3 +170014,28 @@ The pin's include its area, scx's do not.
 - pin (0b976da3bc): the split face under Prove is refused at each distance ("an extended offset face's trim reaches past both its offset surface's domain and the extension's"); under Sample 6460.727217 at -0.6, as here.
 - Tests: scx-offset `offset_split_loft`, `sheets/rail.rs` (the rail's jet, along a line and aslant), scx-surface `an_enclosure_needs_the_breaks_and_no_joints`. sampled: none new. retries: none.
 - slow-downs: none found.
+### PF9155 as built (12-26)
+
+**A blend that ends under a net leaning over it is built.** `angled_corner_block`, corner 15, cut chamfer 5, bore 18, the breakout edges
+chamfered 1, on nets: refused `blend_unrolled` in both modes, promotion on or off, where the analytic body builds 71339.301058.
+
+- **Cause.** Each edge ends under a cut that leans 24 degrees from the vertical. `cone_wall::net_end` asked how far that whole face stands out
+  past the edge's end: 15.98, where the rails run on 3.94. But that is on the far side of the face. Beside the edge, within the 1.0 the region is
+  wide, it stands out 2.37.
+- **Cure.** `stands_out` reads the face's own box (`Face::uv_cover`) in halves, the part that may stand out farthest first, and leaves out the parts
+  proved farther from the edge's line than the rails are. Nothing is read as a plane. It chooses the cap and proves nothing (the width is read at two
+  stations, the net in a frame that rounds its points anew): `cap_past` and `nothing_past`, or `cut_back` through `carried_end`, prove the end
+  of the region as it is written.
+- **Turned bodies.** The same block turned 37 degrees about (1, 2, 3) needed three more things that answered by the world's axes:
+  `carried_end::Swath` reads the region's pieces along the edge's own axes, not in world boxes, and takes its width from them (1.0, not 7.2);
+  two regions are apart where their ranges along the line between them are, not only their boxes; and the ends' share of the tolerance is what
+  the rails' distances, as read, leave of it, not what the trace states of its section. They are read at stations only under Sample, on a
+  sampled net; Prove and Defer enclose them, also on a chamfer held along a net, which owes `ChamferAlong` in every mode.
+- solidcore builds 71340.019485 on these nets, with one ball's feet (docs/12 `pin-chamfer-on-nurbs-faces-cuts-short`).
+- **Still refused**, for another reason: two upright edges between walls of 10/5 and 20/5 under a top falling at slope 1, chamfered 1 or more. The
+  lower edge is 1.6 long, and beside it the top falls below the edge's middle, the section `carried_end` needs whole. solidcore refuses them too.
+  On the block turned as above, corner 20, cut 5 and breakout 2: the regions are made, and their Boolean does not cross a net with a procedural
+  face. Corner 10, cut 8 and breakout 2, upright or turned: `geom_run_out`.
+- On rounds built newly under Prove an end section may come in pieces: two edges and two vertices more than on the analytic faces, the volume right.
+- Tests: scx-blend `chamfer_between_net_walls::a_chamfer_under_a_leaning_net_top_ends_on_it_however_the_body_is_turned`; lab points
+  `side_chamfer_1_corner_15` and its twin.

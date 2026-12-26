@@ -1318,3 +1318,49 @@ point side_chamfer_1_corner_20_nurbs
   expect truth 71776.152594 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
   twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
+
+point side_chamfer_1_corner_15
+  note The two vertical edges where the hole breaks out through the corner's round, chamfered 1 under cuts that lean over them: each foot 1 along its wall (ruling D59), 71339.301058, the height over the plan integrated without a kernel. The pin's feet are the straight distance.
+  row PF9155
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 5.0
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10395.372729668992,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71339.29280289194}
+  expect truth 71339.301058 tol 0.0001 bug chamfer-section-chord-setback
+
+point side_chamfer_1_corner_15_nurbs
+  note NURBS twin of side_chamfer_1_corner_15: The two vertical edges where the hole breaks out through the corner's round, chamfered 1 under cuts that lean over them: each foot 1 along its wall (ruling D59), 71339.301058, the height over the plan integrated without a kernel. The pin's feet are one ball's, 0.718 too little off.
+  row PF9155
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 5.0
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10395.648893576596,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71340.01948504738}
+  expect truth 71339.301058 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
+  twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
+  equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
