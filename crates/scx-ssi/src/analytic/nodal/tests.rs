@@ -795,3 +795,129 @@ fn measured(
     };
     far.max(off(&close, &truth)).max(off(&truth, &close))
 }
+
+/// A point of the section of a cylinder of radius `big` and one of radius `r` near their tee
+/// (row `PF9643`), whose axes make an angle of cosine `k` and stand `big - r + gap` apart: at
+/// `psi` round the smaller one, on the branch `side` (1 or -1), from the node along the common
+/// perpendicular, across it and along the smaller one's axis. `None` where the smaller cylinder
+/// stands outside the larger one at `psi`. `gap = 0` is the tee.
+fn section_at([big, r, k, gap]: [f64; 4], psi: f64, side: f64) -> Option<Point3> {
+    let half = fmath::sin(0.5 * psi);
+    let (v, z) = (2.0 * r * half * half, r * fmath::sin(psi));
+    let y2 = (v - gap) * (2.0 * big - v + gap);
+    let along = (k * z + side * y2.max(0.0).sqrt()) / (1.0 - k * k).sqrt();
+    (y2 >= 0.0).then_some(Point3::new(gap - v, z, along))
+}
+
+/// How far `p` is from the section [`section_at`] gives, from a scan of the angles `grid` and
+/// a narrowing beside the best of them.
+fn off_section(of: [f64; 4], p: Point3, grid: &[f64]) -> f64 {
+    let mut best = f64::MAX;
+    for side in [1.0, -1.0] {
+        let far = |psi: f64| section_at(of, psi, side).map_or(f64::MAX, |q| q.distance(p));
+        let at = (0..grid.len())
+            .min_by(|&i, &j| far(grid[i]).total_cmp(&far(grid[j])))
+            .unwrap();
+        let mut lo = grid[at.saturating_sub(1)];
+        let mut hi = grid[(at + 1).min(grid.len() - 1)];
+        best = best.min(far(grid[at]));
+        for _ in 0..40 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if far(a) <= far(b) { hi = b } else { lo = a }
+        }
+        best = best.min(far(0.5 * (lo + hi)));
+    }
+    best
+}
+
+/// What the curves of two cylinders near the tee state holds both ways: no point of the true
+/// section is farther than that from the tee's curve, nor the other way about. At square axes
+/// it is `sqrt(R / r)` of the distance found, so no wider than the radii make it. Radii nearly
+/// equal, middling and far apart, axes square and oblique to both sides, the gap to both sides,
+/// the pair in both orders.
+#[test]
+fn near_the_tee_no_point_stands_farther_than_stated() {
+    let res = Resolution::new(Length::from_mm(1e-2)).unwrap();
+    let none = [Accuracy::ZERO; 2];
+    let tol = coincident(res, none[0], none[1]).mm();
+    let big = 5.0_f64;
+    for r in [4.0_f64, 3.0, 0.5] {
+        for k in [0.0_f64, 0.5, -0.5, 0.9] {
+            for sign in [1.0, -1.0] {
+                let s = (1.0 - k * k).sqrt();
+                let gap = sign * (0.2 * tol * s) * (0.2 * tol * s) / (2.0 * big);
+                let what = format!("r {r} cosine {k} gap {gap:e}");
+                let thin = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r, [-60.0, 60.0]);
+                let axis = Vec3::new(s, 0.0, k);
+                let o = Point3::new(0.0, big - r + gap, 0.0) - axis * 60.0;
+                let wide = cylinder(p3(o), [s, 0.0, k], [0.0, 1.0, 0.0], big, [0.0, 120.0]);
+                let mut stated = 0.0_f64;
+                for (a, b) in [(&thin, &wide), (&wide, &thin)] {
+                    let got = intersect(&a.0, &a.1, &b.0, &b.1, none, res);
+                    let (curves, points) = pieces(&got);
+                    assert_eq!((curves.len(), points.len()), (2, 1), "{what}");
+                    for c in curves {
+                        stated = stated.max(c.near.mm());
+                    }
+                }
+                // the angles gather at the end of the missing arc
+                let arc = 2.0 * fmath::asin((0.5 * gap.abs() / r).sqrt());
+                let mut grid = vec![0.0];
+                for i in 0..=150 {
+                    let t = f64::from(i) / 150.0;
+                    let out = arc * fmath::exp(t * fmath::ln(core::f64::consts::PI / arc));
+                    for psi in [arc * t, arc * (1.0 + 1e-3 * t * t), out] {
+                        grid.extend([psi, -psi]);
+                    }
+                }
+                grid.sort_by(f64::total_cmp);
+                let (near, tee) = ([big, r, k, gap], [big, r, k, 0.0]);
+                let mut off = 0.0_f64;
+                for &psi in grid.iter().step_by(7).chain([&0.0, &arc, &-arc]) {
+                    for side in [1.0, -1.0] {
+                        for (from, to) in [(near, tee), (tee, near)] {
+                            if let Some(p) = section_at(from, psi, side) {
+                                off = off.max(off_section(to, p, &grid));
+                            }
+                        }
+                    }
+                }
+                assert!(off <= stated, "{what}: {off:e} past the stated {stated:e}");
+                if k == 0.0 {
+                    let widest = 1.01 * off * (big / r).sqrt();
+                    assert!(stated <= widest, "{what}: {stated:e} for {off:e}");
+                }
+            }
+        }
+    }
+}
+
+/// A thin rod nearly along a thick one, the gap at 95 parts in a hundred of the largest whose
+/// opening and way round the missing arc fit the tolerance together: the closed form takes it
+/// and states less. (Both parts of the shift taken at the larger radius give 1.07 tolerances
+/// here, and the pair was refused.)
+#[test]
+fn a_thin_rod_far_off_square_keeps_the_closed_form() {
+    let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
+    let none = [Accuracy::ZERO; 2];
+    let tol = coincident(res, none[0], none[1]).mm();
+    let (big, r, k) = (5.0_f64, 0.1_f64, 0.99_f64);
+    let s = (1.0 - k * k).sqrt();
+    let per_root = (2.0 * big).sqrt() / s + (5.0 * r).sqrt() * (1.0 + k / s);
+    let gap = (0.95 * tol / per_root) * (0.95 * tol / per_root);
+    let thin = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r, [-60.0, 60.0]);
+    let o = Point3::new(0.0, big - r + gap, 0.0) - Vec3::new(s, 0.0, k) * 60.0;
+    let wide = cylinder(p3(o), [s, 0.0, k], [0.0, 1.0, 0.0], big, [0.0, 120.0]);
+    for (a, b) in [(&thin, &wide), (&wide, &thin)] {
+        let got = intersect(&a.0, &a.1, &b.0, &b.1, none, res);
+        let (curves, points) = pieces(&got);
+        assert_eq!((curves.len(), points.len()), (2, 1));
+        for c in curves {
+            assert!(
+                c.near.mm() > 0.0 && c.near.mm() <= 0.85 * tol,
+                "{:?}",
+                c.near
+            );
+        }
+    }
+}
