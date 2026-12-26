@@ -868,7 +868,7 @@ impl fmt::Display for DraftUnsupported {
                 f.write_str("the fold check of a swept face's drafted wall did not decide")
             }
             Self::WallNotCertified { .. } => {
-                f.write_str("a swept face's drafted wall's net is not certified")
+                f.write_str("a swept face's drafted wall is not fitted within the tolerance")
             }
             Self::WallNet { cause, .. } => {
                 write!(f, "a swept face's drafted wall's net was not made: {cause}")

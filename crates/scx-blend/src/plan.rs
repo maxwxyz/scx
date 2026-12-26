@@ -419,7 +419,7 @@ impl fmt::Display for Overflow {
                 "the round is wider than its face all across the first foot of the rail",
             ),
             Self::Unsettled { cause, .. } => {
-                write!(f, "the leaves of a run are not certified: {cause}")
+                write!(f, "where a run leaves its faces is not found: {cause}")
             }
             Self::End { .. } => {
                 f.write_str("the section a blend ends on does not lie on its end face")
