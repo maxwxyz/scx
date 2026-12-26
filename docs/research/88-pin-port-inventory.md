@@ -169163,3 +169163,68 @@ tests' nets the walk ends after 1 to 96 pairs of boxes, where it took 24 to more
 - Not asked: a shell whose open face ends at a pole.
 
 sampled: none. retries: none. slow-downs: none known; one more reading of a net's sides at a collapsed edge.
+## PF8509, PF9091 as built (12-25): what closes as a body of planes grows or shrinks is gone
+
+- **What was wrong.** Every face of the block 60 x 40 x 30 with a hole 6 x 6 through it, out by 4 in Offset Face: the
+  hole's walls pass their opposites both ways across, its outline is turned inside out twice, and it winds as a hole
+  2 x 2 does. The positive fill rule of `scx-offset` `planar.rs` left that hole: 123880 for 124032, checked clean,
+  nothing said. The same for blind holes, holes in two walls, a mouth over a chamber, a counterbore and corners. Two cubes
+  that overlap at a corner, moved in until they part, kept a cube between them (PF9091).
+- **The boundary, in one sentence:** the move is made in stages only where every face moves, all out or all in, and faces
+  that look the same way go equally far (`planar.rs`, `grows`). That is one speed for each direction, and it is all that is asked:
+  a face that is gone is gone for good, since nothing that looks its way goes further. The distances need not be those of one
+  convex shape. 1 along x and y with 4 along the line between them is let in, though no such shape has it, and is made
+  right (17 sections by four such sets of distances). Every other move is made in one go, as before.
+  Normals are the same within `SAME_DIR` and distances equal within the zone, the widths within which this path takes two
+  planes for one. The hole above, every face by 4 and the block's side x = 60 by a hair more or
+  less: within 0.9 zones 124032.016 and 124031.984, right; past 1.1 zones 123880.020 and 123879.980, the hole 2 x 2 left as
+  before, wrong and not said. The same with one wall of the hole. So the step at the boundary is main's old fault, not a new one.
+- **Why not every move.** A stage cleans the body, and a face that was only passed becomes a face of the new body and
+  goes on from there: a void's floor under a floor pushed down leaves a pillar. With one to three faces going far and the
+  rest 0.0005 either way, stages gave another volume than main in 280 of some 12300 rows main builds, and refused 1046.
+- **The rule** (`planar/stages.rs`). The raw offset is read rightly until a face crosses a place that is already
+  wound twice over. Such a face has met something before, so the loops tell: where a loop meets something at one moment
+  and again at a later one, and something of what hangs together there has turned round, the move is split between the two;
+  where edges turn round in two directions at one place at one moment, it is split at that moment. Else it is one go.
+- **Closing round about** (`rings`). Three walls of a triangular throat between two wider pockets meet on one line at one
+  moment. No two of them face each other, and where the pockets share two of the walls one edge alone turns round at each end.
+  So the faces that come together at a place are counted there, as they are just before: corners less edges plus faces is
+  one for a sheet, two for the skin of a whole piece, and nought or less for a ring, the skin of a neck or of a hole's
+  walls. A ring that closes is split at that moment. The number of walls, their lean and how they are split do not matter.
+  Places looked at: where an edge turns round, and one on each stretch of a line that walls come onto.
+- **A face turned inside out is refused.** In a move of this kind every face of the result must look, at a point inside it, the way a
+  face that moved there looks, wound the same way. Material that went missing whole, or two pieces lying on each other that
+  each have such a face, this does not see; and a count of one speaks of a sheet before the moment, not after it. A hole or a piece left turned inside out does not, and is refused by name (`Soup::faces_on`). With `rings` taken out
+  this refuses each of the 1342 wrong rows of the sweep of sections; with it in, no row comes to it.
+- **The moments are exact.** Every corner is the meet of three planes that keep their directions, so it goes evenly along a
+  line. Corner on face and edge on edge are zeros of linear functions of the part of the move. Nothing is read at points
+  of the result, so there is no sample and no debt. Where between two moments the move is split does not show in the
+  result: a test splits at four places, and the sweep, run at three, gives the same answer in every row.
+- **Two corners that only pass** are no closing (two chambers that meet along an overlap come apart): told where all edges at the
+  place run along one direction or square to it, by whether a wall there loses its width.
+- **The stages** (`join.rs`, `staged`). Each is offset, gated and named, and the next one starts on its body, so what closed is
+  gone from it. Each passes a meeting or stops at one, so it advances; more stages than the body has faces are refused.
+- **A name that was lost.** A face more of whose outline had turned inside out than not was taken to look the other way, and the
+  face of the result on its plane named no origin. What is left the right way round is now named by how the
+  outline winds round it, only where the face names nothing else on that plane. This holds for every move.
+- **A floor and an underside that touch at a corner** and part (`over`): the wall and the side between them get the edge they need.
+- **A corner of two split planes** (`slides`): a wall and the end over it, both cut on along one leaning plane, meet at a corner of
+  four faces in two planes. Moved, the cuts part there; the raw offset had no edge for that and every distance was refused.
+- **Refused by name:** meetings nearer to each other than 16 zones and not within one, where the order matters; a split at a
+  moment when the body touches itself elsewhere.
+- solidcore refuses all of these by name (`an edge of its offset closes to nothing`), so there was no route to port.
+- Open: a hole whose own walls close it while the outside stands or goes elsewhere is left open again as before, silently (a
+  row of its own); round holes, slots and nets are refused where they close, as solidcore refuses the round hole.
+- **Sweep** (5895 rows with a truth by hand or by counting cells; before is main 9ca028b8aa): wrong 684 before, 12 now, all 12 outside the
+  boundary; 824 refused ones build right; 8 wrong ones are refused by name; no right one is lost. Outside the boundary 7200 moves
+  of one to three faces, and those with every other face by 0.0005 out or in (14400), answer the same as before in every row.
+- **Sweep of sections** (49522 rows, each against a closed form, the waists against an integral: 17 sections from triangles to a cross; columns, pits and bosses,
+  throats and posts between wider parts that share any of their walls, waists that lean; in and out; before, at and past each
+  moment; one speed and four sets of unlike ones; both modes; checked in full). Before `rings`: 1222 wrong, 44154 right, 4146
+  refused. Now 0, 45442 and 4080; none that was right is lost. The older surveys' 27523 answers are the same.
+- Open too: a void with walls that face each other, 6 x 6 x 20 alone in a block, every face out by 3.6, is refused by name before
+  the winding route is asked. Main refuses it the same.
+- **Cost** (operation alone, instructions, Prove; Sample within 0.2 %), before and after. No closing: a block 3.75 M and 3.75 M, a
+  plate with 64 holes 1390.0 M and 1389.6 M. One closing in that plate, which needs a split: 1909 M (a wrong body) and 2527 M.
+  Six holes that close one after another: 48.2 M (wrong) and 97.3 M.
+  `rings` and the look at which way faces look add 0.2 % or less to each of these.
