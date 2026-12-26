@@ -17,7 +17,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, shell};
 
 use crate::sc_b11::{
-    block, chamfer, extrude_xy, face_at, fillet, inside, mm, polygon, sound, union, vol,
+    block, chamfer, cut, extrude_in, extrude_xy, face_at, fillet, frame, inside, mm, polygon,
+    sound, union, vol,
 };
 
 /// The lip's width and height, and the bar's.
@@ -32,13 +33,16 @@ enum Rim {
 }
 
 /// The part, all of it `k` times the size: the bar's top at `top`, its opening's slope `s`, the
-/// lip's outer edge as `rim`.
+/// lip's outer edge as `rim`. The opening's plane moves by `taper` along the bar for each unit of its
+/// length, so that the lip is wider at the far end. The part stands `up` from the origin along the bar.
 #[derive(Clone, Copy, Debug)]
 struct Lip {
     k: f64,
     top: f64,
     s: f64,
     rim: Rim,
+    taper: f64,
+    up: f64,
 }
 
 const fn lip(s: f64) -> Lip {
@@ -47,12 +51,21 @@ const fn lip(s: f64) -> Lip {
         top: 5.0,
         s,
         rim: Rim::Sharp,
+        taper: 0.0,
+        up: 0.0,
     }
 }
 
 impl Lip {
     fn body(self) -> Brep {
-        let Self { k, top, s, rim } = self;
+        let Self {
+            k,
+            top,
+            s,
+            rim,
+            taper,
+            ..
+        } = self;
         let outline = [
             [0.0, 0.0],
             [3.0, 0.0],
@@ -61,7 +74,23 @@ impl Lip {
             [LIP, FOOT],
             [0.0, FOOT],
         ];
-        let bar = extrude_xy(polygon(&outline.map(|p| p.map(|x| x * k))), 0.0, 20.0 * k);
+        let bar = if taper == 0.0 {
+            extrude_xy(polygon(&outline.map(|p| p.map(|x| x * k))), 0.0, 20.0 * k)
+        } else {
+            // what stands over the lip taken off by a prism along the line of the opening and the lip's top
+            let along = frame([0.0; 3], [taper, 0.0, 1.0], [1.0, 0.0, -taper]);
+            let over = [
+                [-5.0, FOOT],
+                [LIP, FOOT],
+                [LIP + (8.0 - FOOT) * s, 8.0],
+                [-5.0, 8.0],
+            ];
+            let over = polygon(&over.map(|p| p.map(|x| x * k)));
+            cut(
+                &block([0.0; 3], [3.0 * k, top * k, 20.0 * k]),
+                &extrude_in(&along, over, Vec::new(), -5.0 * k, 25.0 * k),
+            )
+        };
         let b = [-4.0, 20.0].iter().fold(bar, |b, &z| {
             let end = block([0.0, 0.0, z * k], [3.0 * k, 8.0 * k, 4.0 * k]);
             union(&b, &end)
@@ -78,18 +107,20 @@ impl Lip {
     fn left(self, t: f64) -> [f64; 2] {
         let Self { top, s, rim, .. } = self;
         let over = top - FOOT;
+        // the width half way along: the volume is linear in it but for the square of the taper
+        let wide = LIP + 10.0 * self.taper;
         let off = match rim {
             Rim::Sharp => 0.0,
             Rim::Round(r) => (1.0 - core::f64::consts::FRAC_PI_4) * r * r,
             Rim::Bevel(c) => 0.5 * c * c,
         };
         let stock = 3.0 * 28.0 * top + 2.0 * 3.0 * 4.0 * (8.0 - top)
-            - 20.0 * (LIP * over + 0.5 * s * over * over + off);
+            - 20.0 * (wide * over + 0.5 * s * over * over + off);
         let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (top - 2.0 * t)
             + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * (8.0 - top);
         // between the wall's inset and the opening's line, from the lip's top moved in to the bar's
-        let beside = over * (t - LIP) - 0.5 * s * ((over - t) * (over - t) - t * t);
-        let past = (over - t - (t - LIP) / s).max(0.0);
+        let beside = over * (t - wide) - 0.5 * s * ((over - t) * (over - t) - t * t);
+        let past = (over - t - (t - wide) / s).max(0.0);
         let long = 20.0 + 2.0 * t;
         [
             stock - cavity - long * beside,
@@ -138,6 +169,18 @@ struct Made {
     thin: Vec<[Option<f64>; 2]>,
 }
 
+/// `b` moved by `z` along the bar.
+fn moved(b: &Brep, z: f64) -> Brep {
+    placed(b, [Vec3::X, Vec3::Y, Vec3::Z], Point3::new(0.0, 0.0, z))
+}
+
+fn placed(b: &Brep, [x, y, z]: [Vec3; 3], at: Point3) -> Brep {
+    let doc = Document::with_resolution(b.resolution());
+    let mut d = b.edit();
+    d.transform(&Affine::from_axes(x, y, z, at), &doc).unwrap();
+    d.finish(&doc).map(|(b, _)| b).unwrap()
+}
+
 fn turned(b: &Brep, back: bool) -> Brep {
     let [x, y, z] = [
         [0.6, 0.8, 0.0],
@@ -149,12 +192,7 @@ fn turned(b: &Brep, back: bool) -> Brep {
     } else {
         [x, y, z].map(|a| Vec3::new(a[0], a[1], a[2]))
     };
-    let doc = Document::with_resolution(b.resolution());
-    let mut d = b.edit();
-    let [x, y, z] = axes;
-    d.transform(&Affine::from_axes(x, y, z, Point3::ORIGIN), &doc)
-        .unwrap();
-    d.finish(&doc).map(|(b, _)| b).unwrap()
+    placed(b, axes, Point3::ORIGIN)
 }
 
 /// `p` shelled `t` (for `k` 1), its leaning side open.
@@ -162,9 +200,13 @@ fn made(p: Lip, t: f64, way: Way) -> Result<Made, OffsetError> {
     let name = format!("{p:?} wall {t} {way:?}");
     let b = p.body();
     let mid = 0.5 * (p.top - FOOT);
-    let open = face_at(&b, [LIP + mid * p.s, FOOT + mid, 10.0].map(|x| x * p.k));
+    let open = face_at(
+        &b,
+        [LIP + mid * p.s + 10.0 * p.taper, FOOT + mid, 10.0].map(|x| x * p.k),
+    );
     // on what the rim leaves of the lip's top
     let top = face_at(&b, [0.24, FOOT, 10.0].map(|x| x * p.k));
+    let b = if p.up == 0.0 { b } else { moved(&b, p.up) };
     let b = if way.spun { turned(&b, false) } else { b };
     let b = if way.net {
         scx_bodyq::nurbs_twin(&b, &[]).unwrap().body
@@ -180,6 +222,11 @@ fn made(p: Lip, t: f64, way: Way) -> Result<Made, OffsetError> {
         turned(&done.body, true)
     } else {
         done.body
+    };
+    let body = if p.up == 0.0 {
+        body
+    } else {
+        moved(&body, -p.up)
     };
     sound(&name, &body);
     let thin = done
@@ -266,6 +313,94 @@ fn a_wall_that_misses_a_leaning_opening_is_said_to_be_thin() {
                     other => panic!("{name}: {:?}", other.map(|m| m.volume)),
                 }
             }
+        }
+    }
+}
+
+/// Where the bodies of the tests below stand.
+const PLACES: [f64; 3] = [0.0, 1_048_576.0, -262_144.0];
+
+/// An opening that runs along the bar to 4.8e-6 over its 20 only, half the zone: the lip and what is said
+/// are the same wherever the part stands, and what is said is of the narrow end. Read at the point of
+/// its line nearest the origin, the lip had no width 2^20 off and was 0.3125 wide at -2^18.
+#[test]
+fn a_lip_that_widens_a_little_is_read_at_its_own_ends() {
+    let taper = 1.0 / 4_194_304.0;
+    for up in PLACES {
+        for s in [0.01, 0.05] {
+            for way in WAYS {
+                let p = Lip {
+                    taper,
+                    up,
+                    ..lip(s)
+                };
+                kept(p, 0.4, way, LIP - s * 0.4, LIP / (1.0 + s));
+            }
+        }
+        // past the lean where the wall ends on the opening
+        let p = Lip {
+            taper,
+            up,
+            ..lip(0.2)
+        };
+        let m = made(p, 0.4, PLAIN).unwrap();
+        near(m.volume, p.left(0.4)[1], &format!("{p:?}"));
+        assert!(m.thin.is_empty(), "{p:?}: {:?}", m.thin);
+    }
+}
+
+/// The widening lip at the lean where the wall's inset meets the opening just at the cavity's far end. Where
+/// it meets it there on half of the bar only, the strip is offset as any other face: never refused by the
+/// lip's name, as the wide end alone would be. Under that lean the lip is kept and said, over it the
+/// name is given with the narrow end's size, each wherever the part stands.
+#[test]
+fn a_lip_past_the_switch_at_one_end_only_is_no_strip() {
+    let taper = 1.0 / 4_194_304.0;
+    // the lean of the switch falls by 20 taper / 2.2 = 2.2e-6 from the narrow end to the wide one
+    let limit = lip(0.0).limit(0.4);
+    for way in WAYS {
+        for by in [-3e-5, -1.1e-6, 1e-6] {
+            let s = limit + by;
+            let mut answers = PLACES.map(|up| {
+                let p = Lip {
+                    taper,
+                    up,
+                    ..lip(s)
+                };
+                let name = format!("{p:?} {way:?}");
+                if by < -1e-5 {
+                    kept(p, 0.4, way, LIP - s * 0.4, LIP / (1.0 + s));
+                    return true;
+                }
+                match made(p, 0.4, way) {
+                    Err(OffsetError::FaceCloses { largest, .. }) if by > 0.0 => {
+                        near(largest.mm(), LIP / (1.0 + s), &name);
+                        false
+                    }
+                    // the opening's end is narrower than the zone there: refused for that, or built
+                    Err(OffsetError::Unsupported(_)) if by < 0.0 => false,
+                    Ok(m) if by < 0.0 => {
+                        near(m.volume, p.left(0.4)[0], &name);
+                        assert_eq!(m.thin.len(), 1, "{name}");
+                        true
+                    }
+                    other => panic!("{name}: {:?}", other.map(|m| m.volume)),
+                }
+            });
+            answers.sort_unstable();
+            assert_eq!(answers[0], answers[2], "{by} {way:?} by place");
+        }
+    }
+}
+
+/// The same part with its planes read from nets on a body turned in space, which no longer run along one
+/// direction to rounding, wherever it stands.
+#[test]
+fn a_turned_part_of_nets_is_read_the_same_wherever_it_stands() {
+    for up in PLACES {
+        for s in [0.0, 1e-3, 0.05] {
+            let p = Lip { up, ..lip(s) };
+            kept(p, 0.4, WAYS[3], LIP - s * 0.4, LIP / (1.0 + s));
         }
     }
 }
