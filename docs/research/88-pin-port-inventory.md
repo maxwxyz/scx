@@ -167888,3 +167888,14 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9463 as built (12-26): the arcs of a ball's or ring's box are worked out once a column and row
+
+- PR #578 (voki6). `Surface::box_over` of a sphere or torus cuts the box into cells and joins their boxes. The cosine and sine round the axis are the same for a whole column, the radius and
+  height for a whole row; each cell worked out both again. `revolved_box` works out each once. The cuts, the arc each part is read on, the arithmetic in a cell and the order of the join are as before.
+- **Same bits**: 19.2 million random requests (balls, rings, horn and nearly horn rings, both senses, sizes 1e-6 to 1e308, ends on, beside and past the breaks, no width, several turns, not finite in the
+  result) give the boxes and refusals of the code before. The bodies and meshes of six operations are the same in both modes. Nothing here counts work or asks to stop.
+- **Instructions**, before and after: a whole ring's box 1,509k and 387k, a whole ball's 755k and 214k, one cell 7.8k and 7.8k (within 31). A ring cut from a block and its Full check 37.8G and 32.6G sampled, 18.8G and
+  13.3G proved; the island inside that groove moved by 0.25 32.3G and 27.1G, 20.2G and 14.9G; a ball joined to a block 6.5M and 4.8M, 6.2M and 4.5M. One request in 100 of the ring's check is a single cell.
+- The rows are at most 36 pairs of intervals, about 1 KB: a range over two turns gives way to one turn.
+- The pin has no box of this kind to port. Tests: `reusing_arc_intervals_keeps_each_box_bit_for_bit`. sampled: none. retries: none. slow-downs: none.
