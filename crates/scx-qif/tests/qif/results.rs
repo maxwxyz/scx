@@ -665,19 +665,16 @@ fn results_lead_back_to_a_requirement_this_crate_wrote() {
         .id();
     let requirements = Requirements {
         pmi: Pmi {
-            dimensions: vec![Dimension {
-                measured: Measured::Size {
+            dimensions: vec![Dimension::new(
+                Measured::Size {
                     size: Size::Diameter,
                     items: vec![On {
                         body: 0,
                         item: Item::Face(hole),
                     }],
                 },
-                value: 8.0,
-                limits: None,
-                qualifier: None,
-                datum: None,
-            }],
+                8.0,
+            )],
             ..Pmi::default()
         },
         marks: vec![Mark {
@@ -1627,19 +1624,16 @@ fn results_in_a_document_this_crate_wrote_are_read_in_its_units() {
         .id();
     let requirements = Requirements {
         pmi: Pmi {
-            dimensions: vec![Dimension {
-                measured: Measured::Size {
+            dimensions: vec![Dimension::new(
+                Measured::Size {
                     size: Size::Diameter,
                     items: vec![On {
                         body: 0,
                         item: Item::Face(hole),
                     }],
                 },
-                value: 8.0,
-                limits: None,
-                qualifier: None,
-                datum: None,
-            }],
+                8.0,
+            )],
             ..Pmi::default()
         },
         marks: vec![Mark {
