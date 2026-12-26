@@ -901,8 +901,7 @@ fn a_nose_is_followed_where_it_is_picked() {
             } else {
                 off.extend(against(&b, out, want).map(|m| format!("before, {tilt} r {r}: {m}")));
                 off.extend(
-                    against(&twin, netted, want)
-                        .map(|m| format!("before, twin {tilt} r {r}: {m}")),
+                    against(&twin, netted, want).map(|m| format!("before, twin {tilt} r {r}: {m}")),
                 );
             }
         }
