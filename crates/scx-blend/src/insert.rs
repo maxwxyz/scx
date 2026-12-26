@@ -40558,10 +40558,11 @@ mod tests {
             // flat corner's there
             let trimmed = |chain: usize, run: usize, leave: &crate::Leave, routes: &[_]| {
                 let r = &plan.chains()[chain].trace().unwrap().runs()[run];
-                let v = b.edge(r.sole()).unwrap().ends()[leave.end()];
+                let v = r.along(b).unwrap().ends(b).unwrap()[leave.end()];
+                let e = r.at_vertex(b, v);
                 routes.iter().any(|(x, route)| {
                     *x == v
-                        && matches!(route, CornerRoute::ChamferPair { edges } if edges.contains(&r.sole()))
+                        && matches!(route, CornerRoute::ChamferPair { edges } if edges.contains(&e))
                 })
             };
             for (chain, run, leave) in &settled.past {
