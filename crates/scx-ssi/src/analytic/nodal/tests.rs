@@ -809,32 +809,29 @@ fn section_at([big, r, k, gap]: [f64; 4], psi: f64, side: f64) -> Option<Point3>
     (y2 >= 0.0).then_some(Point3::new(gap - v, z, along))
 }
 
-/// How far `p` is from the section [`section_at`] gives, from a scan of the angles `grid` and
-/// a narrowing beside the best of them.
-fn off_section(of: [f64; 4], p: Point3, grid: &[f64]) -> f64 {
-    let mut best = f64::MAX;
-    for side in [1.0, -1.0] {
-        let far = |psi: f64| section_at(of, psi, side).map_or(f64::MAX, |q| q.distance(p));
-        let at = (0..grid.len())
-            .min_by(|&i, &j| far(grid[i]).total_cmp(&far(grid[j])))
-            .unwrap();
-        let mut lo = grid[at.saturating_sub(1)];
-        let mut hi = grid[(at + 1).min(grid.len() - 1)];
-        best = best.min(far(grid[at]));
-        for _ in 0..40 {
-            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if far(a) <= far(b) { hi = b } else { lo = a }
-        }
-        best = best.min(far(0.5 * (lo + hi)));
+/// How far `p` is from the branch `side` of the section [`section_at`] gives, from a scan of the
+/// angles `grid` and a narrowing beside the best of them.
+fn off_section(of: [f64; 4], side: f64, p: Point3, grid: &[f64]) -> f64 {
+    let far = |psi: f64| section_at(of, psi, side).map_or(f64::MAX, |q| q.distance(p));
+    let at = (0..grid.len())
+        .min_by(|&i, &j| far(grid[i]).total_cmp(&far(grid[j])))
+        .unwrap();
+    let mut lo = grid[at.saturating_sub(1)];
+    let mut hi = grid[(at + 1).min(grid.len() - 1)];
+    let best = far(grid[at]);
+    for _ in 0..40 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if far(a) <= far(b) { hi = b } else { lo = a }
     }
-    best
+    best.min(far(0.5 * (lo + hi)))
 }
 
 /// What the curves of two cylinders near the tee state holds both ways: no point of the true
 /// section is farther than that from the tee's curve, nor the other way about. At square axes
 /// it is `sqrt(R / r)` of the distance found, so no wider than the radii make it. Radii nearly
 /// equal, middling and far apart, axes square and oblique to both sides, the gap to both sides,
-/// the pair in both orders.
+/// the pair in both orders. Each branch is measured against itself, and the farther of the two
+/// against every record, of either order and either curve.
 #[test]
 fn near_the_tee_no_point_stands_farther_than_stated() {
     let res = Resolution::new(Length::from_mm(1e-2)).unwrap();
@@ -851,14 +848,12 @@ fn near_the_tee_no_point_stands_farther_than_stated() {
                 let axis = Vec3::new(s, 0.0, k);
                 let o = Point3::new(0.0, big - r + gap, 0.0) - axis * 60.0;
                 let wide = cylinder(p3(o), [s, 0.0, k], [0.0, 1.0, 0.0], big, [0.0, 120.0]);
-                let mut stated = 0.0_f64;
+                let mut stated = Vec::new();
                 for (a, b) in [(&thin, &wide), (&wide, &thin)] {
                     let got = intersect(&a.0, &a.1, &b.0, &b.1, none, res);
                     let (curves, points) = pieces(&got);
                     assert_eq!((curves.len(), points.len()), (2, 1), "{what}");
-                    for c in curves {
-                        stated = stated.max(c.near.mm());
-                    }
+                    stated.extend(curves.iter().map(|c| c.near.mm()));
                 }
                 // the angles gather at the end of the missing arc
                 let arc = 2.0 * fmath::asin((0.5 * gap.abs() / r).sqrt());
@@ -877,15 +872,17 @@ fn near_the_tee_no_point_stands_farther_than_stated() {
                     for side in [1.0, -1.0] {
                         for (from, to) in [(near, tee), (tee, near)] {
                             if let Some(p) = section_at(from, psi, side) {
-                                off = off.max(off_section(to, p, &grid));
+                                off = off.max(off_section(to, side, p, &grid));
                             }
                         }
                     }
                 }
-                assert!(off <= stated, "{what}: {off:e} past the stated {stated:e}");
-                if k == 0.0 {
-                    let widest = 1.01 * off * (big / r).sqrt();
-                    assert!(stated <= widest, "{what}: {stated:e} for {off:e}");
+                for record in stated {
+                    assert!(off <= record, "{what}: {off:e} past the stated {record:e}");
+                    if k == 0.0 {
+                        let widest = 1.01 * off * (big / r).sqrt();
+                        assert!(record <= widest, "{what}: {record:e} for {off:e}");
+                    }
                 }
             }
         }

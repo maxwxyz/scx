@@ -168125,18 +168125,16 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   | 0.001 | 0.0000834743 | refused | 0.0000834781 | 0.0000834815 |
 
   What is left at 0.3 and 0.1 is 0.34 d^4 on both. Sizes 0.5 to 2, refused before, build on the swept body and follow the trend of the small ones: 20.801909 at 0.5 (integral 20.821403), 53.068954 at 0.8 (53.180598), 82.686187 at 1 (82.934932),
-  118.688091 at 1.2 (119.158778), 184.445421 at 1.5 (185.448691) and 324.427943 at 2 (326.982476). What is left falls evenly, from 0.31 d^4 to 0.16 d^4, across 1.35, from where the body has 7 faces and not 5.
-  That is no error bound at these sizes and does not show what the two new faces are: PF9713 checks the seven-face body.
-  What is left at 0.3 and 0.1 is 0.34 d^4 on both. The swept body builds larger sizes too, refused before: 20.801909 at 0.5 (integral 20.821403), 53.068954 at 0.8 (53.180598), 82.686187 at 1 (82.934932),
   118.688091 at 1.2 (119.158778), 184.445421 at 1.5 (185.448691) and 324.427943 at 2 (326.982476). What is left falls evenly, from 0.31 d^4 to 0.16 d^4.
+  That is no error bound at these sizes; the next two points check the bodies there.
 - The 7 faces from 1.3 up (5 at 1.2; row PF9713): the two more are pieces of the two chamfers, not other cuts. Each rim's chamfer lies on the ball and its flank in two faces, which meet along one straight section, the one at the
-  rim's vertex on the ball's equator; the run marched over the whole rim does not reach its end there, and each piece is then built on its own net (`trace/joined_run.rs`). Checked at 1.2, 1.3 and 2, 21 points an edge, without the kernel:
+  rim's vertex on the ball's equator; a run marched over the whole rim that does not reach its end leaves each piece on its own net (`trace/joined_run.rs`); that this is what happens from 1.3 on is read from the code, the march was not followed. Checked at 1.2, 1.3 and 2, 21 points an edge, without the kernel:
   every rail on the ball and on its flank is within 7e-6 of the foot the setback asks, `d` along the wall square to the rim; the tips' mitres and the section between the two faces lie on the chords within 3e-6, and so does the edge where
   a chamfer runs out on the other flank past the tip.
-- Volume there by an integral that carries both chamfers' sections on past the tips and keeps what each other leaves (its own error a few 1e-3 at 1.35, a few 1e-2 at 2): 139.058 at 1.3 (body 139.0531), 149.818 at 1.35 (149.8210), 160.985 at
-  1.4 (160.9769), 184.458 at 1.5 (184.4454), 324.394 at 2 (324.4279). The 2.555 between the body and the integral above at 2 is that integral's small-size tips.
+- Volume there by an integral that carries both chamfers' sections on past the tips and keeps what each other leaves (not a bound on its error: between its last refinements it moved by 0.01 at 1.35 and by 0.007 at 2): 139.058 at 1.3 (body 139.0531), 149.818 at 1.35 (149.8210), 160.985 at
+  1.4 (160.9769), 184.458 at 1.5 (184.4454), 324.401 at 2 (324.4279), the finest of three. The setbacks were not measured at 1.35, 1.4 and 1.5. The 2.555 between the body and the integral above at 2 is that integral's small-size tips.
 - Left: the STEP body is refused from 0.5 up, before and now (0.5: an edge shorter than its accuracy; 0.8: its rail ends 1.68 mm short, now said so; 1 to 1.5: the mitre is not traced; 2: two rail ends apart).
-- Under a Prove check the four pairs of a flank and a chamfer stay undecided on the swept body, the intersector reading no screw; Sample lists them (`Owed::CrossPairs`), as for the round. On the STEP body at 0.05 Prove leaves the
+- Under a Prove check pairs of a flank and a chamfer stay undecided on the swept body, four up to 1.2 and six from 1.3, the intersector reading no screw; Sample lists them (`Owed::CrossPairs`), as for the round. On the STEP body at 0.05 Prove leaves the
   two flanks undecided in one cell at the crease (9e-6), before and now; at 0.3, 0.1 and 0.01 nothing. One rim alone of the swept body, 0.3, was refused (BL35) and takes 3.738252.
 - The same fault on another sweep: the end rim of a hole through a twisted rod (scx-blend `twisted_walls`), its four edges chamfered, was refused in both modes with the same words. It takes 0.314991 at 0.2 in both, and 2.062236
   at 0.5; an integral made the same way gives 0.315020 and 2.063390, 0.018 d^4 off both times.
@@ -168574,7 +168572,7 @@ ends: main answered 570.747545, clean at Full; the section's area summed along t
 Two cylinders a hair off the exact tee take the tee's curve and state how far the true section may stand from it.
 The stated distance was about three times the true one at nearly equal radii, and two rounds that meet so were left at their crossing's allowance.
 - **The bound** (`analytic/nodal.rs`, "Cylinders near the tee"): the author matches the sections at equal angles, and in the missing arc the tee to the end of the real section.
-  Ours takes the largest of that shift exactly: `near^2 = |g| (R + r + sqrt((R - r)^2 + 4 k^2 r R)) / s^2`. At square axes it is the author's `2 R |g|`.
+  Ours is the maximum of the quadratic upper bound on that shift, which the shift itself need not reach: `near^2 = |g| (R + r + sqrt((R - r)^2 + 4 k^2 r R)) / s^2`. At square axes it is the author's `2 R |g|`.
   The author's `2 R |g| (1 + |k|) / s^2` is up to 1.29 times main's bound for a thin rod far off square, and refused pairs main takes; ours is at most 0.917 of main's everywhere tried.
 - **Checked** against the sections themselves, both ways, over 226 pairs: R / r 1.001 to 300, axes square to 0.8 degrees apart, both signs of the gap, the gap at the edge of the screen and a thousandth and a millionth of it.
   No point stands farther than stated; at square axes and nearly equal radii the bound is reached.
@@ -168592,8 +168590,8 @@ The stated distance was about three times the true one at nearly equal radii, an
 - **Table**, volumes against an integral over the sections, Full check, Prove, main 1fd30f20f3 against the commit before PF7700. Flats 25, 30, 40, 60, 90 and 120
   degrees apart, equal and unequal, upright and leaning by 0.02 and 0.04, 64 pairs of moves, the end out, in and still; 39,744 edits in one call and as many face by face, some with a loose cube beside the bar.
   One call: 10,666 with the corner outside are right, 26 are refused by name; 7,586 refusals build; 3 right ones are refused (a sliver of a flat, 25 degrees,
-  leaning by 0.02 or 0.04). No wrong body is left. The 6,874 square corners that stay are all of walls of at most half a turn, PF7700's convention.
-  Two coarser tables (25 to 150 degrees, leaning to 0.1, the end moved by 0.25 and 2) give the same counts in Prove and Sample, and no wrong body in one call. Nets with promotion off: refused by name, or right where the corner stays in.
+  leaning by 0.02 or 0.04). No other wrong body is left: the 6,874 square corners that stay are all of walls of at most half a turn, where PF7700 rules that the corner stands.
+  Two coarser tables (25 to 150 degrees, leaning to 0.1, the end moved by 0.25 and 2) give the same counts in Prove and Sample, and, that convention apart, no wrong body in one call. The nets of these tables are the round wall and its edges, the flats stay planes (flats as nets: PF9508). Nets with promotion off: refused by name, or right where the corner stays in.
 - Face by face, a flat that has once left the bar whole is gone: an end moved further out later does not bring it back, so the last body can differ from the one-call body.
 - Still refused though a body exists (1,141 one-call edits of the table): mostly flats at 25 and 30 degrees where one goes, or is left as a sliver at one end, and
   the same edit with a loose lump beside the bar, which the bar alone builds.
