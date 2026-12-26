@@ -235,7 +235,11 @@ fn cast_read(
             Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
             Err(e) => return Err(BodyqError::of_surface(e, face.id())),
         };
-        for h in turns.hits(found, body.resolution(), |uv| uv_rank(*face, uv)) {
+        // A hit that has no place in the box leaves the ray undecided too.
+        let Ok(found) = turns.hits(found, body.resolution(), |uv| uv_rank(*face, uv)) else {
+            return Ok(Cast::Unclean);
+        };
+        for h in found {
             let hit = match h {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => {
                     let side = face.contains_uv(uv);

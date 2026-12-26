@@ -41,16 +41,34 @@ pub struct Turns<'a> {
     v: Axis,
 }
 
+/// A double of the box asked, and the place at home it stands for.
+#[derive(Debug, Clone, Copy)]
+struct Double {
+    at: f64,
+    home: f64,
+}
+
 /// One turn's copy of a place read at home ([`Axis::places`]).
 #[derive(Debug, Clone, Copy)]
 struct Place {
-    /// Where it is in the box asked.
-    at: f64,
-    /// `at` at home: the place read, or where it has to move to be in the box.
-    home: f64,
-    /// Whether the copy itself is past an end of the box, by less than [`slack`]: `at` is that
-    /// end.
-    moved: bool,
+    /// Whether the box holds the copy, told exactly; else it is past an end by less than
+    /// [`slack`].
+    held: bool,
+    /// The doubles of the box that may stand for it, the nearest first: those about a copy the
+    /// box holds, the end for one past it.
+    doubles: [Option<Double>; 3],
+}
+
+impl Place {
+    fn doubles(&self) -> impl Iterator<Item = Double> {
+        self.doubles.into_iter().flatten()
+    }
+
+    /// `at`, the place read, or the end where the copy is past it.
+    fn told(&self, at: f64) -> f64 {
+        let end = self.doubles().next().filter(|_| !self.held);
+        end.map_or(at, |d| d.home)
+    }
 }
 
 impl<'a> Turns<'a> {
@@ -106,52 +124,70 @@ impl<'a> Turns<'a> {
     /// first of equals: a caller that trims the box ranks a place on the face above one off it.
     /// An overlap has no uv and is kept as it is, though the box may hold less of it.
     ///
-    /// Whether the box holds a copy is told exactly. One past an end by no more than the
-    /// rounding is on that end only where the surface moves by no more than `res` from the one
-    /// to the other, `res` being the resolution of the search and so how well it knows the
-    /// place; else it is outside, and the hit is left out where it has no other copy.
-    #[must_use]
+    /// Whether the box holds a copy is told exactly, and a hit is given only at a double whose own
+    /// place is within `res` of the hit's on the surface, `res` being the resolution of the
+    /// search and so how well it knows the place. A copy past an end by no more than the rounding
+    /// is on that end where the end is that near, else outside: the hit is left out where it has
+    /// no other copy.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Undecided`] for a hit the box holds where no double is that near: so far
+    /// from home the doubles stand farther apart on the surface than `res`.
     pub fn hits(
         &self,
         found: Vec<CurveSurfaceHit>,
         res: Resolution,
         rank: impl Fn(Point2) -> u8,
-    ) -> Vec<CurveSurfaceHit> {
+    ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
         if self.u.turned.is_none() && self.v.turned.is_none() {
-            return found;
+            return Ok(found);
         }
-        found
-            .into_iter()
-            .filter_map(|hit| {
-                let CurveSurfaceHit::Point {
-                    t,
-                    uv,
-                    point,
-                    contact,
-                } = hit
-                else {
-                    return Some(hit);
-                };
-                let at_home = |u: f64, v: f64| self.surface.point(Point2::new(u, v));
-                let (_, uv) = self
-                    .u
-                    .places(uv.x)
-                    .flat_map(|u| self.v.places(uv.y).map(move |v| (u, v)))
-                    .filter(|(u, v)| {
-                        !(u.moved || v.moved)
-                            || (at_home(u.home, v.home) - at_home(uv.x, uv.y)).length()
-                                <= res.zone().mm()
-                    })
-                    .map(|(u, v)| (u.moved || v.moved, Point2::new(u.at, v.at)))
-                    .min_by_key(|&(moved, at)| (core::cmp::Reverse(rank(at)), moved))?;
-                Some(CurveSurfaceHit::Point {
-                    t,
-                    uv,
-                    point,
-                    contact,
-                })
-            })
-            .collect()
+        let mut out = Vec::with_capacity(found.len());
+        for hit in found {
+            let CurveSurfaceHit::Point {
+                t,
+                uv,
+                point,
+                contact,
+            } = hit
+            else {
+                out.push(hit);
+                continue;
+            };
+            let near = |u: f64, v: f64| {
+                (u == uv.x && v == uv.y)
+                    || (self.surface.point(Point2::new(u, v)) - self.surface.point(uv)).length()
+                        <= res.zone().mm()
+            };
+            let mut best = None;
+            for u in self.u.places(uv.x) {
+                for v in self.v.places(uv.y) {
+                    let stands = u
+                        .doubles()
+                        .flat_map(|a| v.doubles().map(move |b| (a, b)))
+                        .find(|(a, b)| near(a.home, b.home));
+                    let Some((a, b)) = stands else {
+                        if near(u.told(uv.x), v.told(uv.y)) {
+                            return Err(SurfaceError::Undecided { t });
+                        }
+                        continue;
+                    };
+                    let to = Point2::new(a.at, b.at);
+                    let key = (core::cmp::Reverse(rank(to)), !(u.held && v.held));
+                    if best.is_none_or(|(k, _)| key < k) {
+                        best = Some((key, to));
+                    }
+                }
+            }
+            out.extend(best.map(|(_, uv)| CurveSurfaceHit::Point {
+                t,
+                uv,
+                point,
+                contact,
+            }));
+        }
+        Ok(out)
     }
 }
 
@@ -200,6 +236,11 @@ fn slack(x: Extent1d, period: f64) -> f64 {
     16.0 * f64::EPSILON * (period + x.min().abs() + x.max().abs())
 }
 
+/// The double nearest `x`, or one beside it.
+fn nearest(x: &Expansion) -> f64 {
+    x.exact_double().unwrap_or_else(|| x.enclosure().mid())
+}
+
 impl Axis {
     /// The copies of the place `at` read at home that the box asked holds, and those past an end
     /// of it by no more than [`slack`], each told by the exact value of `at` and its periods.
@@ -220,34 +261,34 @@ impl Axis {
             .map(move |k| {
                 let Some((x, period)) = turned else {
                     return Place {
-                        at,
-                        home: at,
-                        moved: false,
+                        held: true,
+                        doubles: [Some(Double { at, home: at }), None, None],
                     };
                 };
-                let copy = Expansion::of(k)
-                    .mul(&Expansion::of(period))
-                    .add(&Expansion::of(at));
-                let below = Expansion::of(x.min()).sub(&copy);
-                let above = copy.sub(&Expansion::of(x.max()));
-                if below.sign() > 0 {
-                    Place {
-                        at: x.min(),
-                        home: at + below.enclosure().hi,
-                        moved: true,
-                    }
-                } else if above.sign() > 0 {
-                    Place {
-                        at: x.max(),
-                        home: at - above.enclosure().hi,
-                        moved: true,
-                    }
-                } else {
-                    Place {
-                        at: (at + k * period).clamp(x.min(), x.max()),
-                        home: at,
-                        moved: false,
-                    }
+                let turns = Expansion::of(k).mul(&Expansion::of(period));
+                let copy = turns.add(&Expansion::of(at));
+                let double = |to: f64| Double {
+                    at: to,
+                    home: nearest(&Expansion::of(to).sub(&turns)),
+                };
+                let past = |end: f64| Place {
+                    held: false,
+                    doubles: [Some(double(end)), None, None],
+                };
+                if copy.sub(&Expansion::of(x.min())).sign() < 0 {
+                    return past(x.min());
+                }
+                if copy.sub(&Expansion::of(x.max())).sign() > 0 {
+                    return past(x.max());
+                }
+                let to = nearest(&copy);
+                let mut doubles = [to, to.next_down(), to.next_up()]
+                    .map(|to| (x.min()..=x.max()).contains(&to).then(|| double(to)));
+                let off = |d: &Option<Double>| d.map_or(f64::INFINITY, |d| (d.home - at).abs());
+                doubles.sort_by(|a, b| off(a).total_cmp(&off(b)));
+                Place {
+                    held: true,
+                    doubles,
                 }
             })
     }
@@ -257,7 +298,9 @@ impl Axis {
         let Some((_, period)) = self.turned else {
             return at;
         };
-        let home = at - ((at - self.home.min()) / period).floor() * period;
+        let k = ((at - self.home.min()) / period).floor();
+        let turns = Expansion::of(k).mul(&Expansion::of(period));
+        let home = nearest(&Expansion::of(at).sub(&turns));
         home.clamp(self.home.min(), self.home.max())
     }
 }
@@ -284,17 +327,27 @@ mod tests {
         )
     }
 
-    /// The places of the box that are copies of `home` themselves, none moved to an end.
+    /// Where the copies of `home` the box holds are given.
     fn held(a: Axis, home: f64) -> Vec<f64> {
-        a.places(home).filter(|p| !p.moved).map(|p| p.at).collect()
+        a.places(home)
+            .filter(|p| p.held)
+            .filter_map(|p| p.doubles().next())
+            .map(|d| d.at)
+            .collect()
     }
 
-    /// The wall of a 2.5 mm square, 1 high, its outline of period 1 from the corner at the
+    /// The wall of a square of `side`, 1 high, its outline of period 1 from the corner at the
     /// origin, a quarter a side; `back` runs the outline the other way round, `across` takes it for v.
-    fn square([back, across]: [bool; 2]) -> Surface {
+    fn square(side: f64, [back, across]: [bool; 2]) -> Surface {
         let round = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
         let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let mut ring = [[0.0, 0.0], [2.5, 0.0], [2.5, 2.5], [0.0, 2.5], [0.0, 0.0]];
+        let mut ring = [
+            [0.0, 0.0],
+            [side, 0.0],
+            [side, side],
+            [0.0, side],
+            [0.0, 0.0],
+        ];
         if back {
             ring.reverse();
         }
@@ -321,56 +374,93 @@ mod tests {
     /// place, on the end exactly too; past the end it is none, though by less than the slack:
     /// it was given on the end, 7.6e-5 mm from its point. Past it by under the resolution, it is on
     /// the end. Both ends, and the period along u and v.
+    ///
+    /// Review 1314N: a side of 256 mm, where half the step between doubles is 1.2e-4 mm of wall. A
+    /// hit strictly within the box and between two doubles has no place to be given at: it is
+    /// undecided, not given 1.2e-4 mm off and not left out. One on a double is given there.
     #[test]
-    fn a_hit_past_an_end_of_the_box_is_not_put_on_it() {
+    fn a_hit_is_given_at_its_own_place_or_not_at_all() {
         let (high, d) = (2_147_483_648.0, 7.629_394_531_25e-6);
-        for across in [false, true] {
-            for back in [false, true] {
-                let s = square([back, across]);
-                let (lo, hi) = if back {
-                    (high - 0.5, high + d)
-                } else {
-                    (high - d, high + 0.5)
-                };
-                let asked = if across {
-                    Extent2d::from_bounds(0.0, lo, 1.0, hi)
-                } else {
-                    Extent2d::from_bounds(lo, 0.0, hi, 1.0)
-                }
-                .unwrap();
+        let cases = [
+            (2.5, 5.0, Some(1)),
+            (2.5, 10.0, Some(1)),
+            (2.5, 10.5, Some(1)),
+            (2.5, 12.0, Some(0)),
+            (2.5, 20.0, Some(0)),
+            (256.0, 960.0, Some(1)),
+            (256.0, 1008.0, None),
+        ];
+        for turned in [[false, false], [false, true], [true, false], [true, true]] {
+            let [back, across] = turned;
+            let (lo, hi) = if back {
+                (high - 0.5, high + d)
+            } else {
+                (high - d, high + 0.5)
+            };
+            let asked = if across {
+                Extent2d::from_bounds(0.0, lo, 1.0, hi)
+            } else {
+                Extent2d::from_bounds(lo, 0.0, hi, 1.0)
+            }
+            .unwrap();
+            for (side, y, held) in cases {
+                let what = format!("back {back}, across {across}, side {side}, {y} d");
+                let s = square(side, turned);
                 let turns = Turns::of(&s, &asked).unwrap();
-                for (y, held) in [
-                    (5.0, true),
-                    (10.0, true),
-                    (10.5, true),
-                    (12.0, false),
-                    (20.0, false),
-                ] {
-                    let what = format!("across {across}, back {back}, {y} d");
-                    let from = Point3::new(0.0, y * d, 0.5);
-                    let found = intersect_curve(
-                        &Curve::Line(Line::new(from, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
-                        &Extent1d::new(-1.0, 1.0).unwrap(),
-                        &s,
-                        turns.window(),
-                        Resolution::DEFAULT,
-                        &mut Budget::unlimited(),
-                        &Stop::new(),
-                    )
-                    .unwrap();
-                    assert_eq!(found.len(), 1, "{what}: {found:?}");
-                    let hits = turns.hits(found, Resolution::DEFAULT, |_| 0);
-                    assert_eq!(hits.len(), usize::from(held), "{what}: {hits:?}");
-                    for h in hits {
-                        let CurveSurfaceHit::Point { uv, point, .. } = h else {
-                            panic!("{what}: {h:?}");
-                        };
-                        let off = (s.point(turns.home(uv)) - point).length();
-                        assert!(off <= 1e-5, "{what}: {off:e} from its point");
-                    }
+                let from = Point3::new(0.0, y * d, 0.5);
+                let found = intersect_curve(
+                    &Curve::Line(Line::new(from, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+                    &Extent1d::new(-1.0, 1.0).unwrap(),
+                    &s,
+                    turns.window(),
+                    Resolution::DEFAULT,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(found.len(), 1, "{what}: {found:?}");
+                let hits = turns.hits(found, Resolution::DEFAULT, |_| 0);
+                let Some(held) = held else {
+                    assert!(
+                        matches!(hits, Err(SurfaceError::Undecided { .. })),
+                        "{what}: {hits:?}"
+                    );
+                    continue;
+                };
+                let hits = hits.unwrap();
+                assert_eq!(hits.len(), held, "{what}: {hits:?}");
+                for h in hits {
+                    let CurveSurfaceHit::Point { uv, point, .. } = h else {
+                        panic!("{what}: {h:?}");
+                    };
+                    let off = (s.point(turns.home(uv)) - point).length();
+                    assert!(off <= 1e-5, "{what}: {off:e} from its point");
                 }
             }
         }
+    }
+
+    /// A period that is no short binary number, some 1e9 turns out: the sum of a place and its
+    /// turns, rounded twice, is not always the nearest double, and the nearest is what is given.
+    #[test]
+    fn the_nearest_double_stands_for_a_copy() {
+        let (turn, turns) = (core::f64::consts::TAU, 1_000_000_007.0);
+        let lo = turns * turn - 1.0;
+        let a = axis(
+            ParamDomain::periodic(turn, 0.0).unwrap(),
+            Extent1d::new(lo, lo + 3.0).unwrap(),
+        )
+        .unwrap();
+        let mut beside = 0;
+        for k in 1..100 {
+            let home = f64::from(k) * 0.019;
+            let place = a.places(home).find(|p| p.held).unwrap();
+            let first = place.doubles().next().unwrap();
+            // half a step of the doubles about 6e9, and what telling it rounds by
+            assert!((first.home - home).abs() <= 0.501 * (first.at.next_up() - first.at));
+            beside += usize::from(first.at != home + turns * turn);
+        }
+        assert!(beside > 0);
     }
 
     /// Every place of a box that runs across the seam is read, by however little it does: its
@@ -410,7 +500,8 @@ mod tests {
                 let off = (x - home).rem_euclid(1.0);
                 assert!(off.min(1.0 - off) <= s, "{lo} {hi}: {x} at {home}");
                 assert!(
-                    a.places(home).any(|p| (p.at - x).abs() <= s),
+                    a.places(home)
+                        .any(|p| p.doubles().any(|d| (d.at - x).abs() <= s)),
                     "{lo} {hi}: {x}"
                 );
             }
@@ -429,7 +520,7 @@ mod tests {
         let u = at(-2.0 * half, 1.0).unwrap();
         assert_eq!(held(u, 1.0 - half), [-half, 1.0 - half]);
         let v = at(0.0, 1.0).unwrap();
-        let s = square([false; 2]);
+        let s = square(2.5, [false; 2]);
         let turns = Turns {
             surface: &s,
             window: Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
@@ -443,9 +534,11 @@ mod tests {
             contact: Contact::Crossing,
         };
         for low in [true, false] {
-            let hits = turns.hits(vec![hit], Resolution::DEFAULT, |uv| {
-                u8::from((uv.x < 0.0) == low)
-            });
+            let hits = turns
+                .hits(vec![hit], Resolution::DEFAULT, |uv| {
+                    u8::from((uv.x < 0.0) == low)
+                })
+                .unwrap();
             let [CurveSurfaceHit::Point { uv, .. }] = hits.as_slice() else {
                 panic!("{hits:?}");
             };

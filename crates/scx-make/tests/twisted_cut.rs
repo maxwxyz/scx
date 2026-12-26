@@ -263,6 +263,7 @@ fn a_line_meets_a_twisted_wall_on_both_sides_of_its_seam() {
             .unwrap();
             let mut ts: Vec<f64> = turns
                 .hits(found, body.resolution(), |_| 0)
+                .unwrap()
                 .into_iter()
                 .filter_map(|h| match h {
                     CurveSurfaceHit::Point { t, uv, .. } => {

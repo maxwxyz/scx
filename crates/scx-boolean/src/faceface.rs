@@ -14447,6 +14447,7 @@ fn surface_crossings(
         .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
     Ok(turns
         .hits(hits, res, |_| 0)
+        .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?
         .into_iter()
         .filter_map(|h| match h {
             scx_surface::CurveSurfaceHit::Point {
