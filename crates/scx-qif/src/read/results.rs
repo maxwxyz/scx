@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::ReadOptions;
 use super::error::{Malformed, ReadError};
 use super::tree::{At, Tree, Work, Wrong, id};
-use super::units::{Units, scaled};
+use super::units::{Factor, Units, scaled};
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
 
@@ -87,6 +87,13 @@ pub struct Measurement {
     /// What it measures; every number of it is in mm or radians. In a document in mm or radians
     /// it is the double nearest to the number written; from another unit it is within 4 / 2^53
     /// of the converted number, as a part of it.
+    ///
+    /// A unit with a usual name, such as `mm`, `inch` or `degree`, is the unit of that name, and
+    /// its factor only has to agree: to half of one in the last digit written, or as the double
+    /// beside the right one. So a `degree` is one also with the schemas' own 0.017453293, which
+    /// no decimal is exactly. A factor that says another unit than the name, as 0.0010005 does
+    /// for `mm` or a survey foot's for `ft`, is [`Unreadable::Unit`]. Under any other name the
+    /// factor holds as it is written.
     pub quantity: Quantity,
     /// The verdict.
     pub status: Status,
@@ -724,7 +731,7 @@ impl<'t, 'a> Reader<'t, 'a> {
         m: At<'t, 'a>,
         name: &'static str,
         quantity: Quantity,
-    ) -> Result<Option<(f64, f64, At<'t, 'a>)>, Unreadable> {
+    ) -> Result<Option<(f64, Factor, At<'t, 'a>)>, Unreadable> {
         let Some(v) = once(m, name)? else {
             return Ok(None);
         };

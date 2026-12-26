@@ -37,6 +37,10 @@ pub struct ReadOptions {
 }
 
 /// What a document may ask for, all of it together. The defaults are this module's constants.
+///
+/// These are counts, not memory: a document at the defaults, which allow for the largest real
+/// ones, can take several GiB. For a file from an untrusted source set them lower, `bytes` first,
+/// to what the program expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {

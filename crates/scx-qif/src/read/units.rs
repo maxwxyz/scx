@@ -7,11 +7,15 @@
 //!
 //! A unit is a name and a conversion to the SI unit, which the schema lets a document leave out.
 //! Published samples do so, of QIF 3 for `degree` and of QIF 2 also for `mm` and `inch`: such a
-//! unit is what its name says, not the SI unit. Where the name is not one of [`LENGTHS`] or [`ANGLES`], or says another unit than
-//! the conversion does, the document does not say how large the unit is, and a value in it is
-//! not read.
+//! unit is what its name says, not the SI unit.
+//!
+//! A name of [`LENGTHS`] or [`ANGLES`] with a conversion is that unit too, exactly, if the factor
+//! is the name's as somebody may have written it ([`agrees`]): rounded to the digits it has, or
+//! the double beside it. So 0.017453293 is a degree and 0.0010005 no millimetre. Where the two
+//! disagree, or an unusual name has no conversion, the document does not say how large the unit
+//! is, and a value in it is not read. An unusual name with a conversion is what the conversion
+//! says and nothing else, however near that comes to a unit with a name.
 
-use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
 use super::error::Malformed;
@@ -26,8 +30,8 @@ pub enum Quantity {
     Angle,
 }
 
-/// The names of lengths and what one of each is in mm. Case does not count.
-const LENGTHS: [(&[&str], f64); 9] = [
+/// The names of lengths and what one of each is in metres. Case does not count.
+const LENGTHS: [(&[&str], &str); 9] = [
     (
         &[
             "mm",
@@ -36,10 +40,10 @@ const LENGTHS: [(&[&str], f64); 9] = [
             "millimetre",
             "millimetres",
         ],
-        1.0,
+        "0.001",
     ),
-    (&["in", "inch", "inches"], 25.4),
-    (&["m", "meter", "meters", "metre", "metres"], 1000.0),
+    (&["in", "inch", "inches"], "0.0254"),
+    (&["m", "meter", "meters", "metre", "metres"], "1"),
     (
         &[
             "cm",
@@ -48,7 +52,7 @@ const LENGTHS: [(&[&str], f64); 9] = [
             "centimetre",
             "centimetres",
         ],
-        10.0,
+        "0.01",
     ),
     (
         &[
@@ -60,26 +64,55 @@ const LENGTHS: [(&[&str], f64); 9] = [
             "micrometer",
             "micrometre",
         ],
-        0.001,
+        "0.000001",
     ),
-    (&["km", "kilometer", "kilometre"], 1e6),
-    (&["ft", "foot", "feet"], 304.8),
-    (&["mi", "mile", "miles"], 1_609_344.0),
-    (&["mil", "mils", "thou"], 0.0254),
+    (&["km", "kilometer", "kilometre"], "1000"),
+    (&["ft", "foot", "feet"], "0.3048"),
+    (&["mi", "mile", "miles"], "1609.344"),
+    (&["mil", "mils", "thou"], "0.0000254"),
 ];
 
-/// The names of angles and what one of each is in radians.
-const ANGLES: [(&[&str], f64); 3] = [
-    (&["rad", "radian", "radians"], 1.0),
-    (&["deg", "degree", "degrees"], DEGREE),
-    (&["revolution", "revolutions"], 2.0 * PI),
+/// The names of angles and what one of each is in radians: what no decimal is, to more digits
+/// than a double has.
+const ANGLES: [(&[&str], &str); 3] = [
+    (&["rad", "radian", "radians"], "1"),
+    (
+        &["deg", "degree", "degrees"],
+        "0.01745329251994329576923690768488612713",
+    ),
+    (
+        &["revolution", "revolutions"],
+        "6.283185307179586476925286766559005768",
+    ),
 ];
 
-const DEGREE: f64 = PI / 180.0;
+/// What takes a number to mm or radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Factor {
+    by: f64,
+    /// Whether the unit is mm or the radian itself. A factor that only rounds to 1 is not.
+    same: bool,
+}
 
-/// How far a conversion may be from the unit its name says, as a part of it. Between two units
-/// of the tables lies far more, and a rounded factor or a survey foot is well within.
-const ANOTHER: f64 = 1e-3;
+impl Factor {
+    /// A factor the caller gives, which is what it is.
+    fn given(by: f64) -> Self {
+        Self {
+            by,
+            same: by.to_bits() == 1.0f64.to_bits(),
+        }
+    }
+
+    /// The factor of a unit that is the decimal `si` times the SI one.
+    fn of(si: &str, quantity: Quantity) -> Option<Self> {
+        let (by, own) = match quantity {
+            Quantity::Length => (thousandfold(si)?, "0.001"),
+            Quantity::Angle => (number(si)?, "1"),
+        };
+        let same = by.to_bits() == 1.0f64.to_bits() && equal(si, own);
+        (by > 0.0 && by.is_normal()).then_some(Self { by, same })
+    }
+}
 
 /// The factors that take a document's values to mm and radians.
 #[derive(Debug, Default)]
@@ -93,7 +126,7 @@ pub(crate) struct Units {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Size {
     /// The factor to mm or radians.
-    Of(f64),
+    Of(Factor),
     /// The document does not say, or says two.
     Unsaid,
 }
@@ -156,7 +189,7 @@ impl Units {
 
     /// The factor for a PMI value of `quantity` that names the unit `name`, or none; `None`
     /// where the document does not state it.
-    pub fn pmi(&self, quantity: Quantity, name: Option<&str>) -> Option<f64> {
+    pub fn pmi(&self, quantity: Quantity, name: Option<&str>) -> Option<Factor> {
         let (table, assumed) = match quantity {
             Quantity::Length => (&self.lengths, self.assumed.map(|a| a.len)),
             Quantity::Angle => (&self.angles, self.assumed.map(|a| a.ang)),
@@ -168,7 +201,7 @@ impl Units {
         match stated {
             Some(Size::Of(factor)) => Some(factor),
             Some(Size::Unsaid) => None,
-            None => assumed,
+            None => assumed.map(Factor::given),
         }
     }
 }
@@ -177,7 +210,7 @@ impl Units {
 fn unit<'t>(u: At<'t, '_>, quantity: Quantity) -> Result<(&'t str, Size), Wrong> {
     let wrong = || u.wrong(Malformed::Unit);
     let name = u.only("UnitName")?.map_or("", At::text);
-    let (si, table): (_, &[(&[&str], f64)]) = match quantity {
+    let (si, table): (_, &[(&[&str], &str)]) = match quantity {
         Quantity::Length => ("meter", &LENGTHS),
         Quantity::Angle => ("radian", &ANGLES),
     };
@@ -193,30 +226,78 @@ fn unit<'t>(u: At<'t, '_>, quantity: Quantity) -> Result<(&'t str, Size), Wrong>
         .find(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
         .map(|u| u.1);
     let Some(c) = u.only("UnitConversion")? else {
-        return Ok((name, known.map_or(Size::Unsaid, Size::Of)));
+        let size = known.and_then(|k| Factor::of(k, quantity));
+        return Ok((name, size.map_or(Size::Unsaid, Size::Of)));
     };
     // A length or angle of nothing is nothing in every unit.
     if c.only("Offset")?
-        .is_some_and(|o| number(o.text()) != Some(0.0))
+        .is_some_and(|o| number(o.text()).is_none() || !is_zero(o.text()))
     {
         return Err(wrong());
     }
     let stated = c.only("Factor")?.ok_or_else(wrong)?.text();
-    let stated = match quantity {
-        Quantity::Length => thousandfold(stated),
-        Quantity::Angle => number(stated),
-    }
-    .filter(|f| *f > 0.0 && f.is_normal())
-    .ok_or_else(wrong)?;
-    let near = |f: f64, part: f64| (stated - f).abs() <= part * f;
-    let factor = match (quantity, known) {
-        (_, Some(k)) if !near(k, ANOTHER) => Size::Unsaid,
-        // No decimal is a degree's factor: the name says which number a rounded one means.
-        (Quantity::Angle, Some(k)) => Size::Of(k),
-        (Quantity::Angle, None) if near(DEGREE, 1e-9) => Size::Of(DEGREE),
-        _ => Size::Of(stated),
+    let own = Factor::of(stated, quantity).ok_or_else(wrong)?;
+    let size = match known {
+        None => Size::Of(own),
+        Some(k) if agrees(stated, k) => Factor::of(k, quantity).map_or(Size::Unsaid, Size::Of),
+        Some(_) => Size::Unsaid,
     };
-    Ok((name, factor))
+    Ok((name, size))
+}
+
+/// Whether the factor `written` may be `truth`, written down: `truth` to the last digit that
+/// `written` has, by at most half of one there, or one of the two doubles beside that nearest to
+/// `truth`. Published samples need the second for `km` and `mi`, whose 1000.0000000000001 and
+/// 1609.3439999999998 are doubles somebody computed.
+fn agrees(written: &str, truth: &str) -> bool {
+    let beside = match (number(written), number(truth)) {
+        (Some(w), Some(t)) => [t, t.next_up(), t.next_down()].contains(&w),
+        _ => false,
+    };
+    beside || rounds_to(written, truth).unwrap_or(false)
+}
+
+/// Whether `truth` is `written` to the last digit of that; `None` for more digits than are
+/// compared, which are more than a double has.
+fn rounds_to(written: &str, truth: &str) -> Option<bool> {
+    let ((w, last), (t, end)) = (decimal(written)?, decimal(truth)?);
+    let (w, t) = (w.parse::<i128>().ok()?, t.parse::<i128>().ok()?);
+    let ten = |n: i64| 10i128.checked_pow(u32::try_from(n).ok()?);
+    Some(if last >= end {
+        let one = ten(last.checked_sub(end)?)?;
+        w.checked_mul(one)?.checked_sub(t)?.abs().checked_mul(2)? <= one
+    } else {
+        w == t.checked_mul(ten(end.checked_sub(last)?)?)?
+    })
+}
+
+/// Whether two decimals above 0 are the same number, whatever a double makes of them.
+fn equal(a: &str, b: &str) -> bool {
+    let plain = |text| {
+        let (digits, last) = decimal(text)?;
+        let short = digits.trim_end_matches('0');
+        let cut = i64::try_from(digits.len() - short.len()).ok()?;
+        Some((short.to_owned(), last.checked_add(cut)?))
+    };
+    plain(a).is_some_and(|a| Some(a) == plain(b))
+}
+
+/// The digits of a number that is not below 0, from the first that is not 0, and the power of
+/// ten of the last.
+fn decimal(text: &str) -> Option<(String, i64)> {
+    let (digits, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    let all = format!("{whole}{part}");
+    let last = power.parse::<i64>().ok()?;
+    let last = last.checked_sub(i64::try_from(part.len()).ok()?)?;
+    Some((all.trim_start_matches('0').to_owned(), last))
+}
+
+/// Whether the number `text` writes is 0 itself, not one that a double rounds to 0.
+fn is_zero(text: &str) -> bool {
+    let digits = text.split(['e', 'E']).next().unwrap_or(text);
+    !digits.bytes().any(|c| matches!(c, b'1'..=b'9'))
 }
 
 /// The double nearest to a thousand times the number `text` writes, which a product of two
@@ -231,27 +312,26 @@ fn thousandfold(text: &str) -> Option<f64> {
 /// What the number `text` writes is in mm or radians, `factor` of them to its unit; `None` for
 /// what is no finite number and for one that is not 0 but would be.
 ///
-/// Where `factor` is 1 it is the double nearest to the number written. Elsewhere it is within
-/// 4 / 2^53 of the exact product, as a part of it: the reading of the number, the factor (a
-/// degree's is a quotient of two doubles) and the product are each rounded.
-pub(crate) fn scaled(text: &str, factor: f64) -> Option<f64> {
+/// In mm and radians themselves it is the double nearest to the number written. Elsewhere it is
+/// within 4 / 2^53 of the exact product, as a part of it: the number, the factor and the product
+/// are each rounded once.
+pub(crate) fn scaled(text: &str, factor: Factor) -> Option<f64> {
     let read = number(text)?;
-    let out = read * factor;
-    let digits = text.split(['e', 'E']).next().unwrap_or(text);
-    if !digits.bytes().any(|c| matches!(c, b'1'..=b'9')) {
-        return Some(out).filter(|x| x.is_finite());
-    }
+    let out = read * factor.by;
     // Below the normal numbers a rounding has no bound as a part of the number.
-    let kept = if factor.to_bits() == 1.0f64.to_bits() {
-        out != 0.0
-    } else {
-        read.is_normal() && out.is_normal()
-    };
+    let kept = is_zero(text)
+        || if factor.same {
+            out != 0.0
+        } else {
+            read.is_normal() && out.is_normal()
+        };
     kept.then_some(out).filter(|x| x.is_finite())
 }
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
     use super::*;
 
     #[test]
@@ -268,11 +348,72 @@ mod tests {
         }
     }
 
+    /// A name's own factor as somebody may have written it, and one that is another.
+    #[test]
+    fn a_factor_agrees_to_the_digits_it_has() {
+        let (degree, turn) = (ANGLES[1].1, ANGLES[2].1);
+        for (written, truth) in [
+            ("0.001", "0.001"),
+            ("1E-3", "0.001"),
+            ("0.00100000000000000000000000000000000000000000000", "0.001"),
+            ("0.017453293", degree),
+            ("0.01745", degree),
+            ("0.017453292519943", degree),
+            ("6.283185307179586", turn),
+            // Of the published samples.
+            ("1000.0000000000001", "1000"),
+            ("1000.000000000000114", "1000"),
+            ("1609.3439999999998", "1609.344"),
+            ("1609.343999999999824", "1609.344"),
+        ] {
+            assert!(agrees(written, truth), "{written} {truth}");
+        }
+        for (written, truth) in [
+            ("0.0010005", "0.001"),
+            ("0.00100001", "0.001"),
+            ("1", "0.001"),
+            ("0.001", "0.0000254"),
+            ("0.01745330", degree),
+            ("0.017453292", degree),
+            ("0.304800609601", "0.3048"),
+            ("1.609344", "1609.344"),
+            ("1e999999999999999999999", "0.001"),
+        ] {
+            assert!(!agrees(written, truth), "{written} {truth}");
+        }
+    }
+
+    /// Only the unit itself is no conversion, not one whose factor a double rounds to 1.
+    #[test]
+    fn a_factor_that_rounds_to_one_is_a_conversion() {
+        let same = |si, quantity| Factor::of(si, quantity).map(|f| (f.by, f.same));
+        for si in ["0.001", "1e-3", "+0.00100", "10E-4"] {
+            assert_eq!(same(si, Quantity::Length), Some((1.0, true)), "{si}");
+        }
+        for si in ["0.0010000000000000001", "0.00099999999999999999"] {
+            assert_eq!(same(si, Quantity::Length), Some((1.0, false)), "{si}");
+        }
+        assert_eq!(same("1.0", Quantity::Angle), Some((1.0, true)));
+        assert_eq!(
+            same("1.00000000000000000001", Quantity::Angle),
+            Some((1.0, false))
+        );
+        // What the tables say comes to the doubles nearest to it.
+        assert_eq!(
+            same(ANGLES[1].1, Quantity::Angle),
+            Some((PI / 180.0, false))
+        );
+        assert_eq!(same(ANGLES[2].1, Quantity::Angle), Some((2.0 * PI, false)));
+    }
+
     /// What is not 0 does not become 0, and a 0 stays one.
     #[test]
     fn a_number_is_not_lost_to_zero() {
-        assert_eq!(scaled("-0.0e-999", 25.4), Some(0.0));
-        assert_eq!(scaled("5e-324", 1.0), Some(f64::from_bits(1)));
+        assert_eq!(scaled("-0.0e-999", Factor::given(25.4)), Some(0.0));
+        assert_eq!(
+            scaled("5e-324", Factor::given(1.0)),
+            Some(f64::from_bits(1))
+        );
         for (text, factor) in [
             ("1e-400", 1.0),
             ("0.00000001e-320", 1.0),
@@ -280,7 +421,7 @@ mod tests {
             ("1e-300", 1e-20),
             ("1e300", 1e20),
         ] {
-            assert_eq!(scaled(text, factor), None, "{text} {factor}");
+            assert_eq!(scaled(text, Factor::given(factor)), None, "{text} {factor}");
         }
     }
 }

@@ -1093,12 +1093,31 @@ fn a_unit_without_a_conversion_is_what_its_name_says() {
     // The name says millimetres, the factor metres.
     let torn = primary(&format!("<UnitName>mm</UnitName>{}", factor("1")));
     assert_eq!(read(&torn, eight), Err(Unreadable::Unit));
-    // A survey foot is a foot by its own factor.
-    let survey = primary(&format!(
-        "<UnitName>ft</UnitName>{}",
-        factor("0.304800609601")
-    ));
-    assert_eq!(read(&survey, "<Value>1</Value>"), Ok(304.800_609_601));
+    // Nor is this rounded: the digits written say another unit.
+    let near = primary(&format!("<UnitName>mm</UnitName>{}", factor("0.0010005")));
+    assert_eq!(read(&near, eight), Err(Unreadable::Unit));
+    let near = primary(&format!("{cubit}{}", factor("0.0010005")));
+    assert_eq!(read(&near, eight), Ok(8.004));
+    // A survey foot is no foot; under a name of its own it is what its factor says.
+    let survey = |name: &str| {
+        let name = format!("<UnitName>{name}</UnitName>");
+        let units = primary(&format!("{name}{}", factor("0.304800609601")));
+        read(&units, "<Value>1</Value>")
+    };
+    assert_eq!(survey("ft"), Err(Unreadable::Unit));
+    assert_eq!(survey("ftUS"), Ok(304.800_609_601));
+    // An offset is 0 only if it is written so.
+    let offset = |o: &str| {
+        let conversion = factor("0.0254").replace("</Unit", &format!("<Offset>{o}</Offset></Unit"));
+        let units = primary(&format!("<UnitName>inch</UnitName>{conversion}"));
+        let list = [measured("Diameter", 201, "PASS", &item(101), eight)];
+        let t = text(&units, STANDARD, &characteristics(), &all(&list));
+        results(t.as_bytes()).map(|r| one(&r)[0].value)
+    };
+    assert_eq!(offset("-0.00e5"), Ok(Some(203.2)));
+    for o in ["1e-400", "0.1", ""] {
+        assert_eq!(offset(o).unwrap_err().name(), "qif_unit", "{o}");
+    }
     // Without a unit the caller's holds.
     assert_eq!(read("", eight), Ok(56.0));
 
@@ -1139,6 +1158,59 @@ fn a_degree_with_a_rounded_factor_is_a_degree() {
         let r = results(t.as_bytes()).unwrap();
         assert_eq!(one(&r)[0].value, Some(PI), "{conversion}");
     }
+}
+
+/// An unknown name says nothing: its factor holds as written, near a degree or near mm.
+#[test]
+fn a_unit_with_an_unknown_name_is_only_its_factor() {
+    let units = |angle: &str, length: &str| {
+        format!(
+            "<PrimaryUnits><AngularUnit><UnitName>custom</UnitName><UnitConversion>\
+             <Factor>{angle}</Factor></UnitConversion></AngularUnit><LinearUnit>\
+             <UnitName>custom</UnitName><UnitConversion><Factor>{length}</Factor>\
+             </UnitConversion></LinearUnit></PrimaryUnits>"
+        )
+    };
+    let read = |angle: &str, length: &str, value: &str| {
+        let list = [
+            measured(
+                "AngleBetween",
+                204,
+                "PASS",
+                &item(104),
+                "<Value>180</Value>",
+            ),
+            measured(
+                "Diameter",
+                201,
+                "PASS",
+                &item(101),
+                &format!("<Value>{value}</Value>"),
+            ),
+        ];
+        let t = text(
+            &units(angle, length),
+            STANDARD,
+            &characteristics(),
+            &all(&list),
+        );
+        results(t.as_bytes()).unwrap()
+    };
+    let r = read("0.01745329253", "0.0010000000000000001", "2.5");
+    let exact = 3.141_592_655_4;
+    let v = one(&r)[0].value.unwrap();
+    assert!((v - exact).abs() <= exact * f64::EPSILON * 2.0, "{v}");
+    assert_eq!(one(&r)[1].value, Some(2.5));
+    // The factor is no mm, so the least numbers have no bound; in mm they are what is written.
+    let r = read("1", "0.0010000000000000001", "2.5e-324");
+    let number = Skipped::Measurement {
+        set: 900,
+        id: Some(201),
+        why: Unreadable::Number,
+    };
+    assert_eq!(r.skipped, [number]);
+    let r = read("1", "0.001", "2.5e-324");
+    assert_eq!(one(&r)[1].value, Some(f64::from_bits(1)));
 }
 
 /// In mm the number read is the double nearest to the one written; from inches it is within the
