@@ -27,7 +27,7 @@ fn structure(n: usize, links: &[(usize, usize)]) -> ProductStructure {
         name: String::new(),
         items: Vec::new(),
         context: None,
-        units: Context::default(),
+        units: Context::default().into(),
     };
     let link = |(&(rep_1, rep_2), entity)| Link {
         entity,
@@ -104,6 +104,7 @@ fn the_groups_and_searches_are_those_of_a_plain_search() {
             id: String::new(),
             description: String::new(),
             formation: None,
+            formation_description: String::new(),
             revision: String::new(),
             product: None,
             shapes: shapes.clone(),
