@@ -10,7 +10,7 @@
 )]
 
 use scx_boolean::{BooleanError, BooleanUnsupported};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::math::{Affine, Point3, Vec3};
 use scx_offset::{
@@ -18,7 +18,9 @@ use scx_offset::{
 };
 
 use scx_brep::Document;
+use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -501,6 +503,115 @@ fn a_part_held_by_its_lines_alone_keeps_the_refusal() {
         crate::sc_b11::sound("post", &got);
         let want = 32.2 * 26.2 * 8.2 - (14.8 * 14.8 - 4.2 * 4.2) * 3.5 - 3.8 * 3.8 * 2.8;
         assert!((vol(&got) - want).abs() < 1e-9 * want, "{}", vol(&got));
+    }
+}
+
+/// `b` with its edge `e` a spline of degree two that leaves the line between its ends by `bow` along -x.
+fn bowed(b: &Brep, e: EdgeId, bow: f64) -> Brep {
+    let mut d = b.clone().into_draft();
+    let EdgeShape::Curve { curve, interval } = &mut d.edge_mut(e).unwrap().shape else {
+        panic!("an edge without a curve");
+    };
+    let (a, z) = (interval.min(), interval.max());
+    let mut on = [a, 0.5 * (a + z), z].map(|t| curve.point(t));
+    // the curve goes half as far as its middle control
+    on[1].x -= 2.0 * bow;
+    let knots = KnotVector::new(2, vec![a, a, a, z, z, z]).unwrap();
+    let new = NurbsCurve::new(knots, on.map(|p| [p.x, p.y, p.z]).to_vec(), None).unwrap();
+    *curve = Curve::Nurbs(std::sync::Arc::new(new));
+    let made = d.finish_unoriented(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// What the full check finds in `b`, by name; nothing may be undecided.
+fn found(name: &str, b: &Brep) -> Vec<String> {
+    let f = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(f.undecided.is_empty(), "{name}: {:?}", f.undecided);
+    let kind = |f| {
+        format!("{f:?}")
+            .split([' ', '{'])
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    f.list.iter().map(kind).collect()
+}
+
+/// A hollow a zone and a half off the pocket's corner edge is clear of it, also where its own edge there is a
+/// spline whose hull leaves that open. Moved onto the line it is refused; another face still moves.
+#[test]
+fn a_gap_that_only_may_have_been_a_touch_excuses_none() {
+    for (gap, bow) in [
+        (1.5e-5, 0.0),
+        (1.5e-5, 4.5e-6),
+        (1.8e-5, 4.5e-6),
+        (2.1e-5, 4.5e-6),
+    ] {
+        let name = format!("{gap:e} off, bowed by {bow:e}");
+        let x = 7.0 - gap;
+        let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+        let up = body((block, &cuts));
+        let b = bowed(&up, edge_at(&up, [x, 4.0, 4.85]), bow);
+        assert!(found(&name, &b).is_empty(), "{name}");
+        meets(
+            &name,
+            moved(&b, &[at(&b, [x, 6.0, 4.8])], -gap),
+            &up,
+            [[7.0, 4.0, 7.0], [x, 4.0, 4.85]],
+        );
+        let wide = moved(&b, &[at(&b, [33.0, 20.0, 4.0])], 1.0);
+        let wide = wide.unwrap_or_else(|e| panic!("{name}, the block wider: {e:?}"));
+        assert!(found(&name, &wide).is_empty(), "{name}");
+        let want = left(([0.0; 3], [34.0, 27.0, 9.0]), &cuts, None);
+        assert!((vol(&wide) - want).abs() < 1e-3, "{name}: {}", vol(&wide));
+    }
+}
+
+/// A hollow that lies within the zone of the pocket's edge from the start (drawn twice the size and clear, then
+/// scaled down) is the input's own touch: other faces move, and its own floor, which leaves the touch where it was.
+/// Its top moved on makes the touch longer, and that is refused.
+#[test]
+fn a_touch_the_part_came_with_is_kept_and_not_made_longer() {
+    const GAP: f64 = 6e-6;
+    let half = Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), 0.5).unwrap();
+    let x = 7.0 - GAP;
+    let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+    let twice = |(lo, hi): Block| (lo.map(|x| 2.0 * x), hi.map(|x| 2.0 * x));
+    let big = body((twice(block), &cuts.map(twice)));
+    for bow in [0.0, 1.5e-6] {
+        let name = format!("bowed by {bow:e}");
+        let b = bowed(&big, edge_at(&big, [2.0 * x, 8.0, 9.7]), 2.0 * bow);
+        assert!(found(&name, &b).is_empty(), "{name}");
+        let b = with_cx(|cx| {
+            let mut d = b.edit();
+            d.transform(&half, cx.doc).unwrap();
+            d.finish(cx.doc).unwrap().0
+        });
+        let had = found(&name, &b);
+        assert!(had.iter().any(|f| f == "ShellsTouch"), "{name}: {had:?}");
+        let floor = ([4.0, 4.0, 4.5], [x, 8.0, 5.7]);
+        for (what, face, d, block, hollow) in [
+            (
+                "wider",
+                [33.0, 20.0, 4.0],
+                1.0,
+                ([0.0; 3], [34.0, 27.0, 9.0]),
+                cuts[0],
+            ),
+            ("floor", [5.5, 6.0, 4.0], 0.5, block, floor),
+        ] {
+            let name = format!("{name}, {what}");
+            let got = moved(&b, &[at(&b, face)], d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(found(&name, &got), had, "{name}");
+            let want = left(block, &[hollow, POCKET], None);
+            assert!((vol(&got) - want).abs() < 1e-3, "{name}: {}", vol(&got));
+        }
+        meets(
+            &format!("{name}, longer"),
+            moved(&b, &[at(&b, [5.5, 6.0, 5.7])], -0.7),
+            &b,
+            [[7.0, 4.0, 7.0], [x, 4.0, 4.85]],
+        );
     }
 }
 

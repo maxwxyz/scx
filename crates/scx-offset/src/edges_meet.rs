@@ -39,6 +39,12 @@ fn reach(s: &Straight, r: &Straight, zone: f64) -> f64 {
     zone_reach_3d(Length::from_mm(zone), s.size().max(r.size())).mm() + s.off + r.off
 }
 
+/// How far apart the lines of `s` and `r` may run where their curves are shown to touch: [`reach`]'s allowances
+/// taken from the zone, not added to it. Below nothing where the curves are not known well enough.
+fn sure(s: &Straight, r: &Straight, zone: f64) -> f64 {
+    2. * zone - reach(s, r, zone)
+}
+
 impl Straight {
     /// The largest coordinate of its ends.
     fn size(&self) -> f64 {
@@ -62,11 +68,17 @@ fn same_ends(s: &Straight, r: &Straight, reach: f64) -> bool {
     (near(a, p) && near(b, q)) || (near(a, q) && near(b, p))
 }
 
+/// The stretch `s` shares with `r`: from where to where along `s`, less than nothing where they share none.
+fn share(s: &Straight, r: &Straight) -> [f64; 2] {
+    let [a, b] = r.ends.map(|x| on(s, x).1);
+    let long = s.ends[0].distance(s.ends[1]);
+    [a.min(b).max(0.), a.max(b).min(long)]
+}
+
 /// Whether `s` and `r` run within `reach` of each other over more than a zone.
 fn together(s: &Straight, r: &Straight, zone: f64, reach: f64) -> bool {
     let [a, b] = r.ends.map(|x| on(s, x).1);
-    let long = s.ends[0].distance(s.ends[1]);
-    let (lo, hi) = (a.min(b).max(0.), a.max(b).min(long));
+    let [lo, hi] = share(s, r);
     if hi - lo <= zone {
         return false;
     }
@@ -121,11 +133,11 @@ pub(crate) const fn is(e: &OffsetError) -> bool {
 }
 
 /// Whether `b` holds its edges `s` and `r`, or a stretch they share, twice, as its check reads it. On two shells that
-/// share nothing: they have the same two ends or run along one another, within [`reach`]. On one shell: they have the
+/// share nothing: they have the same two ends or run along one another, within `far`. On one shell: they have the
 /// same two ends, or they run along one another and two of their ends are two vertices within `zone` of each other;
-/// the zone as it is, since what joins them there has a length the check decides exactly (a riser one zone tall stands).
-fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64) -> bool {
-    let far = reach(s, r, zone);
+/// the zone as it is, or `far` where that is less, since what joins them there has a length the check decides exactly
+/// (a riser one zone tall stands). With [`reach`] for `far` a pair that may touch is found, with [`sure`] one that does.
+fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64, far: f64) -> bool {
     if !same_ends(s, r, far) && !together(s, r, zone, far) {
         return false;
     }
@@ -137,6 +149,7 @@ fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64) -> bool {
         let both = |f: Face| [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).id());
         faces.flat_map(both).collect()
     };
+    let within = zone.min(far);
     let [p, q] = [e, f].map(|e| [e.start(), e.end()]);
     let of_r = shells(f);
     if !shells(e).iter().any(|x| of_r.contains(x)) {
@@ -144,12 +157,43 @@ fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64) -> bool {
     }
     let near = p
         .iter()
-        .any(|a| (q.iter()).any(|b| a.id() != b.id() && a.point().distance(b.point()) <= zone));
-    same_ends(s, r, zone) || (near && together(s, r, zone, zone))
+        .any(|a| (q.iter()).any(|b| a.id() != b.id() && a.point().distance(b.point()) <= within));
+    same_ends(s, r, within) || (near && together(s, r, zone, within))
+}
+
+/// Whether what `made` holds twice, its edges `now`, is what `body` held there, its edges `was`: neither edge has
+/// changed; or the two of `body` are shown to touch, and over the whole stretch the two of `made` share. Two that only
+/// may have touched there excuse nothing.
+fn was_there(
+    body: &Brep,
+    was: [&Straight; 2],
+    made: &Brep,
+    now: [&Straight; 2],
+    zone: f64,
+) -> bool {
+    let [[p, q], [s, r]] = [was, now];
+    if p.id == q.id || !held_twice(body, p, q, zone, reach(p, q, zone)) {
+        return false;
+    }
+    let same = |was: &Straight, now: &Straight| {
+        let [a, b] = [body.edge(was.id), made.edge(now.id)].map(|e| e.map(Edge::shape));
+        a.is_some() && a == b
+    };
+    if same(p, s) && same(q, r) {
+        return true;
+    }
+    if !held_twice(body, p, q, zone, sure(p, q, zone)) {
+        return false;
+    }
+    let [lo, hi] = share(p, q);
+    let [a, b] = s.ends;
+    let along = (b - a) * (1. / a.distance(b));
+    let new = share(s, r).map(|t| on(p, a + along * t).1);
+    new.iter().all(|&t| lo - zone <= t && t <= hi + zone)
 }
 
 /// That no two straight edges of the join `done` of `body` are [`held_twice`]. Two that `body`
-/// held twice are its own; two that only shared a stretch there are not. The work is charged to `budget` and added
+/// held twice are its own ([`was_there`]); two that only shared a stretch there are not. The work is charged to `budget` and added
 /// to the report.
 ///
 /// # Errors
@@ -172,7 +216,7 @@ pub(crate) fn apart<K>(
         .filter_map(|e| straight(made, e.id(), zone))
         .collect();
     let axes: [fn(Point3) -> f64; 3] = [|p| p.x, |p| p.y, |p| p.z];
-    let reach = |axis: fn(Point3) -> f64| {
+    let spread = |axis: fn(Point3) -> f64| {
         let on = edges.iter().flat_map(|s| s.ends).map(axis);
         let (lo, hi) = on.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
             (lo.min(x), hi.max(x))
@@ -180,7 +224,7 @@ pub(crate) fn apart<K>(
         hi - lo
     };
     let Some((_, axis)) =
-        (axes.map(|a| (reach(a), a)).into_iter()).max_by(|a, b| a.0.total_cmp(&b.0))
+        (axes.map(|a| (spread(a), a)).into_iter()).max_by(|a, b| a.0.total_cmp(&b.0))
     else {
         return Ok(done);
     };
@@ -213,9 +257,9 @@ pub(crate) fn apart<K>(
             asked += 1;
             let mut pair = [s.id, r.id];
             pair.sort_unstable();
-            if first.is_none_or(|f| pair < f) && held_twice(made, s, r, zone) {
-                let had = pair.map(|e| straight(body, from(e)?, zone));
-                if !matches!(&had, [Some(p), Some(q)] if p.id != q.id && held_twice(body, p, q, zone))
+            if first.is_none_or(|f| pair < f) && held_twice(made, s, r, zone, reach(s, r, zone)) {
+                let had = [s.id, r.id].map(|e| straight(body, from(e)?, zone));
+                if !matches!(&had, [Some(p), Some(q)] if was_there(body, [p, q], made, [s, r], zone))
                 {
                     first = Some(pair);
                 }
