@@ -760,6 +760,18 @@ pub enum InvalidValue {
     /// An item of an `ITEM_DEFINED_TRANSFORMATION`, where the representations that list it have
     /// different length units.
     ItemUnits,
+    /// A size of a solid given by its construction (a side, a height, a radius) that is not
+    /// above zero.
+    SolidSize,
+    /// A `RIGHT_CIRCULAR_CONE` with a negative radius, a semi angle outside [0, π/2), or both of
+    /// them zero.
+    SolidCone,
+    /// A `TORUS` whose major radius is not above its minor radius.
+    SolidTorus,
+    /// A `RIGHT_ANGULAR_WEDGE` whose `ltx` is negative or not below its `x`.
+    SolidWedge,
+    /// A solid's placement with a direction of no length, or a reference direction along its axis.
+    SolidPlacement,
 }
 
 impl InvalidValue {
@@ -792,6 +804,11 @@ impl InvalidValue {
             Self::ControlNet => "control_net",
             Self::ItemOrder => "item_order",
             Self::ItemUnits => "item_units",
+            Self::SolidSize => "solid_size",
+            Self::SolidCone => "solid_cone",
+            Self::SolidTorus => "solid_torus",
+            Self::SolidWedge => "solid_wedge",
+            Self::SolidPlacement => "solid_placement",
         }
     }
 }
@@ -828,6 +845,15 @@ impl fmt::Display for InvalidValue {
             Self::ControlNet => "a B-spline control net that is empty or ragged",
             Self::ItemOrder => "two items that no list says which representation has which of",
             Self::ItemUnits => "an item that representations of different length units list",
+            Self::SolidSize => "a size of a solid that is not above zero",
+            Self::SolidCone => {
+                "a cone with a negative radius, a semi angle outside [0, π/2), or both of them zero"
+            }
+            Self::SolidTorus => "a torus whose major radius is not above its minor radius",
+            Self::SolidWedge => "a wedge whose narrow end is negative or not below its x",
+            Self::SolidPlacement => {
+                "a solid's placement whose directions are too short or along one another"
+            }
         })
     }
 }
@@ -1037,6 +1063,11 @@ mod tests {
             EntityCause::Invalid(InvalidValue::ControlNet),
             EntityCause::Invalid(InvalidValue::ItemOrder),
             EntityCause::Invalid(InvalidValue::ItemUnits),
+            EntityCause::Invalid(InvalidValue::SolidSize),
+            EntityCause::Invalid(InvalidValue::SolidCone),
+            EntityCause::Invalid(InvalidValue::SolidTorus),
+            EntityCause::Invalid(InvalidValue::SolidWedge),
+            EntityCause::Invalid(InvalidValue::SolidPlacement),
         ];
         let errors: Vec<P21Error> = limits
             .into_iter()
