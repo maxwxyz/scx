@@ -2889,6 +2889,74 @@ mod tests {
         assert_eq!(run(&circle(5.0), 0.0, 1.0, &n).unwrap().segments(), 16);
     }
 
+    /// Ellipses of any flatness down to 1e-6, trimmed beside, across and away from their tips,
+    /// from many turns off as well: every segment holds the chord stated, the turn and the
+    /// lengths asked, and none is longer than a quarter turn.
+    #[test]
+    fn random_ellipse_trims_hold_what_was_asked() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut draw = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let ten = |x: f64| scx_num::fmath::powf(10.0, x);
+        let mut short = 0;
+        for i in 0..6000 {
+            let long = ten(draw() * 5.0 - 1.0);
+            let ratio = ten(-6.0 * draw());
+            let (x, y) = if i % 2 == 0 {
+                (long, long * ratio)
+            } else {
+                (long * ratio, long)
+            };
+            let sense = if draw() < 0.5 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let curve = Curve::Ellipse(
+                Ellipse::new(frame(), Length::from_mm(x), Length::from_mm(y), sense).unwrap(),
+            );
+            let width = 1.7 * ten(-7.0 * draw());
+            let tip = ((draw() * 12.0).floor() - 6.0) * HALF_PI;
+            let lo = tip - width * [0.0, 1.0, draw(), -draw()][i % 4];
+            let hi = lo + width;
+            let mut ask = need(ten(-4.0 * draw()), 1);
+            ask.angle = (draw() < 0.3).then(|| 0.05 + 1.4 * draw());
+            ask.edge_length = (draw() < 0.3).then(|| long * ten(-2.0 * draw()));
+            ask.face_len = long * ten(-2.0 * draw());
+            // A flat ellipse under a small angle asks for more than any trim here needs.
+            let Ok(s) = run(&curve, lo, hi, &ask) else {
+                continue;
+            };
+            if s.segments() > 2000 {
+                continue;
+            }
+            short += usize::from(hi - lo < HALF_PI && hi - lo > HALF_PI * ratio);
+            let slack = 1e-12 * long;
+            assert!(s.chord().mm() <= ask.chord, "{i}");
+            assert!(
+                sampled_gap(&curve, lo, hi, &s, 8) <= s.chord().mm() + slack,
+                "{i}"
+            );
+            let mut ts = vec![lo];
+            ts.extend_from_slice(s.params());
+            ts.push(hi);
+            let run = |t: f64| (x * sin(t), y * cos(t));
+            for w in ts.windows(2) {
+                let ((a, b), (c, d)) = (run(w[0]), run(w[1]));
+                let turn = atan2((a * d - b * c).abs(), a * c + b * d);
+                assert!(turn <= ask.angle.unwrap_or(HALF_PI) + 1e-7, "{i}: {turn}");
+                let length = curve.point(w[0]).distance(curve.point(w[1]));
+                let most = ask.edge_length.unwrap_or(f64::INFINITY).min(ask.face_len);
+                assert!(length <= most * (1.0 + 1e-9) + slack, "{i}: {length}");
+            }
+        }
+        assert!(short > 500, "{short}");
+    }
+
     #[test]
     fn a_short_ellipse_trim_uses_its_own_speed_and_turn() {
         // The tip of a long ellipse cut by a plane almost parallel to
