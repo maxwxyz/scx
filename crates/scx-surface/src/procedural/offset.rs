@@ -899,7 +899,7 @@ impl Offset {
     /// definition cut at its base's breaks (the fit's own enclosures, through the base's
     /// partials, [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
     pub(crate) fn defining_jet(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
-        crate::approximate::jet_of(&Source::new(self.def(), uv).ok()?, uv)
+        crate::approximate::jet_of(&Source::enclosing(self.def(), uv)?, uv)
     }
 
     /// Whether its first partials are proved continuous inside its domain, wherever its normal
@@ -936,10 +936,20 @@ impl Offset {
     /// not hold.
     pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
         net_of(&self.base)?;
-        let src = Source::new(self.def(), self.over).ok()?;
         let (lo, hi) = (uv.min(), uv.max());
-        let on = |axis, a: f64, b: f64| a == b && src.breaks(axis).contains(&a);
-        if on(ParamAxis::U, lo.x, hi.x) || on(ParamAxis::V, lo.y, hi.y) {
+        let [fu, fv] = self.flip;
+        // Read over the two floats beside `a`: no other break lies between them.
+        let on = |axis, along: Extent1d, a: f64, b: f64, flip| -> Option<bool> {
+            if a != b || a <= along.min() || a >= along.max() {
+                return Some(false);
+            }
+            let about = Extent1d::new(a.next_down(), a.next_up())?;
+            let at = through_flip(about, flip, |o| breaks(&self.base, axis, o))?;
+            Some(at.contains(&a))
+        };
+        if on(ParamAxis::U, self.over.x_interval(), lo.x, hi.x, fu)?
+            || on(ParamAxis::V, self.over.y_interval(), lo.y, hi.y, fv)?
+        {
             return None;
         }
         self.defining_jet(uv)
@@ -953,7 +963,7 @@ impl Offset {
     /// without them its range stops at the net's bound and every cell near the extreme is
     /// halved to the depth cap (PF5291).
     pub(crate) fn slopes_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
-        let src = Source::new(self.def(), uv).ok()?;
+        let src = Source::enclosing(self.def(), uv)?;
         let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
             let mut c = vec![lo];
             c.extend(
@@ -2699,12 +2709,18 @@ impl<'a> Source<'a> {
     /// [`ApproximateError::Domain`] where the breaks there cannot be told.
     fn new(def: Def<'a>, over: Extent2d) -> Result<Self, ApproximateError> {
         let cuts = |axis, along, flip| {
-            let all = (
+            let mut kinks = None;
+            // perf: both lists from one reading of the net's steps
+            let joints = through_flip(along, flip, |o| {
+                let (joints, at) = joints(def.base, axis, o)?;
+                kinks = Some(at);
+                Some(joints)
+            })?;
+            Some((
                 through_flip(along, flip, |o| breaks(def.base, axis, o))?,
-                through_flip(along, flip, |o| Some(joints(def.base, axis, o)?.0))?,
-                through_flip(along, flip, |o| Some(joints(def.base, axis, o)?.1))?,
-            );
-            Some(all)
+                joints,
+                through_flip(along, flip, |_| kinks)?,
+            ))
         };
         let [fu, fv] = def.flip;
         let (bu, ju, ku) =
@@ -2717,6 +2733,28 @@ impl<'a> Source<'a> {
             breaks: [bu, bv],
             joints: [ju, jv],
             kinks: [ku, kv],
+            seams: [false; 2],
+            patches: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The definition over `over` to be enclosed on, not fitted: the base's breaks alone, which
+    /// are all [`crate::approximate::jet_of`] reads. `None` where they cannot be told.
+    // perf: telling which breaks are joints and kinks reads the net's steps across every one
+    // of them, which cost hundreds of times the enclosure they were not used for (row PF9436).
+    fn enclosing(def: Def<'a>, over: Extent2d) -> Option<Self> {
+        let [fu, fv] = def.flip;
+        let cuts = |axis, along, flip| through_flip(along, flip, |o| breaks(def.base, axis, o));
+        let breaks = [
+            cuts(ParamAxis::U, over.x_interval(), fu)?,
+            cuts(ParamAxis::V, over.y_interval(), fv)?,
+        ];
+        Some(Self {
+            def,
+            over,
+            breaks,
+            joints: [Vec::new(), Vec::new()],
+            kinks: [Vec::new(), Vec::new()],
             seams: [false; 2],
             patches: std::sync::OnceLock::new(),
         })

@@ -3377,3 +3377,51 @@ fn a_pole_row_placed_onto_the_origin_is_not_taken_for_a_line() {
         }
     }
 }
+
+/// PF9436: an enclosure from the base's breaks alone is the one from the fit's whole source, bit
+/// for bit, and [`Offset::jet_beside`] refuses a box of no width on an inner break only, on an
+/// offset read either way.
+#[test]
+fn an_enclosure_needs_the_breaks_and_no_joints() {
+    let base = bend_then_straight();
+    let d = base.domain();
+    let over = |p: ParamDomain| match p {
+        ParamDomain::Bounded(e) => (e.min(), e.max()),
+        _ => panic!("a bounded net"),
+    };
+    let ((u0, u1), (v0, v1)) = (over(d.u), over(d.v));
+    let whole = boxed(u0, v0, u1, v1);
+    let plain = try_offset(&base, 0.1, whole, 1e-3).unwrap();
+    for o in [plain.reversed(ParamAxis::U), plain] {
+        let own = o.over();
+        let source = Source::new(o.def(), own).unwrap();
+        let inner = source.breaks(ParamAxis::U).to_vec();
+        assert!(!inner.is_empty());
+        let (lo, hi) = (own.min(), own.max());
+        let v = 0.5 * (lo.y + hi.y);
+        let mut read = 0;
+        for i in 0..8_u8 {
+            let at = |k: f64| lo.x + (hi.x - lo.x) * k / 8.0;
+            let (a, b) = (at(f64::from(i)), at(f64::from(i) + 1.0));
+            for uv in [
+                boxed(a, v, b, v),
+                boxed(a, lo.y, b, hi.y),
+                boxed(a, lo.y, a, hi.y),
+            ] {
+                let full = crate::approximate::jet_of(&Source::new(o.def(), uv).unwrap(), uv);
+                let same = |x: Option<crate::patch::Jet>, y: Option<crate::patch::Jet>| {
+                    assert_eq!(format!("{x:?}"), format!("{y:?}"));
+                };
+                same(o.defining_jet(uv), full);
+                if !inner.contains(&uv.min().x) || uv.min().x < uv.max().x {
+                    same(o.jet_beside(uv), full);
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 0);
+        for &k in &inner {
+            assert!(o.jet_beside(boxed(k, lo.y, k, hi.y)).is_none(), "{k}");
+        }
+    }
+}
