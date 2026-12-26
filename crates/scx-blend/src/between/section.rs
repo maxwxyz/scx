@@ -71,20 +71,44 @@ impl Pair {
         })
     }
 
-    /// The radius two equal balls, one on each side, must exceed for material to stay between
-    /// their rounds: the one at which both touch the centres' line, so each other.
-    ///
-    /// With the centre at `(x0 + k r, y)`, `y = r` gives
-    /// `k^2 r^2 - 2 (R - k x0) r + (x0^2 - R^2) = 0`; its smaller root is the touch between
-    /// the circles, the larger one, where there is one, beyond the smaller circle.
-    pub(super) fn bridging(&self) -> f64 {
-        let a = self.radii[0];
-        let [at, rate] = self.along();
-        let half = a - rate * at;
-        let free = (at - a) * (at + a);
-        let root = (half * half - rate * rate * free).max(0.0).sqrt();
-        free / (half + root)
+    /// The least radius up to `most` at which `open` holds, to the last bit, for an `open` that
+    /// holds at every larger one too; `None` where it holds at none. A larger ball's arc lies
+    /// farther out from the gap, so whether two arcs stay apart is such a question of either.
+    pub(super) fn least(&self, most: f64, open: impl Fn(f64) -> bool) -> Option<f64> {
+        // below half the gap no ball reaches
+        let mut closed = self.gap() / 2.0;
+        let mut at = closed * 2.0;
+        while !open(at) {
+            closed = at;
+            at *= 2.0;
+            if at > most {
+                return None;
+            }
+        }
+        loop {
+            let mid = f64::midpoint(closed, at);
+            if mid <= closed || mid >= at {
+                return Some(at);
+            }
+            if open(mid) {
+                at = mid;
+            } else {
+                closed = mid;
+            }
+        }
     }
+}
+
+/// The next number of three digits above `r`, a size above zero: `5.84` for `5.8333`.
+pub(super) fn short_above(r: f64) -> f64 {
+    let (mut up, mut down) = (1.0, 1.0);
+    while r * up < 100.0 {
+        up *= 10.0;
+    }
+    while r / down >= 1000.0 {
+        down *= 10.0;
+    }
+    ((r * up / down).floor() + 1.0) * down / up
 }
 
 impl Ball {
@@ -101,7 +125,7 @@ impl Ball {
 
     /// Whether the direction `to` from the centre is one the ball's arc between its feet
     /// covers (the shorter arc, which faces the gap).
-    fn faces(&self, to: Vec2) -> bool {
+    pub(super) fn faces(&self, to: Vec2) -> bool {
         let [a, b] = self.feet.map(|f| f - self.centre);
         let turn = a.cross(b);
         turn != 0.0 && a.cross(to) / turn >= 0.0 && to.cross(b) / turn >= 0.0
@@ -139,6 +163,21 @@ pub(super) fn waist(front: &Ball, back: &Ball) -> f64 {
 mod tests {
     use super::*;
 
+    /// The radius two equal balls, one on each side, must exceed for material to stay between
+    /// their rounds: the one at which both touch the centres' line, so each other.
+    ///
+    /// With the centre at `(x0 + k r, y)`, `y = r` gives
+    /// `k^2 r^2 - 2 (R - k x0) r + (x0^2 - R^2) = 0`; its smaller root is the touch between
+    /// the circles, the larger one, where there is one, beyond the smaller circle.
+    fn bridging(p: &Pair) -> f64 {
+        let a = p.radii[0];
+        let [at, rate] = p.along();
+        let half = a - rate * at;
+        let free = (at - a) * (at + a);
+        let root = (half * half - rate * rate * free).max(0.0).sqrt();
+        free / (half + root)
+    }
+
     /// The issue's figures: `y0 = sqrt((R + r)^2 - c^2)` and `(c^2 - R^2) / (2 R)`.
     #[test]
     fn equal_circles_have_the_known_centre_and_least_radius() {
@@ -148,7 +187,7 @@ mod tests {
         };
         let b = p.ball(10.0, false).unwrap();
         assert!((b.centre.x - 20.0).abs() < 1e-14 && (b.centre.y - 15.0).abs() < 1e-14);
-        assert!((p.bridging() - 175.0 / 30.0).abs() < 1e-14);
+        assert!((bridging(&p) - 175.0 / 30.0).abs() < 1e-14);
         assert!(p.ball(5.0, false).is_none(), "touches at the line itself");
         assert!(p.ball(4.0, true).is_none());
     }
@@ -167,7 +206,7 @@ mod tests {
                 radii: [a, b],
                 apart,
             };
-            let least = p.bridging();
+            let least = bridging(&p);
             assert!(least > p.gap() / 2.0, "{a} {b}: {least}");
             for (r, open) in [(least * (1.0 - 1e-9), false), (least * (1.0 + 1e-9), true)] {
                 let (f, k) = (p.ball(r, false).unwrap(), p.ball(r, true).unwrap());
@@ -209,5 +248,63 @@ mod tests {
         let (f, b) = (p.ball(5.5, false).unwrap(), p.ball(10.0, true).unwrap());
         assert!(waist(&f, &b) > 0.0);
         assert!(waist(&f, &p.ball(5.5, true).unwrap()) < 0.0);
+    }
+
+    /// The least radius is where the arcs come apart, whatever the other ball: every smaller
+    /// ball crosses it or does not reach, every larger one stays clear.
+    #[test]
+    fn the_least_radius_parts_the_sizes() {
+        let mut none = 0;
+        for (a, b, apart) in [
+            (15.0, 15.0, 40.0),
+            (15.0, 10.0, 35.0),
+            (3.0, 40.0, 50.0),
+            (2.0, 1.0, 13.0),
+        ] {
+            let p = Pair {
+                radii: [a, b],
+                apart,
+            };
+            let like = |r: f64| p.ball(r, false).zip(p.ball(r, true));
+            let both = p.least(1e8, |r| like(r).is_some_and(|(f, b)| waist(&f, &b) > 0.0));
+            assert!((both.unwrap() / bridging(&p) - 1.0).abs() < 1e-9);
+            for k in [1.001, 1.05, 1.3, 2.0, 10.0, 1e3] {
+                let other = p.ball(p.gap() / 2.0 * k, true).unwrap();
+                let open = |r| p.ball(r, false).is_some_and(|f| waist(&f, &other) > 1e-4);
+                let Some(least) = p.least(1e8, open) else {
+                    // thin walls far apart: the other ball bulges past them both
+                    none += 1;
+                    let mut r = p.gap() / 2.0;
+                    while r < 1e8 {
+                        assert!(!open(r), "{a} {b} {k}: {r}");
+                        r *= 1.01;
+                    }
+                    continue;
+                };
+                for i in 1..200 {
+                    let t = 1.0 + f64::from(i) * 0.02;
+                    assert!(open(least * t), "{a} {b} {k}: {least} times {t}");
+                    assert!(!open(least / t), "{a} {b} {k}: {least} over {t}");
+                }
+            }
+        }
+        assert!((1..12).contains(&none), "{none}");
+    }
+
+    /// Three digits, above the size and by no more than a hundredth of it.
+    #[test]
+    fn a_short_size_is_the_next_of_three_digits() {
+        for (r, short) in [
+            (175.0 / 30.0, 5.84),
+            (5.84, 5.85),
+            (5.0, 5.01),
+            (99.96, 100.0),
+            (0.012_34, 0.0124),
+            (81_234.0, 81_300.0),
+        ] {
+            let got = short_above(r);
+            assert!((got / short - 1.0).abs() < 1e-15, "{r}: {got}");
+            assert!(got > r && got <= r * 1.0101, "{r}: {got}");
+        }
     }
 }
