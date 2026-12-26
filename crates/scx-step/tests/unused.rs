@@ -948,6 +948,160 @@ fn what_only_points_at_a_record_does_not_hide_it() {
     );
 }
 
+/// Content a user has a word for is given under it, one record of each: the areas scx#427 lists,
+/// and the links that say something of their own, which are no longer silent for their ending.
+#[test]
+fn what_a_user_has_a_word_for_is_given_under_it() {
+    for (record, group) in [
+        (
+            "POINT_CLOUD_DATASET('',((0.,0.,0.)))",
+            "point clouds and scans",
+        ),
+        (
+            "DATA_QUALITY_INSPECTION_RESULT('','',#8,#8)",
+            "shape quality reports",
+        ),
+        (
+            "COAXIAL_ASSEMBLY_CONSTRAINT('',$,#7,#7,#18,#18)",
+            "assembly constraints",
+        ),
+        (
+            "MATED_PART_RELATIONSHIP('','','',#7,#7)",
+            "assembly constraints",
+        ),
+        ("ASSEMBLY_JOINT('','',#8,.T.)", "joints and bonds"),
+        (
+            "NEUTRAL_SKETCH_REPRESENTATION('',(#15),#14)",
+            "sketches, parameters and construction steps",
+        ),
+        ("HARNESS_SEGMENT('','',#8,.T.)", "wiring harness"),
+        (
+            "ADDITIVE_MANUFACTURING_SETUP('','',#6,#4)",
+            "additive manufacturing setup",
+        ),
+        ("PROCESS_PLAN('','','',$)", "process plans and tasks"),
+        ("REQUIREMENT_ASSIGNMENT(#8,$)", "requirements and evidence"),
+        (
+            "PRODUCT_AS_PLANNED('','',#5)",
+            "as-built parts, states and observations",
+        ),
+        (
+            "INTERFACE_CONNECTOR_OCCURRENCE('','',#6,#4)",
+            "breakdowns and interfaces",
+        ),
+        (
+            "EXTERNALLY_DEFINED_CLASS('','',$,#8)",
+            "classes and collections",
+        ),
+        (
+            "INFORMATION_USAGE_RIGHT('','','',$)",
+            "usage rights, retention and rules",
+        ),
+        (
+            "RISK_LEVEL('','','',$)",
+            "risks, experience and qualifications",
+        ),
+        (
+            "NO_SPLICE_AREA('','',#8,.T.)",
+            "ply areas with a rule of their own",
+        ),
+        (
+            "PRODUCT_MATERIAL_COMPOSITION_RELATIONSHIP('','','',#7,#7,'',(),'')",
+            "material properties",
+        ),
+        (
+            "HARDNESS_REPRESENTATION('',(#15),#14)",
+            "surface texture and hardness",
+        ),
+        (
+            "MOMENTS_OF_INERTIA_REPRESENTATION('',(#15),#14)",
+            "stated moments of inertia",
+        ),
+        (
+            "DESIGN_MAKE_FROM_RELATIONSHIP('','','',#7,#7)",
+            "product configurations",
+        ),
+    ] {
+        assert_eq!(
+            groups(&report(&part("#18", &format!("#30={record};")))),
+            [(group, 1, 30)],
+            "{record}"
+        );
+    }
+}
+
+/// A link between what is read or reported by itself is silent; one of a kind AP242 does not have
+/// is given by its name, whatever its name ends with.
+#[test]
+fn a_link_is_silent_by_its_name_and_not_by_its_ending() {
+    let records = "#30=PRODUCT_DEFINITION_RELATIONSHIP('','','',#7,#7);
+#31=PROPERTY_DEFINITION_RELATIONSHIP('','',#8,#8);
+#32=ODD_ASSIGNMENT(#8);
+#33=ODD_RELATIONSHIP('','',#7,#7);
+#34=ODD_ROLE('');";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [
+            ("ODD_ASSIGNMENT", 1, 32),
+            ("ODD_RELATIONSHIP", 1, 33),
+            ("ODD_ROLE", 1, 34),
+        ]
+    );
+}
+
+/// What a quality report, a sketch's constraint or a group is about is reported beside it, and the
+/// records of one formula or one report count once.
+#[test]
+fn a_record_about_others_holds_only_its_own_kind() {
+    let records = "#30=POLYLINE('',(#15,#16));
+#31=SHAPE_DATA_QUALITY_INSPECTION_INSTANCE_REPORT((#32),#30);
+#32=SHAPE_DATA_QUALITY_INSPECTION_INSTANCE_REPORT_ITEM('',(#30),$,());
+#33=PARALLEL_GEOMETRIC_CONSTRAINT('','',(#30),(#30));
+#34=GROUP('screws','');
+#35=APPLIED_GROUP_ASSIGNMENT(#34,(#30,#40));
+#36=PLUS_EXPRESSION((#37,#39));
+#37=MULT_EXPRESSION((#38,#39));
+#38=REAL_NUMERIC_VARIABLE();
+#39=REAL_LITERAL(2.);
+#40=DRAUGHTING_CALLOUT('',());
+#41=NAME_ASSIGNMENT('left');
+#42=APPLIED_NAME_ASSIGNMENT('left',(#40));";
+    assert_eq!(
+        groups(&report(&part("#18,#30", records))),
+        [
+            ("drawn annotations", 1, 40),
+            ("curves", 1, 30),
+            ("names and identifiers", 2, 41),
+            ("sketches, parameters and construction steps", 1, 33),
+            ("shape quality reports", 1, 31),
+            ("classes and collections", 1, 35),
+            ("formulas", 1, 36),
+        ]
+    );
+}
+
+/// The colour and the visibility a file gives one placement of a part alone, which the read does
+/// not give back, are reported; the ones of a part are read.
+#[test]
+fn the_look_of_one_placement_is_reported() {
+    let records = "#30=COLOUR_RGB('',1.,0.,0.);
+#31=FILL_AREA_STYLE_COLOUR('',#30);
+#32=FILL_AREA_STYLE('',(#31));
+#33=SURFACE_STYLE_FILL_AREA(#32);
+#34=SURFACE_SIDE_STYLE('',(#33));
+#35=SURFACE_STYLE_USAGE(.BOTH.,#34);
+#36=PRESENTATION_STYLE_ASSIGNMENT((#35));
+#37=STYLED_ITEM('',(#36),#18);
+#38=OVER_RIDING_STYLED_ITEM('',(#36),#18,#37);
+#39=INVISIBILITY((#37));
+#40=CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#36),#18,#37,(#20));
+#41=CONTEXT_DEPENDENT_INVISIBILITY((#37),#20);";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("colours and visibility of single placements", 2, 40)]
+    );
+}
+
 /// Records that refer to one another in a ring, or to themselves, are still reported.
 #[test]
 fn a_ring_of_records_is_reported() {
