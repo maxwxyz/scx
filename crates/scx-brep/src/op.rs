@@ -1660,7 +1660,8 @@ pub enum WarningKind {
     /// moved in. Where the whole wall ends on the opening it is built so and nothing is said.
     ThinBesideOpening {
         /// The thinnest that wall is beside the lip's top, square to its outer face. `None`
-        /// where the place is not over that face, as on a side shorter than the wall asked.
+        /// where the place is not over that face, as on a side shorter than the wall asked, and where
+        /// the work ran out before it was measured.
         thinnest: Option<Mm>,
         /// The largest wall that is whole beside this lip. Another part of the body may stop a
         /// shell at a thinner one.

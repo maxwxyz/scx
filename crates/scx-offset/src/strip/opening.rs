@@ -34,7 +34,7 @@ use scx_num::predicates::orient3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{TANGENT_ANGLE, neighbour, one_sided, rails};
+use super::{TANGENT_ANGLE, gamma_64, neighbour, one_sided, rails};
 use crate::error::OffsetError;
 use crate::extinct::{Halfspace, plane_of};
 
@@ -245,7 +245,9 @@ struct Lines {
     along: Vec3,
     /// The stations of the first and the last end of the strip's two edges.
     ends: [f64; 2],
-    /// How fast the inset closes the strip.
+    /// How fast the strip's edge with the open plane comes up to the inset of N1: the depth between
+    /// them at any station is `deep` less `rate` times the wall. 0 where the strip never closes, or
+    /// where rounding leaves the sign open.
     rate: f64,
 }
 
@@ -281,7 +283,7 @@ impl Lines {
             from,
             along,
             ends,
-            rate: strip.outward.dot(n2.outward) / s2 + s1 / (1.0 + c1),
+            rate: closing([strip, n1, n2], along),
         };
         let part = strip.outward.dot(n1.outward.cross(n2.outward)).abs();
         if part * lines.long() > tol * s1.min(s2) {
@@ -331,8 +333,27 @@ impl Lines {
 
     /// The largest wall that leaves the strip a width at `t`, given a `rate` over zero.
     fn closes(&self, t: f64) -> Option<f64> {
-        let [strip, n1, _] = self.planes;
-        Some(self.deep(t)? / strip.outward.cross(n1.outward).length() / self.rate)
+        Some(self.deep(t)? / self.rate)
+    }
+}
+
+/// [`Lines::rate`] of the planes P, N1 and N2, in the section square to `along`, the unit direction of
+/// `P x N2`.
+///
+/// The edge of P and N2 moves by `v` for each unit of the wall: `v.p = -1`, `v.n2 = 0` and
+/// `v.along = 0`, so `v = -p + e (p.n2) / |p x n2|` with `e = along x p`. N1's inset is a unit deeper for
+/// each, so the rate is `1 + n1.v = (1 - n1.p) + (p.n2) / |p x n2| along.(p x n1)`. The last factor is
+/// the part of `p x n1` that runs along the strip, not its length: on a short strip the zone lets
+/// the two differ. `1 - n1.p` is taken as `|p x n1|^2 / (1 + n1.p)`, which does not cancel.
+fn closing([strip, n1, n2]: [Halfspace; 3], along: Vec3) -> f64 {
+    let (p, turn) = (strip.outward, strip.outward.cross(n1.outward));
+    let sinks = turn.dot(turn) / (1.0 + p.dot(n1.outward));
+    let slides = p.dot(n2.outward) / p.cross(n2.outward).length() * turn.dot(along);
+    let rate = sinks + slides;
+    if rate > gamma_64() * (sinks + slides.abs()) {
+        rate
+    } else {
+        0.0
     }
 }
 
@@ -927,6 +948,67 @@ mod tests {
             Err(OffsetError::Stopped)
         ));
         assert!(holes(&stop).is_err());
+    }
+
+    /// A strip 0.0002 long, short enough for the wall x = 0.04 z to run across it by 0.04, beside an opening
+    /// that leans by 0.2: at the largest wall that is told the inset strip has just no width, in the
+    /// closed form and by the two edges' own places, whichever way the strip runs. One whose edge
+    /// keeps its distance from the wall's inset never closes.
+    #[test]
+    fn a_short_strip_closes_where_its_insets_edges_meet() {
+        let long = 0.0002;
+        // mirrored, the line of the strip and the opening runs the other way
+        let read = |m: f64, c: f64, s: f64, back: bool| {
+            let flat = |x: f64, n: [f64; 3]| {
+                let n = Vec3::new(n[0], n[1], n[2]);
+                Halfspace {
+                    origin: Point3::new(x, 0.0, 0.0),
+                    outward: n * (1.0 / n.length()),
+                }
+            };
+            let planes = [
+                flat(0.0, [0.0, 1.0, 0.0]),
+                flat(0.0, [-m, 0.0, c]),
+                flat(m * 0.25, [-m, s, 0.0]),
+            ];
+            let mut wall = [0.0, long].map(|z| Point3::new(m * c * z, 0.0, z));
+            let mut open = [0.0, long].map(|z| Point3::new(m * 0.25, 0.0, z));
+            if back {
+                wall.reverse();
+                open.reverse();
+            }
+            Lines::read(planes, wall, open, 1e-5).unwrap()
+        };
+        for (m, c) in [
+            (1.0, 0.04),
+            (1.0, -0.04),
+            (-1.0, 0.04),
+            (-1.0, -0.04),
+            (1.0, 0.0),
+        ] {
+            for (s, back) in [(0.2, false), (0.2, true), (0.0, false), (-0.2, true)] {
+                let name = format!("{m} {c} {s} {back}");
+                let lines = read(m, c, s, back);
+                let [strip, n1, _] = lines.planes;
+                for t in lines.ends {
+                    let z = lines.rail(t, 0.0).unwrap().z;
+                    let want = (0.25 - c * z) / (s + (1.0 + c * c).sqrt());
+                    let got = lines.closes(t).unwrap();
+                    assert!((got - want).abs() < 1e-14, "{name}: {got} for {want}");
+                    let low = lines.rail(t, got).unwrap();
+                    let far = lines.meet(t, (strip, got), (n1, got)).unwrap();
+                    assert!((far - low).length() < 1e-14, "{name}: {far:?} {low:?}");
+                }
+            }
+        }
+        assert_eq!(
+            read(1.0, 0.0, -1.0, false).rate.to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            read(1.0, 0.0, -1.5, false).rate.to_bits(),
+            0.0_f64.to_bits()
+        );
     }
 
     /// Where the work runs out before the lip is looked for, the plan speaks for it: a lip that stands is
