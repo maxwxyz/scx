@@ -343,11 +343,18 @@ impl Conic {
         }
     }
 
-    /// Its shorter semi-axis.
-    fn least(self) -> f64 {
+    /// Its frame, and its reach along the frame's x and y, the second against y where it runs in
+    /// the reversed sense: at `t` it stands `x cos t` and `y sin t` along them.
+    fn axes(self) -> (Frame, [f64; 2]) {
         match self {
-            Self::Circle(k) => k.radius().mm(),
-            Self::Ellipse(k) => k.semi_x().mm().min(k.semi_y().mm()),
+            Self::Circle(k) => {
+                let r = k.radius().mm();
+                (*k.frame(), [r, r * k.sense().sign()])
+            }
+            Self::Ellipse(k) => (
+                *k.frame(),
+                [k.semi_x().mm(), k.semi_y().mm() * k.sense().sign()],
+            ),
         }
     }
 }
@@ -696,39 +703,59 @@ fn carried(c: &Curve, q: Point3) -> Option<Curve> {
 }
 
 /// The arc of `c` from the first of the parallel planes `planes` (each a point and its normal)
-/// to the second, and its ends there. Along the planes' normal the conic runs as
-/// `m + r cos(t - top)`, so it crosses each plane at `top ± acos(h / r)`: both ends are
+/// to the second, and its ends there. Along a plane's normal the conic runs as
+/// `m + r cos(t - top)`, so it crosses the plane at `top ± acos(h / r)`: both ends are
 /// taken on the side of `top` the old vertex `old` is on, and the arc between them passes neither
-/// the highest nor the lowest point. `None` where a plane misses the conic or stands within `tol` of
-/// touching it, or `old` lies over its highest or lowest point.
+/// the highest nor the lowest point. Each end is read along its own plane's normal, the two
+/// being parallel only within the tolerance. `None` where a plane misses the conic or stands within
+/// `tol` of its highest or lowest point, by height or by half the chord it cuts off, or where
+/// `old` lies over one of those points.
 fn arc_between(
     c: Conic,
     planes: [(Point3, Vec3); 2],
     old: Point3,
     tol: f64,
 ) -> Option<(UpArc, [Point3; 2])> {
-    let n = *planes[0].1.normalized()?;
     let curve = c.curve();
-    let (frame, _) = conic_frame(&curve)?;
+    let (frame, [a, b]) = c.axes();
+    let least = a.min(b.abs());
     let o = frame.origin();
-    let quarter = core::f64::consts::FRAC_PI_2;
-    let (x, y) = (
-        (curve.point(0.0) - o).dot(n),
-        (curve.point(quarter) - o).dot(n),
-    );
-    let r = sqrt(x * x + y * y);
-    let top = scx_num::fmath::atan2(y, x);
-    let way = scx_num::fmath::sin(angle(&curve, old) - top);
-    if way.is_nan() || way.abs() * c.least() <= tol {
+    let first = *planes[0].1.normalized()?;
+    let seen = angle(&curve, old);
+    // One plane's crossing beside `old`, and which side of the highest point that is.
+    let end = |(q, m): (Point3, Vec3)| -> Option<(f64, f64)> {
+        let m = *m.normalized()?;
+        let n = if m.dot(first) < 0.0 { -m } else { m };
+        // From the stored axes, not from points of the conic: far from the world's origin a point's
+        // rounding would change the reach `r`.
+        let (x, y) = (frame.x().dot(n) * a, frame.y().dot(n) * b);
+        let r = sqrt(x * x + y * y);
+        let top = scx_num::fmath::atan2(y, x);
+        let way = scx_num::fmath::sin(seen - top);
+        let h = (q - o).dot(n);
+        // `o` and `q` are held to a rounding of their size, and `h` is worked out in a few more.
+        let size = (o - Point3::ORIGIN).length() + (q - Point3::ORIGIN).length() + r;
+        let room = tol + 8.0 * f64::EPSILON * size;
+        let turn = scx_num::fmath::acos(h / r);
+        let clear = way.abs() * least > tol
+            && r - h.abs() > room
+            && scx_num::fmath::sin(turn) * least > tol;
+        clear.then(|| (top + turn * way.signum(), way.signum()))
+    };
+    let ((from, side), (to, other)) = (end(planes[0])?, end(planes[1])?);
+    if side != other {
         return None;
     }
-    let at = |q: Point3| -> Option<f64> {
-        let turn = scx_num::fmath::acos((q - o).dot(n) / r);
-        // half the chord the plane cuts off
-        (scx_num::fmath::sin(turn) * c.least() > tol).then_some(top + turn * way.signum())
-    };
-    let ends = [at(planes[0].0)?, at(planes[1].0)?];
+    // The two highest points may be read a whole turn apart.
+    let whole = core::f64::consts::TAU;
+    let ends = [from, to + whole * ((from - to) / whole).round()];
     let corners = ends.map(|t| curve.point(t));
+    let on = |p: Point3, (q, m): (Point3, Vec3)| {
+        m.normalized().is_some_and(|n| (p - q).dot(*n).abs() <= tol)
+    };
+    if !on(corners[0], planes[0]) || !on(corners[1], planes[1]) {
+        return None;
+    }
     let (conic, [from, to]) = if ends[0] <= ends[1] {
         (c, ends)
     } else {
@@ -3458,4 +3485,134 @@ fn arc_wall(r: &Rails, a: &End, s0: Sense, edge: EdgeId) -> Result<Surface, Loca
     Cylinder::new(frame, high.radius(), sense)
         .map(Surface::Cylinder)
         .map_err(|e| LocalDefect::Surface(e).into())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    const TOL: f64 = 1e-5;
+
+    /// A circle of 12 and two ellipses, each run both ways, about `o` in a frame turned `turn` in
+    /// the world's XY plane.
+    fn conics(o: Point3, turn: f64) -> Vec<Conic> {
+        let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+        let frame = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(c, s, 0.0)).unwrap();
+        let mm = Length::from_mm;
+        [Sense::Forward, Sense::Reversed]
+            .into_iter()
+            .flat_map(|sense| {
+                [
+                    Conic::Circle(Circle::new(frame, mm(12.0), sense).unwrap()),
+                    Conic::Ellipse(Ellipse::new(frame, mm(12.0), mm(7.0), sense).unwrap()),
+                    Conic::Ellipse(Ellipse::new(frame, mm(3.0), mm(20.0), sense).unwrap()),
+                ]
+            })
+            .collect()
+    }
+
+    /// The reach of `c` along the unit `n`, its axes read in the world.
+    fn reach(c: Conic, n: Vec3) -> f64 {
+        let (f, [a, b]) = c.axes();
+        let (x, y) = (f.x().dot(n) * a, f.y().dot(n) * b);
+        sqrt(x * x + y * y)
+    }
+
+    /// Asks the arc from the plane at the middle to the one `h` up, `old` on the side `way`.
+    fn asked(c: Conic, n: Vec3, h: f64, way: f64) -> Option<(UpArc, [Point3; 2])> {
+        let (f, _) = c.axes();
+        let o = f.origin();
+        let old = o + n.cross(Vec3::new(0.0, 0.0, 1.0)) * (way * 2.0);
+        arc_between(c, [(o, n), (o + n * h, n)], old, TOL)
+    }
+
+    /// Near the highest and the lowest point, by the origin and far from it: a plane past the
+    /// point, at it or within the tolerance under it gives no arc. One clear of it gives the arc
+    /// between the planes, on the old vertex's side.
+    #[test]
+    fn a_plane_near_the_crown_cuts_an_arc_only_where_it_is_clear_of_it() {
+        let n = Vec3::new(0.6, 0.8, 0.0);
+        for far in [
+            0.0,
+            1e3,
+            f64::from(1 << 24),
+            f64::from(1 << 25),
+            f64::from(1 << 26),
+        ] {
+            for turn in [0.0, 0.7, 2.2, 4.0] {
+                for c in conics(Point3::new(far, far, 0.0), turn) {
+                    let r = reach(c, n);
+                    for (up, way) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                        for past in [1e-3, 1e-5, 1.5e-9, 0.0, -1.5e-9, -1e-8, -9e-6] {
+                            let made = asked(c, n, up * (r + past), way);
+                            assert!(made.is_none(), "{c:?} by {past}, side {way}: {made:?}");
+                        }
+                        for under in [2e-5, 1e-3, 1.0] {
+                            let h = up * (r - under);
+                            let (arc, ends) = asked(c, n, h, way).unwrap();
+                            let o = c.axes().0.origin();
+                            let sideways = n.cross(Vec3::new(0.0, 0.0, 1.0)) * way;
+                            for (p, want) in ends.into_iter().zip([0.0, h]) {
+                                assert!(((p - o).dot(n) - want).abs() < 2e-7, "{c:?} {under}");
+                            }
+                            let curve = arc.conic.curve();
+                            let at = |s: f64| {
+                                curve.point(arc.interval.min() + s * arc.interval.length())
+                            };
+                            assert!(at(0.0).distance(ends[0]) < 1e-7, "{c:?} {under}");
+                            assert!(at(1.0).distance(ends[1]) < 1e-7, "{c:?} {under}");
+                            // it rises or falls all the way: no crown between the ends
+                            let mut last = 0.0;
+                            for i in 1..=16 {
+                                let now = (at(f64::from(i) / 16.0) - o).dot(n) * up;
+                                assert!(now > last, "{c:?} {under}: {now} after {last}");
+                                last = now;
+                            }
+                            // on the side of the crown the old vertex is on
+                            assert!((ends[0] - o).dot(sideways) > 1.0, "{c:?} {under}");
+                            assert!(arc.interval.length() < core::f64::consts::PI);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The review's own miss: 12 + 0.6 u the radius, 12 + 0.8 u the second plane's height, `u` the
+    /// last place of a coordinate of 2^24 to 2^26.
+    #[test]
+    fn a_plane_a_rounding_above_a_far_circle_misses_it() {
+        for far in [1 << 24, 1 << 25, 1 << 26].map(f64::from) {
+            let u = far * f64::EPSILON;
+            let o = Point3::new(far, far, 0.0);
+            let r = 12.0 + 0.6 * u;
+            let frame = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let c = Conic::Circle(circle);
+            let n = Vec3::new(0.6, 0.8, 0.0);
+            let planes = [(o, n), (Point3::new(far, far + 15.0 + u, 0.0), n)];
+            let old = o + Vec3::new(r, 0.0, 0.0);
+            assert!(arc_between(c, planes, old, TOL).is_none(), "{far}");
+        }
+    }
+
+    /// Two planes parallel only within the tolerance over the step, the second's normal turned
+    /// round: each corner is on its own plane.
+    #[test]
+    fn each_corner_stands_on_its_own_plane() {
+        let o = Point3::new(5.0, -3.0, 2.0);
+        for c in conics(o, 0.4) {
+            let n = Vec3::new(0.6, 0.8, 0.0);
+            let tilt = Vec3::new(0.8, -0.6, 0.0) * 1e-6;
+            // the point the plane is held by stands far along it, so the tilt counts
+            let q = o + n * 2.0 + Vec3::new(0.8, -0.6, 0.0) * 1e3;
+            let planes = [(o, n), (q, -(n + tilt))];
+            let old = o + Vec3::new(0.8, -0.6, 0.0) * 2.0;
+            let (_, ends) = arc_between(c, planes, old, TOL).unwrap();
+            for (p, (q, m)) in ends.into_iter().zip(planes) {
+                assert!((p - q).dot(*m.normalized().unwrap()).abs() < 1e-9, "{c:?}");
+            }
+        }
+    }
 }
