@@ -369,3 +369,7 @@ a length unit or omitted a placement. A native Boolean can refuse a cut
 at kernel resolution. Output contains the rebuilt shape only. Product
 structure, metadata, feature history and the field graph are not carried
 through STEP. Keep the source file for future field evaluation.
+
+For batches of existing STEP files, the [signed-distance benchmark](examples/step_corpus.md)
+records preparation failures, undecided probes, per-query work and timing.
+It also includes four dimensioned plate cases with an independent distance check.
