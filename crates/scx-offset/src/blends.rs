@@ -2378,7 +2378,18 @@ fn rebuild<K>(
             new.push((*f, of.copied().collect()));
         }
         let mut out = Done::new(moved, changes, report).then(done.kind());
-        cuts::held(body, carried, &new, (&out.body, &out.changes), cx)?;
+        let before = budget.used();
+        let held = cuts::held(
+            body,
+            carried,
+            &new,
+            (&out.body, &out.changes),
+            (&mut budget, cx.stop),
+        );
+        let work = budget.used() - before;
+        cx.scratch.note_charged(work);
+        out.report.extend(scx_brep::op::Report::empty(work));
+        held?;
         restore(body, carried, &new, &mut out);
         out
     };

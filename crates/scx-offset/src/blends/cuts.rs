@@ -23,8 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{ConvexAlong, convex_along};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, Located, Locus};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_local::TANGENT_ANGLE;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -167,67 +169,97 @@ fn only(cut: &BTreeSet<FaceId>) -> Option<FaceId> {
     cut.first().copied().filter(|_| cut.len() == 1)
 }
 
-/// The height of `p` over `o` along `axis`, with its rounding. From a point nearby, so that it is
-/// the same wherever the part stands.
+/// `v` along `axis`, with its rounding.
+fn along(v: Vec3<Ivl>, axis: Vec3) -> Ivl {
+    v.x * Ivl::from(axis.x) + v.y * Ivl::from(axis.y) + v.z * Ivl::from(axis.z)
+}
+
+/// The height of `p` over `o` along `axis`. From a point nearby, so that it is the same wherever the
+/// part stands.
 fn height(p: Point3, o: Point3, axis: Vec3) -> Ivl {
-    Ivl::difference(p.x, o.x) * Ivl::from(axis.x)
-        + Ivl::difference(p.y, o.y) * Ivl::from(axis.y)
-        + Ivl::difference(p.z, o.z) * Ivl::from(axis.z)
+    let from = |a: f64, b: f64| Ivl::difference(a, b);
+    along(
+        Vec3::new(from(p.x, o.x), from(p.y, o.y), from(p.z, o.z)),
+        axis,
+    )
 }
 
-/// How far `face` reaches along `axis` from `o` at least: between the ends of its edges.
-fn reaches(face: Face<'_>, o: Point3, axis: Vec3) -> [f64; 2] {
-    let mut out = [f64::INFINITY, f64::NEG_INFINITY];
-    for e in face.uses().map(scx_brep::Use::edge) {
-        for p in [e.start().point(), e.end().point()] {
-            let h = height(p, o, axis);
-            out = [out[0].min(h.hi), out[1].max(h.lo)];
-        }
+/// The heights over `o` along `axis` of the two ends of the edge `shape`: of its curve, which its
+/// vertices may miss; of `at`, its vertex, where it is collapsed.
+fn ends(shape: &EdgeShape, at: Point3, o: Point3, axis: Vec3) -> [Ivl; 2] {
+    match shape {
+        EdgeShape::Curve { curve, interval } => [interval.min(), interval.max()]
+            .map(|t| along(curve.point_about(Ivl::from(t), o), axis)),
+        EdgeShape::Collapsed => [height(at, o, axis); 2],
     }
-    out
 }
 
-/// How far `face` reaches along `axis` from `o` at most: the ends of its edges, with an arc's rise
-/// over them ([`rise`]), and the box of any other curve.
-fn within(face: Face<'_>, o: Point3, axis: Vec3) -> [f64; 2] {
-    let mut out = [f64::INFINITY, f64::NEG_INFINITY];
-    let mut take = |p: Point3, over: f64| {
-        let h = height(p, o, axis) + Ivl::new(-over, over);
-        out = [out[0].min(h.lo), out[1].max(h.hi)];
+/// The heights of a whole circle: its centre's, and to either side `radius` by how far its plane's
+/// own two axes lean along `axis`. They are read as they are stored: a frame's x may lean, within its
+/// tolerance, where its z is the axis to the bit.
+fn round_about(c: &Circle, o: Point3, axis: Vec3) -> Ivl {
+    let lean = |v: Vec3| along(Vec3::new(v.x.into(), v.y.into(), v.z.into()), axis).square();
+    let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+    let most = (Ivl::from(c.radius().mm()) * (lean(x) + lean(y)).sqrt()).hi;
+    height(c.frame().origin(), o, axis) + Ivl::new(-most, most)
+}
+
+/// Heights that hold all of the edge `shape`, `boxed` a box of its curve: a line's lie between its
+/// ends, a circle's also in its whole circle's ([`round_about`]). `None` where they are not known:
+/// another curve with no box.
+fn holds(
+    shape: &EdgeShape,
+    boxed: Option<Extent3d>,
+    at: Point3,
+    o: Point3,
+    axis: Vec3,
+) -> Option<Ivl> {
+    let in_box = || {
+        let of = boxed?.corners().into_iter().map(|p| height(p, o, axis));
+        of.reduce(Ivl::hull)
     };
-    for e in face.uses().map(scx_brep::Use::edge) {
-        let over = match e.shape() {
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-            | EdgeShape::Collapsed => Some(0.0),
-            EdgeShape::Curve {
-                curve: Curve::Circle(c),
-                ..
-            } => rise(c.frame().z().as_vec(), axis, c.radius().mm()),
-            EdgeShape::Curve { .. } => None,
-        };
-        for p in [e.start().point(), e.end().point()] {
-            take(p, over.unwrap_or(0.0));
+    let all = match shape {
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
         }
-        if over.is_none() {
-            for p in e.bounding_box().into_iter().flat_map(|b| b.corners()) {
-                take(p, 0.0);
-            }
+        | EdgeShape::Collapsed => {
+            let [a, b] = ends(shape, at, o, axis);
+            Some(a.hull(b))
         }
-    }
-    out
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } => {
+            let all = round_about(c, o, axis);
+            Some(in_box().map_or(all, |b| Ivl::new(all.lo.max(b.lo), all.hi.min(b.hi))))
+        }
+        EdgeShape::Curve { .. } => in_box(),
+    };
+    all.filter(|h| h.is_finite())
 }
 
-/// The most two points of a circle of `radius` about `normal` can differ along `axis`: its diameter
-/// by the sine between the two. `None` for a circle that is not square to the axis, whose box is
-/// the better bound.
-fn rise(normal: Vec3, axis: Vec3, radius: f64) -> Option<f64> {
-    let tilt = normal.cross(axis).length();
-    // (two unit vectors' cross is off by a few units in the last place of 1)
-    (tilt <= TANGENT_ANGLE)
-        .then(|| (Ivl::from(2.0 * radius) * (Ivl::from(tilt) + Ivl::from(1e-15))).hi)
+/// A run along `axis` from `o` that `face` surely covers: between the ends of its edges, each taken
+/// at its least. Never the outer bound ([`within`]).
+fn reaches(face: Face<'_>, o: Point3, axis: Vec3) -> [f64; 2] {
+    face.uses()
+        .map(scx_brep::Use::edge)
+        .flat_map(|e| ends(e.shape(), e.start().point(), o, axis))
+        .filter(|h| h.is_finite())
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |out, h| {
+            [out[0].min(h.hi), out[1].max(h.lo)]
+        })
+}
+
+/// A run along `axis` from `o` that `face` surely stays within, by all of each of its edges
+/// ([`holds`]). `None` where one of them is not known.
+fn within(face: Face<'_>, o: Point3, axis: Vec3) -> Option<[f64; 2]> {
+    let mut out: Option<Ivl> = None;
+    for e in face.uses().map(scx_brep::Use::edge) {
+        let h = holds(e.shape(), e.curve_box(), e.start().point(), o, axis)?;
+        out = Some(out.map_or(h, |a| a.hull(h)));
+    }
+    out.map(|h| [h.lo, h.hi])
 }
 
 /// Whether the runs `made` cover the run `was` with no gap over `tol`, its ends included. A face is
@@ -269,13 +301,13 @@ fn each_stands(
 /// only one cuts the round. Stopped or exhausted by the proofs of the rims.
 ///
 /// **Cost.** A round no face cuts costs a walk of its edges. A wall the round has moved clear of
-/// costs a convexity proof for each of its rims.
+/// costs a convexity proof for each of its rims, all spent from the caller's `budget`.
 pub(super) fn held(
     body: &Brep,
     carried: &[Carried],
     new: &[(FaceId, Vec<FaceId>)],
     (out, changes): (&Brep, &Changes),
-    cx: &Cx<'_>,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<(), OffsetError> {
     let now = |f: FaceId| -> BTreeSet<FaceId> {
         changes
@@ -315,7 +347,8 @@ pub(super) fn held(
                 .filter_map(|f| out.face(*f))
                 .map(|f| reaches(f, o, axis))
                 .collect();
-            if !covers(within(old, o, axis), is, body.resolution().zone().mm()) {
+            let zone = body.resolution().zone().mm();
+            if !within(old, o, axis).is_some_and(|was| covers(was, is, zone)) {
                 return refuse(only(&cut));
             }
             true
@@ -331,7 +364,9 @@ pub(super) fn held(
             let is = now(w);
             // a wall flush with a face the round rolls on is one with it, and cuts nothing
             if !is.is_disjoint(&on)
-                || !each_stands(&is, &beside, |g| Ok(clear && opens(out, g, &on, cx)?))?
+                || !each_stands(&is, &beside, |g| {
+                    Ok(clear && opens(out, g, &on, budget, stop)?)
+                })?
             {
                 return refuse(Some(w));
             }
@@ -341,7 +376,14 @@ pub(super) fn held(
 }
 
 /// Whether the wall `of` meets the faces `on`, and only in edges proved convex along all of them.
-fn opens(b: &Brep, of: FaceId, on: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+/// Every proof spends from `budget`.
+fn opens(
+    b: &Brep,
+    of: FaceId,
+    on: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     let rims: BTreeSet<EdgeId> = b
         .face(of)
         .into_iter()
@@ -350,7 +392,7 @@ fn opens(b: &Brep, of: FaceId, on: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Result<boo
         .map(scx_brep::Edge::id)
         .collect();
     for e in &rims {
-        match convex_along(b, *e, TANGENT_ANGLE, &mut cx.budget(), cx.stop) {
+        match convex_along(b, *e, TANGENT_ANGLE, budget, stop) {
             Ok(ConvexAlong::Convex) => {}
             Err(scx_bodyq::BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(scx_bodyq::BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
@@ -367,7 +409,9 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_num::frame::Frame;
+    use scx_curve::{Ellipse, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
 
     use super::*;
 
@@ -400,8 +444,12 @@ mod tests {
         for h in [0.0, far, -far] {
             let at = |x: f64| Point3::new(h + x, 0.0, 0.0);
             let run = |a: f64, b: f64| {
-                let of = |x: f64| height(at(x), at(0.0), Vec3::X);
-                [of(a).lo, of(b).hi]
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(at(a), Vec3::X).unwrap()),
+                    interval: Extent1d::new(0.0, b - a).unwrap(),
+                };
+                let [a, b] = ends(&shape, at(a), at(0.0), Vec3::X);
+                [a.lo, b.hi]
             };
             let was = run(0.0, 16.0);
             for (steps, held) in [(0.0, true), (2.0, true), (3.0, false)] {
@@ -413,20 +461,59 @@ mod tests {
         }
     }
 
-    /// Half a turn of a circle of 10 000 leaning by 5e-9 rises 5e-5 over its two level ends: the
-    /// bound holds it. One across the axis has none.
+    /// A circle square to the axis by its z to the bit, its x leaning by 2^-49 within the frame's
+    /// tolerance: at 2^32 the arc `[0, 5.75]` rises 1.4e-5 over its ends. The heights that hold it hold
+    /// that, so a round that reaches no more than its ends does not cover it.
     #[test]
-    fn a_leaning_arc_rises_over_its_level_ends() {
-        let (tilt, radius) = (5e-9, 1e4);
-        let (sin, cos) = (scx_num::fmath::sin(tilt), scx_num::fmath::cos(tilt));
-        let normal = Vec3::new(sin, 0.0, cos);
-        // the point of the circle farthest along z
-        let top = Vec3::new(-cos, 0.0, sin) * radius;
-        assert!(top.z > 4.9 * ZONE);
-        let over = rise(normal, Vec3::Z, radius).unwrap();
-        assert!(over >= top.z && over < 3.0 * top.z, "{over}");
-        assert!(rise(Vec3::Z, Vec3::Z, radius).unwrap() < 1e-10);
-        assert_eq!(rise(Vec3::X, Vec3::Z, radius), None);
+    fn a_circle_whose_x_leans_rises_over_its_ends() {
+        let x = Vec3::new(1.0, 0.0, -1.0 / 562_949_953_421_312.0);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let frame = Frame::from_axes(o, x, Vec3::Z).unwrap();
+        let radius = Length::from_mm(4_294_967_296.0);
+        let c = Circle::new(frame, radius, Sense::Forward).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval: Extent1d::new(0.0, 5.75).unwrap(),
+        };
+        let [a, b] = ends(&shape, o, o, Vec3::Z);
+        let at_pi = c.point(core::f64::consts::PI).z;
+        assert!(at_pi - a.hi.max(b.hi) > 1.4 * ZONE);
+        let all = holds(&shape, None, o, o, Vec3::Z).unwrap();
+        assert!(all.lo <= a.lo.min(b.lo) && all.hi >= at_pi, "{all:?}");
+        assert!(!covers(
+            [all.lo, all.hi],
+            vec![[a.hi.min(b.hi), a.lo.max(b.lo)]],
+            ZONE
+        ));
+        // one of 6 square to the axis is level to far under the resolution
+        let level = Circle::new(Frame::WORLD, Length::from_mm(6.0), Sense::Forward).unwrap();
+        let h = round_about(&level, o, Vec3::Z);
+        assert!(h.hi - h.lo < 1e-12, "{h:?}");
+    }
+
+    /// A line's heights are its curve's own, wherever its vertex stands. A curve that is no line and
+    /// no circle, with no box, is not known.
+    #[test]
+    fn an_edge_is_read_from_its_curve_or_not_known() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let line = Line::new(o, Vec3::Z).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval: Extent1d::new(1.0, 3.0).unwrap(),
+        };
+        let off = Point3::new(0.0, 0.0, 1.5);
+        let h = holds(&shape, None, off, o, Vec3::Z).unwrap();
+        assert!((h.lo - 1.0).abs() < 1e-12 && (h.hi - 3.0).abs() < 1e-12);
+        let mm = Length::from_mm;
+        let e = Ellipse::new(Frame::WORLD, mm(3.0), mm(2.0), Sense::Forward).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Ellipse(e),
+            interval: Extent1d::new(0.0, 3.0).unwrap(),
+        };
+        assert!(holds(&shape, None, off, o, Vec3::X).is_none());
+        let bx = Extent3d::from_bounds(-3.0, 0.0, 0.0, 3.0, 2.0, 0.0);
+        let h = holds(&shape, bx, off, o, Vec3::X).unwrap();
+        assert!(h.lo <= -3.0 && h.hi >= 3.0);
     }
 
     /// Two patches with a gap between them reach both ends of a run and do not cover it.
@@ -466,14 +553,18 @@ mod tests {
         let wall = face(&b, |p| is(p.x, 10.0));
         let foot = face(&b, |p| is(p.x, 25.0));
         let floor = face(&b, |p| is(p.z, 2.0));
-        assert!(opens(&b, wall, &on, cx).unwrap());
-        assert!(!opens(&b, foot, &on, cx).unwrap());
-        assert!(!opens(&b, floor, &on, cx).unwrap());
+        let stop = Stop::new();
+        let open =
+            |g: FaceId, on: &BTreeSet<FaceId>, budget: &mut Budget| opens(&b, g, on, budget, &stop);
+        let mut budget = Budget::new(100);
+        assert!(open(wall, &on, &mut budget).unwrap());
+        assert!(!open(foot, &on, &mut budget).unwrap());
+        assert!(!open(floor, &on, &mut budget).unwrap());
         let stands = |pieces: &[FaceId], beside: &[FaceId]| {
             each_stands(
                 &pieces.iter().copied().collect(),
                 &beside.iter().copied().collect(),
-                |g| opens(&b, g, &on, cx),
+                |g| open(g, &on, &mut Budget::new(100)),
             )
             .unwrap()
         };
@@ -483,5 +574,22 @@ mod tests {
         assert!(!stands(&[wall, floor], &[]));
         assert!(!stands(&[wall, foot], &[]));
         assert!(!stands(&[], &[wall]));
+
+        // The wall's rims on the top and on the plate's side cost a unit each, from one budget.
+        let side = face(&b, |p| is(p.y, 0.0));
+        let two: BTreeSet<FaceId> = on.iter().copied().chain([side]).collect();
+        let mut enough = Budget::new(2);
+        assert!(open(wall, &two, &mut enough).unwrap());
+        assert_eq!(enough.used(), 2);
+        let short = open(wall, &two, &mut Budget::new(1));
+        assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+        // what one wall spent the next one does not have
+        let mut left = Budget::new(1);
+        assert!(open(wall, &on, &mut left).unwrap());
+        let next = open(wall, &on, &mut left);
+        assert!(matches!(next, Err(OffsetError::Exhausted)), "{next:?}");
+        stop.set();
+        let stopped = open(wall, &on, &mut Budget::new(100));
+        assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
     }
 }
