@@ -434,3 +434,28 @@ fn two_crossings_told_at_one_place_are_one_only_where_located() {
     };
     assert_eq!(asked(foot, beside), None);
 }
+
+/// The walk's end at a pole, which has no parameters but is at 0 on the chord: a last crossing whose
+/// part reaches past 0 leaves the section unread, one clear of it is kept with its part, and one that
+/// is located is kept however near it is, as a pole says nothing of it.
+#[test]
+fn a_crossing_whose_reach_passes_a_start_on_a_pole_is_not_read() {
+    let (s, from, uv) = creased(UP, 0.0, [0.5, 0.5]);
+    let g = Graph::new(&s, (Vec3::new(0.0, 0.0, UP), Vec3::Z), from, uv).unwrap();
+    let cut = Cut::of(&s).unwrap();
+    let foot = Crossed::located(1.0, Some(uv));
+    let pole = Crossed::located(0.0, None);
+    let walked = |tau: f64, part: f64| {
+        let at = Some(Point2::new(0.0, 0.5));
+        let last = Crossed { tau, at, part };
+        let done = super::super::alone(|w| ended(&g, &cut, vec![foot, last], pole, w));
+        (done, Some(vec![foot, last, pole]))
+    };
+    assert_eq!(walked(2e-5, 3e-5).0, None);
+    for (tau, part) in [(2e-5, 1e-5), (2e-5, 0.0), (1e-12, 0.0)] {
+        let (done, whole) = walked(tau, part);
+        assert_eq!(done, whole, "{tau}, {part}");
+    }
+    let alone = super::super::alone(|w| ended(&g, &cut, vec![foot], pole, w));
+    assert_eq!(alone, Some(vec![foot, pole]));
+}
