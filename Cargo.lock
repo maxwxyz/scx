@@ -601,6 +601,8 @@ dependencies = [
  "scx-make",
  "scx-mesh",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
  "scx-step",

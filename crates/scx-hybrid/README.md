@@ -203,3 +203,13 @@ builds a 56 mm flange with a 30 mm hub, 16 mm bore and four 5 mm bolt holes
 on a 30 mm square. It reopens the field definition, builds the native body,
 exports AP242, imports the text into a new body and binds that body in the
 field registry. It checks membership at 13 points before creating the file.
+
+## Field to NURBS prototype
+
+Use `scx_field_mesh::sheet::height_sheet` for a certified height graph over
+an XY rectangle. Pass the returned sheet to `scx_hybrid::quilt::quilt`
+with a separate vertical error allowance. Both stages use the caller's
+budget and stop token. The result is an open, C1 biquadratic surface.
+Read [the proof and limits](../../docs/research/114-graph-quilt.md).
+Run `cargo run -p scx-hybrid --example quilt_step -- saddle.step` to
+write a checked STEP example to a new file.
