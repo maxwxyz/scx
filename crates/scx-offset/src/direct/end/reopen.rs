@@ -278,7 +278,9 @@ pub(super) fn part(
         },
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&mut moved.body, cx))?;
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut moved.body, cx)
+    })?;
     let mut done = full.then(moved);
     // The replacement read both ends against the stand-in cylinder's. An end
     // asked onto the plane it has is read against the body given.
