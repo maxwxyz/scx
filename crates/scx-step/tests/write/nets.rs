@@ -5,9 +5,12 @@
 
 use super::*;
 use scx_p21::protocol::Ap242Edition;
-use scx_step::nets::{self, Anchor, Limits, Net, Nets, PartRecord};
+use scx_step::nets::{self, Anchor, Limits, Net, Nets, PartRecord, PmiEntity};
 use scx_step::pmi::FileItem;
-use scx_step::write::{Element, KeptNets, NetCause, NetPlace, NewItem, Omitted, plan};
+use scx_step::write::{
+    Element, FileNames, KeptNets, NetCause, NetPlace, NewItem, Omitted, plan, plan_files,
+    write_files,
+};
 
 const SIZE: V = [40.0, 24.0, 10.0];
 
@@ -28,12 +31,16 @@ impl Was {
         Self { ex, imp, nets }
     }
 
-    /// The bodies of the file as part 0 of another write.
+    /// The bodies of the file and their PMI as part 0 of another write.
     fn part(&self) -> Part<'_> {
         let bodies = self.imp.built.iter();
+        let read = read_pmi(&self.ex);
+        let pmi = on_bodies(&read, &self.imp.built).parts;
+        assert!(pmi.len() < 2 && pmi.iter().all(|p| p.left.is_empty()));
         Part {
             name: "Box",
             bodies: bodies.map(|b| Body::new("Box", &b.body)).collect(),
+            pmi: pmi.into_iter().next().map(|p| p.pmi).unwrap_or_default(),
             ..Part::default()
         }
     }
@@ -119,12 +126,11 @@ impl Was {
             Ok(k) => format!("<record {k}>"),
             Err(_) => format!("<{}>", self.told(id)),
         };
-        let mut out = vec![format!(
-            "{:?} {:?} {}",
-            net.what,
-            net.edition,
-            label(net.root)
-        )];
+        let root = label(net.root);
+        let mut out = vec![
+            format!("{:?}", net.what),
+            format!("{:?} {root}", net.edition),
+        ];
         for id in &net.records {
             let mut text = String::new();
             for r in self.nets.records.get(*id).unwrap().records() {
@@ -205,9 +211,9 @@ fn left(w: &Written) -> Vec<(NetPlace, NetCause)> {
 }
 
 fn left_of(omitted: &[(usize, Omitted)]) -> Vec<(NetPlace, NetCause)> {
-    let nets = omitted.iter().map(|(_, o)| match o {
-        Omitted::Net { at, cause } => (*at, *cause),
-        o => panic!("{o:?}"),
+    let nets = omitted.iter().filter_map(|(_, o)| match o {
+        Omitted::Net { at, cause } => Some((*at, *cause)),
+        _ => None,
     });
     nets.collect()
 }
@@ -306,7 +312,10 @@ fn a_net_without_its_anchor_is_left_out() {
     let refused = run(|cx| write(&[was.part()], 0, &opts.refusing_unwritable(), cx));
     let refused = refused.unwrap_err();
     assert!(matches!(refused, WriteError::Net { at, cause: c } if at == net(0) && c == cause));
-    assert_eq!(refused.to_string(), "net 0 of the kept nets 0 does not write");
+    assert_eq!(
+        refused.to_string(),
+        "net 0 of the kept nets 0 does not write"
+    );
     let why = std::error::Error::source(&refused).unwrap().to_string();
     assert!(why.contains(&format!("#{gone}")), "{why}");
 }
@@ -527,4 +536,562 @@ fn the_lists_that_name_a_net_are_written_again() {
             .collect::<Vec<_>>()
     };
     assert_eq!(what(&was), what(&now));
+
+    // The lists of a part that is gone have nothing to be in: the curve was of that part.
+    let rep = all_of(&was.ex, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0];
+    let kept = KeptNets::new(Arc::clone(&was.nets), |_| None);
+    let (w, now) = was.with(&keeping(kept));
+    assert_eq!(left(&w), [(net(0), NetCause::NoItem { anchor: rep })]);
+    assert!(all_of(&now.ex, "INVISIBILITY").is_empty());
+}
+
+/// A requirement on each record of a composite tolerance, a size that establishes a datum and
+/// the others: each is led to the entity that stands for the same, the `DATUM` of a datum and its
+/// `DATUM_FEATURE` apart, and a frame below another by its place.
+#[test]
+fn each_entity_of_the_pmi_is_led_to_its_own() {
+    let (body, mut pmi) = edition::plate();
+    let position = pmi
+        .tolerances
+        .iter_mut()
+        .find(|t| !t.lower.is_empty())
+        .unwrap();
+    let mut deeper = position.lower[0].clone();
+    deeper.name = "F1.2".into();
+    deeper.value_mm = 0.02;
+    position.lower.push(deeper);
+    let text = export(&[body], pmi).unwrap().into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let kinds = |e: &Instance| -> Vec<String> {
+        let names = e.records().iter().map(|r| r.name.clone());
+        names
+            .filter(|n| {
+                n.contains("DATUM") || n.contains("TOLERANCE") || n.contains("DIMENSIONAL_")
+            })
+            .collect()
+    };
+    let not = |n: &String| {
+        let not = [
+            "RELATIONSHIP",
+            "REPRESENTATION",
+            "SYSTEM",
+            "COMPARTMENT",
+            "ZONE",
+            "PLUS",
+            "VALUE",
+            "REFERENCE_ELEMENT",
+        ];
+        !not.iter().any(|x| n.contains(x))
+    };
+    let on: Vec<u64> = ex
+        .instances()
+        .filter(|(_, e)| kinds(e).iter().any(not))
+        .map(|(id, _)| id)
+        .collect();
+    let records = on
+        .iter()
+        .enumerate()
+        .map(|(k, id)| format!("#{}=REQUIREMENT_ASSIGNED_OBJECT($,(#{id}));\n", 900_000 + k));
+    let was = Was::new(beside(&text, &records.collect::<String>()));
+    assert_eq!(was.nets.nets.len(), on.len());
+    let entities = was.nets.anchors.values().map(|a| match a {
+        Anchor::Pmi { record, entity, .. } => (*record, *entity),
+        a => panic!("{a:?}"),
+    });
+    let entities: Vec<(Record, PmiEntity)> = entities.collect();
+    assert_eq!(entities.len(), on.len());
+    let of = |entity| entities.iter().filter(|e| e.1 == entity).count();
+    assert_eq!((of(PmiEntity::Lower(0)), of(PmiEntity::Lower(1))), (1, 1));
+    assert!(of(PmiEntity::Datum) >= 3, "{entities:?}");
+    let (w, now) = was.again();
+    assert_eq!(left(&w), []);
+    assert_eq!(was.forms(), now.forms());
+    // By the file itself, too: a record of the same kinds and the same name and value.
+    let led = |was: &Was| -> Vec<Vec<String>> {
+        let to = was
+            .nets
+            .nets
+            .iter()
+            .map(|n| was.ex.get(n.anchors[0]).unwrap());
+        to.map(|e| {
+            let words = e.records().iter().flat_map(|r| &r.params);
+            let words = words.filter_map(|p| p.as_str().map(str::to_owned));
+            kinds(e).into_iter().chain(words).collect()
+        })
+        .collect()
+    };
+    assert_eq!(led(&was), led(&now));
+}
+
+/// A net on a PMI record goes with it: with one that does not write, and with one that the edition
+/// named takes away.
+#[test]
+fn a_net_goes_with_its_pmi_record() {
+    let (bodies, pmi) = every_kind();
+    let text = export(&bodies, pmi).unwrap().into_parts().0.text;
+    let was = Was::new(beside(
+        &text,
+        "#900001=REQUIREMENT_ASSIGNED_OBJECT($,(@FLATNESS_TOLERANCE));
+#900002=REQUIREMENT_ASSIGNED_OBJECT($,(@PERPENDICULARITY_TOLERANCE));
+#900003=REQUIREMENT_ASSIGNED_OBJECT($,(@DATUM));",
+    ));
+    let mut part = was.part();
+    part.pmi.tolerances[0].value_mm = -1.0;
+    let w = run(|cx| write(&[part], 0, &keeping(was.kept()), cx)).unwrap();
+    let flatness = all_of(&was.ex, "FLATNESS_TOLERANCE")[0];
+    let record = Record::Tolerance(0);
+    let item = NewItem::Record { part: 0, record };
+    let cause = NetCause::NotWritten {
+        anchor: flatness,
+        item,
+    };
+    assert_eq!(left(&w), [(net(0), cause)]);
+    assert_eq!(w.nets.nets.len(), 2);
+    // A tolerance is no datum.
+    let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| match anchor {
+        Anchor::Pmi { .. } => Some(item),
+        _ => None,
+    });
+    let (w, _) = was.with(&keeping(kept));
+    let datum = all_of(&was.ex, "DATUM")[0];
+    assert_eq!(
+        left(&w),
+        [(
+            net(2),
+            NetCause::OtherKind {
+                anchor: datum,
+                item
+            }
+        )]
+    );
+}
+
+/// The usage of a face names the representation that has the body of the face, a solid's or a
+/// sheet's.
+#[test]
+fn a_representation_is_the_one_with_the_item() {
+    let solid = block([0.0; 3], SIZE);
+    let sheet = scx_make::sheet(
+        &[rectangle(0.0, 0.0, 5.0, 6.0)],
+        &at([0.0, 0.0, 50.0]),
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let sheet = sheet.unwrap().body;
+    let bodies = [Body::new("Solid", &solid), Body::new("Sheet", &sheet)];
+    let w = run(|cx| write_bodies("Both", &bodies, &WriteOptions::default(), cx)).unwrap();
+    let text = w.into_parts().0.text;
+    let usage = |n, rep, face| {
+        format!("#{n}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#900001,@{rep},@ADVANCED_FACE.{face});\n")
+    };
+    let (solids, sheets) = (
+        "ADVANCED_BREP_SHAPE_REPRESENTATION",
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
+    );
+    let was = Was::new(beside(
+        &text,
+        &format!(
+            "#900001=SHAPE_ASPECT('both','',@PRODUCT_DEFINITION_SHAPE,.T.);
+#900002=REQUIREMENT_ASSIGNED_OBJECT($,(#900001));
+{}{}#900005=REQUIREMENT_ASSIGNED_OBJECT($,(@{sheets}));",
+            usage(900_003, solids, 0),
+            usage(900_004, sheets, 6),
+        ),
+    ));
+    let (w, now) = was.again();
+    assert_eq!(left(&w), []);
+    let usages = all_of(&now.ex, "GEOMETRIC_ITEM_SPECIFIC_USAGE");
+    let reps = usages
+        .iter()
+        .map(|id| now.ex.get(*id).unwrap().records()[0].params[3].clone());
+    let own = [solids, sheets].map(|k| Param::Ref(all_of(&now.ex, k)[0]));
+    assert_eq!(reps.collect::<Vec<_>>(), own);
+    // With no item beside it, it is the one of the solids.
+    let last = now.nets.nets.last().unwrap();
+    let [on] = last.anchors[..] else { panic!() };
+    assert!(now.ex.get(on).unwrap().has(solids));
+}
+
+/// A net that names a layer, a list the import reads itself: nothing in the file is that list, and
+/// the net says so.
+#[test]
+fn a_net_on_a_list_is_left_out() {
+    let was = boxed(
+        "#900001=PRESENTATION_LAYER_ASSIGNMENT('L','',(@ADVANCED_FACE));
+#900002=ID_ATTRIBUTE('layer 7',#900001);",
+    );
+    let [net_of] = &was.nets.nets[..] else {
+        panic!()
+    };
+    assert_eq!(net_of.anchors, [900_001]);
+    let (w, _) = was.again();
+    assert_eq!(left(&w), [(net(0), NetCause::List { anchor: 900_001 })]);
+}
+
+/// The seam of a whole sphere is not written but where a net needs it.
+#[test]
+fn a_net_on_a_spheres_seam_has_it_written() {
+    let b = ball(&at([0.0; 3]), 5.0);
+    let plain = written(&b, "Ball").into_parts().0.text;
+    assert!(!plain.contains("=EDGE_CURVE("));
+    let seam = b.edges().find(|e| e.ends()[0] != e.ends()[1]).unwrap().id();
+    let nets = Was::new(beside(
+        &box_file(),
+        "#900001=REQUIREMENT_ASSIGNED_OBJECT($,(@EDGE_CURVE));",
+    ));
+    let item = NewItem::Item {
+        part: 0,
+        on: on(0, Item::Edge(seam)),
+    };
+    let kept = KeptNets::new(Arc::clone(&nets.nets), |_| Some(item));
+    let w = run(|cx| write_bodies("Ball", &[Body::new("Ball", &b)], &keeping(kept), cx)).unwrap();
+    assert_eq!(left(&w), []);
+    let now = Was::new(w.into_parts().0.exchange);
+    let [on] = now.nets.nets[0].anchors[..] else {
+        panic!()
+    };
+    assert_eq!(now.nets.anchors[&on], Anchor::Item(FileItem::Edge(on)));
+}
+
+/// A mesh is an anchor like a body.
+#[test]
+fn a_mesh_is_led_to_its_own() {
+    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let corners = vec![p(0., 0., 0.), p(1., 0., 0.), p(0., 1., 0.), p(0., 0., 1.)];
+    let sides = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+    let faces = sides.map(|t| scx_step::write::MeshFace::new(vec![t]));
+    let mesh = scx_step::write::Mesh::new("Corner", corners, faces.to_vec());
+    let b = block([10.0, 0.0, 0.0], SIZE);
+    let bodies = [Body::new("Box", &b)];
+    let opts = WriteOptions::default().with_meshes(vec![mesh]);
+    let file = run(|cx| write_bodies("Both", &bodies, &opts, cx))
+        .unwrap()
+        .into_parts()
+        .0;
+    let solid = all_of(&file.exchange, "TESSELLATED_SOLID").len();
+    let kind = ["TESSELLATED_SHELL", "TESSELLATED_SOLID"][solid];
+    let ex = beside(
+        &file.text,
+        &format!(
+            "#900001=REQUIREMENT_ASSIGNED_OBJECT($,(@{kind},@TESSELLATED_SHAPE_REPRESENTATION));"
+        ),
+    );
+    let nets = nets::read(&ex, &ReadOptions::default(), &Limits::default()).unwrap();
+    let kept = KeptNets::new(nets, |anchor| match anchor {
+        Anchor::Mesh(_) => Some(NewItem::Mesh(0)),
+        Anchor::Part { .. } => Some(NewItem::Part(0)),
+        a => panic!("{a:?}"),
+    });
+    let w =
+        run(|cx| write_bodies("Both", &bodies, &opts.clone().keeping(kept.clone()), cx)).unwrap();
+    assert_eq!((left(&w), w.nets.nets.len()), (vec![], 1));
+    let now = w.into_parts().0.exchange;
+    let on = [kind, "TESSELLATED_SHAPE_REPRESENTATION"].map(|k| Param::Ref(all_of(&now, k)[0]));
+    let object = all_of(&now, "REQUIREMENT_ASSIGNED_OBJECT")[0];
+    assert_eq!(
+        now.get(object).unwrap().records()[0].params[1],
+        Param::List(on.to_vec())
+    );
+    // Without the mesh the net has nothing to be on.
+    let w = run(|cx| write_bodies("Both", &bodies, &keeping(kept), cx)).unwrap();
+    assert!(matches!(
+        left(&w)[..],
+        [(
+            _,
+            NetCause::NotWritten {
+                item: NewItem::Mesh(0),
+                ..
+            }
+        )]
+    ));
+}
+
+/// A tree of a root with a use of `Under` twice and of `Other`, and the nets of its file: on a use
+/// and its shape and placement (0), on a face of `Under` (1), on faces of both (2), on `Other`
+/// alone (3).
+fn tree() -> ([Brep; 2], Was) {
+    let bodies = [block([0.0; 3], [1.0; 3]), block([0.0; 3], [2.0; 3])];
+    let w = run(|cx| write(&tree_parts(&bodies), 0, &WriteOptions::default(), cx)).unwrap();
+    let text = w.into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let of = |name: &str| {
+        let tree = read(&ex, &ReadOptions::default()).unwrap().products;
+        let definition = tree
+            .parts
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .definition;
+        format!("#{definition}")
+    };
+    let uses = all_of(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+    let shape = ex.instances().find(|(_, e)| {
+        e.has("PRODUCT_DEFINITION_SHAPE") && e.records()[0].params[2] == Param::Ref(uses[1])
+    });
+    let placed = ex.instances().find(|(_, e)| {
+        e.has("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")
+            && e.records()[0].params[1] == Param::Ref(shape.unwrap().0)
+    });
+    let Param::Ref(placement) = placed.unwrap().1.records()[0].params[0] else {
+        panic!()
+    };
+    let records = format!(
+        "#900001=REQUIREMENT_ASSIGNED_OBJECT('use',(#{},#{},#{placement}));
+#900002=REQUIREMENT_ASSIGNED_OBJECT('face',(@ADVANCED_FACE));
+#900003=REQUIREMENT_ASSIGNED_OBJECT('faces',(@ADVANCED_FACE,@ADVANCED_FACE.6));
+#900004=REQUIREMENT_ASSIGNED_OBJECT('other',({}));",
+        uses[1],
+        shape.unwrap().0,
+        of("Other"),
+    );
+    (bodies, Was::new(beside(&text, &records)))
+}
+
+fn tree_parts(bodies: &[Brep; 2]) -> Vec<Part<'_>> {
+    let [under, other] = bodies;
+    let place = |part, x| Child::new(part, at([x, 0.0, 0.0]));
+    let part = |name, body| Part {
+        name,
+        bodies: vec![Body::new(name, body)],
+        ..Part::default()
+    };
+    let root = Part {
+        name: "Top",
+        children: vec![place(1, 0.0), place(1, 5.0), place(2, 10.0)],
+        ..Part::default()
+    };
+    vec![root, part("Under", under), part("Other", other)]
+}
+
+/// What the anchors of [`tree`] are in [`tree_parts`].
+fn tree_now(was: &Was, anchor: Anchor) -> Option<NewItem> {
+    let tree = &was.imp.read.products;
+    match anchor {
+        Anchor::Part { definition, .. } => {
+            let name = &tree.parts.iter().find(|p| p.definition == definition)?.name;
+            let part = ["Top", "Under", "Other"].iter().position(|n| n == name)?;
+            Some(NewItem::Part(part))
+        }
+        Anchor::Occurrence { usage, .. } => {
+            let uses = tree.instances.iter().filter_map(|i| i.by.as_ref());
+            let child = uses.map(|u| u.entity).position(|u| u == usage)?;
+            Some(NewItem::Occurrence { part: 0, child })
+        }
+        anchor => match was.now(anchor)? {
+            NewItem::Item { on: o, .. } => Some(NewItem::Item {
+                part: 1 + o.body,
+                on: on(0, o.item),
+            }),
+            _ => None,
+        },
+    }
+}
+
+/// The parts of an assembly and the uses of one in another.
+#[test]
+fn the_nets_of_an_assembly_are_led_to_each_part() {
+    let (bodies, was) = tree();
+    // The faces of the bodies given, by where they are.
+    let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| tree_now(&was, anchor));
+    let built: Vec<Brep> = was.imp.built.iter().map(|b| b.body.clone()).collect();
+    let built: [Brep; 2] = built.try_into().unwrap();
+    assert_eq!(
+        built.each_ref().map(|b| b.faces().count()),
+        bodies.each_ref().map(|b| b.faces().count())
+    );
+    let w = run(|cx| write(&tree_parts(&built), 0, &keeping(kept.clone()), cx)).unwrap();
+    assert_eq!((left(&w), w.nets.nets.len()), (vec![], 4));
+    let now = Was::new(w.into_parts().0.exchange);
+    let kinds = |was: &Was| -> Vec<Vec<String>> {
+        let kind = |a: &u64| was.ex.get(*a).unwrap().records()[0].name.clone();
+        let of = |net: &Net| net.anchors.iter().map(kind).collect();
+        was.nets.nets.iter().map(of).collect()
+    };
+    assert_eq!(kinds(&was), kinds(&now));
+    let same = |was: &Was, net: usize| -> Vec<Option<NewItem>> {
+        let anchors = was.nets.nets[net].anchors.iter();
+        anchors
+            .map(|a| tree_now(was, was.nets.anchors[a]))
+            .collect()
+    };
+    let second = NewItem::Occurrence { part: 0, child: 1 };
+    assert_eq!(same(&now, 0), [Some(second); 3]);
+    assert_eq!(same(&now, 3), [Some(NewItem::Part(2))]);
+    for net in [1, 2] {
+        let told = |was: &Was| -> Vec<String> {
+            was.nets.nets[net]
+                .anchors
+                .iter()
+                .map(|a| was.told(*a))
+                .collect()
+        };
+        assert_eq!(told(&was), told(&now));
+    }
+
+    // With a file for each part, each net is in the one that has all its anchors, and one that no
+    // file has whole is listed with the structure.
+    let names = FileNames::of_parts("top.stp", &tree_parts(&built));
+    let opts = keeping(kept);
+    let files = run(|cx| write_files(&tree_parts(&built), 0, &names, &opts, cx)).unwrap();
+    let in_file = |w: &Written| w.nets.nets.iter().map(|n| n.at.net).collect::<Vec<_>>();
+    assert_eq!(in_file(&files.structure), [0]);
+    let parts: Vec<_> = files
+        .parts
+        .iter()
+        .map(|p| (p.part, in_file(&p.written)))
+        .collect();
+    assert_eq!(parts, [(1, vec![1]), (2, vec![3])]);
+    let lost = left(&files.structure);
+    assert!(
+        matches!(lost[..], [(at, NetCause::NotWritten { .. })] if at == net(2)),
+        "{lost:?}"
+    );
+    assert!(files.parts.iter().all(|p| left(&p.written).is_empty()));
+    let plan = run(|cx| plan_files(&tree_parts(&built), 0, &names, &opts, cx)).unwrap();
+    assert_eq!(left_of(&plan.structure.omitted), lost);
+    let refused = opts.refusing_unwritable();
+    let refused = run(|cx| write_files(&tree_parts(&built), 0, &names, &refused, cx)).unwrap_err();
+    assert!(matches!(refused, WriteError::Net { at, .. } if at == net(2)));
+}
+
+/// Nets that no read gave: a record or a root that is not there, a list with no end, an anchor
+/// that is a record too. Each is left out with its cause and nothing in the file leads nowhere.
+#[test]
+fn made_up_nets_are_left_out() {
+    let was = boxed(&requirement(90001, "@ADVANCED_FACE"));
+    let write_with = |change: &dyn Fn(&mut Nets)| {
+        let mut nets = Nets::clone(&was.nets);
+        change(&mut nets);
+        let kept = KeptNets::new(nets, |anchor| was.now(anchor));
+        let w = run(|cx| write(&[was.part()], 0, &keeping(kept), cx)).unwrap();
+        let ex = w.clone().into_parts().0.exchange;
+        whole(&ex);
+        (
+            left(&w).into_iter().map(|l| l.1).collect::<Vec<_>>(),
+            w.nets,
+        )
+    };
+    let missing = |record| vec![NetCause::Missing { record }];
+    let none =
+        write_with(&|nets| nets.records = Exchange::clone(&parse(&box_file()).unwrap().exchange));
+    assert!(matches!(none.0[..], [NetCause::Missing { .. }]));
+    assert_eq!(write_with(&|nets| nets.nets[0].root = 7).0, missing(7));
+    assert_eq!(
+        write_with(&|nets| nets.nets[0].records.clear()).0,
+        missing(900_011)
+    );
+    assert_eq!(
+        write_with(&|nets| nets.nets[0].records.push(5)).0,
+        missing(5)
+    );
+    let shape = all_of(&was.ex, "PRODUCT_DEFINITION_SHAPE")[0];
+    let lost = write_with(&|nets| {
+        nets.anchors.remove(&shape);
+    });
+    assert_eq!(lost.0, missing(shape));
+    // A record that the net does not list is one that is missing.
+    assert_eq!(
+        write_with(&|nets| nets.nets[0].records.retain(|r| *r != 900_012)).0,
+        missing(900_012)
+    );
+    // What the lists say is not taken for more than it is.
+    let odd = write_with(&|nets| {
+        nets.named
+            .insert(900_010, vec![1, 900_010, shape, u64::MAX]);
+        nets.anchors.insert(1, Anchor::List);
+        nets.lists = nets.records.sections[0].clone();
+    });
+    assert_eq!((odd.0, odd.1.unnamed.len()), (vec![], 4));
+    // Twice the same net is once its records.
+    let twice = write_with(&|nets| nets.nets.push(nets.nets[0].clone()));
+    assert_eq!(
+        (twice.0, twice.1.nets.len(), twice.1.records),
+        (vec![], 2, 4)
+    );
+}
+
+/// Every reference in `ex` is to a record it has.
+fn whole(ex: &Exchange) {
+    fn refs(p: &Param, to: &mut Vec<u64>) {
+        match p {
+            Param::Ref(id) => to.push(*id),
+            Param::List(l) => l.iter().for_each(|p| refs(p, to)),
+            Param::Typed { value, .. } => refs(value, to),
+            _ => {}
+        }
+    }
+    for (id, e) in ex.instances() {
+        let mut to = Vec::new();
+        e.records()
+            .iter()
+            .flat_map(|r| &r.params)
+            .for_each(|p| refs(p, &mut to));
+        assert!(to.iter().all(|t| ex.get(*t).is_some()), "#{id}");
+    }
+}
+
+/// Nets of random references, with some of their anchors gone: those left out are the ones with
+/// such an anchor or a record that was missing, and the others read back as they were.
+#[test]
+fn random_nets_are_written_whole_or_not_at_all() {
+    let mut seed = 5613_u64;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let text = box_file();
+    let ex = parse(&text).unwrap().exchange;
+    let faces = all_of(&ex, "ADVANCED_FACE");
+    let (mut wrote, mut lost) = (0, 0);
+    for _ in 0..150 {
+        let count = 2 + next(40);
+        let mut records = String::new();
+        for i in 0..count {
+            let mut to = || match next(10) {
+                0 => faces[next(6) as usize],
+                1 if next(4) == 0 => 900_999,
+                _ => 900_000 + next(count),
+            };
+            let (a, b) = (to(), to());
+            let record = match next(7) {
+                0 => format!("REQUIREMENT_ASSIGNMENT('','',#{a},$)"),
+                1 | 2 => "PERSON('',$,$,$,$,$)".to_owned(),
+                3 => format!("SHAPE_ASPECT('',#{a},#{b},.T.)"),
+                4 => format!("GROUP_RELATIONSHIP('','',#{a},#{b})"),
+                5 => format!("REQUIREMENT_ASSIGNED_OBJECT(#{a},(#{b}))"),
+                _ => format!("ID_ATTRIBUTE('',#{a})"),
+            };
+            records += &format!("#{}={record};\n", 900_000 + i);
+        }
+        let was = Was::new(beside(&text, &records));
+        let gone = [faces[next(6) as usize], faces[next(6) as usize]];
+        let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| {
+            let there = !gone
+                .iter()
+                .any(|f| anchor == Anchor::Item(FileItem::Face(*f)));
+            was.now(anchor).filter(|_| there)
+        });
+        let (w, now) = was.with(&keeping(kept));
+        whole(&now.ex);
+        let nets = was.nets.nets.iter().enumerate();
+        let (out, stay): (Vec<_>, Vec<_>) = nets.partition(|(_, n)| {
+            !n.missing.is_empty() || n.anchors.iter().any(|a| gone.contains(a))
+        });
+        let at = |of: &[(usize, &Net)]| of.iter().map(|n| net(n.0)).collect::<Vec<_>>();
+        assert_eq!(
+            left(&w).into_iter().map(|l| l.0).collect::<Vec<_>>(),
+            at(&out)
+        );
+        assert_eq!(
+            w.nets.nets.iter().map(|n| n.at).collect::<Vec<_>>(),
+            at(&stay)
+        );
+        // A record that one left out named is reported by itself, so the groups are others.
+        let form = |was: &Was, net: &Net| was.form(net).split_off(1);
+        let before: Vec<_> = stay.iter().map(|(_, n)| form(&was, n)).collect();
+        let after: Vec<_> = now.nets.nets.iter().map(|n| form(&now, n)).collect();
+        assert_eq!(before, after, "{records}");
+        wrote += stay.len();
+        lost += out.len();
+    }
+    assert!(wrote > 200 && lost > 100, "{wrote} {lost}");
 }
