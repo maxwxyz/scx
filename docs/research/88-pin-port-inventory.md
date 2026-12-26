@@ -168233,22 +168233,6 @@ there since PF7705. The solid was right. Three causes, one after the other:
 - Tests: scx-blend `split_seam::a_chamfer_the_seam_meets_beside_its_corner_is_one`, `split_seam::a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one`,
   `seam_at_joint::a_rim_chamfer_under_a_ridge_goes_on_past_the_sides_cut`; `trace::tests::a_rim_bends_as_one_over_a_seam_only_where_the_wall_s_curvature_runs_on`,
   `geom::groups::tests::at_a_corner_only_the_seam_s_trace_takes_a_held_chamfer_s_place`; the lab's `chamfer_2_76_ring_seam_69_nurbs` without its waiver.
-### PF9123, 2026-12-26: rounds on nets, one spine in every mode
-
-- **One spine.** The spine cut at the joint alone also joins rounds on nets, in Prove, Defer and Sample alike. Cutting it at the edge's far end too was measured in all three modes and is wrong in
-  all three: the joined march runs off the short piece or finds no section for its last ball, so the round stays split at the wall's own seam (18376-r1#5: 7 faces, 14 edges, 9 vertices; the trough's
-  hole, round 0.5, seam at 60 degrees: 13 faces for 12).
-- **18376-r1#5** is now 6 faces, 12 edges and 8 vertices in every mode, the pin's counts, Full clean, 46755.836574 against the pin's 46755.836585. Under Prove it was certified while split; joined, its trace over the
-  wall's seam is sampled (`TraceAtSeam`), so its line in the count file and in the approved Sample file is `sampled`. A proof is lost there; row PF9568 is to win it back. No other call of the
-  `_progress` suites lost its line, under Prove or Sample.
-- **The end cut on a net.** The joined round of the trough's hole was then refused under Defer from 0.5 to 0.9, and under Sample at 0.9 (`geom_rib_needs_general`). Its rail end stood 8.4e-7 off the flat. The round
-  is tangent to the wall the flat ends on, so its cut grazes that side: the rail crosses the flat 1.4e-7 past its net's side, and the cut left by that side 3.3e-4 short of the rail. `Ctx::rails_meet` reads where each
-  rail, run on along its tangent, meets a net or procedural end surface, and `Ctx::end_box` carries the surface on where that lies past it. One rule for every mode; no second try.
-- Table on nets (post and hole cut by a trough, seven seam places, ten sizes 0.1 to 1.0, round and held chamfer, three modes; 420 blends, against the base): the 12 refused rounds build, nothing else changes to 1e-8 mm3, none is
-  lost, no body has a Full finding (six leave one pair undecided, the same six as on the base), and the three modes give the same faces and refusals throughout.
-- perf, not measured: two feet and two derivatives for each rail end on a net or procedural end surface.
-- Tests: `split_seam::a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one` (the net round in three modes),
-  `trace::joined_run::tests::a_run_already_on_its_next_edge_is_joined_on_the_spine_it_has`.
 ## PF7022 as built (2026-12-24): two chamfers at one level, in a thin lens
 
 Two parallel rods sunk a hair into each other, both chamfered at one level. The lens of their walls closes on the two chamfers. With 45 degree

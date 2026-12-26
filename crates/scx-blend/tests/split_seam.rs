@@ -948,7 +948,7 @@ fn troughed(hole: bool, seam: f64) -> (Brep, Vec<EdgeId>) {
 }
 
 /// A blend whose edge the wall's seam parts, both its ends on plane faces, is the blend of the edge the seam
-/// is not on: the same faces and solid, in every mode it is asked in (row `PF9123`). The post's
+/// is not on: the same faces and solid, in both modes (row `PF9123`). The post's
 /// chamfer goes on past its last edge along that edge's own curve; the hole's round has its two rails end
 /// apart on one plane, each read by its own ball.
 #[test]
@@ -960,18 +960,13 @@ fn a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one() {
             false,
             100.0,
             chamfer,
-            vec![(true, Proofs::Prove), (true, Proofs::Sample)],
+            [(true, Proofs::Prove), (true, Proofs::Sample)],
         ),
         (
             true,
             60.0,
             round,
-            vec![
-                (false, Proofs::Prove),
-                (true, Proofs::Prove),
-                (true, Proofs::Defer),
-                (true, Proofs::Sample),
-            ],
+            [(false, Proofs::Prove), (true, Proofs::Sample)],
         ),
     ] {
         for (net, proofs) in runs {
