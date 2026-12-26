@@ -3002,7 +3002,7 @@ impl Turn {
 ///   side bending evenly that is four times its rise over the chord of one step, so a side
 ///   is let rise by the whole of it, the larger at a step's two ends. A side running on from
 ///   straight to round, or bending over, is well within.
-/// - What the side does: a bound, the largest distance of its control points over the step
+/// - What the side does: an estimate from above, the largest distance of its control points over the step
 ///   from that chord (it lies in their hull; weights positive).
 ///
 /// Lines and conics bend evenly and have nothing between stations. A piece that cannot be cut
@@ -3014,9 +3014,11 @@ fn stations_see(sides: &[(&Curve, Extent1d, Sense)], tol: f64) -> bool {
     })
 }
 
-/// The most by which `curve` over a step between two of its stations rises off the step's chord
-/// past what the stations beside say ([`stations_see`]), in mm, bounded from above; `None`
-/// where a step cannot be cut out of it.
+/// An estimate, to select the fill by, of the most by which `curve` over a step between two of its
+/// stations rises off the step's chord past what the stations beside say ([`stations_see`]), in
+/// mm; `None` where a step cannot be cut out of it. In exact arithmetic the control points of a
+/// piece of positive weights bound it from above; the cut and the distances here are rounded, so
+/// this certifies nothing about `curve`.
 fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
     let count = FIRST_SIDE_STATIONS;
     #[allow(clippy::cast_precision_loss)]

@@ -81,7 +81,9 @@ pub fn flat_ends(
 /// ([`may_end_flat`]), and then by [`scx_local::blend::identify`], which names its supports.
 ///
 /// The search for such places looks at each edge at the vertices of `faces` and has one allowance of
-/// `cx` for all of them. Where that runs out, the rounds not yet read add nothing.
+/// `cx` for all of them. Where that runs out, the rounds not yet read add nothing. That allowance is
+/// the search's alone and no cap on the whole call: each round found is then identified as a step of
+/// its own, and the reading of its ends, their proof included, has a fresh allowance.
 ///
 /// # Errors
 ///
@@ -197,8 +199,10 @@ fn straight_on(on: Vec3, back: Vec3) -> bool {
 }
 
 /// The curved face `end` would go on from, and the edge between the two, where all but the
-/// tangency is a flat end's. One unit of work for each edge of `end` read, and for each of the face
-/// across it where that face's own neighbours are; the stop flag is asked at each.
+/// tangency is a flat end's. One unit of work for each edge of `end`, charged before they are
+/// collected, one more for each edge then inspected, and one for each edge of the face across it
+/// where that face's own neighbours are read. The stop flag is asked before each inspection, not
+/// while the edges are collected.
 fn stands_as_one(
     body: &Brep,
     blend: FaceId,

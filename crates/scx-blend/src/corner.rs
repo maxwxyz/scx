@@ -7931,7 +7931,8 @@ pub enum CornerError {
         edge: EdgeId,
         /// Where that rail ends.
         end: Point3,
-        /// How far from there the crossing looked for lies, in mm.
+        /// The straight-line distance from there to the estimated crossing, in mm: no length
+        /// along the rail, and the estimate may lie between two distinct feet.
         short: f64,
     },
     /// Two chamfers turned into each other at both ends, whose turns' crossings on a closed
@@ -8054,8 +8055,9 @@ impl fmt::Display for CornerError {
             }
             Self::RailShort { end, short, .. } => write!(
                 f,
-                "the blend's rail on the face the two share ends at ({}, {}, {}), {short} mm \
-                 short of where it would cross the other blend's (row PF9477)",
+                "the blend's rail on the face the two share ends at ({}, {}, {}), before it crosses \
+                 the other blend's: {short} mm in a straight line from the estimated crossing \
+                 (row PF9477)",
                 end.x, end.y, end.z
             ),
             Self::TurnsPassed { .. } => f.write_str(
