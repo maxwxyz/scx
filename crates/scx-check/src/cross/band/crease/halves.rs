@@ -202,7 +202,7 @@ fn clear_of(net: &NurbsSurface<3>, image: &[Ivl; 3]) -> bool {
         if along.is_nan() || along <= 0.0 {
             return false;
         }
-        near = near + step * along.min(1.0);
+        near += step * along.min(1.0);
     }
     false
 }
