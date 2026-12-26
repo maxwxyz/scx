@@ -4488,8 +4488,8 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
 /// the two crossings of the spines, where the band's rail ends at either turn, leave it no
 /// more than the tolerance between them (an arc shorter than the rounds allow: each side's
 /// round takes the whole band). Read about the torus's axis, in the edge's own sense from
-/// `here`'s end. Exact in the form read: the crossings are the spines' closed-form ones, as
-/// [`plane_mitre`] builds them. `false` where the other end is no such turn: a band that
+/// `here`'s end. Exact in the form read: each end is where its mitre function starts on the shared
+/// support, including the touch adjustment, as [`plane_mitre`] builds it. `false` where the other end is no such turn: a band that
 /// runs on (tangent into the next round, or ended otherwise) is not judged here.
 fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
     let Some(edge) = body.edge(here.edge) else {
