@@ -156,6 +156,7 @@ mod ends_short;
 mod flip;
 mod kept;
 mod nodes;
+mod one_visit;
 mod oval;
 mod past_tangent;
 mod reach;
@@ -6566,8 +6567,8 @@ impl Work<'_, '_> {
             // A complete traced loop may start away from the edge's vertex.
             // Keep the vertex and the seam it bounds. Start the same oriented
             // section there, only if it closes and both new ends fit the vertex.
-            if let Some(again) =
-                restart_at_vertex(&curve, t0, p0, self.res.zone().mm().min(self.tol))
+            let zone = self.res.zone().mm().min(self.tol);
+            if let Some(again) = restart_at_vertex(&curve, t0, p0, zone, self.budget, self.stop)?
                 && let Some(whole) = closes_at_vertex(&again)
             {
                 return Ok((again, whole));
@@ -6766,67 +6767,42 @@ pub(crate) fn restarted(c: &Curve, start: f64, gap: f64) -> Option<Curve> {
 /// leave indistinguishable end poles. Prefer an adjacent knot only
 /// when the entire intervening arc is within the vertex zone. A
 /// nearby point on another part of the loop is not such a knot.
-fn restart_at_vertex(curve: &Curve, t: f64, vertex: Point3, zone: f64) -> Option<Curve> {
-    use scx_num::trig::Ranged;
-    let Curve::Nurbs(n) = curve else { return None };
+///
+/// A section that nearly touches itself passes the vertex twice, and which of the two places
+/// the edge starts at would be a guess. So the loop must be proved to come within two zones of
+/// the vertex on one run alone ([`one_visit`]), which `t`, proved within them, is then on.
+fn restart_at_vertex(
+    curve: &Curve,
+    t: f64,
+    vertex: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve>, LocalError> {
+    let Curve::Nurbs(n) = curve else {
+        return Ok(None);
+    };
     let d = n.domain();
     if curve.point(d.min()) != curve.point(d.max()) || curve.point(t).distance(vertex) > zone {
-        return None;
+        return Ok(None);
     }
-    if !passes_once(curve, &d, t, vertex, 2.0 * zone) {
-        return None;
+    let within = |a: f64, b: f64, far: f64| {
+        let r = curve.enclose_over(a, b) - vertex.map(Ivl::from);
+        (r.x.square() + r.y.square() + r.z.square()).hi <= Ivl::from(far).square().lo
+    };
+    let near = 2.0 * zone;
+    if !within(t, t, near) || !one_visit::comes_by_once(n, vertex, near, budget, stop)? {
+        return Ok(None);
     }
     let knots = n.knots();
     let i = knots.partition_point(|&k| k < t);
     let start = [i.saturating_sub(1), i]
         .into_iter()
         .filter_map(|j| knots.get(j).copied())
-        .filter(|&k| {
-            if k == t {
-                return true;
-            }
-            let r = curve.enclose_over(k.min(t), k.max(t)) - vertex.map(Ivl::from);
-            (r.x.sqr() + r.y.sqr() + r.z.sqr()).hi <= Ivl::from(zone).sqr().lo
-        })
+        .filter(|&k| k == t || within(k.min(t), k.max(t), zone))
         .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
         .unwrap_or(t);
-    restarted(curve, start, zone)
-}
-
-/// Whether the closed `curve`, on its domain `d`, comes within `near` of `vertex` on one run
-/// alone, the one that holds `t`. A section that nearly touches itself passes the vertex twice,
-/// and which of the two places the edge starts at is then a guess. Decided on control hulls:
-/// a piece is halved until its box is clear of the vertex or no wider than `near`, and the
-/// pieces left must follow one another, across the closure too.
-fn passes_once(curve: &Curve, d: &Extent1d, t: f64, vertex: Point3, near: f64) -> bool {
-    use scx_num::trig::Ranged;
-    let mut left: Vec<[f64; 2]> = Vec::new();
-    let mut todo = vec![[d.min(), d.max()]];
-    while let Some([a, b]) = todo.pop() {
-        let r = curve.enclose_over(a, b) - vertex.map(Ivl::from);
-        let clear = (r.x.sqr() + r.y.sqr() + r.z.sqr()).lo > Ivl::from(near).sqr().hi;
-        if clear {
-            continue;
-        }
-        let mid = 0.5 * (a + b);
-        let wide = [r.x, r.y, r.z].iter().any(|i| i.hi - i.lo > near);
-        if wide && a < mid && mid < b {
-            // the lower half next, so the pieces left come in order
-            todo.extend([[mid, b], [a, mid]]);
-        } else {
-            left.push([a, b]);
-        }
-    }
-    let gaps = left
-        .iter()
-        .zip(left.iter().skip(1))
-        .filter(|(p, q)| p[1] < q[0])
-        .count();
-    let round = matches!(
-        (left.first(), left.last()),
-        (Some(l), Some(h)) if l[0] <= d.min() && h[1] >= d.max()
-    );
-    left.iter().any(|p| p[0] <= t && t <= p[1]) && gaps <= usize::from(round)
+    Ok(restarted(curve, start, zone))
 }
 
 /// The run of `c` from `t0` on to `t1`, read across [`closure`]: where `t1` does not come after
