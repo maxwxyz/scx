@@ -169503,3 +169503,34 @@ A law asked from the end its edge runs to is stored against the spine; it is rea
 - Whole operations: a round of 2 under a tilted lid beside rounded uprights -2.6 %, its full check -2.2 %; rounds that are exact cylinders and tori: none. The stored bodies are the same bytes.
 - Tests: the author's cubic cases in `shared_rows_equal_a_triangle_per_blossom`; `reused_factors_equal_a_triangle_per_blossom` (degrees 1 to 9 and 31, plane and space, with and without weights, knots repeated 1 to p times on either side, no repeated knots, a zero knot of both signs; points and derivatives).
 - sampled: none. retries: none. slow-downs: none.
+
+## PF9112, PF9114 as built (12-25)
+
+Raised text over a tapered round opening of a wall (or round a tapered post) goes on along the opening's own cone, and text over a
+keyway that runs out through an end of a round wall goes on along the keyway's sides.
+
+- `emboss/tapered.rs`: where all sides of an opening are on one stored cone, a solid cone of the same apex, axis and slope is taken off the slab.
+  On a plane its ends are clear of the slab by the two rulings in the plane of the axis and the normal. On a round wall the start is a disc proved
+  inside the slab's least radius and the end one proved past the most, both enclosed. The start is only a candidate from a search over a convex
+  reach.
+- An apex inside the text's height: `OpeningCloses`. A cone that runs into another opening in the slab: `OpeningMeets`, read from the slab's own
+  faces after it is drilled. A cone held as a net, or several cones: `OpeningNotStraight`, on a flat wall too, where it was cut
+  square without a word.
+- `emboss/channel.rs`: the rim of a keyway is a stretch of the wall's end between two of its end circles, or two stretches from end to end with no
+  arc of the wall's end between them. It is closed past the ends and drilled as PF9031's sections are.
+- A flat, one plane along the axis, is no channel: the wall ends there as at a chamfer and the slab stands square to it (PF6779). A flat
+  milled between two square ends is now read so too; PF9031 had refused it.
+- Measured against an integral outside the kernel. Keyways 2 to 40 wide on a rod and in a bore, through one end or both, were wrong by 1.3e-1 at 1 high and
+  1.2 at 3 high, with a clean check. Round holes of 15 to 29.9 in a rod of 30 were right and are.
+- solidcore at d917cbe37f: fills all of these on a round wall, or refuses the profile; on a flat wall it refuses text over a tapered hole.
+- The slab in a bore lies inside its wall, on a rod outside: its least and most radius are given in one place, by the wall's side. A hole that widens
+  towards a bore's axis has its apex in the wall behind it, which does not close it.
+- On a flat wall an opening not carried on, a side of which is ruled by lines at a slant to the wall's normal, is `OpeningNotStraight` under raised
+  text (PF9381). A drafted window 1 wide was cut square, by 2.0e-2 at 2 in 100 and 2.1e-1 at 1 in 10 over 1 high, with a clean check. One with a
+  rounded edge has no way on there and stays square.
+- Open (PF9381): the way on for a drafted window. Not every drafted side held as a net is seen: only one with two controls along its ruling, read by
+  its first row. A sloping plane with its degree raised to three controls each way is still cut square, without a word.
+- Where a line of the cone lies in the letter's own side, the two touch along it, as a straight hole does in PF9203. Carried on, a cone of slope 0.05 is
+  opened there as that hole is and builds 1 high. Open: 3 high, and at slope 0.2 at either height, the letter is refused within 1e-6 of touching
+  (`Unattached`, or the Boolean's own refusal); 1e-4 to either side it builds. None built has a wrong volume.
+- Open: the exact wrap, which keeps its own rule.

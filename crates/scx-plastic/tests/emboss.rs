@@ -15,10 +15,12 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::{PointClass, classify_point, nurbs_twin, nurbs_twin_of};
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, Imprint, boolean, imprint};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanUnsupported, Imprint, boolean, boolean_all, imprint,
+};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
-use scx_check::{Finding, Scope, check};
+use scx_check::{Finding, Scope, Undecided, check};
 use scx_make::{Span, Turn, extrude, polyhedron, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::Proofs;
@@ -2101,39 +2103,78 @@ fn a_leaning_opening_goes_on_at_its_slant() {
     }
 }
 
-/// A tapered hole of a round wall has no one way to go on through raised text: a letter over it is refused,
-/// with the hole's side named, and one beside it is whole.
+/// The letter 6 x 4 over a tapered round opening at the middle of it, raised by `depth` on the rod (`out` 1) or
+/// in the bore (`out` -1) of radius 30: the ring's part less the cone's, whose radius at `x` from the wall's
+/// axis is `cone(x)`. Along the wall's axis the cone takes twice the root over it at each point.
+fn over_a_cone(out: f64, depth: f64, cone: impl Fn(f64) -> f64) -> f64 {
+    let to = 30.0 + out * depth;
+    let (r1, r2) = (to.min(30.0), to.max(30.0));
+    let taken = integral(r1, r2, |r| {
+        // the turn the cone's rim is at on this radius
+        let mut most = 0.0_f64;
+        for _ in 0..60 {
+            most = (cone(r * most.cos()) / r).asin();
+        }
+        r * integral(-FRAC_PI_2, FRAC_PI_2, |u| {
+            let t = most * u.sin();
+            let (y, x) = (r * t.sin(), r * t.cos());
+            let up = (cone(x).powi(2) - y * y).max(0.0).sqrt();
+            most * u.cos() * 2.0 * up
+        })
+    });
+    4.0 * strip(r1, r2, 3.0) - taken
+}
+
+/// A tapered hole of a round wall goes on along its own cone through raised text, on a rod and in a bore,
+/// opening outwards or closing; and where its cone would close under the text's top the letter is refused, and
+/// one beside it is whole.
 #[test]
-fn raised_text_over_a_tapered_hole_of_a_round_wall_is_refused() {
+fn raised_text_over_a_tapered_hole_of_a_round_wall_goes_on_along_its_cone() {
     let on = frame([22.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    let radii = [0.5, 0.82].map(Length::from_mm);
-    let drill = with_cx(|cx| scx_make::cone(&on, radii, Length::from_mm(20.0), cx))
-        .unwrap()
-        .body;
-    let bare = round(Round::Bore, 30.0);
-    let body = with_cx(|cx| boolean(&bare, &drill, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body;
-    let wall = the_face(
-        &body,
-        |f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 31.0),
-    );
-    let r = rect(6.0, 4.0);
-    let raise = |z: f64| {
+    let raise = |body: &Brep, out: f64, z: f64, depth: f64| {
+        let wall = the_face(
+            body,
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9),
+        );
+        let r = rect(6.0, 4.0);
         let e = Emboss {
             regions: std::slice::from_ref(&r),
-            plane: frame([30.0, 0.0, z], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            plane: frame([30.0, 0.0, z], [out, 0.0, 0.0], [0.0, 1.0, 0.0]),
             face: wall,
             at: p(30.0, 0.0, z),
-            depth: 1.0,
+            depth,
         };
-        built(&body, &e)
+        built(body, &e).map(|(got, _)| volume(&got) - volume(body))
     };
-    let Err(EmbossCause::OpeningNotStraight {
-        profile: 1,
-        face,
-        at,
-    }) = raise(10.0)
+    for (kind, out) in [(Round::Rod, 1.0), (Round::Bore, -1.0)] {
+        let bare = round(kind, 30.0);
+        for (first, last) in [(0.5, 0.82), (1.6, 0.4)] {
+            let radii = [first, last].map(Length::from_mm);
+            let drill = with_cx(|cx| scx_make::cone(&on, radii, Length::from_mm(20.0), cx))
+                .unwrap()
+                .body;
+            let body = with_cx(|cx| boolean(&bare, &drill, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body;
+            let want = over_a_cone(out, 1.0, |x| first + (last - first) * (x - 22.0) / 20.0);
+            near(raise(&body, out, 10.0, 1.0).unwrap(), want, 1e-6);
+            let whole = 4.0 * strip(30.0_f64.min(30.0 + out), 30.0_f64.max(30.0 + out), 3.0);
+            near(raise(&body, out, 15.0, 1.0).unwrap(), whole, 1e-6);
+        }
+    }
+    // the apex 2 over the wall
+    let radii = [2.5, 0.0].map(Length::from_mm);
+    let drill = with_cx(|cx| scx_make::cone(&on, radii, Length::from_mm(10.0), cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&round(Round::Rod, 30.0), &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let want = over_a_cone(1.0, 1.5, |x| 0.25 * (32.0 - x));
+    near(raise(&body, 1.0, 10.0, 1.5).unwrap(), want, 1e-6);
+    let Err(EmbossCause::OpeningCloses {
+        profile: 1, face, ..
+    }) = raise(&body, 1.0, 10.0, 3.0)
     else {
         panic!("not refused by its opening");
     };
@@ -2141,13 +2182,353 @@ fn raised_text_over_a_tapered_hole_of_a_round_wall_is_refused() {
         body.face(face).unwrap().surface(),
         Surface::Cone(_)
     ));
-    assert!((at - p(30.0, 0.0, 10.0)).length() < 1.5, "{at:?}");
-    let (beside, _) = raise(15.0).unwrap();
+}
+
+/// An opening square to a block's top is one whatever holds its sides: raised text over it builds.
+#[test]
+fn raised_text_over_a_square_opening_held_as_nets_builds() {
+    let (block, _) = slab();
+    let at = p(20.0, 15.0, 10.0);
+    for (shape, area) in [("circle", PI * 0.25), ("square", 1.0)] {
+        let tool = through(shape, at, Vec3::Z, Vec3::X);
+        let body = with_cx(|cx| boolean(&block, &tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let body = sides_as_nets(&body, at, Vec3::Z);
+        let r = rect(6.0, 4.0);
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            face: the_face(&body, |f| f.bounding_box().unwrap().min().z > 9.9),
+            at: p(17.5, 15.0, 10.0),
+            depth: 1.0,
+        };
+        let (got, _) = built(&body, &e).unwrap();
+        near(volume(&got) - volume(&body), 24.0 - area, 1e-6);
+    }
+}
+
+/// A hole of a bore's wall that opens towards the bore's axis, its apex 2 deep in the wall: raised inwards the
+/// letter goes along the cone at every height, since the apex is on the wall's other side. On the rod the same
+/// cone closes over the wall. The Full check finds nothing, but leaves the wall and the cone
+/// undecided where they meet highest or lowest, wherever their seams are, as after a plain Boolean.
+#[test]
+fn raised_text_over_a_hole_that_opens_into_a_bore_goes_on_along_its_cone() {
+    let way = Vec3::new(0.5_f64.cos(), 0.5_f64.sin(), 0.0);
+    let radii = [2.5, 0.0].map(Length::from_mm);
+    let on = Frame::new(
+        p(0.0, 0.0, 10.0) + way * 22.0,
+        way,
+        Vec3::new(-1.0, 1.0, 0.6),
+    )
+    .unwrap();
+    let drill = with_cx(|cx| scx_make::cone(&on, radii, Length::from_mm(10.0), cx))
+        .unwrap()
+        .body;
+    for (kind, out) in [(Round::Bore, -1.0), (Round::Rod, 1.0)] {
+        let bare = round(kind, 30.0);
+        let body = with_cx(|cx| boolean(&bare, &drill, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let r = rect(6.0, 4.0);
+        let at = p(0.0, 0.0, 10.0) + way * 30.0;
+        for depth in [2.0, 3.0] {
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: Frame::new(at, way * out, Vec3::Z.cross(way)).unwrap(),
+                face: the_face(
+                    &body,
+                    |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9),
+                ),
+                at,
+                depth,
+            };
+            let got = with_cx(|cx| emboss(&body, &e, cx));
+            if out > 0.0 {
+                assert!(matches!(
+                    got,
+                    Err(FeatureError::Op {
+                        cause: EmbossCause::OpeningCloses { profile: 1, .. },
+                        ..
+                    })
+                ));
+            } else {
+                let want = over_a_cone(out, depth, |x| 0.25 * (32.0 - x));
+                let got = got.unwrap();
+                let got = got.body.body();
+                let found = with_cx(|cx| check(got, cx, Scope::Full)).unwrap();
+                assert!(found.list.is_empty(), "{found:?}");
+                // the wall and the cone, at the rim's top or foot, and nothing else
+                let round = |f: FaceId| got.face(f).unwrap().surface().clone();
+                let known = |u: &Undecided| {
+                    let Undecided::SsiRefused { a, b, cause } = u else {
+                        return false;
+                    };
+                    let pair = match (round(*a), round(*b)) {
+                        (Surface::Cylinder(c), Surface::Cone(_))
+                        | (Surface::Cone(_), Surface::Cylinder(c)) => {
+                            (c.radius().mm() - 30.0).abs() < 1e-9
+                        }
+                        _ => false,
+                    };
+                    let ends = [0.5, -0.5].map(|up| at + Vec3::Z * up);
+                    let there = |q: Point3| ends.iter().any(|e| (q - *e).length() < 1e-5);
+                    pair && cause.name() == "ssi_unresolved" && cause.at().is_some_and(there)
+                };
+                assert!(
+                    found.undecided.len() <= 1 && found.undecided.iter().all(known),
+                    "{found:?}"
+                );
+                near(volume(got) - volume(&body), want, 1e-6);
+            }
+        }
+    }
+}
+
+/// The prism of `profile`, drawn in x and z about (20, 10), from y = 14.5 to 15.5; or `turned`, in y and z about
+/// (15, 10), from x = 10 to 30.
+fn across(profile: Vec<Segment>, turned: bool) -> Brep {
+    let (on, long) = if turned {
+        (
+            frame([10.0, 15.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            20.0,
+        )
+    } else {
+        (
+            frame([20.0, 15.5, 10.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+            1.0,
+        )
+    };
+    let r = Region::new(profile, Vec::new(), doc().resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(long));
+    with_cx(|cx| extrude(&r, &on, span, cx)).unwrap().body
+}
+
+/// A window through a block's top with one flat side or more at a slant to it has no way carried on: raised text
+/// over it is refused by name, whatever holds the sides. Square to the top it would be off by the slant, 2.0e-1
+/// over the drafted window. A window with a rounded edge has no way on there, and the text ends square to the top.
+#[test]
+fn raised_text_over_a_drafted_window_is_refused() {
+    let (block, _) = slab();
+    let at = p(20.0, 15.0, 10.0);
+    // 1 wide at the top, a tenth wider on each side for each mm up
+    let leaning = || {
+        lines(&[
+            (-0.4, -1.0),
+            (0.4, -1.0),
+            (0.6, 1.0),
+            (-0.6, 1.0),
+            (-0.4, -1.0),
+        ])
+    };
+    let window = across(leaning(), false);
+    let drafted = {
+        let wide = {
+            let r = Region::new(leaning(), Vec::new(), doc().resolution()).unwrap();
+            let on = frame([20.0, 16.0, 10.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
+            with_cx(|cx| extrude(&r, &on, span, cx)).unwrap().body
+        };
+        with_cx(|cx| boolean(&wide, &across(leaning(), true), BooleanOp::Intersect, cx))
+            .unwrap()
+            .body
+    };
+    let rounded = {
+        let (l, r) = ((-0.5, -0.3), (0.5, -0.3));
+        let mut side = vec![Segment::line(
+            Point2::new(-0.5, -1.0),
+            Point2::new(0.5, -1.0),
+        )];
+        side.push(Segment::line(Point2::new(0.5, -1.0), Point2::new(r.0, r.1)));
+        side.push(arc((0.8, -0.3), r, (0.8, 0.0), Sense::Reversed));
+        side.extend([
+            Segment::line(Point2::new(0.8, 0.0), Point2::new(0.8, 1.0)),
+            Segment::line(Point2::new(0.8, 1.0), Point2::new(-0.8, 1.0)),
+            Segment::line(Point2::new(-0.8, 1.0), Point2::new(-0.8, 0.0)),
+        ]);
+        side.push(arc((-0.8, -0.3), (-0.8, 0.0), l, Sense::Reversed));
+        side.push(Segment::line(
+            Point2::new(l.0, l.1),
+            Point2::new(-0.5, -1.0),
+        ));
+        across(side, false)
+    };
+    for (tool, mouth) in [(&window, None), (&drafted, None), (&rounded, Some(1.6))] {
+        let stored = with_cx(|cx| boolean(&block, tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        for body in [&stored, &sides_as_nets(&stored, at, Vec3::Z)] {
+            let r = rect(6.0, 4.0);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: the_face(body, |f| f.bounding_box().unwrap().min().z > 9.9),
+                at: p(17.5, 15.0, 10.0),
+                depth: 1.0,
+            };
+            let got = built(body, &e);
+            if let Some(mouth) = mouth {
+                near(volume(&got.unwrap().0) - volume(body), 24.0 - mouth, 1e-6);
+            } else {
+                assert!(matches!(
+                    got,
+                    Err(EmbossCause::OpeningNotStraight { profile: 1, .. })
+                ));
+            }
+        }
+    }
+}
+
+/// On a block's top a tapered hole goes on along its cone: the letter less a frustum. Where the cone comes to
+/// its apex under the letter's top, or runs into the hole beside it, the letter is refused by that name.
+#[test]
+fn raised_text_over_a_tapered_hole_of_a_block_goes_on_along_its_cone() {
+    let (block, _) = slab();
+    let cone = |radii: [f64; 2], h: f64| {
+        let on = frame([20.0, 15.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let l = Length::from_mm;
+        with_cx(|cx| scx_make::cone(&on, radii.map(l), l(h), cx))
+            .unwrap()
+            .body
+    };
+    let raise = |tools: &[Brep], depth: f64| {
+        let tools: Vec<&Brep> = tools.iter().collect();
+        let body = with_cx(|cx| boolean_all(&block, &tools, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let r = rect(6.0, 4.0);
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            face: the_face(&body, |f| f.bounding_box().unwrap().min().z > 9.9),
+            at: p(17.5, 15.0, 10.0),
+            depth,
+        };
+        built(&body, &e).map(|(got, _)| volume(&got) - volume(&body))
+    };
+    let frustum = |a: f64, b: f64, h: f64| PI * h * (a * a + a * b + b * b) / 3.0;
+    // radius 0.5 at the top, 2 in 100 and 1 in 1 wider, and 1 in 4 narrower
     near(
-        volume(&beside) - volume(&body),
-        4.0 * strip(29.0, 30.0, 3.0),
+        raise(&[cone([0.4, 0.7], 15.0)], 1.0).unwrap(),
+        24.0 - frustum(0.5, 0.52, 1.0),
         1e-6,
     );
+    near(
+        raise(&[cone([0.0, 1.5], 6.0)], 0.5).unwrap(),
+        12.0 - frustum(1.25, 1.375, 0.5),
+        1e-6,
+    );
+    let narrow = || cone([1.75, 0.0], 7.0);
+    near(
+        raise(&[narrow()], 1.0).unwrap(),
+        24.0 - frustum(0.5, 0.25, 1.0),
+        1e-6,
+    );
+    assert!(matches!(
+        raise(&[narrow()], 2.5),
+        Err(EmbossCause::OpeningCloses { profile: 1, .. })
+    ));
+    // radius 1 at the top and 2 at 1 over it, a hole of 0.5 starting 1.4 from its axis
+    let beside = cylinder(
+        &frame([21.9, 15.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(0.5),
+        Length::from_mm(12.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let wide = {
+        let on = frame([20.0, 15.0, 9.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let l = Length::from_mm;
+        with_cx(|cx| scx_make::cone(&on, [l(0.0), l(3.0)], l(3.0), cx))
+            .unwrap()
+            .body
+    };
+    assert!(matches!(
+        raise(&[wide.clone(), beside.clone()], 1.0),
+        Err(EmbossCause::OpeningMeets { profile: 1, .. })
+    ));
+}
+
+/// A keyway 4 wide that runs out through one end of a rod's or a bore's wall, or both, goes on straight through a
+/// letter over its side: what is left is the ring's part past the keyway's flat side. Square to the wall
+/// its side would lean 2/30 off it, 1.3e-1 for the letter 4 high.
+#[test]
+fn raised_text_beside_a_keyway_meets_its_side_run_straight_on() {
+    for (kind, out) in [(Round::Rod, 1.0), (Round::Bore, -1.0)] {
+        let bare = round(kind, 30.0);
+        for from in [-1.0, 5.0] {
+            let l = Length::from_mm;
+            let key = block(
+                &frame([27.0, -2.0, from], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                [l(6.0), l(4.0), l(30.0)],
+                &doc(),
+            )
+            .unwrap()
+            .body;
+            let body = with_cx(|cx| boolean(&bare, &key, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body;
+            // the letter's middle on the keyway's side
+            let turn = (2.0_f64 / 30.0).asin();
+            let radial = Vec3::new(turn.cos(), turn.sin(), 0.0);
+            let at = p(0.0, 0.0, 10.0) + radial * 30.0;
+            let r = rect(3.0, 4.0);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: Frame::new(at, radial * out, Vec3::Z.cross(radial)).unwrap(),
+                face: the_face(
+                    &body,
+                    |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9),
+                ),
+                at,
+                depth: 1.0,
+            };
+            let (got, _) = built(&body, &e).unwrap();
+            let ring = (30.0_f64.min(30.0 + out), 30.0_f64.max(30.0 + out));
+            let want = 4.0
+                * integral(ring.0, ring.1, |r| {
+                    r * (turn + (1.5 / r).asin() - (2.0 / r).asin())
+                });
+            near(volume(&got) - volume(&body), want, 1e-6);
+        }
+    }
+}
+
+/// A flat milled in a rod's wall, 12 high between two square ends, 5 deep: a letter over its edge is cut off
+/// square to the wall there, as at a chamfer, whether the flat runs out through the rod's end or not.
+#[test]
+fn raised_text_beside_a_milled_flat_ends_square_to_the_wall() {
+    let bare = round(Round::Rod, 30.0);
+    let l = Length::from_mm;
+    for (from, high) in [(4.0, 12.0), (4.0, 30.0)] {
+        let mill = block(
+            &frame([25.0, -40.0, from], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            [l(10.0), l(80.0), l(high)],
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        let body = with_cx(|cx| boolean(&bare, &mill, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let radial = Vec3::new(25.0 / 30.0, 275.0_f64.sqrt() / 30.0, 0.0);
+        let at = p(0.0, 0.0, 10.0) + radial * 30.0;
+        let r = rect(3.0, 4.0);
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: Frame::new(at, radial, Vec3::Z.cross(radial)).unwrap(),
+            face: the_face(&body, |f| matches!(f.surface(), Surface::Cylinder(_))),
+            at,
+            depth: 1.0,
+        };
+        let (got, _) = built(&body, &e).unwrap();
+        near(
+            volume(&got) - volume(&body),
+            2.0 * strip(30.0, 31.0, 1.5),
+            1e-6,
+        );
+    }
 }
 
 /// `body`, a rod of radius 30 with openings, its wall cut at height `at` into two faces, the upper one held in a
