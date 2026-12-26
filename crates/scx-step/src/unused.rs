@@ -162,7 +162,6 @@ const THROUGH: [&str; 46] = [
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
     "BLOCK",
-    "BOOLEAN_RESULT",
     "CARTESIAN_TRANSFORMATION_OPERATOR",
     "CARTESIAN_TRANSFORMATION_OPERATOR_2D",
     "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
@@ -193,6 +192,7 @@ const THROUGH: [&str; 46] = [
     "RIGHT_ANGULAR_WEDGE",
     "RIGHT_CIRCULAR_CONE",
     "RIGHT_CIRCULAR_CYLINDER",
+    "SOLID_REPLICA",
     "SPHERE",
     "SURFACE_PATCH",
     "SYMBOL_REPRESENTATION_MAP",
@@ -625,13 +625,15 @@ impl<'a> Kinds<'a> {
     pub(crate) fn used(&mut self) -> HashSet<u64, FixedState> {
         let among = !self.placed.is_empty();
         let (ex, taken) = (self.ex, self.taken);
-        // A tree is made of solids, which would be said to be unused.
-        let tree = |id: &u64| ex.get(*id).is_some_and(|e| e.has("CSG_SOLID"));
+        // A tree and a copy are made of solids, which would be said to be unused.
+        let of_solids = |e: &Instance| e.has("CSG_SOLID") || e.has("SOLID_REPLICA");
+        let tree = |id: &u64| ex.get(*id).is_some_and(of_solids);
         let bodies = taken.bodies.iter().filter(|id| among || tree(id));
         let mut used = self.made_of(bodies.chain(&taken.listed).copied());
         // A solid by faces is a body wherever it stands ([`Self::held`]), but what a tree is done on
-        // is the tree's, read or skipped, and so is what that is made of.
-        let nodes = used.iter().filter_map(|id| {
+        // or what is copied is the tree's or the copy's, read or skipped, and so is what that is
+        // made of.
+        let nodes = used.iter().chain(&taken.bodies).filter_map(|id| {
             let e = ex.get(*id)?;
             OPERATIONS.into_iter().find_map(|k| e.record(k))
         });

@@ -558,6 +558,24 @@ pub enum Solid {
         /// read, or a `BOOLEAN_RESULT`.
         root: u64,
     },
+    /// `SOLID_REPLICA`: a copy of a solid, moved, turned, mirrored or scaled. It may be of another
+    /// copy.
+    Replica {
+        /// `parent_solid` (entity id).
+        parent: u64,
+        /// `transformation`.
+        transformation: Operator,
+    },
+    /// `HALF_SPACE_SOLID`: all that is on one side of a surface. No body by itself, only an operand;
+    /// but in a box, a `BOXED_HALF_SPACE`, it ends.
+    HalfSpace {
+        /// `base_surface` (entity id).
+        base: u64,
+        /// `agreement_flag`: whether the surface's normal points away from the half space.
+        agreement: bool,
+        /// `enclosure`, of a `BOXED_HALF_SPACE`.
+        enclosure: Option<BoxDomain>,
+    },
     /// `BOOLEAN_RESULT`: what two operands (entity ids) give, each a solid of any kind, another
     /// `BOOLEAN_RESULT` or a half space.
     Boolean {
@@ -568,6 +586,15 @@ pub enum Solid {
         /// `second_operand`.
         second: u64,
     },
+}
+
+/// `BOX_DOMAIN`: a box along the axes of the representation it stands in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxDomain {
+    /// `corner`: its least x, y and z.
+    pub corner: P3,
+    /// `xlength`, `ylength` and `zlength`.
+    pub size: P3,
 }
 
 /// The `boolean_operator` of a `BOOLEAN_RESULT`.

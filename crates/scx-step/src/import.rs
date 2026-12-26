@@ -8,7 +8,8 @@ use std::borrow::Cow;
 
 use scx_boolean::BooleanError;
 use scx_brep::{
-    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull, VertexId,
+    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull,
+    TransformError, VertexId,
 };
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
@@ -504,14 +505,22 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TreeFault {
-    /// The operation (`BOOLEAN_RESULT`) is refused or not done. What its cause names is of the
-    /// bodies it is done on, not of the file.
+    /// The operation (`BOOLEAN_RESULT`), or the cut of a `BOXED_HALF_SPACE`, is refused or not
+    /// done, or no work is left for a copy. What its cause names is of the bodies it is done on, not
+    /// of the file.
     Boolean(Box<BooleanError>),
     /// The solid by faces is not built.
     Operand(Box<BuildError>),
     /// The solid by faces is built, with this many findings of the import check: no operation is
     /// done on a body that is not sound.
     Unsound(usize),
+    /// The operation has a half space where that leaves what has no end: in a union, or without a
+    /// solid that it is cut from.
+    Unbounded,
+    /// The copy (`SOLID_REPLICA`) cannot be moved to its place.
+    Copy(TransformError),
+    /// The copy is no valid body there.
+    Unfinished(FinishCause),
     /// The whole tree leaves nothing: a solid less itself, or two apart from each other
     /// intersected.
     Empty,
@@ -524,7 +533,10 @@ impl TreeFault {
         match self {
             Self::Boolean(e) => e.kind(),
             Self::Operand(e) => e.kind(),
-            Self::Unsound(_) | Self::Empty => ErrorKind::Refused,
+            Self::Copy(e) => e.kind(),
+            Self::Unfinished(_) | Self::Unsound(_) | Self::Unbounded | Self::Empty => {
+                ErrorKind::Refused
+            }
         }
     }
 
@@ -534,7 +546,10 @@ impl TreeFault {
         match self {
             Self::Boolean(e) => e.name(),
             Self::Operand(e) => e.name(),
+            Self::Copy(e) => e.name(),
+            Self::Unfinished(e) => e.name(),
             Self::Unsound(_) => "step_tree_unsound",
+            Self::Unbounded => "step_tree_unbounded",
             Self::Empty => "step_tree_empty",
         }
     }
@@ -545,7 +560,10 @@ impl fmt::Display for TreeFault {
         match self {
             Self::Boolean(e) => write!(f, "{e}"),
             Self::Operand(e) => write!(f, "{e}"),
+            Self::Copy(e) => write!(f, "the copy cannot be moved: {e}"),
+            Self::Unfinished(e) => write!(f, "the copy is not valid: {e}"),
             Self::Unsound(n) => write!(f, "the body of its faces has {n} findings"),
+            Self::Unbounded => f.write_str("a half space leaves what has no end"),
             Self::Empty => f.write_str("nothing is left of the solid"),
         }
     }
@@ -1291,7 +1309,9 @@ impl scx_brep::Located for TreeFault {
         match self {
             Self::Boolean(c0) => c0.loci(),
             Self::Operand(c0) => c0.loci(),
-            Self::Unsound(..) | Self::Empty => Vec::new(),
+            Self::Copy(c0) => c0.loci(),
+            Self::Unfinished(c0) => c0.loci(),
+            Self::Unsound(..) | Self::Unbounded | Self::Empty => Vec::new(),
         }
     }
 }

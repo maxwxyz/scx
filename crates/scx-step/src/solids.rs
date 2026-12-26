@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
 //! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), the areas and faces swept along a line or round an
-//! axis (`EXTRUDED_AREA_SOLID`, ...), and the solids of trees (`CSG_SOLID`): one primitive, or what
-//! operations (`BOOLEAN_RESULT`) make of solids of any kind.
+//! axis (`EXTRUDED_AREA_SOLID`, ...), the solids of trees (`CSG_SOLID`): one primitive, or what
+//! operations (`BOOLEAN_RESULT`) make of solids of any kind and of half spaces, and the copies of
+//! solids (`SOLID_REPLICA`).
 //!
 //! In a `CSG_SHAPE_REPRESENTATION` the schema has a primitive stand only as the tree of a
 //! `CSG_SOLID`. The body is the `CSG_SOLID`, which has the name and the colour, and a fault is that

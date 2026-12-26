@@ -105,6 +105,26 @@ fn a_tree_with_an_operation_is_numbered_after_those_without() {
     assert_eq!(placed, [(200, 0), (40, 1), (600, 2), (500, 3)]);
 }
 
+/// The copy of a solid came to be read last of all: it is numbered after the others, which keep
+/// theirs, in each of its places too, and what it is a copy of is a body only where it is listed.
+#[test]
+fn a_copy_is_numbered_last() {
+    let copy = "#700=SOLID_REPLICA('copy',#40,#701);
+#701=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#32,1.,$);
+";
+    let records = format!("{}{BLOCK}{SHEET}{TREE}{copy}{TWICE}", PLAIN.records());
+    for items in ["#700,#500,#40,#200", "#200,#40,#700,#500"] {
+        let got = read(&part(Unit::Mm, items, &records));
+        let (bodies, placed) = numbers(&got);
+        let names = [("sheet", 0), ("block", 1), ("tree", 2), ("copy", 3)];
+        assert_eq!(bodies, names, "{items}");
+        let ids: Vec<_> = placed.iter().map(|(body, _)| *body).collect();
+        assert_eq!(ids, [200, 200, 40, 40, 500, 500, 700, 700], "{items}");
+    }
+    let got = read(&part(Unit::Mm, "#700,#200", &records));
+    assert_eq!(numbers(&got).0, [("sheet", 0), ("copy", 1)]);
+}
+
 /// The places of the one body that `inner` lists, 101 times in each of 100 copies: more than are
 /// placed. Records from #100 on.
 fn very_many(inner: &str) -> (String, String) {

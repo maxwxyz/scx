@@ -14,14 +14,14 @@ use super::faults::{beside, fault};
 use super::*;
 
 /// The solid #40, a tree whose root #41 is `operator` of #42 and #43, with `records` of these.
-fn tree(operator: &str, records: &str) -> String {
+pub(super) fn tree(operator: &str, records: &str) -> String {
     format!(
         "#40=CSG_SOLID('{NAME}',#41);\n#41=BOOLEAN_RESULT('',.{operator}.,#42,#43);\n{records}\n"
     )
 }
 
 /// A tree as [`tree`] gives it, held against its measures in each of the ways of [`holds_in`].
-fn holds(
+pub(super) fn holds(
     (operator, records): (&str, impl Fn(Place) -> String + 'static),
     faces: usize,
     volume: f64,
@@ -43,7 +43,7 @@ fn holds(
 
 /// The placements #`id` and those after it that a primitive's `(at, z, x)` in the frame `place`
 /// are: a placement #`id` of two axes, one #`id + 1` of the first alone.
-fn placement(id: u64, place: Place, at: [f64; 3], z: [f64; 3], x: [f64; 3]) -> String {
+pub(super) fn placement(id: u64, place: Place, at: [f64; 3], z: [f64; 3], x: [f64; 3]) -> String {
     let (at, z, x) = (place.point(at), place.direction(z), place.direction(x));
     format!(
         "#{id}=AXIS2_PLACEMENT_3D('',#{p},#{q},#{r});
@@ -62,7 +62,7 @@ fn placement(id: u64, place: Place, at: [f64; 3], z: [f64; 3], x: [f64; 3]) -> S
 }
 
 /// The placement #`id` at `at` of the frame `place`, along its axes.
-fn moved(id: u64, place: Place, at: [f64; 3]) -> String {
+pub(super) fn moved(id: u64, place: Place, at: [f64; 3]) -> String {
     placement(id, place, at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
 }
 
@@ -121,7 +121,7 @@ fn a_plate_with_a_hole() {
 
 /// A block whose lower corner is `at` in the frame `place`, `size` along its axes: the solid #`id`,
 /// on the placement that is the next.
-fn block(id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
+pub(super) fn block(id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
     let [x, y, z] = size;
     let solid = format!("#{id}=BLOCK('',#{},{x:?},{y:?},{z:?});", id + 1);
     format!("{solid}\n{}", moved(id + 1, place, at))
@@ -265,7 +265,7 @@ fn operations_of_one_kind() {
 
 /// A box from `at` in the frame `place`, `size` along its axes, by its faces: the solid #`id` of the
 /// entity type `kind`, on the 45 records that are next.
-fn faceted(kind: &str, id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
+pub(super) fn faceted(kind: &str, id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
     // A corner is the bits of x, y and z at the far end; the faces run left about their normals.
     const FACES: [[u64; 4]; 6] = [
         [0, 4, 6, 2],
@@ -336,7 +336,7 @@ fn solids_by_faces_in_a_tree() {
 }
 
 /// The one body that is not built of `text`, its fault, and the good one built all the same.
-fn unbuilt(text: &str) -> BuildError {
+pub(super) fn unbuilt(text: &str) -> BuildError {
     let got = read(text);
     let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
     assert_eq!(built, [100], "{:?}", got.unbuilt);
@@ -352,7 +352,7 @@ fn unbuilt(text: &str) -> BuildError {
 
 /// Beside a good block, the solid #40 of the tree whose root #41 is `root`, with `more` records and
 /// those of the blocks #51, #52 and #53 it has: 10 wide, in a row along x from 0, 20 and 40.
-fn rooted(root: &str, more: &str) -> String {
+pub(super) fn rooted(root: &str, more: &str) -> String {
     let mut text = format!("CSG_SOLID('',#41);\n#41={root};\n{more}");
     for (id, x) in [(51, 0.0), (52, 20.0), (53, 40.0)] {
         let used = |end| text.contains(&format!("#{id}{end}"));
