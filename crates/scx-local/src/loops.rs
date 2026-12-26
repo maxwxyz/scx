@@ -1956,17 +1956,6 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
         if (curve.point(t).x - rim.x).abs() * scale > zone || !inside(t) {
             continue;
         }
-        // Beside the joint a second hit is one with it only where the cut stays within the
-        // zone of the rim between the two, or does not turn there at all.
-        let (lo, hi) = (t.min(joint), t.max(joint));
-        let beside = curve.enclose_over(lo, hi).y - Ivl::from(rim.y);
-        let turns = || {
-            let jet = Curve2::enclose_jet_over(curve, lo, hi);
-            jet.d.first().is_none_or(|d| d.y.lo <= 0. && d.y.hi >= 0.)
-        };
-        if (beside.lo < -zone || beside.hi > zone) && turns() {
-            return false;
-        }
         let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
         let mut gap = height(t);
         // The first halving inside the joint can still precede the
@@ -2799,6 +2788,34 @@ mod tests {
             assert!(wave.point(0.).y - rim.y > zone);
             assert!(!cut_ends_at(&wave, t, -511. * t, rim, scale, zone));
             assert!(cut_ends_at(&wave, t, 513. * t, rim, scale, zone));
+        }
+    }
+
+    /// The cut crosses the rim at the joint, turns, and crosses it again `apart` zones on: one
+    /// joint while the second hit is inside the zone, wherever the halving first lands.
+    #[test]
+    fn a_second_hit_past_the_zone_of_the_joint_is_not_one_with_it() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for apart in [
+            0.2, 0.49, 0.51, 0.7, 0.9, 0.95, 1.05, 1.1, 1.5, 1.99, 2.01, 10.,
+        ] {
+            for scale in [0.05, 0.3, 1.1] {
+                let half = 0.5 * apart * zone / scale;
+                for (amp, sense) in [(1., Sense::Forward), (-3., Sense::Reversed)] {
+                    let wave = Curve2::AngleWave(
+                        AngleWave2::new(Arcs::turn(TAU), 0., sense, 0., amp, 0.).unwrap(),
+                    );
+                    for far in [-1., 1.] {
+                        let joint = -half * far;
+                        let read = cut_ends_at(&wave, joint, far, wave.point(joint), scale, zone);
+                        // The zone is measured along `u`, whose arcs stretch the angle a little.
+                        let on = (wave.point(-joint).x - wave.point(joint).x).abs() * scale / zone;
+                        assert_eq!(read, on < 1., "{on} zones, scale {scale}, {amp}, {far}");
+                    }
+                }
+            }
         }
     }
 
