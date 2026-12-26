@@ -169696,3 +169696,8 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+- `theta` is read from the place proved, not from the place allowed (12-26). A torus's form leans from its normal by about a third, in radians, of the millimetres its net is off, and a groove's net, exact to rounding, was charged that of
+  the 3.6e-9 allowed: with the chamfer's reach that is all the lean allowed from a chamfer of about 1.4 on, so the rims of a groove were solved. Lab `torus_groove_rim` `close_rims_chamfer_nurbs`: the net is proved within 8.0e-12 and leans by at most
+  1.5e-10 where 1.3e-9 is asked. Tests: scx-surface `a_torus_net_leans_by_its_own_place_not_by_the_place_allowed`, scx-blend `the_rims_of_a_groove_written_as_nets_are_chamfered_on_its_torus`.
+- What a chamfer solved on the nets loses there, 3.4e-4 mm3 of 104.24, is lost in the net fitted to it, not in its feet: with the fit held to a quarter of its 5e-6 mm the loss is 4.7e-5, and 2.6e-5 where the feet are read on the quadrics. The
+  face is within its tolerance, but errs to one side all along (row PF9596).

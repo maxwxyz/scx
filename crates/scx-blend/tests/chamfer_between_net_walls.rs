@@ -490,3 +490,84 @@ fn a_net_wall_off_its_cylinder_is_held_wherever_it_stands_and_however_it_runs() 
         }
     }
 }
+
+/// Row `PF9050`: a quarter of a rod of radius 10 with a ring groove (a torus of radii 11 and 4 about its
+/// axis), every face a net, both rims chamfered. The nets are the cylinder and the torus to rounding,
+/// so the feet are read on them and nothing is sampled along the rims, however deep the chamfer. The
+/// torus's lean was bounded by a third, in radians, of the millimetres allowed its place, which from a
+/// chamfer of 1.4 on is all the lean allowed; the chamfer solved in its place took 4.2e-5 too much.
+/// What goes, by Pappus, is a quarter turn of the piece between the rod's line, the tube's arc and
+/// the chord of the feet.
+#[test]
+fn the_rims_of_a_groove_written_as_nets_are_chamfered_on_its_torus() {
+    let doc = Document::default();
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let rod = made::cylinder(&at(-12.0), mm(10.0), mm(24.0), &doc)
+        .unwrap()
+        .body;
+    let ring = made::torus(&at(0.0), mm(11.0), mm(4.0), &doc).unwrap().body;
+    let quarter = made::block(&at(-12.0), [mm(20.0), mm(20.0), mm(24.0)], &doc)
+        .unwrap()
+        .body;
+    let body = within(Proofs::Sample, true, |cx| {
+        let part = boolean(&rod, &quarter, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        boolean(&part, &ring, BooleanOp::Subtract, cx).unwrap().body
+    });
+    let nets = nurbs_twin(&body, &[]).unwrap().body;
+    // the rims stand at 15^0.5 either side of the middle, on the rod
+    let high = 15.0_f64.sqrt();
+    let rims: Vec<EdgeId> = nets
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid(), interval.max()]
+                    .into_iter()
+                    .all(|t| (curve.point(t).z.abs() - high).abs() < 1e-6)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(rims.len(), 2, "{rims:?}");
+    let before = volume_of(&nets);
+    for d in [0.2, 1.0, 1.4, 3.0] {
+        // the section area's first moment about the axis: the integral of rho^2 / 2 along z
+        let from = fmath::atan2(high, -1.0);
+        let to = from + d / 4.0;
+        let (rho, z) = (11.0 + 4.0 * fmath::cos(to), 4.0 * fmath::sin(to));
+        let arc = integral(from, to, |a| {
+            let c = fmath::cos(a);
+            (11.0 + 4.0 * c) * (11.0 + 4.0 * c) * 2.0 * c
+        });
+        let chord = (high + d - z) * (100.0 + 10.0 * rho + rho * rho) / 6.0;
+        let truth = core::f64::consts::PI * (50.0 * d - chord - arc);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for promotes in [false, true] {
+                let name = format!("{d} {proofs:?} {promotes}");
+                let ask = BlendAsk {
+                    edges: rims.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let done = within(proofs, promotes, |cx| blend(&nets, &[ask], cx))
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                    .done
+                    .body;
+                let report =
+                    within(proofs, true, |cx| scx_check::check(&done, cx, Scope::Full)).unwrap();
+                assert!(report.is_clean(), "{name}: {report:?}");
+                let took = before - volume_of(&done);
+                assert!((took - truth).abs() < 1e-7, "{name}: {took} for {truth}");
+                let along = WarningKind::Sampled {
+                    owed: Owed::ChamferAlong,
+                };
+                assert!(
+                    !sampled_warnings(&done).iter().any(|w| w.kind == along),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
