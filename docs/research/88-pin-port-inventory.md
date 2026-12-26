@@ -168497,3 +168497,27 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
 - **Not cured:** a net ball of 5 on a net cylinder of 12.5 or a net ball of 12.5, the contact on an inner knot line, 1.5e-5 to 1e-4 mm deep: 66 of 3888 rows over nine pairs of shapes
   still lose the lens, 44 of them silent (114 and 76 before). On the ball and cylinder no deepest place reaches the survey's plans, so there is no ray to ask. Prove is right at 1e-4 there.
 - Truth: `pi d^2 sqrt(r_a r_b) / sin t` for the lens `d` deep, and an integral of the lens for the deep ones. Tests: scx-boolean `net_lenses.rs`. sampled: none new. retries: none.
+
+## PF9455 as built (12-26)
+
+`BlendOptions::edge_extensions` lists the `SurfaceExtension` of single edges (`EdgeExtension`); an edge not listed takes
+`BlendOptions::surface_extension`. A round of an earlier operation, made again with a new one, keeps its own end.
+
+- **Resolved once** (`BlendOptions::ends_resolved`), on the body as given. A list by which every round ends alike is the
+  blend's one value, so such a call is the same blend as before. Otherwise every end of every round has an entry, and an
+  end without one is an edge that a pass renamed without its choice: refused by name (`PlanError::EndChoice`).
+- **Refused before anything is built** (`InsertError::EndPick`): an edge listed twice, not in the body, not blended, or
+  listed at a vertex that is no end of it.
+- **Joined and split edges.** An edge joined from two keeps each one's choice at its own end (`EdgeExtension::vertex`),
+  as `EdgeTurn` does. A piece of a split edge takes the choice of the edge's end nearest to its own. A piece of several
+  edges takes, at an end where one of them ended, that end's, else the one they all give; where they differ the end has no
+  entry and is refused (`BlendOptions::extensions_on`). The order they are given in decides nothing.
+- **Read back from a body** (`scx_blend::ends_shown`, for scx-offset's remakes and `delete_faces_past_later_round`): for
+  each end, the choices that give it as it is, by the blend's own ledge class at the round's size. The round goes back with
+  the first of `Tangent`, `Follow`, `FollowUnlessLevel` that gives every end, else each end goes back as it was.
+- **Said** (`NotHonoured::EndChoiceNotTold`): one choice that gives every end does not show that the round was made with one.
+  Every end after the move is asked what its own other choices make of it, and named where one parts from the choice taken:
+  a round that follows below and is flat on a level end above is `FollowUnlessLevel`'s, or `Follow`'s with that one end
+  `Tangent`, and they part once that end is level no more. An application that knows the choice cannot give it yet.
+- **Not an open choice**: a spent budget (one allowance for the reads and plans of an end's question), a stop and a fault are
+  passed up by the offset and the deletion. Rounds of different choices in one remake are no longer refused.
