@@ -518,10 +518,19 @@ pub(crate) fn stands_at(n: &NurbsSurface<3>, uv: Point2, point: Point3, tol: f64
         .is_ok_and(|q| point.distance(Point3::from(q)) <= end_reach(tol))
 }
 
-/// Whether the strip `past` of the parameter `axis`, over `other` of the other one, reaches less
-/// than half of `tol` from its ends, by the net's enclosed partials. What meets the strip is then
-/// within the tolerance of its line at the cut, and the search up to there answers it.
+/// Whether the strip `past` of the parameter `axis`, from the cut on, over `other` of the other one,
+/// is all within half of `tol` of the surface's end on the cut's other side: the step between the
+/// net's two end rows ([`NurbsSurface::cut_gap`], which no partial counts) and the way along the
+/// strip by its enclosed partials. What meets the strip is then within the tolerance of that end,
+/// and the search up to there answers it. Not where either has no bound.
+///
+/// The step is counted, not asked to be nothing: a net closed to a last place would else have its
+/// other end searched for every box that is a rounding too wide.
+// perf: the two end rows, then the partials over the strip only where the step leaves room.
 fn reaches_little(n: &NurbsSurface<3>, axis: ParamAxis, past: Ivl, other: Ivl, tol: f64) -> bool {
+    let Some(step) = n.cut_gap(axis).filter(|&g| g <= 0.5 * tol) else {
+        return false;
+    };
     let (uv, order) = match axis {
         ParamAxis::U => ([past, other], (1, 0)),
         ParamAxis::V => ([other, past], (0, 1)),
@@ -530,13 +539,14 @@ fn reaches_little(n: &NurbsSurface<3>, axis: ParamAxis, past: Ivl, other: Ivl, t
         return false;
     };
     let wide = Ivl::from(past.hi) - Ivl::from(past.lo);
-    (jet.get(order.0, order.1)).is_some_and(|d| (dot(d, d).sqrt() * wide).hi <= 0.5 * tol)
+    (jet.get(order.0, order.1))
+        .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol)
 }
 
 /// The parts of `se` taken by whole periods into `n`'s domain in each direction `n` repeats
 /// in, where `se` runs past the domain there; `None` where no direction needs it. An end past
-/// the cut by only a rounding ([`cut_rounding`]) is at the cut where the strip past it is less than
-/// `tol` in space too ([`reaches_little`]): a box read off a whole closed net ends there, and a
+/// the cut by only a rounding ([`cut_rounding`]) is at the cut where the strip past it is within
+/// `tol` of it in space too ([`reaches_little`]): a box read off a whole closed net ends there, and a
 /// sliver part past it would read the net's other end again. A few steps of a parameter far out can
 /// be many tolerances long, and are searched (row `PF9314`).
 pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option<Vec<Extent2d>> {

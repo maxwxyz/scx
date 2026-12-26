@@ -191,13 +191,18 @@ const START: f64 = 1_073_741_824.0;
 
 /// A square tube of corners `half` from its axis, closed in u over `[2^30, 2^30 + 4]`.
 fn far_square(half: f64) -> Surface {
+    far_ring([half, 0.0], half, 1.0)
+}
+
+/// [`far_square`] of a height, its last corner put at `last`.
+fn far_ring(last: [f64; 2], half: f64, high: f64) -> Surface {
     let b = START;
     let square = [
-        [half, 0.0, 1.0],
-        [0.0, half, 1.0],
-        [-half, 0.0, 1.0],
-        [0.0, -half, 1.0],
-        [half, 0.0, 1.0],
+        [half, 0.0, high],
+        [0.0, half, high],
+        [-half, 0.0, high],
+        [0.0, -half, high],
+        [last[0], last[1], high],
     ];
     let net = tube(
         &[b, b, b + 1.0, b + 2.0, b + 3.0, b + 4.0, b + 4.0],
@@ -256,5 +261,41 @@ fn a_strip_of_a_few_steps_is_searched_and_its_crossing_is_where_it_is_said() {
         assert_eq!(told.x, at, "{r:?}");
         assert!((s.point(told) - point).length() < 1e-6, "{r:?}: {told:?}");
         assert!((p - point).length() < 1e-6, "{r:?}: {point:?}");
+    }
+}
+
+/// A net 4096 high closes though its end rows are `3e-6` mm apart. A strip of four steps past its
+/// cut is `3.4e-7` mm long, but stands off the end on the cut's other side by that step, so the line
+/// through the strip's middle is found on the strip alone, whether the box ends with it or a strip
+/// on. With the rows the same the strip is within the tolerance of the end, and the line is found
+/// too (t2 1308P).
+#[test]
+fn a_strip_past_a_step_at_the_cut_is_searched() {
+    let b = START;
+    let strip = 1.0 / 1_048_576.0;
+    for off in [-3e-6, 0.0] {
+        let s = far_ring([0.25, off], 0.25, 4096.0);
+        for (r, at) in [
+            ([b + 3.5, b + 4.0 + strip], b + 4.0 + 0.5 * strip),
+            ([b + 3.5, b + 4.0 + 2.0 * strip], b + 4.0 + 0.5 * strip),
+            ([b - strip, b + 0.5], b - 0.5 * strip),
+            ([b - 2.0 * strip, b + 0.5], b - 0.5 * strip),
+        ] {
+            let what = format!("{off} {r:?}");
+            let p = s.point(Point2::new(at, 0.5));
+            // the row on the box's side of the cut, where it is not the strip's own
+            let row = if at > b + 1.0 { off } else { 0.0 };
+            assert_eq!((p.y - row).abs() > 1e-6, off != 0.0, "{what}: {p:?}");
+            let l = Line::new(Point3::new(p.x - 1e-4, p.y, p.z), Vec3::X)
+                .unwrap()
+                .into();
+            let uv = Extent2d::from_bounds(r[0], 0.0, r[1], 1.0).unwrap();
+            let found = hits(&l, &s, &uv, 2e-4);
+            assert_eq!(found.len(), 1, "{what}: {found:?}");
+            let (told, point) = found[0];
+            assert!(r[0] <= told.x && told.x <= r[1], "{what}: {told:?}");
+            assert!((s.point(told) - point).length() < 1e-6, "{what}: {told:?}");
+            assert!((p - point).length() < 1e-6, "{what}: {point:?}");
+        }
     }
 }
