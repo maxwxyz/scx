@@ -4363,8 +4363,8 @@ impl Work<'_, '_> {
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
         // Two faces that touch along their edge are cut again along it, wherever the new
-        // surfaces touch within the tolerance: the extents here are the work box's and say
-        // nothing of where a face ends, so the touch line is asked for wherever it runs, not
+        // surfaces touch within the tolerance: the extents here are the work box's, or the
+        // faces' grown boxes where both move, and say nothing of where a face ends, so the touch line is asked for wherever it runs, not
         // the crossing a hair beside it, which the edge's ends do not lie on (row PF9432).
         // perf: the old surfaces' section once more for each such edge of a curved face.
         let flat = matches!((&sa, &sb), (Surface::Plane(_), Surface::Plane(_)));
