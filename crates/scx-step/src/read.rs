@@ -442,8 +442,14 @@ pub(crate) fn read_with(
     // Those of the bodies came first, whatever their representations.
     assumed.sort_by_key(|a| a.representation);
     let (alternatives, marks) = shapes::alternatives(ex, &products);
-    let (mut tree, left_out) =
-        products::tree(&products, &lengths, &read_in, &mut holders, alternatives)?;
+    let (mut tree, left_out) = products::tree(
+        ex,
+        &products,
+        &lengths,
+        &read_in,
+        &mut holders,
+        alternatives,
+    )?;
     warnings.extend(left_out);
     let (left_out, managed) = external::fill(ex, &products, &mut tree.parts);
     warnings.extend(left_out);

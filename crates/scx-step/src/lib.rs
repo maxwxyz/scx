@@ -70,6 +70,7 @@
 pub mod assemble;
 mod build;
 pub mod carriers;
+mod complete;
 mod error;
 pub mod external;
 mod geom;
@@ -100,7 +101,8 @@ pub use import::{
     Waits,
 };
 pub use products::{
-    Instance, LackingShape, MAX_PLACED, Part, PlacedBody, ProductTree, Unplaced, Use, World,
+    BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED, Part,
+    PlacedBody, ProductTree, Unplaced, Use, UseFault, World,
 };
 pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
 pub use report::{

@@ -372,7 +372,7 @@ fn is_definition(ex: &Exchange, id: u64) -> bool {
 }
 
 /// Whether `#id` is a use of a part in an assembly, one of those the number of children counts.
-fn is_occurrence(ex: &Exchange, id: u64) -> bool {
+pub(crate) fn is_occurrence(ex: &Exchange, id: u64) -> bool {
     ex.get(id)
         .is_some_and(|e| e.has("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
 }
@@ -623,6 +623,8 @@ struct Sum {
     closed: bool,
     /// Whether there is any.
     any: bool,
+    /// The first item of their shapes that is not in the file: it may have been one of them.
+    dangling: Option<u64>,
 }
 
 impl Sum {
@@ -635,6 +637,7 @@ impl Sum {
         single_shells: true,
         closed: false,
         any: false,
+        dangling: None,
     };
 
     /// Whether every sum is a number.
@@ -660,6 +663,7 @@ impl Sum {
             single_shells: self.single_shells && more.single_shells,
             closed: self.closed || more.closed,
             any: self.any || more.any,
+            dangling: self.dangling.or(more.dangling),
         }
     }
 }
@@ -711,6 +715,7 @@ fn totals<'p>(
             single_shells: m.shells <= 1,
             closed: m.closed,
             any: true,
+            dangling: None,
         });
         // Finite bodies can add up to more than a number holds, and nothing compares with that.
         if !sum.is_finite() {

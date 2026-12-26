@@ -59,7 +59,7 @@ impl<'a> Found<'a> {
 
     /// And where they are: the file's product tree as it was read
     /// ([`Imported::products`](crate::Imported::products)). Without it no value of an assembly or
-    /// of a placed part is checked.
+    /// of a placed part is checked, and it is not known where a part's bodies are not all there.
     #[must_use]
     pub const fn placed_by(mut self, tree: &'a ProductTree) -> Self {
         self.tree = Some(tree);
@@ -152,6 +152,14 @@ struct Comparison<'a> {
     /// The first of the caller's parts for each definition.
     parts: BTreeMap<u64, PartRead<'a>>,
     placed: Option<Placed<'a>>,
+    /// Why the solids (`false`) or sheets of a definition's own shape are not all in the tree,
+    /// where they are not.
+    lacking: BTreeMap<(u64, bool), Why>,
+    /// The first item of each definition's own shape that is not in the file.
+    dangling: BTreeMap<u64, u64>,
+    /// The definitions that place a body that is not in the tree. With nothing else in one the
+    /// caller does not know it for an assembly.
+    placing: BTreeSet<u64>,
     meshes: Option<Meshes<'a>>,
     /// What the tessellated items each aspect names add up to.
     named_meshes: BTreeMap<u64, Result<Sizes, Why>>,
@@ -193,6 +201,9 @@ impl<'a> Comparison<'a> {
             found,
             parts,
             placed: found.tree.map(|tree| Placed::new(ex, tree)),
+            lacking: found.tree.map_or_default(lacking),
+            dangling: found.tree.map_or_default(dangling),
+            placing: found.tree.map_or_default(placing),
             meshes: found.meshes.map(|m| Meshes::new(m, found.tree)),
             named_meshes: BTreeMap::new(),
             aspects: None,
@@ -246,10 +257,15 @@ impl<'a> Comparison<'a> {
             return Totals::Unknown(Why::NotRead);
         };
         let (ex, items, measured) = (self.ex, &part.bodies.items, self.found.measured);
-        *self
-            .own
-            .entry((definition, sheets))
-            .or_insert_with(|| totals(ex, items, sheets, measured))
+        let lacks = self.lacking.get(&(definition, sheets));
+        let dangling = self.dangling.get(&definition).copied();
+        *self.own.entry((definition, sheets)).or_insert_with(|| {
+            match (totals(ex, items, sheets, measured), lacks) {
+                (Totals::Known(_), Some(&why)) => Totals::Unknown(why),
+                (Totals::Known(sum), None) => Totals::Known(Sum { dangling, ..sum }),
+                (own, _) => own,
+            }
+        })
     }
 
     /// The totals of the solids, or sheets, that occurrence `#occurrence` places.
@@ -258,7 +274,7 @@ impl<'a> Comparison<'a> {
             return Totals::Unknown(Why::NotRead);
         };
         if !self.below.contains_key(&sheets) {
-            let sums = placed.sums(|definition| self.own(definition, sheets));
+            let sums = placed.sums(sheets, |definition| self.own(definition, sheets));
             self.below.insert(sheets, sums);
         }
         let sums = self.below.get(&sheets).map_or(&[][..], Vec::as_slice);
@@ -403,6 +419,8 @@ impl<'a> Comparison<'a> {
         if let Some(extent) = self.boxed.get(&definition) {
             return *extent;
         }
+        let lacks = |sheets| self.lacking.get(&(definition, sheets)).copied();
+        let lacks = lacks(false).or_else(|| lacks(true));
         let extent = if self.found.boxes.is_some() {
             let ex = self.ex;
             let hidden = self
@@ -410,7 +428,10 @@ impl<'a> Comparison<'a> {
                 .get_or_insert_with(|| presentation(ex).invisible);
             let shown: Vec<&PartItem> =
                 items.iter().filter(|i| !hidden.contains(&i.item)).collect();
-            self.boxed(shown)
+            match (self.boxed(shown), lacks) {
+                (Ok(_) | Err(Why::NoBodies), Some(why)) => Err(why),
+                (all, _) => all,
+            }
         } else {
             Err(Why::NoBoxes)
         };
@@ -441,7 +462,7 @@ impl<'a> Comparison<'a> {
                 let Some(part) = self.parts.get(&definition) else {
                     return Judged::Skipped(Why::NotRead);
                 };
-                if part.bodies.assembly {
+                if part.bodies.assembly || self.placing.contains(&definition) {
                     return Judged::Skipped(Why::Assembly);
                 }
                 let items = &part.bodies.items;
@@ -464,7 +485,12 @@ impl<'a> Comparison<'a> {
             },
             On::Other(_) => return Judged::Skipped(Why::NotOfAPart),
         };
-        match (kind, value) {
+        let dangling = match (on, &sum) {
+            (On::Part(definition), _) => self.dangling.get(&definition).copied(),
+            (_, Totals::Known(sum)) => sum.dangling,
+            _ => None,
+        };
+        let judged = match (kind, value) {
             (Kind::Length, _) => Judged::Skipped(Why::Unsupported),
             (Kind::BoundingBox, Value::Box(stated)) => match extent {
                 Ok(found) => judged_box(stated, found, limits.corner),
@@ -484,18 +510,11 @@ impl<'a> Comparison<'a> {
                     _ => judged(stated, &sum, &limits, size),
                 }
             }
-        }
-    }
-
-    /// `judged` of a part, unless it is a difference and the part lacks something: a mapped item the
-    /// reader left out, which is none of the caller's items, may have the rest of the value.
-    fn complete(&self, on: On, judged: Judged) -> Judged {
-        let left_out = match (on, &self.placed) {
-            (On::Part(definition), Some(placed)) => placed.left_out(definition),
-            _ => None,
         };
-        match (judged, left_out) {
-            (Judged::Off { .. }, Some(item)) => Judged::Skipped(Why::LeftOut { item }),
+        // With an item gone that nobody knows, a value that is that of what is there says that
+        // nothing it is of is gone. Any other may be right of what was there.
+        match (judged, dangling) {
+            (Judged::Off { .. }, Some(item)) => Judged::Skipped(Why::Dangling { item }),
             (judged, _) => judged,
         }
     }
@@ -523,8 +542,7 @@ impl<'a> Comparison<'a> {
         if family == Family::Mesh {
             self.mesh(on, stated, walk)
         } else {
-            let judged = self.figure(on, stated, walk);
-            self.complete(on, judged)
+            self.figure(on, stated, walk)
         }
     }
 
@@ -661,7 +679,7 @@ impl<'a> Comparison<'a> {
         let mut wanted: Vec<(u64, &[Kind])> = Vec::new();
         for (&definition, part) in &self.parts {
             let part = part.bodies;
-            if part.assembly {
+            if part.assembly || self.placing.contains(&definition) {
                 continue;
             }
             if part.items.iter().any(|i| solid(self.ex, i.item)) {
@@ -735,6 +753,63 @@ fn box_of(a: [f64; 3], b: [f64; 3]) -> [[f64; 3]; 2] {
         [ax.min(bx), ay.min(by), az.min(bz)],
         [ax.max(bx), ay.max(by), az.max(bz)],
     ]
+}
+
+/// The definition of each part's first instance in `tree`, by that instance: it is where the parts
+/// have what is compared.
+fn first(tree: &ProductTree) -> BTreeMap<usize, u64> {
+    let mut first: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, instance) in tree.instances.iter().enumerate() {
+        first.entry(instance.part).or_insert(i);
+    }
+    let first = first.into_iter();
+    first
+        .filter_map(|(part, i)| Some((i, tree.parts.get(part)?.definition)))
+        .collect()
+}
+
+/// Why the solids (`false`) or sheets of a definition's own shape are not all in `tree`, for those
+/// that lack some.
+fn lacking(tree: &ProductTree) -> BTreeMap<(u64, bool), Why> {
+    let first = first(tree);
+    let definition = |i: usize| first.get(&i).copied();
+    let mut out = BTreeMap::new();
+    for l in tree.lacking.iter().filter(|l| l.alternative.is_none()) {
+        for (sheets, item) in [(false, l.solid), (true, l.sheet)] {
+            if let Some((definition, item)) = definition(l.instance).zip(item) {
+                out.insert((definition, sheets), Why::LeftOut { item });
+            }
+        }
+    }
+    for c in &tree.bodies_cut {
+        for (sheets, cut) in [(false, c.solids), (true, c.sheets)] {
+            if let Some(definition) = definition(c.instance).filter(|_| cut) {
+                out.entry((definition, sheets)).or_insert(Why::TooMany);
+            }
+        }
+    }
+    out
+}
+
+/// The first item of each definition's own shape that is not in the file, for those with one.
+fn dangling(tree: &ProductTree) -> BTreeMap<u64, u64> {
+    let first = first(tree);
+    let all = tree.dangling.iter();
+    all.filter_map(|d| Some((*first.get(&d.instance)?, d.item)))
+        .collect()
+}
+
+/// The definitions that place a body that is not in `tree`.
+fn placing(tree: &ProductTree) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    for l in &tree.lacking_uses {
+        let part = tree.instances.get(l.instance).map(|i| i.part);
+        let part = part.and_then(|part| tree.parts.get(part));
+        if l.solids.or(l.sheets).is_some() {
+            out.extend(part.map(|part| part.definition));
+        }
+    }
+    out
 }
 
 /// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a
@@ -838,6 +913,12 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 /// - of a part's tessellated shapes and of single ones ([`Found::meshes`]) the number of facets,
 ///   the area and centre, the number of segments, the length and centre of curves, the centre of
 ///   points, and the box.
+///
+/// A total is compared only where all it is of is there, as far as the product tree tells: not of
+/// a part whose shape has something left out that may be a body ([`Why::LeftOut`]), nor of an
+/// assembly with a use of a part left out ([`Why::UseLeftOut`]), nor where a limit ended the read
+/// before ([`Why::TooMany`]). Where a shape lists an item that is not in the file, a value that
+/// does not match is not said to differ, as the item may have been what it lacks.
 ///
 /// A file whose properties list more than four times as many items as it has entities is compared
 /// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to
