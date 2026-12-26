@@ -171072,6 +171072,22 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   often have none (24 to 66 % do at 200 and 700 m), nor has a net; those keep the world coordinates, as before.
   Exact means the two surfaces and the place itself; another point less that place can round (review 1322F). The walk may move more than once:
   each move takes the largest coordinate to at most a 1024th of what it was, so they end.
+- **Against main 12eae4ae33**, which has PF9032's walk. The edit that keeps the rail and the two sizes in one blend, built and clean in a Full check:
+
+  | from the origin | main 12eae4ae33 | with this row |
+  |---|---|---|
+  | 30 m | 91 of 96 | 91, the same ones |
+  | 45 m | 95 of 96 | 95, the same ones |
+  | 50 m | 95 of 96 | 95, the same ones |
+  | 100 m | 81 of 96, 1 `Untraced` | 81, the same `Untraced` |
+  | 140 m | 68 of 96, 26 `Untraced` | 68, the same 26 |
+  | 159 m, along x and y only | 47 of 48 | 47, the same ones |
+  | 160 m | 68 of 96, 28 `Untraced` | 96 |
+  | 962 m | 38 of 96 | 96 |
+  | 13 km | 0 of 48 | 48 |
+
+  None of main's is lost. What else is refused or not clean (`AtAllowance`) is the same body on both. Before PF9032, main 27c3cbc410 built 90 at 962 m and 2 at 13 km,
+  so most of what this row mends at 962 m is that walk's loss. Up to 140 m nothing moves, and the refusals there stay.
 - **solidcore** builds every body asked (36: three places, six rises, three or four rounds), the far volumes within 2e-8 of the ones at the origin.
 - Not done: the whole march in one local frame. It would take the surfaces, the domains, the ends and the finished curves through the move, and the rib's curve is then rounded once when moved back; the correction and PF9032's walk to the end are the
   parts of the march that need it.
