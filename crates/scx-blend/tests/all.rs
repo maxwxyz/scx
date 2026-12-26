@@ -173,6 +173,7 @@ mod far_bore_rim;
 mod far_box;
 mod far_crown;
 mod far_notch_volume;
+mod far_tangent_mitre;
 mod fin_top_round;
 mod fit_exact_bound;
 mod flat_nut_groove_rounds;

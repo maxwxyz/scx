@@ -171019,3 +171019,22 @@ A relief cut in from the bend's end has a wall that runs along the round. That w
   Promotion on was run again on 1fd30f20f3; promotion off was not.
 - Left: the **inside** round is mostly taken off and not put back beside a relief: the blend that fills a corner does not stop at a wall along it (`TooLarge`). Those moves refuse and name the cut. In a thin bend (2 thick, 6 and 8) the outside round does not come off for the inside one behind it, and the outside face refuses too (`PatchIntersectsFace`).
 - Tests: scx-offset `offset_bend_relief.rs`. sampled: none. retries: none new; the pin's second try is asked less often.
+
+### PF9620 as built (12-26, outside PR #613 by voki6)
+
+A rib toward a tangent end stalled far from the origin, and the blend was refused (`CornerError::Mitre`, `Untraced`). Two rounds of unlike radius touch a leaning top at one corner; their normals close up there, and the Newton step
+of `rib_march::Pair::correct` magnifies the rounding of the two points it subtracts past the length it must settle to (1e-4 of the tolerance).
+
+- **Now**: the correction works in a frame beside its place (`Pair::beside`) wherever `rounding_of_copies` of the place reaches that length, from about 140 m at the default tolerance. The state it comes to is read and judged on the
+  surfaces as they stand. Nearer the origin `beside` is `None` and the arithmetic is what it was, to the bit.
+- **Chosen up front.** The PR marched in world coordinates and once more in the local frame after a decline (`ScxRetry`), because the local frame alone lost good ribs to a later check. That check is the shared corner's proof in
+  `scx-check` (`Why::TangentCorner`), which main's ribs meet too, on other bodies. The two bodies lost to it with the PR's frame used from the first are built with this one.
+- **An exact move or none.** The two surfaces must be analytic and their frames' origins less the place must be floats. The PR's place was the predicted point itself: for bodies up to 200 mm put far out along one axis, 7 to 28 % of
+  the pairs drawn had an exact move. The place is now rounded to whole steps of about a millionth of its largest coordinate, and a coordinate under a 1024th of that one stays: all of them have. Bodies of 2 m and more along one axis
+  often have none (24 to 66 % do at 200 and 700 m), nor has a net; those keep the world coordinates, as before.
+- **solidcore** builds every body asked (36: three places, six rises, three or four rounds), the far volumes within 2e-8 of the ones at the origin.
+- Not done: the whole march in one local frame. It would take the surfaces, the domains, the ends and the finished curves through the move, and the rib's curve is then rounded once when moved back; the correction and PF9032's walk to the end are the
+  parts of the march that need it.
+- **PF9032's walk** (`Pair::leads_to`) is taken whole in such a frame beside the end: it moves one surface by the gap it reads at the end, and beside a tangency an error in that gap moves the cut by its root (1e-10 mm is about
+  3e-5 mm).
+- Test: scx-blend `far_tangent_mitre`, four of those bodies at the origin, at (630000, -220500, 693000), 0.1 mm off that grid, and turned, against solidcore's volumes.
