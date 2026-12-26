@@ -16,8 +16,8 @@
 //! **What belongs to a net.** All that its root refers to, and what that refers to, down to the
 //! anchors. A record that only says something about another belongs to that other's net, which does
 //! not name it: the date and the person of an approval, a second name, the usage of a face, the
-//! further end of a relationship. Where such a record is itself one the import reports, it is only
-//! taken along by a record that is reported too: so two requirements on one shape aspect are two
+//! further end of a relationship. Where such a record is itself one the import reports, it goes
+//! only with a record that is in a net without it: so two requirements on one shape aspect are two
 //! nets.
 //!
 //! **What is a root.** Each unused record that no other holds in this sense, and what the import
@@ -27,10 +27,11 @@
 //! [`Nets::left_out`], and a net has no other within it. What several nets need, as a person that
 //! two requirements name, is in each of them and only once in [`Nets::records`].
 //!
-//! **What a net does not say.** The representation that lists a free curve is an anchor and does
-//! not come with it, no more than the lists of styles, layers and hidden items, which the import
-//! reads: [`Nets::listed`] has them. And a net can hold what a reader of this crate gives as well,
-//! as an attribute with a value it reads and another it does not.
+//! **What a net does not say.** An anchor can name a record of a net that does not name it back:
+//! the part's representation lists a free curve, a tolerance has the measure that a net qualifies,
+//! and the styles, the layers and the hidden items are lists the import reads. [`Nets::named`] has
+//! these. And a net can hold what a reader of this crate gives as well, as an attribute with a
+//! value it reads and another it does not.
 //!
 //! [`read`] is a call of its own and costs about what [`read`](crate::read()) does; an import that
 //! does not ask for the nets does nothing for them.
@@ -81,14 +82,15 @@ pub struct Nets {
     /// The records of all nets, each once, as the file has them: under its header, in one DATA
     /// section. They refer to the anchors, which are not among them, so this is no complete file.
     pub records: Exchange,
-    /// The anchors by their entity id, those of all nets and those in [`Self::listed`].
+    /// The anchors by their entity id, those of all nets and those in [`Self::named`].
     pub anchors: BTreeMap<u64, Anchor>,
     /// The nets, in the order of their roots' ids.
     pub nets: Vec<Net>,
-    /// By the entity id of a record of a net, the anchors that name it in a list, ascending: the
-    /// representation of a part for a free curve, the layers for a drawn annotation. Their records
-    /// do not say so themselves.
-    pub listed: BTreeMap<u64, Vec<u64>>,
+    /// By the entity id of a record of a net, the anchors that name it, ascending: the
+    /// representation of a part for a free curve, the layers for a drawn annotation. The records
+    /// do not say so themselves. Not told of a context, which every representation names, nor of
+    /// what a body or a mesh is made of.
+    pub named: BTreeMap<u64, Vec<u64>>,
     /// The nets that are not given, in the same order. With [`Self::nets`] these are all.
     pub left_out: Vec<LeftOut>,
 }
@@ -242,13 +244,11 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, 
             }),
         }
     }
-    out.listed = graph.listed(&room);
-    let named = out.nets.iter().flat_map(|n| &n.anchors);
-    let named: BTreeSet<u64> = named
-        .chain(out.listed.values().flatten())
-        .copied()
-        .collect();
-    let anchors = named
+    out.named = graph.named(&room);
+    let anchors = out.nets.iter().flat_map(|n| &n.anchors);
+    let anchors = anchors.chain(out.named.values().flatten()).copied();
+    let anchors: BTreeSet<u64> = anchors.collect();
+    let anchors = anchors
         .into_iter()
         .filter_map(|id| Some((id, graph.anchor(id)?)));
     out.anchors = anchors.collect();

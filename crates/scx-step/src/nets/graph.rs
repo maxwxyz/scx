@@ -15,7 +15,7 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::about::Links;
 use super::anchors::item;
-use super::{Anchor, Limit, Limits, Net, PartRecord, editions};
+use super::{Anchor, Limit, Limits, Net, editions};
 use crate::read::Whole;
 use crate::unused::{Group, Kinds, refs};
 
@@ -81,25 +81,38 @@ impl<'a> Graph<'a> {
         graph
     }
 
-    /// Fills [`Self::links`]. A link that is itself unused goes only with a record that is: on its
-    /// own it would come with whatever it is about.
+    /// Fills [`Self::links`]. A link that is itself unused goes only with a record that is in a net
+    /// without it: else what two of them are about, a shape aspect say, would make them one net.
     fn link(&mut self) {
         let kinds = Links::new();
         let mut links: HashMap<u32, Vec<u32>, FixedState> = HashMap::with_hasher(FixedState);
+        let mut unused = Vec::new();
         for (link, (id, e)) in (0..).zip(&self.records) {
             if self.anchor_of(*id, e).is_some() {
                 continue;
             }
-            let own = self.reported.contains_key(&link);
             for to in kinds.about(e).flat_map(refs) {
-                if let To::Record(at) = self.to(to)
-                    && (!own || self.reported.contains_key(&at))
-                {
-                    links.entry(at).or_default().push(link);
+                if let To::Record(at) = self.to(to) {
+                    if !self.reported.contains_key(&link) {
+                        links.entry(at).or_default().push(link);
+                    } else if at != link {
+                        unused.push((at, link));
+                    }
                 }
             }
         }
         self.links = links;
+        if unused.is_empty() {
+            return;
+        }
+        let (parts, state) = self.components();
+        for (at, link) in unused {
+            if let Some(State::In(part)) = state.get(at as usize)
+                && parts.get(*part as usize).is_some_and(|p| p.reaches)
+            {
+                self.links.entry(at).or_default().push(link);
+            }
+        }
     }
 
     fn number(&self, id: u64) -> Option<u32> {
@@ -148,10 +161,20 @@ impl<'a> Graph<'a> {
 
     /// The roots, by number, ascending: one for each group of records that hold one another and
     /// that nothing else holds, where it holds an unused record.
+    pub(super) fn roots(&self) -> Vec<u32> {
+        let (parts, _) = self.components();
+        let roots = parts.iter().filter(|p| p.reaches && !p.held);
+        let mut roots: Vec<u32> = roots.map(|p| p.first).collect();
+        roots.sort_unstable();
+        roots
+    }
+
+    /// The groups of records that hold one another, and which each record is in: those that a net
+    /// can start at, and what they hold.
     ///
     /// Tarjan's search for the strongly connected components: a component is closed after all it
     /// leads to, so whether it holds an unused record is known then.
-    pub(super) fn roots(&self) -> Vec<u32> {
+    fn components(&self) -> (Vec<Component>, Vec<State>) {
         let mut parts: Vec<Component> = Vec::new();
         let mut state = vec![State::Unmet; self.records.len()];
         let mut met = 0;
@@ -226,10 +249,7 @@ impl<'a> Graph<'a> {
                 }
             }
         }
-        let roots = parts.iter().filter(|p| p.reaches && !p.held);
-        let mut roots: Vec<u32> = roots.map(|p| p.first).collect();
-        roots.sort_unstable();
-        roots
+        (parts, state)
     }
 
     /// The net of the record `root`, where `room` has room for it.
@@ -328,32 +348,31 @@ impl<'a> Graph<'a> {
         records.map(|(id, e)| (id, e.clone())).collect()
     }
 
-    /// By the records of the nets given, the parts and lists that name them in a list.
-    pub(super) fn listed(&self, room: &Room) -> BTreeMap<u64, Vec<u64>> {
-        let mut listed: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        for (list, anchor) in &self.anchors {
-            let lists = match anchor {
-                Anchor::Part { record, .. } => {
-                    matches!(record, PartRecord::Definition | PartRecord::Representation)
-                }
-                Anchor::List => true,
-                _ => false,
-            };
-            let Some((_, e)) = self.number(*list).and_then(|at| self.record(at)) else {
+    /// By the records of the nets given, the anchors that name them: not the bodies and meshes,
+    /// and not for a context, which every representation has.
+    pub(super) fn named(&self, room: &Room) -> BTreeMap<u64, Vec<u64>> {
+        let mut named: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (anchor, kind) in &self.anchors {
+            if matches!(kind, Anchor::Body(_) | Anchor::Mesh(_)) {
                 continue;
-            };
-            let params = e.records().iter().flat_map(|r| &r.params);
-            let items = params.filter(|p| lists && matches!(p, Param::List(_)));
-            for id in items.flat_map(refs) {
-                if self.number(id).is_some_and(|at| room.given.contains(&at)) {
-                    let by = listed.entry(id).or_default();
-                    if by.last() != Some(list) {
-                        by.push(*list);
-                    }
+            }
+            let e = self.number(*anchor).and_then(|at| self.record(at));
+            let records = e.map_or(&[][..], |(_, e)| e.records());
+            for id in records.iter().flat_map(|r| &r.params).flat_map(refs) {
+                let given = self.number(id).filter(|at| room.given.contains(at));
+                let Some((_, e)) = given.and_then(|at| self.record(at)) else {
+                    continue;
+                };
+                if e.records().iter().any(|r| r.name.ends_with("_CONTEXT")) {
+                    continue;
+                }
+                let by = named.entry(id).or_default();
+                if by.last() != Some(anchor) {
+                    by.push(*anchor);
                 }
             }
         }
-        listed
+        named
     }
 }
 
