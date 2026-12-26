@@ -19,10 +19,13 @@
 //!
 //! Where no crossing of a line is found in a stretch, one of its ends stands for it only where the
 //! section is shown to run along the line, or to cross it no farther off than a node may stand
-//! ([`runs_along`], [`Graph::crossing`]), or as near as the net's own points tell it where they are too
-//! coarse for that ([`Met::Rounded`]); else the stretch is halved. Such a section is read
-//! on the span above the line. The line's points are both spans'
-//! own, so the length is the same from either side, on a crease too.
+//! ([`runs_along`], [`Graph::crossing`]); else the stretch is halved. Such a section is read on the
+//! span above the line. The line's points are both spans' own, so the length is the same from either
+//! side, on a crease too.
+//!
+//! Far from the origin a crossing may be told less nearly than a node may stand ([`Met::Rounded`]). It
+//! keeps how far it may be off along the chord ([`Crossed::part`]): the section is read only outside
+//! that, where its span is known, and not at all where another crossing or an end may be inside it.
 //!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
 //! (`Owed::ChamferAlong`).
@@ -330,11 +333,14 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// How near a place on the net can be told to stand to the section's plane by the net's own points
-    /// over `over`: 64 roundings, at each end of the bracket on it, of the largest height any of them has
-    /// along the plane's normal, as it is stored. The surface there is a mean of them, so how far they
-    /// stand from the origin is what is lost, wherever the place itself comes out. Past an end of the net the points are its end spans', as
-    /// those go on there. `None` for a surface read on no net.
+    /// The longest bracket on a crossing over `over` that is still used where it is longer than
+    /// [`WALKED`] ([`Met::Rounded`]): 64 roundings at each of its ends, a threshold chosen, of the most
+    /// that the coordinates of one of the net's points there add up to along the plane's normal, each
+    /// taken without its sign. That is 3e-8 mm for a point 2^20 up the normal, 3e-5 mm at 2^30. It does
+    /// not say the points are uncertain by that, nor that no shorter bracket is to be had; the bracket
+    /// is proved without it and keeps its length. Past an open end of the net the points are its end
+    /// span's, which goes on there: a scale alone, as the surface is no mean of them there. `None` for a
+    /// surface read on no net.
     // perf: visits the box's hulls once for a crossing not located to `WALKED`, which few are
     fn coarse(&self, cut: &Cut, over: Extent2d) -> Option<f64> {
         let Surface::Nurbs(n) = cut.net.as_ref().unwrap_or(self.s) else {
@@ -369,9 +375,8 @@ impl<'a> Graph<'a> {
     /// line meets the plane there once at most. The meeting is kept in a bracket of the line that only
     /// a sure side of the plane shrinks ([`Graph::below`]); Newton's steps say where to ask, not where
     /// it is. [`Met::At`] where the bracket is no longer in space than [`WALKED`], by the partial along
-    /// the line enclosed over the box, [`Met::Rounded`] where the net's points tell no more, else
-    /// [`Met::Near`]. `None` where the plane does not meet the line
-    /// in the box.
+    /// the line enclosed over the box, [`Met::Rounded`] where it is no longer than [`Graph::coarse`]
+    /// allows, else [`Met::Near`]. `None` where the plane does not meet the line in the box.
     pub(super) fn crossing(
         &self,
         cut: &Cut,
@@ -481,14 +486,15 @@ impl<'a> Graph<'a> {
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let tau = (p - self.from).dot(self.e) / self.ee;
         let (near, tight) = (tau.clamp(b.0, a.0), way.hi <= WALKED);
-        // the net's stored points may be too coarse to say where to that (PF8352 with PF9050)
+        // far from the origin the bracket may not close to that (PF8352 with PF9050)
         let rounded = !tight && self.coarse(cut, over).is_some_and(|by| way.hi <= by);
         let told = self.told();
+        let far = (tau - near).abs() + way.hi / self.ee.sqrt() + told;
         if (tau - near).abs() <= told {
             return Some(if tight {
                 Met::At(near, on(w))
             } else if rounded {
-                Met::Rounded(near, on(w))
+                Met::Rounded(near, on(w), far)
             } else {
                 Met::Near(near, on(w), way.hi / self.ee.sqrt() + told)
             });
@@ -497,9 +503,8 @@ impl<'a> Graph<'a> {
         Some(if tight && (end.2.p - p).length() <= WALKED {
             Met::At(end.0, end.1)
         } else if rounded && (end.2.p - p).length() <= WALKED {
-            Met::Rounded(end.0, end.1)
+            Met::Rounded(end.0, end.1, far)
         } else {
-            let far = (tau - near).abs() + way.hi / self.ee.sqrt() + told;
             Met::Near(end.0, end.1, far)
         })
     }
@@ -510,9 +515,9 @@ impl<'a> Graph<'a> {
 pub(super) enum Met {
     /// There, to [`WALKED`] along the line, or at the stretch's end no farther from it than that.
     At(f64, Point2),
-    /// There to the rounding of the net's own points ([`Graph::coarse`]), which hold no place to
-    /// [`WALKED`]: a cut the section is read at, not one proved to that.
-    Rounded(f64, Point2),
+    /// No farther along the chord from there than the last, as a part of it: the proved bracket is
+    /// longer than [`WALKED`], but no longer than [`Graph::coarse`] allows.
+    Rounded(f64, Point2, f64),
     /// Somewhere no farther along the chord from there than the last, as a part of it: the points are
     /// not known well enough to say where, as where the section is at a small angle to the line.
     Near(f64, Point2, f64),
@@ -917,6 +922,23 @@ fn runs_along(
     })
 }
 
+/// A place the section is cut at: where it crosses a line of its surface's spans, or one of its ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Crossed {
+    pub(super) tau: f64,
+    /// Its parameters; none at a start on a pole.
+    pub(super) at: Option<Point2>,
+    /// How far along the chord to either side of `tau` it may be, as a part of the chord, where that is
+    /// more than [`WALKED`] ([`Met::Rounded`]); else none.
+    pub(super) part: f64,
+}
+
+impl Crossed {
+    const fn located(tau: f64, at: Option<Point2>) -> Self {
+        Self { tau, at, part: 0.0 }
+    }
+}
+
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
 fn stretch(
     g: &Graph<'_>,
@@ -924,7 +946,7 @@ fn stretch(
     a: &Place,
     b: &Place,
     work: &mut Work<'_>,
-) -> Option<Vec<(f64, Point2)>> {
+) -> Option<Vec<Crossed>> {
     let step = a.0 - b.0;
     let sketch = g.ahead(a, b.0);
     let ends = [[a.1.x, b.1.x, sketch.x], [a.1.y, b.1.y, sketch.y]];
@@ -969,11 +991,15 @@ fn stretch(
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
                 match g.crossing(cut, (axis, k), [a, b], held, work) {
-                    Some(Met::At(tau, at) | Met::Rounded(tau, at)) => crossed.push((tau, at)),
-                    Some(Met::Near(tau, at, part))
+                    Some(Met::At(tau, at)) => crossed.push(Crossed::located(tau, Some(at))),
+                    Some(Met::Near(tau, at, part) | Met::Rounded(tau, at, part))
                         if runs_along(g, cut, (axis, rate), held, part.min(step), work) =>
                     {
-                        crossed.push((tau, at));
+                        crossed.push(Crossed::located(tau, Some(at)));
+                    }
+                    Some(Met::Rounded(tau, at, part)) => {
+                        let at = Some(at);
+                        crossed.push(Crossed { tau, at, part });
                     }
                     // row PF8946: a section along the line, its rate the plane's own rounding, steps
                     // from one side of it to the other by an ulp, and meets it nowhere in particular
@@ -990,26 +1016,34 @@ fn stretch(
             }
         }
     }
-    crossed.sort_by(|x, y| y.0.total_cmp(&x.0));
+    crossed.sort_by(|x, y| y.tau.total_cmp(&x.tau));
     Some(crossed)
 }
 
-/// Whether the place `at` at `tau` is one of its own after the last of `out`: not where the section
-/// between them is proved too short to count ([`Graph::one_place`]). `None` where it is not and the
-/// two are too near along the chord for a node between them: what lies there is not read.
+/// Whether the place `next` is one of its own after the last of `out`: not where the section between
+/// them is proved too short to count ([`Graph::one_place`]). `None` where it is not and the two are too
+/// near along the chord for a node between them: what lies there is not read. Nor is it where one is
+/// known only to a part of the chord ([`Crossed::part`]) and the other may be inside that: which comes
+/// first is not known, and they are not one place, since that part alone is longer than [`WALKED`].
 fn apart(
     g: &Graph<'_>,
     cut: &Cut,
-    out: &[(f64, Option<Point2>)],
-    (tau, at): (f64, Point2),
+    out: &[Crossed],
+    next: Crossed,
     work: &mut Work<'_>,
 ) -> Option<bool> {
-    let &(last, last_at) = out.last()?;
-    let gap = last - tau;
+    let last = out.last()?;
+    let gap = last.tau - next.tau;
+    if last.part > 0.0 || next.part > 0.0 {
+        // one located is so to `WALKED` in space
+        let least = WALKED / g.ee.sqrt() + g.told();
+        let wide = last.part.max(least) + next.part.max(least);
+        return (gap > wide + CLOSE.max(g.told())).then_some(true);
+    }
     if gap > CLOSE.max(g.told()) {
         return Some(true);
     }
-    if g.one_place(cut, [last_at?, at], gap.max(0.0), work) {
+    if g.one_place(cut, [last.at?, next.at?], gap.max(0.0), work) {
         return Some(false);
     }
     (gap > g.told()).then_some(true)
@@ -1021,14 +1055,10 @@ fn apart(
 /// no parameters of its own where the section ends at a pole. `None` where the section is not
 /// followed to its start, where two lines are crossed too near each other to read the span between
 /// them ([`apart`]), or `work` ended first.
-pub(super) fn cover(
-    g: &Graph<'_>,
-    uv: Point2,
-    work: &mut Work<'_>,
-) -> Option<Vec<(f64, Option<Point2>)>> {
-    let mut out = vec![(1.0, Some(uv))];
+pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Vec<Crossed>> {
+    let mut out = vec![Crossed::located(1.0, Some(uv))];
     let Some(cut) = Cut::of(g.s) else {
-        out.push((0.0, None));
+        out.push(Crossed::located(0.0, None));
         return Some(out);
     };
     // the foot's place on the plane: one of Newton's iterates stands off it, and beside a line the way
@@ -1038,7 +1068,7 @@ pub(super) fn cover(
         None => (1.0, uv, g.read(uv, 1.0, ABOVE)?),
     };
     if let Some(first) = out.first_mut() {
-        first.1 = Some(now.1);
+        first.at = Some(now.1);
     }
     // perf: the whole section first, which a flat one passes in one box
     let mut step = 1.0;
@@ -1052,9 +1082,9 @@ pub(super) fn cover(
         let next = g.settled(g.ahead(&now, to), to);
         let taken = next.and_then(|b| Some((stretch(g, &cut, &now, &b, work)?, b)));
         if let Some((crossed, b)) = taken {
-            for (tau, at) in crossed {
-                if apart(g, &cut, &out, (tau, at), work)? {
-                    out.push((tau, Some(at)));
+            for next in crossed {
+                if apart(g, &cut, &out, next, work)? {
+                    out.push(next);
                 }
             }
             now = b;
@@ -1085,15 +1115,12 @@ pub(super) fn cover(
         }
         now = g.node(&now, now.0 - over, work)?;
     }
-    let start = (now.0 == 0.0).then_some(now.1);
+    let start = Crossed::located(0.0, (now.0 == 0.0).then_some(now.1));
     // a line met at the start itself has no span behind it
-    if let Some(at) = start
-        && out.len() > 1
-        && !apart(g, &cut, &out, (0.0, at), work)?
-    {
+    if start.at.is_some() && out.len() > 1 && !apart(g, &cut, &out, start, work)? {
         out.pop();
     }
-    out.push((0.0, start));
+    out.push(start);
     Some(out)
 }
 

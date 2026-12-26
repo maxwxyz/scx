@@ -447,7 +447,10 @@ const fn nodes_for(width: f64) -> &'static [(f64, f64)] {
 
 /// The section [`section_arc`] measures, read from the foot back to its start: at Gauss's nodes on
 /// each span of the surface it runs over ([`cover::cover`]), and at the foot and both sides of each
-/// line it crosses with no weight. `see` takes `tau`, the weight, the point `P(tau)` and `dP/dtau`.
+/// line it crosses with no weight. Beside a line whose crossing is known only to a part of the chord
+/// ([`cover::Crossed::part`]) every node stands clear of that part, those with no weight at its two
+/// ends, and the weights are the whole width's. `see` takes `tau`, the weight, the point `P(tau)` and
+/// `dP/dtau`.
 /// The parameters of the last node's point; `None` as [`section_arc`], where a node's point is not
 /// found, and where the spans the section runs over are not known.
 fn walk_section(
@@ -473,25 +476,34 @@ fn walk_section(
     };
     let mut last = uv;
     for (k, ends) in places.windows(2).enumerate() {
-        let &[(far, far_uv), (near, near_uv)] = ends else {
+        let &[start, end] = ends else {
             return None;
         };
-        let far_uv = far_uv?;
+        let (far, near) = (start.tau, end.tau);
+        let (far_uv, near_uv) = (start.at?, end.at);
         let towards = if k == 0 {
             [ABOVE[0], ABOVE[1]]
         } else {
             side(far_uv, near_uv)
         };
         let read = graph.read(far_uv, far, towards)?;
-        see(far, 0.0, read.p, graph.along(&read));
         let mut now = (far, far_uv, read);
-        let width = far - near;
+        // the span is known from `low` to `high`
+        let (high, low) = (far - start.part, near + end.part);
+        if start.part > 0.0 {
+            now = graph.node(&now, high, work)?;
+        }
+        see(now.0, 0.0, now.2.p, graph.along(&now.2));
+        let (width, known) = (far - near, high - low);
         for &(node, weight) in nodes_for(width).iter().rev() {
-            now = graph.node(&now, near + width * node, work)?;
+            now = graph.node(&now, low + known * node, work)?;
             see(now.0, width * weight, now.2.p, graph.along(&now.2));
         }
         last = now.1;
-        if near > 0.0
+        if end.part > 0.0 {
+            now = graph.node(&now, low, work)?;
+            see(now.0, 0.0, now.2.p, graph.along(&now.2));
+        } else if near > 0.0
             && let Some(at) = near_uv
         {
             let read = graph.read(at, near, side(at, Some(far_uv)))?;
