@@ -167911,6 +167911,6 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - The end of a bevel and the flat it stops on, moved into the bar together: built with the end picked first, refused `OffSurface` with the flat first. Named first, the end was swept by itself and the flat after it; the other way both went to the plain replacement, whose
   `bevel_stop` (PF9467) took the end as the only face that may move.
 - `bevel_stop` lets the flat move with the end now, straight along its normal. The barrel and the bevel stay, as before. The corner that stays on the barrel is then the flat's new one, and the end is held to a radius at the old. No second try and no order of our own.
-- Measured, 336 pairs of moves, each in both orders (three entries, six places, 100 times larger, the two by one distance or by two): both orders give the same answer in all, 168 built and right within 6e-12 of the integral, 168 refused. On main's code 60 of the 672 were built, and all 60 still are.
-- Moved outward together both orders are still refused, by the same or another name.
+- Measured, 336 pairs of moves, each in both orders (three entries, six places, 100 times larger, the two by one distance or by two): both orders give the same answer in all, 192 built and right within 6e-12 of the integral, 144 refused. On main's code 60 of the 672 were built, and all 60 still are.
+- Still refused in both orders: the two moved outward together, the end in and the flat out, and the end in by 0.2 with the flat in by 0.4. The end out and the flat in is built.
 - Tests: scx-offset `direct/blend_end.rs`, one. sampled: none. retries: none. slow-downs: none.
