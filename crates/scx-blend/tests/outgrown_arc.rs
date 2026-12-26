@@ -115,12 +115,15 @@ fn blended(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<Blen
     Ok(out)
 }
 
+/// The square corner's part the arc has taken: 15 the box from the side to the arc's centre, less
+/// 6 the triangle under the sector and the sector.
+fn corner_gone() -> f64 {
+    15.0 - 6.0 - 12.5 * fmath::atan2(3.0, 4.0)
+}
+
 /// The round's area past r 3.
 fn round(r: f64) -> f64 {
-    // the square corner's part the arc has taken: 15 the box from the side to the arc's centre,
-    // 6 the triangle under the sector
-    let gone = 15.0 - 6.0 - 12.5 * fmath::atan2(3.0, 4.0);
-    r * r * (1.0 - 0.25 * PI) - gone
+    r * r * (1.0 - 0.25 * PI) - corner_gone()
 }
 
 #[test]
@@ -228,8 +231,27 @@ fn a_round_past_the_arcs_on_both_sides_rolls_on_both_faces_beyond() {
     }
 }
 
-/// A chamfer of 10 along the faces builds here and one of 17 is refused, naming 1.49, the arc's
-/// height read as a ball's: a size that builds, not the largest, and the refusal says no more.
+/// A chamfer of 17: one foot is 17 from the edge at `(1, 0)`, the other the arc's `5 asin 0.6` round
+/// and then up the side from `(0, 3)`, at `y = 20 - 5 asin 0.6`. The triangle to the corner, less
+/// what the arc has taken of it: 1500.862140 in all.
+#[test]
+fn a_chamfer_past_the_arc_beside_its_edge_stands_on_the_side_beyond() {
+    let body = prism();
+    let area = 0.5 * 18.0 * (20.0 - 5.0 * fmath::asin(0.6)) - corner_gone();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let size = Size::Chamfer(Chamfer::Equal(mm(17.0)));
+        let got = taken(&body, upright(&body), size, proofs)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        assert!(
+            (got - H * area).abs() < 1e-5,
+            "{proofs:?}: {got}, not {}",
+            H * area
+        );
+    }
+}
+
+/// A chamfer of 10 along the faces builds here and one of 25, longer than the sides, is refused,
+/// naming a size that builds, not the largest, and the refusal says no more.
 #[test]
 fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
     let body = prism();
@@ -237,7 +259,7 @@ fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
     let chamfer = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert!(taken(&body, edge, chamfer(10.0), proofs).is_ok());
-        let refused = taken(&body, edge, chamfer(17.0), proofs).unwrap_err();
+        let refused = taken(&body, edge, chamfer(25.0), proofs).unwrap_err();
         let InsertError::TooLarge { fits, .. } = refused else {
             panic!("{proofs:?}: {refused:?}");
         };

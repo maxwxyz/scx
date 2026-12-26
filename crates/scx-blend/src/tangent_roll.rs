@@ -274,6 +274,9 @@ pub(crate) fn decide(
             return Ok(out);
         }
     };
+    // a chamfer whose offsets belong to feet nearer the edge too says nothing by them of the faces
+    // beyond (row PF9405): it is tried there by the distances it is held at, as the trace builds it
+    let held = size.held_law(section) && twinned(body, e, size, budget, stop)?;
     // the sides rolled here, for the joint trial below
     let mut here: Vec<RolledOver> = Vec::new();
     for (k, f) in contact.faces.iter().enumerate() {
@@ -364,9 +367,14 @@ pub(crate) fn decide(
                 .map_or_else(|| beyond.surface().clone(), |(net, _)| net);
             // a face beyond that cannot carry the ball is folded (row `PF1143`: the round is
             // refused past its fit)
-            if !offset_unfolded(&surface, d, uv_box, budget, stop)? {
+            // (a held chamfer has no ball that could fold: it is tried all the same, and one that
+            // does not roll keeps that refusal)
+            let folds = !offset_unfolded(&surface, d, uv_box, budget, stop)?;
+            if folds {
                 folded = folded.or(Some(side));
-                continue;
+                if !held {
+                    continue;
+                }
             }
             // asked once, for the first candidate whose offset does not fold
             let off = if let Some(off) = wholly {
@@ -382,7 +390,11 @@ pub(crate) fn decide(
                 break;
             };
             sampled = was_sampled;
-            let trial = carried(body, &contact, tolerance, &[side], budget, stop)?;
+            let trial = if held {
+                feet_carried(body, e, size, section, tolerance, &[side], budget, stop)?
+            } else {
+                carried(body, &contact, tolerance, &[side], budget, stop)?
+            };
             out.retried = out.retried.or(trial.retried);
             if trial.value {
                 rolled = Some(side);
@@ -404,7 +416,11 @@ pub(crate) fn decide(
     // both sides rolled: they must carry the ball together too, else neither rolls (the
     // pin's `rails_wholly_past`, its joint `carried`)
     if here.len() == 2 {
-        let both = carried(body, &contact, tolerance, &here, budget, stop)?;
+        let both = if held {
+            feet_carried(body, e, size, section, tolerance, &here, budget, stop)?
+        } else {
+            carried(body, &contact, tolerance, &here, budget, stop)?
+        };
         out.retried = out.retried.or(both.retried);
         if !both.value {
             out.rolled.retain(|s| !here.contains(s));
@@ -413,6 +429,46 @@ pub(crate) fn decide(
     }
     Ok(out)
 }
+
+/// Whether the offsets of a chamfer of `size` at the middle of `e` belong to feet nearer the edge
+/// too ([`crate::chamfer_section::Measure::twinned`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn twinned(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let read =
+        crate::insert::edge_ball(body, e, size.scale().mm(), budget, stop).map_err(|cause| {
+            match cause {
+                crate::InsertError::Exhausted(x) => PlanError::Exhausted(x),
+                _ => PlanError::Stopped,
+            }
+        })?;
+    let Some((_, at)) = read else {
+        return Ok(false);
+    };
+    let Ok(reading) = at.reading else {
+        return Ok(false);
+    };
+    let [a, b] = reading.into;
+    let wedge = fmath::acos(a.dot(b).clamp(-1.0, 1.0));
+    match crate::chamfer_section::measured(body, e, &reading, wedge, size, |_| None, budget, stop) {
+        Ok(m) => Ok(m.twinned()),
+        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        // no section to measure on: nothing belongs to nearer feet
+        Err(_) => Ok(false),
+    }
+}
+
+/// A face's smooth far edges, each with the face beyond it.
+type FarEdges = Vec<(EdgeId, FaceId)>;
 
 /// The sides [`past_unmet`] rolls over.
 struct Unmet {
@@ -471,11 +527,10 @@ fn past_unmet(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<Unmet>>, PlanError> {
-    // a chamfer is held from the edge along its faces, whatever ball touches them
-    let (Size::Radius(r), Section::Circle) = (size, section) else {
+    let ball = matches!((size, section), (Size::Radius(_), Section::Circle));
+    if !(ball || size.held_law(section)) {
         return Ok(Retried::clean(None));
-    };
-    let r = r.mm();
+    }
     let ends = |x: EdgeId| body.edge(x).map(scx_brep::Edge::ends);
     let meet = |x: EdgeId, y: EdgeId| {
         ends(x)
@@ -509,11 +564,20 @@ fn past_unmet(
             continue;
         }
         let trial = carried_past(
-            body, e, size, r, tolerance, &sides, faces, candidates, budget, stop,
+            body,
+            e,
+            size,
+            section,
+            tolerance,
+            &sides,
+            Some((faces, candidates)),
+            budget,
+            stop,
         )?;
         if let Some(middle) = trial.owing(&mut retried) {
+            // what clears the face rolled off is shown for a ball only
             let proved = match (sides.as_slice(), faces) {
-                (&[side], &[x, y]) => {
+                (&[side], &[x, y]) if ball => {
                     let kept = if side.off == x { y } else { x };
                     arc_cleared(body, side, kept, &middle, tolerance)
                 }
@@ -629,11 +693,38 @@ fn clears_arc(
     spans && u[1] - u[0] < core::f64::consts::PI * q
 }
 
-/// Whether the ball of radius `r` on edge `e`, rolled over on `sides`, is carried by the faces it
-/// then touches at every one of the pin's sections ([`past_unmet`]): its contact at the middle where it
-/// is, `None` where not. A step of the trial that fails (the edge not read, a section not solved,
-/// a face the foot cannot be read against) is not carried and owes [`Owed::PinRetry`], as in
-/// [`carried`]; a section decided to have no ball owes nothing.
+/// Whether the feet of a held chamfer rolled over on `sides` are carried there, a side not rolled
+/// left to its own trial ([`carried_past`]).
+///
+/// # Errors
+///
+/// As [`carried_past`].
+#[allow(clippy::too_many_arguments)]
+fn feet_carried(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    sides: &[RolledOver],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let trial = carried_past(body, e, size, section, tolerance, sides, None, budget, stop)?;
+    Ok(Retried {
+        value: trial.value.is_some(),
+        retried: trial.retried,
+    })
+}
+
+/// Whether the ball of a round of `size` on edge `e`, rolled over on `sides`, is carried by the
+/// faces it then touches at every one of the pin's sections ([`past_unmet`]); or the feet of a
+/// chamfer held from the edge ([`Size::held_law`], row `PF9405`), each its distance along the face
+/// rolled off and on over the far edge: its contact at the middle where it is, `None` where not.
+/// `kept` is the edge's faces with their far edges where the foot of a side not rolled is judged
+/// too; `None` where the other side is tried apart. A step of the trial that fails (the edge not
+/// read, a section not solved, a face the foot cannot be read against) is not carried and owes
+/// [`Owed::PinRetry`], as in [`carried`]; a section decided to have no ball owes nothing.
 ///
 /// # Errors
 ///
@@ -643,11 +734,10 @@ fn carried_past(
     body: &Brep,
     e: EdgeId,
     size: &Size,
-    r: f64,
+    section: Section,
     tolerance: Length,
     sides: &[RolledOver],
-    faces: &[FaceId],
-    candidates: &[Vec<(EdgeId, FaceId)>],
+    kept: Option<(&[FaceId], &[FarEdges])>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<crate::trace::Contact>>, PlanError> {
@@ -656,6 +746,8 @@ fn carried_past(
         value: None,
         retried: Some(Owed::PinRetry),
     };
+    let by_law = size.held_law(section);
+    let r = size.scale().mm();
     let Ok((_, [a, z])) = curve_of(body, e) else {
         return Ok(failed);
     };
@@ -685,7 +777,7 @@ fn carried_past(
         &[e],
         e,
         size,
-        Section::Circle,
+        section,
         tolerance,
         &at,
         budget,
@@ -735,9 +827,13 @@ fn carried_past(
                 return Ok(not);
             };
             if side.is_none() {
+                let Some((faces, candidates)) = kept else {
+                    continue;
+                };
                 // the face kept: its foot on its own side of the edge
                 let into = reading.into.get(k).copied().unwrap_or(Vec3::ZERO);
-                if i == 0 && (foot - reading.p).dot(into) <= tolerance.mm() {
+                // (a held chamfer's is on it by its law)
+                if !by_law && i == 0 && (foot - reading.p).dot(into) <= tolerance.mm() {
                     return Ok(not);
                 }
                 // past a smooth far edge of its own it rolls over too, with the other side
@@ -765,7 +861,7 @@ fn carried_past(
                     retried: held.retried.or(asked),
                 });
             }
-            if i > 0 {
+            if i > 0 || by_law {
                 continue;
             }
             let (Some(n), Some(uv_box)) = (face.surface().normal(uv, ABOVE), face.uv_box()) else {

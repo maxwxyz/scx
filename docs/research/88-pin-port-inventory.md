@@ -167800,9 +167800,35 @@ refused at 0.72, 0.8, 0.88 and 1.0, now Full clean with the exact body's volume
   builds, right by hand (509.95 taken). Both now say that the size builds and that a larger one may too. The numbers are unchanged.
   Tried and dropped: naming none where a larger size builds. It took the name from 43 tests' refusals, 27 of them within the fit
   margin and 16 with a larger size that builds.
-- **Left.** An equal chamfer over about 2.5 of the arc's radius is refused (naming 1.49):
-  its first station has no foot past half the arc's circle. solidcore has none of those checked right (docs/12
-  `chamfer-past-a-tangent-arc-doubled`).
+- An equal chamfer over about 2.5 of the arc's radius, refused here, builds since `PF9405`.
 - **Left, beyond the pin.** The same section turned about an axis (a disc r 30, its rim round of 5 cut 2 above its foot) is refused from
   3.1 on, here and by solidcore; 2.99, named from 4, is the largest there.
 - **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`: the prism and its NURBS twin, an arc on both sides, and the size named.
+
+## PF9405 as built (2026-12-26): an equal chamfer that has outgrown the arcs beside its edge
+
+- **Case.** A prism whose upright edge stands between two arcs r 2 about (2, 1.2) and (1.2, 2), each 0.997 long and tangent to a side of
+  the square, chamfered equally. 1 to 4.5 were right; 4.7 took 0.743, 5 took 0.057558 and 5.13 took 0.000104, where 5 takes 133.235246. No
+  warning, and the Full check finds nothing: the bodies are sound, of another size. From 5.2 on it was refused.
+- **Cause, two of them.**
+  1. The chamfer's distances were turned into offsets on the arcs' whole circles (`chamfer_section::held_constant`). Those circles cross
+     again 5.136 round from the edge, and the feet 5 round have the offsets of the feet 0.136 round. The trace starts at the edge and
+     finds the nearer pair: it built the chamfer of 0.136.
+  2. `tangent_roll::decide` should have rolled both feet onto the sides beyond, where the distances are held along the faces and no
+     offset is read. It tried them there by the same offsets (`carried`): those fall as the feet near the second crossing, from about
+     4.6 below 1.2, where the sides begin, and neither side rolled.
+- **Cure.**
+  1. Offsets that belong to feet nearer the edge too are not used (`chamfer_section::twin_nearer`): two circles, or a circle and a line,
+     meet in two points that mirror each other, so it is told in closed form. The chamfer is then held station by station, and
+     where the arcs end at a crease before the feet, refused: there `crease.rs` placed it by the same offsets, a sliver again.
+  2. Such a chamfer is tried on the faces beyond by the law it is built by (`tangent_roll::carried_past`), and so is one whose size the
+     arcs' circles do not hold at all (`past_unmet`, a round's until now). Every other chamfer is tried by its offsets as before: the
+     law for all of them lost the groove block's chamfer of 0.5 (row `PF2489`, `Rib`), as did the law after the offsets failed.
+- **Left.** A chamfer past the middle of two arcs that close on each other (a lens) is refused (`SidesDisagree`, no size named): the
+  point its offsets meet in lies on the edge's side of the flat there.
+  Bodies of NURBS faces and the section turned about an axis are refused past the arcs, by name, as before. A chamfer of a distance and an
+  angle past an arc is still built from the wedge's offsets and is wrong there, as before.
+  Between unequal arcs (r 1 and 2, turning by 0.262 and 0.436) 0.829 and 3 build, and 0.916 to 2.5 are refused as before, naming 0.159:
+  the offsets there belong to no nearer feet, so the sides are tried by them.
+- **Tests.** `crates/scx-blend/tests/chamfer_past_arcs.rs`, closed forms; a unit test of the twin in `chamfer_section`.
+- solidcore: docs/12 `chamfer-past-tangent-arcs-on-both-sides`.
