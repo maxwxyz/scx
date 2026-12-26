@@ -507,6 +507,52 @@ impl<S: Stage> Face<'_, S> {
         Boundary::of(self.rec).uncut_box(self.rec)
     }
 
+    /// [`Face::uv_cover`] with nothing of the face left out past an open end of its surface
+    /// either, where the surface runs on by its end piece: every other box of a face is cut to
+    /// its surface's domain. A side is on an end only where every use is proved on the near side
+    /// of it ([`UseGeom::stays`]; the face lies within its loops), and is the loops' own
+    /// enclosure otherwise, so a box that passes an end is a face that may (rows `PF7720`,
+    /// `PF8713`). `None` where there is no box or a loop is not enclosed.
+    ///
+    /// perf: at a face that reaches an open end its loops' stored numbers read once, and their
+    /// enclosures once more where one is not proved to stay; nothing for any other face.
+    #[must_use]
+    pub fn uv_whole(self) -> Option<Extent2d> {
+        let over = self.uv_cover()?;
+        let domain = self.rec.surface.domain();
+        let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
+            let ParamDomain::Bounded(d) = d else {
+                return Some((lo, hi));
+            };
+            let on = |k: f64, above: bool| self.uses().all(|u| u.geom().stays(axis, k, above));
+            let below = lo <= d.min() && !on(d.min(), true);
+            let above = hi >= d.max() && !on(d.max(), false);
+            if !below && !above {
+                return Some((lo, hi));
+            }
+            let reach = self.uses().try_fold(Ivl::new(lo, hi), |all, u| {
+                let p = match u.geom() {
+                    UseGeom::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
+                    UseGeom::Pcurve { curve, interval } => {
+                        curve.enclose_over(interval.min(), interval.max())
+                    }
+                };
+                let x = match axis {
+                    ParamAxis::U => p.x,
+                    ParamAxis::V => p.y,
+                };
+                (x.lo.is_finite() && x.hi.is_finite()).then(|| all.hull(x))
+            })?;
+            Some((
+                if below { reach.lo } else { lo },
+                if above { reach.hi } else { hi },
+            ))
+        };
+        let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max())?;
+        let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max())?;
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    }
+
     /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
     #[must_use]
     pub fn uv_extent(self) -> Option<Extent2d> {

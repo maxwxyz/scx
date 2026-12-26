@@ -83,7 +83,7 @@ use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
 use crate::faces::{offset_surfaces, offsets_by};
-use crate::join::{Offset, extend_resolved, gate_as};
+use crate::join::{Gated, Offset, extend_resolved, gate_as};
 use crate::law_wall::{self, Piece, Stretch};
 use crate::round_left::Left;
 
@@ -1646,7 +1646,7 @@ pub(crate) fn with_blends(
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Offset>>, OffsetError> {
+) -> Result<Option<Gated>, OffsetError> {
     let carried = found(
         body,
         asks,
@@ -1842,7 +1842,7 @@ pub(crate) fn moved_prepared(
     if carried.iter().any(|c| c.picked) {
         return Ok(None);
     }
-    carried_offset(body, asks, carried, offsetting, Some(prepare), cx)
+    Ok(carried_offset(body, asks, carried, offsetting, Some(prepare), cx)?.map(|g| g.done))
 }
 
 /// [`with_blends`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
@@ -1854,7 +1854,7 @@ fn carried_offset(
     offsetting: Offsetting<'_>,
     prepare: Option<Prepare<'_>>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Offset>>, OffsetError> {
+) -> Result<Option<Gated>, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let open = opened(offsetting);
     let last = behind::passed(body, &carried, &asked, open, cx);
@@ -1873,15 +1873,17 @@ fn carried_offset(
         )?;
         let moved = carried_through(removed, asks, again, offsetting, prepare, cx)?;
         declined = moved.is_none();
-        moved.map(Some).ok_or(OffsetError::NoFaces)
+        moved.map(|g| Some(g.done)).ok_or(OffsetError::NoFaces)
     });
     if declined {
         return Ok(None);
     }
-    done.map(Some)
+    done.map(Gated::unpassed).map(Some)
 }
 
-/// The offset of `asks` with the blends `carried` off, and these put back on it.
+/// The offset of `asks` with the blends `carried` off, and these put back on it. Where none is
+/// taken off (every round moves in place with its supports) the move is the last step, and the
+/// body its gate passed is the result's ([`Gated`], row `PF8713`).
 fn carried_through(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1889,7 +1891,7 @@ fn carried_through(
     offsetting: Offsetting<'_>,
     mut prepare: Option<Prepare<'_>>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Offset>>, OffsetError> {
+) -> Result<Option<Gated>, OffsetError> {
     // The rounds moved in place are asked with their supports, not taken off.
     let mut rounds: Vec<(FaceId, Length)> = Vec::new();
     carried.retain(|c| match c.route {
@@ -1912,7 +1914,7 @@ fn carried_through(
     }
     let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
     // The move on `from`, after `prepare`; `None` where it declines.
-    let mut step = |from: &Brep, cx: &mut Cx<'_>| -> Result<Option<Done<Offset>>, OffsetError> {
+    let mut step = |from: &Brep, cx: &mut Cx<'_>| -> Result<Option<Gated>, OffsetError> {
         let Some(prepare) = prepare.as_mut() else {
             return extend_resolved(from, &rest, &rounds, offsetting, cx).map(Some);
         };
@@ -1920,7 +1922,7 @@ fn carried_through(
             return Ok(None);
         };
         let off = extend_resolved(&pre.body, &rest, &rounds, offsetting, cx)?;
-        Ok(Some(pre.then(off)))
+        Ok(Some(off.after(|done| pre.then(done))))
     };
     if carried.is_empty() {
         return step(body, cx);
@@ -1934,12 +1936,12 @@ fn carried_through(
         // A declined step ends the route here, before the blends go back (the error is
         // not passed on).
         declined = moved.is_none();
-        moved.map(Some).ok_or(OffsetError::NoFaces)
+        moved.map(|g| Some(g.done)).ok_or(OffsetError::NoFaces)
     });
     if declined {
         return Ok(None);
     }
-    done.map(Some)
+    done.map(Gated::unpassed).map(Some)
 }
 
 /// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round

@@ -49,6 +49,7 @@
 //! ([`OffsetUnsupported::Kind`]); a vertex where a traced edge meets a third NURBS face
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -423,13 +424,13 @@ impl Gated {
     }
 
     /// An offset whose route ends on no gated body.
-    const fn unpassed(done: Done<Offset>) -> Self {
+    pub(crate) const fn unpassed(done: Done<Offset>) -> Self {
         Self { done, passed: None }
     }
 
     /// The offset with its changes and work merged into an earlier step's by `merge`, which
     /// keeps the body as it is (a route that carried or cut a piece first).
-    fn after(self, merge: impl FnOnce(Done<Offset>) -> Done<Offset>) -> Self {
+    pub(crate) fn after(self, merge: impl FnOnce(Done<Offset>) -> Done<Offset>) -> Self {
         Self {
             done: merge(self.done),
             passed: self.passed,
@@ -544,8 +545,8 @@ fn joined(
     let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
         body, asks, offsetting, cx,
     )? {
-        Some(done) => Ok(Gated::unpassed(done)),
-        None => extend_resolved_gated(body, asks, &[], offsetting, cx),
+        Some(made) => Ok(made),
+        None => extend_resolved(body, asks, &[], offsetting, cx),
     };
     // A branch that the inward offset erodes away whole is taken off first, and the rest
     // offset (the pin's `extinct_branches`, `crate::extinct`).
@@ -678,19 +679,9 @@ const fn sectioned(e: &OffsetError) -> bool {
 /// a crossing that a change of topology may cause offset again by winding number (module
 /// docs, step 5). `rounds` are the asked faces that are rounds moved in place
 /// ([`crate::moved_round`]), the only procedural faces let in. The work is the
-/// replacement's plus the budget's, or the budget's alone when step 5 builds the body.
+/// replacement's plus the budget's, or the budget's alone when step 5 builds the body. With
+/// it, the body its gate passed where the result is one ([`Gated`]).
 pub(crate) fn extend_resolved(
-    body: &Brep,
-    asks: &[(FaceId, Length)],
-    rounds: &[FaceId],
-    offsetting: Offsetting<'_>,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Offset>, OffsetError> {
-    extend_resolved_gated(body, asks, rounds, offsetting, cx).map(|g| g.done)
-}
-
-/// [`extend_resolved`], with the body its gate passed where the result is one ([`Gated`]).
-fn extend_resolved_gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
     rounds: &[FaceId],
@@ -2011,7 +2002,8 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
 /// The decision site `GateLiftSampled` (row PF4905): under `Proofs::Sample`, on a body with a
 /// costly use (`scx_check::lifts_by_samples`, decided up front), the pairs are asked with each
 /// band's trim lifts read at the pin's trim samples (`scx_check::faces_cross_lifted`), and the
-/// verdict is marked; the pin has no such gate (it checks the moved body at level 2, which
+/// verdict is marked, the pairs beside a round moved in place left out
+/// ([`sampled::beside_moved`]); the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
 fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let met = prior_pairs(body, || Ok(()))?;
@@ -2099,6 +2091,27 @@ fn crossings(
         (None, Asked::All) => true,
         (None, Asked::New(kept, _)) => !(kept.contains(&a) && kept.contains(&b)),
     };
+    // The pairs beside a round moved in place that a look at points settles (`MovedRoundBeside`,
+    // row PF8713), decided before any pair is asked. Pairs named one by one choose a
+    // construction, and are all asked. A body with one has a NURBS face, whose lifts are read by
+    // samples, so under Sample the arm that leaves these out is the one that runs.
+    let beside = match asked {
+        Asked::Of(_) => BTreeSet::new(),
+        Asked::All | Asked::New(..) | Asked::Except(_) => {
+            let looked = cx.fork_decision_when(
+                DecisionSite::MovedRoundBeside,
+                OnceCell::new(),
+                |_, seen| {
+                    let clear = moved_round::beside_moved(body, keep);
+                    Ok::<_, OffsetError>(!seen.get_or_init(|| clear).is_empty())
+                },
+                |_, _| Ok(BTreeSet::new()),
+                |_, lic, seen| sampled::left_unasked(lic, seen),
+            )?;
+            cx.settle(looked, None)
+        }
+    };
+    let rest = |a: FaceId, b: FaceId| keep(a, b) && !unasked(&beside, a, b);
     let found = cx
         .fork_decision_when(
             DecisionSite::GateLiftSampled,
@@ -2112,7 +2125,7 @@ fn crossings(
                 (None, Asked::All) => scx_check::faces_cross(body, cx),
                 (None, Asked::New(kept, _)) => scx_check::faces_cross_new(body, kept, cx),
             },
-            |cx, lic, ()| sampled::faces_cross(lic, body, keep, cx),
+            |cx, lic, ()| sampled::faces_cross(lic, body, rest, cx),
         )
         .map_err(|e| match e {
             scx_check::CheckError::Cancelled => OffsetError::Stopped,
@@ -2406,13 +2419,27 @@ fn band(body: &Brep, f: FaceId, walls: &Walls, o: Point3, r: f64) -> Option<(f64
     Some((l0.min(l1), l0.max(l1)))
 }
 
-/// The sampled arm of the decision site `GateLiftSampled` (row PF4905): the only way the
-/// gate asks its pairs with trim lifts read at the pin's samples.
+/// The sampled arms of the decision sites `GateLiftSampled` (row PF4905), the only way the
+/// gate asks its pairs with trim lifts read at the pin's samples, and `MovedRoundBeside`.
 mod sampled {
+    use std::cell::OnceCell;
+    use std::collections::BTreeSet;
+
     use scx_brep::op::Cx;
     use scx_brep::{Brep, FaceId};
     use scx_check::{CheckError, Findings};
     use scx_num::cert::{Licence, Unproved};
+
+    use super::OffsetError;
+
+    /// The pairs `clear` a look at points found clear, left unasked (`MovedRoundBeside`).
+    #[allow(clippy::unnecessary_wraps)] // the fork's closure type
+    pub(super) fn left_unasked(
+        lic: &Licence<'_>,
+        clear: OnceCell<BTreeSet<(FaceId, FaceId)>>,
+    ) -> Result<Unproved<BTreeSet<(FaceId, FaceId)>>, OffsetError> {
+        Ok(lic.unproved(clear.into_inner().unwrap_or_default()))
+    }
 
     /// [`super::pairs_asked`]'s pairs that `keep` takes, asked with each costly use's lift read
     /// at the pin's trim samples (`scx_check::faces_cross_lifted`, the pin's

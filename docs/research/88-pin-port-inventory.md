@@ -167400,3 +167400,40 @@ rounded uprights spend much of their check there.
 - Tests: `trim_strip_tests` `a_kept_answer_is_read_only_under_its_whole_key` (a wrong answer kept, each of the key's 20 numbers and the net changed in turn; with the frame left out of the key it fails) and
   `kept_directions_are_read_only_under_their_whole_ball`, beside the author's two.
 - pin: not asked, it is a saving inside our own check. sampled: none. retries: none. slow-downs: the plain block's 0.1%.
+## PF8713 as built (2026-12-25): a shell of a rounded box asks less about its moved corners
+
+A box 30 x 20 x 10 rounded 1.3 and 1.29, one edge chamfered 0.23, shelled 0.5 (`acid_5_far_box`): the shell took 58.7 G instructions
+where the pin takes 3.6 G. The bodies were right and are the same now (736.4202995296052, 37 faces, 86 edges, 52 vertices). Nearly all of it
+went on the four corner patches, whose rounds are moved in place with their supports (`moved_round.rs`). MEASURED, user instructions,
+one build each; the counts of the new build were taken with a temporary print in it:
+
+| Case | Shell before | Shell now | Pin |
+|---|---|---|---|
+| Chamfer 0.23, wall 0.5, Sample | 58.7 G | 7.7 G | 3.6 G |
+| Wall 0.5, Sample | 58.5 G | 7.6 G | 3.6 G |
+| Wall 0.4, Sample | 59.9 G | 7.6 G | 3.7 G |
+| Chamfer 0.23, wall 0.4, Sample | 59.9 G | 7.7 G | 3.6 G |
+| Chamfer 0.23, wall 0.5, Prove | 59.2 G | 26.4 G | 5.2 G |
+| Chamfer 0.6, wall 0.5 (both kernels refuse it) | 19.0 G | 2.7 G | 2.5 G |
+| Upright rounds only, chamfer, wall 0.5 (control) | 0.07 G | 0.07 G | 2.0 G |
+
+- **The fold test reads the net** (16.9 G, both modes). It asked the round's definition for its curvature, an interval solve of
+  the ball at four points of every span. What is moved is the net, and the pin reads its net too
+  (`sheets::least_wall_at`), so the net's own curvature is read, on both sides of a knot
+  (`Surface::drawn_curvatures`). With it comes an estimate, never a bound, of how far the net bends from its
+  definition, `32 bound / h^2`. A point whose reading is within that estimate of folding asks the ball solve as before. On this
+  case 3,600 spans are read and none is asked again.
+- **The shell does not ask the cavity's pairs again** (18.7 G, both modes). The offset gates its result and says so
+  (`Gated::passed`), and the shell then leaves those pairs out (PF2337). The step that carries the body's rounds dropped that
+  word; it passes it on now.
+- **A corner and the faces across its edges, under Sample** (about 20 G). 16 pairs took nearly all of the first check. A look at
+  points now leaves out those it finds clear (`moved_round::stands_clear`): four points of every span of the corner's net and
+  five of each of its other edges stand on one side of the neighbour's surface by more than the edge's accuracy.
+  A point within that accuracy of the surface counts only past the plane where the neighbour ends, and only on
+  a plane or a cylinder cut across its axis, where the neighbour's edges tell where all of it ends. Owed as `MovedRoundBeside`; the
+  pin asks no face pair in an offset.
+  Where the corner's net comes back over the neighbour nowhere past that plane, by the hulls of its control points as stored and its partials past an open end of the net (`Face::uv_whole`), a
+  point past the end may stand past the surface too, by no more than its distance past the end: none of the neighbour is there. All 16
+  pass so. Without it 8 are asked, each corner with the two rounds along the top (about 15 G in all): the corner's small
+  edge at the top dips up to 6.3e-5 under their cylinders carried on, 0.01 past where they end.
+- **Prove still asks those 16 pairs**, about 20 G of its 26.4 G.
