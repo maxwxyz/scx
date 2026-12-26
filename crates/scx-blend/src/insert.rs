@@ -2716,6 +2716,46 @@ pub(crate) fn blend_unplaced(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a line or circle picked in pieces, past a face's far edge: one edge, before anything counts
+    // the picks (rows PF9244, PF9245). The read of the far edges is on one allowance with the blend;
+    // the proofs that a split's two faces are one surface have their own, as in the other joins
+    let mut left = cx.budget();
+    let whole = crate::own_splits::at_far_edges(body, asks, opts, &mut left, cx);
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let whole = whole?;
+    let mut made = match whole {
+        Some(clean) => cx.metered(&mut left, |cx| {
+            let on_it = BlendOptions {
+                edge_turns: clean.turns.clone(),
+                setbacks: clean.setbacks(&opts.setbacks),
+                ..opts.clone()
+            };
+            let mut made = blend_run_whole(&clean.body, &clean.asks, &on_it, cx)?;
+            clean.name_setbacks(&opts.setbacks, &mut made.done.report.warnings);
+            Ok(on_given(made, clean))
+        }),
+        None if read == 0 => return blend_run_whole(body, asks, opts, cx),
+        None => cx.metered(&mut left, |cx| blend_run_whole(body, asks, opts, cx)),
+    }
+    .map_err(|mut e| {
+        // spent on what the reading left of the allowance: the limit is the whole of it
+        if let InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x)) = &mut e {
+            x.limit = x.limit.saturating_add(read);
+        }
+        e
+    })?;
+    made.done.report.work += read;
+    Ok(made)
+}
+
+/// [`blend_unplaced`] on picks whose runs past a far edge are one edge each.
+fn blend_run_whole(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     if let [ask] = asks
         && ask.edges.len() > 1
         && body.resolution() == cx.doc.resolution()
@@ -2727,6 +2767,23 @@ pub(crate) fn blend_unplaced(
         return Ok(result);
     }
     ordinary(body, asks, opts, cx)
+}
+
+/// `made`, the blend of `clean`'s asks on its body, as the blend of the asks and the body
+/// `clean` was made from.
+fn on_given(made: Blended, clean: crate::own_splits::Clean) -> Blended {
+    let Blended {
+        done,
+        mut made,
+        corners,
+    } = made;
+    for m in &mut made {
+        m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
+    }
+    let corners = made_corner::traced(corners, &clean.changes);
+    let changes = clean.changes.then(done.changes, &done.body, |o| o);
+    let report = done.report;
+    Blended::new(Done::new(done.body, changes, report), made, corners)
 }
 
 /// The final refusal `refused` of a blend, naming the size that fits where there is one and,

@@ -645,7 +645,7 @@ fn joined_rim(
 
 /// Whether `c` and `d` are one circle to `tol`, whichever way each turns: one axis direction, centre and
 /// radius. How the pieces of a rim about an axis are told, by what they are and not by points tried.
-fn one_circle(c: &scx_curve::Circle, d: &scx_curve::Circle, tol: f64) -> bool {
+pub(crate) fn one_circle(c: &scx_curve::Circle, d: &scx_curve::Circle, tol: f64) -> bool {
     let [z, w] = [c, d].map(|c| Vec3::from(c.frame().z()));
     z.cross(w).length() <= DIR_TOL
         && (d.radius().mm() - c.radius().mm()).abs() <= tol
@@ -876,7 +876,99 @@ pub(crate) fn on_foot(body: &Brep, e: EdgeId, foot: EdgeId, p: Point3) -> bool {
     within(ends[0], -u) && within(ends[1], u)
 }
 
-/// The foot the blend `ask` of `e` reaches past, where the edge is convex and straight between
+/// Whether the blend `ask` of `e` reaches a far edge beside it ([`foot_beside`]) or passes it: a foot,
+/// or, for a round, an outer edge, which a chamfer never keeps. One it only comes to
+/// counts: the blend takes the side whole there, in one piece or in several (row `PF9245`). Not where
+/// a round is as wide as the flat end the rim goes round: it takes that to a point, which is built
+/// from the rim's pieces and refused of a whole one (row `PF3263`).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn reaches_far_edge(
+    body: &Brep,
+    ask: &BlendAsk,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let outer = ask.section == Section::Circle;
+    let resting = !(outer && as_wide_as_its_end(body, ask, e));
+    Ok(far_edge_beside(body, ask, e, (outer, resting), budget, stop)?.is_some())
+}
+
+/// Whether the arc or circle `e` goes round a flat disc, whole or with others, whose radius is the
+/// round `ask`'s.
+fn as_wide_as_its_end(body: &Brep, ask: &BlendAsk, e: EdgeId) -> bool {
+    let Some(EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    }) = body.edge(e).map(scx_brep::Edge::shape)
+    else {
+        return false;
+    };
+    let tol = body.resolution().approx().mm();
+    (c.radius().mm() - ask.size.scale().mm()).abs() <= 2.0 * tol
+        && faces_of(body, e).into_iter().any(|f| {
+            body.face(f).is_some_and(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.loops().count() == 1
+                    && f.uses()
+                        .all(|u| u.edge().id() == e || one_curve(body, u.edge().id(), e))
+            })
+        })
+}
+
+/// Whether the run of picks that ends with piece `e` at `v` and piece `f` at `w`, all on one line or
+/// circle, ends as [`setup`] asks of one that keeps a far edge: one other face at each end, the same
+/// one for an arc, whose own faces are a plane and a cylinder (nets only where they are read as
+/// such, `promotes`).
+pub(crate) fn ends_as_one_kept(body: &Brep, ends: [(EdgeId, VertexId); 2], promotes: bool) -> bool {
+    let [(e, _), _] = ends;
+    let arc = matches!(
+        body.edge(e).map(scx_brep::Edge::shape),
+        Some(EdgeShape::Curve {
+            curve: Curve::Circle(_),
+            ..
+        })
+    );
+    let others = ends.map(|(x, v)| {
+        let own = faces_of(body, x);
+        let mut others = faces_at(body, v);
+        others.retain(|f| !own.contains(f));
+        others
+    });
+    let ([g], [h]) = (others[0].as_slice(), others[1].as_slice()) else {
+        return false;
+    };
+    let read = faces_of(body, e).into_iter().all(|f| {
+        promotes
+            || matches!(
+                body.face(f).map(scx_brep::Face::surface),
+                Some(Surface::Plane(_) | Surface::Cylinder(_))
+            )
+    });
+    !arc || g == h && read
+}
+
+/// The foot the blend `ask` of `e` reaches past ([`far_edge_beside`]), or for a chamfer an outer edge.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn foot_beside(
+    body: &Brep,
+    ask: &BlendAsk,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FarEdge>, InsertError> {
+    let outer = ask.section == Section::Chord;
+    far_edge_beside(body, ask, e, (outer, false), budget, stop)
+}
+
+/// The far edge the blend `ask` of `e` reaches past, an outer one only where `outer`, and
+/// one it comes to and does not pass where `resting`, where the edge is convex and straight between
 /// planes, or an arc or a circle between a plane square to its axis and a cylinder about it.
 ///
 /// # Errors
@@ -885,10 +977,11 @@ pub(crate) fn on_foot(body: &Brep, e: EdgeId, foot: EdgeId, p: Point3) -> bool {
 // perf: two faces' edges read per asked edge, by arithmetic on lines and circles; the convexity
 // only of those nearer than the blend reaches
 #[allow(clippy::too_many_lines)]
-pub(crate) fn foot_beside(
+fn far_edge_beside(
     body: &Brep,
     ask: &BlendAsk,
     e: EdgeId,
+    (outer, resting): (bool, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FarEdge>, InsertError> {
@@ -963,6 +1056,8 @@ pub(crate) fn foot_beside(
     let mut beyond = None;
     let mut partly = Vec::new();
     for (f, d) in faces.into_iter().zip(back) {
+        // (one it comes to within the zone, where that is asked)
+        let d = if resting { d + 2.0 * tol + reach } else { d };
         let flat = match (spine, body.face(f).map(scx_brep::Face::surface)) {
             // (a net beside a straight edge as its corners' plane; [`decided`] holds it to that)
             (_, Some(Surface::Plane(_))) | (Spine::Straight { .. }, Some(Surface::Nurbs(_))) => {
@@ -1095,11 +1190,7 @@ pub(crate) fn foot_beside(
             // an outer edge past one face gives way to a foot past the other; a rail within the zone
             // of one rests on it and does not pass it
             let rests = d - near_by <= reach;
-            if beyond.is_none()
-                && !rests
-                && ask.section == Section::Chord
-                && sharp(x, Bend::Convex, budget)?
-            {
+            if beyond.is_none() && !rests && outer && sharp(x, Bend::Convex, budget)? {
                 beyond = Some(found(true));
             }
         }
@@ -1189,7 +1280,7 @@ pub(crate) fn feet_passed(
 }
 
 /// Whether the edges `x` and `y` of `body` run on one line or one circle.
-fn one_curve(body: &Brep, x: EdgeId, y: EdgeId) -> bool {
+pub(crate) fn one_curve(body: &Brep, x: EdgeId, y: EdgeId) -> bool {
     let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape) else {
         return false;
     };
