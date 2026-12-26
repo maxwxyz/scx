@@ -55,10 +55,10 @@
 //! alone (one edge, one constant circular round) whose ends are cut by planes is taken, as the
 //! pin takes only a lone round: every other face at its edge's ends planar, or, beyond the pin
 //! (row `PF6378`), a cylinder the round ends beside on the plane tangent to it there (a lip's
-//! rounded nose, [`crate::free_cap::ledge_plane`]). A side that turns out from the edge by no more than
-//! the 10 degrees a blend runs on over does not end it: the round ends square at the vertex
-//! ([`side_turn`], row `PF9250`); one not shown to turn out or in
-//! refuses the round kept, naming it ([`CreaseError::SideUnread`]).
+//! rounded nose, [`crate::free_cap::ledge_plane`]). A side the edge runs on into within the 10 degrees of
+//! a smooth end ([`crate::side_trim::runs_on`]), turned out, in line or turned in, does not end it: the
+//! round ends square at the vertex (rows `PF9250`, `PF9187`). A net end wall whose own turn is
+//! not read refuses the round kept, naming it ([`CreaseError::SideUnread`]).
 //!
 //! **Nets** (row `PF7782`). Along a straight edge a face written as a net is read on the plane
 //! its own corners span ([`crate::own_plane`]), with nothing recognized in the net, so it and
@@ -3217,8 +3217,6 @@ struct Setup {
     /// Whether an end stands on a curved face no plane is read for, so that no region is cut there: the
     /// far edge is not kept.
     uncut: bool,
-    /// A side past an end whose turn from the edge is not read ([`SideTurn::Unread`]).
-    unread: Option<FaceId>,
     spine: Spine,
     spine_curve: Curve,
     over: Extent1d,
@@ -3258,70 +3256,6 @@ pub(crate) fn outward_at(body: &Brep, f: FaceId, (v, p): (VertexId, Point3)) -> 
     crate::chain::outward(body, f, natural)
 }
 
-/// The outward normal at `v` of the side `g`, from its two edges there and not from its own surface:
-/// square to both, the one `e` runs on in and the one it shares with a face of `e`. Past
-/// a smooth end that face and `g` bound the kept face one after the other from the same hand,
-/// so `g`'s normal is the one on the side of that face's, which `outward` reads. `None` where `g`
-/// has other edges at `v`, the two leave too nearly one way, or that face's normal is not read.
-fn outward_by_edges(
-    body: &Brep,
-    (e, v): (EdgeId, VertexId),
-    g: FaceId,
-    outward: &dyn Fn(FaceId) -> Option<Vec3>,
-) -> Option<Vec3> {
-    let on = |x: EdgeId, f: FaceId| faces_of(body, x).contains(&f);
-    let mut at: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-    at.retain(|&x| x != e && on(x, g));
-    let runs_on = |x: EdgeId| crate::plan::continues_at(body, e, x, v);
-    let (next, side) = match at[..] {
-        [a, b] if runs_on(a) && !runs_on(b) => (a, b),
-        [a, b] if runs_on(b) && !runs_on(a) => (b, a),
-        _ => return None,
-    };
-    let beside = faces_of(body, e).into_iter().find(|&f| on(side, f))?;
-    let leaving = |x: EdgeId| crate::runout::leaving(body, x, v)?.normalized();
-    let across = leaving(next)?.cross(*leaving(side)?);
-    if across.length() < 0.1 {
-        return None;
-    }
-    let (n, toward) = (*across.normalized()?, *outward(beside)?.normalized()?);
-    let same = n.dot(toward);
-    (same.abs() > 0.5).then(|| n * same.signum())
-}
-
-/// How the side past the end of a straight edge stands, where the edge runs on smoothly there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SideTurn {
-    /// Shown to turn out from the edge.
-    Out,
-    /// Shown to be in line with it or to turn in.
-    NotOut,
-    /// Neither: its normal is read neither on it nor from its edges.
-    Unread,
-}
-
-/// How the side `g` past the end `v` of edge `e` at `p` stands to it; `None` where the edge does not run
-/// on smoothly there ([`crate::side_trim::runs_on`]). Where `g` turns out the face the round keeps
-/// goes on past the end, and the round ends on its whole section at the vertex, as one that fits its
-/// face does, not on the side's plane (row `PF9250`: 5 degrees out, that plane passes the other end
-/// of an edge as long as its face is wide). `outward` reads a face's normal at `v` ([`outward_at`]).
-fn side_turn(
-    body: &Brep,
-    (e, v): (EdgeId, VertexId),
-    g: FaceId,
-    inward: Vec3,
-    outward: &dyn Fn(FaceId) -> Option<Vec3>,
-) -> Option<SideTurn> {
-    if !crate::side_trim::runs_on(body, e, v) {
-        return None;
-    }
-    let Some(n) = outward(g).or_else(|| outward_by_edges(body, (e, v), g, outward)) else {
-        return Some(SideTurn::Unread);
-    };
-    let out = n.dot(inward) > crate::crease::SMOOTH * n.length() * inward.length();
-    Some(if out { SideTurn::Out } else { SideTurn::NotOut })
-}
-
 /// The section of the round of radius `r` on convex edge `e` where the outline reads one
 /// (module docs: **Decided**, **Open arcs**); `None` where it does not.
 ///
@@ -3359,7 +3293,6 @@ fn setup(
     let arc = matches!(curve, Curve::Circle(_));
     let mut ends: Vec<FaceId> = Vec::new();
     let mut ledges = [None, None];
-    let mut unread = None;
     let mut uncut = false;
     let mut nets: Vec<(FaceId, OwnPlane)> = Vec::new();
     // how near its plane a net is held: half the zone the section is read to
@@ -3375,16 +3308,11 @@ fn setup(
             let [g] = others.as_slice() else {
                 return Ok(None);
             };
-            let turn = if arc {
-                None
-            } else {
-                let read = |f| outward_at(body, f, (v, vertex.point()));
-                side_turn(body, (e, v), *g, inward, &read)
-            };
-            if turn == Some(SideTurn::Unread) {
-                unread = Some(*g);
-            }
-            if turn == Some(SideTurn::Out) {
+            // the edge runs on smoothly past its end: the round ends there on its whole section, square to
+            // the edge, whatever the side past it does (rows PF9250, PF9187; Brett D166). On that
+            // side's plane it would run on over a side turned in, and pass the edge's other end beside one
+            // turned out
+            if !arc && crate::side_trim::runs_on(body, e, v) {
                 *ledge = Some((vertex.point(), inward));
             } else if !arc
                 && !matches!(
@@ -3569,7 +3497,6 @@ fn setup(
         ends,
         ledges,
         uncut,
-        unread,
         spine,
         spine_curve,
         over,
@@ -3615,7 +3542,6 @@ fn touch(
         ends,
         ledges,
         uncut,
-        mut unread,
         spine,
         spine_curve,
         over,
@@ -3635,6 +3561,8 @@ fn touch(
     else {
         return Ok(None);
     };
+    // a net end wall whose turn from the edge is not read
+    let mut unread = None;
     let [r0, r1] = &rims;
     // the side kept, the rim on the other, the ball's centre and the foot on the side kept (a
     // chamfer has no ball: its foot stands in for the centre)
@@ -4034,7 +3962,6 @@ fn rolled(
         ends,
         ledges: _,
         uncut: _,
-        unread: _,
         spine,
         spine_curve,
         over,
