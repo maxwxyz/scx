@@ -190,11 +190,11 @@ pub(super) struct Given<'a> {
 }
 
 impl Given<'_> {
-    fn item(&self, on: On) -> Check {
+    fn item(&self, on: &On) -> Check {
         written(&self.bodies, on).map_err(DrawnCause::Items)
     }
 
-    fn face(&self, on: On) -> Check {
+    fn face(&self, on: &On) -> Check {
         hold(matches!(on.item, Item::Face(_)), DrawnCause::Leader)?;
         self.item(on)
     }
@@ -235,7 +235,7 @@ pub(super) fn callout(at: &Given<'_>, of: &Drawn, c: &Callout, planes: &[bool]) 
         About::Record(record) => hold(given(at.pmi, *record), DrawnCause::Missing),
         About::Items(items) => {
             hold(!items.is_empty(), DrawnCause::Items(PmiCause::NoItems))?;
-            items.iter().try_for_each(|on| at.item(*on))
+            items.iter().try_for_each(|on| at.item(on))
         }
         About::Part => Ok(()),
     })
@@ -256,13 +256,13 @@ pub(super) fn placeholder(at: &Given<'_>, c: &Callout, p: &Placeholder) -> Check
     for (k, l) in p.leaders.iter().enumerate() {
         hold(l.points.len() >= 2, DrawnCause::Leader)?;
         finite(l.points.iter().map(|p| p.0))?;
-        match l.to {
+        match &l.to {
             LeaderTo::Annotation => {}
             LeaderTo::Face(on) => at.face(on)?,
             LeaderTo::Beside(other, on) => {
-                let runs = p.leaders.get(other).map(|l| l.to);
+                let runs = p.leaders.get(*other).map(|l| &l.to);
                 hold(
-                    other < k && matches!(runs, Some(LeaderTo::Face(_))),
+                    *other < k && matches!(runs, Some(LeaderTo::Face(_))),
                     DrawnCause::Leader,
                 )?;
                 at.face(on)?;

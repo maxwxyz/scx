@@ -126,7 +126,7 @@ pub struct Leader {
 }
 
 /// Where a leader line runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaderTo {
     /// From the annotation to this face of the part.
     Face(On),

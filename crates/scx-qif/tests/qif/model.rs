@@ -33,11 +33,11 @@ pub fn document() -> Uuid {
 }
 
 /// The `k`-th identifier of a test.
-fn uuid(k: usize) -> Uuid {
+pub fn uuid(k: usize) -> Uuid {
     Uuid::new(format!("a0000000-0000-4000-8000-{k:012x}")).unwrap()
 }
 
-fn certified(w: Written) -> String {
+pub fn certified(w: Written) -> String {
     let (text, p, _) = w.into_parts();
     assert!(p.is_certified(), "{p:?}");
     text

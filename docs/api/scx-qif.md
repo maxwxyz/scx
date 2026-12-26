@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 35 (35 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 43 (43 with a doc comment)
 
 ### Entry-point functions
 
@@ -32,11 +32,17 @@
 | `LeftOut::is_empty` | `const fn is_empty(&self) -> bool` | [error.rs](../../crates/scx-qif/src/error.rs) | Whether nothing was left out. |
 | `scx_qif::LengthUnit` | `enum LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | The unit a document states its lengths in. Angles are in radians with either. |
 | `scx_qif::LostIdentifier` | `struct LostIdentifier` | [error.rs](../../crates/scx-qif/src/error.rs) | An identifier the document does not have, because QIF has no element for its entity. |
+| `scx_qif::LostRequirement` | `struct LostRequirement` | [error.rs](../../crates/scx-qif/src/error.rs) | A requirement the document does not have. |
+| `scx_qif::Mark` | `struct Mark` | [write.rs](../../crates/scx-qif/src/write.rs) | How others name a requirement: the number in its balloon and its persistent identifier, which measured results refer to it by. |
 | `scx_qif::NoElement` | `enum NoElement` | [error.rs](../../crates/scx-qif/src/error.rs) | Why an identified entity has no element in a document. |
+| `scx_qif::Omission` | `enum Omission` | [error.rs](../../crates/scx-qif/src/error.rs) | Why a requirement is not in the document: QIF has no element for it, or for a part of it without which it would say something else; it is wrong in itself; or it rests on another that is not in the document. |
 | `scx_qif::Part` | `struct Part<'a>` | [write.rs](../../crates/scx-qif/src/write.rs) | A part: its name, its identifier and its bodies. |
 | `Part::new` | `const fn new(name: &'a str, bodies: Vec<Body<'a>>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | The part `name` made of `bodies`. |
+| `Part::requiring` | `fn requiring(mut self, requirements: Requirements) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This part with what is required of it. |
 | `Part::identified` | `fn identified(mut self, uuid: Uuid) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This part with its persistent identifier. |
 | `Part::numbered` | `const fn numbered(mut self, number: &'a str, version: &'a str) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This part with its number and version. |
+| `scx_qif::Requirements` | `struct Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | What is required of a part: its PMI, on items of its bodies as `scx-step` names them, so the same records go into a STEP and a QIF file. |
+| `Requirements::new` | `const fn new() -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | None. |
 | `scx_qif::Uuid` | `struct Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | A UUID as QIF writes it (`QPIdType`): 32 hexadecimal digits of either case, in groups of 8, 4, 4, 4 and 12 with a hyphen between two groups. |
 | `Uuid::new` | `fn new(text: impl Into<String>) -> Result<Self, QifError>` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | The identifier `text` writes. |
 | `Uuid::as_str` | `fn as_str(&self) -> &str` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | Its text. |
@@ -54,6 +60,8 @@
 | `QifError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-qif/src/error.rs) | The class of the error (01 §5). |
 | `QifError::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-qif/src/error.rs) | The stable name of the cause. |
 | `QifError::one_line` | `fn one_line(&self) -> impl fmt::Display + '_` | [error.rs](../../crates/scx-qif/src/error.rs) | The error with its causes on one line. |
+| `scx_qif::RequirementCause` | `enum RequirementCause` | [error.rs](../../crates/scx-qif/src/error.rs) | What is wrong with a requirement. |
+| `RequirementCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-qif/src/error.rs) | The stable name of the cause. |
 
 ### Constants, statics and macros
 
@@ -75,9 +83,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::LeftOut` | `LeftOut` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::LengthUnit` | `LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::LostIdentifier` | `LostIdentifier` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::LostRequirement` | `LostRequirement` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::Mark` | `Mark` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::NoElement` | `NoElement` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::Omission` | `Omission` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Part` | `Part` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::QifError` | `QifError` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::RequirementCause` | `RequirementCause` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::Requirements` | `Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::write` | `write` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |

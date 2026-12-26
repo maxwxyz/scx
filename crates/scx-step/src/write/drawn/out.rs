@@ -470,8 +470,8 @@ impl Out<'_, '_> {
         }
         let mut leaders: Vec<u64> = Vec::with_capacity(p.leaders.len());
         for l in &p.leaders {
-            let beside = match l.to {
-                LeaderTo::Beside(k, _) => leaders.get(k).copied(),
+            let beside = match &l.to {
+                LeaderTo::Beside(k, _) => leaders.get(*k).copied(),
                 _ => None,
             };
             leaders.push(self.leader(l, beside)?);
@@ -481,7 +481,7 @@ impl Out<'_, '_> {
     }
 
     fn leader(&mut self, l: &Leader, beside: Option<u64>) -> R<u64> {
-        let face = match l.to {
+        let face = match &l.to {
             LeaderTo::Annotation => None,
             LeaderTo::Face(on) | LeaderTo::Beside(_, on) => self
                 .cx
@@ -538,7 +538,7 @@ impl Out<'_, '_> {
                 About::Items(items) => {
                     let mut named = Vec::new();
                     for on in items {
-                        named.extend(self.cx.at.entities(*on).unwrap_or_default());
+                        named.extend(self.cx.at.entities(on).unwrap_or_default());
                     }
                     let aspect = self.add(
                         "SHAPE_ASPECT",

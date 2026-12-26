@@ -194,14 +194,14 @@ impl<'d> Held<'d> {
                 _ => None,
             });
         for on in items.flatten().filter(|on| on.body == body) {
-            match on.item {
+            match &on.item {
                 Item::Edge(e) => {
-                    named.edges.insert(e);
+                    named.edges.insert(*e);
                 }
                 Item::Vertex(v) => {
-                    named.vertices.insert(v);
+                    named.vertices.insert(*v);
                 }
-                Item::Face(_) | Item::Centre(_) => {}
+                Item::Face(_) | Item::Centre(_) | Item::CentreOf(_) => {}
             }
         }
     }
