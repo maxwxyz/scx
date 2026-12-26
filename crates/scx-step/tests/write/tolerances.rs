@@ -1067,7 +1067,8 @@ fn a_tolerance_of_the_part_and_of_the_other_faces_keep_what_they_say() {
 
     // A word of no edition is listed with the record it was of.
     let unknown = pmi_of(vec![of("NEW_WORD", vec![])]);
-    let omitted = export(std::slice::from_ref(&b), unknown).unwrap().omitted;
+    let written = export_by(std::slice::from_ref(&b), unknown, WriteOptions::default());
+    let omitted = written.unwrap().omitted;
     let modifier = Omitted::Modifier {
         record: Record::Overall(0),
         datum: None,

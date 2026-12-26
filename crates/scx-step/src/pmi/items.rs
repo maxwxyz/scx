@@ -124,9 +124,8 @@ impl Reader<'_> {
                 found.missing |= ids.is_empty();
                 continue;
             }
-            let related = self.related.get(&aspect).map_or(0, Vec::len);
             if COMPOSITES.iter().any(|n| e.has(n)) {
-                found.visits(related)?;
+                found.visits(self.related.get(&aspect).map_or(0, Vec::len))?;
                 let mut parts = self.components(aspect)?;
                 if !parts.is_empty() {
                     parts.reverse();
@@ -138,7 +137,7 @@ impl Reader<'_> {
             // establishes (NIST ctc_02, ftc_06, stc_08).
             let mut named = false;
             if e.has("DATUM_FEATURE") {
-                found.visits(related)?;
+                // They are counted: it is one of the composites.
                 for d in self.related.get(&aspect).into_iter().flatten() {
                     if self.get(*d)?.has("DATUM")
                         && let Some(ids) = self.usages.get(d)
