@@ -18646,3 +18646,35 @@ Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfe
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 789 pin bodies changed. 668 of their rows are annotated, 135 of them turn from ported to partial; the other 121 have no port to look at again. 1499 rows are added, unmapped, 2 are re-keyed and 31 marked stale. `band_islands::around` and two more bodies are those of c72e97cac7 again.
 
 **Tests.** 851 `#[test]` functions under `solidcore/` (757 added, 88 changed, 6 removed) and 2214 in SolidCraft outside it (1635 added, 564 changed, 15 removed), 1846 of them app only. None is ported here.
+
+## repin-c33 as built (pin e5dbdcde30, 12-26)
+
+The pin moves from SolidCraft 0b976da3bc to e5dbdcde30, whose `solidcore/` is the public mirror at 700c9b4e85 (tree 6e9963a9ed). 101 first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF9646 blends that came out wrong; PF9647 blends no longer refused; PF9648 blend speed and one message (P); PF9649 shells and offsets that came out wrong; PF9650 shells no longer refused; PF9651 offsets, drafts and thickening; PF9652 Booleans; PF9653 lofts, sweeps and extrudes; PF9654 STEP; PF9655 meshes; PF9656 patches, forms and extend; PF9657 sheet metal; PF9658 curves (P); PF9659 helpers only the application calls (C); PF9660 the SolidCraft tests of PRs without solidcore code (T). The others are S.
+
+**Taken out by the pin.** Seven PRs take a right body away again, each undoing an earlier fix or part of one, by their titles and messages: #40533 (parts whose curves nearly cross), #40587, #40640, #40667 (blends), #40527 (outlines with a very short curve handle), #40923 (a smooth crown over curved edges) and #40924 (a union of mesh parts that meet along an edge). Nothing is taken out of scx. The pin's corpus loses three cases with them, and scx builds all three at their figures, so they stay as tests of ours:
+- `36240-round-a-rib-s-top-edge-at-a-boss-seam-r1` and `-r2`: `pin_c32_rounds.rs`, `a_ribs_top_edge_rounds_with_the_boss_seam_beside_it`, from plain values, with the seam on either side and out of the way, in both proof modes: 9969.223970741 and 9952.068287514.
+- `37154-web-trimmed-at-an-arch-joins-the-arch`: `t_boolean_inputs.rs`, `a_web_trimmed_at_an_arch_joins_the_arch`, on the pin's own record of the two bodies, 52497.902925 within the case's 1e-6.
+
+**Re-record.** `record --all` at the new pin. 108 answers move, none from built to refused or back, and 3 leave and 3 come with the cases. 103 move by less than 1e-9 of themselves. The other five:
+
+| answer | 0b976da3bc | e5dbdcde30 | truth |
+|---|---|---|---|
+| `pt-a02defbcc61e60d8` (a cube's edge rounded 21, two uprights 5) | 6257.075224 | 6202.668566481 | 6202.668566481 |
+| `pt-66300e06a28183d2` (four chamfers, 0.3 and 0.5, at a seam) | 9329.383337 | 9328.406611 | 9328.385133873 |
+| `pt-b1fb511519270cf2` (the same, all 0.3) | 9330.007969 | 9329.495076 | 9329.487634738 |
+| `20176-…-r1-998` #8 | built, volume not measured (status 1001) | 380366.869315 | the figure recorded at d917cbe37f, to the last bit |
+| `slice` `crease-0.3c` | 18 vertices | 17: one 4.2e-6 from another is gone | volume and points unchanged |
+
+The first is #41035: an edge that a larger round takes off whole gets its own round too. scx had that body already. docs/12, `overflowed-round-drops-an-asked-edge` and `pin-mitre-drops-a-round`, say what is fixed. The two chamfers come nearer to the truth, 2.3e-6 and 8e-7 of it off; scx is on it.
+
+**New cases.**
+- `20018-round-past-a-short-edge-of-its-tangent-chain` (#36798), a round of 2 along seven smooth edges of a plate: 68362.118664. scx builds it at the figure, sampled (RollSections).
+- `38749-chamfer-round-a-slanted-hole-rim` (#39866), a hole's rim chamfered 0.739 on a slanted face that rises only 0.395 over the top: 19548.900246. scx refuses the rim (`geom_past_side_edge`, naming 0.3949). PF9646.
+
+**The lab.** The points stay at the pins they were taken at; they move in a later slice.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 276 of their rows annotated, 26 of them from ported to partial. 573 rows are added, unmapped, 2 re-keyed and 15 marked stale.
+
+**Tests.** 299 `#[test]` functions under `solidcore/` (240 added, 37 changed, 22 removed) and 1223 in SolidCraft outside it (962 added, 234 changed, 27 removed), 1073 of them app only. None is ported here.
