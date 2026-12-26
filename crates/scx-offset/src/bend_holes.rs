@@ -983,6 +983,21 @@ struct Apart {
     others: Option<Brep>,
 }
 
+/// A box holding edge `e` and its end vertices, which need not lie in the edge's own box; `None`
+/// where one of them has none.
+fn edge_reach(e: Edge<'_>) -> Option<Extent3d> {
+    let ends = e.start().bounding_box()?.union(e.end().bounding_box()?);
+    Some(e.bounding_box()?.union(ends))
+}
+
+/// A box holding face `f`, its trim edges and their vertices, which need not lie in the face's own
+/// box; `None` where one of them has none.
+fn face_reach(f: Face<'_>) -> Option<Extent3d> {
+    f.uses()
+        .map(|u| edge_reach(u.edge()))
+        .fold(f.bounding_box(), |a, b| Some(a?.union(b?)))
+}
+
 /// The box of each thing in `body` that bounds no solid: a face with none on either side, a wire, a
 /// lone vertex; `None` for one that has no box.
 fn loose(body: &Brep) -> Vec<Option<Extent3d>> {
@@ -993,10 +1008,10 @@ fn loose(body: &Brep) -> Vec<Option<Extent3d>> {
                 .iter()
                 .any(|&s| f.shell(s).region().is_solid())
         })
-        .map(Face::bounding_box);
+        .map(face_reach);
     let wires = body
         .shells()
-        .flat_map(|s| s.wires().map(Edge::bounding_box).collect::<Vec<_>>());
+        .flat_map(|s| s.wires().map(edge_reach).collect::<Vec<_>>());
     let points = body.shells().flat_map(|s| {
         s.lone_vertices()
             .map(Vertex::bounding_box)
@@ -1012,7 +1027,7 @@ fn loose(body: &Brep) -> Vec<Option<Extent3d>> {
 ///
 /// [`HoleWhy::OtherSolid`] where a solid the box meets is not told to be the hole's own or
 /// another, touches across that line, or one lies in a hollow of the other; where a sheet, a wire or a
-/// lone vertex lies in the box, which the cut would take or clip; and where the body holds one
+/// lone vertex lies in the box, which the cut may clip or take whole; and where the body holds one
 /// anywhere and a solid is to be taken out.
 fn apart(
     body: &Brep,
@@ -1023,7 +1038,7 @@ fn apart(
 ) -> Result<Option<Apart>, HoleWhy> {
     let over = tool
         .faces()
-        .map(Face::bounding_box)
+        .map(face_reach)
         .reduce(|a, b| Some(a?.union(b?)))
         .flatten();
     // the box meets the tool's, or one of the two has none
@@ -1042,7 +1057,7 @@ fn apart(
         meets(
             fs.iter()
                 .filter_map(|&f| body.face(f))
-                .map(Face::bounding_box)
+                .map(face_reach)
                 .reduce(|a, b| Some(a?.union(b?)))
                 .flatten(),
         )
@@ -1560,10 +1575,13 @@ impl Filled {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Draft, EdgeGeom, ShellRecord, VertexRecord};
     use scx_curve::{Curve, Line};
+    use scx_num::cert::{Basis, Recorded};
     use scx_num::extent1d::Extent1d;
 
     /// A lean of 8e-7 is under any angle worth reading, and 4e-5 off after 50 mm.
@@ -1596,12 +1614,13 @@ mod tests {
             let size = [Length::from_mm(size); 3];
             scx_make::block(&at, size, &mut cx).unwrap().body
         };
-        let (a, b, tool, far, wide) = (
+        let (a, b, tool, far, wide, beside) = (
             block(0.0, 1.0),
             block(2.0, 1.0),
             block(0.0, 3.0),
             block(50.0, 1.0),
             block(2.0, 9.0),
+            block(3.000_03, 1.0),
         );
         let in_space = |at: f64, ends: &[f64]| {
             let mut d = Draft::new();
@@ -1629,6 +1648,37 @@ mod tests {
             let faces = b.faces().map(Face::id).enumerate();
             let rest: Vec<FaceId> = faces.filter(|f| f.0 != 2).map(|f| f.1).collect();
             b.without_faces(&rest, &doc).unwrap()
+        };
+        // `b` with its first vertex moved along x and that vertex's edges beside it, with a record
+        // on the vertex
+        let pull = |b: &Brep, vertex: f64, edges: f64, record: Option<f64>| {
+            let v = b.vertices().next().unwrap().id();
+            let mut d = b.edit();
+            for e in b.edges() {
+                let EdgeShape::Curve {
+                    curve: Curve::Line(l),
+                    interval,
+                } = e.shape()
+                else {
+                    panic!("a block's edges are lines");
+                };
+                if [e.start().id(), e.end().id()].contains(&v) {
+                    let from = l.origin() + Vec3::new(edges, 0.0, 0.0);
+                    d.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(from, l.direction()).unwrap()),
+                        interval: *interval,
+                    };
+                }
+            }
+            let at = d.vertex_mut(v).unwrap();
+            at.point += Vec3::new(vertex, 0.0, 0.0);
+            at.accuracy = record.map(|r| {
+                Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(r)).unwrap(),
+                    basis: Basis::Measured,
+                })
+            });
+            d.finish(&doc).unwrap().0
         };
         let split = |others: &[&Brep]| {
             let bodies = [&[&a], others].concat();
@@ -1672,5 +1722,20 @@ mod tests {
             assert_eq!(split(&[loose]), Err(HoleWhy::OtherSolid));
             assert_eq!(split(&[&far, loose]), Err(HoleWhy::OtherSolid));
         }
+        // clear of the tool but for one vertex: a wire's under its record, and a sheet's with its
+        // edges and itself each off by less than the resolution
+        let (wire, side) = (in_space(3.01, &[0.0, 1.0]), sheet(&beside));
+        for (loose, pulled) in [
+            (&wire, pull(&wire, -0.02, 0.0, Some(0.021))),
+            (&side, pull(&side, -1.9e-5, -9e-6, None)),
+        ] {
+            assert_eq!(split(&[loose]), Ok(None));
+            assert_eq!(split(&[&pulled]), Err(HoleWhy::OtherSolid));
+            assert_eq!(split(&[&far, &pulled]), Err(HoleWhy::OtherSolid));
+        }
+        // a solid that reaches the tool with one vertex alone is set aside like any other
+        assert_eq!(split(&[&beside]), Ok(None));
+        let pulled = pull(&beside, -1.9e-5, -9e-6, None);
+        assert_eq!(split(&[&pulled]), Ok(Some((6, Some(6)))));
     }
 }
