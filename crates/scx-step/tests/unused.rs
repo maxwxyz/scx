@@ -1151,7 +1151,7 @@ fn a_hybrid_shape_is_one_surface_model() {
 }
 
 /// A link of a group that holds its content holds only that group: what an effectivity, a change
-/// or a supply is about is reported beside it.
+/// or a supply is about is reported beside it, as a curve that no part has.
 #[test]
 fn an_assignment_does_not_hide_what_it_is_about() {
     let records = "#30=POLYLINE('',(#15,#16));
@@ -1161,7 +1161,7 @@ fn an_assignment_does_not_hide_what_it_is_about() {
 #34=CHANGE_GROUP('','');
 #35=CURRENT_CHANGE_ELEMENT_ASSIGNMENT(#34,(#30));";
     assert_eq!(
-        groups(&report(&part("#18,#30", records))),
+        groups(&report(&beside("#30", records))),
         [
             ("curves", 1, 30),
             ("product configurations", 1, 32),
@@ -1208,7 +1208,7 @@ fn a_record_about_others_holds_only_its_own_kind() {
 #41=NAME_ASSIGNMENT('left');
 #42=APPLIED_NAME_ASSIGNMENT('left',(#40));";
     assert_eq!(
-        groups(&report(&part("#18,#30", records))),
+        groups(&report(&beside("#30", records))),
         [
             ("drawn annotations", 1, 40),
             ("curves", 1, 30),
