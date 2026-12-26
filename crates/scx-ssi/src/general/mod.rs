@@ -897,13 +897,17 @@ fn spindles_by(
     };
     let local =
         local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
-    match local {
+    let mut found = match local {
         Some((l, (la, ra), (lb, rb))) => here(&la, &lb, &pair.framed(l.shift(), [ra, rb]))
             .map_err(|e| l.error(e))?
             .map(|t| l.traced(t))
             .transpose(),
         None => here(a, b, pair),
+    }?;
+    if let Some(t) = &mut found {
+        over_cuts(t, [a, b], [ae, be]);
     }
+    Ok(found)
 }
 
 /// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`
@@ -1003,6 +1007,7 @@ fn moved(
         budget,
         stop,
     )?;
+    over_cuts(&mut t, [a, b], [ae, be]);
     let tangent = |b: &Branch| b.contact() == Contact::Tangent;
     if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
         let tol = coincident(res, acc[0], acc[1]);
@@ -1011,6 +1016,27 @@ fn moved(
         }
     }
     Ok((t, owed))
+}
+
+/// Leaves each crossing of `t` that meets a cut of a closed net whose two rows are apart the claim
+/// of its distance from both surfaces ([`Withheld::Cut`], row PF9189): the curve runs on through the
+/// step, where the surfaces may have no point on the plane across it. Told once of the finished
+/// answer, whichever method traced the branch.
+fn over_cuts(t: &mut Traced, s: [&Surface; 2], e: [&Extent2d; 2]) {
+    for b in &mut t.branches {
+        let CurveBound::ToIntersection(d) = b.certificate.curve else {
+            continue;
+        };
+        let mut sides = s.into_iter().zip(e).zip(&b.pcurves);
+        if sides.any(|((s, e), p)| march::over_torn(s, e, p)) {
+            let c = &mut b.certificate;
+            c.curve = CurveBound::ToSurfaces(d);
+            c.away = None;
+            c.definitions = None;
+            c.walls = Some(WallSpans::from(Vec::new()));
+            c.at_cut = true;
+        }
+    }
 }
 
 /// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.

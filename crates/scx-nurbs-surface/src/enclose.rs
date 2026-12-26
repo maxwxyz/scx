@@ -61,7 +61,8 @@ use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector, MAX_ORDER, NurbsError};
 
-use crate::{EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::surface::line_on;
+use crate::{CopySpan, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// The point the partials are enclosed about: the partials of `S - o`, whose order-0 entry
 /// is a box around `S - o` and whose others are `S`'s.
@@ -175,34 +176,76 @@ impl<const D: usize> NurbsSurface<D> {
     /// `t` lies on one other copy (PF826): the partials there are the same, as the surface is.
     /// The range is rounded outward and taken to the cut where it passes it by a rounding only
     /// ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)). A range on the domain, across a cut (the net need not cross
-    /// it smoothly, and a mean-value form over it would need it to), or of a direction with no
-    /// period, is as given.
+    /// it smoothly, and a mean-value form over it would need it to), of a direction with no
+    /// period, or that cannot be placed ([`NurbsSurface::own_parts`]), is as given.
     fn on_own_copy(&self, axis: ParamAxis, t: Ivl) -> Ivl {
-        if self.period(axis).is_none() || !t.is_finite() {
-            return t;
-        }
-        match self.param_domain(axis).wrapped(t.lo, t.hi).as_deref() {
-            Some(&[(lo, hi)]) if self.period(axis).is_some_and(|p| t.hi - t.lo < p) => {
-                Ivl::new(lo, hi)
-            }
+        let one = self.period(axis).filter(|&p| t.hi - t.lo < p);
+        match self.own_parts(axis, t).as_deref() {
+            Some(&[own]) if one.is_some() => own,
             _ => t,
         }
     }
 
-    /// The ranges of the domain whose points are, copy for copy, the points of `t` along
-    /// `axis` ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)): along a
-    /// direction with a period, a range on one other copy moved onto the domain, one across
-    /// the cut as its two parts (the domain's end and its start), and one a period or more
-    /// wide as the whole domain. A range on the domain, not finite, or of a direction with no
-    /// period, is `t` alone.
-    fn copies(&self, axis: ParamAxis, t: Ivl) -> Vec<Ivl> {
-        if self.period(axis).is_none() || !t.is_finite() {
-            return vec![t];
+    /// The ranges of the net's own knots whose points are, copy for copy, the points of `t`
+    /// along `axis`: a range within the knots as it is; along a direction with a period, one on
+    /// another copy moved onto them, one across the cut as its parts on both sides, and one a
+    /// period or more wide as the whole of them, each rounded outward.
+    ///
+    /// `None` for a range that cannot be placed so: one not finite, one that leaves the knots of
+    /// a direction with no period, or of one whose period does not end on the last knot
+    /// ([`NurbsSurface::period_meets_knots`]), and one too many periods out for its copy to be
+    /// told ([`NurbsSurface::copies_met`]).
+    #[must_use]
+    pub fn own_parts(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
+        let (a, b) = self.knot_vector(axis).ends();
+        if a <= t.lo && t.hi <= b {
+            return Some(vec![t]);
         }
-        match self.param_domain(axis).wrapped(t.lo, t.hi) {
-            Some(parts) => parts.into_iter().map(|(lo, hi)| Ivl::new(lo, hi)).collect(),
-            None => vec![t],
+        if !t.is_finite() || self.period(axis).is_none() || !self.period_meets_knots(axis) {
+            return None;
         }
+        self.copies_met(axis, t.lo, t.lo)?;
+        let parts = self.param_domain(axis).wrapped(t.lo, t.hi)?;
+        Some(parts.into_iter().map(|(lo, hi)| Ivl::new(lo, hi)).collect())
+    }
+
+    /// The lines the piece `on` ([`NurbsSurface::row_span`], by this net's own knots) lies
+    /// between along `axis`, on the copy it is on: where [`NurbsSurface::knot_lines`] writes
+    /// them. `None` for a span that is not one.
+    #[must_use]
+    pub fn row_lines(&self, axis: ParamAxis, on: CopySpan) -> Option<[f64; 2]> {
+        let knots = self.knot_vector(axis).knots();
+        let (lo, hi) = (*knots.get(on.span)?, *knots.get(on.span + 1)?);
+        let Some(p) = self.period(axis).filter(|_| on.turns != 0.0) else {
+            return Some([lo, hi]);
+        };
+        let (a, b) = self.knot_vector(axis).ends();
+        // a copy's start is the end of the one below
+        let start = if lo == a {
+            line_on([a, b], p, b, on.turns - 1.0)
+        } else {
+            line_on([a, b], p, lo, on.turns)
+        };
+        Some([start, line_on([a, b], p, hi, on.turns)])
+    }
+
+    /// `t` along `axis`, a range of the copy the piece `on` is on, in the parameters the piece's
+    /// formula takes: moved back by whole periods, rounded outward, and an end written on one of
+    /// the piece's lines taken out to the knot itself, so that the boxes of a range cut at its
+    /// lines hold all of it between them.
+    #[must_use]
+    pub fn on_row(&self, axis: ParamAxis, on: CopySpan, t: Ivl) -> Option<Ivl> {
+        if on.turns == 0.0 {
+            return Some(t);
+        }
+        let [lo, hi] = self.row_lines(axis, on)?;
+        let knots = self.knot_vector(axis).knots();
+        let (a, b) = (*knots.get(on.span)?, *knots.get(on.span + 1)?);
+        let own = self.param_domain(axis).turned_back(t, on.turns);
+        Some(Ivl::new(
+            if t.lo == lo { own.lo.min(a) } else { own.lo },
+            if t.hi == hi { own.hi.max(b) } else { own.hi },
+        ))
     }
 
     /// The partials `S^(a,b)`, `a + b <= N`, at every point of the box `uv`, which along a
@@ -223,7 +266,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// # Errors
     ///
     /// As [`NurbsSurface::partials_over`] with continuity 0: [`EnclosureCause::BoxOutside`]
-    /// only for a range of a direction with no period not inside the domain.
+    /// only for a range that cannot be placed on the domain ([`NurbsSurface::own_parts`]).
     pub fn partials_over_copies<const N: usize>(
         &self,
         uv: [Ivl; 2],
@@ -233,7 +276,7 @@ impl<const D: usize> NurbsSurface<D> {
         let parts = |axis: ParamAxis, t: Ivl| -> Result<Vec<(Ivl, usize)>> {
             let knots = self.knot_vector(axis);
             let mut out = Vec::new();
-            for r in self.copies(axis, t) {
+            for r in self.own_parts(axis, t).unwrap_or_else(|| vec![t]) {
                 out.extend(cuts(axis, knots, r, 0)?);
             }
             Ok(out)
@@ -273,6 +316,11 @@ impl<const D: usize> NurbsSurface<D> {
     /// inside the domain is enclosed as [`NurbsSurface::partials_over`] encloses it, and one
     /// inside one piece as [`NurbsSurface::partials_over_piece`] does.
     ///
+    /// The pieces are carried on along a direction with a period too, where the surface past an
+    /// end is not the piece but the net on another copy: this is for a caller that wants the
+    /// piece, or whose box is on the net's own knots. What the surface is over a box anywhere
+    /// is [`NurbsSurface::partials_over_lifted`].
+    ///
     /// # Errors
     ///
     /// As [`NurbsSurface::partials_over`], but never [`EnclosureCause::BoxOutside`].
@@ -302,6 +350,65 @@ impl<const D: usize> NurbsSurface<D> {
         let us = parts(ParamAxis::U, u)?;
         let vs = parts(ParamAxis::V, v)?;
         self.hull_of_parts(us.into_iter(), &vs.iter().copied(), about)
+    }
+
+    /// The partials, to order `N`, of the surface over a box anywhere, as a parameter there is
+    /// read: along a direction with a period, on the net's own knots, on both sides of the cut
+    /// where the box passes it ([`NurbsSurface::own_parts`]); past an end of one without, on the
+    /// end pieces continued ([`NurbsSurface::partials_over_continued`]). Row `PF9189`: the piece
+    /// carried on past a cut is not the surface there.
+    ///
+    /// Values only, as [`NurbsSurface::partials_over_copies`]: the surface on the cut's two sides
+    /// is one to within [`NurbsSurface::cut_gap`], with no continuity of the partials, so a
+    /// mean-value form over a box that passes a cut counts that gap.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::partials_over`] with continuity 0, [`EnclosureCause::BoxOutside`] only
+    /// for a range that leaves the knots of a direction with a period and cannot be placed on
+    /// them.
+    pub fn partials_over_lifted<const N: usize>(
+        &self,
+        uv: [Ivl; 2],
+        about: About<D>,
+    ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let on_knots = |axis: ParamAxis, t: Ivl| {
+            let (a, b) = self.knot_vector(axis).ends();
+            self.period(axis).is_none() || a <= t.lo && t.hi <= b
+        };
+        let [u, v] = uv;
+        if on_knots(ParamAxis::U, u) && on_knots(ParamAxis::V, v) {
+            return self.partials_over_continued::<N>(uv, 0, about);
+        }
+        let own = |axis: ParamAxis, t: Ivl| -> Result<Vec<Ivl>> {
+            check_range(axis, t)?;
+            if self.period(axis).is_none() {
+                return Ok(vec![t]);
+            }
+            self.own_parts(axis, t).ok_or_else(|| {
+                let d = self.knot_vector(axis).domain();
+                NurbsSurfaceError::Enclosure(EnclosureCause::BoxOutside {
+                    axis,
+                    range: [t.lo, t.hi],
+                    domain: [d.min(), d.max()],
+                })
+            })
+        };
+        let (us, vs) = (own(ParamAxis::U, u)?, own(ParamAxis::V, v)?);
+        let mut out: Option<SurfaceJet<[Ivl; D], N>> = None;
+        for &u in &us {
+            for &v in &vs {
+                let p = self.partials_over_continued::<N>([u, v], 0, about)?;
+                out = Some(match out {
+                    None => p,
+                    Some(h) => hull(&h, &p),
+                });
+            }
+        }
+        // Each direction has at least one part.
+        out.ok_or(NurbsSurfaceError::Defect {
+            why: "partials_over_lifted: a box with no part",
+        })
     }
 
     /// [`NurbsSurface::partials_over_piece`] after its checks.

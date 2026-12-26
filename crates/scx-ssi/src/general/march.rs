@@ -200,7 +200,9 @@ mod certify;
 mod cone;
 mod held;
 
-pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor, span_residuals};
+pub(super) use certify::{
+    inv4, jacobian, over_torn, radius, reach, rounding_floor, span_residuals,
+};
 
 /// How the march takes a branch's spans: the decision site
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
@@ -993,6 +995,18 @@ struct Side<'a> {
     s: &'a Surface,
     /// The surface's NURBS form, for the certificate's enclosures.
     n: Option<Arc<NurbsSurface<3>>>,
+    /// How far the surface may be from `n`, and where alone ([`certify::Form`]).
+    gap: f64,
+    apart: Option<certify::Apart>,
+    /// Whether arcs may be held by `n`'s partials ([`certify::Form`]).
+    exact: bool,
+    /// `n` joined by the other row at each cut ([`certify::Above`]), until the march's points say
+    /// which it is proved on ([`March::joined_by`]).
+    above: Option<certify::Above>,
+    /// The cuts the surface jumps at ([`certify::Torn`]).
+    torn: Vec<certify::Torn>,
+    /// The extent's ends the form is carried on over ([`certify::Strip`]).
+    strips: Vec<certify::Strip>,
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
@@ -1003,23 +1017,68 @@ struct Side<'a> {
 
 impl<'a> Side<'a> {
     fn new(s: &'a Surface, e: &Extent2d, tol: f64) -> Self {
+        let (n, gap, apart, exact, above, torn, strips) = match certify::nurbs(s, e) {
+            Some(f) => (
+                Some(f.n),
+                f.gap,
+                f.apart,
+                f.exact,
+                f.above,
+                f.torn,
+                f.strips,
+            ),
+            None => (None, 0.0, None, true, None, Vec::new(), Vec::new()),
+        };
         Self {
             s,
-            n: certify::nurbs(s, e),
+            n,
+            gap,
+            apart,
+            exact,
+            above,
+            torn,
+            strips,
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
             around: OnceCell::new(),
         }
     }
 
+    /// How far the surface may be from the NURBS form over the box `uv`.
+    fn gap_over(&self, uv: [Ivl; 2]) -> f64 {
+        let of_rows = match self.apart {
+            Some(a) if !a.meets(uv) => 0.0,
+            _ => self.gap,
+        };
+        let met = self.strips.iter().filter(|s| s.meets(uv));
+        met.fold(of_rows, |g, s| up(g + s.off))
+    }
+
+    /// The most [`Self::gap_over`] is over any box.
+    fn gap_at_most(&self) -> f64 {
+        self.strips.iter().fold(self.gap, |g, s| up(g + s.off))
+    }
+
+    /// Whether the surface jumps in the box `uv`, or a rounding beside it.
+    fn jumps_in(&self, uv: [Ivl; 2]) -> bool {
+        self.torn.iter().any(|t| t.meets(uv))
+    }
+
+    /// The NURBS form where it is the surface itself over the box `uv`, partials too: what an arc
+    /// may be held by.
+    fn held_by(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
+        let itself = self.exact && self.gap_over(uv) == 0.0 && !self.jumps_in(uv);
+        self.n.as_deref().filter(|_| itself)
+    }
+
     /// The NURBS form to enclose the surface over the box `uv` by. A box that passes a seam holds
     /// points of the piece on the seam's other side, and the end piece continued says nothing of
     /// them: there it is the net repeated across the seam, one continuous surface whose cut is a
     /// knot line like another. `None` where there is no NURBS form, or the box passes a seam the
-    /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period:
-    /// nothing is shown over it.
+    /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period,
+    /// or the form is not the surface itself there ([`Self::held_by`]): nothing is shown over it.
     fn net_over(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
-        let n = self.n.as_deref()?;
+        let n = self.held_by(uv)?;
         let mut past = false;
         for (axis, t) in uv.into_iter().enumerate() {
             let (lo, hi) = (self.lo(axis), self.hi(axis));
@@ -1735,6 +1794,19 @@ impl<'a, 'b> March<'a, 'b> {
             strips: BTreeMap::new(),
         }
     }
+
+    /// Proves the march on the join of each closed net's cuts that is the surface beside them where
+    /// the points `at` of its curves are nearest one ([`certify::Above`]): asked before any proof.
+    fn joined_by<I: Iterator<Item = [Point2; 2]>>(&mut self, at: impl Fn() -> I) {
+        for (k, sd) in self.sides.iter_mut().enumerate() {
+            if let Some(above) = sd.above.take()
+                && above.nearest(at().filter_map(|uv| uv.get(k).copied()))
+            {
+                sd.n = Some(above.n);
+                sd.apart = Some(above.apart);
+            }
+        }
+    }
 }
 
 /// The point of the intersection on the periodic seam line `uv` lies on (one coordinate of
@@ -1814,6 +1886,7 @@ pub(super) fn through(
     let (verts, spent) = on_share(budget, thin, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
         m.rule = rule;
+        m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         thinned(&mut m, pts, closed)
     })?;
     let Some(verts) = verts else {
@@ -1824,6 +1897,7 @@ pub(super) fn through(
     let (b, _) = on_share(budget, prove, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
         m.rule = rule;
+        m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         proved_through(&mut m, verts, pts, closed)
     })?;
     Ok(b)
@@ -2074,6 +2148,14 @@ pub(crate) fn search(
     m.rule = rule;
     m.touch = touch;
     m.unread = unread.to_vec();
+    m.joined_by(|| {
+        let known = from.iter().flat_map(|g| g.held.iter().chain(g.within));
+        let walked = from
+            .iter()
+            .flat_map(|g| g.walked.seeds.iter().map(|s| s.uv));
+        let new = (seeds.iter().chain(known).map(|s| s.uv)).chain(nodes.iter().map(|c| c.uv));
+        new.chain(walked)
+    });
     // The pin's torus/cylinder tacnode among the touch ends (row PF5124): its contact is
     // taken from the pin's closed form, not proved, and the spans beside it by the pin's span
     // test (`Owed::TacnodeSpan`; Prove arm pending, so every mode's answer owes it).
@@ -2579,6 +2661,12 @@ pub(crate) fn arms_of(
     let side = |s, e: &Extent2d| Side {
         s,
         n: None,
+        gap: 0.0,
+        apart: None,
+        exact: true,
+        above: None,
+        torn: Vec::new(),
+        strips: Vec::new(),
         e: *e,
         seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
         around: OnceCell::new(),
@@ -3316,7 +3404,10 @@ impl March<'_, '_> {
     /// The uv rates of the curve on each surface over the box `bx`, `(S_u, S_v)` parts of
     /// `N_A x N_B` ([`Self::leaves_within`]), and the length of that vector.
     fn rates_over(&self, bx: [[Ivl; 2]; 2]) -> Option<([[Ivl; 2]; 2], Ivl)> {
-        let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
+        let first = |k: usize| {
+            let on = *bx.get(k)?;
+            certify::firsts(self.side(k).held_by(on)?, on)
+        };
         let ([au, av], [bu, bv]) = (first(0)?, first(1)?);
         let (na, nb) = (au.cross(av), bu.cross(bv));
         let neg = |x: Ivl| Ivl::new(-x.hi, -x.lo);
