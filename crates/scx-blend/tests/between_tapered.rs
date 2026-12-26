@@ -22,7 +22,7 @@ use scx_blend::{
     BetweenAsk, BetweenError, BlendedBetween, MadeBetween, MadeBlend, Size, blend_between,
 };
 use scx_bodyq::{Tangency, tangent_all_along};
-use scx_brep::op::Outcome;
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
@@ -751,6 +751,51 @@ fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
         2e-6,
         "two sizes",
     );
+}
+
+/// What reads the walls is charged as it is done: a wall that would be refused for the edge it
+/// ends on, a slanting one, is not read past the budget.
+#[test]
+fn reading_the_walls_is_within_the_budget() {
+    let pair = unlike();
+    let slant = {
+        let way = Vec3::new(0.0, -0.1, 1.0);
+        let frame = Frame::new(p3(0.0, 0.0, 10.0), way, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(50.0), mm(60.0), cx))
+            .unwrap()
+            .body
+    };
+    let [a, c] = [0, 1].map(|i| {
+        let x = [0.0, 60.0][i];
+        frustum(
+            [x, 0.0, 0.0],
+            [pair.at(i, 0.0), pair.at(i, 20.0)],
+            20.0,
+            0.0,
+        )
+    });
+    let plate = block([-60.0, -60.0, -10.0], [120.0, 60.0, 0.0]);
+    let b = union(&union(&plate, &cut(&a, &slant)), &c);
+    let all = |x: f64| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Cone(c) => (c.frame().origin().x - x).abs() < 1e-9,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let asks = [ask(&[all(0.0), all(60.0)], 15.0)];
+    let within = |settings: Settings| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_between(&b, &asks, &mut cx).unwrap_err()
+    };
+    let e = within(Settings::new());
+    assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+    let e = within(Settings::new().with_budget(100));
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
 }
 
 /// The filling needs its floor, and nothing it would close or swallow unseen.
