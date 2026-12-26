@@ -167888,3 +167888,30 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+### PF9599 as built (12-26, PR #607)
+
+- Fault: two trims of one circle meet at one vertex, each angle read off its own copy of the place. `run_on` allows
+  1e-12 of an angle, so far out the vertex stayed. A block drilled across a partition and united again kept up to four
+  vertices on its rims from about 11000 mm out, and one pick on the rim was blended on its own piece, in silence.
+- #607 joins where both angles evaluate to one point to the bit. Of 1610 joins missed, 630 did. The gap itself, along
+  the arc, was at most 0.171 of the rounding of copies in every one, so `trims_run_on` reads that instead:
+  `rounding_of_copies` of the vertex and the circle's centre, at most the zone. Both outer ends stay.
+- That the two are one place is not the rule's to find: the vertex is one already, no other edge ends at it
+  (`join_edges`), the circle is one record and the two bound the same faces (`join_plan`).
+- Table: a block 10 x 10 x 4, its bore's radius 0.05, 1 or 3.5, 16 places from 0 to 900000 mm, 3 frames, 4
+  partitions, 5 seam directions, both orders, 1920 unions. Whole rims: main 1236, now 1898. None has more vertices than
+  before, and up to 1000 mm all 360 lines are the same.
+- Later edits at (630000, -220500, 693000), 60 one-pick chamfers of 0.05 on the rim: main blends a piece in 20
+  (387.427055), now none (387.425645, closed form 387.425644504).
+- Ids: the join is the one there was. The lower id stays, an edge of the first operand where it has one there, and the
+  other is told as merged into it, so a pick saved on either finds the whole rim.
+- pin: `rejoined-bore-rims-left-in-pieces` in docs/12: it keeps the vertices at every place.
+- retries: `trims_run_on` is asked where `run_on` finds no run: the same question, with the gap read as a length.
+- Left: 22 of the 1920 (11000 and from 660000 mm, one frame) keep one vertex more, as on main. The rim's last two trims
+  close it, and their angles pass a whole turn by rounding, 3e-11 to 1e-10, where `run_on` allows 1e-12 of a turn: 18 on
+  the branch for one circle in two frames, 4 here.
+- Tests: scx-boolean `build::circle_join_tests::far_trims_*`, `joins::a_rim_keeps_the_vertex_the_seam_ends_at`,
+  `a_rim_between_two_faces_keeps_its_vertices`, `a_rejoined_rim_is_every_arc_it_was`,
+  `a_real_gap_between_the_parts_keeps_the_rims_vertices`, `a_distant_bore_gets_its_whole_rims_back` (#607's); scx-blend
+  `far_bore_rim::one_pick_blends_a_rejoined_bores_whole_rim`.
