@@ -373,7 +373,7 @@ fn the_links_of_the_nist_files_find_their_records() {
     if files.is_empty() {
         return;
     }
-    let (mut found, mut lost) = (0, 0);
+    let (mut found, mut sized, mut lost) = (0, 0, Vec::new());
     let mut unlisted: Vec<(String, String)> = Vec::new();
     for (name, ex) in files {
         let r = read(&ex, &ReadOptions::default());
@@ -399,7 +399,7 @@ fn the_links_of_the_nist_files_find_their_records() {
                         ex.get(l.definition).unwrap().name().to_owned(),
                     ));
                 }
-                lost += 1;
+                lost.push(name[..6].to_owned());
             }
             for (part, record) in records {
                 found += 1;
@@ -408,6 +408,8 @@ fn the_links_of_the_nist_files_find_their_records() {
                 let establishes = matches!(record, Record::Dimension(k)
                     if p.parts[part].pmi.dimensions[k].datum.is_some());
                 if l.to == LinkTo::Datum && establishes {
+                    assert_eq!(&name[..6], "stc_07");
+                    sized += 1;
                     continue;
                 }
                 assert!(
@@ -423,9 +425,10 @@ fn the_links_of_the_nist_files_find_their_records() {
             }
         }
     }
-    // Four of those found are the datum of `stc_07` that a size establishes. Every other is one
-    // that `pmi::read` lists.
-    assert_eq!((found, lost), (980, 19));
+    // Four of those found are the datum of `stc_07` that a size establishes. The two lost are the
+    // one tolerance of each file that `pmi::read` skips, as it has no items.
+    assert_eq!((found, sized), (997, 4));
+    assert_eq!(lost, ["ftc_06", "stc_08"]);
     assert_eq!(unlisted, []);
 }
 
