@@ -20,7 +20,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, parse, write};
-use scx_step::nets::{self, Anchor, Limit, Limits, Net, Nets, PartRecord, PmiEntity, UseRecord};
+use scx_step::nets::{
+    self, Anchor, FileId, Limit, Limits, LoadError, Net, Nets, PartRecord, PmiEntity, UseRecord,
+};
 use scx_step::pmi::FileItem;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ImportWarning, ReadOptions, read};
@@ -96,8 +98,10 @@ fn nets(ex: &Exchange) -> Nets {
 }
 
 /// Each net has the records it lists, as the file has them, and every reference from one of them
-/// ends in the net, at one of its anchors or at a record it says is missing.
+/// ends in the net, at one of its anchors or at a record it says is missing. Saved, they are read
+/// again as they are.
 fn consistent(ex: &Exchange, nets: &Nets) {
+    assert_eq!(&again(nets), nets);
     let mut given = BTreeSet::new();
     for net in &nets.nets {
         assert!(net.records.contains(&net.root));
@@ -132,6 +136,11 @@ fn consistent(ex: &Exchange, nets: &Nets) {
         let within = net.records.iter().filter(|r| roots.contains(r));
         assert_eq!(within.collect::<Vec<_>>(), [&net.root]);
     }
+}
+
+/// `nets` saved and read again.
+fn again(nets: &Nets) -> Nets {
+    Nets::from_text(&nets.to_text().unwrap()).unwrap()
 }
 
 /// The ids in the debug form of a record: `Ref(12)`.
@@ -716,4 +725,163 @@ fn a_body_of_no_product_is_a_net() {
     assert_eq!(net.records, [shell, 900_001]);
     let faces = ids(&ex, "ADVANCED_FACE").into_iter().map(FileItem::Face);
     assert_eq!(items(&nets, net), faces.collect::<Vec<_>>());
+}
+
+/// Two requirements with one approval, on a face and on an edge, and one that a layer names, with
+/// infinite values, in a file whose header has records with the names that saved nets use.
+fn to_save() -> Exchange {
+    let mut ex = beside(&format!(
+        "{}{}#900031=APPROVAL(#900032,'it''s \\X2\\00E4\\X0\\');
+#900032=APPROVAL_STATUS('approved');
+#900033=APPLIED_APPROVAL_ASSIGNMENT(#900031,(#900010,#900020));
+#900034=MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(-1.E999),$);
+#900035=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.),*)
+  REPRESENTATION_ITEM((1.,1.E999,.T.,\"0A1\",5)));
+#900036=REQUIREMENT_ASSIGNMENT('','','',(#900034,#900035,#77777777));
+#900037=PRESENTATION_LAYER_ASSIGNMENT('','',(#900036,@face));",
+        requirement(90001, "@face"),
+        requirement(90002, "@edge"),
+    ));
+    let own = "HEADER;NET(#1,1.E999);SOURCE();FILE_SCHEMA(('A'));ENDSEC;";
+    let text = format!("ISO-10303-21;{own}DATA;ENDSEC;END-ISO-10303-21;");
+    ex.header.records.extend(exchange(&text).header.records);
+    ex
+}
+
+/// Saved nets are the same when they are read again, with the file they are of and all infinite
+/// values, and are no STEP file.
+#[test]
+fn saved_nets_are_read_as_they_were() {
+    let ex = to_save();
+    let nets = nets_of(&ex);
+    assert_eq!(nets.nets.len(), 2);
+    assert!(!nets.lists.is_empty() && !nets.nets[1].missing.is_empty());
+    let text = nets.to_text().unwrap();
+    assert!(parse(&text).is_err());
+    let read = Nets::from_text(&text).unwrap();
+    assert_eq!(read, nets);
+    assert_eq!(read.to_text().unwrap(), text);
+    assert_eq!(Nets::from_text(&text.replace('\n', "\r\n")).unwrap(), nets);
+    assert_eq!(text.matches("\nINFINITE").count(), 3);
+    let reals = format!("{:?}", read.records);
+    assert!(reals.contains("Real(inf)") && reals.contains("Real(-inf)"));
+    // A person who looks at the text finds the records as the file has them.
+    assert!(text.contains("#900032=APPROVAL_STATUS('approved');"));
+
+    // The file is known again, and another is not taken for it.
+    assert_eq!(read.file, FileId::of(&ex));
+    assert_eq!(read.file.entities, ex.len());
+    let was = write(&beside(&requirement(90001, "@face"))).unwrap();
+    let id = |text: &str| FileId::of(&exchange(text));
+    assert_eq!(id(&was), id(&was.replace(";\n", ";\n\n/* a comment */")));
+    for (a, b) in [
+        ("'R90001'", "'R90002'"),
+        ("#900013=", "#900014="),
+        ("'part'", "'Part'"),
+    ] {
+        assert!(was.contains(a), "{a}");
+        assert_ne!(id(&was), id(&was.replacen(a, b, 1)), "{a}");
+    }
+
+    // None at all.
+    let none = Nets::default();
+    assert_eq!(again(&none), none);
+}
+
+/// A saved text that is not whole, or not one that this crate wrote, gives its cause.
+#[test]
+fn a_damaged_text_is_refused() {
+    let nets = nets_of(&to_save());
+    let text = nets.to_text().unwrap();
+    let cause = |text: &str| Nets::from_text(text).unwrap_err();
+    let without = |line: &str| {
+        let at = text.find(line).unwrap();
+        let end = at + text[at..].find(";\n").unwrap() + 2;
+        format!("{}{}", &text[..at], &text[end..])
+    };
+    assert_eq!(cause(""), LoadError::NotNets);
+    assert_eq!(cause(&block()), LoadError::NotNets);
+    let later = text.replacen("NETS 1", "NETS 2", 1);
+    assert_eq!(cause(&later), LoadError::Version { found: 2 });
+    assert_eq!(cause(&later).name(), "saved_nets_version");
+    let header = &text[..text.find("SOURCE()").unwrap()];
+    let entries = header.matches(";\n").count() - 2; // two lines before them
+    assert_eq!(
+        cause(&without("SOURCE()")).to_string(),
+        format!("entry {entries} of the saved nets is not as it was written")
+    );
+    // The file's own header has a `NET` that is none of these, and a `SOURCE`.
+    let twice = |from: &str| {
+        let at = text.find(from).unwrap();
+        let end = at + text[at..].find(";\n").unwrap() + 2;
+        format!("{}{}{}", &text[..end], &text[at..end], &text[end..])
+    };
+    for from in ["\nNET(", "\nANCHOR(", "\nNAMED(", "\nINFINITE("] {
+        assert!(
+            matches!(cause(&twice(from)), LoadError::Entry { .. }),
+            "{from}"
+        );
+    }
+    let changed = |a: &str, b: &str| {
+        assert!(text.contains(a), "{a}");
+        cause(&text.replacen(a, b, 1))
+    };
+    for (a, b) in [
+        (".PART.", ".PARTS."),
+        (".FACE.", ".FACES."),
+        (".PLUS.", ".BOTH."),
+        (".RECORDS.,#900034,0,", ".RECORDS.,#900034,1,"),
+        (".RECORDS.,#900034,0,", ".RECORDS.,#900034,-1,"),
+        ("(#900010,#900011", "(#900011,#900010"),
+        ("LEFT_OUT", "LEFT_OUTS"),
+    ] {
+        if text.contains(a) {
+            assert!(matches!(changed(a, b), LoadError::Entry { .. }), "{a}");
+        }
+    }
+    assert_eq!(
+        cause(&without("#900032=")),
+        LoadError::Missing { id: 900_032 }
+    );
+    assert!(matches!(
+        cause(&without("\nANCHOR(")),
+        LoadError::Missing { .. }
+    ));
+    assert!(matches!(
+        cause(&twice("#900032=")),
+        LoadError::Damaged(scx_p21::Warning::DuplicateId { id: 900_032 })
+    ));
+    let cut = cause(&text[..text.len() / 2]);
+    assert!(matches!(cut, LoadError::Text(_)), "{cut:?}");
+    assert!(std::error::Error::source(&cut).is_some());
+}
+
+/// Texts with random damage: read or refused, and what is read is read again as it is.
+#[test]
+fn random_damage_is_read_or_refused() {
+    let text = nets_of(&to_save()).to_text().unwrap();
+    let mut rng = scx_num::hash::Rng::new(561);
+    let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
+    let (mut read, mut refused) = (0, 0);
+    for _ in 0..4000 {
+        let mut bytes = text.clone().into_bytes();
+        for _ in 0..1 + below(2) {
+            let (at, len) = (below(bytes.len()), below(12));
+            let from = below(bytes.len());
+            let piece = bytes[from..(from + below(12)).min(bytes.len())].to_vec();
+            let end = (at + len).min(bytes.len());
+            bytes.splice(at..end, piece);
+        }
+        match Nets::from_text(&String::from_utf8(bytes).unwrap()) {
+            Ok(nets) => {
+                assert_eq!(again(&nets), nets);
+                read += 1;
+            }
+            Err(e) => {
+                assert!(!e.to_string().is_empty() && !e.name().is_empty());
+                refused += 1;
+            }
+        }
+    }
+    assert!(read > 100 && refused > 1000, "{read} {refused}");
 }

@@ -1,11 +1,11 @@
 // Written for solidcorex (scx#561). Apache-2.0.
-//! The unused records of a file written back with its parts: read, written with what the anchors
-//! are now, read again. The truths are the records each test puts into the file of a box and the
+//! The unused records of a file written back with its parts: read, saved, written with what the
+//! anchors are now, read again. The truths are the records each test puts into the file of a box and the
 //! places of the box's faces.
 
 use super::*;
 use scx_p21::protocol::Ap242Edition;
-use scx_step::nets::{self, Anchor, Limits, Net, Nets, PartRecord, PmiEntity};
+use scx_step::nets::{self, Anchor, FileId, Limits, Net, Nets, PartRecord, PmiEntity};
 use scx_step::pmi::FileItem;
 use scx_step::write::{
     Element, FileNames, KeptNets, NetCause, NetPlace, NewItem, Omitted, plan, plan_files,
@@ -27,7 +27,11 @@ impl Was {
         assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
         let nets = nets::read(&ex, &ReadOptions::default(), &Limits::default()).unwrap();
         assert!(nets.left_out.is_empty());
-        let nets = Arc::new(nets);
+        // What is written comes from a text, as in a caller that saved its design in between.
+        let saved = Nets::from_text(&nets.to_text().unwrap()).unwrap();
+        assert_eq!(saved, nets);
+        assert!(nets.nets.is_empty() || saved.file == FileId::of(&ex));
+        let nets = Arc::new(saved);
         Self { ex, imp, nets }
     }
 
