@@ -36,4 +36,4 @@ At 7d0e793b6f, on main c1155d612a:
 
 - `cargo clippy --manifest-path crates/scx-fuzz/Cargo.toml --all-targets -- -D warnings`: passed.
 - `cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml`: 11 passed, 0 failed.
-- `cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- run --seconds 120 --seed 560`: all four targets ran, 365,625 inputs, no findings.
+- `cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- run --seconds 120 --seed 560`: all four targets ran, 365,627 inputs, no findings.
