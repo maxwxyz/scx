@@ -9,8 +9,8 @@
 //! still holds for a part that has changed is for the caller to say, by handing its net in or not.
 //!
 //! **Which.** A net is written whole or not at all. One is left out where an anchor has no new
-//! item or its item is not in the file, where a record is missing, and where the edition of the
-//! file does not have the entity types of all its records. That is decided before the file is
+//! item or its item is not in the file, where a record is missing or has a value that cannot be
+//! written, and where the edition of the file does not have the entity types of all its records. That is decided before the file is
 //! begun, and each is listed with its cause ([`Written::omitted`](super::Written::omitted)) or
 //! refuses the file. A record that several nets of one [`KeptNets`] have is written once.
 //!
@@ -19,16 +19,18 @@
 //! entities, as a face between two solids or a body of several, it is the first. A representation
 //! of a part becomes the one that has the item which the same record names, as the usage of a face
 //! does; where it names none, the one with the part's solids, else that with its sheets or its
-//! meshes, and for a part with children the one that places them.
+//! meshes, and for a part with children the one that places them. The usage of a free curve names
+//! the representation the curve is in now, of which the next paragraph has more.
 //!
 //! **The lists.** What named a record of a net from outside is written again where it is a list: a
 //! layer, what is hidden, the styled items, and a representation of a part with free curves, which
 //! is related to the part's. Each has the records that are written and nothing else, beside the
-//! file's own lists. Such a representation is there once for each net, so that who reads the file
-//! has as many, with the relationship as their roots; it keeps its context, and so do the records
-//! of a net: the units their numbers are in. What else named one, as the tolerance that was on a
-//! shape aspect, has entities of its own in the file and does not name it any more;
-//! [`WrittenNets::unnamed`] says so.
+//! file's own lists. Such a representation is there once for each net. It keeps its context, and so
+//! do the records of a net: the units their numbers are in. Who reads the file finds the curve in a
+//! net with that relationship. Where the curve is not the root of its own net, that can be one net
+//! more, which has the curve too. What else named one, as the tolerance that was on a shape aspect,
+//! has entities of its own in the file and does not name it any more; [`WrittenNets::unnamed`]
+//! says so.
 //!
 //! They come after everything else in the file, which keeps its entity ids but where the seam of a
 //! whole sphere is an anchor ([`WriteOptions::ids`](super::WriteOptions::ids) says why).
@@ -494,7 +496,9 @@ impl<'a> Held<'a> {
                 }
                 has(editions)
             });
-            set.settle(|e| editions::all(e, |name| names.contains(name)).is_some_and(has));
+            set.settle(|e| {
+                editions::all(e, |name| names.contains(name)).is_some_and(has) && has_form(e)
+            });
             for id in set.records.iter().flat_map(|(_, e)| refs_of(e)) {
                 if let Some(NewItem::Item { part, on }) = set.kept.item(id) {
                     let part = if self.alone == Some(part) { 0 } else { part };
@@ -544,7 +548,7 @@ impl<'a> Held<'a> {
 
 impl<'a> Set<'a> {
     /// Finds what is written for [`Self::nets`]: their records with all these name, and the lists
-    /// that named one, with their contexts. `has` says whether the file's edition has a record.
+    /// that named one, with their contexts. `has` says whether the file can have a record.
     fn settle(&mut self, has: impl Fn(&Instance) -> bool) {
         let kept = self.kept;
         let of = |net: &(usize, Editions)| kept.net(net.0).map(|n| n.records.iter());
@@ -624,10 +628,29 @@ impl<'a> Set<'a> {
             let at = NetPlace { kept: self.at, net };
             WriteError::Net { at, cause }
         };
+        // The representation that each record listed by one of a part is in.
+        let mut homes: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+        let mut next = first + self.records.len() as u64;
+        for ((id, _), listed) in &self.lists {
+            next += match self.kept.list(*id).map(|e| to.part(*id).zip(shape(e))) {
+                Some(Some(_)) => {
+                    homes.extend(listed.iter().map(|record| ((*id, *record), next)));
+                    2
+                }
+                Some(None) => 1,
+                None => 0,
+            };
+        }
         for (_, e) in &self.records {
             let beside = to.beside(e);
+            let usage = beside.is_empty() && USAGES.iter().any(|k| e.has(k));
+            let home = |id: u64| {
+                let mut items = refs_of(e).filter(|_| usage);
+                items.find_map(|item| homes.get(&(id, item)).copied())
+            };
             let lead = |id: u64| {
-                let there = number(id).or_else(|| to.entity(id, &beside));
+                let there = number(id).or_else(|| home(id));
+                let there = there.or_else(|| to.entity(id, &beside));
                 there.ok_or_else(|| lost(id))
             };
             w.add_distinct(with(e, |p| led(p, &lead))?)?;
@@ -680,7 +703,7 @@ struct Contexts<'a> {
 
 impl<'a> Contexts<'a> {
     /// Takes the record `id` and all it names into [`Self::more`], but for those in `records`.
-    /// `false` where one is not there or `has` says that the file's edition does not have it.
+    /// `false` where one is not there or `has` says that the file cannot have it.
     fn find(
         &mut self,
         id: u64,
@@ -739,7 +762,8 @@ fn look(
     for (at, &id) in ids.iter().enumerate() {
         let record = kept.record(id);
         let mut cause = match record {
-            Some(_) => None,
+            Some(e) if has_form(e) => None,
+            Some(_) => Some(NetCause::NoForm { record: id }),
             None => Some(NetCause::Missing { record: id }),
         };
         for to in record.into_iter().flat_map(refs_of) {
@@ -777,6 +801,11 @@ fn look(
         }
     }
     out
+}
+
+/// Whether every value of `e` can be written.
+fn has_form(e: &Instance) -> bool {
+    Writer::new().add_distinct(e.clone()).is_ok()
 }
 
 /// The editions that have the net `net` of `kept`, or why it is not written in any.
@@ -1121,6 +1150,15 @@ const FREE: [&str; 3] = [
     "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
     "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION",
     "TESSELLATED_SHAPE_REPRESENTATION",
+];
+
+/// What says that something is at an item of a representation, and names both: the representation
+/// has to have the item (ISO 10303-41, `item_identified_representation_usage`).
+const USAGES: [&str; 4] = [
+    "CHAIN_BASED_GEOMETRIC_ITEM_SPECIFIC_USAGE",
+    "CHAIN_BASED_ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+    "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+    "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
 ];
 
 /// The kind that a representation `e` of a part is written as with some of its items, its name and

@@ -388,6 +388,24 @@ fn a_net_of_a_dropped_entity_type_is_left_out_of_a_later_edition() {
     assert_eq!(now.forms(), was.forms()[..1]);
 }
 
+/// A real too large for one is read as infinite, which no file can state: its net is left out.
+#[test]
+fn a_net_with_a_value_that_cannot_be_written_is_left_out() {
+    let was = boxed(
+        "#900010=REQUIREMENT_ASSIGNMENT('A','','',#900011);
+#900011=MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(1.E999),$);
+#900020=REQUIREMENT_ASSIGNMENT('B','','',@PRODUCT_DEFINITION);",
+    );
+    let (w, now) = was.again();
+    let cause = NetCause::NoForm { record: 900_011 };
+    assert_eq!(left(&w), [(net(0), cause)]);
+    assert_eq!(
+        cause.to_string(),
+        "its record #900011 has a value with no part-21 form"
+    );
+    assert_eq!(now.forms(), was.forms()[1..]);
+}
+
 /// Records that refer to themselves and in a ring of 1000.
 #[test]
 fn a_ring_is_written_as_a_ring() {
@@ -543,6 +561,59 @@ fn the_lists_that_name_a_net_are_written_again() {
     let (w, now) = was.with(&keeping(kept));
     assert_eq!(left(&w), [(net(0), NetCause::NoItem { anchor: rep })]);
     assert!(all_of(&now.ex, "INVISIBILITY").is_empty());
+}
+
+/// The usage of an axis that only the representation of the part has names the one the axis is in
+/// now, a map the one with the body.
+#[test]
+fn the_usage_of_a_listed_axis_names_its_representation() {
+    let text = box_file();
+    let ex = parse(&text).unwrap().exchange;
+    let body = all_of(&ex, "MANIFOLD_SOLID_BREP")[0];
+    let text = text.replacen(&format!("(#{body},"), &format!("(#900001,#{body},"), 1);
+    let records = "#900001=AXIS2_PLACEMENT_3D('axis',#900002,$,$);
+#900002=CARTESIAN_POINT('',(1.,2.,3.));
+#900010=REQUIREMENT_ASSIGNED_OBJECT(#900011,(#900012));
+#900011=REQUIREMENT_ASSIGNMENT('A','','',#900013);
+#900012=SHAPE_ASPECT('','',@PRODUCT_DEFINITION_SHAPE,.T.);
+#900013=REPRESENTATION_MAP(#900001,@ADVANCED_BREP_SHAPE_REPRESENTATION);
+#900014=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#900012,
+@ADVANCED_BREP_SHAPE_REPRESENTATION,#900001);";
+    let names = |ex: &Exchange, kind: &str| {
+        let e = ex.get(all_of(ex, kind)[0]).unwrap();
+        let ids = e.records()[0].params.iter().filter_map(Param::as_ref_id);
+        ids.collect::<Vec<_>>()
+    };
+    let solid = |ex: &Exchange| all_of(ex, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0];
+
+    let was = Was::new(beside(&text, records));
+    assert_eq!(was.nets.nets.len(), 1);
+    let (w, now) = was.again();
+    assert_eq!((left(&w), w.nets.nets.len()), (vec![], 1));
+    let usage = names(&now.ex, "GEOMETRIC_ITEM_SPECIFIC_USAGE");
+    let rep = now.ex.get(usage[1]).unwrap();
+    assert!(rep.has("SHAPE_REPRESENTATION"));
+    let listed = Param::List(vec![Param::Ref(usage[2])]);
+    assert_eq!(rep.records()[0].params[1], listed);
+    let mapped = names(&now.ex, "REPRESENTATION_MAP");
+    assert_eq!(mapped, [usage[2], solid(&now.ex)]);
+    assert_eq!(now.nets.nets.len(), 1);
+
+    // A curve that something else names is read with its representation as a net beside that, and
+    // writing both adds none.
+    let was = Was::new(beside(
+        &text,
+        "#900001=CIRCLE('',#900002,1.);
+#900002=AXIS2_PLACEMENT_3D('',#900003,$,$);
+#900003=CARTESIAN_POINT('',(1.,2.,3.));
+#900010=REQUIREMENT_ASSIGNMENT('A','','',#900001);",
+    ));
+    assert_eq!(was.nets.nets.len(), 1);
+    let (_, now) = was.again();
+    assert_eq!(now.nets.nets.len(), 2);
+    let (w, again) = now.again();
+    assert_eq!(left(&w), []);
+    assert_eq!(again.forms(), now.forms());
 }
 
 /// A requirement on each record of a composite tolerance, a size that establishes a datum and
