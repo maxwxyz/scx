@@ -571,12 +571,12 @@ fn tree_within<'a>(
     // its share of the limits.
     let mut new = Vec::new();
     // What is the same at every use of a part, or of an occurrence, is made once: a file of a few
-    // kB can use one 100 000 times. The shapes held are those walked, so the walk's limit of
-    // representations is theirs too.
+    // kB can use one 100 000 times. Past the walk's limits no shape is asked for, not even one
+    // that is held: the walk would enter none of its representations. So those held are the ones
+    // it entered, at most `MAX_VISITS`, and what the one part that it ends in has more.
     let mut given: BTreeMap<usize, Rc<[Given]>> = BTreeMap::new();
-    let mut given = |part: usize, definition: &Definition, full: bool| -> Rc<[Given]> {
-        // Past a limit nothing more is walked.
-        if full {
+    let mut given = |part: usize, definition: &Definition, reach: &Reach<'_>| -> Rc<[Given]> {
+        if reach.enters_no_more() {
             return Rc::default();
         }
         let made = || shapes::given(ps, definition, related, alternatives).into();
@@ -614,7 +614,7 @@ fn tree_within<'a>(
         if is_new(node) {
             new.push((node.definition, definition, world, instance));
         } else {
-            let of = given(node.definition, definition, reach.full);
+            let of = given(node.definition, definition, &reach);
             walk.shapes(
                 node.definition,
                 &of,
@@ -650,7 +650,7 @@ fn tree_within<'a>(
         *cut = first.min(*cut);
     }
     for (part, definition, world, instance) in new {
-        let of = given(part, definition, reach.full);
+        let of = given(part, definition, &reach);
         reach.again = 0;
         walk.shapes(part, &of, &world, instance, &mut lists, &mut reach);
     }
@@ -824,12 +824,13 @@ fn same_unit(a: Unit, b: Unit) -> bool {
 /// Numbers the bodies `tree` places by their places in `whole` ([`PlacedBody::number`]), and adds
 /// those only `whole` places in one of its instances. `whole` is what [`old_tree`] gives of the
 /// file with the layers of its composite parts for parts. `lengths` is what both were made with;
-/// `alternative` says whether a representation is of an alternative of a definition (entity ids).
+/// `alternatives` says which of the representations it is given for each definition are of an
+/// alternative of that (entity ids); it is asked once, for the shapes that `tree` has not met.
 pub(crate) fn number_as(
     tree: &mut ProductTree,
     whole: ProductTree,
     lengths: &Lengths,
-    alternative: impl Fn(u64, u64) -> bool,
+    alternatives: impl FnOnce(&BTreeMap<u64, BTreeSet<u64>>) -> Alternatives,
 ) {
     let definition = |t: &ProductTree, part: usize| t.parts.get(part).map(|p| p.definition);
     // Each instance of `whole` by its part, the occurrence that places it and its parent.
@@ -896,6 +897,17 @@ pub(crate) fn number_as(
     let mut at: BTreeMap<(usize, u64), usize> = met
         .map(|(at, s)| ((s.part, s.representation), at))
         .collect();
+    let mut asked: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for p in &left {
+        let part = tree.instances.get(p.instance).map(|i| i.part);
+        if let (Some(shape), Some(part)) = (whole.shapes.get(p.shape), part)
+            && !at.contains_key(&(part, shape.representation))
+            && let Some(d) = definition(tree, part)
+        {
+            asked.entry(d).or_default().insert(shape.representation);
+        }
+    }
+    let alternatives = alternatives(&asked);
     for p in &mut left {
         let part = tree.instances.get(p.instance).map(|i| i.part);
         let (Some(shape), Some(part)) = (whole.shapes.get(p.shape), part) else {
@@ -905,7 +917,7 @@ pub(crate) fn number_as(
             let of = definition(tree, part);
             tree.shapes.push(PartShape {
                 part,
-                alternative: of.is_some_and(|d| alternative(d, shape.representation)),
+                alternative: of.is_some_and(|d| alternatives.contains(&(d, shape.representation))),
                 ..shape.clone()
             });
             tree.shapes.len() - 1
@@ -1095,6 +1107,12 @@ impl Reach<'_> {
             }
             self.place_mesh(mesh, key, units);
         }
+    }
+
+    /// Whether no other representation is walked, as a limit is met. Those being walked are still
+    /// looked at to their ends where only [`MAX_VISITS`] is ([`Self::ends`]).
+    const fn enters_no_more(&self) -> bool {
+        self.full || self.visits > MAX_VISITS
     }
 
     /// Whether the walk ends before the next item, one of representation `rep` (entity id) in
@@ -1823,7 +1841,7 @@ impl Walk<'_> {
         let Some(r) = self.ps.representations.get(rep) else {
             return;
         };
-        if reach.full || reach.visits > MAX_VISITS {
+        if reach.enters_no_more() {
             return;
         }
         let sketched = sketched || self.constructs(rep);
@@ -1913,6 +1931,10 @@ impl Walk<'_> {
                     let of = self.copies.shape(m.representation);
                     if via.len() == MAX_ASSEMBLY_DEPTH && !reach.too_deep.insert(of) {
                         reach.lacks(sketched, Some(item.entity));
+                        continue;
+                    }
+                    // Nothing it copies is walked: no search, and nothing to hold.
+                    if reach.enters_no_more() {
                         continue;
                     }
                     let searches = &mut reach.searches;
@@ -2150,13 +2172,13 @@ mod tests {
         assert_eq!(numbers(&cut), [(10, 0)]);
         // The count cut short, for a tree that is not.
         let mut tree = all.clone();
-        number_as(&mut tree, cut.clone(), &lengths, |_, _| false);
+        number_as(&mut tree, cut.clone(), &lengths, |_| Alternatives::new());
         assert_eq!(tree.old_places, OldPlaces::Unknown);
         let past = [(10, 0), (11, MAX_PLACED), (12, MAX_PLACED + 1)];
         assert_eq!(numbers(&tree), past);
         // And the other way round: what the tree left out has its place beside it.
         let mut tree = cut;
-        number_as(&mut tree, all, &lengths, |_, _| false);
+        number_as(&mut tree, all, &lengths, |_| Alternatives::new());
         assert_eq!(tree.old_places, OldPlaces::Counted(3));
         let left: Vec<_> = tree
             .placed_layers

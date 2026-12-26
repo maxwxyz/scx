@@ -229,21 +229,26 @@ pub(crate) fn given(
     all
 }
 
-/// The representations of the alternatives of each definition, by the entity ids of the two.
+/// Those of `asked`, representations by their definition, that are of an alternative of it (entity
+/// ids). The shape of each definition is looked through once and not kept.
 pub(crate) fn of_alternatives(
     ps: &ProductStructure,
     related: &Related,
     alternatives: &Alternatives,
+    asked: &BTreeMap<u64, BTreeSet<u64>>,
 ) -> Alternatives {
     let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
-    let marked = ps.definitions.iter().filter(|d| marked.contains(&d.entity));
-    let of = |d: &Definition| {
+    let mut of = Alternatives::new();
+    for d in ps.definitions.iter().filter(|d| marked.contains(&d.entity)) {
+        let Some(asked) = asked.get(&d.entity) else {
+            continue;
+        };
         let given = given(ps, d, related, alternatives).into_iter();
         let reps = given.filter(|g| g.alternative);
         let reps = reps.filter_map(|g| Some(ps.representations.get(g.rep)?.entity));
-        reps.map(|rep| (d.entity, rep)).collect::<Vec<_>>()
-    };
-    marked.flat_map(of).collect()
+        of.extend(reps.filter(|r| asked.contains(r)).map(|r| (d.entity, r)));
+    }
+    of
 }
 
 /// A number for each representation, by its place, that is another for two of one part where

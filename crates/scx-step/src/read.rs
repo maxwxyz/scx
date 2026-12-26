@@ -621,9 +621,9 @@ pub(crate) fn read_with(
         // A body is read in one representation, wherever it is placed. Only the bodies' places are
         // asked for here.
         let was = products::old_tree(ex, &whole, &lengths, read_by(true))?;
-        let of_alternatives = shapes::of_alternatives(products, &related, &alternatives);
-        let is_alternative = |d, rep| of_alternatives.contains(&(d, rep));
-        products::number_as(&mut tree, was, &lengths, is_alternative);
+        products::number_as(&mut tree, was, &lengths, |asked| {
+            shapes::of_alternatives(products, &related, &alternatives, asked)
+        });
     }
     if let Some(without) = &without {
         warnings.push(without.warning.clone());
