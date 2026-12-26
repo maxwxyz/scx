@@ -34,8 +34,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::b3::{
-    blend, block, chain, chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, mm,
-    p2, p3, plane_xy, round_ask, shells, union, vol, with_cx,
+    blend, block, chain, close, cut, cylinder, extrude_on, faces, fillet, full_clean, mm, p2, p3,
+    plane_xy, round_ask, shells, union, vol, with_cx,
 };
 
 /// Radii of the walls, distance of their axes, ball in front and behind, and the volume the
@@ -763,11 +763,11 @@ fn without_a_plate_the_rounds_end_flat_at_the_first_rims() {
     }
 }
 
-/// Two solids that touch nowhere are not joined, and a wall that ends on a slanting or a
-/// curved face across the gap, an earlier chamfer or round among them, is refused with that
-/// face.
+/// Two solids that touch nowhere are not joined, and a wall that ends across the gap on a
+/// trough in one boss alone, or on a rounded foot, is refused with that face.
+/// `between_lids.rs` has the ends that slant or curve and are built.
 #[test]
-fn two_solids_and_ends_that_are_not_flat_are_refused() {
+fn two_solids_and_ends_that_do_not_close_the_gap_are_refused() {
     let loose = union(
         &cylinder([0.0; 3], UP, 15.0, 30.0),
         &cylinder([40.0, 0.0, 0.0], UP, 15.0, 30.0),
@@ -779,16 +779,11 @@ fn two_solids_and_ends_that_are_not_flat_are_refused() {
     assert_eq!(e.kind(), ErrorKind::Refused);
 
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
-    let slant = Affine::rotation(p3(0.0, 0.0, 25.0), Vec3::new(1.0, 0.0, 0.0), 0.1).unwrap();
-    let slab = moved(&block([-20.0, -40.0, 25.0], [20.0, 40.0, 60.0]), &slant);
     let dome = cylinder([0.0, -60.0, 0.0], [0.0, 1.0, 0.0], 25.0, 120.0);
     let block_less_dome = cut(&block([-20.0, -40.0, 5.0], [20.0, 40.0, 60.0]), &dome);
-    let (rim, foot) = (p3(0.0, 15.0, 30.0), p3(0.0, 15.0, 0.0));
+    let foot = p3(0.0, 15.0, 0.0);
     for (what, b) in [
-        ("slanting", cut(&b, &slab)),
         ("curved", cut(&b, &block_less_dome)),
-        ("a chamfered rim", chamfer(&b, &[rim], 1.0).unwrap()),
-        ("a rounded rim", fillet(&b, &[rim], 2.0).unwrap()),
         ("a rounded foot", fillet(&b, &[foot], 2.0).unwrap()),
     ] {
         full_clean(&b, what);

@@ -131,6 +131,8 @@ pub(super) struct Level {
     pub(super) end: End,
     /// The surface it lies on, where that is no plane square to the axes.
     pub(super) lid: Option<Lid>,
+    /// The leaning faces the walls end on that the filling's end lies along.
+    pub(super) on: Vec<FaceId>,
     /// The faces that draw in from a rim there, which the filling meets along that rim alone.
     pub(super) drawn_in: Vec<FaceId>,
 }
@@ -324,8 +326,7 @@ impl<'a> Wall<'a> {
                 });
             }
         }
-        out.rims
-            .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
+        out.sort();
         Ok(out)
     }
 
@@ -511,6 +512,12 @@ impl Rim {
 }
 
 impl Read {
+    /// Puts the rims lowest first.
+    fn sort(&mut self) {
+        self.rims
+            .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
+    }
+
     /// The rims, lowest first.
     pub(super) fn rims(&self) -> &[Rim] {
         &self.rims
@@ -626,6 +633,33 @@ pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool>
     Some(up != material(body, face)?.0)
 }
 
+/// `reads` with a rim square to the axes read as the other wall's lid where the face across it
+/// is on that lid: one ball about the first wall's axis that ends both.
+pub(super) fn together(
+    body: &Brep,
+    seat: &Seat,
+    ground: &Ground,
+    [mut a, mut b]: [Read; 2],
+) -> [Read; 2] {
+    let lids = [&b, &a].map(|r| {
+        r.rims
+            .iter()
+            .filter_map(|r| r.lid.clone())
+            .collect::<Vec<_>>()
+    });
+    for (read, lids) in [&mut a, &mut b].into_iter().zip(lids) {
+        for rim in read.rims.iter_mut().filter(|r| r.lid.is_none()) {
+            let on = |l: &&Lid| l.holds(body, rim.across, seat, ground);
+            if let Some(lid) = lids.iter().find(on) {
+                rim.height = lid.height(ground.middle);
+                rim.lid = Some(lid.at((rim.edge, rim.across)));
+            }
+        }
+        read.sort();
+    }
+    [a, b]
+}
+
 /// The heights both walls stand over, and what closes each end.
 pub(super) fn reach(
     body: &Brep,
@@ -668,7 +702,8 @@ pub(super) fn reach(
         return Err(edge.map_or(BetweenError::Apart, |edge| BetweenError::WallCut { edge }));
     }
     let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
-        let (height, lid) = lid::closing(reads, strips, ground, (height, upper), zone)?;
+        let closing = lid::closing(reads, strips, ground, (height, upper), zone)?;
+        let height = closing.height;
         let mut end = End::Cap;
         for r in reads {
             if r.end(body, seat, (height, upper), zone)? == Some(End::Floor) {
@@ -686,7 +721,8 @@ pub(super) fn reach(
             height,
             upper,
             end,
-            lid,
+            lid: closing.lid,
+            on: closing.on,
             drawn_in,
         })
     };

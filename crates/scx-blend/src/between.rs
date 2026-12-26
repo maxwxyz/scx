@@ -418,6 +418,7 @@ fn fill(
     let read_b = wall_b.over(body, &seat, (strip_b, &ground), budget, cx.stop)?;
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
+    let [read_a, read_b] = wall::together(body, &seat, &ground, [read_a, read_b]);
     let reads = [&read_a, &read_b];
     let reach = wall::reach(body, &seat, reads, (&strips, &ground), zone)?;
     let filling = filling(&seat, apart, &balls, (&reach, &ground), budget, cx)?;
@@ -850,6 +851,9 @@ fn placed(
     let zone = body.resolution().zone().mm();
     // whether a face lies at an end of the filling, facing as that end's surface does
     let lies_at = |f: FaceId, level: &Level| {
+        if level.on.contains(&f) {
+            return true;
+        }
         if let Some(lid) = &level.lid {
             return lid.holds(body, f, seat, ground) && lid.faces_up == level.faces_up();
         }

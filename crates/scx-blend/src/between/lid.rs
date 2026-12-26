@@ -417,6 +417,15 @@ impl Lid {
         })
     }
 
+    /// The same lid, from another wall's `edge` on the `face` across it.
+    pub(super) fn at(&self, (edge, face): (EdgeId, FaceId)) -> Self {
+        Self {
+            edge,
+            face,
+            ..self.clone()
+        }
+    }
+
     /// Its height at `p`: within the ground it has one.
     pub(super) fn height(&self, p: Point2) -> f64 {
         self.form.height(p).unwrap_or(f64::NAN)
@@ -589,7 +598,9 @@ pub(super) fn leaves(
             up: up * away > 0.0,
         })
     } else {
-        (out * away > 0.0).then_some(Leaves::In)
+        // tangent to the wall: it draws in where the material is inside the ball or the ring, and
+        // spreads from the wall as a rounded foot does where it is outside
+        (out > 0.0 && away > 0.0).then_some(Leaves::In)
     }
 }
 
@@ -641,8 +652,19 @@ pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], ground: &Ground, zone
     [lower, upper]
 }
 
+/// What closes an end of the filling.
+#[derive(Debug, Clone)]
+pub(super) struct Closing {
+    /// The height at the ground's middle.
+    pub(super) height: f64,
+    /// The surface, `None` for a plane square to the axes.
+    pub(super) lid: Option<Lid>,
+    /// The faces the walls end on that lean and lie along it over the gap, to the resolution.
+    pub(super) on: Vec<FaceId>,
+}
+
 /// What closes the filling's `upper` end or its lower one, about `height` at the ground's
-/// middle (module docs): the height there, and the lid, `None` for a plane square to the axes.
+/// middle (module docs).
 ///
 /// # Errors
 ///
@@ -654,11 +676,15 @@ pub(super) fn closing(
     ground: &Ground,
     (height, upper): (f64, bool),
     zone: f64,
-) -> Result<(f64, Option<Lid>), BetweenError> {
+) -> Result<Closing, BetweenError> {
     let [a, b] = reads.map(|r| ending(r, height, upper, zone));
     let lean = |rims: &[&Rim]| rims.iter().find_map(|r| r.lid.clone());
     let Some(first) = lean(&a).or_else(|| lean(&b)) else {
-        return Ok((height, None));
+        return Ok(Closing {
+            height,
+            lid: None,
+            on: Vec::new(),
+        });
     };
     // each wall's end is one surface, all across its strip
     let one = |rims: &[&Rim], strip: &Strip| -> Result<(f64, Option<Lid>), BetweenError> {
@@ -709,11 +735,24 @@ pub(super) fn closing(
         stands(&form_a, &form_b, arc_b),
         stands(&form_b, &form_a, arc_a),
     );
+    let closing = |(height, lid): (f64, Option<Lid>), on: &[&[&Rim]]| Closing {
+        height,
+        lid,
+        on: on
+            .iter()
+            .flat_map(|rims| rims.iter())
+            .filter_map(|r| r.lid.as_ref())
+            .map(|l| l.face)
+            .collect(),
+    };
     match (a_closes, b_closes) {
         // a square end within the zone of a leaning one stays the plane it is
-        _ if same => Ok(if end_b.1.is_none() { end_b } else { end_a }),
-        (true, false) => Ok(end_a),
-        (false, true) => Ok(end_b),
+        _ if same => Ok(closing(
+            if end_b.1.is_none() { end_b } else { end_a },
+            &[&a, &b],
+        )),
+        (true, false) => Ok(closing(end_a, &[&a])),
+        (false, true) => Ok(closing(end_b, &[&b])),
         _ => Err(first.refused()),
     }
 }

@@ -258,8 +258,8 @@ fn built_by(
     close(vol(out.body()) - vol(b), added, rel, what);
     assert_eq!(shells(out.body()), 1, "{what}");
     assert_eq!(out.made.len(), 2, "{what}");
-    for (m, r) in out.made.iter().zip(g.2) {
-        tangent_to_both(out.body(), m, r, what);
+    for m in &out.made {
+        tangent_to_both(out.body(), m, g.2[m.ask()], what);
     }
     out
 }
@@ -310,4 +310,550 @@ fn tops_on_a_slanting_plane() {
             }
         }
     }
+}
+
+/// From a lean that is no more than rounding up to one that is plain to see, on both tops, on
+/// one beside a square end at its height, and on the far side of a boss alone, where it is
+/// nothing to the gap.
+#[test]
+fn no_lean_is_too_small() {
+    for lean in [1e-10, 1e-9, 1e-8, 1e-7, 2e-7, 4e-7, 1e-6, 1e-5, 1e-3] {
+        let cap = beyond(30.0, [0.0, lean], true);
+        let two = posts(STD, [0.0, 90.0]).map(|p| cut(&p, &cap));
+        let what = format!("both lean {lean}");
+        let out = built(&stood(&two), STD, 30.0 * area(STD), 1e-9, &what);
+        assert!(faces(out.body()) <= 11, "{what}: {}", faces(out.body()));
+        // the square end stands lower or higher by the lean over the boss
+        if lean < 5e-7 {
+            let [one, _] = &two;
+            let b = stood(&[one.clone(), post(40.0, 15.0, [0.0, 30.0], 0.0)]);
+            built(
+                &b,
+                STD,
+                30.0 * area(STD),
+                1e-6,
+                &format!("one leans {lean}"),
+            );
+        }
+    }
+    let far = {
+        let [a, b] = posts(STD, [0.0, 30.0]);
+        stood(&[cut(&a, &beyond(38.0, [1.0, 0.0], true)), b])
+    };
+    built(&far, STD, 30.0 * area(STD), 1e-9, "the far side alone");
+}
+
+/// Each boss cut by a plane of its own: the lower one closes the gap where the other wall goes
+/// on past it all over the gap.
+#[test]
+fn a_slanting_top_beside_a_taller_boss() {
+    for (one, two) in [
+        ((30.0, [0.1, 0.2]), (50.0, [0.0, 0.0])),
+        ((50.0, [0.0, 0.0]), (30.0, [0.1, 0.2])),
+        ((30.0, [0.1, 0.2]), (50.0, [-0.2, 0.3])),
+        ((50.0, [0.2, 0.0]), (30.0, [0.0, 0.0])),
+    ] {
+        for g in [STD, OTHERS[0], OTHERS[1]] {
+            let what = format!("{g:?} {one:?} {two:?}");
+            let [a, b] = posts(g, [0.0, 90.0]);
+            let b = stood(&[
+                cut(&a, &beyond(one.0, one.1, true)),
+                cut(&b, &beyond(two.0, two.1, true)),
+            ]);
+            let low = if one.0 < two.0 { one } else { two };
+            let added = over_section(g, |x, y| low.0 + low.1[0] * x + low.1[1] * y);
+            let out = built(&b, g, added, 1e-9, &what);
+            assert_eq!(faces(out.body()), faces(&b) + 2, "{what}");
+        }
+    }
+}
+
+/// No plate: both ends lean, each its own way, and one end leans and the other is square.
+#[test]
+fn both_ends_lean_without_a_plate() {
+    for (low, high) in [
+        ((0.0, [0.0, 0.2]), (30.0, [0.0, 0.2])),
+        ((0.0, [0.1, -0.2]), (32.0, [-0.1, 0.15])),
+        ((0.0, [0.0, 0.0]), (30.0, [0.05, 0.2])),
+        ((3.0, [0.05, 0.2]), (30.0, [0.0, 0.0])),
+    ] {
+        for g in [STD, OTHERS[0], OTHERS[1]] {
+            let what = format!("{g:?} {low:?} {high:?}");
+            let (under, over) = (beyond(low.0, low.1, false), beyond(high.0, high.1, true));
+            let b = bowed(
+                g,
+                &posts(g, [-40.0, 90.0]).map(|p| cut(&cut(&p, &under), &over)),
+            );
+            let added = over_section(g, |x, y| {
+                high.0 - low.0 + (high.1[0] - low.1[0]) * x + (high.1[1] - low.1[1]) * y
+            });
+            let out = built(&b, g, added, 1e-9, &what);
+            assert_eq!(faces(out.body()), faces(&b) + 2 - 2, "{what}");
+        }
+    }
+}
+
+/// Bosses that lean together, on a plate and cut flat: every end is a plane that slants to
+/// the axes, and the volume is the section's over the height along them.
+#[test]
+fn leaning_bosses() {
+    for g in [STD, OTHERS[0], OTHERS[1]] {
+        for (way, angle) in [
+            ([0.0, 1.0], 10.0_f64),
+            ([1.0, 0.0], 10.0),
+            ([0.6, -0.8], 25.0),
+        ] {
+            let what = format!("{g:?} {way:?} {angle}");
+            let (s, k) = (
+                fmath::sin(angle.to_radians()),
+                fmath::cos(angle.to_radians()),
+            );
+            let axis = [s * way[0], s * way[1], k];
+            let ([r, q], _, _) = g;
+            // the axes keep their distance square to them
+            let z = Vec3::new(axis[0], axis[1], axis[2]);
+            let x = Vec3::new(1.0, 0.0, 0.0);
+            let across = x - z * x.dot(z);
+            let d = g.1 / across.length();
+            let bar = |x: f64, r: f64| {
+                let base = [x - 40.0 * axis[0], -40.0 * axis[1], -40.0 * axis[2]];
+                cylinder(base, axis, r, 120.0)
+            };
+            let over = block([-200.0, -200.0, 0.0], [200.0, 200.0, 30.0]);
+            let bars = [bar(0.0, r), bar(d, q)].map(|b| common(&b, &over));
+            let b = stood(&bars);
+            let sides = [
+                walls(&b, p3(0.0, 0.0, 0.0), r),
+                walls(&b, p3(d, 0.0, 0.0), q),
+            ];
+            let asks: Vec<BetweenAsk> = [(0, 5.0), (1, -5.0)]
+                .map(|(i, y)| BetweenAsk {
+                    sides: sides.clone(),
+                    size: Size::Radius(mm(g.2[i])),
+                    section: Section::Circle,
+                    // off the plane of the axes
+                    near: Some(p3((r + 5.0) * d / g.1, 0.0, 0.0) + z.cross(across) * y),
+                })
+                .into_iter()
+                .collect();
+            let out = built_by(&b, &asks, g, area(g) * 30.0 / k, 1e-9, &what);
+            assert_eq!(faces(out.body()), faces(&b) + 2 - 1, "{what}");
+        }
+    }
+}
+
+/// The seams anywhere: behind the filling, in it, at a contact.
+#[test]
+fn seams_anywhere() {
+    let slope = [0.1, 0.2];
+    let cap = beyond(30.0, slope, true);
+    let added = over_section(STD, |x, y| 30.0 + slope[0] * x + slope[1] * y);
+    let contact = fmath::atan2(15.0, 20.0);
+    for (a, b) in [
+        (0.0, PI),
+        (0.3, PI - 0.3),
+        (contact, PI - contact),
+        (-contact, PI),
+        (2.0, 1.0),
+        (0.0, 0.0),
+    ] {
+        let what = format!("seams at {a} and {b}");
+        let two = [
+            post(0.0, 15.0, [0.0, 90.0], a),
+            post(40.0, 15.0, [0.0, 90.0], b),
+        ];
+        let b = stood(&two.map(|p| cut(&p, &cap)));
+        let out = built(&b, STD, added, 1e-9, &what);
+        assert_eq!(shells(out.body()), 1);
+    }
+}
+
+/// The height of the ball of radius `r` about `at` over `(x, y)`: its upper half or its lower.
+fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
+    move |x, y| {
+        let h = (r * r - (x - at[0]).powi(2) - (y - at[1]).powi(2)).sqrt();
+        at[2] + if upper { h } else { -h }
+    }
+}
+
+/// Both tops on one ball, over a plate: its pole in the filling's top, and its seam across.
+#[test]
+fn tops_on_a_ball() {
+    let dome = [20.0, 0.0, -10.0];
+    for (g, pole) in [
+        (STD, [0.0, 0.0, 1.0]),
+        (STD, [0.0, 1.0, 0.0]),
+        (OTHERS[0], [1.0, 0.0, 0.0]),
+        (OTHERS[1], [0.0, 1.0, 0.0]),
+    ] {
+        let what = format!("{g:?} pole {pole:?}");
+        let b = stood(&posts(g, [0.0, 80.0]).map(|p| common(&p, &ball(dome, 60.0, pole))));
+        let added = over_section(g, on_ball(dome, 60.0, true));
+        let out = built_by(&b, &asks(&b, g), g, added, 1e-8, &what);
+        assert_eq!(faces(out.body()), faces(&b) + 2 - 1, "{what}");
+        if g == STD {
+            assert!((added - 6_222.436).abs() < 2e-3, "{what}: {added}");
+        }
+    }
+}
+
+/// A dish cut into both tops.
+#[test]
+fn tops_on_a_dish() {
+    let dish = [20.0, 4.0, 90.0];
+    for (g, pole) in [
+        (STD, [0.0, 0.0, 1.0]),
+        (OTHERS[0], [1.0, 0.0, 0.0]),
+        (OTHERS[1], [0.0, 1.0, 0.0]),
+    ] {
+        let what = format!("{g:?} pole {pole:?}");
+        let b = stood(&posts(g, [0.0, 80.0]).map(|p| cut(&p, &ball(dish, 60.0, pole))));
+        let added = over_section(g, on_ball(dish, 60.0, false));
+        built_by(&b, &asks(&b, g), g, added, 1e-8, &what);
+    }
+}
+
+/// Posts that one ball ends above and below.
+#[test]
+fn both_ends_on_one_ball() {
+    let mid = [18.0, 1.0, 15.0];
+    for (g, pole) in [(STD, [0.0, 0.0, 1.0]), (OTHERS[1], [0.0, 1.0, 0.0])] {
+        let what = format!("{g:?} pole {pole:?}");
+        let b = bowed(
+            g,
+            &posts(g, [-80.0, 80.0]).map(|p| common(&p, &ball(mid, 60.0, pole))),
+        );
+        let (top, bottom) = (on_ball(mid, 60.0, true), on_ball(mid, 60.0, false));
+        let added = over_section(g, |x, y| top(x, y) - bottom(x, y));
+        built_by(&b, &asks(&b, g), g, added, 1e-8, &what);
+    }
+}
+
+/// The cone of half-angle `half` (radians) from `apex` along `axis`, `length` long.
+fn cone(apex: [f64; 3], axis: [f64; 3], half: f64, length: f64) -> Brep {
+    let z = Vec3::new(axis[0], axis[1], axis[2]);
+    let z = z * (1.0 / z.length());
+    let x = if z.x.abs() < 0.5 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let f = frame(
+        p3(apex[0], apex[1], apex[2]) + z * length,
+        z * -1.0,
+        x - z * x.dot(z),
+    );
+    let radius = length * fmath::tan(half);
+    with_cx(|cx| scx_make::cone(&f, [mm(radius), mm(0.0)], mm(length), cx))
+        .unwrap()
+        .body
+}
+
+/// The height over `(x, y)` where `inside` turns from true to false between `lo` and `hi`.
+fn turning(lo: f64, hi: f64, inside: impl Fn(f64) -> bool) -> f64 {
+    let (mut lo, mut hi) = (lo, hi);
+    for _ in 0..80 {
+        let mid = (lo + hi) / 2.0;
+        if inside(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// Both tops on one cone, its apex over the gap.
+#[test]
+fn tops_on_a_cone() {
+    on_a_cone(STD, [20.0, 0.0, 45.0], [0.0, 0.0, -1.0]);
+}
+
+/// The cone leans, and stands beside the gap.
+#[test]
+fn tops_on_a_leaning_cone() {
+    on_a_cone(OTHERS[1], [60.0, 30.0, 60.0], [0.1, -0.2, -1.0]);
+}
+
+/// The cone stands about the first wall's own axis: its rim is square, and yet the cone is
+/// what both walls end on.
+#[test]
+fn tops_on_a_cone_about_one_axis() {
+    on_a_cone(OTHERS[1], [0.0, 0.0, 45.0], [0.0, 0.0, -1.0]);
+}
+
+fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3]) {
+    let half = 65.0_f64.to_radians();
+    {
+        let what = format!("{g:?} a cone from {apex:?} along {axis:?}");
+        let over = cone(apex, axis, half, 80.0);
+        let b = stood(&posts(g, [0.0, 80.0]).map(|p| common(&p, &over)));
+        let z = Vec3::new(axis[0], axis[1], axis[2]);
+        let within = |x: f64, y: f64, h: f64| {
+            let d = Vec3::new(x - apex[0], y - apex[1], h - apex[2]);
+            d.dot(z) >= d.length() * z.length() * fmath::cos(half)
+        };
+        let top = |x: f64, y: f64| turning(-20.0, 80.0, |h| within(x, y, h));
+        // the height has a corner at the apex: the sum converges slowly there
+        built_by(&b, &asks(&b, g), g, over_section(g, top), 2e-4, &what);
+    }
+}
+
+/// Both tops on a cylinder that lies across them, and in a trough.
+#[test]
+fn tops_on_a_cylinder_across() {
+    for (g, at, axis, up) in [
+        (STD, [20.0, 0.0, -30.0], [1.0, 0.0, 0.0], true),
+        (OTHERS[0], [20.0, 3.0, -30.0], [0.6, 0.8, 0.1], true),
+        (OTHERS[1], [20.0, 3.0, 90.0], [0.0, 1.0, 0.0], false),
+    ] {
+        let what = format!("{g:?} a cylinder through {at:?} along {axis:?}");
+        let base = [0, 1, 2].map(|i| at[i] - 150.0 * axis[i]);
+        let across = cylinder(base, axis, 60.0, 300.0);
+        let b = stood(&posts(g, [0.0, 80.0]).map(|p| {
+            if up {
+                common(&p, &across)
+            } else {
+                cut(&p, &across)
+            }
+        }));
+        let z = Vec3::new(axis[0], axis[1], axis[2]);
+        let height = |x: f64, y: f64| {
+            turning(at[2], if up { 80.0 } else { 0.0 }, |h| {
+                let d = Vec3::new(x - at[0], y - at[1], h - at[2]);
+                d.cross(z).length() <= 60.0 * z.length()
+            })
+        };
+        built_by(&b, &asks(&b, g), g, over_section(g, height), 1e-8, &what);
+    }
+}
+
+/// Posts taller than the ball or the cylinder that ends them: its other half crosses the gap
+/// farther down, and does not cut the filling there.
+#[test]
+fn a_ball_that_crosses_the_gap_again_lower_down() {
+    for (g, r) in [(STD, 40.0), (OTHERS[1], 45.0)] {
+        let what = format!("{g:?} ball {r}");
+        let at = [20.0, 0.0, 60.0];
+        let b = stood(&posts(g, [0.0, 60.0]).map(|p| {
+            // the post up to the ball's middle, and its part inside the ball
+            let more = moved(&p, &Affine::translation(Vec3::new(0.0, 0.0, 50.0)));
+            union(&p, &common(&more, &ball(at, r, [0.0, 1.0, 0.0])))
+        }));
+        built_by(
+            &b,
+            &asks(&b, g),
+            g,
+            over_section(g, on_ball(at, r, true)),
+            1e-8,
+            &what,
+        );
+    }
+}
+
+/// Bosses with their rims rounded or chamfered first: the walls end at the rim, square to the
+/// axes, and so does the filling.
+#[test]
+fn rounded_and_chamfered_rims() {
+    for g in [STD, OTHERS[1]] {
+        let ([r, q], d, _) = g;
+        let tops = [p3(0.0, r, 30.0), p3(d, q, 30.0)];
+        let feet = [p3(0.0, r, 0.0), p3(d, q, 0.0)];
+        let b = stood(&posts(g, [0.0, 30.0]));
+        let free = bowed(g, &posts(g, [0.0, 30.0]));
+        let all = [tops, feet].concat();
+        for (what, b, over) in [
+            ("two rounded rims", fillet(&b, &tops, 2.0), 28.0),
+            ("two chamfered rims", chamfer(&b, &tops, 2.0), 28.0),
+            ("one rounded rim", fillet(&b, &tops[..1], 2.0), 28.0),
+            ("one chamfered rim", chamfer(&b, &tops[1..], 1.5), 28.5),
+            ("four rounded rims", fillet(&free, &all, 2.0), 26.0),
+            ("four chamfered rims", chamfer(&free, &all, 2.0), 26.0),
+        ] {
+            let what = format!("{g:?} {what}");
+            let b = b.unwrap();
+            let out = built(&b, g, over * area(g), 1e-9, &what);
+            assert!(faces(out.body()) >= faces(&b) + 2, "{what}");
+            if g == STD && what.contains("four rounded") {
+                assert!((vol(out.body()) - vol(&b) - 3_249.101_894).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// Two walls that end on surfaces that cross in the gap, on more than one surface, or on one
+/// that spreads from the wall: no one surface closes the gap, and the wall's edge is named
+/// with the face across it.
+#[test]
+fn ends_that_no_one_surface_closes_are_refused() {
+    let tall = || posts(STD, [0.0, 90.0]);
+    let [a, b] = tall();
+    let along = |slope: [f64; 2]| beyond(30.0, slope, true);
+    let crossed = stood(&[cut(&a, &along([0.0, 0.2])), cut(&b, &along([0.0, -0.2]))]);
+    let level = stood(&[cut(&a, &along([0.0, 0.2])), cut(&b, &along([0.0, 0.0]))]);
+    let roof = {
+        let one = beyond(30.0, [0.0, 0.2], true);
+        let two = beyond(30.0, [0.0, -0.2], true);
+        stood(&tall().map(|p| cut(&cut(&p, &one), &two)))
+    };
+    let small = {
+        let low = post(0.0, 15.0, [0.0, 25.0], PI);
+        let top = common(&a, &ball([0.0, 3.0, 25.0], 20.0, [0.0, 0.0, 1.0]));
+        stood(&[union(&low, &top), b])
+    };
+    let foot = fillet(&stood(&posts(STD, [0.0, 30.0])), &[p3(0.0, 15.0, 0.0)], 2.0).unwrap();
+    for (what, b) in [
+        ("two planes that cross", crossed),
+        ("a slanting and a square end", level),
+        ("a roof", roof),
+        ("a ball over one boss alone", small),
+        ("a rounded foot", foot),
+    ] {
+        full_clean(&b, what);
+        let e = refused(&b, &asks(&b, STD), what);
+        let BetweenError::EndNotSquare { edge, face } = e else {
+            panic!("{what}: {e:?}");
+        };
+        let fins = b.edge(edge).unwrap().fins();
+        assert!(fins.map(|f| f.face).any(|f| f == face), "{what}");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
+        let walls = sides(&b, STD).concat();
+        assert!(
+            b.edge(edge)
+                .unwrap()
+                .fins()
+                .any(|f| walls.contains(&f.face)),
+            "{what}: an edge of a wall"
+        );
+    }
+}
+
+/// One boss under a ball and the other taller, and a dish about the first wall's own axis: the
+/// ball is carried on over the gap.
+#[test]
+fn one_ball_carried_on_over_the_gap() {
+    let dome = [15.0, 3.0, -10.0];
+    let [a, b] = posts(STD, [0.0, 80.0]);
+    let body = stood(&[common(&a, &ball(dome, 60.0, [0.0, 1.0, 0.0])), b]);
+    let added = over_section(STD, on_ball(dome, 60.0, true));
+    let out = built_by(&body, &asks(&body, STD), STD, added, 1e-8, "one domed");
+    assert_eq!(faces(out.body()), faces(&body) + 2);
+
+    let dish = [0.0, 0.0, 90.0];
+    let body = stood(&posts(STD, [0.0, 80.0]).map(|p| cut(&p, &ball(dish, 60.0, [0.0, 1.0, 0.0]))));
+    let added = over_section(STD, on_ball(dish, 60.0, false));
+    built_by(
+        &body,
+        &asks(&body, STD),
+        STD,
+        added,
+        1e-8,
+        "a dish about one axis",
+    );
+}
+
+/// Bosses that stand on a round bar lying across under them, and on a ball: the floor is
+/// curved, and the filling stands on it.
+#[test]
+fn a_curved_floor() {
+    let top = posts(STD, [-20.0, 30.0]);
+    let on = |floor: &Brep| union(&union(floor, &top[0]), &top[1]);
+    let bar = on(&cylinder(
+        [-150.0, 0.0, -80.0],
+        [1.0, 0.0, 0.0],
+        80.0,
+        340.0,
+    ));
+    let added = over_section(STD, |_, y| 30.0 + 80.0 - (6400.0 - y * y).sqrt());
+    built_by(&bar, &asks(&bar, STD), STD, added, 1e-8, "on a bar");
+    let centre = [20.0, 2.0, -85.0];
+    let globe = on(&ball(centre, 85.0, [0.0, 1.0, 0.0]));
+    let floor = on_ball(centre, 85.0, true);
+    let added = over_section(STD, |x, y| 30.0 - floor(x, y));
+    built_by(&globe, &asks(&globe, STD), STD, added, 1e-8, "on a ball");
+}
+
+/// Turned to a skew position and moved far off, and with the sides named the other way round,
+/// the same rounds are built.
+#[test]
+fn turned_moved_and_swapped() {
+    let turn = Affine::rotation(p3(3.0, -2.0, 7.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for (g, slope) in [
+        (STD, [0.0, 0.2]),
+        (OTHERS[0], [0.2, -0.1]),
+        (OTHERS[1], [1e-6, 0.0]),
+    ] {
+        let cap = beyond(30.0, slope, true);
+        let start = stood(&posts(g, [0.0, 90.0]).map(|p| cut(&p, &cap)));
+        let added = over_section(g, |x, y| 30.0 + slope[0] * x + slope[1] * y);
+        for far in [0.0, 1e3, 2e4] {
+            let what = format!("{g:?} {slope:?} {far} off");
+            let shift = Affine::translation(Vec3::new(far, -2.0 * far, 1.5 * far));
+            let mut asks = asks(&start, g);
+            for a in &mut asks {
+                a.near = a.near.map(|p| shift.apply(turn.apply(p)));
+            }
+            let b = moved(&moved(&start, &turn), &shift);
+            built_by(&b, &asks, g, added, 1e-7, &what);
+            for a in &mut asks {
+                a.sides.reverse();
+            }
+            built_by(&b, &asks, g, added, 1e-7, &format!("{what}, swapped"));
+        }
+    }
+}
+
+/// An ordinary round goes on along the rim of the joined top, through both walls and both new
+/// rounds, and along the foot. Where the top is as good as square, it takes off the corner's
+/// area along the rim.
+#[test]
+fn a_later_round_runs_along_the_slanting_rim() {
+    let alpha = fmath::atan2(15.0, 20.0);
+    let rim = 4.0 * 15.0 * (PI - alpha) + 2.0 * 10.0 * (PI - 2.0 * alpha);
+    let off = 2.0 * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    let square = (1.0 - PI / 4.0) * 4.0 * (rim - 2.0 * PI * off);
+    for slope in [[0.0, 1e-6], [0.0, 0.2], [0.15, 0.1]] {
+        let cap = beyond(30.0, slope, true);
+        let b = stood(&posts(STD, [0.0, 90.0]).map(|p| cut(&p, &cap)));
+        let out = run(&b, &asks(&b, STD)).unwrap();
+        for (up, foot) in [(1.0, false), (0.0, true)] {
+            let what = format!("{slope:?}, the foot {foot}");
+            // on the round in front, where it comes nearest to the middle
+            let z = up * (30.0 + 20.0 * slope[0] + 5.0 * slope[1]);
+            let edges = chain(out.body(), &[p3(20.0, 5.0, z)]);
+            let later = blend(out.body(), &[round_ask(edges, 2.0)])
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(&later, &what);
+            let change = vol(&later) - vol(out.body());
+            assert_eq!(change > 0.0, foot, "{what}");
+            if !foot {
+                // a corner off the right angle by `d` loses more, by `d^2 / 2` in 0.2146
+                let most = square * if slope[1] < 0.1 { 1.0 + 1e-5 } else { 1.1 };
+                assert!(
+                    (square * (1.0 - 1e-5)..most).contains(&-change),
+                    "{what}: {change} against {square}"
+                );
+            }
+        }
+    }
+}
+
+/// What stands in the gap below a slanting top, and a hole in the floor under it, are refused
+/// as with a square end.
+#[test]
+fn a_slanting_end_hides_nothing_in_the_way() {
+    let cap = beyond(30.0, [0.0, 0.2], true);
+    let b = stood(&posts(STD, [0.0, 90.0]).map(|p| cut(&p, &cap)));
+    let post = union(&b, &cylinder([20.0, 1.0, 0.0], [0.0, 0.0, 1.0], 1.0, 12.0));
+    let e = refused(&post, &asks(&post, STD), "a post");
+    assert!(matches!(e, BetweenError::InTheWay { .. }), "{e:?}");
+    let over = union(&b, &cylinder([20.0, 1.0, 0.0], [0.0, 0.0, 1.0], 1.0, 45.0));
+    let e = refused(&over, &asks(&over, STD), "a post through the top");
+    assert!(matches!(e, BetweenError::InTheWay { .. }), "{e:?}");
+    let hole = cut(
+        &b,
+        &cylinder([20.0, 1.0, -20.0], [0.0, 0.0, 1.0], 2.0, 30.0),
+    );
+    let e = refused(&hole, &asks(&hole, STD), "a hole");
+    assert!(matches!(e, BetweenError::NoFloor { .. }), "{e:?}");
 }

@@ -143,7 +143,9 @@ pub enum BetweenError {
     },
     /// The walls cross or touch, to the body's resolution, and share no edge there.
     WallsCross,
-    /// A wall ends, across the gap, on a face that is not a plane square to its axis.
+    /// A wall ends, across the gap, on a face whose surface does not close the gap: it spreads
+    /// from the wall, covers one wall alone, or crosses in the gap the one the other wall ends
+    /// on.
     EndNotSquare {
         /// The wall's edge there.
         edge: EdgeId,
@@ -315,7 +317,7 @@ impl fmt::Display for BetweenError {
             Self::WallsCross => write!(f, "the two sides cross or touch"),
             Self::EndNotSquare { .. } => write!(
                 f,
-                "a side ends, across the gap, on a face that is not flat and square to it"
+                "a side ends, across the gap, on a face whose surface does not close the gap"
             ),
             Self::SizeKind { .. } => {
                 write!(f, "a round between faces is built at one constant radius")
