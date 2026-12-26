@@ -72,6 +72,7 @@ pub mod passes;
 mod plug;
 mod project_trim;
 mod reach;
+pub mod read_nets;
 mod remove;
 mod replace;
 pub mod ring;

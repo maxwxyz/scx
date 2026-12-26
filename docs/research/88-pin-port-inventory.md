@@ -168373,3 +168373,40 @@ A closed net that records no period has a seam since those rows. Two form twins 
 - The pin builds both; it turns a cylinder's seam out of the band (`turn_seam`) where scx unrolls the net.
 - The pin's swept-cut test at two placements with the seam in the window ("0, 0" and "0, 5") still refuses `PastFace` at 0.25 on the net, as before PF7311.
 - sampled: none. retries: none. slow-downs: beside such a seam, its curve is enclosed up to 41 times against the two ends' planes; not measured.
+## PF8816, PF8753 as built (12-25): a coil's end moved, with walls that run on
+
+- **What was wrong.** Offset Face put a round wire's end outwards nowhere (`NoPoint`; before PF8710 a whole turn
+  went without a word), and refused augers from half a turn on and tapered coils of straight-sided wire at
+  every length. A face's move (`scx_local::move_faces`, Transform Face) refused every coil's end, either way.
+- **A line of the walls runs on** (`replace/runs_on.rs`). An unchanged edge that is a line of its walls' nets, a
+  round wire's seam or a corner edge between two walls, is the continued nets' line: its own curve
+  stops at the old end, and the section of two continued walls through it ends where they do, which the
+  section does not resolve. This is the pin's `extend_trim_edges` (an iso UV trim on the extended surface).
+- **Only an identified line.** Each use's pcurve holds one parameter exactly, at a row of controls the net stores
+  (a clamped end, a knot of full multiplicity; a row between knots is inserted, and its rounding moved one 0.5 mm
+  beside a weight of 2^54 before anything was compared, review 1302J), and runs evenly in the other, so each
+  wall gives its line and the edge's place on it. The second wall's knots are moved onto the first's parameter only
+  where every one lands exactly on a double (`Line::onto`, in expansions), and the old edge has to lie wholly on both,
+  exactly: on the edge's own parameter from 2^35 two walls' different knots rounded to one and 7.6e-5 mm went unseen
+  (review 1299X). The two lines are proved within the tolerance of each other at
+  every parameter both walls reach, over the old edge and both continuations (`deviation::distance_within`, a bound,
+  no stations), and the edge runs on as far as both do. Anything else keeps its curve or is met by the section
+  (review 1291V: a first form read three points and the ends, and an edge that bows between them passed).
+  Every coil of the size tables is such a line.
+- **The margin's bound, span by span** (`scx_surface::extend::shortest_across`). A continuation is sized by
+  its speed half way across a side and asked again by the shortest length across. That length was bounded along
+  one mean direction of the whole row. The rows of a flank turned half round or more head every way, so
+  there was no bound and no second ask: an auger's flank ended 0.69 mm past its end at radius 3, short of a plane 1 mm out.
+  Just under half a turn the bound is next to nothing and asked for a continuation without end. Where it asks for more than the
+  size of the surface made, each knot span now has its own direction; every other row keeps the pin's bound and size. The pin refuses
+  the auger (`LoopGapUncertified`, both ends at one turn, one of the two at 0.6 of a turn).
+- **Nets beside a moved face** (`scx_local::read_nets`, moved there from `scx_offset`). A move now reads the
+  procedural walls beside the faces it moves on their nets and puts the closed forms back after, as Offset
+  Face did. It is one implementation for both; the pin runs `replace_implicit_offsets` first in both. Blends are not read.
+- **Straight, not round.** A wall that is no cylinder runs on along its end tangent, as the pin's: a round wire's end
+  out by 1 adds 3.14159 (one turn: 200.53368 in both), where the helix run on would add 3.14689. A cylinder or a
+  flat helicoid's radial edge at a cylinder runs on round the axis, so squares and augers add the helix's own.
+- **Beyond the pin.** Augers' ends and tapered square wire, above. `transform_face` in the pin moves a square
+  coil's end at 0.25 of a turn and refuses it at 0.6 and 1.
+- **Still refused.** An auger's end out past its inner radius, 3: the plane misses the shaft. And by 2.7 and 2.9, just
+  short of it: the flank run on straight meets the shaft there on a line that starts far inside it, past the continued net.

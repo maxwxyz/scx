@@ -163,6 +163,7 @@ mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
 mod returned;
+mod runs_on;
 mod saddle_end;
 mod socket_corner;
 mod split;
@@ -3634,6 +3635,11 @@ impl Work<'_, '_> {
             {
                 continue;
             }
+            // A line of the continued nets is that line, with no section to meet (row PF8816).
+            if let Some((c, _)) = self.line_on(e)? {
+                curves.insert(e, NewCurve::Seam(c));
+                continue;
+            }
             let [a, b] = self.fins(e)?;
             if a == b {
                 continue;
@@ -5119,6 +5125,10 @@ impl Work<'_, '_> {
             }
             if !changed.contains(&id) {
                 if let EdgeShape::Curve { curve, interval } = &e.geometry().shape {
+                    // A line of the walls' nets runs on with them (row PF8816).
+                    let on = self.line_on(id)?;
+                    let (curve, interval) =
+                        on.as_ref().map_or((curve, interval), |(c, run)| (c, run));
                     // The arc of a curved face that stays: a surface crossing it cuts the face
                     // back along it (PF1430).
                     let kept_curved = fins.iter().any(|f| {

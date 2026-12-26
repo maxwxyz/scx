@@ -1077,6 +1077,43 @@ fn a_margin_is_reached_where_the_rows_narrow_between_stations() {
     assert!(tv.max() - v.max() > 0.1 * (1.0 + 1e-6), "{tv:?}");
 }
 
+/// An auger's flank: a ring between the radii 1 and 5 that climbs a little, `quarters` quarters of
+/// a turn round, its ends about five times as long outside as inside. The first continuation gives the inner radius
+/// a third of the margin. The rows along the turn head every way, so one direction for a
+/// whole row bounds nothing from half a turn on (the pin's), and the ends were not asked again
+/// (row PF8816).
+#[test]
+fn a_flank_turned_round_reaches_the_margin_at_its_inner_radius() {
+    for quarters in [1_i32, 2, 3, 4] {
+        let steps = 4 * quarters;
+        let mut knots = vec![0.0];
+        knots.extend((0..=steps).map(f64::from));
+        knots.push(f64::from(steps));
+        let points = (0..=steps)
+            .flat_map(|i| {
+                let a = f64::from(i) * core::f64::consts::PI / 8.0;
+                [1.0, 5.0].map(|r| [r * fmath::cos(a), r * fmath::sin(a), 0.1 * a])
+            })
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(steps as usize + 1, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        let fb = boxed(0.0, 0.0, f64::from(steps), 1.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (x, to, _) = scx_surface::extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
+        for (near, far) in [(0.0, to.x_min()), (f64::from(steps), to.x_max())] {
+            let at = |u: f64| x.point(Point2::new(u, 0.0));
+            let across = at(near).distance(at(far));
+            assert!(across >= 0.5 * (1.0 - 1e-9), "{quarters} {far}: {across}");
+        }
+    }
+}
+
 /// The round of radius `r` between `z = 0` and `y = 0` on the straight spine through
 /// `(0, r, r)` along x, as a blend face over spine run `[a, z]`: a quarter cylinder.
 fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
