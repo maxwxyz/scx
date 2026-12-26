@@ -27,6 +27,16 @@
 //! refusals name a radius only where the gap was filled with it, in this body and against the
 //! other ball as asked ([`fill`]).
 //!
+//! **Walls that touch.** At `D = R1 + R2` the walls meet in a line, and the rounds are what they
+//! are beside it: the same section, whose two halves now meet in a point. Beside the line the
+//! space between the walls narrows to nothing at no angle, and what edges a union left there is
+//! chance: one that four faces share, two a hair either side of the line, or none. So the
+//! filling leaves each wall before the line and runs straight through the material behind it
+//! ([`wall::through_touch`]). The line and its edges lie inside the filling and go, two solids
+//! that met only there become one, and what is added is still the section alone. Walls within
+//! [`LEAST_ZONES`] of touching, apart or crossing, are filled this way, so nothing jumps at the
+//! line. Walls that cross by more share an edge, which [`blend`](crate::blend) rounds.
+//!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own flat ends,
 //! whose plane it carries on. Each end must be a plane square to the axes.
@@ -179,7 +189,7 @@ struct Gap {
 /// A [`BetweenError`], `body` as it was:
 ///
 /// - refused, for the caller to change the ask: a face or size that is none, sides that share
-///   an edge, one round alone, a ball that does not reach or rolls through (naming a radius
+///   an edge they do not merely touch in, one round alone, a ball that does not reach or rolls through (naming a radius
 ///   that fills the gap, where one was found), walls no ball touches or that stand over no
 ///   common height, another face in the way, no floor under the filling;
 /// - unsupported: a side that is no straight boss wall, axes that lean, an end that is not a
@@ -470,23 +480,16 @@ fn fill_as_asked(
     }
     let (seat, apart) = seat?;
     let asked = rounds_asked(&seat, gap, asks, zone)?;
-    let balls = balls(&Pair { radii, apart }, asked, asks, zone)?;
+    let pair = Pair { radii, apart };
+    let balls = balls(&pair, asked, asks, zone)?;
     let mut strips = strips(radii, apart, &balls);
     if touch {
-        for strip in &mut strips {
-            strip.run_through(LEAST_ZONES * zone).ok_or_else(|| {
-                let size = Length::from_mm(balls[0].radius.min(balls[1].radius));
-                BetweenError::Size { size }
-            })?;
-        }
-        if let Some(edge) = wall::beyond_touch(body, &shared, &seat, &strips, zone) {
-            return Err(BetweenError::SharedEdge { edge });
-        }
+        strips = wall::through_touch(body, &seat, strips, (pair.gap(), &shared), zone)?;
     }
     let [strip_a, strip_b] = strips;
     let before = budget.used();
-    let read_a = wall_a.over(body, &seat, &strip_a, &shared, budget, cx.stop)?;
-    let read_b = wall_b.over(body, &seat, &strip_b, &shared, budget, cx.stop)?;
+    let read_a = wall_a.over(body, &seat, &strip_a, budget, cx.stop)?;
+    let read_b = wall_b.over(body, &seat, &strip_b, budget, cx.stop)?;
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
     let reach = wall::reach(body, &seat, [&read_a, &read_b], zone)?;
@@ -525,7 +528,8 @@ fn fill_as_asked(
     })
 }
 
-/// The part of each wall between its contacts with the balls in front and behind.
+/// The part of each wall between its contacts with the balls in front and behind, for walls
+/// that stand apart.
 fn strips([a, b]: [f64; 2], apart: f64, balls: &[Ball; 2]) -> [Strip; 2] {
     let [[front_a, front_b], [behind_a, behind_b]] = balls.map(|ball| ball.feet);
     [
@@ -774,10 +778,7 @@ fn placed(
         .chain(faces.merged.iter().flat_map(|m| m.absorbed.iter().copied()))
         .chain(faces.merged.iter().map(|m| m.survivor))
         .chain(faces.coincident.iter().map(|c| c.onto))
-        .filter(|&f| {
-            body.face(f)
-                .is_some_and(|was| is_touched(was, after, &faces.kept(f), &filling_faces))
-        })
+        .filter(|&f| body.face(f).is_some() && is_touched(f, after, changes, &filling_faces))
         .collect();
     let zone = body.resolution().zone().mm();
     // whether a flat face lies at an end of the filling, facing as that end's plane does
@@ -822,21 +823,23 @@ fn placed(
     }
 }
 
-/// Whether the filling reached the face `was` of the body asked, which `kept` are of `after`:
-/// it swallowed the face, lies flush with it, or cut it along a new edge. A face the union
-/// changed otherwise is one it only tidied: a wall that is no longer a whole ring loses its
-/// seam, and the edges on either side of the seam become one.
-fn is_touched(
-    was: scx_brep::Face<'_>,
-    after: &Brep,
-    kept: &[FaceId],
-    filling: &BTreeSet<FaceId>,
-) -> bool {
-    let had: BTreeSet<EdgeId> = was.uses().map(|u| u.edge().id()).collect();
+/// Whether the filling reached the face `was` of the body asked, by the union's `changes` to
+/// `after`: it swallowed the face, lies flush with it, or cut it along a new edge. A face the
+/// union changed otherwise is one it only tidied: a wall that is no longer a whole ring loses
+/// its seam, and the edges on either side of the seam become one; and where one solid is made
+/// of two, their faces and edges are made anew, each naming the one it was.
+fn is_touched(was: FaceId, after: &Brep, changes: &Changes, filling: &BTreeSet<FaceId>) -> bool {
+    let kept = changes.faces.kept(was);
+    // an edge that is no piece of one the body had
+    let new = |e: &scx_brep::Edge<'_>| {
+        let part = |o: &Origin| matches!(o, Origin::Edge(_));
+        let origins = changes.edges.origins(e.id());
+        origins.is_some_and(|os| !os.iter().any(part))
+    };
     let cut = |f: scx_brep::Face<'_>| {
         f.uses()
             .map(scx_brep::Use::edge)
-            .any(|e| !had.contains(&e.id()) && e.fins().any(|x| filling.contains(&x.face)))
+            .any(|e| new(&e) && e.fins().any(|x| filling.contains(&x.face)))
     };
     kept.is_empty()
         || kept
