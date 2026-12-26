@@ -15,8 +15,13 @@
 //!
 //! Each is asked of points of that underside, never of an area summed over the body: what grows or
 //! shrinks elsewhere neither blames the rim nor hides its gap. The points are on the underside's edges,
-//! and a hair inside them where the edge itself was on the boundary before (the boss's foot). The
+//! and a hair inside them where the edge itself was on the boundary before (the boss's foot): only a
+//! point shown to lie on the trimmed underside speaks, as the hair may be more than its width. The
 //! rim whose blend the underside runs into at such an edge is named before one that has it in reach only.
+//!
+//! **Limit.** A gap named is there; one not found is no proof that there is none. Four places of each
+//! edge are asked, so a gap that shows between them only is not seen, nor one narrower than the hair's
+//! least, nor a point whose place on the underside or in the body as given is not told.
 //!
 //! perf: one unit for each face the blend made; where a picked circle stands beside a plane, one more
 //! for each other face it changed, with a net's read as [`read_as`] does. A rim's reach is read
@@ -26,20 +31,24 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::op::{Cx, Proofs};
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Origin, Use};
+use scx_brep::{
+    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Origin, Use, UvSide,
+};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Plane, Surface, SurfaceError};
 
 use crate::flat::read_as;
 use crate::keep_features::KeepError;
 use crate::plan::{Bend, Character};
 use crate::{BlendAsk, BlendOptions, Blended, InsertError, WallFoot};
 
-/// How far inside an underside's edge a point is asked, in the body's resolutions.
-const INSIDE: f64 = 16.0;
+/// How far inside an underside's edge a point is asked, in the body's resolutions: the first of these
+/// that is still on the underside.
+const INSIDE: [f64; 3] = [16.0, 8.0, 4.0];
 
 /// A plane by a point of it and its unit normal out of the material.
 type Side = (Point3, Vec3);
@@ -152,7 +161,7 @@ fn gap(
                     if e.fins().any(|x| rim.faces.contains(&x.face)) != runs_into {
                         continue;
                     }
-                    if exposed(rim, u, zone, &mut solid, budget)?
+                    if exposed(rim, u, zone, &mut solid, budget, stop)?
                         && convex(body, rim, budget, stop)?
                     {
                         return Ok(Some((
@@ -271,6 +280,7 @@ fn exposed(
     zone: f64,
     solid: &mut impl FnMut(Point3, &mut Budget) -> Result<bool, InsertError>,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, InsertError> {
     let within = |p: Point3| {
         let at = rim.off(p);
@@ -287,17 +297,48 @@ fn exposed(
             along
         };
         let into = (-rim.on.1).cross(along);
-        let mut asked = vec![p];
-        if into.length() > 0.0 {
-            asked.push(p + into * (INSIDE * zone / into.length()));
+        if within(p) && solid(p, budget)? {
+            return Ok(true);
         }
-        for q in asked {
+        if into.length().is_nan() || into.length() <= 0.0 {
+            continue;
+        }
+        for hair in INSIDE {
+            let q = p + into * (hair * zone / into.length());
+            if !on_face(u.face(), q, zone, budget, stop)? {
+                continue;
+            }
             if within(q) && solid(q, budget)? {
                 return Ok(true);
             }
+            break;
         }
     }
     Ok(false)
+}
+
+/// Whether the point `p` of the plane of `face`, a plane or a net read as one, is shown to lie on the face
+/// inside its loops. `false` too where that is not told.
+fn on_face(
+    face: Face<'_>,
+    p: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    budget.charge(1).map_err(InsertError::Exhausted)?;
+    let uv = if let Surface::Plane(plane) = face.surface() {
+        let (o, f) = (p - plane.frame().origin(), plane.frame());
+        Point2::new(o.dot(*f.x()), o.dot(*f.y()))
+    } else {
+        match face.surface().invert(p, None, None, budget, stop) {
+            Ok(i) if i.foot().distance <= zone => i.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    };
+    Ok(face.contains_uv(uv) == Some(UvSide::Inside))
 }
 
 /// Four points inside the edge `e`, each with the direction its curve runs there.

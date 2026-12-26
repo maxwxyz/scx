@@ -369,6 +369,53 @@ fn the_rim_with_the_gap_is_named_of_two_on_one_plane() {
     }
 }
 
+/// An underside left wholly off the bar beside its rim, a few resolutions wide, is no gap: an arm standing
+/// on the bar's end reaches a hair past the rim, and its low lip is chamfered with the rim. Both
+/// chamfers clear each other: the body is what the lip's takes of the arm and the rim's of the bar,
+/// but for the arc the arm stands over.
+#[test]
+fn a_hair_of_an_arm_left_off_the_bar_is_no_gap() {
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let mut wrong = Vec::new();
+    for past in [0.000_08, 0.000_32] {
+        for half in [0.02, 0.04, 0.1, 0.4] {
+            let x = 12.0 + past + 0.01;
+            let arm = block([0.0, -half, 24.0], [x, 2.0 * half, 3.0]);
+            let b = union(&bar, &arm);
+            for size in [0.1, 2.0] {
+                let rim_takes = integral(12.0 - size, 12.0, |rho| {
+                    let open = 2.0 * PI - 2.0 * fmath::asin(half / rho);
+                    rho * (rho - 12.0 + size) * open
+                });
+                let want = vol(&b) - half * 1e-4 - rim_takes;
+                if (past, half) == (0.000_08, 0.02) {
+                    let known = if size < 1.0 {
+                        10_858.409_674
+                    } else {
+                        10_716.446_552
+                    };
+                    assert!((want - known).abs() < 1e-5, "{want}");
+                }
+                let picks = [
+                    (edge_at(&b, [-12.0, 0.0, 24.0]), size),
+                    (edge_at(&b, [x, 0.0, 24.0]), 0.01),
+                ];
+                for (order, picks) in [picks, [picks[1], picks[0]]].iter().enumerate() {
+                    match chamfered(&b, picks, true) {
+                        Ok(o) if (vol(&o) - want).abs() < 1e-5 => {}
+                        Ok(o) => wrong.push(format!(
+                            "{past}, {half}, {size}, {order}: {}, not {want}",
+                            vol(&o)
+                        )),
+                        Err(e) => wrong.push(format!("{past}, {half}, {size}, {order}: {e:.200}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The refusal of the gap at `rim`, with the end it is on and the wall of the boss over it, or the body
 /// with the overhang filled, of the volume `want`.
 fn named_or_filled(
