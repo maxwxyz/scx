@@ -538,10 +538,13 @@ impl Curve {
     /// This gives the nearest point for lines, circles and ellipses. On an open
     /// conic an end gives only an upper bound (row `PF1492`).
     ///
-    /// Nearest is to rounding, and the parameter is rounded too: the point and the distance
-    /// are the curve's at the `f64` returned. An arc `2^k` turns out has steps of about
-    /// `2^(k - 50)` radians, so its foot can be off by half a step along the curve, and the
-    /// distance is that of the point there, not the least over the real numbers between.
+    /// Nearest is to rounding, and the parameter is rounded too. At an ellipse's second minimum and
+    /// at an end the point and the distance are the curve's at the `f64` returned: an arc `2^k`
+    /// turns out has steps of about `2^(k - 50)` radians, so its foot can be off by half a step along
+    /// the curve, and the distance is that of the point there, not the least over the real numbers
+    /// between. An inside foot is the inversion's own, passed on as it is: far out on a periodic
+    /// curve its parameter may have been wrapped into `domain` after its distance was taken, so
+    /// the point at the parameter can lie farther than the distance says.
     ///
     /// The extra ellipse projection has a fixed iteration bound. This
     /// unmetered entry point neither charges work nor polls a stop flag.
