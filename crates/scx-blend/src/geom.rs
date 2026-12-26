@@ -5747,11 +5747,15 @@ fn spans_on(
             return wide;
         };
         let most = crate::trace::EXTENSION * along.length();
+        // no farther round an arc than leaves the net's two ends apart (row PF8856)
+        let [low, high] = run
+            .room()
+            .map_or([f64::NEG_INFINITY, f64::INFINITY], |r| r.caps);
         let over = if end == 0 {
-            let to = first.t()[0].max(along.min() - most);
+            let to = first.t()[0].max(along.min() - most).max(low);
             Extent1d::new(to.min(wide.min()), wide.max())
         } else {
-            let to = last.t()[1].min(along.max() + most);
+            let to = last.t()[1].min(along.max() + most).min(high);
             Extent1d::new(wide.min(), to.max(wide.max()))
         };
         return over.unwrap_or(wide);

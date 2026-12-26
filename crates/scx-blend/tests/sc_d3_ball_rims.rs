@@ -496,7 +496,10 @@ impl Hole {
     }
 }
 
-/// Rows `PF8422` and `PF8469`: a 40 x 30 x 10 plate with a hole of radius 5 in its top, 5.5 or 6 from
+/// A ball lying on its side, its poles in the plate's top.
+const FLAT: [f64; 3] = [1.0, 0.0, 0.0];
+
+/// Rows `PF8422`, `PF8469` and `PF8857`: a 40 x 30 x 10 plate with a hole of radius 5 in its top, 5.5 or 6 from
 /// its side, the whole rim chamfered or rounded 2, so past the side. It takes off the closed form
 /// whatever is a net: the plate's planes with the wall kept, the wall alone, or both. A ball leaning in
 /// an upright plate stays a sphere in the twin of the whole part. The
@@ -509,6 +512,7 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
         (Hole::Ball([0.3, -0.4, 0.86]), 6.0),
         (Hole::Ball([-0.5, 0.2, 0.7]), 5.5),
         (Hole::Ball([0.0, 0.0, 1.0]), 6.0),
+        (Hole::Ball(FLAT), 5.5),
         (Hole::Bore, 6.0),
         (Hole::Bore, 5.5),
         (Hole::Cone, 5.5),
@@ -526,14 +530,14 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
             .collect();
         let kept = scx_bodyq::nurbs_twin(&plain, &wall).unwrap().body;
         let mut forms = vec![("planes", kept)];
-        // a cone that is a net is not put on its cone
-        if hole != Hole::Cone {
-            let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
-            let leans = matches!(hole, Hole::Ball([x, ..]) if x != 0.0);
-            assert_eq!(!all.kept.is_empty(), leans, "{hole:?}: {:?}", all.kept);
-            forms.push(("all", all.body));
-        }
-        if hole == Hole::Bore {
+        let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
+        let leans = matches!(hole, Hole::Ball([x, ..]) if x != 0.0) && hole != Hole::Ball(FLAT);
+        assert_eq!(!all.kept.is_empty(), leans, "{hole:?}: {:?}", all.kept);
+        forms.push(("all", all.body));
+        // rows PF8469 and PF8857: the bore's wall, the cone's, and a ball's net with its poles on
+        // the rim, whose rounded pole was read as bending by a radius of nothing
+        // (`trace_offset_collapses`)
+        if matches!(hole, Hole::Bore | Hole::Cone) || hole == Hole::Ball(FLAT) {
             let one = scx_bodyq::nurbs_twin_of(&plain, &wall).unwrap();
             forms.push(("wall", one.body));
         }

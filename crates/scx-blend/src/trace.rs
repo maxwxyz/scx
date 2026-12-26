@@ -92,6 +92,14 @@ const CELL_DEPTH: u32 = 3;
 /// row PF4301): its quarters and its end.
 const EXIT_SAMPLES: u32 = 4;
 
+/// The share of an open arc's own part of the turn it leaves ([`crate::runout::open_turn_past`]) a net
+/// may run on over past an end (row `PF8856`). Over all of it, at both ends, the net's two end
+/// sections are one, on a surface that is not closed (the health check's `SidesOverlap`: a bore's
+/// rim open at a plate's side); past that it lies over itself. So an eighth stays open. The net
+/// spans its rails and their cuts by the end faces whatever this is: it bounds only what is added
+/// past them.
+const SHORT_OF_A_TURN: f64 = 0.875;
+
 /// The closing piece toward a vanishing end ([`Tracer::closing`]).
 enum Closing {
     /// Certified, with the end's spine parameter.
@@ -7429,6 +7437,14 @@ fn run<R: Reach>(
             0.5 * gap
         }
     });
+    let links = whole.map_or_else(
+        || vec![EdgePieces::from(*e)],
+        |w| {
+            let links = w.chain.links().iter();
+            links.map(|link| link.pieces().clone()).collect()
+        },
+    );
+    let apart = crate::runout::open_turn_past(body, e, &links);
     let within_turn = |by: f64| turn.map_or(by, |turn| by.min(turn));
     let limit =
         |join: Option<VertexId>, across: bool, t: f64, dir: f64, [crossing, side]: [f64; 2]| {
@@ -7469,7 +7485,9 @@ fn run<R: Reach>(
             let closing = if dir < 0.0 { closing_low } else { closing_high };
             let by =
                 closing.unwrap_or_else(|| within_turn(room_bound / speed(t)).max((lim - t).abs()));
-            t + dir * by
+            // the trace's own reach round a small arc is more than the turn it leaves: a net
+            // over that lies on itself (row PF8856)
+            t + dir * apart.map_or(by, |open| by.min(SHORT_OF_A_TURN * open))
         }
     };
     let mut caps = [

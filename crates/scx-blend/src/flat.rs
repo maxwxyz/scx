@@ -786,7 +786,10 @@ fn named(
     }
 }
 
-/// A cylinder or sphere a face is put on, and the repair of its net where it was taken for one.
+/// The kinds a wall is put on beside a rim that stays on its faces ([`Flats::wall`]).
+const UP_TO_CYLINDER: RecognizeKinds = RecognizeKinds::UpToCylinder;
+
+/// A cylinder, sphere or cone a face is put on, and the repair of its net where it was taken for one.
 type Wall = (Surface, Option<Repair>);
 
 /// What a face's surface is proved to be over a region ([`flatness_reaching`]).
@@ -1168,7 +1171,8 @@ impl Flats {
         Ok(surfaces(with))
     }
 
-    /// The cylinder or sphere the NURBS face `face` is put on (row `PF7233`): proved within the
+    /// The surface of `kinds` the NURBS face `face` is put on, a cylinder, a sphere or a cone (rows
+    /// `PF7233` and `PF8857`): proved within the
     /// approximation tolerance of one over the whole face ([`cover`]; [`scx_surface::recognize`]'s
     /// certificate, its side proved all over as [`sided`] asks, or a sphere's with the net's rounded
     /// poles made points: [`repaired`]), its frame turned to the face's own seam and pole
@@ -1181,6 +1185,7 @@ impl Flats {
     fn wall(
         body: &Brep,
         face: FaceId,
+        kinds: RecognizeKinds,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<Wall>, InsertError> {
@@ -1196,11 +1201,13 @@ impl Flats {
         let (Some(over), Some(acc)) = (cover(f), Accuracy::new(res)) else {
             return Ok(None);
         };
-        let kinds = RecognizeKinds::UpToCylinder;
         let Some(r) = named(f.surface(), &over, acc, kinds, budget, cx.stop)? else {
             return Ok(None);
         };
-        if !matches!(r.surface, Surface::Cylinder(_) | Surface::Sphere(_)) {
+        if !matches!(
+            r.surface,
+            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_)
+        ) {
             return Ok(None);
         }
         // a sphere whose only debt is a rounded pole is taken for the net repaired, never as proved
@@ -1376,7 +1383,7 @@ fn exact_on_its_faces(r: &Recorded) -> bool {
         }
 }
 
-/// The cylinder or sphere `s`, the same points, its frame turned so its seam is the seam edge
+/// The cylinder, sphere or cone `s`, the same points, its frame turned so its seam is the seam edge
 /// `face` has (used by it twice) and, on a sphere, its axis runs through the pole the face has
 /// (its collapsed edge): a net's recognized frame starts anywhere round its axis, and a face
 /// put on it would cross that seam away from its own edge. As it is where the face has none.
@@ -1385,6 +1392,7 @@ fn turned_to(body: &Brep, face: FaceId, s: &Surface) -> Option<Surface> {
     let (frame, radius) = match s {
         Surface::Cylinder(c) => (c.frame(), c.radius()),
         Surface::Sphere(b) => (b.frame(), b.radius()),
+        Surface::Cone(c) => (c.frame(), c.radius()),
         _ => return None,
     };
     let origin = frame.origin();
@@ -1428,6 +1436,9 @@ fn turned_to(body: &Brep, face: FaceId, s: &Surface) -> Option<Surface> {
         Surface::Sphere(b) => scx_surface::Sphere::new(turned, radius, b.sense())
             .ok()
             .map(Surface::Sphere),
+        Surface::Cone(c) => scx_surface::Cone::new(turned, radius, c.half_angle(), c.sense())
+            .ok()
+            .map(Surface::Cone),
         _ => None,
     }
 }
@@ -1515,7 +1526,7 @@ pub(crate) fn ends_on_openings(
         let (&[wall], 2) = (across.as_slice(), own.len()) else {
             continue;
         };
-        let Some((s, None)) = Flats::wall(body, wall, budget, cx)? else {
+        let Some((s, None)) = Flats::wall(body, wall, UP_TO_CYLINDER, budget, cx)? else {
             continue;
         };
         if !part_outside(body, wall, &s, v) {
@@ -1584,7 +1595,7 @@ impl OnOpening {
             }
             return Ok(stays);
         }
-        match Flats::wall(body, face, budget, cx)? {
+        match Flats::wall(body, face, UP_TO_CYLINDER, budget, cx)? {
             Some((s @ Surface::Cylinder(_), None)) => {
                 self.0.insert(face, s);
                 Ok(true)
@@ -1742,7 +1753,7 @@ pub(crate) fn corner_flats<R>(
         if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
-                && let Some(s) = Flats::wall(body, shared, budget, cx)?
+                && let Some(s) = Flats::wall(body, shared, UP_TO_CYLINDER, budget, cx)?
             {
                 walls.insert(shared, s);
                 edges.extend(corner.blended());
@@ -1807,7 +1818,7 @@ pub(crate) fn corner_flats<R>(
         budget.charge(1)?;
         match body.face(face).map(Face::surface) {
             Some(Surface::Nurbs(_)) => {
-                if let Some(s) = Flats::wall(body, face, budget, cx)? {
+                if let Some(s) = Flats::wall(body, face, RecognizeKinds::UpToCone, budget, cx)? {
                     curved = true;
                     on_rim.insert(face, s);
                 } else if flats.plane(body, face, 0, budget, cx)?.is_none() {
@@ -1832,7 +1843,7 @@ pub(crate) fn corner_flats<R>(
         for face in faces_at_ends(body, &edges) {
             if !with.contains_key(&face)
                 && !walls.contains_key(&face)
-                && let Some(s) = Flats::wall(body, face, budget, cx)?
+                && let Some(s) = Flats::wall(body, face, UP_TO_CYLINDER, budget, cx)?
             {
                 walls.insert(face, s);
             }
@@ -2244,7 +2255,7 @@ fn on_its_faces(e: Edge<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> boo
 }
 
 /// Whether the line, circle or ellipse `curve`, over `over`, is proved within `tol` of the plane,
-/// a line or circle of the cylinder, or a circle of the sphere `s`, all along (row `PF7233`): the upper end of the certified
+/// a line or circle of the cylinder or cone, or a circle of the sphere `s`, all along (row `PF7233`): the upper end of the certified
 /// gap ([`curve_surface_gap`]) is. A distance read in plain floating point can cancel to zero
 /// beside a far axis (row PF8011, t2 1263B). `false` for any other pair, and where the gap is
 /// not settled within `tol`, the budget's end and a stop included.
@@ -2263,8 +2274,10 @@ fn stays_on(
         (
             Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_),
             Surface::Plane(_)
-        ) | (Curve::Line(_) | Curve::Circle(_), Surface::Cylinder(_))
-            | (Curve::Circle(_), Surface::Sphere(_))
+        ) | (
+            Curve::Line(_) | Curve::Circle(_),
+            Surface::Cylinder(_) | Surface::Cone(_)
+        ) | (Curve::Circle(_), Surface::Sphere(_))
     );
     reads
         && match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {
