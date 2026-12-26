@@ -189,10 +189,7 @@ impl<'a> Graph<'a> {
         let mut loose: Vec<u32> = Vec::new();
         let mut open: Vec<Step> = Vec::new();
         for start in (0..).take(self.records.len()) {
-            let reported = self.reported.contains_key(&start);
-            let known = matches!(state.get(start as usize), Some(State::Unmet));
-            let holds = || !self.taken.contains(&start) && self.anchor(self.id(start)).is_none();
-            if !known || !(reported || holds()) {
+            if !matches!(state.get(start as usize), Some(State::Unmet)) || !self.can_start(start) {
                 continue;
             }
             let mut next = Some(start);
@@ -202,23 +199,12 @@ impl<'a> Graph<'a> {
                         *s = State::Loose(met);
                     }
                     loose.push(at);
-                    let to = self.holds(at).filter_map(|to| match to {
-                        To::Record(at) => Some(at),
-                        _ => None,
-                    });
-                    let to: Vec<u32> = to.collect();
-                    open.push(Step {
-                        at,
-                        met,
-                        low: met,
-                        reaches: self.reported.contains_key(&at),
-                        to: to.into_iter(),
-                    });
+                    open.push(self.step(at, met));
                     met += 1;
                 }
                 let Some(step) = open.last_mut() else { break };
-                match step.to.next() {
-                    Some(to) => match state.get(to as usize) {
+                if let Some(to) = step.to.next() {
+                    match state.get(to as usize) {
                         Some(State::Unmet) => next = Some(to),
                         Some(State::Loose(other)) => step.low = step.low.min(*other),
                         Some(State::In(part)) => {
@@ -228,39 +214,61 @@ impl<'a> Graph<'a> {
                             }
                         }
                         None => {}
-                    },
-                    None => {
-                        let (at, low, reaches) = (step.at, step.low, step.reaches);
-                        let closed = low == step.met;
-                        open.pop();
-                        if closed {
-                            let part = u32::try_from(parts.len()).unwrap_or(u32::MAX);
-                            let from = loose.iter().rposition(|l| *l == at).unwrap_or(0);
-                            let mut first = (true, at);
-                            for member in loose.drain(from..) {
-                                if let Some(s) = state.get_mut(member as usize) {
-                                    *s = State::In(part);
-                                }
-                                let counted = self.reported.get(&member).is_some_and(|r| r.counted);
-                                first = first.min((!counted, member));
-                            }
-                            parts.push(Component {
-                                first: first.1,
-                                held: !open.is_empty(),
-                                reaches,
-                            });
+                    }
+                    continue;
+                }
+                let (at, low, reaches) = (step.at, step.low, step.reaches);
+                let closed = low == step.met;
+                open.pop();
+                if closed {
+                    let part = u32::try_from(parts.len()).unwrap_or(u32::MAX);
+                    let from = loose.iter().rposition(|l| *l == at).unwrap_or(0);
+                    let mut first = (true, at);
+                    for member in loose.drain(from..) {
+                        if let Some(s) = state.get_mut(member as usize) {
+                            *s = State::In(part);
                         }
-                        if let Some(up) = open.last_mut() {
-                            up.reaches |= reaches;
-                            if !closed {
-                                up.low = up.low.min(low);
-                            }
-                        }
+                        let counted = self.reported.get(&member).is_some_and(|r| r.counted);
+                        first = first.min((!counted, member));
+                    }
+                    parts.push(Component {
+                        first: first.1,
+                        held: !open.is_empty(),
+                        reaches,
+                    });
+                }
+                if let Some(up) = open.last_mut() {
+                    up.reaches |= reaches;
+                    if !closed {
+                        up.low = up.low.min(low);
                     }
                 }
             }
         }
         (parts, state)
+    }
+
+    /// Whether a net can start at the record `at`: at an unused one, and at any that is no anchor
+    /// and that the import did not take for another reader.
+    fn can_start(&self, at: u32) -> bool {
+        let taken = || self.taken.contains(&at) || self.anchor(self.id(at)).is_some();
+        self.reported.contains_key(&at) || !taken()
+    }
+
+    /// The start of [`Self::components`]' way through the record `at`.
+    fn step(&self, at: u32, met: u32) -> Step {
+        let to = self.holds(at).filter_map(|to| match to {
+            To::Record(at) => Some(at),
+            _ => None,
+        });
+        let to: Vec<u32> = to.collect();
+        Step {
+            at,
+            met,
+            low: met,
+            reaches: self.reported.contains_key(&at),
+            to: to.into_iter(),
+        }
     }
 
     /// The net of the record `root`, where `room` has room for it.
