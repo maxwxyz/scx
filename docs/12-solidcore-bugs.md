@@ -8704,3 +8704,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+
+### `offset-round-beside-a-relief-at-the-bend-s-end`
+
+**Candidate: a bent sheet's face moved until its round comes past a relief leaves the flat beside the relief sharp.**
+
+- Input: a sheet 60 x 50 x 30, 3 thick, bent square with the radii 3 and 6 (flat z 0..3, wall x 57..60); a relief x 53..70, y -1..4 cut through, the bend's end taken whole; the wall's outer face (60, 25, 25) moved in by 2.4.
+- Truth, the part as modelled (moved first, cut after): 9063.157090. The outside round then starts at x 51.6, before the relief's wall at 53, and the flat's tip beside the relief is rounded with the rest.
+- solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
+- scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
+- Row: none yet. Evidence: the size table of PF9490 (docs/research/88).

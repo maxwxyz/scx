@@ -411,6 +411,14 @@ pub enum BlendWhy {
         /// The rail.
         edge: EdgeId,
     },
+    /// The round is cut along its length by the wall `by` of a relief or a slot, and beside the
+    /// moved face it cannot be made again against it: the blend is refused there, or the cut would
+    /// no longer cut the round as it does (row `PF9490`). With the cut taken off, the face moved
+    /// and the cut made again, the part builds.
+    Cut {
+        /// The wall.
+        by: FaceId,
+    },
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -609,6 +617,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "could not reproduce the patch where two rounds meet, so the edit would replace it with another shape; remove the rounds, make them again, and repeat the edit"
+            }
+            Self::Blend {
+                why: BlendWhy::Cut { .. },
+                ..
+            } => {
+                "a relief or slot cuts the round beside the moved face, and the round cannot be made again against it; move the face before the cut is made"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
         })
@@ -1225,6 +1239,7 @@ impl scx_brep::Located for BlendWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
+            Self::Cut { by } => by.loci(),
             Self::Distance
             | Self::NotExact
             | Self::OtherPatch

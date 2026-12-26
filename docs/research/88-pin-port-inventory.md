@@ -167888,3 +167888,20 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9490 as built (12-26): a bent sheet's face moved beside a bend relief takes its round along, or refuses by name
+
+A relief cut in from the bend's end has a wall that runs along the round. That wall was counted as one of the round's contact lines, it is not tangent there, and so the round was read as none: the face moved alone and left a step (sheet 60 x 50 x 30, 3 thick, radii 3 and 6, relief x 53..55.8, y -1..4, the inside flat moved -0.9: 128.52 mm3 too much, clean, nothing said).
+
+- **Reading** (`scx_offset`, `blends/cuts.rs`, `read`). A face across a ruling is one the round rolls on where it is proved tangent, a cut's wall where it is proved further than `zone / radius` from tangent, and otherwise not told: then the move refuses (`BlendWhy::NotTangent`). `zone / radius` is
+  the angle at which a ball touching the face stands the resolution off the edge. A cut's wall that is tangent as well makes a third face the round rolls on: refused (`BlendWhy::Supports`). The pin reads the round by its section whatever cuts it (`offset_faces.rs`, `collect`, `identify_fillet`).
+- **Putting it back** (`held`). The round made again must reach as far along its axis as it did, and each wall that cut it must cut it still, or open on the round's faces by convex rims with the round clear of it. Else `BlendWhy::Cut`, naming the round and the wall. A blend refused beside a cut is
+  named so too: its own text gave a size that would fit short of the cut.
+- A cut round is never left standing for the side to cut (`cut_rounds`, the pin's second try): that is the step.
+- **Pin 0b976da3bc** on 324 moves: 50 right, 268 refused ("a blend on a moved face cut by other faces", "has its contact line in pieces"), 6 wrong (docs/12, `offset-round-beside-a-relief-at-the-bend-s-end`). Not one move is built where the relief cuts the moved face's round.
+- **Size table**, 960 moves: 4 sheets (3/3, 2/6, 4/1, 1/1), 15 parts (none; square, round-ended, at both ends, long, in from the flange's edge, deep in the flat, narrower and wider than the round, taking the bend's end whole, blind, in the bend's middle, narrow and wide, through the outside round only, two bends), 4 faces, moves by
+  -0.8, -0.3, 0.3 and 1 thickness. Volumes against integrals of the section worked out apart from the kernel, then a drill through the bend. Before: 201 right, 246 refused, 513 clean and wrong. After: 382 right, 563 refused, 15 wrong. None right before is refused or wrong. Prove and Sample alike.
+- The 15 are the bodies main gives. In them the relief does not cut the moved face's round: the round comes past the relief only by the move, or the moved face does not reach beside it. The pin gives the same for the six of them it was asked.
+- On nets (promotion on and off) every part with a relief refuses, as before, but one, which main builds not clean too.
+- Left: the **inside** round is mostly taken off and not put back beside a relief: the blend that fills a corner does not stop at a wall along it (`TooLarge`). Those moves refuse and name the cut. In a thin bend (2 thick, 6 and 8) the outside round does not come off for the inside one behind it, and the outside face refuses too (`PatchIntersectsFace`).
+- Tests: scx-offset `offset_bend_relief.rs`. sampled: none. retries: none new; the pin's second try is asked less often.
