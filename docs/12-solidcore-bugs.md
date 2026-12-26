@@ -19,6 +19,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
 - [`step-cone-notched-to-its-tip-unsound`](#step-cone-notched-to-its-tip-unsound): a STEP cone with a notch that ends at its tip comes in as a body that fails the check, or is refused, by where its rim's vertex is.
@@ -4227,6 +4228,16 @@ Evidence: a pin probe of both families over 24 seam placements, research 88, "pa
 - scx (with row `PF1451`) builds 0.93 to 23751.998953, the truth 23751.998953190 to its printed 1e-6, its contract clean, owing `ScxRetry` for the mitre at the seam's vertex (RD48) (`fillets_pin_tests_count.txt`, `pt-66197eecf85b9978#0`, its truth in `t_fillets.rs` `TRUTHS`).
 
 Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 slice 1 as built"). Current pin.
+
+### `step-trimmed-curve-sense-ignored`
+
+**An `EDGE_CURVE` on a STEP `TRIMMED_CURVE` whose `sense_agreement` is `.F.` is read as the other arc of its circle, ellipse or closed spline.**
+
+- Input: a prism 3 high over the piece a quarter turn of a circle of radius 2 and its chord cut off, each arc's edge on a `TRIMMED_CURVE` from the arc's end back to its start, sense `.F.`; written with either `same_sense`.
+- Truth: ISO 10303-42. The trimmed curve runs against its basis, and `same_sense` is said of the trimmed curve. The trims say the same arc. Volume 3 (pi - 2) = 3.424778.
+- solidcore (d917cbe37f, every fix on, run): 34.274334, the prism over the rest of the disc, with nothing failed in its full check. The same with an ellipse (38.358623 for 4.052878) and a closed quadratic spline (36 for 4). `topology::Builder::edge_geometry` takes the basis and drops the sense. A half disc comes out the other half, with the right volume.
+- scx did the same until PF9324 and is now right.
+- Row: PF9324. Evidence: `crates/scx-step/tests/trimmed_edges.rs`.
 
 ### `step-trimmed-surface-senses-ignored`
 

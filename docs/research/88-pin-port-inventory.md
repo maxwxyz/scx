@@ -167547,3 +167547,20 @@ By maxwxyz (#536); the counting beside alternatives and the limit said once are 
 - Ours on top: a view shows what its shape places by a mapped item, and not what an `INVISIBILITY` of that item or of its styled item hides; whether a representation lists geometry is asked of it alone; figures that are not finite never agree; a link to a missing entity is listed.
 - A written view shows the part's meshes as well as its bodies. In several files, the views of a part with bodies and components are left out of the part's file, which has not the components, and listed (`DrawnCause::Components`).
 - Tests: scx-step `views`, `write::drawn` (round trips).
+### PF9324 as built (12-25)
+
+**An edge on a `TRIMMED_CURVE` that runs against its basis is the arc its two senses say, no longer the other one.** Reported by the author of #527. ISO 10303-42: `sense_agreement` says whether the trimmed curve runs as its basis, `same_sense`
+whether the edge runs as its curve. scx read the basis and dropped the first, as the pin does (docs/12 `step-trimmed-curve-sense-ignored`): on a circle, an ellipse or a closed spline the solid was the one over the rest of the curve, nothing found at Full.
+
+- `geom::trims::run` says how an edge runs along the curve made of its file's, for all four readers of an `EDGE_CURVE`'s sense: the edge itself, the short-edge join, the slivers and the peer of an edge with no curve. The curve that is stored is the basis
+  as before; only the edge's way along it changes. Nested trims, and `SURFACE_CURVE`s and replicas between, each count.
+- **Senses against trims.** The trims name the arc a second time. The middle of the arc decides which the trims cut, so no tolerance is needed. Where they cut the other arc the file contradicts itself: against the basis the trims' arc is built (what was built
+  before), along the basis the arc of the senses (as before). Both are said, `Note::TrimsDisagree`.
+- The comparison is made on the closed curve under every wrapper: a replica's trims and the edge's vertices are taken back through its map, and a parameter on a trimmed curve counts from its first trim (t2 1304P). It only chooses between the two arcs;
+  whether the trims hold the whole edge is not asked. Where a trim cannot be read on a curve against its basis, the senses' arc is built and `Note::TrimsUnread` says so. A stop or a spent budget is passed on.
+- On a whole circle (one vertex) no trim can tell. The senses decide; a file that says `same_sense` of the basis is mended by its loops, as the right file was before.
+- The profile of a swept surface already turned with its trim's sense; a replica of such a trim now does too.
+- pin: the same wrong solids at d917cbe37f. Our writer writes no `TRIMMED_CURVE`.
+- Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; a replica round the trim, in place and displaced, and a displaced one under it; a whole cylinder; one with its rims in two arcs, also
+  with one arc's curve left out; the contradictions. On main 144 of the first 288 files gave a wrong solid, 112 by its volume and 32 mirrored at the right one. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
+- sampled: none. retries: none. slow-downs: up to four feet more for an edge on a trimmed closed curve, nothing for any other.

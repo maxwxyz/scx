@@ -545,6 +545,23 @@ pub enum Note {
         /// The `EDGE_CURVE`.
         edge: u64,
     },
+    /// The edge is on a `TRIMMED_CURVE` of a closed curve, and the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name is not on the piece the trims cut: one of them is
+    /// written wrong (row PF9324).
+    TrimsDisagree {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Whether the edge is the other arc, the one the trims cut; else it is the one the
+        /// senses name.
+        other: bool,
+    },
+    /// The edge is on a `TRIMMED_CURVE` that runs against its closed basis, and where its trims
+    /// cut cannot be read (row PF9324): the edge is the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name, not held against the trims.
+    TrimsUnread {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+    },
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
