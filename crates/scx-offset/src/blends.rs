@@ -2337,7 +2337,7 @@ fn rebuild<K>(
             &mut budget,
             |cx| {
                 scx_blend::blend_step(&moved, &blend_asks, &opts, cx)
-                    .map_err(|e| cuts::renamed(body, carried, OffsetError::Reblend(e)))
+                    .map_err(|e| cuts::renamed(body, carried, &owners, OffsetError::Reblend(e)))
             },
             |m| Some(&m.done.report),
         )?;
@@ -2378,7 +2378,7 @@ fn rebuild<K>(
             new.push((*f, of.copied().collect()));
         }
         let mut out = Done::new(moved, changes, report).then(done.kind());
-        cuts::held(body, carried, &new, (&out.body, &out.changes))?;
+        cuts::held(body, carried, &new, (&out.body, &out.changes), cx)?;
         restore(body, carried, &new, &mut out);
         out
     };

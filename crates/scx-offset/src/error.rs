@@ -411,13 +411,13 @@ pub enum BlendWhy {
         /// The rail.
         edge: EdgeId,
     },
-    /// The round is cut along its length by the wall `by` of a relief or a slot, and beside the
-    /// moved face it cannot be made again against it: the blend is refused there, or the cut would
-    /// no longer cut the round as it does (row `PF9490`). With the cut taken off, the face moved
-    /// and the cut made again, the part builds.
+    /// The round is cut along its length by a relief or a slot, and beside the moved face it is not
+    /// made again: the blend of its edge is refused, or the cut would no longer cut the round as it
+    /// does (row `PF9490`).
     Cut {
-        /// The wall.
-        by: FaceId,
+        /// The wall that would no longer cut it, or the only one that runs along it. `None` where
+        /// several do and which is in the way is not told.
+        by: Option<FaceId>,
     },
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
@@ -622,7 +622,7 @@ impl fmt::Display for OffsetUnsupported {
                 why: BlendWhy::Cut { .. },
                 ..
             } => {
-                "a relief or slot cuts the round beside the moved face, and the round cannot be made again against it; move the face before the cut is made"
+                "a relief or slot cuts the round beside the moved face, and the round could not be made again there"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
         })
@@ -1239,7 +1239,7 @@ impl scx_brep::Located for BlendWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
-            Self::Cut { by } => by.loci(),
+            Self::Cut { by } => by.map_or_else(Vec::new, |f| f.loci()),
             Self::Distance
             | Self::NotExact
             | Self::OtherPatch
