@@ -122,7 +122,7 @@ index 0000000000..3abb34e648
 +    }
 +}
 diff --git a/crates/scx-surface/src/blend/arc_length.rs b/crates/scx-surface/src/blend/arc_length.rs
-index 74a45c4eb9..3359aadd70 100644
+index 74a45c4eb9..abe6b56ae6 100644
 --- a/crates/scx-surface/src/blend/arc_length.rs
 +++ b/crates/scx-surface/src/blend/arc_length.rs
 @@ -176,6 +176,16 @@ impl Source<'_> {
@@ -152,7 +152,7 @@ index 74a45c4eb9..3359aadd70 100644
              Curve::Nurbs(n) => n.knots(),
              _ => &[],
          };
-+        let ends = [t0, t1].map(|t| EdgeEnd::read(curve, t, knots));
++        let ends = EdgeEnd::both(curve, [t0, t1], knots);
 +        let own = |t: f64| ends.iter().any(|e| e.from <= t && t <= e.to);
          let mut cuts: Vec<f64> = [a, t0, t1, b]
              .into_iter()
@@ -186,15 +186,15 @@ index 74a45c4eb9..3359aadd70 100644
                      Some(n) => nodes.push(n),
                      None if b <= t1 => return Ok(Err(Unmapped::NoSpeed)),
                      None => {}
-@@ -840,6 +856,39 @@ fn narrow(a: f64, b: f64) -> bool {
+@@ -840,6 +856,46 @@ fn narrow(a: f64, b: f64) -> bool {
      b - a < LEAST_PIECE_ULPS * f64::EPSILON * a.abs().max(b.abs())
  }
  
-+/// An end of the edge, and the curve's knots from `from` to `to` about it that are that end: each
-+/// [`narrow`]ly beside it, with a length up to it proved within [`TABLE_FIT`], what the table is
-+/// held to anyway. An edge cut off at a knot has the knot a rounding off its end, and a piece of
-+/// the table from the one to the other would have derivatives past any bound: its width is a few
-+/// floats, and the rounding of its lengths is divided by that width once an order.
++/// An end of the edge, and the curve's knots from `from` to `to` about it that are that end: the
++/// length from each to the end is proved within what the table is held to anyway, [`TABLE_FIT`] of
++/// the edge's length. An edge cut off at a knot has the knot a rounding off its end, and a piece of
++/// the table from the one to the other would have derivatives past any bound: the rounding of its
++/// lengths is divided by its width once an order.
 +#[derive(Debug, Clone, Copy)]
 +struct EdgeEnd {
 +    at: f64,
@@ -203,23 +203,30 @@ index 74a45c4eb9..3359aadd70 100644
 +}
 +
 +impl EdgeEnd {
-+    fn read(curve: &Curve, at: f64, knots: &[f64]) -> Self {
-+        let mut end = Self {
-+            at,
-+            from: at,
-+            to: at,
-+        };
-+        for &t in knots {
-+            let (a, b) = (t.min(at), t.max(at));
-+            if !(a < b && narrow(a, b)) {
-+                continue;
++    /// The two ends of the edge over `[t0, t1]`, `knots` ascending.
++    fn both(curve: &Curve, [t0, t1]: [f64; 2], knots: &[f64]) -> [Self; 2] {
++        // no longer than the edge: two chords of it
++        let [p, m, q] = [t0, f64::midpoint(t0, t1), t1].map(|t| curve.point(t));
++        let fit = TABLE_FIT * (1.0 + (m - p).length() + (q - m).length());
++        [t0, t1].map(|at| {
++            let is_end = |&t: &f64| {
++                let over = Ivl::new(t.min(at), t.max(at));
++                let [d] = curve.enclose_derivs_continued::<1>(over).d;
++                let width = Ivl::from(over.hi) - Ivl::from(over.lo);
++                (d.dot(d).sqrt() * width).hi <= fit
++            };
++            let (below, above) = knots.split_at(knots.partition_point(|&t| t < at));
++            Self {
++                at,
++                from: *below
++                    .iter()
++                    .rev()
++                    .take_while(|t| is_end(t))
++                    .last()
++                    .unwrap_or(&at),
++                to: *above.iter().take_while(|t| is_end(t)).last().unwrap_or(&at),
 +            }
-+            let [d] = curve.enclose_derivs_continued::<1>(Ivl::new(a, b)).d;
-+            if (d.dot(d).sqrt() * (Ivl::from(b) - Ivl::from(a))).hi <= TABLE_FIT {
-+                (end.from, end.to) = (end.from.min(a), end.to.max(b));
-+            }
-+        }
-+        end
++        })
 +    }
 +}
 +
@@ -227,21 +234,21 @@ index 74a45c4eb9..3359aadd70 100644
  /// [`CONSTANT_SPEED`] of it: its enclosures over all of them lie that near together. `pay` is
  /// called before each.
 diff --git a/crates/scx-surface/src/blend/arc_length/tests.rs b/crates/scx-surface/src/blend/arc_length/tests.rs
-index 7742179098..b0c3639069 100644
+index 7742179098..4a10ae9432 100644
 --- a/crates/scx-surface/src/blend/arc_length/tests.rs
 +++ b/crates/scx-surface/src/blend/arc_length/tests.rs
 @@ -457,6 +457,28 @@ fn a_span_of_hardly_any_parameter_counts_by_its_length() {
      }
  }
  
-+/// An edge cut off at a knot whose ends lie a few floats off it, on either side: the knot is the
++/// An edge cut off at a knot whose end lies a rounding off it, on either side: the knot is the
 +/// edge's end, and the map has no piece from the one to the other, whose derivatives would be past
 +/// any bound. The slopes are those of the quarters on both sides.
 +#[test]
 +fn a_knot_a_rounding_off_an_end_of_the_edge_is_that_end() {
 +    let c = half_circle();
 +    let whole = ArcLengthMap::for_edge(&c, [0.0, 0.5], LAW_RUN_ON).unwrap();
-+    for off in [-6.0, -4.0, 0.0, 4.0, 6.0].map(|k| k * f64::EPSILON) {
++    for off in [-4e-13, -8e-16, 0.0, 8e-16, 4e-13] {
 +        let end = 0.5 + off;
 +        for interval in [[0.0, end], [end, 1.0]] {
 +            let map = ArcLengthMap::for_edge(&c, interval, LAW_RUN_ON).unwrap();
