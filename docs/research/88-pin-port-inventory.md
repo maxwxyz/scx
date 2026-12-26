@@ -166086,6 +166086,36 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
 
+## PF8508 as built (2026-12-24, area-lab-short-crease-1): rounds of a ball's circles that only just cross
+
+- Case: the cube of half side 10 and the ball of radius 13.75 in common, its circles rounded. They begin to cross at 0.946699. The reported sizes
+  1.0 and 1.01 were cured by PF6453 and PF8202; 0.947 to 0.953 were still refused by name (PF7547) and 0.954 with `blend_crease`.
+- **Why.** The lens between two such rounds is half a millimetre long and thinner than the resolution. The march of two tori so nearly tangent does
+  not resolve it.
+- **The form** (`scx-ssi` `mirror_rings`). Two tori of one size that mirror each other are cut by the plane between them, which cuts each steeply
+  however thin the lens: `v = phi +- acos(T / H)`. Every common point is in that plane where `h(v) = 2 d cos v + 2 R alpha sin v` keeps one sign over
+  both faces' tube angles, and a round's face ends where `h` is zero, at its rim on the ball. The module's text has the derivation and the bounds.
+- **How equal.** Sizes and mirror to the rounding of copies (`rounding_of_copies`, 7e-14 mm at this size), read exactly from the numbers as
+  stored (`stand_apart`): 0 only for a pair that is an exact mirror image. Where the tori touch, a difference of 8e-16 between the origins leaves
+  no crossing within 1e-5, so none is lost in a rounded subtraction. The way to a crossing is bounded over each whole span
+  (`moved_over`), by fixed steps along the curve and a proof that the tori as stored cross there (`across`); where there is none the pair declines. A pair further off, or one whose
+  rounding could move the line by more than the bar, is not the form's: it is marched, or refused by name before anything is cut.
+- **Only where they nearly touch** (`NEARLY`): the middle of the line crosses at a sine of 0.1 or less. The form's spans are bounded by their chords, hundreds of
+  them on a line a few millimetres long; a steeper pair is the march's, as before the row, whose line has a few tens (PF8808). Read from the surfaces, before either is asked.
+- **In the Boolean** (`faceface.rs`). The pair is asked over what the faces reach where their uv boxes run past the rim. The plane cuts the faces'
+  seams too, in closed form (`mirrored_seams`): stage 2 reads a seam running within the resolution as lying on the other face, with no point where the
+  line crosses it, and the face's loop then wound round it.
+- **An edge more.** Up to about 0.952 the seam's own end is within the resolution of the other round too, and the piece from there to the crossing
+  stays, 0.0015 mm at 0.95: 50 edges and 32 vertices for 48 and 30. The volume is right and the Full check clean. Owed.
+- **Under Sample** the form is certified as under Prove; there is no march to sample and no debt.
+- **Refused by name** (`LensUnresolved`): blends whose rims pass each other on the ball by an edge's width, over one zone and to 4 zones for rounds or
+  2.6 for chamfers (`rings.rs` `narrow`); within a zone the two just meet and are built so. Measured, not proved.
+- **Not covered**, refused by name as before: a ball off the cube's centre, whose rounds do not mirror each other (PF7980), and a part turned or moved
+  so that they do only to rounding, nearer the crossing.
+- Tests: scx-ssi `mirror_rings`; scx-blend `arcs_used_up`: `rounds_of_a_centred_ball_meet_in_sharp_lines_however_little_they_cross`,
+  `rounds_of_an_off_centre_ball_that_only_just_cross_are_refused_by_name`, `blends_whose_rims_pass_by_an_edges_width_are_refused_by_name`.
+- pin-shape: none, the pin refuses. sampled: none new. retries: none. slow-downs: none, the march is what was slow.
+
 ## PF6966 as built (12-24, area-lab-law-bend-5): a ball of changing size along an edge that starts to bend
 
 One smooth edge may run straight and then bend (a spline whose curvature jumps at a knot). A ball whose radius changes

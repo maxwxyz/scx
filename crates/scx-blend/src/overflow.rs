@@ -552,9 +552,10 @@ pub enum RollWhy {
         /// Where the circles touch.
         vertex: VertexId,
     },
-    /// The rounds of two circles of one ball only just cross: the lens between them is no deeper
-    /// than two zones, so the sharp line they meet in is not told from a touch (row `PF7547`). A
-    /// smaller round keeps them apart.
+    /// The blends of two circles of one ball only just cross, and the sharp line they meet in is
+    /// not told from a touch: the lens between two rounds is no deeper than two zones (row
+    /// `PF7547`) and they are not cut in closed form, or the rims pass each other by an edge's
+    /// width (row `PF8508`). A smaller size keeps them apart.
     LensUnresolved {
         /// An arc of the one circle.
         edge: EdgeId,
@@ -738,8 +739,8 @@ impl fmt::Display for RollWhy {
             ),
             Self::LensUnresolved { .. } => write!(
                 f,
-                "the rounds of two circles only just cross, less deep than the part resolves, so \
-                 the sharp line they meet in is not made; a smaller round keeps them apart"
+                "the blends of two circles only just cross, by less than the part resolves, so \
+                 the sharp line they meet in is not made; a smaller size keeps them apart"
             ),
             Self::ReachUndecided { .. } => write!(
                 f,
