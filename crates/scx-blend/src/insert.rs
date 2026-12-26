@@ -17609,6 +17609,10 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
+    // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
+    if let Some(refused) = crate::flat_corner::off_untold(body, plan, asks, budget, cx)? {
+        return Err(refused);
+    }
     // a lone convex blend wider than a face beside it whose far edge is a foot keeps that foot
     // (row PF7858, the pin's `EdgeOverflow::KeepEdges`): cut there, built whole; before the rail
     // past it is read as running into the material, since none does

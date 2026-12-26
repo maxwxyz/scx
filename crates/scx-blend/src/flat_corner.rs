@@ -903,26 +903,36 @@ pub(crate) fn nets(
             continue;
         }
         let wide = as_wide_as_its_face(body, asks, (e, on_e, t), &mut flats, budget, cx)?;
-        let Some(mut found) = wide else { continue };
+        let Some(wide) = wide else { continue };
+        let else_refused = wide.untold.then_some(wide.undecided);
         let mut planes = flats.round_edges(body, &all(), budget, cx)?;
+        let mut unset = Vec::new();
         for (f, s) in &mut planes {
             let (Surface::Plane(p), Some(n)) = (&*s, flats.outward(body, *f, budget, cx)?) else {
                 continue;
             };
-            // one that cannot be set there leaves the closed form nothing to read the width by to
-            // the last place
-            let Some(set) = through_its_vertices(body, *f, n, p, budget, cx)? else {
-                planes = Vec::new();
-                break;
-            };
-            *s = Surface::Plane(set);
+            match through_its_vertices(body, *f, n, p, budget, cx)? {
+                Some(set) => *s = Surface::Plane(set),
+                None => unset.push(*f),
+            }
         }
-        if planes.is_empty() && found.else_refused.is_none() {
+        // one that cannot be set there leaves the closed form nothing to read a width by that is not told
+        // from the face's. A width that is told is read off the edge's own two faces alone (row
+        // PF9280): with those set, any other that cannot be stays the net it is
+        let own = on_e.iter().any(|f| unset.contains(f));
+        if own || (else_refused.is_some() && !unset.is_empty()) {
+            planes.clear();
+        } else {
+            planes.retain(|(f, _)| !unset.contains(f));
+        }
+        if planes.is_empty() && else_refused.is_none() {
             // a width that is told, and no planes to read it by: a feature in the band asks for them
             break;
         }
-        found.planes = planes;
-        return Ok(found);
+        return Ok(OnNets {
+            planes,
+            else_refused,
+        });
     }
     // after the width: a blend as wide as its face with a feature in its band is held to both rules
     for &(e, on, ..) in &picks {
@@ -1111,6 +1121,14 @@ pub(crate) struct OnNets {
     pub(crate) else_refused: Option<InsertError>,
 }
 
+/// A blend as wide as its face, near enough ([`as_wide_as_its_face`]).
+struct Wide {
+    /// The stored numbers do not tell its width from the face's.
+    untold: bool,
+    /// The refusal of a blend whose rail is not told from the face's far end.
+    undecided: InsertError,
+}
+
 /// Row `PF8754`: the plane `p` proved for the net of face `f`, of outward normal `n`, set on the face's own
 /// vertices where they all lie on one plane to the rounding of the coordinates, through the outermost of
 /// them. A plane read from a net is good to the approximation tolerance, not to the last place: it stands a
@@ -1180,8 +1198,8 @@ fn plane_of_vertices(body: &Brep, f: FaceId, n: Vec3) -> Option<(Point3, Vec3)> 
 /// Row `PF8754`: whether the band of the asked edge `e`, along `t` between its faces `on`, is as wide
 /// as one of them, near enough, where its end face runs on ([`crate::runout::far_ends`]). Whether such a
 /// blend takes the face whole and goes on down past it, or stops, is told in closed form on planes.
-/// `None` where it is not; else no plane yet, and the refusal for a blend not put on them, where the stored
-/// numbers do not tell its width from the face's ([`OnNets::else_refused`]).
+/// `None` where it is not; else whether the stored numbers tell its width from the face's, and the refusal
+/// where they do not ([`OnNets::else_refused`]).
 ///
 /// The width is read twice, by the faces' normals at the edge and by the planes of their vertices: a net
 /// within the tolerance of its plane may lean along the edge by some 1e-6, and a round reads its width by
@@ -1194,7 +1212,7 @@ fn as_wide_as_its_face(
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<OnNets>, InsertError> {
+) -> Result<Option<Wide>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let (Some(pick), Some(edge)) = (pick_of(asks, e), body.edge(e)) else {
         return Ok(None);
@@ -1231,7 +1249,7 @@ fn as_wide_as_its_face(
         };
         [foot(n, m), foot(m, n)]
     };
-    let (mut near, mut untold, mut owed) = (false, None, None);
+    let (mut near, mut untold, mut owed) = (None, None, None);
     for feet in [feet(n, m), feet(by_vertices(a, n), by_vertices(b, m))] {
         let ends =
             crate::runout::far_ends(body, &e.into(), on, (at, feet), true, tol, budget, cx.stop)
@@ -1240,7 +1258,7 @@ fn as_wide_as_its_face(
                     _ => InsertError::Stopped,
                 })?;
         for far in ends.owing(&mut owed) {
-            near = true;
+            near = near.or(Some(far.side));
             if feet.get(far.rail).is_none_or(|&p| far.untold(p)) {
                 untold = untold.or(Some(far.side));
             }
@@ -1251,19 +1269,67 @@ fn as_wide_as_its_face(
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
-    let flat = near
+    let flat = near.is_some()
         && flats.outward(body, a, budget, cx)?.is_some()
         && flats.outward(body, b, budget, cx)?.is_some();
     let ask = asks.iter().position(|a| a.edges.contains(&e));
-    Ok(flat.then(|| OnNets {
-        planes: Vec::new(),
-        else_refused: untold.zip(ask).map(|(boundary, ask)| {
-            InsertError::Plan(crate::PlanError::Trace {
-                ask,
-                cause: crate::TraceError::Undecided { edge: e, boundary },
-            })
+    Ok(near.zip(ask).filter(|_| flat).map(|(side, ask)| Wide {
+        untold: untold.is_some(),
+        undecided: InsertError::Plan(crate::PlanError::Trace {
+            ask,
+            cause: crate::TraceError::Undecided {
+                edge: e,
+                boundary: untold.unwrap_or(side),
+            },
         }),
     }))
+}
+
+/// Row `PF9280`: the refusal of a plan that has a chain off its face from the start ([`Overflow::Off`]),
+/// where the width of that chain's blend is told from its face's and short of it
+/// ([`as_wide_as_its_face`]), or not told at all. `None` for any other plan.
+///
+/// The width is read by the faces' normals at the edge. The ball touches the net at its foot, by the
+/// face's far end: a net raised at its middle leans there the other way, and carries the foot past the
+/// end by up to some 1e-5, within the tolerance the net is a plane by. The two readings contradict each
+/// other, so neither says on which side of the end the rail runs. A route for a blend wider than its
+/// face then caps it where the end face ends and leaves a shelf there.
+///
+/// Such nets are put on their planes first ([`nets`]); this is for those that are not there.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: only for a plan with such a chain beside a net: the reads of `as_wide_as_its_face` again
+pub(crate) fn off_untold(
+    body: &Brep,
+    plan: &crate::Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let net = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    let mut flats = crate::flat::Flats::default();
+    for o in plan.overflows() {
+        let crate::Overflow::Off { edge, .. } = *o else {
+            continue;
+        };
+        let (Some(on), Some((_, t, _))) = (two_faces(body, edge), line(body, edge, tol)) else {
+            continue;
+        };
+        if !on.into_iter().any(net) {
+            continue;
+        }
+        let at = (edge, on, t);
+        if let Some(wide) = as_wide_as_its_face(body, asks, at, &mut flats, budget, cx)? {
+            return Ok(Some(wide.undecided));
+        }
+    }
+    Ok(None)
 }
 
 /// The flats in a row on each of which the bands of two asked edges overlap, each flat beside

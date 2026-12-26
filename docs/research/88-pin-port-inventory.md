@@ -167808,3 +167808,40 @@ Tests: `a_heading_as_near_two_arms_answers_for_one`, `one_branch_does_not_answer
   `a_blend_on_nets_is_built_where_its_rail_is_shown_short_of_the_faces_far_end`, `a_blend_on_nets_beside_a_steep_top_stays_clean`,
   `a_blend_as_wide_as_a_nurbs_side_beside_a_convex_side_edge_is_built`;
   case lab `column_on_round` `chamfer_9_5`, `round_9_9999` and their NURBS twins.
+
+## PF9280 as built (12-25, area-lab-column-nets-3): a round just under its face's width, on nets that lean, leaves no shelf
+
+- A 10 x 10 column over a slope (6, 3 or -0.5) that runs on into a round, all on exact NURBS faces. Its top is a net that fails the proof
+  against its vertices' plane (sunk or raised 7e-6 at its middle), its back one of degree 2 raised by 1e-9 to 4.9e-6. The upright edge
+  rounded 9.999999 to 9.999999999 gave a body with a shelf at the slope's end, 161.79 or 7.71 mm3 too large, Full clean, nothing said, both modes.
+- The route, traced: the plan has the chain off the back from the start (`Overflow::Off`), so `insert`'s `once` hands it to the crease trim
+  (`crease::crease`), the route of a blend wider than its face. It puts every net on the plane read from it and caps the region where the
+  end face ends. That is right for a wider blend, not for this one. (Not `crease_trim`, which takes chamfers only.)
+- Why it is off: the width is told short of the back's end by the normals at the edge (1e-7 to 5e-7). The ball touches the net at its foot, by
+  the back's far end, where a net raised at its middle leans the other way and carries the foot past that end (from the net's shape; not traced).
+- `flat_corner::nets` puts such nets on their vertices' planes first (PF8754), but gave up where any net round the edge failed that proof, the
+  top here. A width that is told needs the edge's own two faces only: those are set now, and a net that fails stays the net it is. A width
+  that is not told keeps PF8754's rule and its refusal.
+- What is still read off its face though its width is told short of it is refused by name (`flat_corner::off_untold`, `TraceError::Undecided`), never
+  handed to the crease trim.
+- 720 blends (three slopes, both tops, eight backs, five sizes; rounds in both modes, chamfers sampled), against main with PF8754: silently
+  wrong 24 -> 0, right 425 -> 553, refused 271 -> 167. The 24 are all right. No right one is lost, none turns unclean.
+- Truth: the test's own integral over y of the slope, the arc and what the round takes (`rounded_slope`): 14714.103351 and 9557.422875.
+- The pin stops such a round on a flat shelf or refuses it at every size (docs/12 `round-never-rolls-down-past-its-foot`).
+- Test: `runon_inclusive` `a_round_just_short_of_a_leaning_net_leaves_no_shelf_beside_a_top_that_fails_its_proof`.
+
+sampled: none new. retries: none. slow-downs: a plan with a chain off its face beside a net reads the width again; not measured.
+
+## PF8762 as built (12-25, area-lab-column-nets-3): a vertex on the line given for it stays where it is
+
+- Chamfers of the column on nets, moved 4096 or 8192.1 along its edge, were refused with a defect (`Flatten`, `EdgeEndOffVertex`, 2.46e-5 and
+  3.29e-5 over 2e-5). Round 42 built them. Since PF8133 a chamfer beside a curved edge is asked as a run-out before it is built
+  (`carry_on::Route::NarrowEnd`), and that puts the cube's top on its plane first.
+- The line the top shares with the cube's round is given to the replacement and kept. Its far end was solved again all the same, from the
+  round's arc and the plane the arc touches there: a touch solved as a crossing keeps half the digits, 2.5e-5 at 4096.
+- Now (`scx_local` `Work::stays_on_given`) a vertex stays where it is where the curves the caller gives pass through it and it is on the surface
+  every face round it has now, each within the resolution's 1/1024, what a use with no record may stand off by.
+- A round refused at such a place was named by the same defect, from the run-out tried after it; it now keeps its own refusal.
+- Test: `runon_inclusive` `a_chamfer_of_the_column_on_nurbs_faces_is_built_far_along_the_edge`.
+
+sampled: none. retries: none. slow-downs: a replacement with given edges reads each vertex on them once against its faces; not measured.

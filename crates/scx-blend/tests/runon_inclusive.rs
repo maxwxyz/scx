@@ -1061,6 +1061,37 @@ fn the_column_on_nurbs_faces_rolls_down_as_on_planes_short_of_its_far_edge() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Row `PF8762`: the column on nets moved along its edge, where a chamfer was refused with a defect of
+/// the kernel. A chamfer beside a curved edge puts the cube's top on its plane first; the line that top
+/// shares with the cube's round stays, but the line's far end was solved again from the round's arc and
+/// the plane it touches, 2.5e-5 and 3.3e-5 off at these places. It stays where it is now.
+#[test]
+fn a_chamfer_of_the_column_on_nurbs_faces_is_built_far_along_the_edge() {
+    let part = column_on_round();
+    let e = upright(&part);
+    let mut wrong = Vec::new();
+    for m in placements().into_iter().take(2) {
+        let nets = on_nets(&moved(&part, &m).unwrap());
+        for d in [2.0, 5.0, 9.05, 9.99] {
+            let want = vol(&chamfer_in(&part, &e, d, Proofs::Prove).unwrap().done.body);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let case = format!("{}, chamfer {d}, {proofs:?}", m.name);
+                match chamfer_in(&nets, &e, d, proofs).map(|o| o.done.body) {
+                    Ok(o) => {
+                        sound(&case, &o);
+                        let off = vol(&o) - want;
+                        if off.abs() > 1e-6 {
+                            wrong.push(format!("{case}: {off:e} off"));
+                        }
+                    }
+                    Err(x) => wrong.push(format!("{case}: {x:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF7341`: so it does where the part is turned, its walls' rulings apart by the rounding of
 /// their corners. Every body is a clean solid of the right volume.
 #[test]
@@ -1379,6 +1410,80 @@ fn column_on_slope(s: f64) -> Brep {
         &extrude_in(&side, outline, Vec::new(), 0.0, 20.0),
         &block([0.0, 0.0, 5.0], [10.0, 10.0, 40.0]),
     )
+}
+
+/// The volume of [`column_on_slope`]`(s)` with its edge at (10, 10) rounded `r`, no more than 10 and no
+/// less than 9, by integrals over y: the slope and the arc below it, the column over them, and what the
+/// round takes of it, down to them.
+fn rounded_slope(s: f64, r: f64) -> f64 {
+    let l = fmath::hypot(s, 1.0);
+    let top = 20.0 - s;
+    let below = |y: f64| {
+        if y >= 9.0 {
+            20.0 + s * (y - 10.0)
+        } else if s > 1.0 {
+            let arc = 9.0 * l / s;
+            top + arc / l - (arc * arc - y * y).sqrt()
+        } else {
+            let arc = if s < 0.0 { 8.0 } else { 18.0 };
+            let x = y - (9.0 + arc * s / l);
+            top - arc / l + (arc * arc - x * x).sqrt()
+        }
+    };
+    let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64| {
+        let (n, d) = (4000, (b - a) / 4000.0);
+        let inside: f64 = (1..n)
+            .map(|i| f64::from(2 + 2 * (i % 2)) * f(a + f64::from(i) * d))
+            .sum();
+        d / 3.0 * (f(a) + inside + f(b))
+    };
+    // where the slope meets the arc the integrand turns: up to there, and from there on
+    let kept = |y: f64| 20.0 * below(y) + 10.0 * (45.0 - below(y));
+    let whole = simpson(&kept, 0.0, 9.0)
+        + simpson(&kept, 9.0, 10.0)
+        + simpson(&|y| 20.0 * below(y), 10.0, 20.0);
+    // by the angle about the round's axis, so that nothing turns steep at y 10
+    let taken = |t: f64| {
+        let (sin, cos) = (fmath::sin(t), fmath::cos(t));
+        r * (1.0 - cos) * (45.0 - below(10.0 - r + r * sin)) * r * cos
+    };
+    let at = fmath::asin((r - 1.0) / r);
+    whole - simpson(&taken, 0.0, at) - simpson(&taken, at, 0.5 * PI)
+}
+
+/// Row `PF9280`: the column's back raised a little at its middle leans the other way by its far end, so
+/// the round just short of the column's width was read off that face there, while its width at the edge
+/// was read short of it. It was taken for a round wider than its face, capped on a plane where the
+/// slope's end is, and left a shelf up to 162 mm3 large. The column's top, sunk 7e-6, fails the proof
+/// against its vertices' plane, and kept the back from being put on its own. The back and the side are
+/// read on theirs now, whatever the top is.
+#[test]
+fn a_round_just_short_of_a_leaning_net_leaves_no_shelf_beside_a_top_that_fails_its_proof() {
+    let mut wrong = Vec::new();
+    for (s, back) in [(6.0, 1e-7), (-0.5, 2.5e-6), (3.0, 1e-7)] {
+        let b = column_on_slope(s);
+        let e = edges_at(&b, &[[10.0, 10.0, 35.0]]);
+        for top in [-7e-6, 7e-6] {
+            let sunk = bulged(&on_nets(&b), Point3::new(5.0, 5.0, 45.0), 2, top);
+            let part = bulged(&sunk, Point3::new(5.0, 10.0, 35.0), 2, back);
+            for r in [10.0 - 1e-6, 10.0 - 1e-7, 10.0 - 1e-9] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let case = format!("slope {s}, top {top:e}, back {back:e}, {r}, {proofs:?}");
+                    match round_in(&part, &e, r, proofs) {
+                        // the raised nets change the part's volume by 3e-4 and less
+                        Ok(got) => {
+                            let off = vol(&got) - rounded_slope(s, r);
+                            if off.abs() > 1e-3 {
+                                wrong.push(format!("{case}: {off:e} off"));
+                            }
+                        }
+                        Err(x) => wrong.push(format!("{case}: {x:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A prism whose edge at x 0, 10 long, ends on a wall that leans in by `lean` over 5 and runs on into an
