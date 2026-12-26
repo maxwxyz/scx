@@ -879,6 +879,31 @@ impl Surface {
         }
     }
 
+    /// The unit normal's limit at a smooth pole, on the side of [`Surface::normal`]'s beside it, for a
+    /// `uv` on a side of a net's domain that is one point; `None` on any other side, at a cone's apex,
+    /// and on a surface that is neither a net, a placed blend nor an offset of one. There
+    /// [`Surface::normal`] has no normal to give, or reads one off the roundings of the side's points.
+    ///
+    /// What is read off a pole known only by estimate rests on [`Self::offset_rests_on`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::PoleUnstated`](crate::ProceduralError::PoleUnstated) where the side is one
+    /// point to rounding and nothing says whether it is a point.
+    pub fn pole_normal(&self, uv: Point2) -> Result<Option<UnitVec3>, crate::ProceduralError> {
+        crate::procedural::offset::pole_normal(self, uv)
+    }
+
+    /// Whether a whole side of the domain is a smooth pole: one where [`Self::pole_normal`] has a limit.
+    /// Asked of the side itself, so no parameter on it has to be told from its corners.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn is_smooth_pole(&self, side: Boundary) -> Result<bool, crate::ProceduralError> {
+        crate::procedural::offset::is_smooth_pole(self, side)
+    }
+
     /// What an offset of the surface may rest on without proof: what it rests on itself, or
     /// `Owed::LegacyPole` where the net an offset reads the surface's poles on, its own or a blend's
     /// placed one, has a smooth pole by estimate alone ([`scx_nurbs_surface::SmoothPole::Estimated`],

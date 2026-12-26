@@ -83,7 +83,7 @@ use scx_algo::bernstein::Bernstein2;
 use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_nurbs::Approach;
@@ -1071,23 +1071,25 @@ impl PoleFactor {
         })
     }
 
-    /// `m~` enclosed over a box `uv` of the band, in the frame: `[m~ . e1, m~ . e2, m~ . n]`
-    /// (module docs; row `PF2382`): `S_u x S_v = λ m~`,
-    /// so on the band, where `λ > 0`, `m~` points along the surface's own normal, and on the
-    /// side it is the normals' limit. Read from the true `R`, within `ε0` of
-    /// `(P_x, P_y, λ Z)` ([`PoleFactor::slack`]), its partials within `ε1` of those of
-    /// `(P_x, P_y, λ Z)` along each direction: the moved coefficients' differences over a
-    /// knot span give the numerator's derivative within `2 p residual / L` (`p` the degree,
-    /// `L` the least span), and the rational's `(N_u - R W_u) / W` adds `ε0 |W_u|`,
-    /// `|W_u| <= 2 p (w_max - w_least) / L`, each part in the plane and along `n` with its own
-    /// part of the residual ([`PoleFactor::slack`]). The products are formed in the frame,
-    /// so `m~ . n`, a cross product's third coordinate, reads the plane's coordinates of `R`
-    /// and its partials alone: a leaning fan's part along `n` moves the gradient, not the
-    /// sign along `n` (row `PF2515`). It is `M`'s (module docs): the face's own normal
-    /// is not read where the face lies off `M` ([`PoleFactor::face_gap`]). `None` where the
-    /// box is not the band's, or the factor's partials are not enclosed there.
+    /// The most `R`'s part in the plane at one end of the side is from that at the other, at one place
+    /// across, rounded up: the step it takes at the cut of a net that repeats along the side, which no
+    /// partial counts ([`NurbsSurface::cut_gap`] of the factor, its own slack at either end added).
+    /// `None` as there.
     #[must_use]
-    pub fn reduced_over(&self, uv: [Ivl; 2], side: [Approach; 2]) -> Option<[Ivl; 3]> {
+    pub fn cut_gap(&self) -> Option<f64> {
+        let (plane, _) = self.slack()?;
+        let gap = self.factor.cut_gap(self.across.opposite())?;
+        // each end's two coordinates within `plane`: within `sqrt 2 plane` of the factor's
+        let gap = round_up((gap + 3.0 * plane) * (1.0 + gamma(3)));
+        gap.is_finite().then_some(gap)
+    }
+
+    /// `R` and its partials along `u` and `v`, enclosed over a box `uv` of the band in the frame
+    /// `(e1, e2, n)`, each widened by its slack ([`PoleFactor::reduced_over`]): on the band the
+    /// surface read is `A + λ R`, up to its side. `None` where the box is not the band's
+    /// ([`PoleFactor::holds`]) or the factor's partials are not enclosed there.
+    #[must_use]
+    pub fn leaving_over(&self, uv: [Ivl; 2], side: [Approach; 2]) -> Option<[[Ivl; 3]; 3]> {
         if !self.holds(uv, side) {
             return None;
         }
@@ -1114,7 +1116,7 @@ impl PoleFactor {
         let pm = |x: Ivl, e: f64| Ivl::checked(x.lo - e, x.hi + e);
         // `(P_x, P_y, λ Z)` and its partials, each widened by what the true `R` may differ
         // (the error is not a multiple of `λ` in the `n` part, so `R` is formed here and the
-        // shared `m~` of [`PoleFactor::reduced`] applied to it)
+        // shared `m~` of [`PoleFactor::reduced`] applied to it, `PoleFactor::reduced_over`)
         let big = [pm(r[0], e0p), pm(r[1], e0p), pm(l * r[2], e0)];
         let bu = [
             pm(ru[0], eup),
@@ -1126,6 +1128,36 @@ impl PoleFactor {
             pm(rv[1], evp),
             pm(l * rv[2] + lv * r[2], ev),
         ];
+        Some([big, bu, bv])
+    }
+
+    /// `m~` enclosed over a box `uv` of the band, in the frame: `[m~ . e1, m~ . e2, m~ . n]`
+    /// (module docs; row `PF2382`): `S_u x S_v = λ m~`,
+    /// so on the band, where `λ > 0`, `m~` points along the surface's own normal, and on the
+    /// side it is the normals' limit. Read from the true `R`, within `ε0` of
+    /// `(P_x, P_y, λ Z)` ([`PoleFactor::slack`]), its partials within `ε1` of those of
+    /// `(P_x, P_y, λ Z)` along each direction: the moved coefficients' differences over a
+    /// knot span give the numerator's derivative within `2 p residual / L` (`p` the degree,
+    /// `L` the least span), and the rational's `(N_u - R W_u) / W` adds `ε0 |W_u|`,
+    /// `|W_u| <= 2 p (w_max - w_least) / L`, each part in the plane and along `n` with its own
+    /// part of the residual ([`PoleFactor::slack`]). The products are formed in the frame,
+    /// so `m~ . n`, a cross product's third coordinate, reads the plane's coordinates of `R`
+    /// and its partials alone: a leaning fan's part along `n` moves the gradient, not the
+    /// sign along `n` (row `PF2515`). It is `M`'s (module docs): the face's own normal
+    /// is not read where the face lies off `M` ([`PoleFactor::face_gap`]). `None` where the
+    /// box is not the band's, or the factor's partials are not enclosed there.
+    #[must_use]
+    pub fn reduced_over(&self, uv: [Ivl; 2], side: [Approach; 2]) -> Option<[Ivl; 3]> {
+        let [big, bu, bv] = self.leaving_over(uv, side)?;
+        let c = match self.across {
+            ParamAxis::U => uv[0],
+            ParamAxis::V => uv[1],
+        };
+        let l = self.lambda(c);
+        let (lu, lv) = match self.across {
+            ParamAxis::U => (Ivl::from(self.slope), Ivl::from(0.0)),
+            ParamAxis::V => (Ivl::from(0.0), Ivl::from(self.slope)),
+        };
         // in the frame (orthonormal, right-handed: a cross product's frame coordinates are
         // those of the frame coordinates' cross product)
         let m = combine(&[

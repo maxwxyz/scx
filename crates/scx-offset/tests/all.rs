@@ -61,6 +61,7 @@ mod mid_surface;
 mod moved_face_extend;
 mod moved_foot;
 mod moved_form_shell;
+mod moved_pole;
 mod moved_round_mitre;
 mod near_records;
 mod net_cap_on_its_ends;

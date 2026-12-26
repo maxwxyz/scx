@@ -169118,3 +169118,48 @@ local replacement keeps the shared vertex or edge and refused (`GapDoesNotClose`
 - Not done: the same way back on a bar with other features. There the chord would be opened in the wall's loop, with the rest of the body kept.
 - Tests: `direct/parted.rs` (ours) and two in `direct.rs` (the author's), volumes in closed form, both modes.
 - sampled: none. retries: none. slow-downs: none measured; other bodies pay a count of their faces.
+
+### PF9135 as built (2026-12-25): a pole of a moved net is no crossing
+
+- The Full check looks for a moved face's crossing with itself on the offset's fitted net. All of a pole's side is one point, and
+  points beside it come within the tolerance of each other however far apart they are round the pole, so the search slid to the pole
+  and called it a crossing. It did so on fitted nets only: a net that is a turned ball is moved as one and never came to it.
+- A fit's own control points along the pole's side were its roundings apart. An offset now writes them as the one point, the pole moved
+  along its normal, and adds the most this moves the net to its bound (`NurbsSurface::with_sides_written`). A fit within its aim that
+  would leave it by this is left as it is.
+- That alone does not end the finding. `health/pole.rs` proves what does: over a box that reaches the pole's side, read in polar
+  coordinates about the pole (`ln |X|` and the angle, against the parameter along and `ln` of that across), every matrix in the
+  enclosure of the partials is invertible and the angle turns by less than a whole turn, so points a floor box or more apart meet, if
+  at all, within a stated reach of the pole. A pair of boxes at the side or in the last span before it is
+  cleared so, and a point the search finds is dropped only where the box of its two points and the side is proved so. What is not proved
+  stays with the search.
+- Two boxes either side of a closed net's cut are no continuous block: its ends meet within a tolerance only. The most they are apart, over
+  the least radius, is paid for as a move of the images. A net whose ends are 2^-22 apart and which crosses itself in that step, half a
+  unit from its pole, is so not cleared.
+- A sheet one turn and a quarter round its pole, which passes through itself along a line from the pole, is still found, in space and
+  on its moved net, radii 2, 7.3 and 40.
+- Measured on ball pieces of 54, 90, 180 and 360 degrees, height 1 and 0.8, radii 2, 7.3 and 40, upright and turned, in both modes. Before:
+  60 false findings of 60 moved nets whose pole's points are a rounding apart, 0 of 112 nets moved as turned ones. Now none
+  on the 70 asked again (every radius, place, shape and mode, 38 of them a rounding apart). The pin (d917cbe37f) finds nothing on the 96 pieces asked of it.
+
+sampled: none new; the finding is the sampled one it was. retries: none. slow-downs: none measured. On the unit
+tests' nets the walk ends after 1 to 96 pairs of boxes, where it took 24 to more than 4096 and was cut short on some.
+
+### PF9136 as built (2026-12-25): a ball piece with its pole is thickened
+
+- Thickening read a face's normal at each vertex from `Surface::normal`. At a pole of a net that is none, or a direction read off the
+  roundings of the pole's points: `Defect(Geometry)`, or an edge that ended 0.5 off its vertex. Every ball piece with a pole was refused.
+- A vertex with a collapsed edge of a face now takes the normal's limit at that pole, `Surface::pole_normal` (`smooth_poles`, an
+  offset's from its base): for the wall and the layers there, and for the ends of the edges read as creases or seams. A side that is a point
+  only to rounding and says nothing of it is refused as the offset refuses it.
+- A moved piece thickened again was refused for two more reasons. The collapsed edge of a moved net's pole was written as a point in uv, so
+  the loop jumped along the side (`LoopOpenInUv`): the pcurve writer now runs it along the side of an offset too, as on a net (`open_pole`).
+  Only where that side is the pole (`Surface::is_smooth_pole`), asked of the side and not of a point on it: a side that ends at the pole can be
+  short on the base and not on the offset, and far out on the parameter line a point off the corner rounds to it.
+  And a layer that comes back onto the net the piece was moved from has that net itself, which was refused `Sheet(Net)`.
+- Truth is the swept volume by integration. Before, all 172 thickenings asked were refused. Now the 147 asked again are solids with nothing found, the
+  largest error 4.6e-6 of the volume (the fit's aim), and so are the 70 asked of pieces already moved. The pin (d917cbe37f) builds
+  the 96 asked of it, to 1e-10 of the volume.
+- Not asked: a shell whose open face ends at a pole.
+
+sampled: none. retries: none. slow-downs: none known; one more reading of a net's sides at a collapsed edge.

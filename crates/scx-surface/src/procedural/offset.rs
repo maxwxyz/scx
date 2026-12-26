@@ -107,13 +107,13 @@ use scx_nurbs_surface::{
     SideOrigin, SmoothPole,
 };
 
-use super::ProceduralError;
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_estimate, mapped_net, negated,
     placed, through_flip,
 };
 use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
+use super::{Definition, ProceduralError};
 use crate::Surface;
 use crate::approximate::{
     ApproximateError, Approximation, BoxJet, Ended, KeepCell, NetBound, NetCells, SurfaceAim,
@@ -676,7 +676,7 @@ impl Offset {
         };
         let (fit, aim) = fit_within(&source, aimed, coarsest, proofs, budget, stop)
             .map_err(ProceduralError::Fit)?;
-        let bound = fit.bound.value();
+        let mut bound = fit.bound.value();
         if !bound.is_finite() {
             // A cell with no finite enclosure is the definition's, not the fit's: named as
             // the cell where the offset is not proved defined (PF2625).
@@ -689,6 +689,18 @@ impl Offset {
             });
         }
         let proof = OffsetProof::of(fit.ended, fold, proofs);
+        // the definition is one point along a pole's side, and so is its net, written as that point: a
+        // fit's own ends there are apart by its roundings (row `PF9135`)
+        let mut net = fit.surface;
+        if let Some((written, moved)) =
+            net.with_sides_written(moved_poles(&poles.factors, d, &net.domain()))
+        {
+            let grown = scx_num::interval::round_up(bound + moved);
+            // a fit within its aim stays so
+            if grown <= aim || bound > aim {
+                (net, bound) = (written, grown);
+            }
+        }
         Ok(Self {
             base,
             distance: d,
@@ -698,7 +710,7 @@ impl Offset {
             regular,
             on_region: !region.is_whole(),
             aim,
-            net: Arc::new(fit.surface),
+            net: Arc::new(net),
             bound,
             proof,
             poles,
@@ -1741,6 +1753,114 @@ fn poles_of(base: &Surface, over: &Extent2d) -> Result<Poles, ProceduralError> {
         factors: factors.into(),
         estimated,
     })
+}
+
+/// The point each side of a net over `over` is, by [`Boundary::ALL`]'s order, where the base's side there
+/// is one of `poles`: the pole moved by `d` along its normal.
+fn moved_poles(poles: &[PoleFactor], d: f64, over: &Extent2d) -> [Option<[f64; 3]>; 4] {
+    Boundary::ALL.map(|side| {
+        let (across, at) = match side {
+            Boundary::UMin => (ParamAxis::U, over.x_min()),
+            Boundary::UMax => (ParamAxis::U, over.x_max()),
+            Boundary::VMin => (ParamAxis::V, over.y_min()),
+            Boundary::VMax => (ParamAxis::V, over.y_max()),
+        };
+        let pole = poles
+            .iter()
+            .find(|p| p.across() == across && p.end() == at)?;
+        let ([_, _, n], [x, y, z]) = (pole.frame(), pole.apex());
+        Some([x + d * n[0], y + d * n[1], z + d * n[2]])
+    })
+}
+
+/// [`Surface::pole_normal`].
+pub(crate) fn pole_normal(s: &Surface, uv: Point2) -> Result<Option<UnitVec3>, ProceduralError> {
+    if let Surface::Procedural(p) = s
+        && let Definition::Offset(o) = p.definition()
+    {
+        // the base's, turned where the offset is run the other way along one direction, and placed
+        let [fu, fv] = o.flip;
+        let at = Point2::new(if fu { -uv.x } else { uv.x }, if fv { -uv.y } else { uv.y });
+        let Some(n) = pole_normal(&o.base, at)? else {
+            return Ok(None);
+        };
+        let e = n.as_vec().any_perp().as_vec();
+        let f = n.as_vec().cross(e);
+        let turned = o.place.apply_vec(e).cross(o.place.apply_vec(f));
+        return Ok(if fu == fv { turned } else { -turned }.normalized());
+    }
+    let Some((net, poles)) = smooth_poles_of(s) else {
+        return Ok(None);
+    };
+    let have = net.domain();
+    let on = |side: Boundary| match side {
+        Boundary::UMin => uv.x <= have.x_min(),
+        Boundary::UMax => uv.x >= have.x_max(),
+        Boundary::VMin => uv.y <= have.y_min(),
+        Boundary::VMax => uv.y >= have.y_max(),
+    };
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) | SmoothPole::Estimated(p) => {
+                if on(side_of(&p)) {
+                    let [_, _, n] = p.frame();
+                    return Ok(Vec3::from_array(n).normalized());
+                }
+            }
+            SmoothPole::Unstated(side) => {
+                if on(side) {
+                    return Err(ProceduralError::PoleUnstated { side });
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The side of its net a pole is.
+fn side_of(pole: &PoleFactor) -> Boundary {
+    let (lo, _) = pole.band();
+    match (pole.across(), pole.end() <= lo) {
+        (ParamAxis::U, true) => Boundary::UMin,
+        (ParamAxis::U, false) => Boundary::UMax,
+        (ParamAxis::V, true) => Boundary::VMin,
+        (ParamAxis::V, false) => Boundary::VMax,
+    }
+}
+
+/// [`Surface::is_smooth_pole`].
+pub(crate) fn is_smooth_pole(s: &Surface, side: Boundary) -> Result<bool, ProceduralError> {
+    if let Surface::Procedural(p) = s
+        && let Definition::Offset(o) = p.definition()
+    {
+        // the base's side, the other one where the offset is run the other way across it
+        let [fu, fv] = o.flip;
+        return is_smooth_pole(
+            &o.base,
+            match side {
+                Boundary::UMin if fu => Boundary::UMax,
+                Boundary::UMax if fu => Boundary::UMin,
+                Boundary::VMin if fv => Boundary::VMax,
+                Boundary::VMax if fv => Boundary::VMin,
+                side => side,
+            },
+        );
+    }
+    let Some((_, poles)) = smooth_poles_of(s) else {
+        return Ok(false);
+    };
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) | SmoothPole::Estimated(p) if side_of(&p) == side => {
+                return Ok(true);
+            }
+            SmoothPole::Unstated(at) if at == side => {
+                return Err(ProceduralError::PoleUnstated { side });
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// The one pole whose band holds the box `uv` of the base's uv, if one does.

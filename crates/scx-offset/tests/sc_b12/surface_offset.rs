@@ -1186,9 +1186,8 @@ fn older_numbers(n: &NurbsSurface<3>) -> NurbsSurface<3> {
 /// moved, hollowed, cut and measured as the net that states them, under Prove: nothing
 /// refuses it and every number agrees. What is made of its offsets keeps the debt
 /// [`Owed::LegacyPole`], which the check lists where a face still is such an offset. The stated net owes
-/// nothing of it. The check finds nothing, but for the sampled crossing it reads beside a pole whose
-/// stored points are a rounding apart, on the older net's moved sheet, as it did in those formats
-/// (row `PF9135`: that finding is false, whatever net the sheet is of).
+/// nothing of it. The check finds nothing, beside a pole whose stored points are a rounding apart no more
+/// than elsewhere (row `PF9135`).
 #[test]
 fn a_pole_of_an_older_format_is_built_as_a_stated_one() {
     let (c, r, d) = ([31.7, -84.3, 12.9], 7.3, 0.25);
@@ -1265,18 +1264,7 @@ fn a_pole_of_an_older_format_is_built_as_a_stated_one() {
         ] {
             assert_eq!(owes(b), old, "{what}, {step}");
             let found = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
-            let rounded = |f: &scx_check::Finding| {
-                old && matches!(
-                    f,
-                    scx_check::Finding::SurfaceFlaw {
-                        flaw: scx_surface::Flaw::SelfIntersecting { .. },
-                        basis: Basis::Sampled { .. },
-                        ..
-                    }
-                )
-            };
-            let clean = found.list.iter().all(|f| rests(b) && rounded(f));
-            assert!(clean, "{what}, {step}: {:?}", found.list);
+            assert_eq!(found.list, [], "{what}, {step}");
             let listed = found.unchecked.iter().any(|x| x.1 == Owed::LegacyPole);
             // the moved solid's face is a net fitted to the offset: its debt is the body's note
             assert_eq!(listed, rests(b), "{what}, {step}");
