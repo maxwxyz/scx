@@ -168561,3 +168561,17 @@ ends: main answered 570.747545, clean at Full; the section's area summed along t
 - Tests: scx-offset `rail::a_small_round_leaned_at_a_distance` (PR #581); scx-local `loops::a_level_rim_can_touch_the_cut_but_not_meet_it_again` (extended, PR #582), `a_short_excursion_past_the_rim_is_not_part_of_the_joint` (PR #587),
   `a_second_hit_past_the_zone_of_the_joint_is_not_one_with_it` (ours).
 - sampled: none. retries: none. slow-downs: none known; not measured.
+
+## PF9643 as built (12-26, #622)
+Two cylinders a hair off the exact tee take the tee's curve and state how far the true section may stand from it.
+The stated distance was about three times the true one at nearly equal radii, and two rounds that meet so were left at their crossing's allowance.
+- **The bound** (`analytic/nodal.rs`, "Cylinders near the tee"): the author matches the sections at equal angles, and in the missing arc the tee to the end of the real section.
+  Ours takes the largest of that shift exactly: `near^2 = |g| (R + r + sqrt((R - r)^2 + 4 k^2 r R)) / s^2`. At square axes it is the author's `2 R |g|`.
+  The author's `2 R |g| (1 + |k|) / s^2` is up to 1.29 times main's bound for a thin rod far off square, and refused pairs main takes; ours is at most 0.917 of main's everywhere tried.
+- **Checked** against the sections themselves, both ways, over 226 pairs: R / r 1.001 to 300, axes square to 0.8 degrees apart, both signs of the gap, the gap at the edge of the screen and a thousandth and a millionth of it.
+  No point stands farther than stated; at square axes and nearly equal radii the bound is reached.
+- **The screen stays.** Which pairs take the closed form is still asked with the old, wider bound. Asked with the new one, one edit in 1,728 that main builds is refused.
+- **The edit**: a 20 mm block, three or four rounds of 2.25, the top turned with its end round, six rises, nine places out to 9.6e5 mm, both modes, as an edit and rounded in one go: 1,610 to 1,677 of 1,728, none lost.
+  Every volume is within 1.1e-7 of solidcore's, which builds all of those asked of it. Of the 51 left, all past 16,000 mm, most are a rib not traced (#613); the rest are a tangent corner or a crossing at its allowance.
+- Not touched: some edits past 60,000 mm take seconds (at most 20 s, 18 on main). 69 of the 1,728 take over a second, for 82 on main.
+- Two crossing rods, 864 pairs by union and cut: the same. With one rod as a net, six unions refused on main build. Six cuts refused on main now give the body the plain rods give, two walls touching at one point, which the check reports.
