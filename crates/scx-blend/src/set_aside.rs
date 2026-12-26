@@ -16,17 +16,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
-use std::collections::BTreeSet;
-
-use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError, RegionId, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError,
+    RegionId, VertexId,
+};
 use scx_curve::CurveError;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
 use crate::insert::{Blended, InsertError};
-
-use crate::insert::InsertError;
 
 /// What [`apart`] answers.
 pub(crate) enum Apart {

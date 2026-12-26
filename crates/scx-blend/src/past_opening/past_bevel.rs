@@ -35,7 +35,6 @@
 //! of the old one. Nothing here is sampled.
 
 use scx_boolean::{BooleanOp, Tool, split};
-use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
