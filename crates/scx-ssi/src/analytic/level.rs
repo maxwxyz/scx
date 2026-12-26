@@ -35,6 +35,8 @@
 //! the tolerance of the middle `s = 0` the two sides are one curve through it: the extents hold a
 //! point that near past their sides, and two circles that cross by so little touch
 //! ([`super`]'s depth rule).
+//! Where a side of the one meets a side of the other on the section and no part of it lies beside
+//! in both, that place is an isolated point, as [`Clip::clip`] has it for the other closed forms.
 //!
 //! **Fitted and proved.** The curve is a C1 spline of cubics as [`super::crossing`]'s, each halved
 //! until it turns no more than [`TURN`] and is proved within the goal of both tubes. Along a cubic
@@ -60,7 +62,7 @@ use super::clip::{Axes, Clip, Part};
 use super::crossing::{
     Cubic, Place, ROUND, Run, TURN, clipped, hermite, norm, sub, times, written,
 };
-use super::{Intersection, IntersectionCurve};
+use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
 
 /// The deepest halving of a quarter turn of `s`.
 const DEPTH: u32 = 24;
@@ -100,18 +102,28 @@ pub(super) fn section(
     let clip = Clip::new(Part::of(a, ae)?, Part::of(b, be)?, tol);
     let (goal, sides) = (SHARE * tol, clip.sides());
     let mut curves: Vec<IntersectionCurve> = Vec::new();
+    let mut points: Vec<IntersectionPoint> = Vec::new();
     for (s, closed) in pair.stretches(f, tol) {
         let run = pair.trace(s, closed, FIRST * goal)?;
-        for mut kept in clipped(&run, &clip, &sides, tol)? {
-            kept.joined(goal, |q| pair.proved(q), |p| pair.space(p))?;
-            if kept.length() > tol {
-                let mut curve = written(&kept, &clip, goal, widest(&kept))?;
-                curve.on_surfaces = Some(Length::from_mm(goal));
-                curves.push(curve);
+        let (parts, lone) = clipped(&run, &clip, &sides, tol)?;
+        let mut places = lone;
+        for mut kept in parts {
+            // As [`Clip::clip`] has it: a part no longer than the tolerance is a point.
+            if kept.length() <= tol {
+                places.push(kept.cubics.first()?.point(0.5)?);
+                continue;
             }
+            kept.joined(goal, |q| pair.proved(q), |p| pair.space(p))?;
+            let mut curve = written(&kept, &clip, goal, widest(&kept))?;
+            curve.on_surfaces = Some(Length::from_mm(goal));
+            curves.push(curve);
         }
+        points.extend(places.into_iter().map(|point| IntersectionPoint {
+            point,
+            contact: Contact::Transversal,
+        }));
     }
-    Some(Closed::Solved(Intersection::pieces(curves, Vec::new())))
+    Some(Closed::Solved(Intersection::pieces(curves, points)))
 }
 
 /// The two tubes in the axes of the module docs.

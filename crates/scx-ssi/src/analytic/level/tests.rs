@@ -277,3 +277,53 @@ fn mirrored_tubes() {
         }
     }
 }
+
+/// The isolated points, no curve beside them.
+fn points(tag: &str, a: &Ring, b: &Ring) -> Vec<Point3> {
+    match solve(a, b).as_solved() {
+        Some(Intersection::Empty) => Vec::new(),
+        Some(Intersection::Pieces { curves, points }) => {
+            assert!(curves.is_empty(), "{tag}: {curves:?}");
+            points.iter().map(|p| p.point).collect()
+        }
+        other => panic!("{tag}: {other:?}"),
+    }
+}
+
+/// Two extents that hold one place of the section between them, on a side of each, meet there: a
+/// quarter of one tube above the line of centres and one of the other below it, up to an overlap
+/// or a gap within the tolerance, and an extent that starts at the wall where the section ends.
+#[test]
+fn a_place_on_the_sides_of_both() {
+    let outside = |x: f64, u: [f64; 2]| Ring {
+        v: [-FRAC_PI_2, FRAC_PI_2],
+        u,
+        ..Ring::new(x, 9.0, 1.0)
+    };
+    for (d, high) in [(19.0, 0.75_f64.sqrt()), (18.0, 1.0)] {
+        for (over, held) in [(0.0, true), (0.4, true), (-0.4, true), (-4.0, false)] {
+            let tag = format!("d {d}, {over} over");
+            let a = outside(0.0, [-over * TOL / 10.0, FRAC_PI_2]);
+            let b = outside(d, [PI, 1.5 * PI]);
+            let mut found = points(&tag, &a, &b);
+            found.sort_by(|p, q| p.z.total_cmp(&q.z));
+            let at = [-high, high].map(|w| Point3::new(0.5 * d, 0.0, 4.0 + w));
+            assert_eq!(found.len(), if held { 2 } else { 0 }, "{tag}: {found:?}");
+            for (p, q) in found.iter().zip(at) {
+                assert!(p.distance(q) <= TOL, "{tag}: {p:?}");
+            }
+        }
+    }
+    let [a, b] = rounded(10.0, 10.0, 18.0, 1.0);
+    let [x, y] = foot(10.0, 10.0, 18.0);
+    let past = Ring {
+        u: [fmath::atan2(y, x), PI],
+        ..a
+    };
+    let found = points("from the foot on", &past, &b);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].distance(Point3::new(x, y, 4.0)) <= TOL,
+        "{found:?}"
+    );
+}
