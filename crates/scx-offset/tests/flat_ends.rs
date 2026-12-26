@@ -863,6 +863,62 @@ fn two_rounds_of_one_call_end_each_by_its_own_choice() {
     assert!(missed.is_empty(), "{missed:#?}");
 }
 
+/// An upright picked in two pieces, its side as wide as the round: the pieces are joined first (row `PF9244`), and
+/// the joined edge ends on the log by the choice of the piece that stood there (row `PF9455`), whichever is
+/// picked first. The block stands on the log or hangs from it, so that the piece on the log is once the one that
+/// keeps its id and once the one that goes into the other.
+#[test]
+fn two_choices_on_the_pieces_of_a_line_go_to_its_own_ends() {
+    let mut missed = Vec::new();
+    for (r, up) in [(4.0, 1.0), (4.0, -1.0), (9.0, 1.0), (9.0, -1.0)] {
+        let from = [0.0, -HALF, f64::min(0.0, up * TOP)];
+        let sharp = join(
+            &log(r),
+            &block(from, [r, 2.0 * HALF, TOP]),
+            BooleanOp::Union,
+        );
+        let whole = edge_at(&sharp, [r, HALF, up * 30.0]);
+        let edge = sharp.edge(whole).unwrap();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("no curve");
+        };
+        for at in [0.3, 0.6] {
+            let mid = interval.min() + at * interval.length();
+            let cut = with_cx(|cx| scx_local::split_edge(&sharp, whole, mid, cx)).unwrap();
+            let cut = cut.done.body;
+            let ends = [17.5, 39.5].map(|z| edge_at(&cut, [r, HALF, up * z]));
+            assert_ne!(ends[0], ends[1]);
+            for (on_log, other) in [(Tangent, Follow), (Follow, Tangent)] {
+                let want = mass(&sharp) - taken(r, HALF, TOP, on_log);
+                for picks in [ends, [ends[1], ends[0]]] {
+                    let opts = BlendOptions {
+                        surface_extension: other,
+                        edge_extensions: vec![
+                            EdgeExtension::new(ends[0], on_log),
+                            EdgeExtension::new(ends[1], other),
+                        ],
+                        ..BlendOptions::default()
+                    };
+                    let ask = BlendAsk {
+                        edges: picks.to_vec(),
+                        size: Size::Radius(mm(r)),
+                        section: Section::Circle,
+                    };
+                    let what =
+                        format!("r {r} up {up} cut at {at}, {on_log:?} on the log, {picks:?}");
+                    match with_cx(|cx| blend_with(&cut, &[ask], &opts, cx)) {
+                        Ok(x) => {
+                            missed.extend(off(&x.done.body, want).map(|m| format!("{what}: {m}")));
+                        }
+                        Err(e) => missed.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
 /// A round made earlier with `Follow` is made again with a new one that meets it at the top corner:
 /// it keeps its end, which the new one's choice for the whole call took from it.
 #[test]
