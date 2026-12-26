@@ -369,28 +369,33 @@ fn rounds_asked(
             Err(BetweenError::AskedTwice { asks: [a, b] })
         }
     };
-    let (mut front, mut behind, mut both) = (None, None, None);
+    let (mut front, mut behind) = (None, None);
+    let mut both = Vec::new();
     for &(ask, near) in gap {
-        let slot = match near {
-            None => &mut both,
-            Some(at) => {
-                let across = (at - seat.origin).dot(seat.y);
-                if across.abs() <= zone {
-                    return Err(BetweenError::NearBoth { at });
-                }
-                if across > 0.0 {
-                    &mut front
-                } else {
-                    &mut behind
-                }
-            }
+        let Some(at) = near else {
+            both.push(ask);
+            continue;
+        };
+        let across = (at - seat.origin).dot(seat.y);
+        if across.abs() <= zone {
+            return Err(BetweenError::NearBoth { at });
+        }
+        let slot = if across > 0.0 {
+            &mut front
+        } else {
+            &mut behind
         };
         match *slot {
             None => *slot = Some(ask),
             Some(before) => same(before, ask)?,
         }
     }
-    match (front.or(both), behind.or(both)) {
+    // the asks that name no round are for the rounds no other names
+    let first = both.first().copied();
+    if let (Some(first), false) = (first, front.is_some() && behind.is_some()) {
+        both.iter().try_for_each(|&ask| same(first, ask))?;
+    }
+    match (front.or(first), behind.or(first)) {
         (Some(front), Some(behind)) => Ok([front, behind]),
         (front, behind) => Err(BetweenError::OtherSideOpen {
             ask: front.or(behind).unwrap_or(0),

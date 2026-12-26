@@ -1308,6 +1308,17 @@ fn asks_that_say_nothing_are_refused() {
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 2] });
     let e = refused(&b, &[ask(sides.clone(), 10.0), ask(sides.clone(), 9.0)]);
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
+    // sizes for the rounds no other ask names differ, but only where one is left for them
+    let every = [ask(sides.clone(), 11.0), ask(sides.clone(), 12.0)];
+    let e = refused(&b, &[&every[..], &[near(10.0, 5.0)]].concat());
+    assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
+    let named = [near(10.0, 5.0), near(8.0, -5.0)];
+    let out = run(&b, &[&every[..], &named].concat()).unwrap();
+    assert_eq!(
+        out.made.iter().map(MadeBetween::ask).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(vol(out.body()), vol(run(&b, &named).unwrap().body()));
 
     let chamfer = BetweenAsk {
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
