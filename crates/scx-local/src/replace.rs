@@ -4362,13 +4362,36 @@ impl Work<'_, '_> {
         }
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
-        let met = analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res);
+        // Two faces that touch along their edge are cut again along it, wherever the new
+        // surfaces touch within the tolerance: the extents here are the work box's and say
+        // nothing of where a face ends, so the touch line is asked for wherever it runs, not
+        // the crossing a hair beside it, which the edge's ends do not lie on (row PF9432).
+        // perf: the old surfaces' section once more for each such edge of a curved face.
+        let flat = matches!((&sa, &sb), (Surface::Plane(_), Surface::Plane(_)));
+        let was_touch =
+            matches!(loose, Loose::Keep) && !flat && self.one_touch(e, [(&sa, &ea), (&sb, &eb)]);
+        let beyond = if was_touch {
+            analytic::Beyond::untold()
+        } else {
+            analytic::Beyond::default()
+        };
+        let met = analytic::intersect_lens(
+            &sa,
+            &ea,
+            &sb,
+            &eb,
+            [Accuracy::ZERO; 2],
+            self.res,
+            analytic::Rims::default(),
+            analytic::ThinLens::Touch,
+            beyond,
+        );
         let touch = match &met {
             Closed::Solved(Intersection::Pieces { curves, .. })
                 if matches!(loose, Loose::Keep)
                     && curves.iter().any(|c| c.near != Length::ZERO) =>
             {
-                self.one_touch(e, [(&sa, &ea), (&sb, &eb)])
+                (was_touch || (flat && self.one_touch(e, [(&sa, &ea), (&sb, &eb)])))
                     && self.lines_hold(curves, [&sa, &sb])?
             }
             _ => false,
