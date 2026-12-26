@@ -41,7 +41,7 @@ use scx_p21::error::Counted;
 use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{
     Associated, Axis1, Curve, CurveForm, KnotSpec, Logical, Placement, PreferredRep, Solid,
-    Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference, Vector,
+    SolidOperator, Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference, Vector,
 };
 use scx_p21::part42::read::{MAX_CTRL, MAX_DEGREE, MAX_GEOM_DEPTH, Reader};
 use scx_p21::units::Units;
@@ -2159,4 +2159,33 @@ fn solid_trees() {
     let none = solid("CSG_SOLID('',#10)", MM).unwrap_err();
     let missing = P21Error::entity(10, EntityCause::Missing);
     assert_eq!(none, within(&[9], missing));
+}
+
+/// An operation is read alone: what it is done on may not even be in the file.
+#[test]
+fn solid_operations() {
+    for (written, operator) in [
+        ("UNION", SolidOperator::Union),
+        ("INTERSECTION", SolidOperator::Intersection),
+        ("DIFFERENCE", SolidOperator::Difference),
+    ] {
+        let got = solid(&format!("BOOLEAN_RESULT('',.{written}.,#10,#9)"), MM);
+        let (first, second) = (10, 9);
+        let want = Solid::Boolean {
+            operator,
+            first,
+            second,
+        };
+        assert_eq!(got, Ok(want));
+    }
+    for (attributes, index, expected) in [
+        ("'',.XOR.,#1,#2", 1, "UNION, INTERSECTION or DIFFERENCE"),
+        ("'',$,#1,#2", 1, "UNION, INTERSECTION or DIFFERENCE"),
+        ("'',.UNION.,$,#2", 2, "an entity reference"),
+        ("'',.UNION.,#1", 3, "an entity reference"),
+    ] {
+        let got = solid(&format!("BOOLEAN_RESULT({attributes})"), MM);
+        let why = EntityCause::BadParam { index, expected };
+        assert_eq!(got.unwrap_err(), P21Error::entity(9, why), "{attributes}");
+    }
 }

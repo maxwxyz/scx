@@ -88,6 +88,23 @@ fn a_tree_is_numbered_last() {
     }
 }
 
+/// The body of a tree with an operation came to be read after that of one that is a primitive alone,
+/// and is numbered after it. A tree that was skipped had its places all the same: they are in the
+/// file's order.
+#[test]
+fn a_tree_with_an_operation_is_numbered_after_those_without() {
+    let operation = "#600=CSG_SOLID('cut',#601);
+#601=BOOLEAN_RESULT('',.UNION.,#501,#602);
+#602=SPHERE('',1.,#32);
+";
+    let records = format!("{}{BLOCK}{SHEET}{TREE}{operation}", PLAIN.records());
+    let got = read(&part(Unit::Mm, "#600,#500,#40,#200", &records));
+    let (bodies, placed) = numbers(&got);
+    let names = [("sheet", 0), ("block", 1), ("tree", 2), ("cut", 3)];
+    assert_eq!(bodies, names);
+    assert_eq!(placed, [(200, 0), (40, 1), (600, 2), (500, 3)]);
+}
+
 /// The places of the one body that `inner` lists, 101 times in each of 100 copies: more than are
 /// placed. Records from #100 on.
 fn very_many(inner: &str) -> (String, String) {

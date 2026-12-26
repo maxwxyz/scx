@@ -10,7 +10,7 @@
 
 use std::f64::consts::TAU;
 
-use super::super::geom::{Axis1, Placement, Solid, Swept};
+use super::super::geom::{Axis1, Placement, Solid, SolidOperator, Swept};
 use super::{Fields, MAX_SEMI_ANGLE, Reader, Result, entity, invalid, positive, unsupported};
 use crate::P21Error;
 use crate::error::{EntityCause, InvalidValue};
@@ -44,7 +44,8 @@ impl Reader<'_> {
     /// # Errors
     ///
     /// The solid's fault, or that of what it is placed by; [`Unsupported`] for an entity of
-    /// another kind. The root of a tree is not read, only told to be one.
+    /// another kind. The root of a tree is not read, only told to be one, and of the operands of an
+    /// operation only the ids are.
     ///
     /// [`Unsupported`]: crate::P21Error::Unsupported
     pub fn solid(&self, id: u64) -> Result<Solid> {
@@ -149,6 +150,20 @@ impl Reader<'_> {
                     return Err(P21Error::entity(root, why).within(id));
                 }
                 Ok(Solid::Csg { root })
+            }
+            // (name, operator, first_operand, second_operand)
+            "BOOLEAN_RESULT" => {
+                let operator = match f.enumeration(1) {
+                    Some("UNION") => SolidOperator::Union,
+                    Some("INTERSECTION") => SolidOperator::Intersection,
+                    Some("DIFFERENCE") => SolidOperator::Difference,
+                    _ => return Err(f.bad(1, "UNION, INTERSECTION or DIFFERENCE")),
+                };
+                Ok(Solid::Boolean {
+                    operator,
+                    first: f.reference(2)?,
+                    second: f.reference(3)?,
+                })
             }
             name => Err(unsupported(id, name)),
         }

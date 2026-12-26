@@ -159,6 +159,8 @@ pub(super) struct Geometry<'a> {
     /// How many bodies shapes may still list beside one for each item: a surface model can be
     /// many, and many shapes can list it.
     pieces: Links,
+    /// The nodes of the trees read.
+    trees: solids::Met,
     /// The shells that a plan of a body has.
     planned: BTreeSet<u64>,
     /// What each entity met refers to, and how much it holds ([`refer`]).
@@ -193,6 +195,7 @@ impl<'a> Geometry<'a> {
             met_in: BTreeSet::new(),
             again: Links(super::MAX_LINKS),
             pieces: Links(super::MAX_LINKS),
+            trees: solids::Met::default(),
             planned: BTreeSet::new(),
             refers: BTreeMap::new(),
             contexts: BTreeMap::new(),
@@ -406,7 +409,7 @@ impl<'a> Geometry<'a> {
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         self.charge_plan(id, e)?;
         let plan = if kind.is_constructed() {
-            solids::plan(self.ex, id, &resolved)?
+            solids::plan(self.ex, id, &resolved, &mut self.trees)?
         } else {
             skeleton::body(self.ex, id, kind, self.opts.closed_models)?
         };
