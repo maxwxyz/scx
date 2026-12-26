@@ -1074,6 +1074,15 @@ impl Run {
         }
     }
 
+    /// The run with a net that keeps the creases of its spine ([`Blend::keeping_creases`]).
+    #[must_use]
+    pub(crate) fn keeping_creases(self) -> Self {
+        Self {
+            blend: self.blend.keeping_creases(),
+            ..self
+        }
+    }
+
     /// The identified contact of the station at `t` with a support's knot line (row
     /// PF5616): at a tangent end, the iso line of its face's rim the rail leaves across
     /// ([`scx_surface::blend::Contact`]). `None` at a station with none.

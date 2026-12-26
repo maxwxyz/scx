@@ -683,6 +683,24 @@ pub struct BlendOptions {
     /// the wall: what closes the round's end behind it (row `PF6136`, Brett D120 12-23). One
     /// value per blend call, for its rounds alone: a chamfer's body is the same under either.
     pub surface_extension: SurfaceExtension,
+    /// Whether a held chamfer's faces bend over the small turns of their edge. The blend sets it;
+    /// not for callers.
+    #[doc(hidden)]
+    pub small_turns: SmallTurns,
+}
+
+/// What a chamfer held from its edge does at a small turn of that edge ([`BlendOptions`], row
+/// `PF7141`). The blend sets it; not for callers.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SmallTurns {
+    /// Its face runs over the turn as one.
+    #[default]
+    Bend,
+    /// Its face ends there, in an edge: a closing groove's two chamfers on a host
+    /// ([`scx_surface::blend::Blend::keeping_creases`]).
+    Crease,
 }
 
 /// The constructions of the patch between two rounds that bend opposite ways and one sharp

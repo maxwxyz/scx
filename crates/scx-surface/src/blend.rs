@@ -676,6 +676,8 @@ pub struct Blend {
     narrows: [bool; 2],
     /// Which way each section leaves the edge into its face ([`Blend::opening`]).
     opens: Opens,
+    /// Whether its net keeps every crease its spine gives it ([`Blend::keeping_creases`]).
+    creases: KeepCreases,
     /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
     /// before the first cut and each line cut since: a cut end is no end of the surface, so a
     /// march whose step turns back across one goes on on the whole supports
@@ -702,6 +704,25 @@ impl fmt::Debug for Opens {
 }
 
 impl PartialEq for Opens {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Whether a held chamfer's net keeps the creases its spine's knots give it
+/// ([`Blend::keeping_creases`]). As [`Opens`], what the caller hands the net's build and not part of the
+/// definition: a blend read back has none, and equals the one it was stored from.
+#[derive(Clone, Copy, Default)]
+struct KeepCreases(bool);
+
+/// The same text for every one, as every one is equal: no part of the definition.
+impl fmt::Debug for KeepCreases {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeepCreases")
+    }
+}
+
+impl PartialEq for KeepCreases {
     fn eq(&self, _: &Self) -> bool {
         true
     }
@@ -807,6 +828,7 @@ impl Blend {
             section,
             narrows: [false; 2],
             opens: Opens::default(),
+            creases: KeepCreases::default(),
             uncut: None,
         };
         // one wall for every proof of this blend (row PF6407): the corrected one where a varying
@@ -888,14 +910,32 @@ impl Blend {
         self
     }
 
-    /// This blend narrowing at the ends `other` does ([`Blend::narrowing_to`]) and opening as it
-    /// does ([`Blend::opening`]), `other` the blend of the same edge it was made from. A support
-    /// now on another face, with no lead over the edge's own, has its way unknown: that face's
-    /// normal may be turned the other way.
+    /// This blend with a net that keeps the crease at every knot of its spine, where a chamfer
+    /// held from its edge would bend over a small one (row `PF7141`), in every net built of it
+    /// and every edit of one. For the two chamfers of a closing groove on a host, which are parts
+    /// to be united: where they cross nearly along one plane, the crossing is certified face by
+    /// face, and not over one face of the whole turn (row `PF6109`).
+    #[must_use]
+    pub const fn keeping_creases(mut self) -> Self {
+        self.creases = KeepCreases(true);
+        self
+    }
+
+    /// Whether [`Blend::keeping_creases`] was asked.
+    #[must_use]
+    pub const fn keeps_creases(&self) -> bool {
+        self.creases.0
+    }
+
+    /// This blend narrowing at the ends `other` does ([`Blend::narrowing_to`]), opening as it
+    /// does ([`Blend::opening`]) and keeping creases as it does ([`Blend::keeping_creases`]), `other`
+    /// the blend of the same edge it was made from. A support now on another face, with no lead over
+    /// the edge's own, has its way unknown: that face's normal may be turned the other way.
     #[must_use]
     pub fn narrowing_as(mut self, other: &Self) -> Self {
         self.narrows = other.narrows;
         self.opens = other.opens;
+        self.creases = other.creases;
         let pairs = self.supports.iter().zip(&other.supports);
         for (way, (s, o)) in self.opens.into.iter_mut().zip(pairs) {
             if s.leads().is_empty() && !core::ptr::eq(s.surface(), o.surface()) {

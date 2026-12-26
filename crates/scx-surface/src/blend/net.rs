@@ -121,6 +121,7 @@ use super::{
 };
 use crate::Surface;
 
+mod bend;
 mod clear;
 mod coarse;
 mod definition;
@@ -4161,6 +4162,7 @@ pub struct BlendNet {
 /// A decided span as the net stores it: its run, its rows of control points along `u` (the
 /// net's degree plus one, four on the Hermite net; the last the next span's first) and its
 /// certificate.
+#[derive(Clone)]
 struct Laid {
     t: [f64; 2],
     rows: Vec<Vec<Hom<f64>>>,
@@ -4597,7 +4599,7 @@ impl Blend {
             }
         }
         // each span with the index of its region
-        let mut done: Vec<(usize, Laid)> = Vec::new();
+        let mut done: Vec<(usize, Vec<Laid>)> = Vec::new();
         for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
             meet_at_ends(&mut knots, tolerance, [k == 0, k + 1 == regions.len()]);
             let pieces = Open::between(&knots).collect();
@@ -4613,7 +4615,7 @@ impl Blend {
                 &mut memo,
                 how,
             )?;
-            done.extend(spans.into_iter().map(|l| (k, l)));
+            done.push((k, spans));
         }
         let tights: Vec<Tight<'_>> = regions
             .iter()
@@ -4626,7 +4628,13 @@ impl Blend {
                 how,
             })
             .collect();
-        let done: Vec<Laid> = cut_run_ons(&tights, done, &mut Spend::new(budget, stop), &mut memo)?
+        let mut spend = Spend::new(budget, stop);
+        let mut each: Vec<(usize, Laid)> = Vec::new();
+        for ((k, spans), tight) in done.into_iter().zip(&tights) {
+            let spans = bend::bent(tight, spans, &[], &mut spend, &mut memo)?;
+            each.extend(spans.into_iter().map(|l| (k, l)));
+        }
+        let done: Vec<Laid> = cut_run_ons(&tights, each, &mut spend, &mut memo)?
             .into_iter()
             .map(|(k, mut span)| {
                 if let SpanProof::Certified { bound } = &mut span.proof {
@@ -5114,7 +5122,9 @@ fn finish(
         along,
         how,
     };
-    let done = cut_run_on(tight, done, &mut Spend::new(budget, stop), memo)?;
+    let mut spend = Spend::new(budget, stop);
+    let done = bend::bent(&tight, done, &[], &mut spend, memo)?;
+    let done = cut_run_on(tight, done, &mut spend, memo)?;
     build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
 }
 
@@ -7336,6 +7346,9 @@ impl BlendNet {
             how: self.how,
         };
         let mut spend = Spend::new(budget, stop);
+        // a crease the net stores stays one
+        let stay = bend::creases(self.laid(), self.layout, self.tolerance);
+        let done = bend::bent(&tight, done, &stay, &mut spend, &mut memo)?;
         let done = cut_run_on(tight, done, &mut spend, &mut memo)?;
         build(
             blend,

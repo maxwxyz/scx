@@ -670,6 +670,7 @@ fn fill(
         turned: &turned,
         proofs,
         balls: &[],
+        small_turns: opts.small_turns,
     };
     let (mut all, mut blends) = (Vec::new(), Vec::new());
     for k in 0..past.chains().len() {
