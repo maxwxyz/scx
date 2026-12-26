@@ -22,6 +22,8 @@ mod numbers;
 mod primitives;
 #[path = "solids/swept.rs"]
 mod swept;
+#[path = "solids/trees.rs"]
+mod trees;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -272,13 +274,19 @@ fn near(got: f64, want: f64, size: f64, what: &str) {
 /// Reads `row` in each unit, plain and turned, alone and in an assembly: one body, red and with
 /// its name, as large as it has to be and where, and no finding of the full check.
 fn holds(row: &Row) {
-    let what = &row.what;
+    holds_in("SHAPE_REPRESENTATION", row);
+}
+
+/// As [`holds`], listed by a representation of the entity type `kind`.
+fn holds_in(kind: &str, row: &Row) {
+    let what = &format!("{} in a {kind}", row.what);
     for unit in [Unit::Mm, Unit::Inch] {
         for place in [PLAIN, TURNED] {
             let records = format!("{}{}\n{RED}", place.records(), (row.records)(place));
             let alone = part(unit, "#40", &records);
             let twice = part(unit, "#40", &format!("{records}{TWICE}"));
             for (text, whole) in [(alone, false), (twice, true)] {
+                let text = text.replace("#20=SHAPE_REPRESENTATION(", &format!("#20={kind}("));
                 let ex = exchange(&text);
                 let got = read(&text);
                 let what = format!("{what} in {unit:?}, {place:?}, in an assembly: {whole}");

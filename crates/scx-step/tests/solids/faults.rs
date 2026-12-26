@@ -9,14 +9,14 @@ use scx_step::{BuildError, SkipReason};
 use super::*;
 
 /// The placements a fault is written against, and a good block #100.
-fn beside(record: &str) -> String {
+pub(super) fn beside(record: &str) -> String {
     let good = "#100=BLOCK('good',#30,1.,2.,3.);";
     let records = format!("{}{good}\n#40={record};", PLAIN.records());
     part(Unit::Mm, "#40,#100", &records)
 }
 
 /// The fault of the one body skipped of `text`, the good one built all the same.
-fn fault(text: &str) -> P21Error {
+pub(super) fn fault(text: &str) -> P21Error {
     let got = read(text);
     assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
     assert_eq!(got.built[0].entity, 100);

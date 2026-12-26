@@ -8,9 +8,10 @@ them.
 - Reading AP203, AP214 and AP242 files through [scx-p21](../scx-p21/README.md), and writing AP242.
 - Solids and sheets on planes, cylinders, cones, spheres, tori, B-spline, revolved and extruded
   surfaces. A spline surface that is proved to be an analytic one is built as that.
-- Solids a file gives only by their construction: blocks, cylinders, cones, spheres, tori, wedges,
-  and plane areas or faces extruded or revolved. Boolean trees, half spaces and swept discs are
-  not read yet; the report names them.
+- Solids a file gives only by their construction: blocks, cylinders, cones, spheres, tori and
+  wedges, by themselves or as the whole tree of a `CSG_SOLID`, and plane areas or faces extruded or
+  revolved. Trees with Boolean operations, half spaces and swept discs are not read yet; the report
+  names them.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Tessellated shapes, kept as meshes beside the bodies.

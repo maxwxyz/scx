@@ -12,7 +12,8 @@ use super::*;
 /// A block of 6 mm³ and 22 mm².
 const BLOCK: &str = "BLOCK('',#30,1.,2.,3.)";
 
-/// Solids no reader takes stay in the report, with those that only stand in them.
+/// A tree with an operation is skipped with all that stands in it, and a solid no reader takes
+/// stays in the report.
 #[test]
 fn trees_and_other_sweeps_are_still_reported() {
     let records = format!(
@@ -30,9 +31,11 @@ fn trees_and_other_sweeps_are_still_reported() {
     let got = read(&part(Unit::Mm, "#40,#45,#46", &records));
     assert_eq!(got.built.len(), 1);
     assert_eq!(got.built[0].entity, 40);
+    assert_eq!(got.read.skipped.len(), 1);
+    assert_eq!(got.read.skipped[0].entity, 45);
     assert_eq!(
         unused(&got.read.report),
-        [("constructed solids", 2, 45)],
+        [("constructed solids", 1, 46)],
         "{:?}",
         got.read.report.warnings
     );
