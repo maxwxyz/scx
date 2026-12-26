@@ -130,6 +130,7 @@
 //! ends were read on (the top piece's, and the best lower bound's), the width their
 //! certificates leave, unless its top piece reaches into a shared corner's ball ("Shared
 //! corners" below) or leaves a rim ([`Pair::leaves_rim`]), where cutting still decides.
+//! The one cut of a piece leaving a rim keeps that width for what is left of the search.
 //! A piece of a tight branch is not held at
 //! the width another, looser branch of the pair leaves (row `PF2379`: halfcyl3's torus and
 //! cylinder, whose piece beside a vertex claims 1.9e-6 and was settled at 4.6e-4, twice
@@ -8227,6 +8228,11 @@ impl Pair<'_> {
         let floor = |b: Option<(f64, Point3)>| b.map_or(f64::NEG_INFINITY, |x| x.0);
         // The claim of the piece the best lower bound was read on.
         let mut best_claim = 0.0_f64;
+        // The largest claim of a piece cut once past the width rule ([`Self::leaves_rim`]): its
+        // halves settle at the width that held it whole. Without it a half whose certificate is
+        // finer, away from the branch's nodes, reads the best lower end, and the other half,
+        // meeting neither the allowance nor the narrower width, was cut to [`PIECES`].
+        let mut cut_claim = 0.0_f64;
         let claim = |pc: &Piece| pc.claim;
         let bracket = |lo: f64, hi: f64| {
             let lo = lo.max(0.0);
@@ -8305,15 +8311,18 @@ impl Pair<'_> {
             // ends were read on (module doc, "A traced branch is a fitted curve"). Read on the
             // heap's top, which is past the allowance here.
             let head_top = head.map_or(f64::NEG_INFINITY, |p| p.upper);
-            let near = NEAR * allowed + head.map_or(0.0, claim) + best_claim;
+            let near = NEAR * allowed + head.map_or(0.0, claim) + best_claim.max(cut_claim);
             if (head_top - lo.max(0.0) <= near || head.is_some_and(|pc| self.held(pc, claim(pc))))
-                && !head
-                    .is_some_and(|pc| self.leaves_rim(items, pc) || self.reaches_ball(items, pc))
+                && !head.is_some_and(|pc| self.reaches_ball(items, pc))
             {
-                return Ok(Outcome::Open {
-                    depth: bracket(lo, top),
-                    why: at_corner(Why::AtAllowance),
-                });
+                let Some(whole) = head.filter(|pc| self.leaves_rim(items, pc)) else {
+                    return Ok(Outcome::Open {
+                        depth: bracket(lo, top),
+                        why: at_corner(Why::AtAllowance),
+                    });
+                };
+                // perf: one cut, two pieces scored, for each item the width rule held whole.
+                cut_claim = cut_claim.max(whole.claim);
             }
             if heap.len() >= PIECES {
                 return Ok(Outcome::Open {
@@ -12245,6 +12254,58 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    /// The one cut of a crossing leaving the rim does not lower the width its halves settle at.
+    /// The curve starts 0.93 allowances inside the face, dips out of it and comes back, its
+    /// certificate wide (1.05 allowances) near its start and fine past it. The far half's
+    /// middle, 0.11 outside, is the best lower end whatever the near half reads (at most
+    /// 0.93 - 1.05), and the near half's top (0.93 + 0.35) is past that half's own width:
+    /// settled at the width that held the whole, it takes a few pieces, not [`PIECES`].
+    #[test]
+    fn a_crossing_cut_at_the_rim_keeps_the_width_of_its_whole() {
+        on_cylinder_rim(1.05, |pair, rim, t, inward| {
+            let a = pair.allowed;
+            let start = Curve::Circle(rim).point(t);
+            let points = [0.93, -0.66, 0.15]
+                .iter()
+                .map(|x| start + inward * (x * a))
+                .map(|p| [p.x, p.y, p.z])
+                .collect();
+            let made = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+                .and_then(|k| NurbsCurve::new(k, points, None));
+            let Ok(made) = made else { panic!("a curve") };
+            let curve = Curve::Nurbs(made.into());
+            let ball = (curve.point(0.0), Length::from_mm(0.75 * a));
+            let items = [Item {
+                claim: pair.claim,
+                away: Some(Away {
+                    within: Length::from_mm(1e-4 * a),
+                    balls: [Some(ball), None],
+                }),
+                ..Item::on(&curve, 0.0, 1.0)
+            }];
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            let whole = pair.piece(&items, 0, 0.0, 1.0, &mut budget, &stop);
+            let Ok((_, _, whole)) = whole else {
+                panic!("the whole is scored")
+            };
+            assert!(pair.leaves_rim(&items, &whole), "the cut is taken");
+            let mut budget = Budget::new(1 << 20);
+            let got = pair.search(&items, a, &mut budget, &stop);
+            assert!(
+                matches!(
+                    got,
+                    Ok(Outcome::Open {
+                        why: Why::AtAllowance,
+                        ..
+                    })
+                ),
+                "{got:?} in {} units",
+                budget.used()
+            );
+            assert!(budget.used() < 1000, "{} units", budget.used());
         });
     }
 
