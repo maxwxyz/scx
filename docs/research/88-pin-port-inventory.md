@@ -169046,3 +169046,26 @@ instead of a new row per level, and the lower bound of the squared distance leav
 - Bought: the STEP import of `ball_screw_flank` takes 12.4 % fewer instructions (3.49G to 3.06G). Rounds, Booleans and full checks on nets and on the
   other imports measured stay within 0.5 %.
 - Tests: the author's two, and `a_lower_bound_is_the_plain_quotient_at_the_ends_of_the_range`: zeros, subnormal, huge and nonfinite points and weights, one weight below zero.
+
+### PF9322 as built (12-25, PR #557 by voki6)
+
+**Two rounds of nearly one radius on one plane meet in a nodal quartic, whose controls are now read from cos² and sin², not from differences of terms of size `R / d`.** The mitre of rounds 4 and 4 + 1e-5
+was refused (`CornerSolve`, or `NearStraight` at a flat corner), because the closed form's rounding bound went past a sixteenth of the tolerance.
+
+- The author's: the lobe's Bernstein controls come from a table in `1, cos, sin, cos², sin 2φ` in `t = tan(φ/2)`. The table was derived again by hand.
+- **Ours, the weight:** the basis is `sin², cos, sin, cos², sin 2φ`, so a weight `a cos² + b sin²` is a sum of positive terms. With the constant term as submitted, 217 of 6,187 tori cut by a tangent plane that main answers in closed form
+  were lost (test `a_torus_with_a_small_hole_keeps_the_two_lobes`).
+- **Ours, the scale:** both halves of a lobe are reparametrised by a power of two until the weights at its middle and its ends are within 32 of one another. Unscaled, a mitre just past the ellipse's reach was up to 2.2e-4 mm³ off, and
+  touching rods 4 and 3.999 took 29 s.
+- Survey, 200,000 cylinder and sphere pairs and 20,000 tori, against main (before the scaling, which rounds nothing): 5,822 cylinder pairs, 99 spheres and 1,993 tori gained, none lost, no bound wider. 1,941 lobes
+  checked in 70 digits: none outside its bound.
+- **Mitres.** Corners of 20 to 179.9 degrees, square to the axes and turned, both orders, Prove and Sample, 4 with 4 ± 1e-12 to 1e-2, volumes against an integral of their own: every body main builds is built, and what main refused from
+  4.6e-6 to 1.25e-5 builds, right to 1e-6 mm³ or better. The ellipse is taken up to 3.33e-6 apart as before (up to 2e-4 mm³ off, inside the tolerance); past it 120 sizes from 3.34e-6 to 5.72e-6 are all right to 1e-8.
+- A block whose axes round off the exact tee is still marched there; it is within 1.7e-7 mm³.
+- Between 1e-7 and 3e-6 a corner within a degree or so of flat stays `NearStraight`, as on main.
+- `crossing/tests.rs`: the pair that must stay general moved from (1.5e-5, 1.5e-5) to (1.5e-5, 1.4e-5). The first lies on the tee and was left general by rounding only; the second is off it, still past two tolerances.
+- **Rods that touch from inside,** 4 and 4 − d, on a 1e-13 lean and none: main refused d = 1e-3, 3.05e-5 and 1e-5 without lean (`Defect(Trace)`); they build, right to 2e-11.
+- **Ours, the bound:** a lobe returned backwards is made anew from its other end, and states that lobe's rounding, no longer the forward one's (6.7e-11 less where the two differ).
+- slow-downs (row PF9424): with the lean main traced these. The Boolean at d = 1e-3 takes 1.25 s for 0.11 s, at 1e-4 3.7 s for 0.13 s (one core, release). The section is 0.06 ms of it; the imprint is the rest, 1.2 and 3.7 s for 16 ms.
+  The Full check of the body goes the other way: 1.1 s for 28.9 s, and 3.4 s for 17.6 s. Where main used the closed form already the Boolean is faster: 2.0 s to 0.85 s at 1/256.
+- Tests: the author's; `a_torus_with_a_small_hole_keeps_the_two_lobes`, `the_mitre_is_right_on_both_sides_of_the_ellipses_reach`, `a_near_tees_curves_state_their_own_rounding`. sampled: none. retries: none. pin: not asked.
