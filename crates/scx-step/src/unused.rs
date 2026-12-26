@@ -338,6 +338,9 @@ struct Kinds<'a> {
     /// How often [`Self::traits`] had to read the names.
     #[cfg(test)]
     classified: usize,
+    /// How often [`Self::place`] had to read those of an item a representation lists.
+    #[cfg(test)]
+    scanned: usize,
 }
 
 impl<'a> Kinds<'a> {
@@ -369,6 +372,8 @@ impl<'a> Kinds<'a> {
             traits: HashMap::with_hasher(FixedState),
             #[cfg(test)]
             classified: 0,
+            #[cfg(test)]
+            scanned: 0,
         };
         kinds.read.extend(standard_documents(ex));
         kinds.place();
@@ -385,6 +390,10 @@ impl<'a> Kinds<'a> {
         let (curves, surfaces) = (named("curves"), named("surfaces"));
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
+        // What a listed item is, by its id and whether the list is one of construction geometry:
+        // an item many lists have has its names, of any length and number, read once for each.
+        let mut listed: HashMap<(u64, bool), Option<Group<'a>>, FixedState> =
+            HashMap::with_hasher(FixedState);
         let mut properties = false;
         let ex = self.ex;
         for (id, e) in ex.instances() {
@@ -415,22 +424,28 @@ impl<'a> Kinds<'a> {
                 .and_then(Param::as_list)
                 .unwrap_or(&[]);
             for id in items.iter().filter_map(Param::as_ref_id) {
-                let Some(item) = self.ex.get(id) else {
-                    continue;
-                };
-                let is = |kinds: &[&str]| kinds.iter().any(|k| item.has(k));
-                if construction {
-                    if is_construction(item) {
+                let group = *listed.entry((id, construction)).or_insert_with(|| {
+                    #[cfg(test)]
+                    {
+                        self.scanned += 1;
+                    }
+                    let item = ex.get(id)?;
+                    let is = |kinds: &[&str]| kinds.iter().any(|k| item.has(k));
+                    if construction {
+                        return is_construction(item).then_some(Group::Construction);
+                    }
+                    let curve = curves.filter(|_| is(&CURVES));
+                    let group = curve.or_else(|| surfaces.filter(|_| is(&SURFACES)));
+                    group.map(Group::Table)
+                });
+                match group {
+                    Some(Group::Construction) => {
                         self.placed.insert(id, Group::Construction);
                     }
-                } else if let Some(curves) = curves
-                    && is(&CURVES)
-                {
-                    self.placed.entry(id).or_insert(Group::Table(curves));
-                } else if let Some(surfaces) = surfaces
-                    && is(&SURFACES)
-                {
-                    self.placed.entry(id).or_insert(Group::Table(surfaces));
+                    Some(group) => {
+                        self.placed.entry(id).or_insert(group);
+                    }
+                    None => {}
                 }
             }
         }
@@ -665,6 +680,38 @@ fn refs(p: &Param) -> impl Iterator<Item = u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An item that many representations list has its names read once for each kind of list,
+    /// construction geometry or a shape, and construction geometry goes before a free curve.
+    #[test]
+    fn an_item_of_many_lists_is_looked_at_once() {
+        let long = format!("ODD_{}", "X".repeat(5000));
+        let types: Vec<_> = (0..64).map(|k| format!("ODD_TYPE_{k}('')")).collect();
+        let types = types.concat();
+        let mut text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA((''));\nENDSEC;\nDATA;\n\
+             #1={long}('');\n#2=({types});\n#3=LINE('',$,$);\n#4=LINE('',$,$);\n\
+             #5=PLANE('',$);\n#6=AXIS2_PLACEMENT_3D('',$,$,$);\n"
+        );
+        for k in 0..200 {
+            let (a, b) = (100 + k, 1000 + k);
+            text.extend([
+                format!("#{a}=SHAPE_REPRESENTATION('',(#1,#2,#3,#4,#5,#6),$);\n"),
+                format!("#{b}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#1,#2,#3,#6),$);\n"),
+            ]);
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let kinds = Kinds::new(&ex);
+        let named = |group: &str| GROUPS.iter().position(|(name, _)| *name == group);
+        let table = |group: &str| Group::Table(named(group).unwrap());
+        let placed: Vec<_> = kinds.placed.iter().map(|(id, g)| (*id, *g)).collect();
+        let construction = [1, 2, 3].map(|id| (id, Group::Construction));
+        let free = [(4, table("curves")), (5, table("surfaces"))];
+        assert_eq!(placed, [&construction[..], &free[..]].concat());
+        assert_eq!(kinds.scanned, 6 + 4);
+    }
 
     /// A record that many others refer to has its names read once, whatever stands there: an
     /// unknown kind of a long name, a record of many types, a document. It is still reported.
