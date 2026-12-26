@@ -167743,3 +167743,22 @@ a cone's net, where the sides come nearer than the check's length, is not named 
 over 1,152 nets with the parameters either way round and with a knot line near that end (472 were named before).
 Of 3,538 moves beside logs, cones, a ring and a ball on nets, 372 unclean bodies are clean, no right one is lost and 428
 stay refused. solidcore builds the log's 24 offsets right, on solids and on nets.
+## PF9453 as built (2026-12-26)
+
+Since a round goes on past a support's seam as one face (PF7705), the pieces of a round share one net. Round a
+whole rim that net runs past a full turn and lies over itself at the corner where the rim is broken. The face's box
+was cut to its own part of the net (`own_part`), but the surface handed to the march was the whole net, and a nearest
+point is looked for over the whole surface: at a wide enough round it was found on the copy a turn away, outside the
+box, and the mitre was refused (`blend_mitre`, `Untraced`).
+
+The march of two rounds (`march_rounds`) now looks for its ends' feet on the net cut to that same part, on the same
+parameters (`own_net`). Only the feet: the cut can round the control points it makes, so the march corrects its ends,
+steps and measures on the net the face holds, and a side cut (`net_side_turn`) and a rib held on a net (`rib_on_net`)
+read that net too. A bound taken on the cut can be too small for the face
+(`a_line_s_distance_is_that_from_the_whole_net_not_from_a_cut_of_it`). A net no other face shares is not cut. The
+mitre that widens its nets first (`net_mitre`) still reads the widened whole net; an end found on the wrong turn there
+is refused by name (`OffItsTurn`).
+
+Case: a half torus (30, 8) with a notch of radius 0.7 in its outer rim, both rims and the notch's arc rounded, on nets:
+refused at 0.72, 0.8, 0.88 and 1.0, now Full clean with the exact body's volume
+(`a_notched_half_torus_s_twin_rounds_past_the_rim_s_seam`).
