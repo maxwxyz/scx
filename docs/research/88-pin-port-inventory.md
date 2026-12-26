@@ -167888,3 +167888,16 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+
+## PF9539 as built (12-26): two patches of one ball on either side of a plane share nothing
+
+A box joined with a ball of radius 12 beside its edge, the edge rounded 11: refused since PF7867, built right before it.
+
+- PF7867 answers two faces of one centre and radius as one sphere: a place inside both, or their edges proved apart. The round's end piece and the ball's wall touch: both have an edge on the circle in the box's side plane, and the round's own edge meets that circle at its end along it. Neither is a place inside both nor edges apart, so the pair was left open and the round refused.
+- `one_sphere` now asks first whether a circle edge of either outline has all of one face on one side of its plane and all of the other on the other. The heights of both outlines over the plane say so (`Curve::heights_over`), with a point of each cap proved outside the face that must not reach it. What the two share is then a strip along the circle, `r (asin(high) - asin(low))` wide, and nothing where that is within the pair's reach.
+- PF7867's own cases are read as before: the question is asked only where no place inside both was found.
+- It is asked only of two spheres of one centre and one radius, to the last bit. With the centres 8e-6 apart, two edges at one height near the pole of a ball of 5 leave a strip about 8e-5 wide that both faces hold, ten times the difference of the heights. Such a pair is read edge against edge, as before.
+- Sizes 0.25 to 12 against round 42: the rounds of 7.25, 7.5, 10.75, 11, 11.25, 11.5 and 11.75 were lost and are back at round 42's volumes, clean.
+- pin: right at every size asked up to 11 (231.681166 at 11).
+- Tests: scx-boolean `one_sphere::tests::patches_on_either_side_of_a_plane_share_nothing_where_their_edges_touch`, `two_centres_near_the_pole_are_not_parted_by_a_plane`, `a_whole_cap_does_not_keep_off_its_own_side`, scx-blend `round_into_a_ball::a_round_into_a_dome_ends_on_it_where_its_edges_touch`.
