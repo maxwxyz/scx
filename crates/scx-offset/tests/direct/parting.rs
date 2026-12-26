@@ -795,3 +795,28 @@ fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
         }
     }
 }
+
+/// PF9376. Flats square to each other at 8 and 7 that still meet in the bar: the 7 one and the top
+/// moved out run the net of the wall on. Its two sides stay apart, so the body is clean.
+#[test]
+fn a_net_wall_that_runs_on_does_not_meet_itself() {
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let b = as_nets(&stock(&[(0., 8.), (90., 7.)], 8.5, cx), false, doc);
+        let picks = [facing(&b, at(90.)), facing(&b, Vec3::Z)];
+        for d in [0.1, 0.4] {
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            // Both flats' segments hold the corner past them: the area under the circle from the
+            // one flat to where the other leaves it, less the other's height.
+            let h = 7. + d;
+            let under = |x: f64| {
+                let y = ((11. - x) * (11. + x)).sqrt();
+                0.5 * (x * y + 121. * scx_num::fmath::atan2(x, y))
+            };
+            let far = ((11. - h) * (11. + h)).sqrt();
+            let both = under(far) - under(8.) - h * (far - 8.);
+            let want = apart(17. + d, &[8., h]) + (17. + d) * both;
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+        }
+    });
+}

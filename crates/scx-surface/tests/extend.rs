@@ -2999,7 +2999,11 @@ fn a_cylinder_s_net_is_not_continued_round_over_itself() {
         let (p, q) = (at(side), at(out));
         // under half a turn, the shorter way round
         let past = fmath::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y).abs();
-        assert!((past - half).abs() < 1e-6, "{past} for {half}");
+        // short of it by what keeps the two sides apart, 2.1e-5 mm each
+        assert!(
+            (half - past - 2.1e-5 / 5.0).abs() < 1e-6,
+            "{past} for {half}"
+        );
     }
     assert!(to.y_interval().min() <= v.min() - 5.0 && to.y_interval().max() >= v.max() + 5.0);
 
@@ -3049,9 +3053,9 @@ fn a_net_that_turns_fast_between_close_knots_is_not_continued_over_itself() {
     let s = Surface::Nurbs(Arc::new(net));
     let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
     let (lo, hi) = angles(&grown, &axis, to, 0.5);
-    assert!(hi - lo <= TAU + 1e-6, "{}", (hi - lo).to_degrees());
-    // the most there is, on both sides
-    assert!(hi - lo >= TAU - 1e-6, "{}", (hi - lo).to_degrees());
+    assert!(hi - lo < TAU - 4e-5 / 5.0, "{}", (hi - lo).to_degrees());
+    // the most there is, on both sides, but for what keeps them apart
+    assert!(hi - lo > TAU - 2e-5, "{}", (hi - lo).to_degrees());
 }
 
 /// Row PF8667: a cone's net, 286 degrees round and from 2.5 to 6 from its apex, asked for a margin
@@ -3073,7 +3077,7 @@ fn a_cone_s_net_is_not_continued_round_over_itself() {
     for v in [to.y_min(), fb.mid().y, to.y_max()] {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
-        assert!((round - TAU).abs() <= 1e-5, "{v}: {round}");
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
     }
 }
 
@@ -3095,7 +3099,7 @@ fn a_torus_s_net_is_not_continued_round_over_itself() {
     for v in [to.y_min(), fb.mid().y, to.y_max()] {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
-        assert!((round - TAU).abs() <= 1e-6, "{v}: {round}");
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
     }
 }
 

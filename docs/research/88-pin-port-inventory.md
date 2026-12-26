@@ -166091,3 +166091,11 @@ cylinder it is, so the local edit was kept, silently.
   is far higher where the bar is turned, and the edit was refused there.
 - solidcore, the bar turned to nets by its own `turn_to_nurbs`: the wrong 6340.199726 at 0.7, as on the analytic bar.
 - **Not read**: flats written as nets. Such a body keeps the local edit, silently.
+
+## PF9376 as built (2026-12-26)
+
+Replace Face runs a kept net on past its face. Round an axis each side went half of the turn left open, so the two sides
+met, about 2e-5 mm from each other: the record at fault was that net, not the face, whose volume was right. The Full
+check names it `SidesOverlap`. `scx_surface::extend_short_of_itself` now stops each side short of half way by the length the check tells
+two sides apart by and the net's own distance off its surface, so the sides stay twice that length apart.
+solidcore refuses both edits on the bar turned to nets (`ReachUncertified`).
