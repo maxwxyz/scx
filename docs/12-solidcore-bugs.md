@@ -1443,7 +1443,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 1 to 28 points per recipe on the wrong side, 210 of 34,727 (589 up to d917cbe37f; #37454 took the points just above a rim out), all within 1.5·√3·`c` of the boundary. Most lie 2`c` outside a face and are called in.
 - scx: right on all of them.
 - Evidence: `pin_defects::slice` (its `Classification` findings); research 72 §14.13.
-- Seen: pin 0b976da3bc.
+- Seen: pin e5dbdcde30, the same count.
 
 ### `loft-sheet-crosses-itself`
 

@@ -18632,7 +18632,7 @@ The pin moves from SolidCraft d917cbe37f to 0b976da3bc, whose `solidcore/` is th
 
 In the rig corpus the recorded answer of `25721-shell-d-plate-with-box-at-its-arc-tangent-side` turns from refused to built too; scx built it before.
 
-Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfer-end-cap-between-two-faces-of-one-cylinder` 4819.076629 to 4819.022931 (truth 4819.022041) and `15505-chamfer-end-cap-on-one-cylinder-face` 4820.062314 to 4820.008616 (4820.007726). Both leave t_fillets' `DIFFERS`. Two refusals of drafts past a closed neck are worded anew. The pin's area of `20176-fillet-stem-foot-…-r1-998` fails now (status 1001), its volume stands. The other answers with a volume move by less than 1e-6 of themselves.
+Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfer-end-cap-between-two-faces-of-one-cylinder` 4819.076629 to 4819.022931 (truth 4819.022041) and `15505-chamfer-end-cap-on-one-cylinder-face` 4820.062314 to 4820.008616 (4820.007726). Both leave t_fillets' `DIFFERS`. Two refusals of drafts past a closed neck are worded anew. The pin builds `20176-fillet-stem-foot-…-r1-998`, but its volume is not measured now (status 1001). The other answers with a volume move by less than 1e-6 of themselves.
 
 `slice_pin.txt`: points called inside turn outside at 558 places (#37454), 15 the other way, 3 fail. On the points whose side is certain the pin is wrong at 210, in 26 recipes, where it was at 589 in 37; scx is right at all.
 
@@ -18657,7 +18657,7 @@ The pin moves from SolidCraft 0b976da3bc to e5dbdcde30, whose `solidcore/` is th
 - `36240-round-a-rib-s-top-edge-at-a-boss-seam-r1` and `-r2`: `pin_c32_rounds.rs`, `a_ribs_top_edge_rounds_with_the_boss_seam_beside_it`, from plain values, with the seam on either side and out of the way, in both proof modes: 9969.223970741 and 9952.068287514.
 - `37154-web-trimmed-at-an-arch-joins-the-arch`: `t_boolean_inputs.rs`, `a_web_trimmed_at_an_arch_joins_the_arch`, on the pin's own record of the two bodies, 52497.902925 within the case's 1e-6.
 
-**Re-record.** `record --all` at the new pin. 108 answers move, none from built to refused or back, and 3 leave and 3 come with the cases. 103 move by less than 1e-9 of themselves. The other five:
+**Re-record.** `record --all` at the new pin. 108 answers move, none from built to refused or back, and with the cases 2 leave and 3 come. 103 move by less than 1e-9 of themselves. The other five:
 
 | answer | 0b976da3bc | e5dbdcde30 | truth |
 |---|---|---|---|
@@ -18665,7 +18665,9 @@ The pin moves from SolidCraft 0b976da3bc to e5dbdcde30, whose `solidcore/` is th
 | `pt-66300e06a28183d2` (four chamfers, 0.3 and 0.5, at a seam) | 9329.383337 | 9328.406611 | 9328.385133873 |
 | `pt-b1fb511519270cf2` (the same, all 0.3) | 9330.007969 | 9329.495076 | 9329.487634738 |
 | `20176-…-r1-998` #8 | built, volume not measured (status 1001) | 380366.869315 | the figure recorded at d917cbe37f, to the last bit |
-| `slice` `crease-0.3c` | 18 vertices | 17: one 4.2e-6 from another is gone | volume and points unchanged |
+| `slice` `crease-0.3c` | 18 vertices, two of them 5.2e-6 apart | 17: one of the two is gone | volume and area unchanged; three of the 2,000 points now read outside (two read inside, one failed), and the recipe has no finding |
+
+On the points of `slice` whose side is certain the pin is wrong at 210, in 26 recipes, as before.
 
 The first is #41035: an edge that a larger round takes off whole gets its own round too. scx had that body already. docs/12, `overflowed-round-drops-an-asked-edge` and `pin-mitre-drops-a-round`, say what is fixed. The two chamfers come nearer to the truth, 2.3e-6 and 8e-7 of it off; scx is on it.
 
