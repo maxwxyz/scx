@@ -24,6 +24,7 @@ use scx_blend::{
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::Outcome;
 use scx_brep::{Brep, Document, FaceId, Located};
+use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -114,9 +115,10 @@ impl Pair {
         let y = |h: f64| {
             let [cx, y2] = self.centre(r, h);
             let deep = r * r - (h - z) * (h - z) - (x - cx) * (x - cx);
-            // outside the ball the way to it stands in, so that the search finds it
+            // outside the ball the way to it stands in, past any place in it, so that the search
+            // finds it
             if deep < 0.0 {
-                y2.max(0.0).sqrt() - deep
+                self.apart + r - deep
             } else {
                 y2.max(0.0).sqrt() - deep.sqrt()
             }
@@ -174,22 +176,28 @@ impl Pair {
                 lo
             };
             let [o0, o1] = [out(e0), out(e1)];
-            vec![
-                [e0, a.min(o0)],
-                [a.min(o0), o0],
-                [o1, b.max(o1)],
-                [b.max(o1), e1],
-            ]
+            // a wall the ball has left is bare
+            let stays = |i: usize| z + self.below(i, r) < self.saddle(r);
+            let mut parts = Vec::new();
+            if stays(0) {
+                parts.extend([[e0, a.min(o0)], [a.min(o0), o0]]);
+            }
+            if stays(1) {
+                parts.extend([[o1, b.max(o1)], [b.max(o1), e1]]);
+            }
+            parts
         } else {
             vec![[e0, a], [a, b], [b, e1]]
         };
-        // at the parts' ends the nodes close up
+        // Where the middle is closed, a round that reaches past the plane takes from the other
+        // half what it leaves of its own. At the parts' ends the nodes close up.
+        let least = if open { 0.0 } else { f64::NEG_INFINITY };
         parts
             .iter()
             .map(|[lo, hi]| {
                 let part = rule.iter().map(|[t, w]| {
                     let (s, ds) = (t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t));
-                    w * ds * deep(lo + (hi - lo) * s).max(0.0)
+                    w * ds * deep(lo + (hi - lo) * s).max(least)
                 });
                 part.sum::<f64>() * (hi - lo)
             })
@@ -396,11 +404,7 @@ fn the_volume_of_the_issue() {
 
 #[test]
 fn bosses_of_different_sizes_and_tapers() {
-    let pair = Pair {
-        radius: [26.0, 20.0],
-        fall: [0.6, 0.5],
-        apart: 60.0,
-    };
+    let pair = unlike();
     // the ball leaves the walls at the heights 10.7 and 11.7, and the middle opens at 3.4
     built((&pair, [30.0, 28.0], true), [15.0; 2], (1, &[3]), "high");
     // a top at 11.2 cuts the corner at side B alone, one at 9 at both, one at 3 parts the
@@ -418,6 +422,78 @@ fn bosses_of_different_sizes_and_tapers() {
         "two corners",
     );
     built((&pair, [3.0, 3.0], true), [15.0; 2], (1, &[2, 2]), "apart");
+}
+
+#[test]
+fn a_ball_that_leaves_one_wall_below_the_corner_of_the_other() {
+    // Drawn at random. The ball leaves the falling wall at 3.9 and the straighter one at 5.4,
+    // where the round only just touches that wall's circle.
+    let pair = Pair {
+        radius: [21.217_985_147_724_56, 10.408_762_027_142_14],
+        fall: [0.530_673_075_386_177_1, -0.007_664_198_859_735_363],
+        apart: 35.464_764_034_084_97,
+    };
+    let (tops, ball) = (
+        [25.544_838_833, 6.187_366_995_842_363],
+        3.116_935_779_230_351,
+    );
+    // added up on a grid of balls
+    close(
+        pair.volume([ball; 2], [0.0, tops[1]]),
+        58.0373,
+        2e-5,
+        "the sum",
+    );
+    built((&pair, tops, true), [ball; 2], (1, &[3]), "low saddle");
+}
+
+#[test]
+fn a_round_that_reaches_past_the_axes() {
+    // Drawn at random. The smaller ball in front reaches 0.45 behind the plane through the axes,
+    // the larger one behind it stays 2.26 clear.
+    let pair = Pair {
+        radius: [29.667_056_579_359_155, 11.490_431_352_693_623],
+        fall: [0.039_224_651_850_822_89, 0.061_220_645_020_372_05],
+        apart: 59.204_030_924_039_12,
+    };
+    let (tops, balls) = (
+        [6.726_574_197, 9.166_421_071],
+        [11.633_024_550, 14.427_154_902],
+    );
+    // added up on a grid of balls
+    close(
+        pair.volume(balls, [0.0, tops[0]]),
+        756.2593,
+        2e-6,
+        "the sum",
+    );
+    built((&pair, tops, true), balls, (2, &[2, 2]), "past the axes");
+}
+
+#[test]
+fn balls_far_larger_than_the_bosses() {
+    // Drawn at random: balls of 36 and 49 between bosses of 9 and 15.
+    let pair = Pair {
+        radius: [9.400_963_529_027_736, 14.990_555_383_650_683],
+        fall: [0.621_495_467_990_050_8, 0.413_736_260_536_831_7],
+        apart: 41.440_185_979_238_194,
+    };
+    let (tops, balls) = (
+        [12.857_405_099_857_456, 6.421_655_213_827_288],
+        [35.844_026_384_691_88, 48.790_423_003_768_794],
+    );
+    let b = pair.body(tops, true);
+    let out = run(&b, &both(&pair, &pair.sides(&b), balls)).unwrap();
+    let want = pair.volume(balls, [0.0, tops[1]]);
+    close(vol(out.body()) - vol(&b), want, 2e-6, "large balls");
+    for (m, r) in out.made.iter().zip(balls) {
+        tangent_to_walls(out.body(), m, r, 2, "large balls");
+    }
+    // The check leaves open whether such a round meets its wall beside their edge: it finds no
+    // fault, and does not call the body clean.
+    let found = with_cx(|cx| scx_check::check(out.body(), cx, Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert_eq!(found.class, Class::Solid);
 }
 
 #[test]
@@ -578,11 +654,7 @@ fn moved(b: &Brep, map: &Affine) -> Brep {
 
 #[test]
 fn turned_far_and_upside_down() {
-    let pair = Pair {
-        radius: [26.0, 20.0],
-        fall: [0.6, 0.5],
-        apart: 60.0,
-    };
+    let pair = unlike();
     let b = pair.body([30.0, 11.2], true);
     let sides = pair.sides(&b);
     let want = pair.volume([15.0; 2], [0.0, 11.2]);
@@ -603,39 +675,54 @@ fn turned_far_and_upside_down() {
     }
 }
 
-#[test]
-fn swapped_sides_and_points() {
-    let pair = Pair {
+/// 26 and 20 at the foot with unlike tapers, 60 apart.
+fn unlike() -> Pair {
+    Pair {
         radius: [26.0, 20.0],
         fall: [0.6, 0.5],
         apart: 60.0,
-    };
-    let b = pair.body([30.0, 28.0], true);
-    let [x, y] = pair.sides(&b);
-    let swapped = [y.clone(), x.clone()];
-    let sides = [x, y];
-    // one round over the middle: a point has nothing to choose, wherever it is
-    let bodies: Vec<f64> = [
-        ask(&sides, 15.0),
-        ask(&swapped, 15.0),
-        ask_near(&sides, 15.0, p3(30.0, 9.0, 1.0)),
-        ask_near(&swapped, 15.0, p3(30.0, -9.0, 1.0)),
-        ask_near(&sides, 15.0, p3(30.0, 0.0, 5.0)),
-    ]
-    .iter()
-    .map(|a| {
-        let out = run(&b, core::slice::from_ref(a)).unwrap();
-        full_clean(out.body(), "swapped");
+    }
+}
+
+/// Each ask alone makes the same one round, between the faces in the order of its sides.
+fn one_round_each(b: &Brep, asks: &[BetweenAsk]) {
+    let want = vol(b) + unlike().volume([15.0; 2], [0.0, 28.0]);
+    for a in asks {
+        let out = run(b, core::slice::from_ref(a)).unwrap();
+        full_clean(out.body(), "one round");
         assert_eq!(out.made.len(), 1);
         let [p, q] = out.made[0].between();
         assert!(a.sides[0].contains(&p) && a.sides[1].contains(&q));
-        vol(out.body())
-    })
-    .collect();
-    for v in &bodies {
-        close(*v, bodies[0], 1e-10, "swapped");
+        close(vol(out.body()), want, 1e-8, "one round");
     }
-    // two rounds: each keeps its own size when the sides are swapped
+}
+
+#[test]
+fn swapped_sides() {
+    let b = unlike().body([30.0, 28.0], true);
+    let sides = unlike().sides(&b);
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    one_round_each(&b, &[ask(&sides, 15.0), ask(&swapped, 15.0)]);
+}
+
+#[test]
+fn a_point_has_nothing_to_choose_at_one_round() {
+    let b = unlike().body([30.0, 28.0], true);
+    let sides = unlike().sides(&b);
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    one_round_each(
+        &b,
+        &[
+            ask_near(&sides, 15.0, p3(30.0, 9.0, 1.0)),
+            ask_near(&swapped, 15.0, p3(30.0, -9.0, 1.0)),
+            ask_near(&sides, 15.0, p3(30.0, 0.0, 5.0)),
+        ],
+    );
+}
+
+#[test]
+fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
+    let pair = unlike();
     let b = pair.body([3.0; 2], true);
     let sides = pair.sides(&b);
     let swapped = [sides[1].clone(), sides[0].clone()];

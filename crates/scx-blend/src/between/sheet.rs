@@ -24,9 +24,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::blend::{Blend, NetError, NetFit, Section, Side, Size, Support};
+use scx_surface::blend::{
+    Blend, NetError, NetFit, Section, Side, Size, SpanBound, SpanProof, Support,
+};
 use scx_surface::{
-    BlendSurface, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
+    BlendSurface, Cone, Definition, PcurveAim, PcurveFit, Plane, Procedural, Surface, fit_pcurve,
 };
 
 use super::track::{Run, Track};
@@ -48,6 +50,11 @@ const FINE: f64 = 1e-2;
 /// How far past its last section a round's net runs, as a share of the run: its edges on the end
 /// planes then lie inside the net.
 const PAST: f64 = 0.02;
+
+/// Two knots of a path nearer than this share of its run are one, as those of walls with one lean
+/// are but for their rounding. A net's error grows with the square of the way from a knot, so
+/// this near it is that of the knot, and a span so short would be all rounding.
+const BESIDE: f64 = 1e-6;
 
 /// The rounds of a gap.
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +83,24 @@ impl Rounds {
         let (track, run) = self.of(half);
         let p = track.at_level(run, *one(&END, i), z)?;
         Some(if run == Run::Over && half == 1 { -p } else { p })
+    }
+
+    /// The parameters, along the run of the net of `half`, of the filling's corners on it.
+    fn corners(&self, half: usize, [low, high]: [f64; 2]) -> Option<Vec<f64>> {
+        let halves: &[usize] = match self {
+            Self::One { .. } => &[0, 1],
+            Self::Two(_) => &[half],
+        };
+        let mut out = Vec::with_capacity(8);
+        for &half in halves {
+            for i in 0..2 {
+                out.push(self.rail_at(half, i, low)?);
+                if self.cut(i) {
+                    out.push(self.rail_at(half, i, high)?);
+                }
+            }
+        }
+        Some(out)
     }
 
     /// The point at the height `z` of the arc at `s` in front or behind.
@@ -519,19 +544,15 @@ fn row(v: f64) -> Option<Curve2> {
 
 /// Where `p` lies on a cylinder or cone, its `u` within the first turn.
 fn on_wall(surface: &Surface, p: Point3) -> Option<[f64; 2]> {
-    let (frame, per_radian) = match surface {
-        Surface::Cylinder(c) => (c.frame(), c.radius().mm()),
-        Surface::Cone(c) => (c.frame(), 1.0 / core::f64::consts::TAU),
+    // `u` is a parameter of the turn's four arcs, up to a part in 400 of a turn off the angle
+    let (frame, arcs) = match surface {
+        Surface::Cylinder(c) => (c.frame(), c.arcs()),
+        Surface::Cone(c) => (c.frame(), Cone::arcs()),
         _ => return None,
     };
     let d = p - frame.origin();
-    let t = fmath::atan2(d.dot(frame.y().into()), d.dot(frame.x().into()));
-    let t = if t < 0.0 {
-        t + core::f64::consts::TAU
-    } else {
-        t
-    };
-    Some([t * per_radian, d.dot(frame.z().into())])
+    let u = arcs.of_direction(d.dot(frame.x().into()), d.dot(frame.y().into()));
+    Some([u, d.dot(frame.z().into())])
 }
 
 /// The circle of side `i`'s wall at the height `z`, and the part of it between the contacts in
@@ -676,11 +697,25 @@ fn sheet(
     };
     let [first, last] = [over.min(), over.max()].map(|p| stations(p).map(|s| turned(s.along)));
     let ends = [first.ok_or_else(lost)?, last.ok_or_else(lost)?];
-    let spine = fitted(&centre, over, shop.fine(), Some(ends)).ok_or_else(lost)?;
+    let mut spine = fitted(&centre, over, shop.fine(), Some(ends)).ok_or_else(lost)?;
+    // The net is the ball's own round at the knots of its path and within its bound between them.
+    // Where it stands on a circle of a wall it touches that circle: off by `e` there, it would
+    // meet the circle again about `sqrt(2 e r)` farther on, past the resolution for an `e` far
+    // below it. So the path has a knot at each such place.
+    let near = (over.max() - over.min()) * BESIDE;
+    for p in rounds.corners(half, levels).ok_or_else(lost)? {
+        let beside = |k: &f64| (k - p).abs() <= near;
+        if !spine.knots().iter().any(beside) {
+            spine = spine.insert_knot(p, 1).map_err(|_| lost())?;
+        }
+    }
     let mut supports = Vec::with_capacity(2);
     for (i, surface) in shop.walls.iter().enumerate() {
         let contact = |p: f64| on_wall(surface, shop.at(*one(&stations(p)?.feet, i)));
-        let rail = fitted(&contact, over, shop.fine(), None).ok_or_else(lost)?;
+        // Newton starts a section's feet here and solves them, so the resolution will do. `u` has a
+        // jump in its second derivative at each quarter turn, which a finer fit would only chase
+        let aim = shop.doc.resolution().zone().mm();
+        let rail = fitted(&contact, over, aim, None).ok_or_else(lost)?;
         let rail = Curve2::Nurbs(Arc::new(rail));
         supports.push(Support::new(Arc::new(surface.clone()), Side::Front, rail));
     }
@@ -709,7 +744,12 @@ fn sheet(
         .coarsened(0.0);
     let Some(bound) = net.bound() else {
         shop.spent()?;
-        return Err(lost());
+        let open = |s: &&SpanBound| !matches!(s.proof(), SpanProof::Certified { .. });
+        let along = net.spans().iter().find(open).map_or(over, SpanBound::along);
+        return Err(BetweenError::Net(Box::new(NetError::NotProved {
+            t: [along.min(), along.max()],
+            bound: f64::INFINITY,
+        })));
     };
     let grid = net.net();
     let vs = grid.domain().y_interval();
