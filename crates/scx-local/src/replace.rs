@@ -6773,6 +6773,9 @@ fn restart_at_vertex(curve: &Curve, t: f64, vertex: Point3, zone: f64) -> Option
     if curve.point(d.min()) != curve.point(d.max()) || curve.point(t).distance(vertex) > zone {
         return None;
     }
+    if !passes_once(curve, &d, t, vertex, 2.0 * zone) {
+        return None;
+    }
     let knots = n.knots();
     let i = knots.partition_point(|&k| k < t);
     let start = [i.saturating_sub(1), i]
@@ -6788,6 +6791,42 @@ fn restart_at_vertex(curve: &Curve, t: f64, vertex: Point3, zone: f64) -> Option
         .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
         .unwrap_or(t);
     restarted(curve, start, zone)
+}
+
+/// Whether the closed `curve`, on its domain `d`, comes within `near` of `vertex` on one run
+/// alone, the one that holds `t`. A section that nearly touches itself passes the vertex twice,
+/// and which of the two places the edge starts at is then a guess. Decided on control hulls:
+/// a piece is halved until its box is clear of the vertex or no wider than `near`, and the
+/// pieces left must follow one another, across the closure too.
+fn passes_once(curve: &Curve, d: &Extent1d, t: f64, vertex: Point3, near: f64) -> bool {
+    use scx_num::trig::Ranged;
+    let mut left: Vec<[f64; 2]> = Vec::new();
+    let mut todo = vec![[d.min(), d.max()]];
+    while let Some([a, b]) = todo.pop() {
+        let r = curve.enclose_over(a, b) - vertex.map(Ivl::from);
+        let clear = (r.x.sqr() + r.y.sqr() + r.z.sqr()).lo > Ivl::from(near).sqr().hi;
+        if clear {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        let wide = [r.x, r.y, r.z].iter().any(|i| i.hi - i.lo > near);
+        if wide && a < mid && mid < b {
+            // the lower half next, so the pieces left come in order
+            todo.extend([[mid, b], [a, mid]]);
+        } else {
+            left.push([a, b]);
+        }
+    }
+    let gaps = left
+        .iter()
+        .zip(left.iter().skip(1))
+        .filter(|(p, q)| p[1] < q[0])
+        .count();
+    let round = matches!(
+        (left.first(), left.last()),
+        (Some(l), Some(h)) if l[0] <= d.min() && h[1] >= d.max()
+    );
+    left.iter().any(|p| p[0] <= t && t <= p[1]) && gaps <= usize::from(round)
 }
 
 /// The run of `c` from `t0` on to `t1`, read across [`closure`]: where `t1` does not come after

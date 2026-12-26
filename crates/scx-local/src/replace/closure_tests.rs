@@ -192,3 +192,85 @@ fn restarting_a_closed_edge_keeps_its_vertex_and_rejects_an_open_trace() {
     let short = traced([0.0, TOL / 4.0, 0.0]);
     assert!(restart_at_vertex(&short, 1.5, away, TOL).is_none());
 }
+
+/// A trace that comes back to within a hair of its own start has two places at the vertex.
+/// Neither is taken, from whichever of them the foot came, and also where one is the closure.
+#[test]
+fn a_trace_that_passes_the_vertex_twice_is_not_restarted() {
+    // two unit squares joined at a corner, the second pass `gap` off the first
+    let pinched = |gap: f64| {
+        let kv = KnotVector::new(
+            1,
+            (0..=8)
+                .flat_map(|k| vec![f64::from(k); if k == 0 || k == 8 { 2 } else { 1 }])
+                .collect(),
+        )
+        .unwrap();
+        let pts = vec![
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, -gap, 0.0],
+            [gap, -gap, 0.0],
+            [gap, -1.0, 0.0],
+            [-1.0, -1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()))
+    };
+    for (gap, once) in [
+        (0.0, false),
+        (TOL / 2.0, false),
+        (TOL, false),
+        (4.0 * TOL, true),
+    ] {
+        let c = pinched(gap);
+        for t in [1.0, 5.0] {
+            let again = restart_at_vertex(&c, t, c.point(t), TOL);
+            assert_eq!(again.is_some(), once, "gap {gap}, from {t}");
+        }
+        // away from the pinch the start is sure, and a run across the closure is one run
+        assert!(restart_at_vertex(&c, 2.5, c.point(2.5), TOL).is_some());
+        let whole = Extent1d::new(0.0, 8.0).unwrap();
+        assert!(passes_once(&c, &whole, TOL / 2.0, c.point(0.0), 2.0 * TOL));
+    }
+}
+
+/// A rational trace cut inside a span, at a double knot and beside it stays the same curve:
+/// each point as before to rounding, its weights matched where the two pieces join.
+#[test]
+fn a_restarted_rational_trace_stays_where_it_was() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let kv = KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.]).unwrap();
+    let at = |x: f64, y: f64| [5e3 + x, y, 0.];
+    let pts = vec![
+        at(1., 0.),
+        at(1., 1.),
+        at(0., 1.),
+        at(-1., 1.),
+        at(-1., 0.),
+        at(-1., -1.),
+        at(0., -1.),
+        at(1., -1.),
+        at(1., 0.),
+    ];
+    // the last quarter's weights three times the first's: the same circle, joined unevenly
+    let w = vec![1., h, 1., h, 1., h, 1., 3. * h, 9.];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, Some(w)).unwrap()));
+    let zone = 1e-6;
+    for t in [0.3, 1.0, 1.0 - 1e-9, 1.0 + 1e-9, 2.0, 3.7] {
+        let again = restart_at_vertex(&c, t, c.point(t), zone).unwrap();
+        let ParamDomain::Bounded(d) = again.domain() else {
+            panic!("a bounded domain");
+        };
+        let start = d.min();
+        assert!((start - t).abs() <= 2e-9);
+        for i in 0..=400 {
+            let u = start + f64::from(i) * 0.01;
+            let old = if u > 4.0 { u - 4.0 } else { u };
+            let off = again.point(u.min(start + 4.0)).distance(c.point(old));
+            assert!(off < 1e-11, "{t} {u}: {off}");
+        }
+    }
+}

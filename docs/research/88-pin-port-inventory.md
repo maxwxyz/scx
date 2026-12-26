@@ -167186,3 +167186,21 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+### PF9435 as built (12-26, PR #577 by voki6)
+
+**A closed edge's new section is started again at the edge's vertex where it closes somewhere else.** A ball in a cube's side with its mouth chamfered 0.1, the ball moved 0.001 to 0.099 sideways: the ball and the bevel's cone meet in one traced
+loop that closes across from the rim's vertex, and the edge was refused `ClosedTraced`.
+
+- `replace::restart_at_vertex` cuts the loop at the vertex's foot and joins its two pieces where it closed (`restarted`, the pin's `restarted_curves`). The curve is the same one but for the rounding of the inserted knot; nothing is fitted, no
+  seam and no support moves, and the edge keeps its vertex and its direction. A foot a rounding off a knot starts at the knot, where the whole arc between them is enclosed within the zone of the vertex.
+- `passes_once` (ours): the loop must come within two zones of the vertex on one run only, decided on control hulls over the whole loop. One that nearly touches itself there has two places, and stays refused.
+- Reached only where `ClosedTraced` was returned before.
+- **Table** (restart off and on, one build): the ball as a pocket and as a boss, its pole along Z and Y with two seams each, and slanted; a hole and a boss of 2 in a ring torus, a hole and a boss of 3 and a ball of 4 in a rod, five seam pairs each; moved six ways along the axes and two slanted; as made,
+  turned, turned and 9100 mm from the origin, and on nets with promotion off; Prove and Sample. Every body built before is the same to the last bit. 168 refusals are cured, all with the ball's seam clear of the mouth, each Full clean, 3.1e-10 mm3 at most
+  from an integral of its own. The torus and the rod never needed it, but for the rod's boss on nets, which stays refused.
+- Still refused, as before: `ClosedTraced` where the seams of both faces cut the loop, so that it comes in two pieces (the ball's pole in the mouth, or its seam across a boss's mouth), and on some nets; `EdgeVanishes` where the ball's seam crosses a pocket's mouth.
+- pin (0b976da3bc, every fix on, run; the pocket with its pole along Z): builds towards +X, along Y, along Z and slanted in the XZ plane, each within 5.5e-10 of the integral; refuses all of -X and the slant (-0.36, 0.48, 0.8). scx builds those, but for the last at 0.099, where the bevel has run out on one side. With the pole in the mouth the pin
+  builds towards +X, +Z, along Y and slanted in the XZ plane where the ball's seam is at the bevel's, and with the seam 77 degrees round only +X and +Y; with the ball's seam across the mouth it refuses every move.
+- Found beside it, on main and not cured here: the pocket's wall on its net, the pole in the mouth, promotion off, moved 0.002 to 0.02 along X or 0.01 along -Y, comes back as the ball's other part: 7837.545885 for 7589.364512 at 0.01, Full clean.
+- Tests: `direct::round::a_ball_moves_across_the_seam_of_its_chamfer` (the author's) and `a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie`; `replace/closure_tests.rs`, three.
+- sampled: none new. retries: none. slow-downs: none on a case that built.
