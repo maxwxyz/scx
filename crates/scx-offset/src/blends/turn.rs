@@ -10,6 +10,7 @@ use scx_local::Offsetting;
 
 pub(super) mod mixed;
 mod stop;
+pub(crate) use stop::a_round_stops;
 
 /// A fixed selection during a drag. The original body stays borrowed by
 /// the caller, so this cannot be reused with a different set of faces.
