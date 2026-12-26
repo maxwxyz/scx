@@ -2398,7 +2398,7 @@ fn nets_past_crossing(
         // [`widen`]), past its trace by that search margin already: a crossing past it is not
         // traced, and is refused rather than met on a net or rail run on past its trace
         if past {
-            return Err(rail_short(r, at.2, c, f.sole()));
+            return Err(rail_short(r, at.2, c, f.lead()));
         }
         out_s.push(s.clone());
         out_d.push(d);

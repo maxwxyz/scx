@@ -5756,8 +5756,15 @@ fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> Insert
             InsertError::BandsCross { edges, .. } => *edges = edges.map(to),
             InsertError::Plan(cause) => *cause = cause.clone().on(to),
             InsertError::Geom { cause, .. } => *cause = cause.clone().on(to),
-            InsertError::EndFaces { cause, .. } => within(cause, to),
-            InsertError::Unrolled { why, .. } => *why = why.clone().on(to),
+            InsertError::EndFaces { cause, .. }
+            | InsertError::AtPole { cause, .. }
+            | InsertError::BesidePole { cause, .. } => within(cause, to),
+            InsertError::CornerSolve { cause, .. } => *cause = cause.on(to),
+            InsertError::Overflow(over) => **over = over.on(to),
+            InsertError::Unrolled { overflow, why } => {
+                **overflow = overflow.on(to);
+                *why = why.clone().on(to);
+            }
             _ => {}
         }
     }

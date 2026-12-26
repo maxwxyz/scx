@@ -409,6 +409,24 @@ pub enum Overflow {
     },
 }
 
+impl Overflow {
+    /// The same overflow with the edges it names as `to` gives them: those of a body made for the
+    /// blend as the picked edges they are pieces of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        match &mut self {
+            Self::Off { edge, .. }
+            | Self::UsesUp { edge, .. }
+            | Self::End {
+                met: Some(edge), ..
+            } => *edge = to(*edge),
+            Self::Unsettled { cause, .. } => *cause = cause.on(to),
+            _ => {}
+        }
+        self
+    }
+}
+
 impl fmt::Display for Overflow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

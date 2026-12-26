@@ -7985,6 +7985,28 @@ pub enum CornerError {
     Foot(crate::Unread),
 }
 
+impl CornerError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::NotCylinder { edge, .. }
+        | Self::NotPlane { edge, .. }
+        | Self::Trim { edge, .. }
+        | Self::OffItsTurn { edge, .. }
+        | Self::LawCornerPastEnd { edge, .. }
+        | Self::NotNet { edge, .. }
+        | Self::Leaves { edge, .. }
+        | Self::RibOffRound { edge, .. }
+        | Self::ChamferOnNet { edge, .. }
+        | Self::RailShort { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
+}
+
 impl fmt::Display for CornerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
