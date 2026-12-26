@@ -108,7 +108,8 @@ pub enum BetweenError {
     },
     /// The rounds in front and behind cross over the filling, and the ridge they leave there is
     /// not built: its crest does not fall in one line from each side to its lowest point, there is
-    /// no room beside a side for the pieces it is made of, or its rounds are not proved.
+    /// no room beside a side for the pieces it is made of, it has only just come up and is nearly
+    /// flat, or its rounds are not proved.
     Ridge {
         /// The ask of the round in front.
         ask: usize,
