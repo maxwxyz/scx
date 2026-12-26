@@ -1045,7 +1045,11 @@ fn a_tolerance_of_the_part_and_of_the_other_faces_keep_what_they_say() {
     );
     let groups = named(&ex, "COMPOSITE_GROUP_SHAPE_ASPECT");
     let relations = named(&ex, "SHAPE_ASPECT_RELATIONSHIP");
-    let members = |id| relations.iter().filter(|r| rid(&r.1.params()[2]) == id);
+    let members = |id| {
+        relations
+            .iter()
+            .filter(move |r| rid(&r.1.params()[2]) == id)
+    };
     let members: Vec<_> = groups.iter().map(|g| members(g.0).count()).collect();
     assert_eq!(members, [2, 4]);
 

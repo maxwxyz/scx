@@ -175,7 +175,7 @@ fn everything() -> (Brep, Pmi<On>, Drawn) {
         line_spacing: 7.0,
         leaders: vec![
             Leader {
-                to: LeaderTo::Face(top),
+                to: LeaderTo::Face(top.clone()),
                 points: vec![
                     (p(0.0, 0.0, 20.0), Symbol::None),
                     (p(0.0, 0.0, 10.0), Symbol::Arrow),
@@ -189,7 +189,7 @@ fn everything() -> (Brep, Pmi<On>, Drawn) {
                 ],
             },
             Leader {
-                to: LeaderTo::Beside(0, side),
+                to: LeaderTo::Beside(0, side.clone()),
                 points: vec![
                     (p(-9.0, 0.0, 5.0), Symbol::Circle),
                     (p(0.0, 0.0, 5.0), Symbol::Arrow),
@@ -406,7 +406,8 @@ fn drawn_pmi_reads_back_as_written() {
             )
         })
         .collect();
-    let (LeaderTo::Face(top), LeaderTo::Beside(_, side)) = (was.leaders[0].to, was.leaders[2].to)
+    let (LeaderTo::Face(top), LeaderTo::Beside(_, side)) =
+        (was.leaders[0].to.clone(), was.leaders[2].to.clone())
     else {
         panic!()
     };
