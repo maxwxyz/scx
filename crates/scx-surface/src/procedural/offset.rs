@@ -494,7 +494,7 @@ impl Offset {
         let (base, poles, d) = fold_asked(base, distance, regular)?;
         let walked = walk(
             &base,
-            &poles,
+            &poles.factors,
             d,
             (regular, region),
             (MAX_FOLD_PIECES, Middle::Proved),
@@ -2136,7 +2136,7 @@ fn fold_asked(
     base: &Surface,
     distance: Length,
     regular: Extent2d,
-) -> Result<(Surface, Arc<[PoleFactor]>, f64), ProceduralError> {
+) -> Result<(Surface, Poles, f64), ProceduralError> {
     let d = distance.mm();
     if !d.is_finite() {
         return Err(ProceduralError::NotFinite);
@@ -2147,7 +2147,7 @@ fn fold_asked(
         return Err(ProceduralError::Fit(ApproximateError::Domain));
     }
     let base = opened(base.clone(), &regular);
-    let poles = poles_of(&base);
+    let poles = poles_of(&base, &regular)?;
     Ok((base, poles, d))
 }
 

@@ -65,6 +65,7 @@ impl Blend {
             narrows,
             opens: Opens { into, over },
             uncut,
+            creases,
         } = self;
         Self {
             supports: swap(supports.clone()),
@@ -78,6 +79,7 @@ impl Blend {
                 over: *over,
             },
             uncut: uncut.as_deref().map(|u| Arc::new(u.other_way())),
+            creases: *creases,
         }
     }
 }
