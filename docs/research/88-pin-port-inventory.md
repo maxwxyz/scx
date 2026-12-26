@@ -167901,3 +167901,23 @@ A box joined with a ball of radius 12 beside its edge, the edge rounded 11: refu
 - Sizes 0.25 to 12 against round 42: the rounds of 7.25, 7.5, 10.75, 11, 11.25, 11.5 and 11.75 were lost and are back at round 42's volumes, clean.
 - pin: right at every size asked up to 11 (231.681166 at 11).
 - Tests: scx-boolean `one_sphere::tests::patches_on_either_side_of_a_plane_share_nothing_where_their_edges_touch`, `two_centres_near_the_pole_are_not_parted_by_a_plane`, `a_whole_cap_does_not_keep_off_its_own_side`, scx-blend `round_into_a_ball::a_round_into_a_dome_ends_on_it_where_its_edges_touch`.
+
+## PF9540 as built (12-26): a ball's net is not carried past its pole, and is read against a flat net
+
+117 of 2,536 rounds and chamfers that end at a curved wall failed the Full check under `Follow` at the right volume. Round 42 refused 24 of them, 18 on a ball's net. By cause:
+
+| cause | bodies | now |
+|---|---|---|
+| the ball's net carried past its pole: `InternalPole`, `FaceFolds` | 18, all former refusals | clean |
+| a flat net against a ball's net (box hollowed by a ball), open | 8 | clean |
+| two faces of one spline wall, one carried on over the seam, open | about 45, 5 of them former refusals | open |
+| a net wall (cylinder, spline) against the round, the trace stalls at the foot, open | 9, one a former refusal; also the ball's net at 2.25, not in the 2,536 | open |
+| a hook 1e-5 long at the start of the traced edge, a cylinder's net at a round of 4: `TrimShape` `Sharp`, sampled | 13 | as before |
+| the hollow cone's nets, the torus turned by 5 degrees, open at the check's work limit | about 14 | open |
+| a cylinder's net leaning by 5 degrees: the body before the round is open already | 14 | as before |
+
+- A blend that ends on a wall continues the wall's surface over the end's box, padded. A net's side that is one point is now where the box stops (`scx_surface::short_of_poles`), in the end's face and in the wall carried on for the run-out. Past it the net turned over itself, with the pole inside.
+- The check answers a plane and a ball's net by the circle of the plane and the sphere (PF7719). It now does so where the plane face is a net proved flat: its distance from its plane joins the ball's.
+- What stays open is the check's own limit at the closed form's volume. For the spline walls a proof that two extruded nets are pieces of one curve gets to the shared surface, but the boundary beside the seam then scores up to the allowance and no further, because a foot at the rim of a net tells no side.
+- pin: right on the analytic ball; nets not asked.
+- Tests: scx-blend `round_into_a_ball::a_domes_net_is_not_carried_past_its_pole`.

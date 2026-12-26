@@ -10851,6 +10851,7 @@ impl Ctx<'_> {
         // the feet on the continued surface, where a rail end was off the domain
         let mut on = None;
         if far {
+            let to = scx_surface::short_of_poles(fs, to);
             let wide = match scx_surface::extend(fs, to) {
                 Ok(x) => x.surface,
                 Err(cause) => return off(cause),
@@ -10870,11 +10871,13 @@ impl Ctx<'_> {
         let Some(over) = bounds(&[feet[0], feet[1]])
             .map(|b| b.union(raw))
             .and_then(|b| padded(&b))
+            .map(|b| scx_surface::short_of_poles(fs, b))
         else {
             return Ok(None);
         };
-        // the continued surface over the cut's whole box, its closed forms' padding too
-        let Some(grown) = padded(&over) else {
+        // the continued surface over the cut's whole box, its closed forms' padding too; a net
+        // stops at its pole, which would else be left inside the face's surface (row PF9540)
+        let Some(grown) = padded(&over).map(|b| scx_surface::short_of_poles(fs, b)) else {
             return Ok(None);
         };
         if bounded {

@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Rounds and chamfers of a box's edge that end on a ball standing out of the box's side, cut
-//! through its middle (row PF9539). Each volume is the integral of the edge's length up to
+//! through its middle (rows PF9539, PF9540). Each volume is the integral of the edge's length up to
 //! the ball.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -87,6 +87,10 @@ fn blended(b: &Brep, r: f64, round: bool, how: SurfaceExtension, proofs: Proofs,
     close(vol(b) - vol(&out), want, 1e-6, &what);
 }
 
+fn twin(b: &Brep) -> Brep {
+    scx_bodyq::nurbs_twin(b, &[]).unwrap().body
+}
+
 /// The box 40 x 40 x 20 and the upper half of the ball of radius 12 about (40, 20, 0).
 fn box_and_dome() -> Brep {
     let ball = with_cx(|cx| {
@@ -122,5 +126,21 @@ fn a_round_into_a_dome_ends_on_it_where_its_edges_touch() {
         ] {
             blended(&b, r, true, how, proofs, want);
         }
+    }
+}
+
+/// Row PF9540. The dome's net is carried on below its foot for the blend's end, and stops at its
+/// pole: carried on past it, the pole stood inside the wall's net.
+#[test]
+fn a_domes_net_is_not_carried_past_its_pole() {
+    let b = twin(&box_and_dome());
+    for (r, round, proofs) in [
+        (4.0, true, Proofs::Prove),
+        (4.0, false, Proofs::Sample),
+        (9.0, true, Proofs::Sample),
+        (9.0, false, Proofs::Prove),
+    ] {
+        let want = taken(r, round, to_the_ball);
+        blended(&b, r, round, SurfaceExtension::Follow, proofs, want);
     }
 }
