@@ -2711,6 +2711,7 @@ pub fn blend_step(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let before = cx.scratch.charged();
     let mut done = blend_unplaced(body, asks, opts, cx)?;
     // what no pick is on is as it was, whatever route built the blend (row `PF9243`)
     let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
@@ -2719,6 +2720,8 @@ pub fn blend_step(
     {
         return Err(InsertError::InTheWay { edge });
     }
+    let spent = cx.scratch.charged().saturating_sub(before);
+    done.done.report.work += crate::gap_under::refused(body, asks, opts, &done, spent, cx)?;
     done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
