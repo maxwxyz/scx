@@ -2420,7 +2420,7 @@ fn settled_to(
                         }
                         // A crease corner of both nets has arms of its own.
                         if touch_end::arms([a, b], &t).is_empty() {
-                            Judged::About(t)
+                            Judged::About(Box::new(t))
                         } else {
                             Judged::Node
                         }

@@ -298,7 +298,7 @@ pub(super) type Classify<'c> = &'c mut Judge<'c>;
 pub(super) type Judge<'c> = dyn FnMut(&PiecePair, Point3, f64, &mut Budget) -> Judged + 'c;
 
 /// What a [`Judge`] says of a pair the critical solve cannot resolve.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Judged {
     /// No proved crossing node is there: the refusal stands.
     Refused,
@@ -310,7 +310,7 @@ pub(crate) enum Judged {
     Halve,
     /// A proved crossing at a smooth tangency, which stands for the parts proved to hold its own
     /// branches alone ([`Alone`]).
-    About(TouchEnd),
+    About(Box<TouchEnd>),
 }
 
 /// A part passed over beside a proved crossing without a proof that it holds nothing but the
@@ -1163,7 +1163,7 @@ impl<'s> Survey<'s> {
                             let same = |o: &Alone| o.end.point.distance(end.point) <= floor;
                             let k = stands.iter().position(same).unwrap_or(stands.len());
                             if k == stands.len() {
-                                stands.push(self.stand(end, p));
+                                stands.push(self.stand(*end, p));
                             }
                             let Some(t) = stands.get_mut(k) else {
                                 return Err(e);
