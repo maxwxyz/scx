@@ -167923,14 +167923,18 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   so small an angle a chord to another branch is that too: on `z = 0.02 x y` over `z = 0`, from `(0, 0.1)` to `(1e-4, 0)` on
   the other line, 5e-5 off either branch, ten tolerances.
 - Built: before a close is taken the cut is followed on (`Pair::leads_to`, `Pair::runs_into`), by steps of half the way left
-  along its own tangent. It must pass within the tolerance of the end. Where it does not the march steps on, as where a chord
+  along its own tangent as it bends (the tangent alone lands midway between two branches `y = x^2` and `y = -x^2`, and took
+  them in turn on `two_pillars`). It must pass within the tolerance of the end. Where it does not the march steps on, as where a chord
   does not hold, and declines if no close does. No second start.
 - What the cut may be asked for is fixed before the march, each with its reason:
   - a standoff: the surfaces may stand apart at the end by up to the tolerance (`hair_off_end`), which at a small angle moves
     the cut far off it. The cut followed is the one with the end surface moved by that distance. It has the end on it, and
-    each point of it is within that distance of both surfaces. No allowance is made for the angle.
-  - contact of the third order (`two_pillars`): the surfaces stop resolving a direction early, the cut closing in as the
-    square of the way left. The parabola through the last three places must meet the end within the tolerance.
+    each point of it is within that distance of both surfaces. The move grows from nothing at the march's place, a slope
+    that moves the touch by the distance over the angle there, and by no more may the cut pass the end
+    (`sphere_pole_named`: 6e-5, for 9.7e-7 apart at 4e-3 rad). Two branches nearer than that are not told apart.
+  - contact of the third order and up (`two_pillars`, `g2_turn_mitre`): the surfaces stop resolving a direction early, the
+    cut closing in as a power of the way left. How far its tangents pass the end falls by one ratio over the last three
+    places, and what that falls to must be within the tolerance.
   - a fin no deeper than half the accuracy that the run-on takes off (row PF4046): the cut comes back to the rail line at the
     fin's far end, not at the rib's. `plan::run_on_fin` gives that place, `geom.rs` hands it on (`between_past_fin`), and
     the cut must lead there or to the end.

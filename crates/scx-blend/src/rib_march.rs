@@ -705,48 +705,72 @@ impl Pair<'_> {
     /// The surfaces may stand apart at the end by up to the tolerance (a hair's standoff,
     /// [`Land::Close`]), and at a small angle that moves the cut far off it. So the cut followed is
     /// the one with the second surface moved by what they stand apart there: it has the end on
-    /// it, and every point of it is within that distance of both surfaces.
+    /// it, and every point of it is within that distance of both surfaces. The move is nothing at
+    /// `cur`, where the march is on both, and that distance at the end, so its slope is
+    /// `gap / length`. Two surfaces whose angle falls from `angle` at `cur` to none over that
+    /// length touch `gap / angle` off where they would without such a slope: so far off the end
+    /// the cut may pass by, beside the tolerance. Where the surfaces do meet at the end that is
+    /// nothing.
     ///
     /// Over a fin ([`Pair::fin`]) the cut does not go to the end at all: it comes back to the
     /// rail line at the fin's far end, and the fin between the two goes with the run-on. There it
     /// is asked whether the cut leads to that place.
     fn leads_to(&self, cur: &State, end: &State, t: Vec3) -> bool {
         let [a, b] = end.at;
-        self.runs_into(cur, t, end.p, a.p - b.p)
+        let Some(angle) = cur.turn().map(Vec3::length) else {
+            return false;
+        };
+        let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
+        let by = self.tol + shift.length() / angle;
+        self.runs_into(cur, t, (end.p, by), shift)
             || self
                 .fin
-                .is_some_and(|fin| self.runs_into(cur, t, end.p + fin, Vec3::new(0.0, 0.0, 0.0)))
+                .is_some_and(|fin| self.runs_into(cur, t, (end.p + fin, self.tol), still))
     }
 
     /// Whether the cut from `cur` along `t`, the second surface moved by `shift`, passes within
-    /// the tolerance of `to`. It is followed by steps of half the way left along its own tangent,
-    /// until it is there or abreast of `to`. Where the surfaces no longer resolve a direction
-    /// before that, its last three places tell: the parabola through them, over the way left,
-    /// must meet `to` within the tolerance (a line does not do: two surfaces in contact of the
-    /// third order close in as the square of the way left). Where fewer than two places past the
-    /// start are found nothing is shown, and the answer is no.
-    fn runs_into(&self, cur: &State, t: Vec3, to: Point3, shift: Vec3) -> bool {
+    /// `by` of `to`. It is followed by steps of half the way left, until it is there or abreast of
+    /// `to`. Each step sets out along the cut's tangent as it bent over the step before, the first,
+    /// an eighth, along the tangent alone: where two branches close in on `to` on either side of
+    /// one line, as `y = x^2` and `y = -x^2`, the tangent alone comes down midway between them.
+    ///
+    /// Where the surfaces no longer resolve a direction before that, its last three places tell,
+    /// by how far their tangents pass `to`. A cut that ends there in contact of any order closes
+    /// in as a power of the way left, so over halves of it these distances fall by one ratio, at
+    /// most a half, and what they fall to is how far off the cut passes. Where fewer than three
+    /// places past the start are found nothing is shown, and the answer is no.
+    fn runs_into(&self, cur: &State, t: Vec3, (to, by): (Point3, f64), shift: Vec3) -> bool {
         let Some((mut uv, mut p, _)) = self.crossing(cur.uv, cur.p, t, shift) else {
             return false;
         };
         let mut t = t;
-        let mut last = [None, None, Some(p)];
+        let mut last = [None; 3];
+        // the tangent's rate along the cut over the last step, `None` before there is one
+        let mut bend = None;
         for _ in 0..FOLLOWED {
             let w = to - p;
             let ahead = w.dot(t);
+            let past = w - t * ahead;
             if w.length() <= self.tol {
                 return true;
             }
             if ahead <= self.tol {
                 // abreast of it, or past it
-                return ahead >= -self.tol && (w - t * ahead).length() <= self.tol;
+                return ahead >= -self.tol && past.length() <= by;
             }
-            let h = 0.5 * ahead;
+            let (h, curve) = match bend {
+                Some(bend) => {
+                    last = [last[1], last[2], Some(past)];
+                    (0.5 * ahead, bend)
+                }
+                None => (0.125 * ahead, Vec3::new(0.0, 0.0, 0.0)),
+            };
+            let on = t * h + curve * (0.5 * h * h);
             let next = (|| {
                 let mut guess = uv;
                 for ((k, at), from) in guess.iter_mut().enumerate().zip(uv) {
-                    let r = self.eval(k, from)?.rates(t)?;
-                    *at = Point2::new(from.x + r.x * h, from.y + r.y * h);
+                    let r = self.eval(k, from)?.rates(on)?;
+                    *at = Point2::new(from.x + r.x, from.y + r.y);
                 }
                 let (uv, x, along) = self.crossing(guess, p + t * h, t, shift)?;
                 let size = along.length();
@@ -758,22 +782,17 @@ impl Pair<'_> {
             let Some(next) = next else {
                 break;
             };
+            bend = Some((next.2 - t) * (1.0 / (next.1 - p).length()));
             (uv, p, t) = next;
-            last = [last[1], last[2], Some(p)];
         }
-        let [Some(p1), Some(p2), Some(p3)] = last else {
+        let [Some(first), Some(second), Some(third)] = last else {
             return false;
         };
-        // over the way left along the last tangent, `x`, the offsets across it, at `x = 0`
-        let at = [p1, p2, p3].map(|p| {
-            let w = to - p;
-            let x = w.dot(t);
-            (x, w - t * x)
-        });
-        let [(x1, w1), (x2, w2), (x3, w3)] = at;
-        let share = |a: f64, b: f64, c: f64| b * c / ((b - a) * (c - a));
-        let miss = w1 * share(x1, x2, x3) + w2 * share(x2, x1, x3) + w3 * share(x3, x1, x2);
-        x1 > x2 && x2 > x3 && x3 > 0.0 && miss.length() <= self.tol
+        let (before, now) = (second - first, third - second);
+        let ratio = now.dot(before) / before.dot(before);
+        // no fall at all: it stays where it is
+        let ratio = if ratio > 0.0 { ratio.min(0.5) } else { 0.0 };
+        (third + now * (ratio / (1.0 - ratio))).length() <= by
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
@@ -6372,14 +6391,15 @@ mod tests {
 
     /// A plane `1e-7` over the touch of `z = 0.02 x y`: the cut `x y = 5e-6` turns off before the
     /// touch and passes it by `sqrt(2 * 5e-6) = 3.2e-3`, but the plane moved by what stands between
-    /// them there leaves the line `x = 0`, which has the touch on it. The end `(1e-4, 0)` of the
-    /// other line has the same standoff, and is not joined.
+    /// them there leaves the line `x = 0`, which has the touch on it. An end on the other line with
+    /// the same standoff is not joined where it is farther off than that standoff may move the
+    /// touch: `1e-7` over the angle where the march closes, at least a thousandth, so `1e-4`.
     #[test]
     fn a_close_over_a_standoff_asks_the_cut_without_it() {
         let p = Point3::new;
         let (f, high) = ([-0.02, 0.02], 1e-7);
         let from = p(high / (0.02 * 0.1), 0.1, high);
-        for (x, joined) in [(0.0, true), (1e-4, false)] {
+        for (x, joined) in [(0.0, true), (2e-4, false)] {
             let end = p(x, 0.0, 0.5 * high);
             for ends in [[from, end], [end, from]] {
                 let got = over_flat_at(&f, high, ends, None);
