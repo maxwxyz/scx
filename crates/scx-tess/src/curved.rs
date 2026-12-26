@@ -41,7 +41,7 @@ mod history;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -56,6 +56,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
 use scx_num::polygon;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Alignment, Point3, Vec3, sqrt};
@@ -1886,7 +1887,7 @@ pub(crate) struct Points {
     /// The cusp strips' stations asked ([`stations`]), kept across faces as `splits` are: a
     /// segment is cut at every station asked of it, where of `splits` it takes one fraction.
     pub(crate) stations: Vec<Split>,
-    /// The edge segments of the cusp strips' parts narrower than the resolution zone
+    /// The edge segments of the cusp strips' parts narrower than their edges stand off the face
     /// ([`unresolved`]), by their ends in space ([`side_key`]), sorted: no cut is asked of one
     /// ([`crate::shape::cuttable`], [`stations`]). Kept across faces and rounds, as an edge's
     /// segment keeps its ends until it is cut, which these never are.
@@ -2994,6 +2995,12 @@ fn corner(
     (nearer && (q - here).length() < (ahead - here).length()).then_some(q)
 }
 
+/// A curved use of a loop: its curves, the index of its first point, its edge's parameters in
+/// the loop's sense from there, and how far the edge is recorded to stand off the face, in
+/// millimetres. `None` states no length ([`scx_num::cert::Recorded::stated`], or no record,
+/// which is no proof that the edge is exact there: 01 §2.1).
+type Chain<'a> = (Along<'a>, usize, Vec<f64>, Option<f64>);
+
 /// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
 /// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked; `zone` is the
 /// resolution's. Returns the largest chord of the edges' polylines.
@@ -3019,8 +3026,7 @@ pub(crate) fn gather(
         let from = s.uv.len();
         // Where each curved use's first point went, for its corner (`corner`).
         let mut starts = Vec::new();
-        // Each curved use's edge parameters, in the loop's sense, from its first point.
-        let mut chains: Vec<(Along<'_>, usize, Vec<f64>)> = Vec::new();
+        let mut chains: Vec<Chain<'_>> = Vec::new();
         for u in lp.uses() {
             let edge = u.edge();
             let eid = edge.id();
@@ -3075,7 +3081,9 @@ pub(crate) fn gather(
                             if matches!(u.sense(), Sense::Reversed) {
                                 along.reverse();
                             }
-                            chains.push(((edge_curve, curve), s.uv.len(), along));
+                            let off = u.bound().and_then(scx_num::cert::Recorded::stated);
+                            let off = off.map(|acc| acc.length().mm());
+                            chains.push(((edge_curve, curve), s.uv.len(), along, off));
                         }
                         let pts = ts.zip(line.points.iter().copied());
                         // Each use's points but its last, which is the next use's first.
@@ -3613,8 +3621,8 @@ pub(crate) fn refine(
     // A cusp strip whose edges' points do not yet face each other is meshed once they do
     // ([`Strip`]): its cuts are asked, and the face is meshed again from the edges cut. Past the
     // cut rounds it is meshed as it is.
-    // The cusp strips' parts narrower than the zone are never cut, from this face or any other.
-    let found = unresolved(s, zone);
+    // The cusp strips' unresolved parts are never cut, from this face or any other.
+    let found = unresolved(s);
     if !found.is_empty() {
         s.unresolved.extend(found);
         s.unresolved.sort_unstable();
@@ -3701,6 +3709,9 @@ pub(crate) fn refine(
                 s.chart_triangles(cdt).map_err(failed)?
             };
             let strip = l.cdt.is_none();
+            if spline && in_place && !strip {
+                lay_ears(s, &mut tris, surface, stop, &lost)?;
+            }
             // A restarted walk can shift points or edit constrained sides.
             // Keep the first walk only while each round appends points.
             if held == 0
@@ -4690,12 +4701,13 @@ fn strip_cuts(
 /// No point inside helps, the strip narrowing to the cusp as fast as the chords sag; and a fan
 /// from the cusp's vertex lies along one edge, flat across the surface.
 ///
-/// Near the vertex the strip narrows below the resolution zone (as the fourth power of the
-/// distance at 16654 call 12's cusp), where its two edges are one line to the body: there each
-/// edge's points stand off the face by more than the strip is wide (a marched rib by its
-/// recorded bound, any curve by rounding), so a triangle across it leans on that error and
-/// folds whichever way its points are put. No point is put there ([`unresolved`]); the strip's
-/// first triangles span that part from the vertex to points where it is resolved.
+/// Near the vertex the strip narrows (as the fourth power of the distance at 16654 call 12's
+/// cusp) below what its two edges stand off the face together (a marched rib by its recorded
+/// bound, any curve by rounding: [`Strip::off`]). There a triangle across it leans on that
+/// error and folds whichever way its points are put. No point is put there ([`unresolved`]);
+/// the strip's first triangles span that part from the vertex to points where it is resolved.
+/// The body's resolution does not say where that is: a strip narrower than it between two edges
+/// true to rounding is resolved, and its first points fold where none faces them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Strip {
     /// The cuts that put a station on its facing chord, each with the lengths in space of the
@@ -4707,6 +4719,12 @@ pub(crate) struct Strip {
     /// second chain, its place in space and the strip's width there (across the strip on the
     /// surface, to the facing chord).
     walked: Vec<(bool, Point3, f64)>,
+    /// The width from which the strip is taken as resolved, for the display: the sum of the
+    /// lengths the two uses state (one that states none: the largest gap measured at its mesh
+    /// points) and the rounding of the chains' largest coordinate, at most the body's resolution.
+    /// A stated length is an upper limit and the measured one is of samples, so it does not say
+    /// how far the edges are off the face.
+    off: f64,
 }
 
 /// Finds the cusp strips of the loop of `s` gathered at `[from, to)` ([`Strip`]), into
@@ -4721,13 +4739,14 @@ fn strips(
     s: &mut Points,
     from: usize,
     to: usize,
-    chains: &[(Along<'_>, usize, Vec<f64>)],
+    chains: &[Chain<'_>],
     surface: &Surface,
     zone: f64,
 ) {
     let n = chains.len();
-    for (k, (curve_b, start_b, ts_b)) in chains.iter().enumerate() {
-        let Some((curve_a, start_a, ts_a)) = chains.get((k + n - 1) % n).filter(|_| n > 1) else {
+    for (k, (curve_b, start_b, ts_b, off_b)) in chains.iter().enumerate() {
+        let Some((curve_a, start_a, ts_a, off_a)) = chains.get((k + n - 1) % n).filter(|_| n > 1)
+        else {
             continue;
         };
         // The place of a chain's `j`th point: the last is the next use's first.
@@ -4761,21 +4780,40 @@ fn strips(
                 )
             })
             .collect();
-        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, zone) {
+        let off = [*off_a, *off_b];
+        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, (zone, off)) {
             s.strips.push(strip);
         }
     }
 }
 
+/// The length read for how far the edge of the chain `ch` stands off `surface`: what its record
+/// states, an upper limit, else the largest gap at its points, a sample. `None` for an index out
+/// of range.
+fn stands_off(
+    s: &Points,
+    ch: &[(f64, usize)],
+    stated: Option<f64>,
+    surface: &Surface,
+) -> Option<f64> {
+    if stated.is_some() {
+        return stated;
+    }
+    ch.iter().try_fold(0.0_f64, |most, &(_, i)| {
+        Some(most.max(s.at.get(i)?.distance(surface.point(*s.uv.get(i)?))))
+    })
+}
+
 /// The strip leaving the vertex the chains `a` and `b` (each its curve and its points'
 /// parameters and places in `s`, from the vertex) share, `None` where they leave it at an
-/// angle (more than [`PARALLEL_ANGLE_RAD`] apart) or no point of the strip needs a cut.
+/// angle (more than [`PARALLEL_ANGLE_RAD`] apart) or no point of the strip needs a cut. `off` is
+/// what each chain's edge states ([`Chain`]).
 fn strip(
     s: &Points,
     a: (Along<'_>, &[(f64, usize)]),
     b: (Along<'_>, &[(f64, usize)]),
     surface: &Surface,
-    zone: f64,
+    (zone, off): (f64, [Option<f64>; 2]),
 ) -> Option<Strip> {
     // Only a tangency pinches: chains leaving the vertex at an angle part at once.
     let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
@@ -4797,8 +4835,18 @@ fn strip(
         let d = q - p;
         (x - p).dot(d) / d.length_squared()
     };
+    // A record is an upper limit, so one past the resolution does not say that a strip wider
+    // than the resolution is not resolved.
+    let mut size = 0.0_f64;
+    for &(_, i) in a.1.iter().chain(b.1) {
+        let p = at(i)?;
+        size = size.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+    }
+    let apart = stands_off(s, a.1, off[0], surface)? + stands_off(s, b.1, off[1], surface)?;
+    let off = (apart + rounding_of_copies(size).mm()).min(zone);
     let mut strip = Strip {
         vertex: at(a.1.first()?.1),
+        off,
         ..Strip::default()
     };
     let (mut i, mut j) = (0, 0);
@@ -4874,7 +4922,7 @@ fn strip(
             // there and both pieces can be taken by stations. The part up to
             // it stays protected.
             let shortest = crate::shape::SHORTEST * zone;
-            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= zone;
+            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= off;
             if !strip.walked.iter().any(resolved)
                 && (q - p0).length() > shortest
                 && (p1 - q).length() > shortest
@@ -4882,7 +4930,7 @@ fn strip(
                 && let Some(across) = normal.cross(d.as_vec()).normalized()
             {
                 let width = (px - q).dot(across.as_vec()).abs();
-                if width >= zone {
+                if width >= off {
                     strip.walked.push((!second, q, width));
                 }
             }
@@ -4904,18 +4952,18 @@ pub(crate) fn side_key(p: Point3, q: Point3) -> [[u64; 3]; 2] {
     if a <= b { [a, b] } else { [b, a] }
 }
 
-/// Whether the side between `p` and `q` in space is a segment of a cusp strip's part narrower
-/// than the resolution zone ([`Points::unresolved`]).
+/// Whether the side between `p` and `q` in space is a segment of a cusp strip's unresolved part
+/// ([`Points::unresolved`]).
 pub(crate) fn is_unresolved(s: &Points, p: Point3, q: Point3) -> bool {
     s.unresolved.binary_search(&side_key(p, q)).is_ok()
 }
 
 /// The edge segments of the cusp strips of `s` ([`Strip`]) that lie in a strip's part narrower
-/// than `zone` (the resolution): along each of its two edges, from its vertex to the first point
-/// walked out where the strip is at least `zone` wide. A point put on one would stand nearer
-/// the other edge than the body tells apart; the segment reaching the first resolved point is
-/// kept whole too, so the strip's triangles from the vertex end on resolved points.
-fn unresolved(s: &Points, zone: f64) -> Vec<[[u64; 3]; 2]> {
+/// than its edges stand off the face ([`Strip::off`]): along each of the two, from its vertex to
+/// the first point walked out where the strip is at least that wide. Nothing tells which side of
+/// the other edge a point put on one is; the segment reaching the first resolved point is kept
+/// whole too, so the strip's triangles from the vertex end on resolved points.
+fn unresolved(s: &Points) -> Vec<[[u64; 3]; 2]> {
     let mut out = Vec::new();
     for st in &s.strips {
         let Some(vertex) = st.vertex else { continue };
@@ -4923,7 +4971,7 @@ fn unresolved(s: &Points, zone: f64) -> Vec<[[u64; 3]; 2]> {
             let mut from = vertex;
             for &(_, p, width) in st.walked.iter().filter(|w| w.0 == second) {
                 out.push(side_key(from, p));
-                if width >= zone {
+                if width >= st.off {
                     break;
                 }
                 from = p;
@@ -6195,6 +6243,9 @@ fn faces_from(surface: &Surface, c: &Corners) -> bool {
         .is_some_and(|n| n.as_vec().dot((b - a).cross(d - a)) <= 0.0)
 }
 
+/// The triangles on each side of a triangulation.
+type Sides = HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>>;
+
 /// Two triangles on one side, joined the other way ([`flip_for`]).
 struct Flip {
     /// The triangle across the side.
@@ -6209,16 +6260,116 @@ struct Flip {
     given: (u32, u32),
 }
 
-/// The flip that turns triangle `ti`, facing away from `surface`, the surface's way, or `None`
+impl Flip {
+    /// Joins triangle `ti` and the one across the other way in `tris` and `sides`.
+    fn join(self, ti: u32, tris: &mut [[u32; 3]], sides: &mut Sides) -> Option<()> {
+        for (i, t) in [(ti, self.tris[0]), (self.across, self.tris[1])] {
+            *tris.get_mut(i as usize)? = t;
+        }
+        sides.remove(&self.old);
+        for (e, from, to) in [(self.taken, self.across, ti), (self.given, ti, self.across)] {
+            let on = sides.entry(e).or_default();
+            for x in on.iter_mut().filter(|x| **x == from) {
+                *x = to;
+            }
+        }
+        sides.insert(self.new, vec![ti, self.across]);
+        Some(())
+    }
+}
+
+/// Whether triangle `c` faces away from `surface` at its middle or [`leans`] there.
+fn stands(surface: &Surface, c: &Corners) -> bool {
+    let [a, b, d] = c.at;
+    let n = (b - a).cross(d - a);
+    surface
+        .normal(middle(c.uv, c.pole), [Approach::Above; 2])
+        .is_some_and(|m| m.as_vec().dot(n) <= 0.0 || leans(m.as_vec().dot(n), n))
+}
+
+/// Lays down the triangles of `tris` that stand on `surface` on boundary points alone: each is
+/// joined the other way with the one across its inner side where neither then stands.
+///
+/// The plane a sampled spline face is triangulated in is stretched between each two lattice lines
+/// on its own, so an edge nearly straight in `uv` bends there at every line it crosses, and three
+/// of its points can make a triangle where no lattice point is near. In space they lie in the
+/// edge's own plane: where an edge cuts the face square, the triangle stands on the face, and
+/// halving the edge only makes more of them.
+///
+/// Returns how many ears were tried. One that cannot be laid is tried again only once a flip has
+/// changed a triangle beside it: `n` ears are tried once each, and at most four again after each
+/// flip, so under `5 n` times. Each try asks `stop`, under a display cap too. `lost` is the
+/// error for an index out of range.
+fn lay_ears(
+    s: &Points,
+    tris: &mut [[u32; 3]],
+    surface: &Surface,
+    stop: &Stop,
+    lost: &dyn Fn() -> TessError,
+) -> Result<usize, TessError> {
+    let ear = |t: [u32; 3]| {
+        t.iter()
+            .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
+            && corners(s, t).is_some_and(|c| stands(surface, &c))
+    };
+    // The ears to try: by index, then as the flips free them.
+    let mut queue = VecDeque::new();
+    for (i, &t) in tris.iter().enumerate() {
+        if ear(t) {
+            queue.push_back(u32::try_from(i).map_err(|_| lost())?);
+        }
+    }
+    if queue.is_empty() {
+        return Ok(0);
+    }
+    let mut standing: std::collections::BTreeSet<u32> = queue.iter().copied().collect();
+    let mut sides = Sides::default();
+    for (i, t) in tris.iter().enumerate() {
+        let i = u32::try_from(i).map_err(|_| lost())?;
+        for [a, b] in turns(*t) {
+            sides.entry(side_of(a, b)).or_default().push(i);
+        }
+    }
+    let mut kept: Vec<_> = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
+    kept.sort_unstable();
+    let free = |e| kept.binary_search(&e).is_err();
+    let laid = |c: &Corners| !stands(surface, c);
+    let mut tried = 0;
+    while let Some(i) = queue.pop_front() {
+        // Laid down with the ear across it.
+        if !standing.contains(&i) {
+            continue;
+        }
+        stop.check()?;
+        tried += 1;
+        let t = *tris.get(i as usize).ok_or_else(lost)?;
+        let [a, b, c] = corners(s, t).ok_or_else(lost)?.at;
+        let len = [a.distance(b), b.distance(c), c.distance(a)];
+        let Some(f) = flip_for(s, &laid, tris, &sides, &free, i, len) else {
+            continue;
+        };
+        let (made, across) = (f.tris, f.across);
+        f.join(i, tris, &mut sides).ok_or_else(lost)?;
+        standing.remove(&i);
+        standing.remove(&across);
+        for [a, b] in made.into_iter().flat_map(turns) {
+            let on = sides.get(&side_of(a, b)).into_iter().flatten();
+            queue.extend(on.filter(|o| standing.contains(o)));
+        }
+    }
+    Ok(tried)
+}
+
+/// The flip that lays down triangle `ti`, or `None`
 /// (the pin's `mesher::sag::flip_with_pos`, its folded case): its longest side first (`len`, side
 /// `k` from corner `k`), of those `free`, whose two triangles joined the other way both keep their
-/// turn in `uv` and face as the surface does. The chord of the new triangles is `reader`'s to
-/// hold: they are read as any other.
+/// turn in `uv` and are `laid`. The chord of the new triangles is `reader`'s to hold: they are
+/// read as any other.
 fn flip_for(
     s: &Points,
-    surface: &Surface,
+    laid: &dyn Fn(&Corners) -> bool,
     tris: &[[u32; 3]],
-    sides: &HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>>,
+    sides: &Sides,
     free: &dyn Fn((u32, u32)) -> bool,
     ti: u32,
     len: [f64; 3],
@@ -6248,9 +6399,7 @@ fn flip_for(
         };
         let kept = turn(other)?;
         made.iter()
-            .all(|&t| {
-                turn(t) == Some(kept) && corners(s, t).is_some_and(|c| !faces_from(surface, &c))
-            })
+            .all(|&t| turn(t) == Some(kept) && corners(s, t).is_some_and(|c| laid(&c)))
             .then_some(Flip {
                 across,
                 tris: made,
@@ -6386,8 +6535,7 @@ fn split_sides(
                     .filter(|e| !free.contains(e)),
             )
             .collect();
-    let mut sides: HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>> =
-        HashMap::default();
+    let mut sides = Sides::default();
     // Each triangle's reading while it stands, `None` till read.
     let mut read: Vec<Option<Option<Held>>> = Vec::with_capacity(tris.len());
     for (ti, t) in tris.iter().enumerate() {
@@ -6459,24 +6607,14 @@ fn split_sides(
             let asked = crate::sampled::pin_split(surface, &c, chord, len);
             if asked.is_none() {
                 let free = |e| inner(&sides, e) && !segments.contains(&e);
-                if let Some(f) = flip_for(s, surface, tris, &sides, &free, ti, len) {
-                    for (i, t) in [(ti, f.tris[0]), (f.across, f.tris[1])] {
-                        *tris.get_mut(i as usize).ok_or_else(lost)? = t;
+                let laid = |c: &Corners| !faces_from(surface, c);
+                if let Some(f) = flip_for(s, &laid, tris, &sides, &free, ti, len) {
+                    let across = f.across;
+                    f.join(ti, tris, &mut sides).ok_or_else(lost)?;
+                    for i in [ti, across] {
                         *read.get_mut(i as usize).ok_or_else(lost)? = None;
                     }
-                    sides.remove(&f.old);
-                    for (e, from, to) in [(f.taken, f.across, ti), (f.given, ti, f.across)] {
-                        for x in sides
-                            .entry(e)
-                            .or_default()
-                            .iter_mut()
-                            .filter(|x| **x == from)
-                        {
-                            *x = to;
-                        }
-                    }
-                    sides.insert(f.new, vec![ti, f.across]);
-                    queue.extend([ti, f.across]);
+                    queue.extend([ti, across]);
                     changed = true;
                 } else {
                     stuck.push(ti);
@@ -6912,10 +7050,133 @@ mod tests {
         (s, surface)
     }
 
-    /// A cusp strip's part narrower than the resolution zone is left whole along both its edges,
-    /// from the vertex to the first point walked out where the strip is resolved (that segment
-    /// too), and no cut is asked of it: not a station, not by shaping or a fold's mend through
-    /// `cuttable`. Beyond it the edges are cut as before (PF1655).
+    /// `n` triangles along the edge `y = 0` of a face it cuts square, all from its first point, and
+    /// an apex off the edge: every triangle but the last stands, and each can only be laid once
+    /// the one after it is.
+    fn stack(n: u32) -> (Points, Surface, Vec<[u32; 3]>) {
+        let net = [0.0, 200.0].map(|v| [[0.0, v, 0.0], [0.5, v, 0.0], [1.0, v - 0.01, 0.01]]);
+        let net = (0..3).flat_map(|i| net.map(|row| row[i])).collect();
+        let surface = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 200.0, 200.0]).unwrap(),
+            scx_nurbs_surface::Net::new(3, 2, net).unwrap(),
+            None,
+        );
+        let surface: Surface = surface.unwrap().into();
+        let mut s = Points::default();
+        let along = (0..=n).map(|i| f64::from(i) / f64::from(n));
+        let edge = along.map(|u| Point2::new(u, 0.01 * u * u));
+        for (k, uv) in (0..).zip(edge.chain([Point2::new(0.5, 200.0)])) {
+            s.push(uv, surface.point(uv), Some(k), false);
+        }
+        s.segments = (0..n + 2).map(|i| [i, (i + 1) % (n + 2)]).collect();
+        let tris = (1..=n).map(|k| [0, k, k + 1]).collect();
+        (s, surface, tris)
+    }
+
+    /// Ears stacked on one another are each tried twice, not once for every flip, and all are
+    /// laid. Where nothing stands nothing is tried, and a stop is heard at once.
+    #[test]
+    fn stacked_ears_are_laid_in_linear_work() {
+        let lost = || TessError::Exhausted { limit: 0 };
+        for n in [16, 32, 64, 128, 256] {
+            let (s, surface, mut tris) = stack(n);
+            let mut idle = tris.clone();
+            let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            // All but the last wait for the one after them.
+            assert_eq!(tried, 2 * (n as usize - 1) - 1, "{n}");
+            assert!(tris.iter().all(|t| t.contains(&(n + 1))), "{n}: {tris:?}");
+            let again = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            assert_eq!(again, 0, "{n}");
+            let stop = Stop::new();
+            stop.set();
+            let e = lay_ears(&s, &mut idle, &surface, &stop, &lost).unwrap_err();
+            assert_eq!(e, TessError::from(scx_num::budget::Stopped), "{n}");
+        }
+        // One ear beside one triangle: one try.
+        let (s, surface, mut tris) = stack(2);
+        let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+        assert_eq!(tried, 1);
+    }
+
+    /// The rounding of a strip's width is that of the largest coordinate on its two edges: a
+    /// line and a circle of radius 1 that touch at the cusp, exact by their records. At the origin
+    /// the vertex itself has none; moved, it grows with the place.
+    #[test]
+    fn a_strip_is_rounded_by_its_largest_coordinate() {
+        use scx_num::vector2d::Vec2;
+        let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        for x0 in [0.0, 1000.0] {
+            let at = Point3::new(x0, 0.0, 0.0);
+            let mut s = Points {
+                tol: 1.0,
+                ..Points::default()
+            };
+            let ts = [0.0, 0.25, 0.5];
+            let place = |second: bool, t: f64| {
+                if second {
+                    Point3::new(x0 + sin(t), 1.0 - cos(t), 0.0)
+                } else {
+                    Point3::new(x0 + t, 0.0, 0.0)
+                }
+            };
+            let mut chains = [vec![(0.0, 0)], vec![(0.0, 0)]];
+            s.push(Point2::new(x0, 0.0), at, Some(0), false);
+            for (second, ch) in [false, true].into_iter().zip(&mut chains) {
+                for &t in &ts[1..] {
+                    let p = place(second, t);
+                    let k = s.uv.len();
+                    s.push(Point2::new(p.x, p.y), p, Some(k as u32), false);
+                    ch.push((t, k));
+                }
+            }
+            let line: Curve = scx_curve::Line::new(at, Vec3::X).unwrap().into();
+            let line2: Curve2 = scx_curve::Line2::new(Point2::new(x0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap()
+                .into();
+            let up = Frame::new(Point3::new(x0, 1.0, 0.0), Vec3::Z, -Vec3::Y).unwrap();
+            let arc: Curve = scx_curve::Circle::new(up, Length::from_mm(1.0), Sense::Forward)
+                .unwrap()
+                .into();
+            let up = scx_num::frame::Frame2::new(Point2::new(x0, 1.0), Vec2::new(0.0, -1.0));
+            let arc2: Curve2 =
+                scx_curve::Circle2::new(up.unwrap(), Length::from_mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into();
+            let zone = 1e-5;
+            let exact = [Some(0.0); 2];
+            let a = ((&line, &line2), &chains[0][..]);
+            let b = ((&arc, &arc2), &chains[1][..]);
+            let strip = strip(&s, a, b, &surface, (zone, exact)).unwrap();
+            let size = x0 + 0.5;
+            assert_eq!(strip.off, rounding_of_copies(size).mm(), "{x0}");
+        }
+    }
+
+    /// An edge with no record is not taken to be exact on its face (01 §2.1): it stands off by
+    /// what its points do. One with a record stands off by what that states.
+    #[test]
+    fn an_edge_with_no_record_is_measured_at_its_points() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let mut s = Points::default();
+        for (k, off) in [0.0, 5e-7, 2e-7].into_iter().enumerate() {
+            let uv = Point2::new(0.0, k as f64);
+            let p = surface.point(uv);
+            let at = Point3::new(p.x * (1.0 - off), p.y * (1.0 - off), p.z);
+            s.push(uv, at, Some(k as u32), false);
+        }
+        let chain = [(0.0, 0), (1.0, 1), (2.0, 2)];
+        let read = stands_off(&s, &chain, None, &surface).unwrap();
+        assert!((read - 5e-7).abs() < 1e-15, "{read}");
+        assert_eq!(stands_off(&s, &chain, Some(3e-6), &surface), Some(3e-6));
+    }
+
+    /// A cusp strip's part narrower than its edges stand off the face is left whole along both of
+    /// them, from the vertex to the first point walked out where the strip is resolved (that
+    /// segment too), and no cut is asked of it: not a station, not by shaping or a fold's mend
+    /// through `cuttable`. Beyond it the edges are cut as before (PF1655).
     #[test]
     fn a_cusp_strip_is_not_cut_where_narrower_than_the_zone() {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
@@ -6956,11 +7217,12 @@ mod tests {
                 (true, at(6), 3e-5),
                 (false, at(4), 1e-3),
             ],
+            off: zone,
         });
         let whole = [[0, 1], [1, 2], [2, 3], [0, 5], [5, 6]];
         let mut want: Vec<_> = whole.iter().map(|&[i, j]| side_key(at(i), at(j))).collect();
         want.sort_unstable();
-        let mut found = unresolved(&s, zone);
+        let mut found = unresolved(&s);
         found.sort_unstable();
         assert_eq!(found, want);
         s.unresolved = found;
