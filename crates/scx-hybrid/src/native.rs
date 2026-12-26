@@ -158,9 +158,9 @@ impl BrepSolid {
         })
     }
 
-    // closest_to_point already checked every trim edge for each exterior
-    // foot. To promote its upper estimate, exclude *every* competing interior
-    // minimum. On a cylinder, differentiation in the axial parameter v gives
+    // closest_to_point checked the trim edges for each visited face
+    // without an inside foot. To promote its upper estimate, exclude every
+    // competing interior minimum. On a cylinder, the axial derivative gives
     // 2(v - v_foot) for squared distance, even on the axis. If v_foot is
     // outside the entire trim window, a minimum must be on a trim edge.
     fn boundary_minima_checked(
@@ -206,23 +206,39 @@ impl BrepSolid {
                 for _ in face.uses() {
                     scx_field::charge(budget, stop, 1)?;
                 }
-                // All rim edges have already been compared. The polynomial
+                // All rim edges have already been compared. The spline
                 // control hull can exclude a closer interior point even
                 // when inversion lands inside the trim coincidence band.
-                // Rational data may store separately rounded wP and P.
                 if let scx_surface::Surface::Nurbs(n) = face.surface()
-                    && n.weights().is_none()
                     && face
                         .net_reach()
                         .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
-                    && support::control_hull(n.points().points(), p, hit.point, budget, stop)?
                 {
-                    continue;
+                    // Both accessors borrow the same optional rational net.
+                    let weighted = n
+                        .weighted_points()
+                        .zip(n.weights())
+                        .map(|(h, r)| (h.points(), r.points()));
+                    if support::control_hull(
+                        n.points().points(),
+                        weighted,
+                        p,
+                        hit.point,
+                        budget,
+                        stop,
+                    )? {
+                        continue;
+                    }
                 }
                 // perf: up to 8192 cells of the face, each charged, where
                 // the query was undecided at once before.
                 let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
-                if exterior
+                // Near also took the rim search. A foot in the trim band
+                // might itself be an interior minimum, so require the
+                // same proof over the entire retained spline domain.
+                let near_spline = foot.side == Some(UvSide::Near)
+                    && matches!(face.surface(), scx_surface::Surface::Nurbs(_));
+                if (exterior || near_spline)
                     && let Some(upper) = support::upper(p, hit, zone, rim)
                     && scx_bodyq::excludes_interior_minimum(
                         face,
@@ -239,6 +255,13 @@ impl BrepSolid {
             }
             let gap = match outward_plane(&self.body, id) {
                 Ok(_) if exterior => continue,
+                Ok(_)
+                    if foot.side == Some(UvSide::Near)
+                        && let scx_surface::Surface::Plane(plane) = face.surface()
+                        && support::plane_beyond(plane.frame(), p, hit.point) =>
+                {
+                    continue;
+                }
                 Ok(plane) => support::plane(plane, p),
                 Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
                     match cylinder_face(&self.body, id) {
