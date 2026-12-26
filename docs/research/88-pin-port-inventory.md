@@ -166169,4 +166169,9 @@ keyway that runs out through an end of a round wall goes on along the keyway's s
 - On a flat wall an opening not carried on, a side of which is ruled by lines at a slant to the wall's normal, is `OpeningNotStraight` under raised
   text (PF9381). A drafted window 1 wide was cut square, by 2.0e-2 at 2 in 100 and 2.1e-1 at 1 in 10 over 1 high, with a clean check. One with a
   rounded edge has no way on there and stays square.
-- Open: the way on for a drafted window; the exact wrap, which keeps its own rule.
+- Open (PF9381): the way on for a drafted window. Not every drafted side held as a net is seen: only one with two controls along its ruling, read by
+  its first row. A sloping plane with its degree raised to three controls each way is still cut square, without a word.
+- Where a line of the cone lies in the letter's own side, the two touch along it, as a straight hole does in PF9203. Carried on, a cone of slope 0.05 is
+  opened there as that hole is and builds 1 high. Open: 3 high, and at slope 0.2 at either height, the letter is refused within 1e-6 of touching
+  (`Unattached`, or the Boolean's own refusal); 1e-4 to either side it builds. None built has a wrong volume.
+- Open: the exact wrap, which keeps its own rule.

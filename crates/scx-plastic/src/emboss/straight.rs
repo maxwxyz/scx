@@ -126,6 +126,9 @@ pub(super) fn drift(s: &Surface, way: Vec3, reach: f64) -> Option<f64> {
 
 /// Whether `s` is ruled by lines that leave a flat wall of normal `n`: over `reach` one rises more than `zone`.
 /// The side of a rounded edge is not: it is ruled along the wall, or not at all.
+///
+/// A net is read only where it has two controls along the ruling, and by its first row: one of a higher degree there is
+/// not seen to leave the wall, though it may (PF9381).
 pub(super) fn leaves(s: &Surface, n: Vec3, reach: f64, zone: f64) -> bool {
     let rises = |v: Vec3| v.dot(n).abs() * reach > zone * v.length();
     match s {

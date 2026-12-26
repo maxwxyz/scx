@@ -20,7 +20,7 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
-use scx_check::{Finding, Scope, check};
+use scx_check::{Finding, Scope, Undecided, check};
 use scx_make::{Span, Turn, extrude, polyhedron, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::Proofs;
@@ -2257,8 +2257,26 @@ fn raised_text_over_a_hole_that_opens_into_a_bore_goes_on_along_its_cone() {
                 let got = got.unwrap();
                 let got = got.body.body();
                 let found = with_cx(|cx| check(got, cx, Scope::Full)).unwrap();
+                assert!(found.list.is_empty(), "{found:?}");
+                // the wall and the cone, at the rim's top or foot, and nothing else
+                let round = |f: FaceId| got.face(f).unwrap().surface().clone();
+                let known = |u: &Undecided| {
+                    let Undecided::SsiRefused { a, b, cause } = u else {
+                        return false;
+                    };
+                    let pair = match (round(*a), round(*b)) {
+                        (Surface::Cylinder(c), Surface::Cone(_))
+                        | (Surface::Cone(_), Surface::Cylinder(c)) => {
+                            (c.radius().mm() - 30.0).abs() < 1e-9
+                        }
+                        _ => false,
+                    };
+                    let ends = [0.5, -0.5].map(|up| at + Vec3::Z * up);
+                    let there = |q: Point3| ends.iter().any(|e| (q - *e).length() < 1e-5);
+                    pair && cause.name() == "ssi_unresolved" && cause.at().is_some_and(there)
+                };
                 assert!(
-                    found.list.is_empty() && found.undecided.len() <= 1,
+                    found.undecided.len() <= 1 && found.undecided.iter().all(known),
                     "{found:?}"
                 );
                 near(volume(got) - volume(&body), want, 1e-6);
