@@ -15,6 +15,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface};
 
 use super::BetweenError;
+use super::lid::{self, Ground, Leaves, Lid};
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
@@ -75,15 +76,18 @@ pub(super) enum End {
     Cap,
 }
 
-/// A rim of a wall across the strip: an arc square to the axes.
-#[derive(Debug, Clone, Copy)]
+/// A rim of a wall across the strip: an arc square to the axes, or one on a [`Lid`].
+#[derive(Debug, Clone)]
 pub(super) struct Rim {
     pub(super) edge: EdgeId,
     /// The wall's face it bounds.
     face: FaceId,
     /// The face across it.
     across: FaceId,
-    height: f64,
+    /// The height, a lid's at the ground's middle.
+    pub(super) height: f64,
+    /// The surface it lies on, where that is no plane square to the axes.
+    pub(super) lid: Option<Lid>,
     /// The arc's span about the axis: where it starts and how far it turns, up to `2 pi`.
     span: [f64; 2],
 }
@@ -117,13 +121,18 @@ pub(super) struct Read {
 }
 
 /// One end of the filling along the axes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Level {
+    /// The height, a lid's at the ground's middle.
     pub(super) height: f64,
     /// Whether it is the upper end.
-    upper: bool,
+    pub(super) upper: bool,
     /// What closes the gap there.
     pub(super) end: End,
+    /// The surface it lies on, where that is no plane square to the axes.
+    pub(super) lid: Option<Lid>,
+    /// The faces that draw in from a rim there, which the filling meets along that rim alone.
+    pub(super) drawn_in: Vec<FaceId>,
 }
 
 impl Level {
@@ -131,10 +140,17 @@ impl Level {
     pub(super) fn faces_up(&self) -> bool {
         self.upper == (self.end == End::Cap)
     }
+
+    /// The least and greatest height along `arc`.
+    pub(super) fn along(&self, arc: &lid::Arc) -> [f64; 2] {
+        self.lid
+            .as_ref()
+            .map_or([self.height; 2], |lid| lid.along(arc))
+    }
 }
 
 /// The ends of the filling along the axes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Reach {
     pub(super) lower: Level,
     pub(super) upper: Level,
@@ -148,7 +164,7 @@ pub(super) fn turned_out(cylinder: &Cylinder) -> bool {
 
 /// Whether `face`'s material is on its surface's front, and the solid it is, or `None` where
 /// it bounds no solid or has solids on both sides.
-fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
+pub(super) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     let f = body.face(face)?;
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).region());
     match (front.is_solid(), back.is_solid()) {
@@ -204,7 +220,7 @@ impl<'a> Wall<'a> {
         &self,
         body: &Brep,
         seat: &Seat,
-        strip: &Strip,
+        (strip, ground): (&Strip, &Ground),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
@@ -232,6 +248,7 @@ impl<'a> Wall<'a> {
                     continue;
                 };
                 let (lo, hi) = (interval.min(), interval.max());
+                let at = curve.point(interval.mid());
                 if let (Some(across), Some((height, span))) =
                     (other, rim(&edge, seat, strip, zone * STRAY))
                 {
@@ -240,6 +257,9 @@ impl<'a> Wall<'a> {
                         face,
                         across,
                         height,
+                        lid: tilted(body, across, seat)
+                            .then(|| Lid::read(body, seat, ground, (edge.id(), across), at))
+                            .flatten(),
                         span,
                     };
                     if rim.within(strip) * strip.radius > zone {
@@ -269,6 +289,26 @@ impl<'a> Wall<'a> {
                         _ => false,
                     })
                 };
+                if let Some(across) = other.filter(|&g| !own(g))
+                    && !matches!(curve, Curve::Line(_))
+                    && let Some(lid) = Lid::read(body, seat, ground, (edge.id(), across), at)
+                {
+                    let rim = Rim {
+                        edge: edge.id(),
+                        face,
+                        across,
+                        height: lid.height(ground.middle),
+                        lid: Some(lid),
+                        span: turned([lo, interval.mid(), hi].map(|t| {
+                            let d = curve.point(t) - centre;
+                            fmath::atan2(d.dot(seat.y), d.dot(seat.x))
+                        })),
+                    };
+                    if rim.within(strip) * strip.radius > zone {
+                        out.rims.push(rim);
+                    }
+                    continue;
+                }
                 let kind = if other.is_some_and(own) {
                     CutKind::Join
                 } else if matches!(curve, Curve::Line(_)) {
@@ -376,7 +416,7 @@ impl Strip {
     }
 
     /// Where the strip starts about the axis, counter-clockwise, and how far it turns.
-    fn span(&self) -> [f64; 2] {
+    pub(super) fn span(&self) -> [f64; 2] {
         let [front, behind] = self.contacts.map(|p| {
             let d = p - self.centre;
             fmath::atan2(d.y, d.x)
@@ -391,9 +431,28 @@ impl Strip {
 }
 
 /// The turn from the angle `from` counter-clockwise to `to`, in `[0, 2 pi)`.
-fn turn(from: f64, to: f64) -> f64 {
+pub(super) fn turn(from: f64, to: f64) -> f64 {
     let t = (to - from) % TAU;
     if t < 0.0 { t + TAU } else { t }
+}
+
+/// Where an arc about the axis from the angle `a` over `b` to `c` starts counter-clockwise, and
+/// how far it turns, up to `2 pi`.
+fn turned([a, b, c]: [f64; 3]) -> [f64; 2] {
+    let there = turn(a, b) + turn(b, c);
+    if there <= TAU + 1e-9 {
+        [a, there.min(TAU)]
+    } else {
+        [c, turn(c, b) + turn(b, a)]
+    }
+}
+
+/// Whether `face` is a plane that leans to the axes, over its extent.
+fn tilted(body: &Brep, face: FaceId, seat: &Seat) -> bool {
+    let plane = body
+        .face(face)
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
+    plane && level_face(body, face, seat).is_none()
 }
 
 /// `edge` as an arc of the strip's circle square to the axes, within `tol`: its height, and
@@ -442,7 +501,7 @@ impl Rim {
     }
 
     /// The angle the arc runs within `strip`.
-    fn within(&self, strip: &Strip) -> f64 {
+    pub(super) fn within(&self, strip: &Strip) -> f64 {
         let ([from, over], [start, len]) = (strip.span(), self.span);
         // the arc as it starts past the strip's start, and as it comes round to it again
         let to = turn(from, start);
@@ -452,6 +511,11 @@ impl Rim {
 }
 
 impl Read {
+    /// The rims, lowest first.
+    pub(super) fn rims(&self) -> &[Rim] {
+        &self.rims
+    }
+
     /// The stretches of height over which the wall stands across the whole strip, as its rims
     /// pair up from the lowest. Rims of one height within `zone` count once.
     fn stretches(&self, zone: f64) -> Vec<[f64; 2]> {
@@ -492,14 +556,23 @@ impl Read {
             if (r.height - height).abs() > zone {
                 continue;
             }
-            let Some(up) = level_face(body, r.across, seat) else {
-                return Err(BetweenError::EndNotSquare {
-                    edge: r.edge,
-                    face: r.across,
-                });
+            let flat = match &r.lid {
+                Some(lid) => Some(lid.faces_up),
+                None => level_face(body, r.across, seat),
             };
             // a floor faces into the gap's height, a boss's own end away from it
-            let end = if up == upper { End::Cap } else { End::Floor };
+            let end = match flat {
+                Some(up) if up != upper => End::Floor,
+                Some(_) => End::Cap,
+                // a rounded, chamfered or domed rim of the boss: it ends flat there
+                None if draws_in(body, r, seat, upper) => End::Cap,
+                None => {
+                    return Err(BetweenError::EndNotSquare {
+                        edge: r.edge,
+                        face: r.across,
+                    });
+                }
+            };
             if end == End::Floor {
                 floor = floor.or(Some(r.across));
             }
@@ -512,6 +585,24 @@ impl Read {
             out = Some(end);
         }
         Ok(out)
+    }
+}
+
+/// Whether the face across the square rim `r`, at the `upper` end of its wall or the lower one,
+/// draws in from the wall: nothing of it stands beside the gap there.
+fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
+    let Some(EdgeShape::Curve {
+        curve: Curve::Circle(circle),
+        ..
+    }) = body.edge(r.edge).map(|e| e.shape())
+    else {
+        return false;
+    };
+    let rim = (circle.frame().origin(), circle.radius().mm());
+    match lid::leaves(body, r.across, seat, rim) {
+        Some(Leaves::Faces { up }) => up == upper,
+        Some(Leaves::In) => true,
+        None => false,
     }
 }
 
@@ -540,6 +631,7 @@ pub(super) fn reach(
     body: &Brep,
     seat: &Seat,
     reads: [&Read; 2],
+    (strips, ground): (&[Strip; 2], &Ground),
     zone: f64,
 ) -> Result<Reach, BetweenError> {
     let [a, b] = reads.map(|r| r.stretches(zone));
@@ -560,8 +652,9 @@ pub(super) fn reach(
             .find_map(|r| r.cut_over(all, zone))
             .unwrap_or(BetweenError::Apart));
     };
+    let window = lid::window(reads, heights, ground, zone);
     for r in reads {
-        if let Some(cut) = r.cut_over(heights, zone) {
+        if let Some(cut) = r.cut_over(window, zone) {
             return Err(cut);
         }
     }
@@ -575,17 +668,39 @@ pub(super) fn reach(
         return Err(edge.map_or(BetweenError::Apart, |edge| BetweenError::WallCut { edge }));
     }
     let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+        let (height, lid) = lid::closing(reads, strips, ground, (height, upper), zone)?;
         let mut end = End::Cap;
         for r in reads {
             if r.end(body, seat, (height, upper), zone)? == Some(End::Floor) {
                 end = End::Floor;
             }
         }
-        Ok(Level { height, upper, end })
+        let drawn_in = reads
+            .iter()
+            .flat_map(|r| &r.rims)
+            .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
+            .map(|r| r.across)
+            .filter(|&f| level_face(body, f, seat).is_none())
+            .collect();
+        Ok(Level {
+            height,
+            upper,
+            end,
+            lid,
+            drawn_in,
+        })
     };
     let [lower, upper] = heights;
-    Ok(Reach {
+    let reach = Reach {
         lower: level(lower, false)?,
         upper: level(upper, true)?,
-    })
+    };
+    // two ends that close in on each other leave no filling all across the gap
+    let ends = [&reach.lower, &reach.upper].map(|l| (l.height, l.lid.as_ref()));
+    if let Some(lid) = ends.iter().find_map(|(_, lid)| *lid)
+        && !lid::clear(ground, ends, super::LEAST_ZONES * zone)
+    {
+        return Err(lid.refused());
+    }
+    Ok(reach)
 }

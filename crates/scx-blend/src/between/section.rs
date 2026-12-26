@@ -101,7 +101,7 @@ impl Ball {
 
     /// Whether the direction `to` from the centre is one the ball's arc between its feet
     /// covers (the shorter arc, which faces the gap).
-    fn faces(&self, to: Vec2) -> bool {
+    pub(super) fn faces(&self, to: Vec2) -> bool {
         let [a, b] = self.feet.map(|f| f - self.centre);
         let turn = a.cross(b);
         turn != 0.0 && a.cross(to) / turn >= 0.0 && to.cross(b) / turn >= 0.0
