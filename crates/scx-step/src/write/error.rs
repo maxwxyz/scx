@@ -742,7 +742,7 @@ pub enum NetCause {
         record: u64,
     },
     /// A record of it has a value with no part-21 form, as a real too large to be read, which is
-    /// infinite ([`scx_p21::Unwritable`]).
+    /// infinite ([`scx_p21::Refusal::Unwritable`]).
     NoForm {
         /// The record.
         record: u64,
