@@ -24,7 +24,7 @@
 //!   plane between the two ([`clear_of`]): where the shared edge is a part of a side of the net,
 //!   the side runs on in the plane, and there no height tells the cells from the other face.
 //! - `h(p(t))` is enclosed on the net itself, over the box of the edge's pcurve `p` (along a side
-//!   of the net from the control points of that side, [`beside_a_side`]): the edge's recorded
+//!   of the net from the control points of that side too, [`beside_a_side`]): the edge's recorded
 //!   accuracy says how far the image is from the edge in space, and is far more than the image
 //!   leaves the plane by.
 //! - What bounds `s (n . J d)`, the crease's `e`. For a common point `x = p(t) + s d` it is
@@ -129,9 +129,7 @@ fn clean_on<'a>(
             let (t0, t1) = image.span;
             let p = image.pcurve.enclose_over(t0, t1);
             let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
-            let on = surface.along(n, over)?;
-            let on = beside_a_side(net, n, over, [on.du, on.dv]).unwrap_or(on.range);
-            let rise = r - on;
+            let rise = r - heights_on(surface, net, n, over)?;
             // Past the allowance both ways, no cell beside the edge is decided.
             (rise.is_finite() && (-rise.lo).min(rise.hi) < allowed).then(|| Crease {
                 pcurve: image.pcurve,
@@ -222,29 +220,37 @@ fn heights(net: &NurbsSurface<3>, n: Vec3) -> Option<Ivl> {
     all.is_finite().then_some(all)
 }
 
-/// An enclosure of the heights over the box `over` of a pcurve that runs along a side of the net's
-/// domain, `slopes` those of the heights over that box: the hull of the heights of the control
-/// points along the side, on which the surface is the curve of those points, and as far again as
-/// the heights change over the way from the side. `None` for a net that does not end on its
+/// An enclosure of the heights over the box `over` of a pcurve: the surface's own over that box,
+/// and the one from the nearest side of the net's domain ([`beside_a_side`]), each of which holds
+/// them. `None` where the surface has none.
+fn heights_on(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d) -> Option<Ivl> {
+    let own = surface.along(n, over)?.range;
+    Some(beside_a_side(surface, net, n, over).map_or(own, |side| {
+        Ivl::new(own.lo.max(side.lo), own.hi.min(side.hi))
+    }))
+}
+
+/// An enclosure of the heights over the box `over` of a pcurve, from the side of the net's domain
+/// nearest to it: the hull of the heights of the control points along the side, on which the
+/// surface is the curve of those points, and as far again as the heights change over the way from
+/// the side. Their slope is read over that whole way, from the side to the far end of the box: over
+/// the box alone it says nothing of what lies between. `None` for a net that does not end on its
 /// control points.
 ///
-/// The box itself says little here: its image leans across the world's axes, and an enclosure
-/// axis by axis is as wide as the edge is long.
-fn beside_a_side(net: &NurbsSurface<3>, n: Vec3, over: Extent2d, slopes: [Ivl; 2]) -> Option<Ivl> {
-    let [du, dv] = slopes;
+/// For a pcurve along the side the box itself says little: its image leans across the world's
+/// axes, and an enclosure axis by axis is as wide as the edge is long.
+fn beside_a_side(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d) -> Option<Ivl> {
     let domain = net.domain();
     let along_v = over.x_length() < over.y_length();
-    let (axis, slope, [lo, hi], [from, to]) = if along_v {
+    let (axis, [lo, hi], [from, to]) = if along_v {
         (
             ParamAxis::U,
-            du,
             [over.x_min(), over.x_max()],
             [domain.x_min(), domain.x_max()],
         )
     } else {
         (
             ParamAxis::V,
-            dv,
             [over.y_min(), over.y_max()],
             [domain.y_min(), domain.y_max()],
         )
@@ -253,7 +259,15 @@ fn beside_a_side(net: &NurbsSurface<3>, n: Vec3, over: Extent2d, slopes: [Ivl; 2
         return None;
     }
     let first = lo - from < to - hi;
-    let side = Ivl::from(if first { from } else { to });
+    let side = if first { from } else { to };
+    let way = [lo.min(side), hi.max(side)];
+    let slope = if along_v {
+        let strip = Extent2d::from_bounds(way[0], over.y_min(), way[1], over.y_max())?;
+        surface.along(n, strip)?.du
+    } else {
+        let strip = Extent2d::from_bounds(over.x_min(), way[0], over.x_max(), way[1])?;
+        surface.along(n, strip)?.dv
+    };
     let points = net.points();
     let last = if along_v {
         points.nrows()
@@ -269,7 +283,7 @@ fn beside_a_side(net: &NurbsSurface<3>, n: Vec3, over: Extent2d, slopes: [Ivl; 2
     } else {
         points.column(k)?.map(at).reduce(Ivl::hull)?
     };
-    Some(row + (Ivl::new(lo, hi) - side) * slope)
+    Some(row + (Ivl::new(lo, hi) - Ivl::from(side)) * slope)
 }
 
 /// A unit normal of the plane through points of the shared edges: one end, the point farthest
@@ -549,6 +563,31 @@ mod tests {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         crate::faces_cross(b, &mut cx).unwrap()
+    }
+
+    /// The sheet `(x, y, 4 x (1 - x))` along `x = 1/2`, its crest: level there, at the height 1,
+    /// while both its sides are at 0. The way from a side climbs, whatever the slope at the end.
+    #[test]
+    fn the_heights_of_a_line_off_the_sides_hold_it() {
+        let knots = |degree, ends: usize| {
+            let k = [vec![0.0; ends], vec![1.0; ends]].concat();
+            KnotVector::new(degree, k).unwrap()
+        };
+        let points = [0.0, 0.5, 1.0].iter().zip([0.0, 2.0, 0.0]);
+        let points = points.flat_map(|(&x, z)| [[x, 0.0, z], [x, 1.0, z]]);
+        let points = Net::new(3, 2, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(2, 3), knots(1, 2), points, None).unwrap();
+        let surface = Surface::Nurbs(Arc::new(net.clone()));
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for (at, height) in [(0.5, 1.0), (0.25, 0.75), (0.75, 0.75), (0.0, 0.0)] {
+            let line = Extent2d::from_bounds(at, 0.0, at, 1.0).unwrap();
+            let side = beside_a_side(&surface, &net, up, line).unwrap();
+            let both = heights_on(&surface, &net, up, line).unwrap();
+            for h in [side, both] {
+                assert!(h.lo <= height && height <= h.hi, "{at}: {h:?}");
+            }
+            assert!(both.hi - both.lo < 1e-12, "{at}: {both:?}");
+        }
     }
 
     #[test]
