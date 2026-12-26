@@ -59,7 +59,13 @@ impl Global {
             (10, "CM", 10.0),
             (11, "UIN", 2.54e-5),
         ];
-        let flag = int(&self.unit_flag)?;
+        // IGES 5.3 §2.2.4.3.14 defaults an omitted flag to inches. Keep the
+        // actual field intact and consult the name only for an explicit 3.
+        let flag = if self.unit_flag.trim().is_empty() {
+            1
+        } else {
+            int(&self.unit_flag)?
+        };
         let unit = if flag == 3 {
             let name = self.unit_name.trim();
             let symbol = if name.eq_ignore_ascii_case("INCH") {

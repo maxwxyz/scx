@@ -353,6 +353,8 @@ fn check_square(tr: &scx_iges::Translated, accuracy: f64) {
 fn global_units_scale_both_the_patch_and_its_resolution() {
     // The exchange states at least 1e-5 mm, even for the finer millimetre file.
     for (units, side, scale, accuracy) in [
+        (",", 36.0, 25.4, 1e-5),
+        (",2HMM", 36.0, 25.4, 1e-5),
         ("2,2HMM", 914.4, 1.0, 1e-5),
         ("3,2HMM", 914.4, 1.0, 1e-5),
         ("4,2HFT", 3.0, 304.8, 3.048e-5),
@@ -401,10 +403,8 @@ fn unknown_global_units_can_be_resolved_without_rereading() {
 }
 
 #[test]
-fn missing_or_invalid_global_units_do_not_imply_millimetres() {
-    for units in [
-        "3,", ",", ",2HMM", "0,2HMM", "12,2HFT", "X,2HMM", "2.5,2HMM",
-    ] {
+fn invalid_flags_and_unnamed_custom_units_remain_unresolved() {
+    for units in ["3,", "0,2HMM", "12,2HFT", "X,2HMM", "2.5,2HMM"] {
         let file = read(&square_file(1.0, units), 1 << 20).unwrap();
         assert_eq!(file.global.unit_mm(), None, "{units}");
         assert_eq!(to_step(&file).unwrap_err().name(), "iges_unresolved_unit");
