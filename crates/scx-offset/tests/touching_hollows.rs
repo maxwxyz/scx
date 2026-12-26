@@ -681,6 +681,35 @@ fn a_near_pair_that_stays_is_kept_and_not_made_longer() {
     );
 }
 
+/// The same moves on the same part turned, 4 and 7 km out, where the allowance for an end found again is held to a
+/// thousandth of the zone: what builds at the origin builds there, and what is refused is refused.
+#[test]
+fn a_near_pair_far_out_answers_as_at_the_origin() {
+    let x = 7.0 - 1.05e-5;
+    let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+    let up = body((block, &cuts));
+    let b = turned(&bowed(&up, edge_at(&up, [x, 4.0, 4.85]), -2e-6));
+    let [top, floor] = [[20.0, 20.0, 9.0], [8.0, 3.0, 5.0]].map(|p| at(&up, p));
+    let volumes = [
+        left(([0.0; 3], [33.0, 27.0, 9.5]), &cuts, None),
+        left(block, &[cuts[0], ([7.0, -5.0, 5.2], POCKET.1)], None),
+    ];
+    for by in [[0.0; 3], [4e6, 0.0, 0.0], [4e6; 3]] {
+        let b = with_cx(|cx| {
+            let mut d = b.edit();
+            let to = Affine::translation(Vec3::new(by[0], by[1], by[2]));
+            d.transform(&to, cx.doc).unwrap();
+            d.finish(cx.doc).unwrap().0
+        });
+        for ((face, d), want) in [(top, 0.5), (floor, 0.2)].into_iter().zip(volumes) {
+            let got = moved(&b, &[face], d).unwrap_or_else(|e| panic!("{by:?}: {e:?}"));
+            assert!((vol(&got) - want).abs() < 1e-2, "{by:?}: {}", vol(&got));
+        }
+        let line = [[7.0, 4.0, 7.0], [x, 4.0, 4.85]];
+        meets(&format!("{by:?}"), moved(&b, &[floor], -0.2), &up, line);
+    }
+}
+
 /// Between spline walls too, two edges of one shell that share a stretch and no end are two: a pocket's
 /// floor level with a tunnel beside it, the pocket's far side moved.
 #[test]
@@ -716,7 +745,7 @@ fn a_hollow_and_a_pocket_that_meet_while_a_post_closes_are_refused_by_both_edges
     ];
     let stock = body((([0.; 3], [60., 40., 30.]), &cuts));
     let b = union(&stock, &made(([45., 10., 29.], [45.6, 20., 36.])));
-    let every: Vec<_> = b.faces().map(|f| f.id()).collect();
+    let every: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
     for d in [0.497, 0.503] {
         let w = 10. + 2. * d;
         // past the line the two are one space, and share a corner
