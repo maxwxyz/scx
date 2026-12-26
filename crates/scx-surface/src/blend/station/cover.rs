@@ -481,6 +481,13 @@ impl Cut {
         Some(parts)
     }
 
+    /// The place a part is picked by, the span and the arc above it: its middle, but its low end where
+    /// that rounds onto the high one, whose span and arc are the next part's.
+    fn inside(u: Ivl, v: Ivl) -> Point2 {
+        let [u, v] = [u, v].map(|x| if x.mid() < x.hi { x.mid() } else { x.lo });
+        Point2::new(u, v)
+    }
+
     /// The first partials of `s` over the box `over`, on each span it meets.
     fn partials(
         &self,
@@ -499,7 +506,7 @@ impl Cut {
         work.charge(parts.len() as u64)?;
         (parts.into_iter())
             .map(|(u, v)| {
-                let j = Patch::at(s, Point2::new(u.mid(), v.mid()))?.jet1(u, v)?;
+                let j = Patch::at(s, Self::inside(u, v))?.jet1(u, v)?;
                 Some((j.su, j.sv))
             })
             .collect()
@@ -516,10 +523,7 @@ impl Cut {
             return None;
         };
         let parts = self.parts(s, over)?;
-        let read = |&(u, v): &(Ivl, Ivl)| {
-            let near = Point2::new(u.mid(), v.mid());
-            r.turn_along((u, v), near, d)
-        };
+        let read = |&(u, v): &(Ivl, Ivl)| r.turn_along((u, v), Self::inside(u, v), d);
         Some(parts.iter().map(read).collect())
     }
 }

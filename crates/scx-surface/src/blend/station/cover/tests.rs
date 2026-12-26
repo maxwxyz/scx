@@ -237,3 +237,62 @@ fn a_section_along_a_revolved_corner_is_read_turned_too() {
         assert!((len - want).abs() < 1e-5, "frame {i}: {len} for {want}");
     }
 }
+
+/// t2 1304W: a part one or two steps of `f64` wide beside a crease has the slope of its own side, not
+/// the next one's, on a turned line and on a straight sweep of it. The turn's joint at a quarter is
+/// cut as finely, and what the turn does to a direction is read on the same parts.
+#[test]
+fn a_part_a_step_wide_beside_a_crease_has_its_own_slope() {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let points = vec![[5.0, 0.0, 0.0], [6.0, 0.0, 1.0], [5.0, 0.0, 2.0]];
+    let line = scx_nurbs::NurbsCurve::<3>::new(kv, points, None).unwrap();
+    let line = Curve::Nurbs(Arc::new(line));
+    let range = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let turned = crate::Revolution::new(&line, range, Point3::ORIGIN, Vec3::Z).unwrap();
+    let swept = crate::Extrusion::new(&line, range, Vec3::Y, range).unwrap();
+    let [turned, swept] = [
+        crate::Procedural::new(turned),
+        crate::Procedural::new(swept),
+    ]
+    .map(|p| Surface::Procedural(Arc::new(p.unwrap())));
+    let steps = |x: f64| {
+        let (down, up) = (x.next_down(), x.next_up());
+        [
+            (down, x + 0.01),
+            (down.next_down(), x + 0.01),
+            (x - 0.01, up),
+            (x - 0.01, up.next_up()),
+            (down, up),
+        ]
+    };
+    for (lo, hi) in steps(0.5) {
+        // the turn, its joint at 1/4 as near either end; there `S_v` is along `y` by the radius's slope,
+        // to what 1/100 of a turn's parameter takes from it
+        for (from, to) in steps(0.25) {
+            let over = Extent2d::from_bounds(from, lo, to, hi).unwrap();
+            let cut = Cut::of(&turned).unwrap();
+            let parts = cut.parts(&turned, over).unwrap();
+            let read = super::super::alone(|w| cut.partials(&turned, over, w)).unwrap();
+            let turns = cut.turns(&turned, over, Vec3::X).unwrap();
+            assert_eq!([parts.len(), read.len(), turns.len()], [4; 3]);
+            for (((u, v), (su, sv)), turn) in parts.into_iter().zip(read).zip(turns) {
+                let slope = if v.hi <= 0.5 { 2.0 } else { -2.0 };
+                assert!((sv.y - Ivl::from(slope)).mag() < 0.2, "{u:?} {v:?}: {sv:?}");
+                // by the turn `x` falls by `4 2^(1/2)` for each millimetre of the radius, near 6
+                let falls = -24.0 * 2.0_f64.sqrt();
+                for x in [su.x, turn] {
+                    assert!((x - Ivl::from(falls)).mag() < 3.0, "{u:?} {v:?}: {x:?}");
+                }
+            }
+        }
+        let over = Extent2d::from_bounds(lo, 0.25, hi, 0.75).unwrap();
+        let cut = Cut::of(&swept).unwrap();
+        let parts = cut.parts(&swept, over).unwrap();
+        let read = super::super::alone(|w| cut.partials(&swept, over, w)).unwrap();
+        assert_eq!([parts.len(), read.len()], [2; 2]);
+        for ((u, _), (su, _)) in parts.into_iter().zip(read) {
+            let slope = if u.hi <= 0.5 { 2.0 } else { -2.0 };
+            assert!((su.x - Ivl::from(slope)).mag() < 1e-9, "{u:?}: {su:?}");
+        }
+    }
+}
