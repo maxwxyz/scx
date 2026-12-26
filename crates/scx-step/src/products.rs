@@ -2112,7 +2112,7 @@ REPRESENTATION_CONTEXT('',''));
         }
         let walk = Walk {
             ps: &ps,
-            plain,
+            plain: &plain,
             apart: vec![0; ps.representations.len()],
             lengths: &Lengths::default(),
             borrowed: BTreeMap::new(),
