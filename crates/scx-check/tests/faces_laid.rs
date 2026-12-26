@@ -86,9 +86,19 @@ fn bowed(h: f64) -> Brep {
     s.body(vec![leaf(1.5 + h), leaf(1.5 - h)], false)
 }
 
+const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
 /// Two plane faces on the square, the second's plane written from another point of it and looking
 /// down where `turned`, and `gap` over the first.
 fn flat(turned: bool, gap: f64) -> Brep {
+    let up = if turned { -UP } else { UP };
+    let far = Point3::from(CORNERS[2]) + gap * UP;
+    on_planes([(CORNERS[0].into(), UP), (far, up)], turned)
+}
+
+/// Two plane faces on the square's four edges, each plane by its origin and normal, the second's
+/// loop run backwards where `turned`.
+fn on_planes([first, second]: [(Point3, Vec3); 2], turned: bool) -> Brep {
     let doc = Document::default();
     let mut d = Draft::new();
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -104,11 +114,7 @@ fn flat(turned: bool, gap: f64) -> Brep {
             d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
         })
         .collect();
-    let up = Vec3::new(0.0, 0.0, 1.0);
-    for (o, z, back) in [
-        (p[0], up, false),
-        (p[2] + gap * up, if turned { -up } else { up }, turned),
-    ] {
+    for ((o, z), back) in [(first, false), (second, turned)] {
         let plane = Surface::Plane(Plane::new(Frame::new(o, z, p[1] - p[0]).unwrap()));
         let mut ring: Vec<_> = e.iter().map(|&e| (e, Sense::Forward)).collect();
         if back {
@@ -155,6 +161,30 @@ fn a_floor_and_a_lid_a_hair_apart_do_not_cross() {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let f = found(&flat(true, gap), proofs);
             assert!(f.list.is_empty(), "{gap} {proofs:?}: {f:?}");
+        }
+    }
+}
+
+/// Origins 2^29 mm along the plane from the faces. The same floor and lid 1e-9 apart, the lid's
+/// plane only written from there; and two planes through one far point, the second turned by 2^-49,
+/// which stand 9.5e-7 mm apart all over the square. Neither pair is one plane.
+#[test]
+fn planes_written_from_far_away_are_no_nearer_for_it() {
+    let out = f64::from(1_u32 << 29) * Vec3::new(1.0, 0.0, 0.0);
+    let zero = Point3::from(CORNERS[0]);
+    let lid = Point3::from(CORNERS[2]) + 1e-9 * UP + out;
+    let turn = Vec3::new(
+        -1.0 / f64::from(1_u32 << 29) / f64::from(1_u32 << 20),
+        0.0,
+        -1.0,
+    );
+    for planes in [
+        [(zero, UP), (lid, -UP)],
+        [(zero + out, UP), (zero + out, turn)],
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let f = found(&on_planes(planes, true), proofs);
+            assert!(f.list.is_empty(), "{planes:?} {proofs:?}: {f:?}");
         }
     }
 }

@@ -165,7 +165,10 @@ mod sampled {
                 }))
             }
             Err(MassError::Cancelled) => Err(MassError::Cancelled),
-            _ => Ok(lic.unproved(Sign::Positive)),
+            // Asked with the zone, the search told the sides after all.
+            Ok(s) => Ok(lic.unproved(s)),
+            // None: the file's sides are kept, as the pin keeps them.
+            Err(_) => Ok(lic.unproved(Sign::Positive)),
         }
     }
 }
@@ -178,9 +181,10 @@ mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
-/// At least the least volume a solid `zone` across everywhere bounds for the area of `shell`:
-/// a sixth of `zone` times that area (a ball's), with twice each face's box for its area. An
-/// estimate no larger may be the rounding of two sheets laid on one another (row PF9165: 2.7e-14
+/// About the least volume a solid `zone` across everywhere bounds for the area of `shell`:
+/// a sixth of `zone` times that area (a ball's), with twice each face's box for its area. That
+/// area is a scale to screen the estimate by and guarantees nothing: a folded surface can have
+/// more than its box. It decides only whether the sign is asked for. An estimate no larger may be the rounding of two sheets laid on one another (row PF9165: 2.7e-14
 /// mm3, and as much flux, for a 10 mm square in a tilted plane), so it keeps no side. Zero where
 /// a face has no box: the estimate is taken as it was.
 fn thinnest(body: &Brep, shell: ShellId, zone: f64) -> f64 {

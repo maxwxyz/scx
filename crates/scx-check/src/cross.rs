@@ -2861,8 +2861,8 @@ fn pair<'n, 'b: 'n>(
         }
     }
     // A tied fold is decided only where the closed forms, or their numbers, prove the faces one
-    // surface, with width, at the pair's reach (module doc, "Tied folds on one surface"): then nothing lies
-    // on either side of the other near the edge, and the coincident rule reads the pair.
+    // surface, with width, at the pair's reach (module doc, "Tied folds on one surface"): then
+    // nothing lies on either side of the other near the edge, and the coincident rule reads the pair.
     // That closed form is the pair's own, kept for the asking below.
     let mut proved_one: Option<Intersection> = None;
     if let Some(e) = tied {
@@ -6545,16 +6545,48 @@ impl From<BodyqError> for Halt {
     }
 }
 
-/// Whether two planes, looking the same way or opposite ways, stand no further apart than the
-/// rounding of `size` over a patch `size` across that holds both faces, wherever their origins are
-/// written on them. The distance from the world's origin takes no part: far out a true gap is no wider
-/// for it, and two planes whose digits are lost there are not known to be one.
-fn one_plane([a, b]: [&scx_surface::Plane; 2], size: f64) -> bool {
-    let [na, nb] = [a, b].map(|p| p.frame().z().as_vec());
-    let off = b.frame().origin() - a.frame().origin();
-    let reach = size + off.length();
-    let apart = off.dot(na).abs().max(off.dot(nb).abs()) + na.cross(nb).length() * reach;
-    reach.is_finite() && apart <= rounding_of_copies(reach).mm()
+/// Whether two planes, looking the same way or opposite ways, are proved to stand no further apart
+/// anywhere in `over`, the box of the faces on them, than the rounding of its own size.
+///
+/// With `n` the cross product of a plane's axes and `o` its origin, `n . (x - o)` is `|n|` times
+/// `x`'s distance from it. The two of these are compared at the box's middle, and their change from
+/// there over the box is the difference of the two `n`: all enclosed, from the planes' numbers as
+/// they stand. So neither where an origin is written on its plane nor how far it lies counts for
+/// the limit, and a turn is paid for from the origin it is about.
+fn one_plane([a, b]: [&scx_surface::Plane; 2], over: &Extent3d) -> bool {
+    let normal = |p: &scx_surface::Plane| {
+        let [[ux, uy, uz], [vx, vy, vz]] =
+            [*p.frame().x(), *p.frame().y()].map(|v| [v.x, v.y, v.z].map(Ivl::from));
+        let minor = |a: Ivl, d: Ivl, b: Ivl, c: Ivl| a.mul_ulp(d).sub_ulp(b.mul_ulp(c));
+        [
+            minor(uy, vz, uz, vy),
+            minor(uz, vx, ux, vz),
+            minor(ux, vy, uy, vx),
+        ]
+    };
+    let dot = |[nx, ny, nz]: [Ivl; 3], [x, y, z]: [Ivl; 3]| {
+        nx.mul_ulp(x).add_ulp(ny.mul_ulp(y)).add_ulp(nz.mul_ulp(z))
+    };
+    let spread = |p: Point3, q: Point3| {
+        [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| Ivl::from(p).sub_ulp(Ivl::from(q)))
+    };
+    let (na, nb) = (normal(a), normal(b));
+    // Either sense gives a true bound; the one they look along each other in gives the small one.
+    let same = a.frame().z().as_vec().dot(b.frame().z().as_vec()) >= 0.0;
+    let less = |x: Ivl, y: Ivl| if same { x.sub_ulp(y) } else { x.add_ulp(y) };
+    let mid = over.mid();
+    let [ha, hb] = [(a, na), (b, nb)].map(|(p, n)| dot(n, spread(mid, p.frame().origin())));
+    let each = |[a, b, c]: [Ivl; 3], [d, e, f]: [Ivl; 3], g: &dyn Fn(Ivl, Ivl) -> Ivl| {
+        [g(a, d), g(b, e), g(c, f)]
+    };
+    let turn = dot(
+        each(na, nb, &less),
+        each(spread(over.min(), mid), spread(over.max(), mid), &Ivl::hull),
+    );
+    let apart = less(ha, hb).add_ulp(turn);
+    let long = |n: [Ivl; 3]| dot(n, n).sqrt_ulp().lo;
+    let limit = rounding_of_copies(over.max_dimension()).mm() * long(na).min(long(nb));
+    apart.is_finite() && apart.mag() <= limit
 }
 
 /// The pair's faces, their boundaries and the inner searches' width.
@@ -6602,16 +6634,16 @@ impl Pair<'_> {
     /// one region, laid on each other (row PF9165); `None` where they are its two sides, or no
     /// such point is proved.
     ///
-    /// Only for the very same surface as numbers, or two planes no further apart over the faces than
-    /// the rounding of their own size ([`one_plane`]). Any other two surfaces within the allowance of
+    /// Only for the very same surface as numbers, or two planes proved no further apart over the
+    /// faces than the rounding of the faces' own size ([`one_plane`]). Any other two surfaces within the allowance of
     /// each other may bound a sound body thinner than it, and stay undecided: a box 1e-6 mm high
     /// comes from a file as its floor and its lid, on the same four edges.
     fn laid(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<(Point3, Bracket)>, Halt> {
         let [a, b] = self.faces;
         let one = match (a.surface(), b.surface()) {
             (Surface::Plane(x), Surface::Plane(y)) => {
-                let size = self.caps[0].max(self.caps[1]);
-                one_plane([x, y], size)
+                let boxes = [a, b].map(Face::bounding_box);
+                matches!(boxes, [Some(p), Some(q)] if one_plane([x, y], &p.union(q)))
             }
             (x, y) => x == y,
         };
