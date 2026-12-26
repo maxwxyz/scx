@@ -62,6 +62,7 @@ pub(super) use beside::Neighbours;
 mod about;
 mod bands;
 mod beside;
+mod folded;
 mod inside_out;
 mod joined;
 mod lunes;
@@ -313,6 +314,17 @@ struct SidePole {
     owed: Option<Owed>,
 }
 
+/// The iso-line `side` is: a point of it, and the parameters it runs over.
+fn side_line(n: &NurbsSurface<3>, side: Boundary) -> ([f64; 2], [f64; 2]) {
+    let (lo, hi) = (n.domain().min(), n.domain().max());
+    match side {
+        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
+        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
+        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
+        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
+    }
+}
+
 /// The point the natural boundary `side` of a NURBS surface closes to, when it is a pole as
 /// the pin's `spline_axis_in` reads one (#26121): `p`, the side's point at the start of its
 /// own parameter, with the whole side within `1e-9 (1 + |p|)` mm of it (the pin's reach, a
@@ -327,13 +339,7 @@ struct SidePole {
 /// is a pole owing [`Owed::SplinePoleSampled`] (not a retry: the certified read did not
 /// decide, so it is the read).
 fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<SidePole> {
-    let (lo, hi) = (n.domain().min(), n.domain().max());
-    let (uv, range) = match side {
-        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
-        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
-        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
-        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
-    };
+    let (uv, range) = side_line(n, side);
     let p = n.point(uv, [Approach::Above; 2]).ok()?;
     let point = Point3::from(p);
     // The pin's `1e-9 (1 + |p|)` (`assembly::seams::spline_axis_in`).

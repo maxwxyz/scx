@@ -168050,3 +168050,26 @@ Ported:
 Refused by scx and built by the pin, held by the tests to be no wrong body: a crease at an inside corner, moved or drafted (#39690); a slanted corner sheet thickened inward (#37601, #39565); a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621); an end beside a law round with a corner (#39879).
 
 Not settled: a round between a block's side and the top of a boss on it, where the block's top moves in past the boss's top. The pull of PF7643 uses the round up with the post; the pin keeps it. No test asserts either.
+### PF9043 as built (12-25)
+
+**A shell with two faces on one side of an edge, on one closed surface, is refused by name.** A ring torus R 12, r 2 written as a patch and the rest round it, an edge 1e-4 mm or more off the ring: the rest was read as the patch turned
+over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign undecided, for 947.482.
+
+- **The side.** `torus_outside` asked for exact pcurves, which an edge off the ring has none of. PR #496 (scx#417) writes such loops as far off as each edge is proved to lie (`assemble/seam/near.rs`), and reads the side from their certified
+  area. That cures the ring; this row holds it by tests and adds nothing to it. The pin decides from 16 samples an edge.
+- **What was left.** Where no side is settled the rest is still the patch: a contradictory file (the rest's `same_sense` or loop turned), and a spindle torus, whose apple is a spline of its own that no rule completes. Prove ended without a
+  sign; Sample built a solid of 2e-13 mm3 with nothing found.
+- **The refusal** (`assemble/seam/folded.rs`, was `unfolded_spheres`): two faces of one shell on the same side of an edge only they use, on one surface that is closed all round. `BuildError::Folded` (`step_folded_faces`), in either mode,
+  before any mass is measured. One surface means the same ball or torus as numbers (centre, axis either way, radii; the meridian's start is free), or an identical surface that repeats both ways, or an identical spline that ends in a pole both ways.
+- **The rounding is local** (t2 1296W). All that two rings or balls differ by together is held to 64 epsilons of the smaller tube or radius, and to the resolution at most. Where they lie takes no part: 960,000,000 mm out, a gap of 1.36e-5 in
+  z between two rings passed for rounding, and a sound layer of 0.0041 mm3 was refused. An end is a pole for this refusal where it is no wider than 64 epsilons of the surface's width half way along, a spline's proved by its control points
+  (`iso_reach`) and never sampled (`SplinePoleSampled`). The import's own poles keep the pin's `1e-9 (1 + |p|)`, under which an open cylinder of radius 0.25 that far out ends in two. What is written too coarsely to be told
+  one goes on as before the refusal, and so does a surface of revolution that ends (t2 1300M): far out its points have lost how far off the axis they lie, and an opening of 4e-5 measured as none.
+- **Still wrong** (PF9292): a spindle with exact edges 1,000 mm from the origin is not proved closed, and Sample builds it with no volume and no finding. `torus_patches` states it.
+- **Not the file's uncertainty** (t2 1295U). Two rings 0.02 apart that share both circles bound a sound layer of 6.031833 mm3. Held to one torus by an uncertainty of 0.021 it was refused. The rule for balls (PF8246) had the same fault: the
+  slab between two balls 0.02 apart was refused as well. Both build now, at gaps of 0.001 to 0.1 and uncertainties on either side.
+- **Table.** Rings with the patch clear of the seams, over either, over both, on the hole's side, most of the way round, 1 degree wide, and two patches; loops written backwards, inches, spline edges, the ring as a spline, two frames, R 1 to
+  300, r 11.9 in R 12; balls, cones and cylinders the same way: edges 0 and 1e-6 to 5e-3 off, both ways. Every ring, ball and wall is right in both modes but one: the ring of R 1, r 0.2 at 5e-3 is refused as
+  `step_gap_past_body`, as before, and so are some of the others from 0.02 off. The pin builds those.
+- **The apple's rest is not built.** The pin does not build it either (its kernel refuses the record, or its volume).
+- Tests: scx-step `torus_patches`.
