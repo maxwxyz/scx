@@ -341,6 +341,28 @@ fn flats_as_close_as_the_writer_takes_them_are_built() {
     }
 }
 
+/// The ball of radius `r` less a cap on its seam and three round its pole, their middles `theta`
+/// from it; its volume.
+fn four_caps(r: f64, theta: f64) -> (Brep, f64) {
+    let mut cuts = vec![Cut::Flat {
+        way: X,
+        at: r * fmath::cos(0.1),
+    }];
+    cuts.extend([1.0, 3.0, 5.0].map(|i| {
+        let (phi, out) = (PI * i / 3.0, fmath::sin(theta));
+        Cut::Flat {
+            way: [
+                out * fmath::cos(phi),
+                out * fmath::sin(phi),
+                fmath::cos(theta),
+            ],
+            at: r * fmath::cos(0.3),
+        }
+    }));
+    let (body, volume, _) = cut_ball(Z, X, r, &cuts);
+    (body, volume)
+}
+
 /// Three caps close round the pole and one on the seam, their rims so near each other above that
 /// readers of different tolerances cut them into different pieces: whichever form a ball is
 /// written in, each reader from the file's uncertainty to a hundred times it builds it.
@@ -355,22 +377,7 @@ fn caps_close_round_a_pole_come_back_at_every_tolerance() {
         0.45,
         0.6,
     ] {
-        let mut cuts = vec![Cut::Flat {
-            way: X,
-            at: r * fmath::cos(0.1),
-        }];
-        cuts.extend([1.0, 3.0, 5.0].map(|i| {
-            let (phi, out) = (PI * i / 3.0, fmath::sin(theta));
-            Cut::Flat {
-                way: [
-                    out * fmath::cos(phi),
-                    out * fmath::sin(phi),
-                    fmath::cos(theta),
-                ],
-                at: r * fmath::cos(0.3),
-            }
-        }));
-        let (body, volume, _) = cut_ball(Z, X, r, &cuts);
+        let (body, volume) = four_caps(r, theta);
         let file = written(&body, "Ball").into_parts().0;
         without += boundaries(&file.exchange)[0];
         let what = format!("caps {theta} from the pole");
@@ -378,4 +385,130 @@ fn caps_close_round_a_pole_come_back_at_every_tolerance() {
         comes_back_coarse(&file.text, volume, &what);
     }
     assert!(without > 0, "each is written with its seam");
+}
+
+/// Each rim of four caps has thirteen vertices, twelve of the pieces between them shorter than the
+/// coarsest reader's resolution: that one leaves the pieces out, and with them a vertex moves by
+/// more than any of them is long. The room the rims have for a seam as they are written is not the
+/// room it finds, so the seam is written, and each reader builds the ball.
+#[test]
+fn rims_with_edges_too_short_for_a_coarser_reader_have_the_seam_written() {
+    let r = 10.0;
+    let (body, volume) = four_caps(r, 0.429);
+    let whole: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match &e.geometry().shape {
+            EdgeShape::Curve { interval, .. } => interval.length() > 6.2,
+            EdgeShape::Collapsed => false,
+        })
+        .map(|e| e.id())
+        .collect();
+    assert_eq!(whole.len(), 3);
+    for (step, want) in [(0.003_1, 1), (0.000_31, 0)] {
+        let at = |k: i32| TAU * 7.0 / 32.0 + 0.5 * step - f64::from(k) * step;
+        let cuts = |&e: &EdgeId| (0..=12).map(move |k| (e, at(k)));
+        let split = split_at(&body, whole.iter().flat_map(cuts));
+        let file = written(&split, "Ball").into_parts().0;
+        assert_eq!(boundaries(&file.exchange)[0], want, "{step}");
+        let what = format!("rims in pieces of {step}");
+        comes_back(&file.text, volume, &what);
+        comes_back_coarse(&file.text, volume, &what);
+    }
+}
+
+/// `body` with its edges cut at these parameters, each cut in what is left of the edge named.
+fn split_at(body: &Brep, cuts: impl Iterator<Item = (EdgeId, f64)>) -> Brep {
+    let mut d = body.edit();
+    for (e, t) in cuts {
+        d.split_edge(e, t).unwrap();
+    }
+    d.finish(&doc()).map_err(|u| u.cause).unwrap().0
+}
+
+/// What a coarser reader may do to a rim, or ask about it, before it looks for room for a seam,
+/// each beside the same body with that out of every reader's reach.
+#[test]
+fn a_rim_a_coarser_reader_may_change_has_the_seam_written() {
+    let (r, side) = (10.0, unit([1.0, -1.0, 0.0]));
+    let one = |z: V, x: V| ball(&frame([0.0; 3], z, x), r);
+    let mut cases = Vec::new();
+    // An eighth of the ball out: an edge from each corner of the rim to the centre, one of them
+    // with a vertex this far from the rim.
+    let corner = less(&one(side, unit([1.0; 3])), &block([0.0; 3], [30.0; 3]));
+    let central = |v: VertexId| {
+        let p = corner.vertex(v).unwrap().point();
+        dot([p.x, p.y, p.z], [p.x, p.y, p.z]) < 1.0
+    };
+    let spoke = corner
+        .edges()
+        .find(|e| e.ends().into_iter().any(central))
+        .unwrap();
+    let EdgeShape::Curve { interval, .. } = &spoke.geometry().shape else {
+        unreachable!()
+    };
+    let inner = spoke.ends().map(central);
+    // The edge is as long as the radius, whatever its line's parameter runs over.
+    for (off, want) in [(1e-2, 1), (5e-4, 0)] {
+        let step = interval.length() * off / r;
+        let t = if inner[0] {
+            interval.max() - step
+        } else {
+            interval.min() + step
+        };
+        let body = split_at(&corner, [(spoke.id(), t)].into_iter());
+        cases.push((format!("a vertex {off} mm beside the rim"), body, want));
+    }
+    // A notch with two flat sides, each between an arc of the rim and the notch's own edge, which
+    // are this far apart in the middle. The seam is a quarter turn away and runs through a bore, so
+    // that it puts no vertex on the arcs.
+    for (deep, want) in [(1.0, 1), (1.5e-3, 0)] {
+        // `sqrt(r^2 - d^2) - d = deep`.
+        let d = 0.5 * ((2.0 * r * r - deep * deep).sqrt() - deep);
+        let notch = block([d, d, -30.0], [30.0, 30.0, 60.0]);
+        let body = less(&cut_ball(side, Z, r, &[Cut::bore(Z, 2.0)]).0, &notch);
+        cases.push((format!("a notch's side {deep} mm deep"), body, want));
+    }
+    // A bore as narrow as this.
+    for (narrow, want) in [(1e-2, 1), (3e-4, 0)] {
+        let body = cut_ball(Z, X, r, &[Cut::bore(X, narrow)]).0;
+        cases.push((format!("a bore of radius {narrow}"), body, want));
+    }
+    // A dimple whose own sphere has its pole this far from the rim: 9 from the centre and of
+    // radius 5, so that the rim is 1/3 from its centre.
+    for (off, want) in [(1.0, 1), (5e-4, 0)] {
+        let turn = fmath::acos(-1.0 / 15.0) + off / 5.0;
+        let pole = [fmath::cos(turn), fmath::sin(turn), 0.0];
+        let dimple = ball(&frame([9.0, 0.0, 0.0], pole, Z), 5.0);
+        cases.push((
+            format!("a pole {off} mm beside the rim"),
+            less(&one(Z, X), &dimple),
+            want,
+        ));
+    }
+    // A cap of another ball, whose centre and radius are this far off the first's.
+    for (off, want) in [(0.5, 1), (5e-4, 0)] {
+        let other = ball(&frame([off, 0.0, 0.0], Z, X), r - 0.9 * off);
+        let body = op(&one(Z, X), &other, BooleanOp::Union);
+        cases.push((format!("a ball {off} mm off this one"), body, want));
+    }
+    let files: Vec<_> = cases
+        .iter()
+        .map(|(what, body, want)| {
+            let file = written(body, "Ball").into_parts().0;
+            (what, *want, boundaries(&file.exchange)[0], file.text)
+        })
+        .collect();
+    let other: Vec<_> = files.iter().filter(|f| f.1 != f.2).map(|f| f.0).collect();
+    assert!(other.is_empty(), "written in the other form: {other:?}");
+    for ((what, body, _), file) in cases.iter().zip(&files) {
+        let volume = measure(body).0;
+        comes_back(&file.3, volume, what);
+        // The coarsest document does not hold these two as they are, whichever form they are in:
+        // the bore is no wider than its resolution, and the dimple's pole is a vertex nearer to the
+        // rim than that.
+        if !["a bore of radius 0.0003", "a pole 0.0005 mm beside the rim"].contains(&what.as_str())
+        {
+            comes_back_coarse(&file.3, volume, what);
+        }
+    }
 }

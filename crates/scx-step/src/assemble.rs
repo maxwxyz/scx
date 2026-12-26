@@ -158,7 +158,7 @@ mod sampled {
 }
 pub(crate) use reach::{Reach, feature_reach};
 mod seam;
-pub(crate) use seam::seam_has_room;
+pub(crate) use seam::{one_ball, pole_points, seam_has_room};
 #[cfg(test)]
 mod tests;
 mod touching;

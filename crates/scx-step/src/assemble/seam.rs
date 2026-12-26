@@ -38,13 +38,13 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Closest, Definition, Generator, PcurveError, Pole, Revolution, Surface, pcurve_of,
+    Closest, Definition, Generator, PcurveError, Pole, Revolution, Sphere, Surface, pcurve_of,
 };
 use std::sync::Arc;
 
@@ -872,11 +872,9 @@ impl Assembler<'_> {
                 // No closed form, or the curve a little off the surface where the closed form
                 // would be (a rim the file writes off its cylinder by more than the
                 // resolution): its feet, as the pin's projection of every sample takes them.
-                Err(
-                    PcurveError::NoClosedForm { .. }
-                    | PcurveError::NotOnSurface { .. }
-                    | PcurveError::Inexact { .. },
-                ) => (feet(&edge.curve, surface, (lo, hi), periods, work)?, false),
+                Err(e) if followed_by_feet(&e) => {
+                    (feet(&edge.curve, surface, (lo, hi), periods, work)?, false)
+                }
                 Err(_) if matches!(surface, Surface::Nurbs(_)) => {
                     (feet(&edge.curve, surface, (lo, hi), periods, work)?, false)
                 }
@@ -3039,6 +3037,28 @@ impl Assembler<'_> {
     }
 }
 
+/// Whether an edge that has no pcurve for this reason is followed by its feet on the surface
+/// ([`Assembler::lift`]); for any other its loop does not lift.
+fn followed_by_feet(e: &PcurveError) -> bool {
+    matches!(
+        e,
+        PcurveError::NoClosedForm { .. }
+            | PcurveError::NotOnSurface { .. }
+            | PcurveError::Inexact { .. }
+    )
+}
+
+/// Where a reader takes `surface` to have poles: a vertex goes where an edge passes one.
+pub(crate) fn pole_points(surface: &Surface) -> impl Iterator<Item = Point3> + use<> {
+    poles(surface).into_iter().map(|q| q.point)
+}
+
+/// Whether a reader takes two spheres for one within `reach`: it then asks each of two faces on
+/// them that share an edge about the other's loops.
+pub(crate) fn one_ball(a: &Sphere, b: &Sphere, reach: f64) -> bool {
+    outside::same_sphere(a, b, reach)
+}
+
 /// Whether a sphere's face bounded by a point at a pole and by rims made of `edges` (each its curve
 /// over its interval, as the reader has them: [`edge_as_read`](super::edge_as_read)) has room for a
 /// seam, so that the file need not have one (the writer's `unseamed`), for every reader whose
@@ -3049,7 +3069,8 @@ impl Assembler<'_> {
 ///
 /// The pieces are the ones the reader takes at `tol`, each widened for the largest tolerance. Where
 /// one of them might be halved between the two there is no answer for all, and so no room
-/// ([`Piece::blocked_up_to`]).
+/// ([`Piece::blocked_up_to`]). An edge has to lift ([`Assembler::lift`]) at both ends of the range:
+/// a form that is proved clear of the poles there is so in between.
 ///
 /// The angles are measured from the clear meridian, which no edge reaches, so they run on without
 /// a jump.
@@ -3073,7 +3094,18 @@ pub(crate) fn seam_has_room(
     let Some(clear) = arcs.and_then(|arcs| Blocked { arcs }.widest_clear()) else {
         return false;
     };
+    let lifts = |curve: &Curve, over: Extent1d, zone: f64| {
+        Resolution::new(Length::from_mm(zone)).is_some_and(|res| {
+            pcurve_of(curve, surface, over, res).map_or_else(|e| followed_by_feet(&e), |_| true)
+        })
+    };
     edges.iter().all(|(curve, over)| {
+        if ![tol, tol * times]
+            .iter()
+            .all(|&zone| lifts(curve, *over, zone))
+        {
+            return false;
+        }
         let at = |i: usize| {
             let t = over.min() + (over.max() - over.min()) * (i as f64 / STEPS as f64);
             (frame.angle(curve.point(t)) - clear).rem_euclid(core::f64::consts::TAU)

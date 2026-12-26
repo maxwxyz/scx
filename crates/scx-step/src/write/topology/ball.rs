@@ -22,6 +22,8 @@ use super::{Item, point};
 use crate::assemble::{edge_as_read, seam_has_room};
 use crate::build::MAX_BOUNDS;
 
+mod steady;
+
 /// The share of the file's uncertainty left for the rounding of its coordinates, and of a
 /// reader's own sums on them, wherever the body lies: the reader's `ROUNDING_SHARE` for a point
 /// that something touches a face at. What a reader takes to the last digit is not left to it.
@@ -129,10 +131,12 @@ impl Item<'_> {
     ///   pieces or to a pole ([`Self::named`]);
     /// - where two rims share a vertex: a face's bounds share none;
     /// - where the point and the rims are more bounds than the reader takes ([`MAX_BOUNDS`]);
-    /// - and where a reader, its document up to [`COARSER_READER`] times as coarse as the file, has
+    /// - where a reader, its document up to [`COARSER_READER`] times as coarse as the file, has
     ///   no room to put a seam back ([`seam_has_room`]): the holes leave no meridian clear, or a
     ///   rim passes so near a pole that readers of different tolerances cut it into different
     ///   pieces or may take it for one that runs round it;
+    /// - where such a reader may join a rim's vertices or edges to others before it looks for that
+    ///   room, or ask another face about the rims ([`Self::rims_stand`]);
     /// - and where a rim is not plainly one run of the curve in the file ([`edge_as_read`]).
     pub(super) fn unseamed<'b>(&mut self, face: Face<'b>) -> Option<Unseamed<'b>> {
         let Surface::Sphere(ball) = face.surface() else {
@@ -196,8 +200,14 @@ impl Item<'_> {
         if rims.len() >= MAX_BOUNDS {
             return None;
         }
+        // The pieces are taken a rounding below the uncertainty: one halved there is halved by
+        // every reader.
+        let times = COARSER_READER * (1.0 + ROUNDING_SHARE) / (1.0 - ROUNDING_SHARE);
         let mut met = BTreeSet::new();
         if !rims.iter().flatten().all(|u| met.insert(u.start().id())) {
+            return None;
+        }
+        if !self.rims_stand(face, ball, &rims, &seam, near * times) {
             return None;
         }
         let edges = rims
@@ -218,9 +228,6 @@ impl Item<'_> {
                 EdgeShape::Collapsed => None,
             })
             .collect::<Option<Vec<(Curve, Extent1d)>>>()?;
-        // The pieces are taken a rounding below the uncertainty: one halved there is halved by
-        // every reader.
-        let times = COARSER_READER * (1.0 + ROUNDING_SHARE) / (1.0 - ROUNDING_SHARE);
         seam_has_room(face.surface(), &edges, near, times).then_some(Unseamed {
             pole: pole.id(),
             moved,
