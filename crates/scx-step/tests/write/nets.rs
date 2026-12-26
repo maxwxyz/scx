@@ -406,6 +406,26 @@ fn a_net_with_a_value_that_cannot_be_written_is_left_out() {
     assert_eq!(now.forms(), was.forms()[1..]);
 }
 
+/// An approval of 200,000 things and a usage of as many items: a record is gone through a few
+/// times, not once for each reference in it, which would not end here.
+#[test]
+fn a_long_record_is_written_in_a_few_walks() {
+    let many = |what: &str| vec![what; 200_000].join(",");
+    let was = boxed(&format!(
+        "#900010=APPLIED_APPROVAL_ASSIGNMENT(#900011,({}));
+#900011=APPROVAL(#900012,'');
+#900012=APPROVAL_STATUS('approved');
+#900013=APPLIED_APPROVAL_ASSIGNMENT(#900011,(#900014));
+#900014=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',@PRODUCT_DEFINITION_SHAPE,
+@ADVANCED_BREP_SHAPE_REPRESENTATION,SET_REPRESENTATION_ITEM(({})));",
+        many("@PRODUCT_DEFINITION"),
+        many("#900012")
+    ));
+    let (w, now) = was.again();
+    assert_eq!((left(&w), w.nets.records), (vec![], 5));
+    assert_eq!(now.nets.records.len(), 5);
+}
+
 /// Records that refer to themselves and in a ring of 1000.
 #[test]
 fn a_ring_is_written_as_a_ring() {

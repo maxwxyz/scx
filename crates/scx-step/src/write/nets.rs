@@ -643,13 +643,16 @@ impl<'a> Set<'a> {
         }
         for (_, e) in &self.records {
             let beside = to.beside(e);
+            // A usage has one representation: found once for the record, however long it is.
             let usage = beside.is_empty() && USAGES.iter().any(|k| e.has(k));
-            let home = |id: u64| {
-                let mut items = refs_of(e).filter(|_| usage);
-                items.find_map(|item| homes.get(&(id, item)).copied())
-            };
+            let named = usage.then(|| refs_of(e).find(|id| to.part(*id).is_some()));
+            let home = named.flatten().and_then(|rep| {
+                let to = refs_of(e).find_map(|item| homes.get(&(rep, item)))?;
+                Some((rep, *to))
+            });
             let lead = |id: u64| {
-                let there = number(id).or_else(|| home(id));
+                let there = number(id);
+                let there = there.or_else(|| home.filter(|h| h.0 == id).map(|h| h.1));
                 let there = there.or_else(|| to.entity(id, &beside));
                 there.ok_or_else(|| lost(id))
             };
