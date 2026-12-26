@@ -7,6 +7,13 @@ use scx_algo::box_tree::BoxTree;
 use scx_bodyq::Nearest;
 use scx_num::extent3d::Extent3d;
 
+/// A bound on the rounding of one computed distance between places in `bx` and `p`.
+fn slack(bx: &Extent3d, p: Point3) -> f64 {
+    let ends = [bx.min(), bx.max(), p].map(Point3::to_array);
+    let most = ends.iter().flatten().fold(0_f64, |m, x| m.max(x.abs()));
+    most * scx_num::certified::gamma(64)
+}
+
 pub(super) struct FaceIndex(BoxTree<Extent3d>);
 
 impl FaceIndex {
@@ -33,7 +40,10 @@ impl FaceIndex {
                 if let Err(e) = scx_field::charge(budget, stop, 1) {
                     return Break(e);
                 }
-                if b.separation_lower(p) > *best {
+                // The full scan compares computed distances, which far from the
+                // origin may round below the box's gap. Skip a face only where
+                // that cannot make it win, tie or cost the witness its flag.
+                if b.separation_lower(p) - slack(b, p) > *best {
                     return Continue(false);
                 }
                 // Each nonempty node encloses at least one boundary point.
@@ -80,6 +90,8 @@ impl BrepSolid {
             // A trim inversion may produce only a distant upper estimate.
             // Use the shortlist only when the returned witness itself
             // excludes all omitted boxes. Otherwise retry on the same budget.
+            // perf: such a query pays for the shortlist and the full scan.
+            // Its answer is the full scan's.
             if let Some(h) = hit
                 && h.distance.mm() <= upper
                 && Extent3d::from_point(h.point).is_some_and(|b| b.radius_upper(p) <= upper)

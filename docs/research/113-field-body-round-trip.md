@@ -85,6 +85,11 @@ The indexed and direct results also agreed on all 150 probes of a concave
 224-triangle shell translated by 2⁴⁰ mm on each axis. The work limit regression
 checks success at the measured cost and exhaustion one unit below it.
 
+A skipped face is proved farther than the best upper end. The scan's own enclosure of that
+face can still reach lower by rounding, so near a tie the index may give a tighter lower end,
+or a normal where the scan gives none. A triangle's distance overflows from about 10¹⁵⁴ mm.
+Past 10⁶⁰ mm the index takes the scan, and so refuses where the scan does.
+
 ## Indexed native witnesses
 
 **Read.** A finished, immutable `BrepSolid` with more than 16 faces builds
@@ -113,6 +118,12 @@ same witnesses or errors and the same signed results or refusals. Both paths
 resolved 20 signed distances. These are deterministic work counts for these
 fixtures. The threshold is a heuristic. Overlapping boxes can cost more
 than a scan and the work remains linear in the worst case.
+
+A box is skipped only when its gap clears the bound by more than the rounding of a computed
+distance at that place, so a query far from the body ties as the full scan does. A trim may run
+past the open end of a net by no more than its recorded accuracy and the zone, or the body is
+refused when it is finished. `Face::bounding_box` is grown by that much. A face left out is not
+inverted, so it cannot refuse the query either.
 
 ## Spherical meridians
 
