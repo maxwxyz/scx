@@ -31,7 +31,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::{CurveSurfaceHit, Surface, Turns, intersect_curve, read_as};
+use scx_surface::{Surface, TurnedHit, Turns, intersect_curve, read_as};
 
 const HUB: f64 = 15.0;
 const HEIGHT: f64 = 40.0;
@@ -266,11 +266,11 @@ fn a_line_meets_a_twisted_wall_on_both_sides_of_its_seam() {
                 .unwrap()
                 .into_iter()
                 .filter_map(|h| match h {
-                    CurveSurfaceHit::Point { t, uv, .. } => {
+                    TurnedHit::Point { t, uv, .. } => {
                         assert!((-0.88..=past).contains(&uv.y), "{uv:?}");
                         Some(t)
                     }
-                    CurveSurfaceHit::Overlap { .. } => None,
+                    TurnedHit::Overlap { .. } => None,
                 })
                 .collect();
             ts.sort_by(f64::total_cmp);

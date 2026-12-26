@@ -54,7 +54,7 @@ use scx_num::fmath::{atan2, sin_cos};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{CurveSurfaceHit, SurfaceJets, Turns, intersect_curve, read_as};
+use scx_surface::{SurfaceJets, TurnedHit, Turns, intersect_curve, read_as};
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -687,12 +687,12 @@ fn ray_rise(
             .hits(found, body.resolution(), |uv| uv_rank(f, uv))
             .map_err(|e| BodyqError::of_surface(e, f.id()))?;
         for hit in found {
-            if let CurveSurfaceHit::Point { t, uv, .. } = hit
+            if let TurnedHit::Point { t, uv, home, .. } = hit
                 && t > 0.0
                 && t.is_finite()
                 && f.contains_uv(uv) != Some(UvSide::Outside)
                 && f.surface()
-                    .normal(uv, ABOVE)
+                    .normal(home, ABOVE)
                     .is_none_or(|s| s.as_vec().dot(col.n) * sign >= FRONT)
             {
                 h = h.max(t);

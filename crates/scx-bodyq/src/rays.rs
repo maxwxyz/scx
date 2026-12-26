@@ -16,7 +16,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, Turns, intersect_curve,
+    Contact, Cylinder, Surface, SurfaceError, TurnedHit, Turns, intersect_curve,
     intersect_line_sampled, read_as, read_stated,
 };
 
@@ -241,7 +241,13 @@ fn cast_read(
         };
         for h in found {
             let hit = match h {
-                CurveSurfaceHit::Point { t, uv, contact, .. } => {
+                TurnedHit::Point {
+                    t,
+                    uv,
+                    home,
+                    contact,
+                    ..
+                } => {
                     let side = face.contains_uv(uv);
                     if side == Some(UvSide::Outside) {
                         continue;
@@ -249,10 +255,10 @@ fn cast_read(
                     let crossing =
                         contact == Contact::Crossing && side == Some(UvSide::Inside) && t > c;
                     let (clean, c) = if gap > 0.0 {
-                        net_crossing(*face, &target, [uv, turns.home(uv)], d, t, c, gap, crossing)
+                        net_crossing(*face, &target, home, d, t, c, gap, crossing)
                     } else {
                         let clean = crossing
-                            .then(|| face.surface().normal(uv, ABOVE))
+                            .then(|| face.surface().normal(home, ABOVE))
                             .flatten()
                             .and_then(|n| {
                                 let nd = n.dot(d);
@@ -262,7 +268,7 @@ fn cast_read(
                     };
                     Hit { t, c, clean }
                 }
-                CurveSurfaceHit::Overlap { t } => Hit {
+                TurnedHit::Overlap { t } => Hit {
                     t: t.min(),
                     c: c + gap,
                     clean: None,
@@ -342,8 +348,7 @@ fn behind(face: Face<'_>, nd: f64) -> RegionId {
     face.shell(from).region().id()
 }
 
-/// A crossing at `t` (`uv`, and where the net has it) of the net `net` of a procedural `face`,
-/// `gap` its bound: what
+/// A crossing at `t` (`uv`) of the net `net` of a procedural `face`, `gap` its bound: what
 /// it tells and the coincidence it is judged at (`BO32c`).
 ///
 /// The definition lies within `gap` of the net at the same uv, and the net's search (at the
@@ -364,14 +369,14 @@ fn behind(face: Face<'_>, nd: f64) -> RegionId {
 fn net_crossing(
     face: Face<'_>,
     net: &Surface,
-    [uv, home]: [Point2; 2],
+    uv: Point2,
     d: Vec3,
     t: f64,
     c: f64,
     gap: f64,
     crossing: bool,
 ) -> (Option<RegionId>, f64) {
-    let Some(n) = net.normal(home, ABOVE) else {
+    let Some(n) = net.normal(uv, ABOVE) else {
         return (None, c + gap / GRAZE);
     };
     let nd = n.dot(d);

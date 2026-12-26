@@ -42,7 +42,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::bezier::{HomogeneousSpan, bezier_spans};
-use scx_surface::{Contact, CurveSurfaceHit, Surface, Turns, intersect_curve, read_as};
+use scx_surface::{Contact, Surface, TurnedHit, Turns, intersect_curve, read_as};
 
 use crate::classify::PointClass;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -898,11 +898,12 @@ pub fn face_line_hits(
         .hits(found, body.resolution(), |uv| uv_rank(f, uv))
         .map_err(|e| BodyqError::of_surface(e, face))?;
     for h in found {
-        if let CurveSurfaceHit::Point {
+        if let TurnedHit::Point {
             t,
             uv,
             point,
             contact,
+            ..
         } = h
             && f.contains_uv(uv) != Some(UvSide::Outside)
         {

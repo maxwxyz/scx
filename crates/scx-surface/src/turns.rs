@@ -14,10 +14,11 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 
 use crate::Surface;
 use crate::error::SurfaceError;
-use crate::intersect::CurveSurfaceHit;
+use crate::intersect::{Contact, CurveSurfaceHit};
 
 /// The most periods a box may span. A face covers its surface once, so its box spans one and
 /// its rounding, or a few on a strip that winds; a box of more is no face's.
@@ -39,6 +40,31 @@ pub struct Turns<'a> {
     window: Extent2d,
     u: Axis,
     v: Axis,
+}
+
+/// A hit of a search over [`Turns::window`], as one of the box asked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TurnedHit {
+    /// An isolated point.
+    Point {
+        /// The curve's parameter.
+        t: f64,
+        /// The surface's parameters in the box asked: what the face's trims are read at.
+        uv: Point2,
+        /// The place the search found, in the window: where the surface and its net are
+        /// evaluated. It is not told again from `uv`, which is rounded: about the seam that can be
+        /// the wall's other side, with another normal (review 1317A).
+        home: Point2,
+        /// The curve's point at `t`.
+        point: Point3,
+        /// Crossing or tangent.
+        contact: Contact,
+    },
+    /// The curve lies on the surface over this extent.
+    Overlap {
+        /// The curve parameters.
+        t: Extent1d,
+    },
 }
 
 /// A double of the box asked, and the place at home it stands for.
@@ -112,12 +138,6 @@ impl<'a> Turns<'a> {
         &self.window
     }
 
-    /// `uv`, a place of the box asked, in the box read: where a net of the window is evaluated.
-    #[must_use]
-    pub fn home(&self, uv: Point2) -> Point2 {
-        Point2::new(self.u.to_home(uv.x), self.v.to_home(uv.y))
-    }
-
     /// The hits of a search over [`Turns::window`] as hits of the box asked, those outside it
     /// left out. A point the box holds at two turns or more (the ends of a box of about a
     /// period, a longer box) is one meeting still, given at the place `rank` puts highest, the
@@ -139,22 +159,31 @@ impl<'a> Turns<'a> {
         found: Vec<CurveSurfaceHit>,
         res: Resolution,
         rank: impl Fn(Point2) -> u8,
-    ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
-        if self.u.turned.is_none() && self.v.turned.is_none() {
-            return Ok(found);
-        }
+    ) -> Result<Vec<TurnedHit>, SurfaceError> {
         let mut out = Vec::with_capacity(found.len());
         for hit in found {
-            let CurveSurfaceHit::Point {
-                t,
-                uv,
-                point,
-                contact,
-            } = hit
-            else {
-                out.push(hit);
-                continue;
+            let (t, uv, point, contact) = match hit {
+                CurveSurfaceHit::Point {
+                    t,
+                    uv,
+                    point,
+                    contact,
+                } => (t, uv, point, contact),
+                CurveSurfaceHit::Overlap { t } => {
+                    out.push(TurnedHit::Overlap { t });
+                    continue;
+                }
             };
+            if self.u.turned.is_none() && self.v.turned.is_none() {
+                out.push(TurnedHit::Point {
+                    t,
+                    uv,
+                    home: uv,
+                    point,
+                    contact,
+                });
+                continue;
+            }
             let near = |u: f64, v: f64| {
                 (u == uv.x && v == uv.y)
                     || (self.surface.point(Point2::new(u, v)) - self.surface.point(uv)).length()
@@ -180,9 +209,10 @@ impl<'a> Turns<'a> {
                     }
                 }
             }
-            out.extend(best.map(|(_, uv)| CurveSurfaceHit::Point {
+            out.extend(best.map(|(_, to)| TurnedHit::Point {
                 t,
-                uv,
+                uv: to,
+                home: uv,
                 point,
                 contact,
             }));
@@ -292,17 +322,6 @@ impl Axis {
                 }
             })
     }
-
-    /// The place at home of the place `at` of the box asked.
-    fn to_home(self, at: f64) -> f64 {
-        let Some((_, period)) = self.turned else {
-            return at;
-        };
-        let k = ((at - self.home.min()) / period).floor();
-        let turns = Expansion::of(k).mul(&Expansion::of(period));
-        let home = nearest(&Expansion::of(at).sub(&turns));
-        home.clamp(self.home.min(), self.home.max())
-    }
 }
 
 #[cfg(test)]
@@ -313,12 +332,12 @@ mod tests {
 
     use scx_curve::{Curve, Line};
     use scx_num::budget::{Budget, Stop};
-    use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::KnotVector;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::{Approach, KnotVector};
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
     use super::*;
-    use crate::intersect::{Contact, intersect_curve};
+    use crate::intersect::intersect_curve;
 
     fn at(lo: f64, hi: f64) -> Option<Axis> {
         axis(
@@ -336,10 +355,10 @@ mod tests {
             .collect()
     }
 
-    /// The wall of a square of `side`, 1 high, its outline of period 1 from the corner at the
+    /// The wall of a square of `side`, 1 high, its outline of period `p` from the corner at the
     /// origin, a quarter a side; `back` runs the outline the other way round, `across` takes it for v.
-    fn square(side: f64, [back, across]: [bool; 2]) -> Surface {
-        let round = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+    fn square(side: f64, p: f64, [back, across]: [bool; 2]) -> Surface {
+        let round = KnotVector::new(1, vec![0.0, 0.0, 0.25 * p, 0.5 * p, 0.75 * p, p, p]).unwrap();
         let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let mut ring = [
             [0.0, 0.0],
@@ -405,7 +424,7 @@ mod tests {
             .unwrap();
             for (side, y, held) in cases {
                 let what = format!("back {back}, across {across}, side {side}, {y} d");
-                let s = square(side, turned);
+                let s = square(side, 1.0, turned);
                 let turns = Turns::of(&s, &asked).unwrap();
                 let from = Point3::new(0.0, y * d, 0.5);
                 let found = intersect_curve(
@@ -430,14 +449,84 @@ mod tests {
                 let hits = hits.unwrap();
                 assert_eq!(hits.len(), held, "{what}: {hits:?}");
                 for h in hits {
-                    let CurveSurfaceHit::Point { uv, point, .. } = h else {
+                    let TurnedHit::Point { uv, point, .. } = h else {
                         panic!("{what}: {h:?}");
                     };
-                    let off = (s.point(turns.home(uv)) - point).length();
+                    let off = (s.point(uv) - point).length();
                     assert!(off <= 1e-5, "{what}: {off:e} from its point");
                 }
             }
         }
+    }
+
+    /// Review 1317A: a side of 256 mm, a period of 2 pi, a box about the seam 1e9 turns out, where
+    /// the seam lies between two doubles. A hit on the last side by the seam, and one on the first,
+    /// comes back at a place of the box within the resolution of it, and with the place it was
+    /// found at, on its own side and with that side's normal: told from the rounded place, the
+    /// last side's was the first's. Along u and v, the outline either way round.
+    #[test]
+    fn a_hit_by_the_seam_keeps_its_side() {
+        let (p, turns_out) = (core::f64::consts::TAU, 1_000_000_001.0);
+        let seam: f64 = turns_out * p;
+        let exact = Expansion::of(turns_out).mul(&Expansion::of(p));
+        let mut sides = [0, 0];
+        for turned in [[false, false], [false, true], [true, false], [true, true]] {
+            let [back, across] = turned;
+            let s = square(256.0, p, turned);
+            let pair = |u: f64, v: f64| {
+                if across {
+                    Point2::new(v, u)
+                } else {
+                    Point2::new(u, v)
+                }
+            };
+            let (lo, hi) = (pair(seam - 0.1, 0.0), pair(seam + 0.1, 1.0));
+            let asked = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+            let turns = Turns::of(&s, &asked).unwrap();
+            for at in [seam.next_down(), seam, seam.next_up()] {
+                let past = Expansion::of(at).sub(&exact);
+                let last = past.sign() < 0;
+                let home = if last {
+                    nearest(&past.add(&Expansion::of(p)))
+                } else {
+                    nearest(&past)
+                };
+                let what = format!("back {back}, across {across}, {at} at {home}");
+                assert!(
+                    if last {
+                        home > 6.0 && home < p
+                    } else {
+                        home < 0.1
+                    },
+                    "{what}"
+                );
+                sides[usize::from(last)] += 1;
+                let found = pair(home, 0.5);
+                let hit = CurveSurfaceHit::Point {
+                    t: 0.0,
+                    uv: found,
+                    point: s.point(found),
+                    contact: Contact::Crossing,
+                };
+                let hits = turns.hits(vec![hit], Resolution::DEFAULT, |_| 0).unwrap();
+                let [
+                    TurnedHit::Point {
+                        uv, home, point, ..
+                    },
+                ] = hits.as_slice()
+                else {
+                    panic!("{what}: {hits:?}");
+                };
+                assert_eq!(*uv, pair(at, 0.5), "{what}");
+                assert!((s.point(*uv) - *point).length() <= 1e-5, "{what}");
+                assert_eq!(*home, found, "{what}");
+                // The last side runs along y and the first along x, the other way round in turn.
+                let n = s.normal(*home, [Approach::Above; 2]).unwrap().as_vec();
+                let along = if last == back { n.y } else { n.x };
+                assert!(along.abs() > 0.99, "{what}: {n:?}");
+            }
+        }
+        assert!(sides[0] > 0 && sides[1] > 0, "{sides:?}");
     }
 
     /// A period that is no short binary number, some 1e9 turns out: the sum of a place and its
@@ -494,7 +583,7 @@ mod tests {
             let ends = [lo * 0.5, lo + step * 0.5, hi - step * 0.5, hi - tiny * 0.5];
             let across = (0..=100).map(|k| lo + (hi - lo) * f64::from(k) / 100.0);
             for x in across.chain(ends).filter(|x| (lo..=hi).contains(x)) {
-                let home = a.to_home(x);
+                let home = x.rem_euclid(1.0);
                 assert!((0.0..=1.0).contains(&home), "{lo} {hi}: {x} at {home}");
                 // The same place of the surface, not the window's nearer end.
                 let off = (x - home).rem_euclid(1.0);
@@ -515,12 +604,11 @@ mod tests {
     fn a_hit_at_both_ends_of_a_box_is_given_where_it_is_wanted() {
         let half = 1.776_356_839_400_250_5e-15; // 2^-49
         let a = at(-2.0 * half, 0.5).unwrap();
-        assert_eq!(a.to_home(-half), 1.0 - half);
         assert_eq!(held(a, 1.0 - half), [-half]);
         let u = at(-2.0 * half, 1.0).unwrap();
         assert_eq!(held(u, 1.0 - half), [-half, 1.0 - half]);
         let v = at(0.0, 1.0).unwrap();
-        let s = square(2.5, [false; 2]);
+        let s = square(2.5, 1.0, [false; 2]);
         let turns = Turns {
             surface: &s,
             window: Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
@@ -539,7 +627,7 @@ mod tests {
                     u8::from((uv.x < 0.0) == low)
                 })
                 .unwrap();
-            let [CurveSurfaceHit::Point { uv, .. }] = hits.as_slice() else {
+            let [TurnedHit::Point { uv, .. }] = hits.as_slice() else {
                 panic!("{hits:?}");
             };
             assert_eq!(uv.x < 0.0, low);
