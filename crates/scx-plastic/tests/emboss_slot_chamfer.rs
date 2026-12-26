@@ -205,23 +205,6 @@ fn a_chamfer_as_deep_as_the_wrapped_slot_on_nets_uses_its_walls_up() {
     }
 }
 
-/// PF8845: on net walls it builds 1e-6 under the slot's depth. At the depth
-/// itself it is refused by name: one round wall's rail is not read along its far edge at a knot
-/// of the net, at the wall's top.
-#[test]
-fn on_nets_the_chamfer_builds_just_under_the_slots_depth_and_is_refused_at_it() {
-    let nets = scx_bodyq::nurbs_twin(&pocket(), &[]).unwrap().body;
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        uses_the_walls_up("nets", &nets, -1e-6, proofs);
-        let got = chamfered(&nets, DEPTH, proofs);
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| volume(&b))
-        );
-    }
-}
-
 /// PF8845: a chamfer deeper than the slot by more than the resolution would cut the rim itself,
 /// and is refused.
 #[test]

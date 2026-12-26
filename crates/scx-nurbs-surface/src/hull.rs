@@ -643,7 +643,9 @@ mod tests {
         };
         assert_eq!(seen(-b, 4.0 * h), Some(6));
         assert_eq!(seen(-0.25 * b, 4.0 * h), Some(5));
-        assert_eq!(seen(-0.25 * b, 1.0), Some(6));
+        // five on the knots; past them the first span, and the two that meet where the rounded period
+        // ends, as the last knot is less than a rounding past it
+        assert_eq!(seen(-0.25 * b, 1.0), Some(8));
         assert_eq!(seen(0.25 * b, 0.5 * b), Some(2));
     }
 
