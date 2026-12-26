@@ -693,9 +693,9 @@ fn a_bevel_stop_comes_back_wherever_the_bar_lies() {
             gone += d;
             let lost = (before - valid(&out.body, cx)) / volume;
             assert!((lost - bevel_loss(y, gone)).abs() < 1e-7, "{lost}");
-            let kept = out.changes.faces.kept(face).to_vec();
-            assert_eq!(kept.len(), 1);
-            (at, face) = (out.body, kept[0]);
+            assert_eq!(out.changes.faces.kept(face).len(), 1);
+            face = out.changes.faces.kept(face)[0];
+            at = out.body;
         }
         let back = direct::move_faces(&at, &[face], Motion::Offset(mm(gone * s)), cx).unwrap();
         no_tool(&back.changes);
