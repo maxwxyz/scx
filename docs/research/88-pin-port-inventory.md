@@ -169493,3 +169493,13 @@ A law asked from the end its edge runs to is stored against the spine; it is rea
   Sample.
 - **solidcore** drops every collapsed face (`offset_executive/p2.rs`, `collapsed_faces`), whatever its edges are.
 - retries: none. sampled: none new.
+### PF9429 as built (12-26, PR #574)
+
+**The Bezier points of a spline's span take their central knot interval's factors once.** `blossoms_of` (scx-curve `hull.rs`) runs de Boor's triangle in intervals for each point; every triangle ends on the interval `[U[s], U[s+1]]`, and where the knots beside it repeat, the rows before use the same two knots. Those two factors at each end of the range are now worked out once.
+
+- **The same bounds, bit for bit.** Factors are used again only where both knots are the same bits, so they are the same operations on the same numbers. The direction's row of a hodograph keeps its own.
+- **A line has nothing to use again** and paid about 4 % for the looking. It takes its two points directly now (`// perf:` in the code), the same operations again.
+- Cost of one span's points in space, instructions, before and now: degree 1: 4,166 and 3,888; degree 2, 3 and 5 over single knots: 11,111 and 10,712, 23,037 and 22,308, 66,628 and 65,692; over one Bezier piece: 11,391 and 9,755, 23,940 and 19,412, 70,347 and 55,098.
+- Whole operations: a round of 2 under a tilted lid beside rounded uprights -2.6 %, its full check -2.2 %; rounds that are exact cylinders and tori: none. The stored bodies are the same bytes.
+- Tests: the author's cubic cases in `shared_rows_equal_a_triangle_per_blossom`; `reused_factors_equal_a_triangle_per_blossom` (degrees 1 to 9 and 31, plane and space, with and without weights, knots repeated 1 to p times on either side, no repeated knots, a zero knot of both signs; points and derivatives).
+- sampled: none. retries: none. slow-downs: none.
