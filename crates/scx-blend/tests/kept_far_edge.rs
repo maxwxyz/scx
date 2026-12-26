@@ -1533,6 +1533,50 @@ fn a_round_says_it_rolls_past_where_the_kept_faces_outline_crosses_its_line() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row `PF9623`: a boss of 2 in the round's band and a hole on the line its ball rests on, in one top 20 by 10.
+/// The crossing tells, whichever of the two has the lower ids: the round of 11 rolls past the wall's far edge
+/// and says so, both ways round alike.
+#[test]
+fn a_hole_on_the_line_tells_beside_a_boss_in_the_band_in_either_order() {
+    let at = 120.0_f64.sqrt();
+    let boss = cylinder([5.0, 5.0, 8.0], [0.0, 0.0, 1.0], 2.0, 6.0);
+    let drill = cylinder([at, 5.0, -5.0], [0.0, 0.0, 1.0], 1.5, 20.0);
+    let plain = block([0.0; 3], [20.0, 10.0, 10.0]);
+    let hole_first = union(&holed(at), &boss);
+    let boss_first = cut(&union(&plain, &boss), &drill);
+    let mut wrong = Vec::new();
+    let mut took = Vec::new();
+    for (name, b, first) in [("hole", &hole_first, true), ("boss", &boss_first, false)] {
+        let (hole, foot) = (
+            edge_at(b, [at - 1.5, 5.0, 10.0]),
+            edge_at(b, [3.0, 5.0, 10.0]),
+        );
+        assert_eq!(hole < foot, first, "{name} first: {hole:?}, {foot:?}");
+        let e = edge_at(b, [0.0, 5.0, 10.0]);
+        let past = BlendOptions {
+            edge_overflow: EdgeOverflow::RollPast,
+            ..BlendOptions::default()
+        };
+        for (opts, says) in [
+            (keeping(), vec![NotHonoured::EdgeRolledPast]),
+            (past, vec![]),
+        ] {
+            match blended(b, e, Size::Radius(mm(11.0)), &opts) {
+                Ok((o, said)) => {
+                    took.push(vol(b) - vol(&o));
+                    let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                    if said != says || !report.is_clean() {
+                        wrong.push(format!("{name} first: {said:?}, {report:.200?}"));
+                    }
+                }
+                Err(x) => wrong.push(format!("{name} first: {x:.200}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{took:?} {wrong:#?}");
+    assert!(took.iter().all(|t| (t - took[0]).abs() < 1e-7), "{took:?}");
+}
+
 /// Row `PF9623`: a round wider than both its faces, 10 by 10, keeps neither far edge, since no ball touches
 /// one and rests on the other face: it rolls past both and says so. (It said nothing.)
 #[test]
@@ -1542,7 +1586,7 @@ fn a_round_wider_than_both_its_faces_says_it_rolls_past() {
     let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
     for (on, b) in [("exact", &exact), ("nets", &nets)] {
         let e = edge_at(b, [0.0, 5.0, 10.0]);
-        for r in [10.1_f64, 11.0, 14.0] {
+        for r in [10.00002_f64, 10.1, 11.0, 14.0] {
             // the ball leaves the square's side at `from`: all of the square short of that goes
             let from = r - (r * r - (r - 10.0) * (r - 10.0)).sqrt();
             let under = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
