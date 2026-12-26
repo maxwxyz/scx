@@ -66,6 +66,7 @@ mod nurbs_revolution_route;
 mod off_tangent_round;
 mod offset_apex;
 mod offset_ball_corners;
+mod offset_bend_holes;
 mod offset_bent_sheet;
 mod offset_blends;
 mod offset_bore_seam_step;

@@ -129,6 +129,7 @@ pub(crate) use held::Held;
 mod across_seam;
 mod ball_gap;
 mod chord;
+mod cut_edges;
 pub(crate) mod extended;
 mod flat;
 mod frustum;
@@ -4377,6 +4378,12 @@ fn close(
     }
     // The same where a neighbour's seam or a pole meets the gap ([`across_seam`]).
     if let Some(reach) = across_seam::close(work, faces, cycles, plan)? {
+        return Ok(reach);
+    }
+    // Openings that cut the edges between their neighbours: the edges run on ([`cut_edges`]).
+    if reach.is_empty()
+        && let Some(reach) = cut_edges::close(work, faces, cycles, plan)?
+    {
         return Ok(reach);
     }
     if let [c] = cycles
