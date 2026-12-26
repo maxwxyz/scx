@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Check path connectivity and trimmed face exclusion on constructed solids.
 
-use scx_brep::{Brep, Document, op::PlainCx};
+use scx_brep::{Brep, Document, EdgeShape, op::PlainCx};
+use scx_curve::{Curve, Line};
 use scx_field::Error;
 use scx_hybrid::{
     native::BrepSolid,
@@ -206,6 +207,60 @@ fn procedural_revolution_has_a_usable_distant_box() -> Result<(), String> {
         segment(&body, Q(6., -4., 0.), Q(6., 4., 0.), 0.125)?,
         Separation::Unresolved(wall.id())
     );
+    Ok(())
+}
+
+/// A valid block whose corner stands 28 nm off its wall: the wall's edges there end 9 nm off
+/// it, and the corner 19 nm off them, inside the check's two reaches of 10 nm. The ball meets
+/// what the wall's own box does not hold.
+#[test]
+fn a_corner_and_an_edge_off_their_wall_keep_the_ball_away() -> Result<(), String> {
+    let doc = Document::default();
+    let size = [MM(2.), MM(2.), MM(2.)];
+    let made = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
+    let body = made.map_err(explain)?.body;
+    let most = |x: fn(Point3) -> f64| {
+        body.vertices()
+            .map(|v| x(v.point()))
+            .fold(f64::MIN, f64::max)
+    };
+    let corner = Q(most(|p| p.x), most(|p| p.y), most(|p| p.z));
+    let id = body
+        .vertices()
+        .find(|v| v.point() == corner)
+        .ok_or("no corner")?
+        .id();
+    let ends = body
+        .edges()
+        .filter(|e| e.start().id() == id || e.end().id() == id);
+    let edges: Vec<_> = ends.map(scx_brep::Edge::id).collect();
+    assert_eq!(edges.len(), 3);
+    let mut draft = body.into_draft();
+    for e in edges {
+        let shape = &mut draft.edge_mut(e).ok_or("no edge")?.shape;
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } = shape
+        else {
+            return Err("a block's edge is a line".into());
+        };
+        let o = l.origin();
+        *l = Line::new(Q(o.x + 9e-6, o.y, o.z), l.direction()).map_err(explain)?;
+    }
+    draft.vertex_mut(id).ok_or("no corner")?.point.x += 28e-6;
+    let (body, _) = draft.finish(&doc).map_err(explain)?;
+    let solid = checked(&body, doc)?;
+    let still = |x: f64, z: f64| {
+        let at = Q(corner.x + 1. + x, corner.y, corner.z + z);
+        segment(&solid, at, at, 1.)
+    };
+    // 27 nm off the wall: clear of its box and of the edges', but the corner is in the ball
+    assert!(matches!(still(27e-6, 0.)?, Separation::Unresolved(_)));
+    // 15 nm off the wall beside the edge's middle: clear of the wall, in reach of the edge
+    assert!(matches!(still(15e-6, -1.)?, Separation::Unresolved(_)));
+    assert_eq!(still(50e-6, 0.)?, Separation::Separated);
+    assert_eq!(still(25e-6, -1.)?, Separation::Separated);
     Ok(())
 }
 

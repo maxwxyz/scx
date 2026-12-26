@@ -200,7 +200,9 @@ ball has identical endpoints. The two checks use no centreline samples.
   strictly outside its enclosing box. The capsule is connected. To reach
   material from that endpoint it must meet a boundary face. For each face
   we exclude its expanded box or subdivide the trim cover and exclude all
-  retained surface boxes, allowing for resolution and rim accuracy. A
+  retained surface boxes, allowing for resolution and rim accuracy. The
+  face's edges and vertices are excluded apart, each by its own accuracy,
+  since a valid body's may stand a little off the face. A
   spline trim past the usable domain, an unavailable exterior anchor or an
   unresolved box prevents a separation claim. On a procedural face only the
   expanded box is used, after checking the trims stay within bounded
@@ -236,7 +238,7 @@ from tangency or insufficient evidence.
 The `sweep_brep` tests build one such plate. In that 5 mm bore the
 2.25 mm ball clears the connected moves from z = −8 to −1 mm, then to
 (x, z) = (0.125, 1) mm, then to (0, 8) mm, all at y = 0. A repeated point
-at z = −1 mm checks a stationary ball. The four moves use 12,637 units,
+at z = −1 mm checks a stationary ball. The four moves use 13,057 units,
 including the vertex checks. Moving the middle point out to x = 0.5 mm
 prevents separation. Other tests cover a ring with conical and toroidal
 walls, an elliptical profile revolved into a procedural wall, and a
