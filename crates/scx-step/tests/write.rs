@@ -61,6 +61,8 @@ mod pmi;
 mod same_file;
 #[path = "write/symbols.rs"]
 mod symbols;
+#[path = "write/weights.rs"]
+mod weights;
 
 type V = [f64; 3];
 
