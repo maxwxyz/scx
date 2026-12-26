@@ -4345,7 +4345,7 @@ mod tests {
             [0.4 * dent * x / off, 0.4 * dent * y / off, -4.0 * dent]
         });
         assert!(!clear(&cut).contains(&named(corner, wall)));
-        let refused = crate::join::gate(&cut, cx).unwrap_err();
+        let refused = crate::join::gate(&mut cut.clone(), cx).unwrap_err();
         let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) = &refused
         else {
             panic!("{refused:?}");

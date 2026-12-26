@@ -2127,7 +2127,8 @@ mod tests {
             let [(w0, _), (w1, _)] = &g.walls;
             // each wall's own of the two normals
             let axes = [*w0, *w1].map(|w| {
-                let p = wall_plane(body.face(w).unwrap().surface(), 1e-5).unwrap();
+                let wall = body.face(w).unwrap();
+                let p = wall_plane(wall.surface(), wall.net_reach(), 1e-5).unwrap();
                 let z = Vec3::from(p.frame().z());
                 into.into_iter()
                     .find(|n| z.cross(*n).length() < 1e-9)

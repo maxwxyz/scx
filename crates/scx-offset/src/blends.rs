@@ -1671,7 +1671,7 @@ pub(crate) fn with_blends(
     let first = carried_offset(body, asks, carried.clone(), offsetting, None, cx);
     let (staying, kept) = match &first {
         Ok(Some(done)) => {
-            let kept = openings(&done.body);
+            let kept = openings(&done.done.body);
             if kept >= openings(body) {
                 return first;
             }
@@ -1707,7 +1707,7 @@ pub(crate) fn with_blends(
         // A hole the side itself runs into is lost either way: the round follows it then. The
         // pin cuts the round there too, but only one it can tell was no fillet; a cylinder says
         // nothing of how it was made here.
-        Ok(Some(done)) if kept.is_none_or(|n| openings(&done.body) > n) => {
+        Ok(Some(done)) if kept.is_none_or(|n| openings(&done.done.body) > n) => {
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(Some(done))
         }

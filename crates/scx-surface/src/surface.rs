@@ -625,7 +625,7 @@ impl Surface {
         let Self::Procedural(p) = self else {
             return Some((k, 0.0));
         };
-        let crate::Definition::Blend(b) = p.definition() else {
+        let Definition::Blend(b) = p.definition() else {
             return Some((k, 0.0));
         };
         let across = |axis: ParamAxis, t: f64, side: Approach, rate: Vec3| {
