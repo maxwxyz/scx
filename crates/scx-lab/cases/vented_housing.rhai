@@ -7,6 +7,8 @@ describe("vented_housing", "Cut a cable port through a hollow housing at the flo
 
 let wall = param("wall", 2.0, #{ min: 1.0, max: 4.0, unit: "mm" });
 let sill = param("sill", 5.0, #{ min: 0.5, max: 14.0, unit: "mm" });
+let treatment = choice("finish", "plain", ["plain", "round", "chamfer"]);
+let size = param("size", 0.5, #{ min: 0.1, max: 3.0, unit: "mm" });
 let up = [0.0, 0.0, 1.0];
 let right = [1.0, 0.0, 0.0];
 let block = box(frame([0.0, 0.0, 0.0], up, right), 40.0, 24.0, 16.0);
@@ -21,6 +23,17 @@ let out = subtract(tray, port);
 expect(out, #{ check: "clean", solids: 1, volume: [v - removed, 0.0001] });
 show(out);
 
+// Both picks are on the outside of the port. The same edge treatment
+// reaches the inside wall at size = wall, even when the head has broken out.
+if treatment != "plain" {
+    let z = sill + height / 2.0;
+    let jambs = edges_at([[14.0, 0.0, z], [26.0, 0.0, z]]);
+    let done = if treatment == "round" { round(out, jambs, size) } else { chamfer(out, jambs, size) };
+    expect(done, #{ check: "clean", solids: 1 });
+    show(done);
+}
+
+sweep("lip", #{ sill: [5.0, 12.0], finish: ["round", "chamfer"], size: [0.5, 1.9999, 2.0, 2.0001] });
 sweep("sill", #{ sill: [1.0, 1.9999, 2.0, 2.0001, 5.0, 9.9999, 10.0, 10.0001, 14.0] });
 gate(#{});
 gate(#{ sill: 2.0 });
