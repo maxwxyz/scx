@@ -1754,7 +1754,7 @@ fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
 #74=DOCUMENT('','','',$);
 #75=DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76);
 #76=PRODUCT('ISO 1101','','',());";
-    let of = "PRODUCT_DEFINITION_SHAPE('','',$)";
+    let of = "PRODUCT_DEFINITION_SHAPE('','',#9900)";
     let on = "PRODUCT_DEFINITION_SHAPE('','',#70)";
     let got = changed(of, on, standard);
     assert_eq!(got.parts[0].pmi.standard, Some(Standard::Iso1101));
@@ -1843,7 +1843,7 @@ ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#61,#10,#12))";
         ),
     ] {
         let (of, on) = (
-            "PRODUCT_DEFINITION_SHAPE('','',$)",
+            "PRODUCT_DEFINITION_SHAPE('','',#9900)",
             "PRODUCT_DEFINITION_SHAPE('','',#70)",
         );
         let got = same(of, on, standard, entity, complex);
