@@ -393,17 +393,68 @@ fn both_ends_lean_without_a_plate() {
     }
 }
 
+/// Low fillings between ends that slant along the gap: the round in front rises farther from
+/// one wall to the other than the filling is high, so an end's place shows only where both are
+/// read at the same wall. The floor is a slanting one, and the top is cut off, or what is left
+/// under a block, so its plane faces either way.
+#[test]
+fn low_between_steep_ends() {
+    for g in [STD, OTHERS[0], OTHERS[1]] {
+        for slope in [0.8, -0.8, 1.2, -1.2] {
+            let slope = [slope, 0.0];
+            let room = block([-60.0, -60.0, -150.0], [100.0, 60.0, 150.0]);
+            let slab = common(&beyond(0.0, slope, false), &room);
+            let bars = posts(g, [-90.0, 120.0]).map(|p| cut(&p, &beyond(-10.0, slope, false)));
+            let (above, below) = (beyond(5.0, slope, true), beyond(5.0, slope, false));
+            for (how, two) in [
+                ("cut off", bars.each_ref().map(|p| cut(p, &above))),
+                ("in common", bars.each_ref().map(|p| common(p, &below))),
+            ] {
+                let what = format!("{g:?} {slope:?} {how}");
+                let b = union(&union(&slab, &two[0]), &two[1]);
+                built(&b, g, 5.0 * area(g), 1e-9, &what);
+                no_floor(&b, &asks(&b, g), &what);
+            }
+        }
+    }
+}
+
+/// `b` with its floor gone under a part of the filling, by a hole and by a slot to the side: the
+/// filling stands over it and is refused with the floor, the plane through the origin.
+fn no_floor(b: &Brep, asks: &[BetweenAsk], what: &str) {
+    let hole = cylinder([20.0, 0.0, -200.0], [0.0, 0.0, 1.0], 1.0, 400.0);
+    let slot = block([19.0, 1.0, -200.0], [21.0, 70.0, 200.0]);
+    for (gone, by) in [("a hole", hole), ("a slot", slot)] {
+        let what = format!("{what}, {gone}");
+        let b = cut(b, &by);
+        let e = refused(&b, asks, &what);
+        let BetweenError::NoFloor { face } = e else {
+            panic!("{what}: {e:?}");
+        };
+        let Surface::Plane(floor) = b.face(face).unwrap().surface() else {
+            panic!("{what}: {face:?}");
+        };
+        let off = (floor.frame().origin() - p3(0.0, 0.0, 0.0)).dot(floor.frame().z().into());
+        assert!(off.abs() < 1e-9, "{what}: {off}");
+    }
+}
+
 /// Bosses that lean together, on a plate and cut flat: every end is a plane that slants to
 /// the axes, and the volume is the section's over the height along them.
 #[test]
 fn leaning_bosses() {
     for g in [STD, OTHERS[0], OTHERS[1]] {
-        for (way, angle) in [
-            ([0.0, 1.0], 10.0_f64),
-            ([1.0, 0.0], 10.0),
-            ([0.6, -0.8], 25.0),
+        for (way, angle, high) in [
+            ([0.0, 1.0], 10.0_f64, 30.0),
+            ([1.0, 0.0], 10.0, 30.0),
+            ([0.6, -0.8], 25.0, 30.0),
+            // low, and leaning along the gap
+            ([1.0, 0.0], 25.0, 5.0),
+            ([-1.0, 0.0], 25.0, 3.0),
+            ([1.0, 0.0], 40.0, 3.0),
+            ([-1.0, 0.0], 40.0, 5.0),
         ] {
-            let what = format!("{g:?} {way:?} {angle}");
+            let what = format!("{g:?} {way:?} {angle} {high}");
             let (s, k) = (
                 fmath::sin(angle.to_radians()),
                 fmath::cos(angle.to_radians()),
@@ -419,7 +470,7 @@ fn leaning_bosses() {
                 let base = [x - 40.0 * axis[0], -40.0 * axis[1], -40.0 * axis[2]];
                 cylinder(base, axis, r, 120.0)
             };
-            let over = block([-200.0, -200.0, 0.0], [200.0, 200.0, 30.0]);
+            let over = block([-200.0, -200.0, 0.0], [200.0, 200.0, high]);
             let bars = [bar(0.0, r), bar(d, q)].map(|b| common(&b, &over));
             let b = stood(&bars);
             let sides = [
@@ -436,7 +487,7 @@ fn leaning_bosses() {
                 })
                 .into_iter()
                 .collect();
-            let out = built_by(&b, &asks, g, area(g) * 30.0 / k, 1e-9, &what);
+            let out = built_by(&b, &asks, g, area(g) * high / k, 1e-9, &what);
             assert_eq!(faces(out.body()), faces(&b) + 2 - 1, "{what}");
         }
     }
