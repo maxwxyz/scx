@@ -601,7 +601,7 @@ fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
     let Some(EdgeShape::Curve {
         curve: Curve::Circle(circle),
         ..
-    }) = body.edge(r.edge).map(|e| e.shape())
+    }) = body.edge(r.edge).map(Edge::shape)
     else {
         return false;
     };

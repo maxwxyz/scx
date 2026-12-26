@@ -642,7 +642,7 @@ fn filling(
                     Some((_, at)) => Some(at.ok_or_else(|| lid.refused())?),
                 },
             };
-            made = cut.made(made, seat, ground, inside, budget, cx)?;
+            made = cut.made(&made, seat, ground, inside, budget, cx)?;
         }
     }
     Ok(made)
@@ -663,7 +663,7 @@ impl Cut<'_> {
     /// `filling` cut, keeping what `inside` lies in.
     fn made(
         &self,
-        filling: Filling,
+        filling: &Filling,
         seat: &Seat,
         ground: &Ground,
         inside: Point3,
@@ -719,25 +719,26 @@ impl Cut<'_> {
                 metered(budget, cx, cut, |d| d.report.work)?.body
             }
         };
-        self.named(&filling, body, seat)
-            .ok_or_else(|| self.lid.refused())
+        filling.cut(body, seat).ok_or_else(|| self.lid.refused())
     }
+}
 
-    /// `body`, cut from `filling`, with its faces named: its four walls, the end cut and the
+impl Filling {
+    /// `body`, cut from this filling, with its faces named: its four walls, the end cut and the
     /// other one. `None` where that is not what it has.
-    fn named(&self, filling: &Filling, body: Brep, seat: &Seat) -> Option<Filling> {
-        let of = |f: FaceId| filling.body.face(f).map(scx_brep::Face::surface);
+    fn cut(&self, body: Brep, seat: &Seat) -> Option<Self> {
+        let of = |f: FaceId| self.body.face(f).map(scx_brep::Face::surface);
         let on = |f: FaceId| {
             let own = of(f)?;
             let mut all = body.faces().filter(|g| g.surface() == own);
             let one = all.next()?.id();
             all.next().is_none().then_some(one)
         };
-        let [a, b, c, d] = filling.walls;
+        let [a, b, c, d] = self.walls;
         let in_front = on(c)?;
         let walls = [on(a)?, on(b)?, in_front, on(d)?];
         let rest = |f: &FaceId| !walls.contains(f);
-        let ends: Vec<FaceId> = body.faces().map(|f| f.id()).filter(rest).collect();
+        let ends: Vec<FaceId> = body.faces().map(scx_brep::Face::id).filter(rest).collect();
         let &[one, two] = ends.as_slice() else {
             return None;
         };
@@ -759,7 +760,7 @@ impl Cut<'_> {
         } else {
             [two, one]
         };
-        Some(Filling { body, walls, ends })
+        Some(Self { body, walls, ends })
     }
 }
 

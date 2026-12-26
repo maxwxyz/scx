@@ -34,8 +34,10 @@ use super::wall::{Read, Rim, Seat, Strip, material, turn};
 /// coefficient there: below it the surface runs along the walls rather than across them.
 const LEAST_RISE: f64 = 1e-3;
 
-/// The points an arc of the outline is read at, beside the ones farthest along a slope.
+/// The points an arc of the outline is read at, and the steps, each to two thirds, the least
+/// value found there is narrowed down in: to a rounding of the arc's length.
 const READ_AT: u32 = 32;
+const NARROWED: u32 = 48;
 
 /// An arc of the filling's outline, counter-clockwise about its centre.
 #[derive(Debug, Clone, Copy)]
@@ -73,20 +75,36 @@ impl Arc {
         }
     }
 
-    /// Points along the arc: its ends, points evenly between them, and the ones farthest along
-    /// `way` and against it, where a height that rises that way is greatest and least.
-    fn points(&self, way: Vec2) -> impl Iterator<Item = Point2> + '_ {
-        let [start, over] = self.span;
-        let far = fmath::atan2(way.y, way.x);
-        let steps = (0..=READ_AT).map(move |i| over * f64::from(i) / f64::from(READ_AT));
-        steps
-            .chain(
-                [far, far + PI]
-                    .map(|a| turn(start, a))
-                    .into_iter()
-                    .filter(move |t| *t < over),
-            )
-            .map(|t| self.at(t))
+    /// The least value of `f` along the arc: read at its ends and evenly between them, and
+    /// narrowed down on either side of the least of those. Below every number where `f` has no
+    /// value somewhere (is not a number).
+    fn least(&self, f: impl Fn(Point2) -> f64) -> f64 {
+        let [_, over] = self.span;
+        let f = |t: f64| f(self.at(t));
+        let step = over / f64::from(READ_AT);
+        let (mut at, mut least) = (0.0, f64::INFINITY);
+        for i in 0..=READ_AT {
+            let t = step * f64::from(i);
+            let value = f(t);
+            if value.is_nan() {
+                return f64::NEG_INFINITY;
+            }
+            if value < least {
+                (at, least) = (t, value);
+            }
+        }
+        let (mut lo, mut hi) = ((at - step).max(0.0), (at + step).min(over));
+        for _ in 0..NARROWED {
+            let third = (hi - lo) / 3.0;
+            let (l, h) = (f(lo + third), f(hi - third));
+            least = least.min(l).min(h);
+            if l < h {
+                hi -= third;
+            } else {
+                lo += third;
+            }
+        }
+        least
     }
 
     /// The point `t` past its start.
@@ -356,14 +374,6 @@ impl Form {
             Self::Round(q) => q.height(p),
         }
     }
-
-    /// The way it rises, where that is one.
-    const fn slope(&self) -> Vec2 {
-        match self {
-            Self::Flat { slope, .. } => *slope,
-            Self::Round(_) => Vec2::new(0.0, 0.0),
-        }
-    }
 }
 
 /// How far the filling is made past a lid it is cut by.
@@ -433,11 +443,10 @@ impl Lid {
 
     /// The least and greatest height along `arc`.
     pub(super) fn along(&self, arc: &Arc) -> [f64; 2] {
-        arc.points(self.form.slope())
-            .map(|p| self.height(p))
-            .fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], v| {
-                [l.min(v), h.max(v)]
-            })
+        [
+            arc.least(|p| self.height(p)),
+            -arc.least(|p| -self.height(p)),
+        ]
     }
 
     /// Whether the filling, below this lid where `upper` and above it otherwise, is in front of
@@ -522,12 +531,11 @@ impl Lid {
             (&self.form, other),
             (Form::Flat { .. }, Form::Flat { .. }) | (Form::Round(_), Form::Round(_))
         );
-        let way = self.form.slope() - other.slope();
-        kind && ground.arcs().flat_map(|arc| arc.points(way)).all(|p| {
-            other
-                .height(p)
-                .is_some_and(|h| (h - self.height(p)).abs() <= zone)
-        })
+        let off = |p: Point2| {
+            let h = other.height(p).unwrap_or(f64::NAN);
+            (h - self.height(p)).abs()
+        };
+        kind && ground.arcs().all(|arc| arc.least(|p| -off(p)) >= -zone)
     }
 
     /// The refusal of this end.
@@ -606,7 +614,7 @@ pub(super) fn leaves(
 
 /// The rims `read`'s wall ends on past the height `from` of the filling's `upper` end or its
 /// lower one, at the ground's middle: the nearest, with every one at its height there.
-fn ending<'a>(read: &'a Read, from: f64, upper: bool, zone: f64) -> Vec<&'a Rim> {
+fn ending(read: &Read, from: f64, upper: bool, zone: f64) -> Vec<&Rim> {
     let beyond = |r: &&Rim| {
         if upper {
             r.height >= from - zone
@@ -719,12 +727,11 @@ pub(super) fn closing(
     let (form_a, form_b) = (form(&end_a), form(&end_b));
     // whether the wall that ends on `wall` along `arc` stands wherever `lid` ends the filling
     let stands = |lid: &Form, wall: &Form, arc: &Arc| {
-        arc.points(lid.slope() - wall.slope()).all(|p| {
-            let (Some(l), Some(w)) = (lid.height(p), wall.height(p)) else {
-                return false;
-            };
-            if upper { l <= w + zone } else { l >= w - zone }
-        })
+        let above = |p: Point2| {
+            let [l, w] = [lid, wall].map(|f| f.height(p).unwrap_or(f64::NAN));
+            if upper { w - l } else { l - w }
+        };
+        arc.least(above) >= -zone
     };
     let [[arc_a, arc_b], _] = &ground.outline;
     let same = [&end_a, &end_b]
@@ -761,11 +768,28 @@ pub(super) fn closing(
 /// at the ground's middle, or a lid) all round its outline.
 pub(super) fn clear(ground: &Ground, [lower, upper]: [(f64, Option<&Lid>); 2], least: f64) -> bool {
     let at = |(h, lid): (f64, Option<&Lid>), p: Point2| lid.map_or(h, |l| l.height(p));
-    let slope = |(_, lid): (f64, Option<&Lid>)| lid.map_or(Vec2::new(0.0, 0.0), |l| l.form.slope());
-    let way = slope(upper) - slope(lower);
-    ground
-        .arcs()
-        .flat_map(|arc| arc.points(way))
-        .chain([ground.middle])
-        .all(|p| at(upper, p) - at(lower, p) > least)
+    let thick = |p: Point2| at(upper, p) - at(lower, p);
+    thick(ground.middle) > least && ground.arcs().all(|arc| arc.least(thick) > least)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The least of a height that rises one way lies where the arc is farthest the other way,
+    /// or at an end the arc stops at before.
+    #[test]
+    fn the_least_along_an_arc() {
+        let arc = |span| Arc {
+            centre: Point2::new(2.0, 1.0),
+            radius: 5.0,
+            span,
+        };
+        for (span, far) in [([2.0, 3.0], PI), ([-1.0, 2.5], 1.5), ([3.5, 1.0], 3.5)] {
+            let found = arc(span).least(|p| p.x);
+            assert!((found - (2.0 + 5.0 * fmath::cos(far))).abs() < 1e-14);
+        }
+        let hole = arc([0.0, 1.0]).least(|p| if p.y > 3.0 { f64::NAN } else { p.y });
+        assert!(hole < f64::MIN);
+    }
 }
