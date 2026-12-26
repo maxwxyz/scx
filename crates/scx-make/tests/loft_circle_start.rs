@@ -276,6 +276,7 @@ fn straight_rails_hold_circles_wherever_they_start() {
                 &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap();
+            clean(&m.body);
             holds(&m.body, 490.0 * PI / 3.0);
         }
     }
