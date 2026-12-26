@@ -25,13 +25,13 @@ use scx_blend::{
     TraceError, least_setback, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -1303,6 +1303,64 @@ fn a_slanted_corner_set_back_is_filled_at_every_lean() {
             (v - want).abs() <= 1e-7,
             "lean {deg}: {v}, not {want}; the pin {pin}"
         );
+    }
+}
+
+/// Row PF9100: on the body's NURBS twin the two side rails end as far apart as on its planes and
+/// cylinder: at 0.00116 and 0.0012 degrees 2.02e-5 and 2.09e-5, past the four tolerances within
+/// which they are one point, so the short edge between them stays; at 0.0011, 1.92e-5, they are
+/// one vertex. The nets' bounds, up to 4.8e-6 under Prove, were added to that reach whole: the
+/// ends were one vertex halfway, off both rounds' sides by more than the resolution, and refused
+/// (`blend_finish`; `blend_rib` under Prove, there to 0.0014).
+#[test]
+fn a_net_twin_of_a_flat_that_hardly_leans_keeps_the_short_edge_too() {
+    for (deg, counts) in [
+        (0.0011, [6, 10, 6]),
+        (0.00116, [6, 12, 8]),
+        (0.0012, [6, 12, 8]),
+        (0.0014, [6, 12, 8]),
+        (-0.0012, [6, 12, 8]),
+    ] {
+        let (body, top) = slanted(deg);
+        let [_, arc, chord] = slanted_edges(&body, top);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let label = format!("lean {deg}, {proofs:?}");
+            let asks = [ask(arc, 1.0), ask(chord, 1.0)];
+            let out = scx_blend::blend_with(&twin, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"))
+                .done
+                .body;
+            let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{label}: {report:?}");
+            assert!(report.list.is_empty(), "{label}: {report:?}");
+            let made = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            assert_eq!(made, counts, "{label}");
+            let v = volume(
+                &out,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap()
+            .value;
+            // a sampled round stands within the tolerance, 5e-6, of the ball's: over the two
+            // rounds, about 65 mm2, 3.3e-4 at most
+            let allowed = match proofs {
+                Proofs::Prove => 1e-7,
+                _ => 3.3e-4,
+            };
+            let truth = two_rounds_volume(deg);
+            assert!((v - truth).abs() <= allowed, "{label}: {v}, truth {truth}");
+        }
     }
 }
 

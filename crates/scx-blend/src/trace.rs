@@ -1171,10 +1171,17 @@ impl Run {
     ///
     /// A closing piece's fit, or a net's distance from the still ball on it ([`Closed::fit`]), is
     /// added whole beside that: `most_bound` is not asked of it, and it is geometry, not rounding.
+    ///
+    /// A traced run's bound adds the same share, and beside it only what it is over one tolerance
+    /// (row PF9100): two such runs' errors to one common point add, and the reach is four
+    /// tolerances without them, so a bound under one is covered already. Added whole, it widened
+    /// the reach of a net's round past that of the plane's it equals: two side rails 2.09e-5 apart
+    /// were two vertices on the plane and one on the net, halfway between them and off both rounds'
+    /// sides by more than the resolution.
     pub(crate) fn reaching(&self, tol: f64, bound: f64) -> f64 {
         match &self.closed {
             Some(c) => ((bound - c.fit).min(closed::REACH_SHARE * tol) + c.fit).min(bound),
-            None => bound,
+            None => bound.min(closed::REACH_SHARE * tol) + (bound - tol).max(0.0),
         }
     }
 
