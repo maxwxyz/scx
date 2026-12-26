@@ -85,6 +85,8 @@ mod window;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
+/// A plane moved rigidly with a round on it is the edit that puts both on the moved surfaces, as
+/// [`replace_faces`] takes it.
 /// Each round or pole of a mixed corner picked with a support must follow the rigid
 /// motion itself. A nonzero normal offset of the singular corner
 /// has no certified replacement. Select the supports to reblend it.
@@ -209,6 +211,22 @@ pub(crate) fn stage<T, K>(
     Ok(out)
 }
 
+/// What `by` puts `faces` on, where it is rigid and they are flats with cylinders among them:
+/// the edit [`replace_chain`] may take. `None` for any other pick, and where a surface has no
+/// image, which the move itself refuses by name.
+fn with_round(body: &Brep, faces: &[FaceId], by: Motion) -> Option<Vec<(FaceId, Surface)>> {
+    let is = |of: fn(&Surface) -> bool| {
+        let surface = |&f: &FaceId| body.face(f).map(scx_brep::Face::surface);
+        faces.iter().filter_map(surface).any(of)
+    };
+    if !is(|s| matches!(s, Surface::Plane(_))) || !is(|s| matches!(s, Surface::Cylinder(_))) {
+        return None;
+    }
+    let map = by.rigid()?;
+    let to = |&f: &FaceId| Some((f, body.face(f)?.surface().transformed(&map).ok()?.0));
+    faces.iter().map(to).collect()
+}
+
 fn edit(
     body: &Brep,
     faces: &[FaceId],
@@ -245,7 +263,17 @@ fn edit(
                 }
             }
         }
-        if let Request::Supports(with) = request
+        // A rigid motion of a plane and a round on it is the same edit as the two surfaces it
+        // puts them on, and takes the same route (row PF9433).
+        let carried = match request {
+            Request::Motion(by) => with_round(body, faces, by),
+            Request::Supports(_) => None,
+        };
+        let with = match request {
+            Request::Supports(with) => Some(with),
+            Request::Motion(_) => carried.as_deref(),
+        };
+        if let Some(with) = with
             && let Some(out) = cx.metered(&mut budget, |cx| {
                 replace_chain(
                     body,
@@ -663,13 +691,6 @@ fn replace_chain(
         if !rail.closed && !keeps_rails(body, *id, c, supports, with) {
             continue;
         }
-        // An open run lies on one plane. Where other rounds stand on both supports of this one (a
-        // rim round between rounded upright edges, whichever of the two planes moves), the run
-        // does not come off by itself, and the cylinder is replaced as any other face.
-        let shared = |p: &&FaceId| ruled(body, **p).iter().any(|f| f != id);
-        if !rail.closed && supports.iter().filter(shared).count() > 1 {
-            continue;
-        }
         // A mitre the replaced planes do not show lies on a support that stays put: another
         // round of the chain rests on it too, or the run on it does.
         let kept = || {
@@ -689,12 +710,25 @@ fn replace_chain(
             }
         }
         // The rounds of an open run come off together. With another face where they heal (a
-        // bore through the lid, a pocket beside the run) that is not certain to be built, and
+        // pin through a round of the run) that is not certain to be built, and
         // the cylinder is replaced as any other face. Read here, before either is tried.
         if !rail.closed {
             let mut run: BTreeSet<_> = chain.faces().iter().copied().collect();
             run.extend(rails.keys());
             run.extend(plane.iter().flat_map(|&p| ruled(body, p)));
+            // An open run lies on one plane. Where other rounds stand on both supports of this
+            // one (a rim round between rounded upright edges) and come off with it, they do so
+            // a layer at a time, the run off the upright rounds it stops at. Mitred with them
+            // they would all come off at once, which is not built, and the cylinder is replaced
+            // as any other face (row PF9433).
+            let shared = |p: &&FaceId| ruled(body, **p).iter().any(|f| f != id);
+            let one_plane = || supports.iter().any(|&p| run.is_subset(&ruled(body, p)));
+            if supports.iter().filter(shared).count() > 1
+                && !one_plane()
+                && !crate::blends::a_round_stops(body, &run)
+            {
+                continue;
+            }
             if scx_local::stands_in_reach(body, &run.into_iter().collect::<Vec<_>>()) {
                 continue;
             }
@@ -803,7 +837,9 @@ pub struct Prepared<'a> {
     body: &'a Brep,
     faces: Vec<FaceId>,
     chamfers: Vec<FaceId>,
-    turn: Option<crate::blends::Turn>,
+    /// A refusal is kept only for a pick a motion may still build as a run of rounds
+    /// ([`with_round`]), and given where it does not.
+    turn: Result<Option<crate::blends::Turn>, OffsetError>,
     corner: Vec<FaceId>,
 }
 
@@ -844,11 +880,23 @@ pub fn prepare_with_chamfers<'a>(
     } else {
         (Vec::new(), faces.to_vec())
     };
-    let turn = crate::blends::prepare_turn(body, &faces, chamfers, cx)?;
+    let turn = crate::blends::prepare_turn(body, &faces, chamfers, cx);
     if let Some(&patch) = corner.first()
-        && turn.is_none()
+        && matches!(turn, Ok(None))
     {
         return Err(invalid_corner(patch));
+    }
+    let still = Motion::Translate(Vec3::ZERO);
+    if let Err(e) = &turn
+        && (!corner.is_empty()
+            || !chamfers.is_empty()
+            || !matches!(
+                e,
+                OffsetError::Local(_) | OffsetError::Reblend(_) | OffsetError::Unsupported(_)
+            )
+            || with_round(body, &faces, still).is_none())
+    {
+        return Err(e.clone());
     }
     Ok(Prepared {
         body,
@@ -876,11 +924,20 @@ impl Prepared<'_> {
         evaluate(cx, |cx| {
             let mut budget = cx.budget();
             if let Some(&patch) = self.corner.first() {
-                let turn = self.turn.as_ref().ok_or_else(|| invalid_corner(patch))?;
+                let turn = self.turn.as_ref().map_err(Clone::clone)?;
+                let turn = turn.as_ref().ok_or_else(|| invalid_corner(patch))?;
                 let targets =
                     corner_targets(self.body, &self.corner, &self.faces, by, cx, &mut budget)?;
                 let out = cx.metered(&mut budget, |cx| turn.apply(self.body, cx, step))?;
                 return check_targets(out, &targets, cx, &mut budget);
+            }
+            // As [`move_faces`] does. perf: the run is taken off again for each motion.
+            if self.chamfers.is_empty()
+                && let Some(with) = with_round(self.body, &self.faces, by)
+                && let Some(done) =
+                    cx.metered(&mut budget, |cx| replace_chain(self.body, &with, &[], cx))?
+            {
+                return Ok(done);
             }
             if let Some(done) = cx.metered(&mut budget, |cx| {
                 slide::slide(
@@ -893,7 +950,7 @@ impl Prepared<'_> {
             })? {
                 return Ok(done);
             }
-            match &self.turn {
+            match self.turn.as_ref().map_err(Clone::clone)? {
                 Some(turn) => turn.apply(self.body, cx, step),
                 None => step(self.body, cx),
             }

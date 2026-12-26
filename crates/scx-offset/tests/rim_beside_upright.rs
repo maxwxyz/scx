@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A side of a block moved alone keeps the corner its rounds make (row PF9431). One upright edge
+//! A side of a block moved, alone or with its round, keeps the corner its rounds make (rows PF9431
+//! and PF9433). One upright edge
 //! is rounded, then the two straight top edges beside it and not the arc between them: the two
 //! rim rounds stop at the upright one, and nothing rounds the corner.
 #![allow(clippy::unwrap_used)]
@@ -13,6 +14,7 @@ use scx_num::{
     budget::{Budget, Stop},
     fmath,
     frame::Frame,
+    math::Affine,
     units::Length,
     vector3d::{Point3 as P, Vec3 as V},
 };
@@ -137,6 +139,60 @@ fn a_side_moved_alone_adds_no_round_at_the_corner() {
             let by = Motion::Translate(V::Y * -d);
             let out = scx_offset::direct::move_faces(&b, &[side(&b)], by, cx).unwrap();
             holds(&out.body, volume(big, r, 20., 20. + d), &what, cx);
+        }
+    }
+}
+
+/// The lid or the side moves with the rim round between them, in either order of the picks. The two
+/// rim rounds come off the upright one and go back on it (row PF9433).
+#[test]
+fn a_rim_round_moves_with_either_support() {
+    for (big, r) in [(3., 1.25), (3., 2.), (5., 2.)] {
+        for (lid, d) in [(true, -1.), (true, 0.3), (false, -1.), (false, 0.3)] {
+            let mut plain = PlainCx::new();
+            let doc = scx_brep::Document::default();
+            let cx = &mut plain.cx(&doc);
+            let b = block(big, r, cx);
+            let round = b.faces().find(|f| {
+                matches!(f.surface(), Surface::Cylinder(c)
+                    if c.frame().z().as_vec().cross(V::X).length() < 1e-9)
+            });
+            let top = b.faces().find(|f| {
+                let ends = |u: scx_brep::Use<'_>| u.edge().start().point().z;
+                f.uses().all(|u| (ends(u) - 10.).abs() < 1e-9)
+            });
+            let (plane, by) = if lid {
+                (top.unwrap().id(), V::Z * d)
+            } else {
+                (side(&b), V::Y * -d)
+            };
+            let to = Affine::translation(by);
+            let moved = |id| {
+                (
+                    id,
+                    b.face(id).unwrap().surface().transformed(&to).unwrap().0,
+                )
+            };
+            let mut with = [plane, round.unwrap().id()].map(moved);
+            let want = if lid {
+                // the block is taller under the same rounds
+                let level = 400. - corner(big, 0.);
+                volume(big, r, 20., 20.) + d * level
+            } else {
+                volume(big, r, 20., 20. + d)
+            };
+            for _ in 0..2 {
+                let what = format!("upright {big}, rim {r}, lid {lid}, by {d}");
+                let out = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
+                holds(&out.body, want, &what, cx);
+                // the same edit, asked as a motion and as a drag
+                let (picks, motion) = (with.each_ref().map(|w| w.0), Motion::Translate(by));
+                let out = scx_offset::direct::move_faces(&b, &picks, motion, cx).unwrap();
+                holds(&out.body, want, &what, cx);
+                let drag = scx_offset::direct::prepare(&b, &picks, cx).unwrap();
+                holds(&drag.apply(motion, cx).unwrap().body, want, &what, cx);
+                with.reverse();
+            }
         }
     }
 }

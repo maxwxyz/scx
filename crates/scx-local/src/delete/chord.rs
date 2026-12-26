@@ -6,7 +6,19 @@
 //! the heal adds lies on those two planes and on the planes its ends stand on, between the
 //! round's arc and that line: outside the round's cylinder, and past the plane through its two
 //! rails. So a face strictly inside the cylinder, or strictly on the near side of the rails'
-//! plane, is clear of it.
+//! plane, is clear of it, and so is one whose part under both planes is.
+//!
+//! Rounds deleted together that meet in a mitre are read one by one (row PF9433). Two that share a
+//! plane heal to the planes they stand on, meeting in one corner: every point the heal adds on
+//! those is past the rails of one round or the other and outside its cylinder, however far along
+//! its axis. So a face clear of each round's heal is clear of the run's, though a box over the run
+//! holds the middle of the plane the rounds go round, and what stands there.
+//!
+//! A round can also end on a cylinder that stays (an upright round of the block). What that face
+//! grows by is bounded by the round's arc and by curves on the two planes, and has no least
+//! distance from the axis, nor along the way out, between them: there the cylinder's normal would
+//! be a sum of the two planes' normals, and none is square to its axis where neither plane's
+//! leans against the other's ([`Fill::ends_on`]).
 //!
 //! Both are shown over the real extent, in intervals from the edges' evaluated points and the held
 //! box on: a surface's own origin may lie far
@@ -110,6 +122,7 @@ impl Fill {
         };
         let axis = c.frame().z().as_vec();
         let (mut beside, mut across) = (Vec::new(), Vec::new());
+        let mut ends = Vec::new();
         for u in face.uses() {
             let e = u.edge();
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -118,12 +131,23 @@ impl Fill {
             let [lo, mid, hi] =
                 [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
             for n in e.fins().map(|x| x.face).filter(|&n| n != g) {
-                let Surface::Plane(p) = body.face(n)?.surface() else {
-                    return None;
+                let p = match body.face(n)?.surface() {
+                    Surface::Cylinder(_) if gone.contains(&n) => {
+                        if !share_a_plane(body, g, n, gone)? {
+                            return None;
+                        }
+                        across.push([lo, mid, hi]);
+                        continue;
+                    }
+                    _ if gone.contains(&n) => return None,
+                    Surface::Cylinder(end) => {
+                        ends.push(end.frame().z().as_vec());
+                        across.push([lo, mid, hi]);
+                        continue;
+                    }
+                    Surface::Plane(p) => p,
+                    _ => return None,
                 };
-                if gone.contains(&n) {
-                    return None;
-                }
                 if p.frame().z().as_vec().dot(axis).abs() > SQUARE {
                     across.push([lo, mid, hi]);
                 } else if matches!(curve, Curve::Line(_)) {
@@ -134,6 +158,19 @@ impl Fill {
             }
         }
         Self::between(c, &beside, &across, tol)
+            .filter(|fill| ends.iter().all(|&end| fill.ends_on(end)))
+    }
+
+    /// Whether a kept cylinder along `end` that the round ends on turns its normal to no way
+    /// between the two planes' normals: neither of them leans along `end` against the other, and
+    /// not both are square to it, as where the two axes are parallel.
+    fn ends_on(&self, end: Vec3) -> bool {
+        let end = end.map(Ivl::from);
+        let [a, b] = self.sides.each_ref().map(|s| s.normal.dot(end));
+        let apart = |x: Ivl| x.mig() > SQUARE;
+        let with = |x: Ivl| x.lo >= -SQUARE;
+        let against = |x: Ivl| x.hi <= SQUARE;
+        (apart(a) || apart(b)) && ((with(a) && with(b)) || (against(a) && against(b)))
     }
 
     /// The bounds of a round `c` with the planes `beside` it, each with its rail's ends, and the
@@ -209,6 +246,20 @@ impl Fill {
             || corners
                 .iter()
                 .all(|p| (*p - self.from).dot(self.out).hi < self.rails - tol)
+            || self.under(corners).is_some_and(|x| x < self.rails - tol)
+    }
+
+    /// The farthest along `out` that the part of the box with `corners` under both planes reaches.
+    /// The heal lies there, so a pin that stands on one of the planes and goes on over it is read
+    /// up to that plane alone.
+    fn under(&self, corners: &[Vec3<Ivl>]) -> Option<f64> {
+        let [a, b] = &self.sides;
+        let up_to = |s: &Side| {
+            let top = hull(corners.iter().map(|p| (*p - self.from).dot(s.normal)))?.hi;
+            Some(top.min((s.origin - self.from).dot(s.normal).hi))
+        };
+        let sum = Ivl::from(up_to(a)?) + Ivl::from(up_to(b)?);
+        Some((sum / (a.normal + b.normal).norm()).hi)
     }
 
     /// Whether it lies nearer the round's axis than anything the heal adds beside it. At the
@@ -239,8 +290,29 @@ impl Fill {
     }
 }
 
+/// Whether the deleted rounds `g` and `n` stand on one plane face that stays.
+fn share_a_plane(body: &Brep, g: FaceId, n: FaceId, gone: &[FaceId]) -> Option<bool> {
+    let rails = |id: FaceId| -> Option<Vec<FaceId>> {
+        let face = body.face(id)?;
+        let Surface::Cylinder(c) = face.surface() else {
+            return None;
+        };
+        let axis = c.frame().z().as_vec();
+        let beside = |f: &FaceId| {
+            let surface = body.face(*f).map(scx_brep::Face::surface);
+            matches!(surface, Some(Surface::Plane(p))
+                if p.frame().z().as_vec().dot(axis).abs() <= SQUARE)
+        };
+        let all = face.uses().flat_map(|u| u.edge().fins()).map(|x| x.face);
+        Some(all.filter(|f| !gone.contains(f) && beside(f)).collect())
+    };
+    let other = rails(n)?;
+    Some(rails(g)?.iter().any(|f| other.contains(f)))
+}
+
 /// Of `near`, the faces clear of all that healing over the deleted faces `faces` adds, where each
-/// of those is a straight round between planes (module docs); none otherwise.
+/// of those is a straight round between planes, alone or in a mitred run (module docs); none
+/// otherwise.
 pub(super) fn clear_of_rounds(
     body: &Brep,
     near: &[FaceId],

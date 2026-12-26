@@ -2038,7 +2038,7 @@ mod behind;
 mod link;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
-pub(crate) use turn::{Turn, heal, prepare_turn};
+pub(crate) use turn::{Turn, a_round_stops, heal, prepare_turn};
 
 // When two old round faces share an edge they meet directly. A swept
 // turn would put a new face between them. Recover that choice only at
