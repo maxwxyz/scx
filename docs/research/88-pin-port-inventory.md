@@ -151037,7 +151037,7 @@ by halving pieces, and a piece's enclosure read the net in its basis form about 
   an enclosure no longer widens with the distance from the origin. Points are read as before.
 - A rail along one of the net's parameter lines is read by the net's Taylor form about the piece's middle
   (`CurveFn::jet`, `Procedural::offset_jet_over`), whose second derivative narrows as the piece is halved, where
-  the basis form's keeps an excess. Any other rail is read as before.
+  the basis form's keeps an excess. (Any other rail was read as before until PF9436.)
 - Both are enclosures of the same curve: a rail's bound is proved as it was. The fitted knots may differ.
 
 Release, wall time, one run each, on two machines, so the ratios are rough:
@@ -169982,3 +169982,35 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - Volume at cut 6: 71291.397419 on both forms, 13 faces, 33 edges, 22 vertices, in both modes. Open: under Prove the section at one end comes in two pieces at a few cuts, 34 edges and 23 vertices: 5.9 and 6.1 on the nets, 6.01 on either form (nine cuts from 5.9 to 6.25 run). The shape and the volume are right.
 - The corner drawn as a natural cubic, the bore a cylinder or an ellipse, upright and turned: the volume removed is within 5e-6 of an integral without a kernel, in both modes. Open: the ellipse (9.5 by 8.5) at cuts 5.9 and 6 is refused on either form, as before: the section's imprint on the end wall starts `1.2e-4` short of the bore's edge, the place where Prove splits it.
 - perf: a net's section costs more than a cylinder's: 690025 units of work for 95763 under Sample, 1316704 for 438587 under Prove, at cut 6.
+
+## PF9436 as built (12-26): an offset's enclosure reads the breaks, and every rail its Taylor form
+
+- A loft through three closed splines, split by a plane and thickened; its inner upper face moved 0.6 into a sheet took minutes and ended right.
+- **Joints at every enclosure.** `Offset::defining_jet` and `slopes_over` made the fit's whole `Source` for each box: the base's breaks, and which
+  of them are joints and kinks, read from the net's steps across each. `jet_of` reads the breaks only. `Source::enclosing` makes no more than
+  those: the same jets, bit for bit. `jet_beside` asks for a break over the two floats beside its box. The fit reads joints and kinks in one pass, not two.
+- **The slanted rail.** The edge the split leaves runs aslant on the net. Only rails along a parameter line were read by the net's Taylor form (PF7151); this one was
+  read in the basis form, whose second derivative does not narrow as a piece is halved. Every rail is now read by the Taylor form: 27 rounds of the fit for 128 (Sample's face), 62 for 161 (Prove's).
+  This supersedes "Any other rail is read as before" in the PF7151 section.
+- **The proof is as it was.** The aim (the body's approximation, 5e-6) and `fit_within` are unchanged. The bound is the certified interval bound of `|F - C|` over
+  every piece of every span, not a sample, in both modes; the enclosure of the jets over a piece is tighter, still an enclosure. Bounds reached: 4.87e-6 and 4.52e-6, 5.00e-6 and 4.87e-6.
+- Instructions of the one offset (1e9, one performance core, the body's making taken off):
+
+| distance | split, Sample | pin | split, Prove | whole, Sample | pin | whole, Prove | pin |
+|---|---|---|---|---|---|---|---|
+| -3 | 126 | 2.8 | 87.5 | 495 | 23.8 | 34.8 | 49.7 |
+| -0.6 | 120 (before: 2851) | 2.1 | 85.9 (before: 741) | 425 (before: 8667) | 13.2 | 18.1 (before: 779) | 20.1 |
+| -0.05 | 114 | 2.0 | 85.8 | 365 | 10.6 | 18.0 | 14.1 |
+| 0.05 | 114 | 2.0 | 85.9 | 378 | 11.0 | 18.1 | 14.2 |
+| 0.6 | 145 | 2.1 | 86.1 | 436 | 14.6 | 19.0 | 20.2 |
+| 3 | 188 | 2.7 | 86.3 | 580 | 24.6 | 36.8 | 48.3 |
+| 6 | 208 | 3.8 | 88.8 | 692 | 51.6 | 55.1 | 81.7 |
+
+The pin's include its area, scx's do not.
+
+- Moves of 0.05 to 14 in and out on three lofts, before and after the second change: every one built, the areas within 4.2e-6 mm2. The case corpora (1044 cases): total ratio 1.000, none dearer by a fifth.
+- **Left**: `offset_sheets` proves its fits under Sample too. `faces::offset_surfaces` and the rails ask with `Proofs::Prove`, where a thickening and a join take the pin's sampled fit
+  under Sample (`Owed::OffsetFit`). About 60 % of what remains is the surface's certified fit, the rest the rails'. Under Sample the thickened face's own net has more knots (146 by 116 for 141 by 36), so there the proof costs the most.
+- pin (0b976da3bc): the split face under Prove is refused at each distance ("an extended offset face's trim reaches past both its offset surface's domain and the extension's"); under Sample 6460.727217 at -0.6, as here.
+- Tests: scx-offset `offset_split_loft`, `sheets/rail.rs` (the rail's jet, along a line and aslant), scx-surface `an_enclosure_needs_the_breaks_and_no_joints`. sampled: none new. retries: none.
+- slow-downs: none found.
