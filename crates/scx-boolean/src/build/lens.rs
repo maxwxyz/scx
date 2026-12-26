@@ -154,7 +154,7 @@ pub(crate) fn lenses(
         // feature: where the face is a lens or a strip read across it, the seam is turned
         // off it first, and the face read again.
         if let Some((g, v)) = seam_split(m, f)
-            && (lens_along_chain(m, [f, g], v, &reaches, budget, stop) == Some(true)
+            && (lens_along_chain(m, [f, g], v, crossings, &reaches, budget, stop) == Some(true)
                 || crevice(m, f, crossings, &reaches, doc, budget, stop)
                     .is_some_and(|c| c.strip.is_some()))
         {
@@ -174,8 +174,8 @@ pub(crate) fn lenses(
             unseamed.insert(f, g);
             continue;
         }
-        let c = match lens(m, f, &reaches, doc, budget, stop)
-            .or_else(|| chain_lens(m, f, &reaches, doc, budget, stop))
+        let c = match lens(m, f, crossings, &reaches, doc, budget, stop)
+            .or_else(|| chain_lens(m, f, crossings, &reaches, doc, budget, stop))
         {
             Some(c) => c,
             None => match crevice(m, f, crossings, &reaches, doc, budget, stop) {
@@ -442,6 +442,7 @@ fn lens_along_chain(
     m: &Imprint,
     [f, g]: [FaceId; 2],
     v: VertexId,
+    crossings: &OwnCrossings,
     reaches: &Reaches,
     budget: &mut Budget,
     stop: &Stop,
@@ -489,7 +490,8 @@ fn lens_along_chain(
         (x, y) if x == a1 && y == a0 => (q, p),
         _ => return None,
     };
-    if a0 == a1 || other(m, a, f)? == g {
+    let onto = other(m, a, f)?;
+    if a0 == a1 || onto == g {
         return None;
     }
     let EdgeShape::Curve { curve, interval } = &ea.shape else {
@@ -506,7 +508,9 @@ fn lens_along_chain(
         }
         EdgeShape::Collapsed => None,
     };
-    let tol = reaches.reach(a).max(reaches.reach(p)).max(reaches.reach(q));
+    let least = reaches.least(m, crossings, onto, g);
+    let tol = [a, p, q].map(|e| reaches.bar(e, least));
+    let tol = tol.into_iter().fold(0.0, f64::max);
     let starts = |e: EdgeId| Some(m.draft.edge(e)?.geometry().ends[0]);
     let head = Run::new(curve.clone(), [interval.min(), t], true)?;
     let tail = Run::new(curve.clone(), [t, interval.max()], true)?;
@@ -558,7 +562,9 @@ fn unseam(
     let Ok(j) = m.draft.join_edges_at_fitting(v, &doc, budget, stop) else {
         return Err(refused(m, f, g));
     };
-    let r = reaches.reach(j.absorbed).max(reaches.reach(j.survivor));
+    let r = reaches
+        .bar(j.absorbed, 0.0)
+        .max(reaches.bar(j.survivor, 0.0));
     reaches.of.insert(j.survivor, r);
     let pieces = [j.survivor, j.absorbed];
     remeasure(m, f, g, &before, pieces, doc, budget, stop, out, raised)?;
@@ -834,7 +840,7 @@ impl Reaches {
             .edges()
             .map(|e| {
                 let acc = e.geometry().accuracy.as_deref();
-                (e.id(), acc.map_or(zone, |r| r.acc.length().mm().max(zone)))
+                (e.id(), acc.map_or(0.0, |r| r.acc.length().mm()))
             })
             .collect();
         Self { zone, of }
@@ -842,7 +848,27 @@ impl Reaches {
 
     /// The reach of `e` before the op's collapses: the zone for an edge it does not hold.
     fn reach(&self, e: EdgeId) -> f64 {
-        self.of.get(&e).copied().unwrap_or(self.zone)
+        self.bar(e, self.zone)
+    }
+
+    /// [`Self::reach`], at least `least` in the zone's place ([`Self::least`]).
+    fn bar(&self, e: EdgeId, least: f64) -> f64 {
+        self.of.get(&e).copied().unwrap_or(0.0).max(least)
+    }
+
+    /// The least reach a face between edges it shares with `g` and `h` is read at: the zone, or, where those two
+    /// lie on walls that cross in two lines, how thick their lens is, where that is under the zone. Two walls cross
+    /// though their lens is under the zone by the rounding their crossing was read to, and the lens's end is as deep as it:
+    /// the end of a lens that stands is under no bar (PF7777). No other face's bar moves. A lens that stands is
+    /// half the zone deep at least (`Depth::under` in scx-ssi), however much its thickness here allows for
+    /// rounding.
+    fn least(&self, m: &Imprint, crossings: &OwnCrossings, g: FaceId, h: FaceId) -> f64 {
+        if crossings.none_cross() {
+            return self.zone;
+        }
+        operand_faces(m, g, h)
+            .and_then(|walls| crossings.thick(walls))
+            .map_or(self.zone, |t| t.clamp(0.5 * self.zone, self.zone))
     }
 }
 
@@ -1296,6 +1322,7 @@ fn covers(
 fn lens(
     m: &Imprint,
     f: FaceId,
+    crossings: &OwnCrossings,
     reaches: &Reaches,
     doc: Document,
     budget: &mut Budget,
@@ -1347,7 +1374,8 @@ fn lens(
     if ga == gb {
         return None;
     }
-    let tol = reaches.reach(a).max(reaches.reach(b));
+    let least = reaches.least(m, crossings, ga, gb);
+    let tol = reaches.bar(a, least).max(reaches.bar(b, least));
     let run = |e: &scx_brep::EdgeGeom| match &e.shape {
         EdgeShape::Curve { curve, interval } => {
             Run::new(curve.clone(), [interval.min(), interval.max()], true)
@@ -1454,6 +1482,7 @@ fn end_to_end(m: &Imprint, kept: &[Kept]) -> Option<Joined> {
 fn chain_lens(
     m: &Imprint,
     f: FaceId,
+    crossings: &OwnCrossings,
     reaches: &Reaches,
     doc: Document,
     budget: &mut Budget,
@@ -1498,10 +1527,13 @@ fn chain_lens(
         if others.iter().any(|&k| across.get(k) == Some(&onto)) {
             continue;
         }
-        let own = reaches.reach(one.edge);
+        let least = (others.iter())
+            .filter_map(|&k| Some(reaches.least(m, crossings, onto, *across.get(k)?)))
+            .fold(reaches.zone, f64::min);
+        let own = reaches.bar(one.edge, least);
         let mut within = Vec::with_capacity(n - 1);
         for &k in &others {
-            within.push(own.max(reaches.reach(lp.uses.get(k)?.edge)));
+            within.push(own.max(reaches.bar(lp.uses.get(k)?.edge, least)));
         }
         // the feet on the one of the chain's inner vertices, in its own direction
         let [s, t] = whole.over();
@@ -1964,7 +1996,12 @@ fn beside_fold(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<bool> {
-    let aim = Aim::Width(zone / 64.0);
+    // Only whether each gap is under the zone is asked. A gap of the zone itself, as between the two end
+    // arcs of a lens exactly the zone deep, is left straddling it, and is not under it.
+    let aim = Aim::Decide {
+        allowance: zone,
+        width: zone / 64.0,
+    };
     let curve_of = |e: EdgeId| match &m.draft.edge(e)?.geometry().shape {
         EdgeShape::Curve { curve, interval } => Some((
             curve.clone(),

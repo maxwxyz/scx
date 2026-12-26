@@ -5093,10 +5093,12 @@ fn on_face(
                 }
         )
     };
-    if let (Curve::Circle(c), Surface::Cylinder(k)) = (curve, fc.surface())
-        && let Some(ts) = ed
-            .fins()
-            .find_map(|fin| touched.apart().on_rim(side, [fin.face, f], (c, *interval)))
+    if let Surface::Cylinder(k) = fc.surface()
+        && let Some(ts) = ed.fins().find_map(|fin| {
+            touched
+                .apart()
+                .on_rim(side, [fin.face, f], (curve, *interval))
+        })
     {
         hits.retain(|h| !touch(h));
         // a crossing the intersector did read is that line's, kept as it is

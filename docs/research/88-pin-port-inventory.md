@@ -168789,3 +168789,37 @@ finding, and Prove refused it, its sign undecided. Up to 100 mm it was refused a
 - slow-downs: an overlap no plane parts costs the pushes. Three positions, both orders, whole run: 1.49 G to 5.49 G, 0.22 G to 3.43 G and 2.11 G to 9.89 G instructions.
 - sampled: none. retries: none (each push goes on from what the last one proved).
 - Tests: scx-bodyq `contact_pin`, scx-boolean `interference_pin`, `interference::bored::tests`, `interference::bored::drift::tests`, `interference::tests::a_clearance_is_from_an_edge_less_what_it_stands_off`.
+
+## PF7777 as built (2026-12-25): rods sunk by exactly the resolution under a slanted cap
+
+- Case: PF6397's rods, one ending in a slanted cap between the other's ends, overlapping by exactly 1e-5. A lens as deep as the resolution is
+  a crossing (PF6232), and the rods under a level cap were built so. Under a slanted cap, of 432 operations (caps 0 to 85 degrees, three
+  headings, seams on the touch and a radian off, both orders): 136 right before, 432 now. Before: 186 errors, 94 with the lens left
+  out, 16 with neither body's volume or number of solids.
+- Cause: `own_crossing` decides up front which walls cross in two lines, and everything near such a pair is read by that answer. It took a
+  wall's ends only as circles square to its axis. A wall ending at a slanted plane was never decided, so its rim and the seams in the
+  lens, all within the reach of the other wall, were read as touches beside two walls that cross.
+- Built: a wall's end is a plane (`End`), and the heights two walls share are read at each of their two lines. The end's height over a line is
+  enclosed from the stored point and normal, so the shared height is a proved lower bound however steep the cap. Between the lines
+  it is no less (the least of two planes less the greatest of two), and off the plane through them no less by more than the two slants times
+  the walls' own distance from that plane (`bulge`): half the thickness across a lens, many times it across a crescent, one wall nearly inside
+  the other (radii 10 and 9, 3e-5 thick: 3e-4). A pair not proved to share a height is not decided, and a line's end is read against
+  each plane that ends a wall by that plane's own slant (`beside`). `on_rim`, `at_line` and `whole_ends` take ellipses.
+- One allowance for "under the resolution". `Parallel::of` (scx-ssi) read a lens as a touch where it was thinner than the resolution by a few units in
+  the last place of the axes' distance; the later readings of the same pair allow the rounding of copies at the bodies' coordinates. Between
+  the two the walls were a touch and their rims a crossing. Rods a metre from the origin sunk by 1e-5 as written fall in that band, a few 1e-13
+  wide, level caps too. The touch now asks for the rounding of copies as well, as a node's lens does (`section`), up to half the
+  resolution: walls that touch, or a lens thinner than half of it, are one tangent line however far out they stand (at 2^35 along their
+  axes the rounding alone passes the resolution). Two crossings are given only of a lens deeper than it is read to, else no closed form.
+  The end of a lens that stands is not collapsed: it alone, between the two walls that cross, is read at the lens's thickness and not at the zone
+  (`build/lens.rs`, `Reaches::least`).
+- `beside_fold`: whether an edge runs under the zone beside another was asked by measuring their gap to a 64th of the zone. It is asked as the
+  question it is (`Aim::Decide`). One common part under an 85 degree cap took over 800 s on the first half of this change without it.
+- Not taken, read as before: a slanted end where either wall starts a chamfer or a round; two ends, one of them slanted, that come within the reach
+  of each other over the lens and are not one plane (two caps leaning apart from the line the rods touch along: which of them ends the lens
+  changes inside it; decided, 60 right bodies of 360 were lost); a wall that leans to the other (`Leaning`); a wall held as a net.
+- Tests: `slanted_cap_lens.rs`: `a_slanted_cap_at_the_resolution_keeps_the_lens`, `rods_sunk_by_the_resolution_far_from_the_origin_keep_the_lens`,
+  `a_hair_under_the_resolution_every_operation_gives_one_answer`; scx-ssi `cylinders_that_touch_are_one_line_however_far_along_their_axes`;
+  `own_crossing`: `a_crescent_whose_two_ends_cross_is_not_decided`, `a_line_is_read_against_each_end_by_that_end_s_own_slant`.
+- The pin leaves the lens out at 1e-5 (docs/12, `parallel-cylinders-zone-overlap-two-lumps`): 0 of the 432 right. No pin function was ported.
+- Sampled: none. Retries: none.
