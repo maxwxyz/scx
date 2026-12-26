@@ -122,7 +122,7 @@ fn consistent(ex: &Exchange, nets: &Nets) {
         given.extend(own);
     }
     assert_eq!(given.len(), nets.records.len());
-    for (record, lists) in &nets.listed {
+    for (record, lists) in &nets.named {
         assert!(given.contains(record));
         assert!(lists.iter().all(|l| nets.anchors.contains_key(l)));
     }
@@ -192,7 +192,7 @@ fn a_requirement_on_a_face_is_one_net() {
         part(PartRecord::Representation)
     );
     assert_eq!(net.edition, Some(Ap242Edition::First));
-    assert!(net.missing.is_empty() && nets.listed.is_empty());
+    assert!(net.missing.is_empty() && nets.named.is_empty());
     let said = nets.to_string();
     assert!(
         said.contains("1 net(s)") && said.contains("neither interpreted"),
@@ -411,7 +411,7 @@ fn a_list_that_names_a_net_is_told() {
     assert_eq!(net.root, 900_008);
     assert_eq!(net.what, ["curves"]);
     assert_eq!(
-        nets.listed.into_iter().collect::<Vec<_>>(),
+        nets.named.into_iter().collect::<Vec<_>>(),
         [(900_001, vec![900_005]), (900_004, vec![900_006])]
     );
     assert_eq!(nets.anchors[&900_005], Anchor::List);
@@ -431,7 +431,7 @@ fn a_list_that_names_a_net_is_told() {
         nets.nets[0].records,
         (900_001..=900_004).collect::<Vec<_>>()
     );
-    assert_eq!(nets.listed[&900_001], [rep, 900_005]);
+    assert_eq!(nets.named[&900_001], [rep, 900_005]);
     let record = PartRecord::Representation;
     assert!(matches!(nets.anchors[&rep], Anchor::Part { record: r, .. } if r == record));
 }

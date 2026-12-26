@@ -8,7 +8,8 @@
 //! [`ABOUT`] has the kinds whose one attribute, or two, says so: the `items` of an assignment, the
 //! `definition` of a property or of a usage of an item, what has the name, the role or the style,
 //! and the first (`relating`) end of a relationship, with the attributes in the order of the
-//! schema. A kind that is not here is a record like any other: it brings what it refers to and
+//! schema. The association of a drawn callout with the tolerance or the aspect it shows is of the
+//! callout: else what is on that aspect would bring the whole drawing. A kind that is not here is a record like any other: it brings what it refers to and
 //! nothing brings it, so it is a net of its own where it holds an unused record.
 
 use std::collections::HashMap;
@@ -160,8 +161,11 @@ const ABOUT: &[Place] = &[
             "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT_RELATIONSHIP",
             "ASSEMBLY_SHAPE_CONSTRAINT_ITEM_RELATIONSHIP",
             "ASSEMBLY_SHAPE_JOINT_ITEM_RELATIONSHIP",
+            "CHAIN_BASED_GEOMETRIC_ITEM_SPECIFIC_USAGE",
+            "CHAIN_BASED_ITEM_IDENTIFIED_REPRESENTATION_USAGE",
             "CHANGE_COMPOSITION_RELATIONSHIP",
             "CHARACTERISTIC_DATA_COLUMN_HEADER_LINK",
+            "CHARACTERIZED_CHAIN_BASED_ITEM_WITHIN_REPRESENTATION",
             "COMPONENT_FEATURE_RELATIONSHIP",
             "CONFIGURATION_ITEM_HIERARCHICAL_RELATIONSHIP",
             "CONNECTIVITY_DEFINITION_ITEM_RELATIONSHIP",
@@ -170,6 +174,7 @@ const ABOUT: &[Place] = &[
             "CONTACT_FEATURE_FIT_RELATIONSHIP",
             "CONTEXT_DEPENDENT_ACTION_RELATIONSHIP",
             "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM",
+            "DEFAULT_MODEL_GEOMETRIC_VIEW",
             "DEFINITIONAL_REPRESENTATION_RELATIONSHIP",
             "DIMENSION_CALLOUT_COMPONENT_RELATIONSHIP",
             "DIMENSION_CALLOUT_RELATIONSHIP",
@@ -183,6 +188,7 @@ const ABOUT: &[Place] = &[
             "FEATURE_COMPONENT_RELATIONSHIP",
             "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP",
             "FLAT_PATTERN_PLY_REPRESENTATION_RELATIONSHIP",
+            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
             "GLOBAL_ASSIGNMENT",
             "HIDDEN_ELEMENT_OVER_RIDING_STYLED_ITEM",
             "IMPLICIT_EXPLICIT_POSITIONED_SKETCH_RELATIONSHIP",
@@ -192,9 +198,11 @@ const ABOUT: &[Place] = &[
             "MAKE_FROM_FEATURE_RELATIONSHIP",
             "MATERIAL_PROPERTY",
             "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP",
+            "MODEL_GEOMETRIC_VIEW",
             "NEAR_POINT_RELATIONSHIP",
             "OVER_RIDING_STYLED_ITEM",
             "PARTIAL_DOCUMENT_WITH_STRUCTURED_TEXT_REPRESENTATION_ASSIGNMENT",
+            "PRODUCT_DEFINITION_SHAPE",
             "PRODUCT_GROUP_RELATIONSHIP",
             "RIGHT_TO_USAGE_ASSOCIATION",
             "SHAPE_ASPECT_ASSOCIATIVITY",
@@ -205,6 +213,7 @@ const ABOUT: &[Place] = &[
             "SHAPE_FEATURE_DEFINITION_RELATIONSHIP",
             "SHAPE_FEATURE_FIT_RELATIONSHIP",
             "SHAPE_REPRESENTATION_RELATIONSHIP",
+            "SINGLE_PROPERTY_IS_DEFINITION",
             "STATE_DEFINITION_TO_STATE_ASSIGNMENT_RELATIONSHIP",
             "TESSELLATED_CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
             "USAGE_ASSOCIATION",
@@ -233,6 +242,7 @@ const ABOUT: &[Place] = &[
             "CC_DESIGN_DATE_AND_TIME_ASSIGNMENT",
             "CC_DESIGN_PERSON_AND_ORGANIZATION_ASSIGNMENT",
             "CC_DESIGN_SPECIFICATION_REFERENCE",
+            "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION",
             "CLASS_USAGE_EFFECTIVITY_CONTEXT_ASSIGNMENT",
             "CONFIGURED_EFFECTIVITY_CONTEXT_ASSIGNMENT",
             "IDRM_CLASSIFICATION_ASSIGNMENT",
@@ -275,10 +285,13 @@ const ABOUT: &[Place] = &[
             "GEOMETRIC_TOLERANCE_RELATIONSHIP",
             "GROUP_RELATIONSHIP",
             "IDENTIFICATION_ASSIGNMENT_RELATIONSHIP",
+            "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+            "MEASURE_QUALIFICATION",
             "ORGANIZATIONAL_PROJECT_RELATIONSHIP",
             "ORGANIZATION_RELATIONSHIP",
             "PROCESS_PRODUCT_ASSOCIATION",
             "PROCESS_PROPERTY_ASSOCIATION",
+            "PRODUCT_CATEGORY_RELATIONSHIP",
             "PRODUCT_CONCEPT_FEATURE_ASSOCIATION",
             "PRODUCT_CONCEPT_RELATIONSHIP",
             "PRODUCT_DEFINITION_OCCURRENCE_RELATIONSHIP",
@@ -293,23 +306,6 @@ const ABOUT: &[Place] = &[
             "STATE_TYPE_RELATIONSHIP",
             "TIME_INTERVAL_RELATIONSHIP",
         ],
-    },
-    Place {
-        all: &[2, 4],
-        own: &[],
-        kinds: &[
-            "CHAIN_BASED_GEOMETRIC_ITEM_SPECIFIC_USAGE",
-            "CHAIN_BASED_ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-            "DRAUGHTING_MODEL_ITEM_ASSOCIATION",
-            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-            "MECHANICAL_DESIGN_REQUIREMENT_ITEM_ASSOCIATION",
-            "PMI_REQUIREMENT_ITEM_ASSOCIATION",
-        ],
-    },
-    Place {
-        all: &[2, 4],
-        own: &[2, 4],
-        kinds: &["ITEM_IDENTIFIED_REPRESENTATION_USAGE"],
     },
     Place {
         all: &[3],
@@ -372,12 +368,23 @@ const ABOUT: &[Place] = &[
         ],
     },
     Place {
+        all: &[4],
+        own: &[],
+        kinds: &[
+            "DRAUGHTING_MODEL_ITEM_ASSOCIATION",
+            "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_EXTERNAL_IMAGE_PLACEMENT",
+            "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER",
+        ],
+    },
+    Place {
         all: &[5],
         own: &[0],
         kinds: &[
             "APPLIED_LOCATION_ASSIGNMENT",
             "APPLIED_LOCATION_REPRESENTATION_ASSIGNMENT",
             "APPLIED_ORGANIZATION_TYPE_ASSIGNMENT",
+            "MECHANICAL_DESIGN_REQUIREMENT_ITEM_ASSOCIATION",
+            "PMI_REQUIREMENT_ITEM_ASSOCIATION",
         ],
     },
     Place {
