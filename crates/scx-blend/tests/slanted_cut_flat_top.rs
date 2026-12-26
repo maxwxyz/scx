@@ -396,6 +396,30 @@ fn the_ring_with_its_seam_beside_a_crossing() {
     }
 }
 
+/// Row `PF7444`: the rails of these chamfers, whose distance is kept at every station (row
+/// `PF1992`), stand within the bound each of their spans states, in both modes.
+#[test]
+fn the_rails_stand_within_the_bound_they_state() {
+    for (post, h, d) in [
+        (Post::Cone, 25.0, 4.5),
+        (Post::Cylinder, 40.0, 4.0),
+        (Post::Steep, 23.0, 0.5),
+    ] {
+        let s = slanted(post, h, 0.3, 0.0);
+        let (size, section) = flat(d);
+        let ask = [BlendAsk {
+            edges: s.rim(),
+            size,
+            section,
+        }];
+        for proofs in MODES {
+            let (read, past) = crate::roll_on::held_spans_past_their_bound(&s.body, &ask, proofs);
+            assert!(read > 0, "h {h} {d} {proofs:?}");
+            assert!(past.is_empty(), "h {h} {d} {proofs:?}: {past:?}");
+        }
+    }
+}
+
 /// The ring is one closed edge whatever the wall's seam is near: the crease's old ends parted the
 /// rim, and with the seam just past one of them (181, 350 degrees) a link shorter than the rail's
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.

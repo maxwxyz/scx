@@ -169292,3 +169292,48 @@ what is read are in the module's docs; the cases in `crates/scx-blend/tests/low_
 - **The options.** Both turns read `EdgeOverflow` as a request of two edges does: under `KeepEdges` too the top's round rolls
   past a tread narrower than it. Each round asked alone keeps the tread's far edge under `KeepEdges`, as before.
 - **Refused by name:** #38561 with the hole's mouth within 0.08 of the line where the rounds meet, or through the riser.
+## PF6732 and PF7444 as built (12-25): the bound a held chamfer's rails state
+
+A chamfer held along its faces' sections (ruling D59) is traced sampled in both modes and owes `ChamferAlong`; that, the
+refusals of `rail_span`, `rail_sweep` and `rail_cells` for it, the sampled readings beside them and the debts on its joints
+landed with PF1992. Read at 63 points of every span, rails on PF1992's own shapes stood past what their spans state for
+the first two causes below, cured here; one reading is open ("Not settled").
+
+- **The stations' own rounding.** A span's bound was twice the miss read at three stations, as if those were exact. Toward
+  an end where the faces turn tangent they are not: the taper's last equation turns with the feet by the faces' angle
+  alone, so a rounding in it moves them by that over the angle. On two crossed pipes, chamfered 0.5 to 2, the last spans
+  are 1e-7 long, fit to 1e-11, and stood up to 5.7e-10 off. Derivation (`station::held_reading`): with each foot's point
+  off by `q_k`, 8 ulps of the largest number it is summed from, the system's rows are off by `r` and its root by
+  `|J^-1| r`, `J` the Jacobian Newton steps by, to first order. The span adds twice the larger of its two knots' readings
+  to its deviation. The 8 ulps and the first order are why it is a reading, not an enclosure.
+- **The corner where a chamfer starts to narrow.** The rails turn there. A knot nearer to it than a difference's step reads
+  a slope mixed of both sides, and the span's miss is then largest at the corner, which the three stations may all lie to
+  one side of (a joint of two leaning pipes: 8.3e-7 off, 6.9e-7 stated). A span whose knots solve
+  different systems is measured at the corner too, found by halving (`Blend::turn_between`).
+- **What a march asks.** A shorter step does not make the rounding less, so a march judges the rest alone
+  (`RailSpan::fit`); judged by the whole it halved its steps for nothing and moved a crease.
+- `section_arc` takes a leg's chord for its length only where its two ends are one evaluated point (`one_point`): no further
+  apart in the section's plane than twice what the foot's evaluation may be off by there, read from the surface's formula
+  in intervals. A number with no weight there, or lying across the section, adds nothing. Every other leg is measured,
+  however short. It read the ends' own size, so a foot on the seam of a cylinder whose axis lies far off had no length.
+  On a net 6e6 mm from the origin, ends 4 ulps apart along the normal are two points and have no length; no solve is known
+  to leave them so. A large height no longer ends the walk's Newton before its angle has settled (`Graph::settled`).
+- `scx-ssi`: a square whose rim edge may carry a curve was refused (`AlongRim`) though that edge was proved off the other
+  face. It is split now, to the floor and on the ordinary budget; an edge not proved off is refused as before.
+- Not settled (PF9016): on a thin pipe leaning 150 degrees on another, chamfered 0.1 by 0.05, two of the runs traced have
+  21135 and 25110 spans, and the dense read finds 3772 rail pieces of them past their stated figure, every one by the
+  chamfer's full width (0.1 and 0.05). There a station solved from the rail's own feet lands on the full width (0.15)
+  beside the tangent end, where the rail is 1e-5 to 4e-5 wide. Read again (12-25), at each of the 6485 points where that
+  happens: stations continued from the knot on the left and from the one on the right, each seeded by the last, come back
+  to the rail within its stated bound (at most 6.9e-7 off) and to each other within 7.6e-10, there or within a hundredth of a
+  reading's step of it. The rail's own width, read with no solve, changes by at most 6.6e-4 between two readings and
+  never jumps. So the rail follows one root, the one its knots are on; the solve started on it does not always stay. Why
+  the march takes so many spans, and why Newton leaves the root it starts at, is not known.
+- Not proved: the bound is read at stations. A turn of the feet between two of them that is no change of system is not
+  seen. An enclosure of a section's length over a box is PF6740.
+- Tests: `a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end`,
+  `a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle`, `the_rails_stand_within_the_bound_they_state`,
+  `a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds`,
+  `a_sections_length_does_not_read_the_knots_across_it`, `a_quarter_circle_is_as_long_wherever_its_axis_starts`,
+  `a_section_has_one_length_from_either_end_beside_a_far_control`, `a_rim_off_the_other_face_does_not_refuse_the_pair`.
+- sampled: `ChamferAlong`, pending, as before. retries: none. No pin function was ported (the pin has no such law).

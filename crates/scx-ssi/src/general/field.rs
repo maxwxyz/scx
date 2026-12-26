@@ -1155,6 +1155,16 @@ impl Rules for FieldRules<'_> {
         Ok(self.crossing(bbox, budget, stop)?.is_some())
     }
 
+    /// The edge is off the field side's face ([`FieldRules::zone_apart`]).
+    fn edge_apart(
+        &self,
+        edge: &Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halt<SsiError>> {
+        self.zone_apart(*edge, budget, stop).map_err(Halt::Rule)
+    }
+
     /// The field over the square's own net about its middle ([`Implicit::field_about`]):
     /// the same surfaces' field, its rounding of the square's size. The net is the
     /// surface's over the square, within its own `delta` of it, as a piece's is; its exact
