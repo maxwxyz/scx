@@ -4990,8 +4990,8 @@ pub(crate) fn blend_asked(
     }) {
         return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
     }
-    // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
-    // before anything reads it (row `PF1211`)
+    // a NURBS edge with no speed at an end is the curve it runs along, by an even parameter,
+    // before anything reads it (rows `PF1211`, `PF9133`)
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
     let body = straight.as_ref().unwrap_or(body);
     // a closed cavity in reach of the blend, filled for it and cut again (row `PF7217`, the

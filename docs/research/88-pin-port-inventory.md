@@ -168304,3 +168304,44 @@ The new pin was run on every body of the first part: right on all of them but tw
   stands does not enter. The edge itself is proved that close to both quadrics all along (`curve_surface_gap`), so one reading holds at every station. Else each foot is solved station by station on the net (`ChamferAlong`), as it is beside an offset of a net or a surface of revolution, whose normals at the foot are not bounded.
 - The claim the plan reads holds within the body's tolerance, which bounds no bend: a net 1e-7 off a cylinder of r 10 bent 0.09986 for 0.1 at the edge, and a chamfer of 1 stood at 0.999923711 and 0.999879354 with nothing said (row PF9166).
 - A distance and angle beside such a net is refused `AngleNotHeld` (0.999958 built for 1).
+## PF9133 and PF9134 as built (2026-12-25): an edge with no speed at an end
+
+An edge written `C(t) = arc(t^2)` (its first two control points equal) has no first derivative at that end, and a blend's spine is not run on past
+such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written that way, showed two faults of one cause.
+
+- **PF9133, what was wrong.** The rail stopped at the vertex, so whether it reached the end face square to it there was the sign of a rounding:
+  the round built, or was refused (`RunOut`), by an end moved 1e-15. Constant chamfers stalled at the end.
+- **Now** (`still_line.rs`). Such an edge is written, before anything reads it, as the curve it runs along: a straight one as its line (PF1211, as
+  before), one along a circle as its arc (`Curve::runs_along_arc`, the bound of `as_arc_within` for any degree), and any other
+  `C = Q(u^2)` as `Q` (`NurbsCurve::run_by_square`). Beside a net it is `Q`, else the arc in its NURBS form: the exact pcurve of a circle on a net is
+  refused.
+- **How near.** Only an edge with no speed at the end, and only where the whole distance is at most the scaled zero of the edge's own extent (1e-12 of 1 mm and it, the
+  pin's measure of two equal curves) and the document's accuracy. For `Q` the cut to the edge's interval, the odd powers, every halving and the
+  roundings count in it, in intervals about the edge's own first point; for an arc, the two point sets, their ends and the NURBS form's distance.
+  Where the edge lies does not count: a quartic `(12 t^2, 0.01 t^3)` at a height of 2^35 is no more a square than at 0. An edge so far out that its
+  points' roundings are larger than the bound is blended by its own parameter. That an edge does not turn back on itself within one piece of the arc is not
+  asked.
+- **A law** along a still arc runs by the length of the arc it is written as, as on the plain arc, and is no longer warned of (`LawUnmapped::NoSpeed`): a round of 1 to 2 leaves
+  777.814957, where it left 776.202977. An edge that is none of the three still has the warning.
+- **The pin** (d917cbe37f) builds the plain arc's body on all these edges to radius 6, at end faces square, leaning in and out, planes and nets,
+  ends moved by 0, 1e-15 and 1e-9, but for rounds of 6 at faces leaning in with an end off by 1e-9; it refuses 8 where the faces lean out. It was not asked for a law, nor for nets as the top face.
+- **PF9134, what was wrong.** Beside end faces that lean out, `corner::missed_side` read the rail that stops at the vertex as one that misses its side edge
+  (PF4311) and capped the round with a plane through the vertex. The part of the round past that plane was left standing as a fin: 0.16 to 1 %
+  too little taken, under Sample or a net sometimes with no finding.
+- **Now** a rail along a spine with no speed at the vertex is not read as missing its side edge. The edges PF9133 writes evenly run on and are cut by the end face; the
+  others are refused by name.
+- **Table.** End faces leaning 3, 10, 20 and 30 degrees in and out, planes and nets of degree 1, 2 and 3; rounds and chamfers of 0.1 to 9.9, still at
+  either end, both modes, Full check: 7,404 cells give the plain arc's body to its volume with nothing found, 1,044 are refused where the plain arc is.
+  Before, 6,032 of the first were refused, 80 were wrong and 1,292 were left undecided or with a finding. Square and 13 degree ends, laws and nets as the top face: a second table, the same but for the open cases.
+- **A round that ends a hair past a quarter turn** (a radius over half the rim's, so a spindle torus's band, whose net is its section revolved). With an end
+  1e-12 off, the run ends 1e-13 rad past the quarter, a little over the 64 ulps that `Arcs::bezier` takes for one, and the net had a last span 1e-12 mm
+  long. It lies on the face, between the arc's end and the end face, and its points are the torus's, but its tangent is the rounding of its rows: the Full
+  check read a crease (`SurfaceFlaw`). Now the arc before it runs on to the end where that stays the circle to a rounding of the angle
+  (`Arcs::bezier_past`, the rule face boxes have had since PF8396). A saved net is built again to be read, by today's rule or,
+  where that does not give it, by the arcs and the bound it was written with (`revolve::Writer`), so it reads at the tolerance it was kept to.
+- **Open.** An edge with no speed at an end that is no line, arc or square of a parameter, its end face leaning out, is refused: its spine would have to be
+  run on past the end. So, mostly, is an arc run by another pace than the square where it is 1e-9
+  longer than a top net it bounds; with its end on the net it is built.
+- Tests: `zero_speed_spine` (volumes against an integral taken outside the kernel, and against the same body on planes), scx-curve
+  `an_arc_run_by_a_square_runs_along_the_arc`, scx-nurbs `squared`.
+- pin-shape: none. sampled: none new. retries: none. splits: none.

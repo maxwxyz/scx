@@ -27,12 +27,14 @@ use super::super::spine::{Piece, Spine};
 use super::super::{
     Blend, Fullness, KnotLine, Law, LawRound, Measure, Section, Side, Size, SmoothOrder, Support,
 };
+
 use super::{
     BlendNet, Folding, Hom, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
     SpanProof, Undecided,
     bend::{REACH, Turn},
     forward::{End, keep_forward, regular},
     meet_at_end, meet_within,
+    revolve::Writer,
 };
 use crate::sweep_along::SMOOTH_ANGLE;
 use crate::{Cylinder, Plane, Surface};
@@ -3260,6 +3262,58 @@ fn a_spindle_rounds_revolution_net_is_exact() {
             assert!(p.z <= 10.0 + 1e-12 && rho <= 10.0 + 1e-12, "{p:?}");
         }
     }
+}
+
+/// Row PF9133: a round that ends `1e-13` past a quarter, at either end, is one span (its last one
+/// was `1e-12` mm long, its tangent a rounding of its rows), on the torus to its bound with no
+/// flaw, and leaves its ends along the circle; one that ends past it by a real part keeps its
+/// span. A net written with the short span reads back as it was.
+#[test]
+fn a_revolved_round_a_hair_past_a_quarter_has_no_short_span() {
+    use core::f64::consts::FRAC_PI_2;
+    let b = post_rim();
+    let hair = 1e-13;
+    for (lo, hi, at) in [(-hair, FRAC_PI_2, 0.0), (0.0, FRAC_PI_2 + hair, FRAC_PI_2)] {
+        let n = b.to_nurbs_revolved(run(lo, hi), 1e-9).unwrap().unwrap();
+        assert_eq!(n.spans().len(), 1);
+        assert_eq!(crate::nurbs_health(n.net()).flaws, []);
+        let bound = n.bound().unwrap();
+        for (k, j) in (0..=16).flat_map(|k| (0..=8).map(move |j| (k, j))) {
+            let t = lo + (hi - lo) * f64::from(k) / 16.0;
+            let p = led_point(&n, t, f64::from(j) / 8.0);
+            let (c, s) = (fmath::cos(t), fmath::sin(t));
+            let rho = p.x * c + p.y * s;
+            let off = (p.y * c - p.x * s).abs();
+            let gap = (Vec2::new(rho - 4.0, p.z - 4.0).length() - 6.0).abs();
+            assert!(off <= 1e-13 && gap <= bound + 1e-13, "{off} {gap} at {p:?}");
+        }
+        // the unit tangents either side of the quarter
+        let turn = |n: &BlendNet| {
+            let side = |a| {
+                let u = n.leader().u(at);
+                let jet = n.net().jet::<1>([u, 0.0], [a, Approach::Above]).unwrap();
+                Vec3::from(jet.get(1, 0).unwrap())
+            };
+            let (x, y) = (side(Approach::Below), side(Approach::Above));
+            x.cross(y).length() / (x.length() * y.length())
+        };
+        let split = b
+            .revolved_by(run(lo, hi), 1e-9, Writer::SpanPastQuarter)
+            .unwrap()
+            .unwrap();
+        assert_eq!(split.spans().len(), 2);
+        assert!(
+            turn(&n) <= 1e-12 && turn(&split) > 1e-6,
+            "{} {}",
+            turn(&n),
+            turn(&split)
+        );
+        for n in [n, split] {
+            assert_eq!(stored(&n).unwrap().net(), n.net());
+        }
+    }
+    let far = b.to_nurbs_revolved(run(-1e-6, FRAC_PI_2), 1e-9);
+    assert_eq!(far.unwrap().unwrap().spans().len(), 2);
 }
 
 /// The revolution net is the class's alone: a round along a line or a bent spine between two
