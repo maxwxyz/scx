@@ -1912,3 +1912,84 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
     }
     wrong.done();
 }
+
+/// A quarter-round reaches the side exactly. Its annular volume is the
+/// revolution of a square less a quarter disc about the post axis (#644).
+#[test]
+fn the_rounded_foot_or_bore_meshes_at_the_plates_side() {
+    use scx_num::budget::Budget;
+    use scx_tess::{TessSpec, tessellate};
+    let check = |r: f64, hole: bool, degrees: f64, scale: f64, clearance: f64| {
+        let (s, c) = match degrees {
+            90. => (1., 0.),
+            180. => (0., -1.),
+            _ => fmath::sin_cos(degrees.to_radians()),
+        };
+        let plate = block(
+            [
+                -(5. + r + clearance) * scale,
+                -10. * scale,
+                if hole { 0. } else { -10. * scale },
+            ],
+            [20. * scale, 20. * scale, 10. * scale],
+        );
+        let base = frame(
+            [0., 0., if hole { -scale } else { 0. }],
+            [0., 0., 1.],
+            [c, s, 0.],
+        );
+        let post = with_cx(|cx| {
+            scx_make::cylinder(
+                &base,
+                mm(5. * scale),
+                mm(if hole { 12. * scale } else { 8. * scale }),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        let b = if hole {
+            cut(&plate, &post)
+        } else {
+            union(&plate, &post)
+        };
+        let edge = edge_at(&b, [0., 5. * scale, if hole { 10. * scale } else { 0. }]);
+        let ring = 2. * PI * r * r * (5. * (1. - FRAC_PI_4) + r * (5. / 6. - FRAC_PI_4));
+        let want = (if hole {
+            4000. - 250. * PI - ring
+        } else {
+            4000. + 200. * PI + ring
+        }) * scale
+            * scale
+            * scale;
+        for proofs in MODES {
+            let what = format!(
+                "r {r}, hole {hole}, seam {degrees}, scale {scale}, clearance {clearance}, {proofs:?}"
+            );
+            let part =
+                round(&b, &[edge], r * scale, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+            sound(&what, &part);
+            assert!((vol(&part) - want).abs() < want * 1e-9, "{what}");
+            let surface = area(&part);
+            for chord in [0.5 * scale, 0.05 * scale, 0.001 * scale] {
+                let spec = TessSpec::new(mm(chord), part.resolution()).unwrap();
+                let mesh = tessellate(&part, &spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap_or_else(|e| panic!("{what}, chord {chord}: {e:?}"));
+                let skin = mesh.faceted();
+                assert!(skin.is_closed(), "{what}, chord {chord}");
+                let got = skin.volume_mm3();
+                assert!(
+                    got > 0. && (got - want).abs() <= chord * surface,
+                    "{what}, chord {chord}: {got} vs {want}"
+                );
+            }
+        }
+    };
+    for seam in [0., 37., 90., 179., 179.999, 179.99999, 180., 180.001] {
+        check(1., false, seam, 1., 0.);
+        check(2., false, seam, 1., 0.);
+        check(1., true, seam, 1., 0.);
+    }
+    check(1., false, 180., 10., 0.);
+    check(1., false, 180., 1., 1e-4);
+}

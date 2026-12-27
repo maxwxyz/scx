@@ -26,6 +26,9 @@
 //!   part of its loop inside out by more than the chord is not put in, so edges that cross at
 //!   an angle stay refused. A curved face has no pinch: its node, off the surface, would have
 //!   the faces on that edge meet otherwise than along it.
+//! - **A circular rim tangent to a line.** The seam vertex of a closed rim on another
+//!   loop can be strictly inside a straight side. Insert it in the shared polyline,
+//!   charging the distance to the line as for a spike.
 //! - **A touch at a node.** On a planar face, a sample of one curve (not a vertex) lies within
 //!   the zone, in space, of a node of another: one point of the body, as where two loops touch
 //!   at one's seam vertex and the other is sampled there too. Two points a rounding apart, their
@@ -424,9 +427,10 @@ fn faults(
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
             continue;
         };
-        if reach.chord.is_some() {
+        if let Some(chord) = reach.chord {
             for (x, y) in [(a, b), (b, a)] {
                 cuts.extend(same_node(x, y, wire, vertices, zone));
+                cuts.extend(rim_on_line(x, y, wire, vertices, zone, chord));
             }
         }
         // A run along each other first: rounding may have its two sides cross.
@@ -530,6 +534,36 @@ fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Leng
         }
     }
     out
+}
+
+/// A straight edge meets the seam of a closed circular rim on a different
+/// loop of a plane (#644). The line may approach the seam from either side.
+/// A secant entering the disc by more than the zone is not a tangency.
+fn rim_on_line(
+    on: &Side<'_>,
+    rim: &Side<'_>,
+    wire: &Mesh,
+    vertices: usize,
+    zone: Length,
+    chord: f64,
+) -> Option<Cut> {
+    let (Curve::Line(line), Curve::Circle(circle)) = (on.curve, rim.curve) else {
+        return None;
+    };
+    if on.ring == rim.ring || rim.segment != 0 {
+        return None;
+    }
+    let v = rim.ends[0];
+    if v as usize >= vertices || wire.edges.get(rim.line)?.points.last() != Some(&v) {
+        return None;
+    }
+    let centre = circle.frame().origin();
+    let distance = (line.point(line.closest(centre).at) - centre).length();
+    if (distance - circle.radius().mm()).abs() > zone.mm() {
+        return None;
+    }
+    let cut = vertex_on(on, v, wire, zone)?;
+    (cut.vertex?.1 <= chord).then_some(cut)
 }
 
 /// The cut making the sample `y` ends at (not a vertex) the node of `x`, another polyline,
