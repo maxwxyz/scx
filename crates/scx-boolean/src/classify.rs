@@ -2107,18 +2107,15 @@ fn strips(
                 // Read at the faces' own, a dip past the zone under a rim recorded wider was
                 // no strip, and went with no record (PF6749).
                 let mut reach = ops.coincidence(sa.accuracy(), sb.accuracy());
-                let mut one_sided = false;
+                let mut planes = None;
                 let gap = match read {
                     Read::Wall(walk, piece, to) => m
                         .draft
                         .face(piece)
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => {
-                        let Some(pair) = flat_gap(&m.draft, piece, own, to) else {
-                            continue;
-                        };
-                        one_sided = !pair.crosses;
-                        Some((pair.gap, pair.with))
+                        planes = flat_gap(&m.draft, piece, own, to);
+                        planes.as_ref().map(|p| (p.gap, p.with))
                     }
                     Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
                     Read::Bent(s, piece, to) => m.draft.face(piece).and_then(|f| {
@@ -2155,9 +2152,15 @@ fn strips(
                     // If the planes exchange sides *inside* the strip, no
                     // single witness can classify either whole piece (#640).
                     // The shared outline and gap prove one place instead.
-                    if same && one_sided {
-                        apart.insert(([pa, pb], i));
-                        continue;
+                    if let Some(pair) = planes.filter(|_| same) {
+                        let Some(bound) = pair.crossing.filter(|&d| d <= reach) else {
+                            apart.insert(([pa, pb], i));
+                            continue;
+                        };
+                        // Only this same-side crossing uses the projected
+                        // gap. A facing pair keeps its original depth proof
+                        // at the resolution limit, including imported edges.
+                        gaps.insert([pa, pb], gap.max(bound));
                     }
                     out.insert((pa, pb, same));
                     bounding.insert(i);
@@ -2411,7 +2414,7 @@ fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, b
 struct FlatGap {
     gap: f64,
     with: bool,
-    crosses: bool,
+    crossing: Option<f64>,
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`.
@@ -2458,11 +2461,10 @@ fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<Fla
         negative |= u < -err && v < -err;
         projected = projected.max(u.abs().max(v.abs()) + err);
     }
-    let crosses = positive && negative;
     Some(FlatGap {
-        gap: if crosses { gap.max(projected) } else { gap },
+        gap,
         with: c > 0.0,
-        crosses,
+        crossing: (positive && negative).then_some(projected),
     })
 }
 
