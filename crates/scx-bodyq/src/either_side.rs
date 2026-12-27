@@ -24,6 +24,12 @@
 //!
 //! What is not proved is not told.
 //!
+//! **How far out.** The heights and the distances are read from the coordinates, and far from the
+//! origin those are rounded by more than they are asked to: a distance is then never told as finely,
+//! however often its edge is halved. `4_194_304` mm out it was told to 2.7e-6 mm and asked to 1.6e-7.
+//! Such faces are not read at all ([`TOLD`]), and all that is read of two has a limit of its own
+//! ([`MOST_WORK`]).
+//!
 //! **How near.** The edges of both rims must lie on the plane within the reach asked for, and the
 //! distance above must be within it too. Two rims each as far off as the reach leave no room for a
 //! climb under 1. There a climb of [`SQUARE`] is enough, and the distance is told as it is, up to
@@ -61,6 +67,14 @@ const IMAGE: f64 = 1.0 / 16.0;
 /// distance asked for.
 const FINE: f64 = 1.0 / 64.0;
 
+/// How finely the distance of a pcurve from its edge can be told at all: this many roundings of the
+/// largest coordinate. The search stood still at 2,900 to 3,000 of them, 1e6 and 4e6 mm out.
+const TOLD: f64 = 4096.0;
+
+/// The most work on one pair of faces, in the units of [`Budget`]: past it nothing is proved. The walls
+/// of a sweep at a corner took 324 to 597.
+const MOST_WORK: u64 = 10_000;
+
 /// Rounding of a height read from coordinates of size one: a few products and sums of doubles.
 const ROUND: f64 = 64.0 * f64::EPSILON;
 
@@ -77,11 +91,12 @@ type Level = (Point3, UnitVec3);
 ///
 /// perf: for each plane tried a few points of each rim, and for the one they lie either side of, the
 /// heights and the distance from its pcurve of each edge of the two and up to [`MOST_CELLS`] cells
-/// of each face, one unit a cell and an edge.
+/// of each face, one unit a cell and an edge; [`MOST_WORK`] units in all.
 ///
 /// # Errors
 ///
-/// [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`].
+/// [`BodyqError::Exhausted`] where `budget` has less left than is needed, and
+/// [`BodyqError::Cancelled`].
 pub fn meet_at_rims_on_a_plane(
     a: Face<'_>,
     b: Face<'_>,
@@ -96,6 +111,33 @@ pub fn meet_at_rims_on_a_plane(
         )
     };
     if !(read(a) && read(b) && reach.is_finite() && reach > 0.0) {
+        return Ok(None);
+    }
+    let left = budget.remaining();
+    let mut own = Budget::new(left.min(MOST_WORK));
+    let near = on_either_side(a, b, reach, &mut own, stop);
+    budget.record(own.used());
+    match near {
+        // the limit here, and not the caller's
+        Err(BodyqError::Exhausted { .. }) if left > MOST_WORK => Ok(None),
+        Err(BodyqError::Exhausted { .. }) => Err(BodyqError::Exhausted {
+            limit: budget.limit(),
+        }),
+        near => near,
+    }
+}
+
+/// [`meet_at_rims_on_a_plane`] for faces that are read, on a budget of its own.
+fn on_either_side(
+    a: Face<'_>,
+    b: Face<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    // no finer than the coordinates tell it
+    let told = |f: Face<'_>| farthest(f).is_some_and(|c| c * f64::EPSILON * TOLD <= reach * FINE);
+    if !(told(a) && told(b)) {
         return Ok(None);
     }
     for (o, n) in levels(a, b) {
@@ -207,6 +249,29 @@ fn level_of(edge: Edge<'_>) -> Option<Level> {
         })
         .fold(Vec3::ZERO, |n, x| n + x);
     Some((first, across.normalized()?))
+}
+
+/// The largest coordinate of the origin of `face`'s surface and of the ends and the middle of each edge
+/// of its rim.
+fn farthest(face: Face<'_>) -> Option<f64> {
+    let largest = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let origin = match face.surface() {
+        Surface::Cylinder(s) => s.frame().origin(),
+        Surface::Cone(s) => s.frame().origin(),
+        Surface::Sphere(s) => s.frame().origin(),
+        Surface::Torus(s) => s.frame().origin(),
+        _ => return None,
+    };
+    let mut most = largest(origin);
+    for u in rim(face) {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return None;
+        };
+        for t in [interval.min(), interval.mid(), interval.max()] {
+            most = most.max(largest(curve.point(t)));
+        }
+    }
+    Some(most)
 }
 
 /// The heights of the ends and the middle of each edge of `face`'s rim, least and greatest.
