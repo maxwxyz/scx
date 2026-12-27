@@ -1107,8 +1107,7 @@ impl Placement {
             // Comparing its whole bounding rectangle would charge a thin
             // annulus for the empty disc inside it.
             let (s, t) = (u.frame(), v.frame());
-            if (*s == p && *t == q)
-                || (*s == p.half_turn_about_x() && *t == q.half_turn_about_x())
+            if (*s == p && *t == q) || (*s == p.half_turn_about_x() && *t == q.half_turn_about_x())
             {
                 return Some(());
             }
