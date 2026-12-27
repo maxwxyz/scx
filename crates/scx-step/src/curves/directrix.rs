@@ -64,6 +64,11 @@ impl Stretch {
         if a >= b {
             return Some(0.0);
         }
+        // A weighted spline of two points is made a line, which does not run at its parameter
+        // (`geom::segment`): how far that is on the spline is not known from it.
+        if matches!(curve, Curve::Line(_)) {
+            return None;
+        }
         let [first, end] = self.piece.ends();
         let from = if last { end } else { first };
         let far = curve.farthest_from_segment(a, b, from, from)?;
@@ -274,8 +279,13 @@ impl Directrix<'_> {
             }
             _ => 1.0,
         };
-        // A rational spline runs at a pace of its own.
-        let even = !matches!(under, FileCurve::BSpline(b) if b.weights.is_some());
+        // A rational spline runs at a pace of its own, but for one whose weights are all the same.
+        let weighted = |w: &[f64]| {
+            w.windows(2)
+                .any(|w| matches!(w, [a, b] if a.total_cmp(b).is_ne()))
+        };
+        let even =
+            !matches!(under, FileCurve::BSpline(b) if b.weights.as_deref().is_some_and(weighted));
         let mut length = 0.0;
         for piece in run {
             self.work.follow(weight(bounded::made_of(&piece)))?;

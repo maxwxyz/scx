@@ -654,6 +654,44 @@ fn the_rim_moves_farther_than_the_curve() {
     }
 }
 
+/// A weighted spline of two points is a line that does not run evenly: with the weights 1 and 1e5 it is
+/// at 33 of 100 for a parameter of 5e-6, not at 5e-4. It is not cut, so a disc from there on is refused.
+/// Where the weights are the same it runs as a line does, and is cut.
+#[test]
+fn a_weighted_line_is_not_even() {
+    let draw = |weights: &str| {
+        let mut d = Drawing::new(PLAIN);
+        let points = d.list(&[[0.0; 3], [0.0, 0.0, 100.0]]);
+        let of = d.add(&format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(1,({points}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((2,2),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({weights}))\
+             REPRESENTATION_ITEM(''))"
+        ));
+        (d, of)
+    };
+    // Read as an even line, 5e-6 of it is 5e-4: within an uncertainty of 1e-3.
+    for (weights, span) in [("1.,1.E5", [5e-6, 1.0]), ("1.E5,1.", [0.0, 1.0 - 5e-6])] {
+        let (d, of) = draw(weights);
+        let text = spoilt(&d, of, TUBE, span);
+        let blurred = text.replace("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(1.E-3)");
+        assert_ne!(text, blurred);
+        for text in [text, blurred] {
+            let why = unbuilt(&text);
+            assert_eq!(why.name(), "step_directrix_kind", "{weights}: {why:?}");
+        }
+    }
+    let long = |(d, of): (Drawing, u64), from: f64| {
+        let got = read(&spoilt(&d, of, TUBE, [from, 1.0]));
+        let b = got.built.iter().find(|b| b.entity == 40);
+        let b = b.unwrap_or_else(|| panic!("{:?}", got.unbuilt));
+        assert_eq!(b.notes, []);
+        measure(&b.body).volume / (3.0 * PI)
+    };
+    near(long(draw("1.,1.E5"), 0.0), 100.0, 100.0, "all of it");
+    near(long(draw("2.,2."), 0.25), 75.0, 75.0, "of one weight");
+}
+
 /// A spline that a circle goes along within the zone, 1 long and of a radius of 100, may still end
 /// another way than that does. Its middle point is `off` from the middle: so the legs to it lean by
 /// 0.005·(1 ∓ 2·off) from its chord, and the far one from the circle, which goes through it at none,
