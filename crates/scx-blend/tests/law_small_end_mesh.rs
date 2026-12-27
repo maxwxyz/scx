@@ -59,8 +59,31 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
         Some(a) => chord.with_angle(a).unwrap(),
         None => chord,
     };
-    let m = tessellate(&body, &spec, &mut Budget::new(1 << 32), &Stop::new())
-        .unwrap_or_else(|e| panic!("{p} to {q}, turn {angle:?}: {e:?}"));
+    let m = tessellate(&body, &spec, &mut Budget::new(1 << 32), &Stop::new()).unwrap_or_else(|e| {
+        // With no faces requested the same eager grids have to bound
+        // the edges, but no face has yet had to insert a crease.
+        let wire =
+            scx_tess::tessellate_faces(&body, &spec, &[], &mut Budget::new(1 << 32), &Stop::new())
+                .map(|_| ());
+        let ends = body.faces().find_map(|f| {
+            let net = f.surface().exact_net()?;
+            let row = |i, at| {
+                let pts = net.points().row(i)?;
+                let same = pts.windows(2).all(|p| p.first() == p.last());
+                let rounded = net
+                    .rows_rounding(scx_nurbs_surface::ParamAxis::V, &[at])
+                    .is_some();
+                Some((same, rounded))
+            };
+            let n = net.points().nrows();
+            Some((
+                n,
+                row(0, net.domain().min().x)?,
+                row(n - 1, net.domain().max().x)?,
+            ))
+        });
+        panic!("{p} to {q}, turn {angle:?}: {e:?}, wire {wire:?}, U rows (equal, rounded) {ends:?}")
+    });
     let cut = 100.0 * (1.0 - FRAC_PI_4) * (p * q + 13.0 * (p - q) * (p - q) / 35.0);
     if p == 0.0 || q == 0.0 {
         for contact in [Contacts::Manifold, Contacts::Radial] {

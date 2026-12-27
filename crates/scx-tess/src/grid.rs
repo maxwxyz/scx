@@ -61,7 +61,7 @@
 //! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the
 //! pole is `(v - v0)` times a mean of `s_uv`, so the normal is that mean crossed with `s_v`,
 //! whose divisor stays away from zero. Where two rows close to points, the cross product
-//! can vanish quadratically instead ([`tip::turn`]). A box with no proved rate is quartered, and
+//! can vanish quadratically instead ([`tip::Tip::turn`]). A box with no proved rate is quartered, and
 //! a face with one left is refused (`FaceKind`). The corners on a pole take the surface's
 //! limit normal along the triangle's way in ([`crate::curved`]).
 //!
@@ -546,17 +546,17 @@ impl Bend {
 
 /// A side of a NURBS face's box along which its net is one point, so the surface is (a
 /// pole): `axis` the parameter constant along it, at `at`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Pole {
     axis: ParamAxis,
     at: f64,
     /// A cubic circular round with zero end slope on its own net.
-    flat_tip: bool,
+    flat_tip: Option<tip::Tip>,
 }
 
 impl Pole {
     /// The box `[lo, hi]` grown to reach the pole's line.
-    fn reach(self, lo: Point2, hi: Point2) -> (Point2, Point2) {
+    fn reach(&self, lo: Point2, hi: Point2) -> (Point2, Point2) {
         match self.axis {
             ParamAxis::U => (
                 Point2::new(lo.x.min(self.at), lo.y),
@@ -611,7 +611,7 @@ fn sides(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Vec<(Boundary, Pole)>
                             Pole {
                                 axis,
                                 at,
-                                flat_tip: false,
+                                flat_tip: None,
                             },
                         )
                     }),
@@ -722,7 +722,7 @@ fn pole_turn(
     net: &NurbsSurface<3>,
     lo: Point2,
     hi: Point2,
-    pole: Pole,
+    pole: &Pole,
     scale: (f64, f64),
     j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
     own: Option<&Jet3>,
@@ -783,11 +783,11 @@ fn pole_turn(
         return Some((t, axes, tilt));
     }
     // A bound on the displacement of first partials alone does not survive dividing
-    // by the square of the distance to the tip. Use only the unperturbed net here.
-    if !pole.flat_tip || apart != Apart::ZERO {
+    // by the square of the distance to the tip. Never use a merged net here.
+    if apart != Apart::ZERO {
         return None;
     }
-    tip::turn(net, glo, ghi, pole, scale)
+    pole.flat_tip.as_ref()?.turn(net, glo, ghi, scale)
 }
 
 /// How far the direction of a cross product turns when its factors, at most `a` and `b` long,
@@ -1049,7 +1049,7 @@ fn bend_of(
     } else {
         0.0
     };
-    for &p in poles {
+    for p in poles {
         if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, own.as_ref(), apart, reach)
         {
             turn = turn.min(t);
@@ -2087,6 +2087,7 @@ impl Grid {
             Some(n) => Some(Box::new(n)),
             None => apart.map(|_| Box::new(net.clone())),
         };
+        let source = net;
         let net = read.as_deref().unwrap_or(net);
         let chord = spec.chord().mm();
         // A C0 knot line the surface is proved C1 across is no crease: its hinge is charged
@@ -2099,10 +2100,18 @@ impl Grid {
         } else {
             Vec::new()
         };
-        if !poles.is_empty() && read.is_none() && crate::curved::flat_tip(surface) {
-            for pole in &mut poles {
-                pole.flat_tip = pole.axis == ParamAxis::U;
-            }
+        // A snap can change a quotient without changing any stored product.
+        // Test the source rows, never infer a flat tip from a small diameter.
+        if apart.is_none()
+            && let [pole] = poles.as_mut_slice()
+            && pole.axis == ParamAxis::U
+            && crate::curved::flat_tip(surface)
+            && let Some(tip) = tip::Tip::of(source, pole.at)
+            && tip.gap <= zone
+            && (read.is_none() || source.weighted_points() == net.weighted_points())
+        {
+            delta = (Ivl::from(delta) + Ivl::from(tip.gap)).hi;
+            pole.flat_tip = Some(tip);
         }
         let budget = poles.is_empty().then_some(MERGE * chord);
         let (creases, hinge, kinks) = creases_of(net, lo, hi, budget);
