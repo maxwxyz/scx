@@ -911,7 +911,9 @@ pub(crate) fn closing_end(
     };
     let axis = p.frame().z().as_vec();
     let n = q.frame().z().as_vec();
-    if axis.dot(n) <= 1e-8
+    // As for parallel ends, leave a nearly square turn to replacement:
+    // projecting along the rulings cannot settle the face's orientation.
+    if axis.dot(n) <= crate::replace::SQUARE
         || axis.cross(n).length() <= 1e-12
         || body.shells().len() != 2
         || top.loops().len() != 1

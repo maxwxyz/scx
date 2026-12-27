@@ -58,7 +58,9 @@ fn the_turn_and_draft_close_at_the_same_foot() {
     both(|b, lid, cx| {
         let east = side(b, Vec3::X);
         let neutral = Plane::new(Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap());
-        for degrees in [30_f64, 44.99, 45., 45.01, 60.] {
+        // At 89.9 degrees the old and new normals still have dot
+        // product 0.001745..., above the square-angle cutoff of 0.001.
+        for degrees in [30_f64, 44.99, 45., 45.01, 60., 89.9] {
             let angle = degrees.to_radians();
             // The area below 10 - x tan(a) is a trapezoid up to 45
             // degrees and a triangle with base 10 cot(a) thereafter.
