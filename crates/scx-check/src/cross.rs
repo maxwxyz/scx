@@ -408,7 +408,8 @@
 //! together are within the ask's coincidence: it has no claim under the allowance to settle,
 //! and a common point of its faces leaves its nets within the pads' sum, which the ask does
 //! not answer empty (row `PF2671`). Where the two nets' pads alone leave a shared edge no band,
-//! the bands read each face's definition instead, whose points are the face's (`band`
+//! or a screw wall's net reaches the allowance with the rim records included (#742), the
+//! bands can read the definition instead, whose points are the face's (`band`
 //! module doc, "Procedural definitions", row `PF2461`); a face so read whose own accuracy is
 //! under the allowance is not refused for its net's (`band` module doc, "Framed sweeps", row
 //! `PF2580`), and its pair is refused as before only where a shared edge is left unbanded.
@@ -3338,8 +3339,9 @@ fn pair<'n, 'b: 'n>(
         // "Procedural definitions"), the bands read each fitted procedural face's definition
         // that encloses its partials over the face's box: its points are the face's, so its
         // bands carry no pad. Elsewhere they read the nets, a pad off (a drafted wall fitted
-        // within 1e-6, whose definition's enclosures are wider than its net's). Decided from
-        // the pads and the surfaces before anything is asked.
+        // within 1e-6, whose definition's enclosures are wider than its net's). A screw
+        // whose net would be refused once the rim records are included (#742) can also use
+        // its definition. This only chooses what to try before anything is asked.
         // perf: one definition `axis_speeds` per such face (kept for its other pairs), and
         // the band proof's enclosures on the definition's formula in place of the net's, only
         // on pairs whose bands the nets are predicted not to prove (row PF2461).
@@ -3352,8 +3354,16 @@ fn pair<'n, 'b: 'n>(
             .filter_map(|&e| crate::parting(body.edge(e)?, [ia, ib], zone))
             .fold(FRAC_PI_2, f64::min);
         let by_definition = !shared.is_empty() && band::pads_leave_no_band(pads, allowed, sharpest);
-        let own_speeds = [(a, ea, pad_a), (b, eb, pad_b)].map(|(f, bx, pad)| {
-            if by_definition && pad > 0.0 {
+        let own_speeds = [
+            (a, ea, pad_a, accs[0], on_net[0]),
+            (b, eb, pad_b, accs[1], on_net[1]),
+        ]
+        .map(|(f, bx, pad, acc, grown)| {
+            let screw = !shared.is_empty()
+                && grown >= allowed
+                && acc.length().mm() < allowed
+                && matches!(f.surface(), Surface::Procedural(p) if p.is_screw_sweep());
+            if (by_definition || screw) && pad > 0.0 {
                 *speeds
                     .entry((f.id(), true))
                     .or_insert_with(|| band::axis_speeds(f.surface(), bx))
