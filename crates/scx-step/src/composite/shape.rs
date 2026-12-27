@@ -378,7 +378,7 @@ impl<'a> Geometry<'a> {
     /// first plan of a shell is the file's own size.
     fn charge_plan(&mut self, id: u64, e: &Instance) -> Result<()> {
         for (shell, faces) in skeleton::listed(self.ex, e) {
-            if !self.planned.insert(shell) && !self.again.take(faces + 1) {
+            if !self.planned.insert(shell) && !self.again.take(faces.len() + 1) {
                 return Err(too_many(id, super::MAX_LINKS));
             }
         }

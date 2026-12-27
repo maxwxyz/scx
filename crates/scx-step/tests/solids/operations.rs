@@ -744,4 +744,19 @@ fn very_many_times_one_list() {
     };
     assert_eq!(voids(1_001).name(), "missing");
     assert_eq!(voids(1_002), too_many_again());
+
+    // Nor does one shell list a face of many bounds without end: they are read each time.
+    let faces = |times: usize| {
+        let more = format!(
+            "#42=MANIFOLD_SOLID_BREP('',#70);\n#43=BLOCK('',#30,1.,1.,1.);
+#70=CLOSED_SHELL('',({}));\n#71=ADVANCED_FACE('',({}),#72,.T.);\n#72=PLANE('',#30);
+#73=FACE_BOUND('',#74,.T.);\n#74=POLY_LOOP('',(#32));\n",
+            refs(71, times),
+            refs(73, 1_000)
+        );
+        rooted(sum, &more)
+    };
+    let read = scx_step::read(&exchange(&faces(1_001)), &ReadOptions::default()).unwrap();
+    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+    assert_eq!(limit(fault(&faces(1_002))), too_many_again());
 }
