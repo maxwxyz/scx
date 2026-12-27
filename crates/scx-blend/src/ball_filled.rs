@@ -77,7 +77,7 @@ pub(crate) struct Under {
     pub(crate) d: f64,
 }
 
-/// One solid of the body, convex between planes.
+/// One convex solid, bounded by planes or a hemisphere and its flat.
 pub(crate) struct Lump {
     pub(crate) region: RegionId,
     pub(crate) planes: Vec<Under>,
@@ -563,6 +563,118 @@ pub(crate) fn sized(asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
         .collect()
 }
 
+/// A hemisphere with its whole rim rounded (#648). The centre must lie
+/// inside the concentric ball of radius R - r and at least r above the
+/// flat. At 2 r = R these meet in just one point. There is no arc of
+/// centres to trace, and neither support face survives the round.
+fn hemisphere(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Lump, Filled)>, InsertError> {
+    if body.faces().len() != 2 || body.regions().len() != 2 || body.shells().len() != 2 {
+        return Ok(None);
+    }
+    let mut faces = body.faces();
+    let (Some(a), Some(b)) = (faces.next(), faces.next()) else {
+        return Ok(None);
+    };
+    let (flat, dome, plane, sphere) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Sphere(s)) => (a, b, p, s),
+        (Surface::Sphere(s), Surface::Plane(p)) => (b, a, p, s),
+        _ => return Ok(None),
+    };
+    let radius = sphere.radius().mm() * 0.5;
+    let centre = sphere.frame().origin();
+    let normal = *plane.frame().z();
+    if flat.loops().len() != 1
+        || !scx_num::predicates::dot_sign(plane.frame().origin(), centre, normal).is_eq()
+        || body
+            .shells()
+            .any(|s| s.wires().len() != 0 || s.lone_vertices().len() != 0)
+    {
+        return Ok(None);
+    }
+    let Some(solid) = body.regions().find(|r| r.is_solid()) else {
+        return Ok(None);
+    };
+    let region = solid.id();
+    let sides =
+        |f: scx_brep::Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().id());
+    let outward = [RegionId::OUTSIDE, region];
+    let inward = [region, RegionId::OUTSIDE];
+    if sides(dome)
+        != if sphere.sense() == Sense::Forward {
+            outward
+        } else {
+            inward
+        }
+    {
+        return Ok(None);
+    }
+    let down = match sides(flat) {
+        ids if ids == outward => normal,
+        ids if ids == inward => -normal,
+        _ => return Ok(None),
+    };
+    let mut rim = BTreeSet::new();
+    for ask in asks {
+        if ask.size != Size::Radius(Length::from_mm(radius))
+            || ask.section != Section::Circle
+            || ask.edges.is_empty()
+        {
+            return Ok(None);
+        }
+        rim.extend(ask.edges.iter().copied());
+    }
+    if rim.is_empty() {
+        return Ok(None);
+    }
+    stop.check()?;
+    for u in flat.uses() {
+        budget.charge(1)?;
+        let e = u.edge().id();
+        if !rim.remove(&e)
+            || !body
+                .edge_face_pair(e)
+                .is_some_and(|fs| fs.contains(&dome.id()))
+        {
+            return Ok(None);
+        }
+    }
+    if !rim.is_empty() {
+        return Ok(None);
+    }
+    // Remove the sphere's seam and poles too. Only the rim is picked.
+    let mut edges = BTreeSet::new();
+    let mut vertices = BTreeSet::new();
+    for edge in body.edges() {
+        stop.check()?;
+        budget.charge(1)?;
+        edges.insert(edge.id());
+        vertices.extend([edge.start().id(), edge.end().id()]);
+    }
+    let lump = Lump {
+        region,
+        planes: vec![Under {
+            n: down,
+            d: down.dot(centre.to_vec()),
+        }],
+        faces: vec![flat.id(), dome.id()],
+        edges,
+        vertices,
+        accuracy: 0.0,
+    };
+    Ok(Some((
+        lump,
+        Filled::Ball {
+            centre: centre - down * radius,
+            radius,
+        },
+    )))
+}
+
 /// The rounds `asks` where their ball fills each solid across: the ball or the capsule in each
 /// one's place. `None` for any other blend.
 ///
@@ -580,7 +692,11 @@ pub(crate) fn blend(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mut budget = cx.budget();
-    let found = ahead(body, asks, &mut budget, cx.stop);
+    let found = match hemisphere(body, asks, &mut budget, cx.stop) {
+        Ok(Some(half)) => Ok(Some(vec![half])),
+        Ok(None) => ahead(body, asks, &mut budget, cx.stop),
+        Err(e) => Err(e),
+    };
     cx.scratch.note_charged(budget.used());
     let Some(found) = found? else {
         return Ok(None);
@@ -806,6 +922,13 @@ fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Ori
             .iter()
             .filter(|e| lies_on(body, lump, **e, fill, surface))
             .map(|e| Origin::Edge(*e))
+            .collect(),
+        // The hemisphere has no sharp corners. Its rim made the ball.
+        (Surface::Sphere(_), Filled::Ball { .. }) if lump.planes.len() == 1 => lump
+            .edges
+            .iter()
+            .filter(|&&e| body.edge_face_pair(e).is_some_and(|[a, b]| a != b))
+            .map(|&e| Origin::Edge(e))
             .collect(),
         _ => corners(&|_| true),
     }
