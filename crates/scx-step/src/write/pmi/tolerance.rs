@@ -15,7 +15,7 @@ use super::records::Check;
 use super::{E, Out, PmiCause, R, centre, logical, real};
 use crate::pmi::{
     AffectedPlane, Compartment, DatumModifier, DatumRef, On, Record, Tolerance, ToleranceModifier,
-    Zone,
+    Zone, ZoneDirection,
 };
 
 /// A datum reference in a datum system's name: its letters and each modifier in parentheses,
@@ -91,7 +91,12 @@ pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
         | Zone::BetweenNonEquidistantPlanes => Second,
         _ => First,
     };
-    modifiers.fold(zone, Ord::max)
+    let direction = match t.zone_with_datum.as_ref().map(|z| z.direction) {
+        Some(ZoneDirection::DirectedAngular | ZoneDirection::SymmetricalTo) => Fourth,
+        Some(_) => Second,
+        None => First,
+    };
+    modifiers.fold(zone.max(direction), Ord::max)
 }
 
 /// The modifiers of `t` and the frames below it that no edition of AP242 has a word for, each with
@@ -102,7 +107,7 @@ pub(super) fn unwritten(t: &Tolerance<On>) -> Vec<(Option<&str>, &str)> {
     for t in t.frames() {
         let own = t.modifiers.iter().filter(|m| !m.in_an_edition());
         out.extend(own.map(|m| (None, m.word())));
-        for d in t.datums.iter().flat_map(|c| &c.0) {
+        for d in t.compartments().flat_map(|c| &c.0) {
             let of_datum = d.modifiers.iter().filter(|m| !m.in_an_edition());
             out.extend(of_datum.map(|m| (Some(d.letters.as_str()), m.word())));
         }
@@ -308,7 +313,13 @@ impl Out<'_, '_, '_> {
         let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;
         let mut p = self.four("", false);
         p.extend([refs(&[tolerance]), r(form)]);
-        let zone = self.add("TOLERANCE_ZONE", p)?;
+        let kind = if let Some(z) = &t.zone_with_datum {
+            p.push(r(self.system(rec, &z.datums)?));
+            self.zone_direction(z.direction, &mut p)?
+        } else {
+            "TOLERANCE_ZONE"
+        };
+        let zone = self.add(kind, p)?;
         for projection in &t.projected {
             let from = if projection.from.is_empty() {
                 let p = self.four("", false);
@@ -333,6 +344,34 @@ impl Out<'_, '_, '_> {
             self.affected_plane(rec, zone, plane)?;
         }
         Ok(())
+    }
+
+    /// A plane angle in radians.
+    fn zone_angle(&mut self, radians: f64) -> R<u64> {
+        let angle = Param::typed("PLANE_ANGLE_MEASURE", real(radians));
+        self.add("PLANE_ANGLE_MEASURE_WITH_UNIT", vec![angle, r(self.at.rad)])
+    }
+
+    /// The attributes following the zone's datum system in a simple instance.
+    fn zone_direction(&mut self, direction: ZoneDirection, p: &mut Vec<Param>) -> R<&'static str> {
+        use ZoneDirection as D;
+        let (name, angle) = match direction {
+            D::DirectedParallel => ("PARALLEL", None),
+            D::DirectedPerpendicular => ("PERPENDICULAR", None),
+            D::Including => ("INCLUDING", None),
+            D::SymmetricalTo => ("SYMMETRICAL_TO", None),
+            D::DirectedAngular => ("ANGULAR", None),
+            D::OrientedParallel => ("PARALLEL", Some(Param::Unset)),
+            D::OrientedPerpendicular => ("PERPENDICULAR", Some(Param::Unset)),
+            D::OrientedAngular(v) => ("ANGULAR", Some(r(self.zone_angle(v)?))),
+        };
+        p.push(word(name));
+        if let Some(angle) = angle {
+            p.push(angle);
+            Ok("ORIENTED_TOLERANCE_ZONE")
+        } else {
+            Ok("DIRECTED_TOLERANCE_ZONE")
+        }
     }
 
     /// A plane `zone` lies by (§6.9.2.1, Figures 53 and 54): a shape aspect of the plane's

@@ -1133,6 +1133,7 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
         name: _,
         value_mm: _,
         zone: _,
+        zone_with_datum,
         non_uniform,
         projected,
         affected_planes,
@@ -1147,6 +1148,7 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
     } = t;
     let more = [
         (*non_uniform, Unsaid::NonUniformZone),
+        (zone_with_datum.is_some(), Unsaid::ZoneDirection),
         (!projected.is_empty(), Unsaid::ProjectedZone),
         (!affected_planes.is_empty(), Unsaid::AffectedPlane),
         (

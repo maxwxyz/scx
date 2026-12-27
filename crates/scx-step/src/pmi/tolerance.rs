@@ -6,7 +6,7 @@
 use super::datum::{Compartment, Material};
 use super::modifier::ToleranceModifier;
 use super::per_unit::PerUnit;
-use super::zone::{AffectedPlane, Projection, Zone};
+use super::zone::{AffectedPlane, Projection, Zone, ZoneWithDatum};
 
 /// The kind of a geometric tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +101,8 @@ pub struct Tolerance<I> {
     pub value_mm: f64,
     /// The zone's shape.
     pub zone: Zone,
+    /// The direction or orientation of the zone and the datum system it is relative to.
+    pub zone_with_datum: Option<ZoneWithDatum>,
     /// Its zone's shape does not stay the same along the feature (RP 4.1 §6.9.2.3): said beside
     /// the form [`Zone::NonUniform`], and with no other.
     pub non_uniform: bool,
@@ -147,6 +149,7 @@ impl<I> Tolerance<I> {
             name: String::new(),
             value_mm,
             zone: Zone::Width,
+            zone_with_datum: None,
             non_uniform: false,
             projected: Vec::new(),
             affected_planes: Vec::new(),
@@ -208,6 +211,12 @@ impl<I> Tolerance<I> {
         sum == Some(self.items.len()) && self.modifiers.iter().any(ToleranceModifier::one_by_one)
     }
 
+    /// All datum dependencies, with the zone's after the frame's.
+    pub(crate) fn compartments(&self) -> impl Iterator<Item = &Compartment> {
+        let zone = self.zone_with_datum.iter().flat_map(|z| &z.datums);
+        self.datums.iter().chain(zone)
+    }
+
     /// Its material modifier, the first if it has both.
     #[must_use]
     pub fn material(&self) -> Option<Material> {
@@ -256,6 +265,7 @@ impl<I> Tolerance<I> {
             name: self.name.clone(),
             value_mm: self.value_mm,
             zone: self.zone.clone(),
+            zone_with_datum: self.zone_with_datum.clone(),
             non_uniform: self.non_uniform,
             projected: self
                 .projected

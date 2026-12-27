@@ -4,6 +4,8 @@
 
 use scx_num::frame::Frame;
 
+use super::datum::Compartment;
+
 /// The shape of a tolerance zone, one of RP 4.1 Table 13's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Zone {
@@ -154,6 +156,37 @@ impl Zone {
     pub const fn is_spherical_diameter(&self) -> bool {
         matches!(self, Self::SphericalDiameter | Self::WithinSphere)
     }
+}
+
+/// A directed or oriented zone has its own datum system, independent of the frame's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneWithDatum {
+    /// How the zone relates to this system.
+    pub direction: ZoneDirection,
+    /// The zone's primary, secondary and tertiary references, as many as it has.
+    pub datums: Vec<Compartment>,
+}
+
+/// ISO 10303-47 distinguishes a zone's direction from its orientation. Only the angular
+/// orientation takes an angle in the AP242 mapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZoneDirection {
+    /// Directed parallel to the datum.
+    DirectedParallel,
+    /// Directed perpendicular to the datum.
+    DirectedPerpendicular,
+    /// Directed with the datum included.
+    Including,
+    /// Directed symmetrically to the datum.
+    SymmetricalTo,
+    /// Angular direction.
+    DirectedAngular,
+    /// Oriented parallel to the datum.
+    OrientedParallel,
+    /// Oriented perpendicular to the datum.
+    OrientedPerpendicular,
+    /// Angular orientation with its angle in radians.
+    OrientedAngular(f64),
 }
 
 /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2): the zone is outside the toleranced feature.

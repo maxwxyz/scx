@@ -10,7 +10,7 @@ use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
     AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection,
-    ToleranceModifier,
+    ToleranceModifier, ZoneDirection, ZoneWithDatum,
 };
 
 /// The block of these tests with its top face.
@@ -1008,6 +1008,107 @@ fn every_zone_form_writes_and_reads_back() {
     }
 }
 
+/// A system on the zone can name the same datum as the frame with a different modifier.
+fn directed(direction: ZoneDirection) -> Tolerance<On> {
+    Tolerance {
+        datums: vec![to("A", None)],
+        zone_with_datum: Some(ZoneWithDatum {
+            direction,
+            datums: vec![to("A", Some(Material::Maximum))],
+        }),
+        ..position()
+    }
+}
+
+#[test]
+fn direction_and_orientation_take_their_own_system_and_edition() {
+    use Ap242Edition::{Fourth, Second};
+    use ZoneDirection as D;
+    for (direction, first) in [
+        (D::DirectedParallel, Second),
+        (D::DirectedPerpendicular, Second),
+        (D::Including, Second),
+        (D::SymmetricalTo, Fourth),
+        (D::DirectedAngular, Fourth),
+        (D::OrientedParallel, Second),
+        (D::OrientedPerpendicular, Second),
+        (D::OrientedAngular(0.625), Second),
+    ] {
+        let ex = back(vec![directed(direction)]);
+        assert_eq!(edition(&ex), first);
+        assert_eq!(named(&ex, "DATUM_SYSTEM").len(), 2);
+        let read = read_pmi(&ex);
+        let part = &read.parts[0];
+        let datum = part.ids.datums[0];
+        assert_eq!(part.ids.tolerances[0].datums, [datum, datum]);
+    }
+}
+
+/// A zone's datum is a real dependency even when the frame has no datum of its own.
+#[test]
+fn a_missing_zone_datum_or_an_earlier_edition_excludes_the_whole_frame() {
+    let (b, top) = plain();
+    let mut t = directed(ZoneDirection::SymmetricalTo);
+    t.datums.clear();
+    assert_eq!(
+        refused(t.clone()),
+        PmiCause::UnknownDatum {
+            letters: "A".into()
+        }
+    );
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![top],
+        }],
+        ..pmi_of(vec![t])
+    };
+    let opts = WriteOptions::default().in_edition(Ap242Edition::Third);
+    let w = export_by(&[b], pmi, opts).unwrap();
+    let first = Ap242Edition::Fourth;
+    let left = Omitted::Pmi {
+        record: Record::Tolerance(0),
+        cause: PmiCause::Edition { first },
+    };
+    assert_eq!(w.omitted, [(0, left)]);
+    assert!(named(&w.into_parts().0.exchange, "POSITION_TOLERANCE").is_empty());
+}
+
+const PLAIN_ZONE: &str = "TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)";
+const ANGLE: &str = "#60=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.RADIAN.));
+#61=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(125.),#60);";
+
+/// The four inherited shape attributes, two zone attributes and one datum system precede
+/// the orientation in a simple instance. A complex one carries each in its own record.
+#[test]
+fn an_oriented_zone_uses_the_stated_angle_unit_and_requires_the_right_attributes() {
+    let simple = "ORIENTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,#42,.ANGULAR.,#61)";
+    let complex = "(ORIENTED_TOLERANCE_ZONE(.ANGULAR.,#61)SHAPE_ASPECT('',$,#1,.F.)\
+        TOLERANCE_ZONE((#43),#44)TOLERANCE_ZONE_WITH_DATUM(#42))";
+    for zone in [simple, complex] {
+        let got = changed(PLAIN_ZONE, zone, ANGLE);
+        assert!(got.partial.is_empty(), "{:?}", got.partial);
+        let t = &got.parts[0].pmi.tolerances[0];
+        let z = t.zone_with_datum.as_ref().unwrap();
+        assert_eq!(z.direction, ZoneDirection::OrientedAngular(0.125));
+        assert_eq!(z.datums, t.datums);
+    }
+    for (old, new) in [
+        ("#61", "$"),
+        ("#61", "#6"),
+        ("#42", "#32"),
+        ("#42", "$"),
+        (".ANGULAR.", ".PARALLEL."),
+        (".ANGULAR.", ".OTHER."),
+    ] {
+        let got = changed(PLAIN_ZONE, &simple.replace(old, new), ANGLE);
+        assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
+        assert_eq!(got.partial.len(), 1);
+        let loss = Loss::Entity("ORIENTED_TOLERANCE_ZONE".into());
+        assert_eq!(got.partial[0].lost, loss);
+    }
+}
+
 /// A stated offset of zero, a signed offset, and no offset remain distinct on one zone.
 #[test]
 fn each_projection_keeps_its_own_offset() {
@@ -1303,6 +1404,10 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
             C::MaximumAndLeast,
         ),
         (bad_offset, C::ProjectionOffset),
+        (
+            directed(ZoneDirection::OrientedAngular(f64::NAN)),
+            C::ZoneAngle,
+        ),
         (words(&[M::FreeState, M::FreeState]), C::RepeatedModifier),
         (words(&[M::Other("no word".into())]), C::NotAWord),
         (words(&[M::Other(String::new())]), C::NotAWord),

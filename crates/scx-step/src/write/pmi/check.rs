@@ -309,7 +309,8 @@ impl<'p> Seen<'_, 'p> {
         if !t.affected_planes.is_empty() && !self.bodies.iter().any(shown) {
             return Err(PmiCause::NoItems);
         }
-        if t.datums.len() > 3 {
+        let zone = t.zone_with_datum.as_ref();
+        if t.datums.len() > 3 || zone.is_some_and(|z| z.datums.len() > 3) {
             return Err(PmiCause::TooManyDatums);
         }
         if t.kind.needs_datums() && t.datums.is_empty() {
@@ -341,13 +342,13 @@ impl<'p> Seen<'_, 'p> {
                 self.feature(f)
             }
         })?;
-        for c in &t.datums {
+        for c in t.compartments() {
             let mut letters = BTreeSet::new();
             if c.0.is_empty() || !c.0.iter().all(|d| letters.insert(&d.letters)) {
                 return Err(PmiCause::Compartment);
             }
         }
-        let mut datums = t.datums.iter().flat_map(|c| &c.0);
+        let mut datums = t.compartments().flat_map(|c| &c.0);
         datums.try_for_each(|d| self.known(&d.letters))
     }
 }

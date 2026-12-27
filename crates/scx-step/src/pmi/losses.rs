@@ -14,7 +14,7 @@ use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
 use super::held::{held_modifiers, projection_params, toleranced};
-use super::held_zone::HeldZones;
+use super::held_zone::{HeldZones, zone_system};
 use super::{
     Bound, COMPOSITES, FileLimits, Format, Principle, Qualifier, Read, Reader, Skip, Skipped,
     ToleranceKind, ToleranceModifier, Why, Zone,
@@ -611,7 +611,7 @@ impl Reader<'_> {
             }
         }
         self.filter_losses(id, lost);
-        self.datum_losses(e, read, lost);
+        self.datum_losses(members(Self::systems(e)), read, lost);
         self.zone_losses(id, read, lost);
         let toleranced = toleranced(e);
         if let Some(aspect) = toleranced {
@@ -662,10 +662,10 @@ impl Reader<'_> {
         }
     }
 
-    /// The modifiers of the datum references of the tolerance `e`.
-    fn datum_losses(&self, e: &Instance, read: bool, lost: &mut Lost) {
+    /// The modifiers of the datum references of a frame or of its zone.
+    fn datum_losses(&self, systems: &[Param], read: bool, lost: &mut Lost) {
         let entity = |r: &Param| self.find(r.as_ref_id()?);
-        for system in members(Self::systems(e)).iter().filter_map(entity) {
+        for system in systems.iter().filter_map(entity) {
             let Some(compartments) = compartments(system) else {
                 continue;
             };
@@ -755,9 +755,20 @@ impl Reader<'_> {
             if !lost.visit(records.len() + definitions.len()) {
                 return;
             }
+            let directed = is_held && lost.zones.directed.contains(&id);
+            if directed
+                && let Some(system) = self.find(zone).and_then(zone_system)
+            {
+                self.datum_losses(core::slice::from_ref(system), true, lost);
+            }
             for r in records {
-                if !matches!(r.name.as_str(), "TOLERANCE_ZONE" | "SHAPE_ASPECT") {
-                    lost.push(Loss::Entity(clip(&r.name)));
+                match r.name.as_str() {
+                    "TOLERANCE_ZONE" | "SHAPE_ASPECT" => {}
+                    "TOLERANCE_ZONE_WITH_DATUM"
+                    | "DIRECTED_TOLERANCE_ZONE"
+                    | "ORIENTED_TOLERANCE_ZONE"
+                        if directed => {}
+                    name => lost.push(Loss::Entity(clip(name))),
                 }
             }
             let (projections, planes) = if is_held {
