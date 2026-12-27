@@ -141,6 +141,8 @@ struct Io<'a> {
 pub(crate) enum RadiusRule {
     /// The check's tolerance, [`bounded_radius_tol`] (the pin's `assert_valid`, row PF4510).
     Check,
+    /// The full check proves test 14 on the exact conic over the used interval.
+    Conic,
     /// The speed's tolerance, the control box over the parameter length (the pin's
     /// `bounded_scale`): the threshold of the pin's `split_sharp_ends` (`small_radius` and
     /// `cut_sharp_end`), row PF4556, with no degenerate gate (the pin's `small_radius` has
@@ -378,6 +380,26 @@ impl ShapeCheck {
         )
     }
 
+    /// The other shape tests for a conic whose radius the full check reads
+    /// separately over the used interval. The sampled mode still marks test 12.
+    pub fn run_except_radius_in(
+        &self,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Decision<Scanned> {
+        self.scan_in(
+            proofs,
+            Io {
+                all: None,
+                pass: &mut |_, _| false,
+                budget,
+                stop,
+                radius: RadiusRule::Conic,
+            },
+        )
+    }
+
     /// [`failures`](Self::failures) in the mode `proofs`, as
     /// [`run_passing_in`](Self::run_passing_in): under [`Proofs::Sample`] tests 12 and 14 list
     /// one failure each at most, as the pin reports; under `Prove` one a run.
@@ -544,7 +566,8 @@ impl ShapeCheck {
         let (lo, hi) = polygon_box(&points);
         // The splitter has no degenerate gate (row PF4556): the pin's `small_radius` reads the
         // radius of a piece however small, and its `cut_sharp_end` stops below the zone.
-        let degenerate = radius == RadiusRule::Check && point_sized(lo, hi, self.res.xsect().mm());
+        let degenerate =
+            radius != RadiusRule::Splitter && point_sized(lo, hi, self.res.xsect().mm());
         if !degenerate {
             let curve = Curve::Nurbs(Arc::clone(&self.curve));
             let stops = [
@@ -599,11 +622,12 @@ impl ShapeCheck {
             // The splitter (row PF4556) reads the speed's tolerance, as the pin's
             // `split_sharp_ends`.
             let radius_tol = match radius {
-                RadiusRule::Check => bounded_radius_tol(size, domain.length()),
+                RadiusRule::Check | RadiusRule::Conic => bounded_radius_tol(size, domain.length()),
                 RadiusRule::Splitter => tol,
             };
             if let Some(licence) = sample {
                 let tests = sampled::Tests {
+                    conic: radius == RadiusRule::Conic,
                     tol,
                     radius_tol,
                     size,
@@ -641,7 +665,7 @@ impl ShapeCheck {
                         let stopped = (a == lo_t && stops[0]) || (b == hi_t && stops[1]);
                         *read = (
                             run.read_slow(tol),
-                            (!stopped)
+                            (!stopped && radius != RadiusRule::Conic)
                                 .then(|| run.read_tight(radius_tol, &breaks))
                                 .flatten(),
                         );
@@ -697,6 +721,9 @@ impl ShapeCheck {
                             return Ok(v);
                         }
                         slow_at = Some(at);
+                    }
+                    if radius == RadiusRule::Conic {
+                        continue;
                     }
                     let mut skip = [None; 2];
                     let mut bent = false;

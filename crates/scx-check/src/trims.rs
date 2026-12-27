@@ -38,7 +38,12 @@
 //! `sm_ZeroSpeedRadiusStretch`, on the mapped trim moved to the end) a reading is that
 //! growth and is passed over.
 //!
-//! **Basis.** Each finding is [`Basis::Sampled`], owed [`Owed::TrimShape`]: the pin finds the
+//! **Exact conics (#743).** In the full check on a plane, test 13 reads an ellipse or
+//! a regular rational quadratic in space against the body's zone. The radius is proved
+//! separately on the actual interval, outside the span memo. Test 11 remains unchanged.
+//! A quadratic on another surface is no evidence about the shape in space.
+//!
+//! **Basis.** Elsewhere each finding is [`Basis::Sampled`], owed [`Owed::TrimShape`]: the pin finds the
 //! minima of the speed and the radius by its global search; here they are read at
 //! [`SAMPLES`] points inside each span and at each knot from both sides, and the edge
 //! condition of a stretch (the faces' normals parallel at the vertex, [`tangent_end`]) is
@@ -88,7 +93,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_record::{Record, Writer};
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
-use crate::curves::spans_over;
+use crate::curves::{conic, spans_over};
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
 use crate::knee::{self, Knee};
@@ -214,7 +219,7 @@ pub fn sharp_places(
             out.push(t);
             true
         };
-        faults(trim, trim, surface, |_| true, place, budget)?;
+        faults(trim, trim, surface, false, |_| true, place, budget)?;
     }
     out.sort_by(f64::total_cmp);
     out.dedup();
@@ -426,6 +431,7 @@ fn faults(
     scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     surface: &Surface,
+    conic: bool,
     mut tangent: impl FnMut(usize) -> bool,
     mut knee: impl FnMut(f64, Approach) -> bool,
     budget: &mut Budget,
@@ -453,6 +459,7 @@ fn faults(
     // parameter unit (the pin's `bounded_radius_tol`; on the surface, the mapped box's), not
     // the speed's box over the parameter length.
     let radius_tol = match l {
+        _ if conic => None,
         Some(_) => mapped_size.map(|d| bounded_radius_tol(d, len)),
         None => Some(bounded_radius_tol(size, len)),
     };
@@ -521,12 +528,38 @@ fn faults(
 /// Each radius reading passed over as a true knee is pushed to `knees` ([`crate::knee`]).
 pub(crate) fn run(
     body: &Brep,
+    open: &mut Vec<crate::Undecided>,
     scratch: &mut Scratch,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
-    run_on(body, scratch, None, knees, budget, stop)
+    run_on(body, scratch, None, knees, budget, stop, Some(open))
+}
+
+/// A conic in parameter space need not be a conic on the face. The affine
+/// map of a plane gives us its exact image, including the scale in mm.
+fn conic_image(
+    curve: &Curve2,
+    surface: &Surface,
+    interval: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<conic::Radius>, CheckError> {
+    let Surface::Plane(plane) = surface else {
+        return Ok(None);
+    };
+    match curve {
+        Curve2::Ellipse(e) => Ok(Some(conic::ellipse(
+            e.semi_x().mm(),
+            e.semi_y().mm(),
+            interval,
+            tol,
+        ))),
+        Curve2::Nurbs(c) => conic::planar(c, plane.frame(), interval, tol, budget, stop),
+        _ => Ok(None),
+    }
 }
 
 /// [`run`] on the uses of the edges `only` (all where `None`).
@@ -537,6 +570,7 @@ pub(crate) fn run_on(
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
+    mut open: Option<&mut Vec<crate::Undecided>>,
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
@@ -545,17 +579,64 @@ pub(crate) fn run_on(
         let mut surface: Option<Option<(Arc<[u8]>, u64)>> = None;
         for lp in face.loops() {
             for u in lp.uses() {
-                let UseGeom::Pcurve {
-                    curve: Curve2::Nurbs(trim),
-                    interval,
-                } = u.geom()
-                else {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
                     continue;
                 };
                 if only.is_some_and(|o| !o.contains(&u.edge().id())) {
                     continue;
                 }
                 stop.check().map_err(|_| CheckError::Cancelled)?;
+                let tol = body.resolution().zone().mm();
+                if let Some(undecided) = open.as_deref_mut()
+                    && let Some(radius) =
+                        conic_image(curve, face.surface(), *interval, tol, budget, stop)?
+                {
+                    let edge = u.edge().id();
+                    let face = face.id();
+                    if let Curve2::Nurbs(c) = curve {
+                        let speed = faults(
+                            c,
+                            &piece(c, *interval),
+                            u.face().surface(),
+                            true,
+                            |_| false,
+                            |_, _| false,
+                            budget,
+                        )?;
+                        out.extend(speed.into_iter().map(|f| Finding::TrimShape {
+                            face,
+                            edge,
+                            fault: f.kind,
+                            at: f.at,
+                            value: f.value,
+                            tol: f.tol,
+                            basis: Basis::Sampled {
+                                owed: Owed::TrimShape,
+                            },
+                        }));
+                    }
+                    match radius {
+                        conic::Radius::Clear => {}
+                        // The inequality is exact. The displayed value is a reading
+                        // at the witness, not a stored distance certificate.
+                        conic::Radius::Below { at, value } => out.push(Finding::TrimShape {
+                            face,
+                            edge,
+                            fault: TrimFault::Sharp,
+                            at,
+                            value,
+                            tol,
+                            basis: Basis::Measured,
+                        }),
+                        conic::Radius::Open(open) => {
+                            undecided.push(crate::Undecided::CurveShape { edge, open });
+                        }
+                    }
+                    continue;
+                }
+                let Curve2::Nurbs(trim) = curve else {
+                    continue;
+                };
                 let surface = surface.get_or_insert_with(|| {
                     crate::health::bits(face.surface()).map(|b| {
                         let word = bits_key(&b);
@@ -680,7 +761,7 @@ fn read(
         }
         true
     };
-    let faults = faults(scale, trim, surface, tangent_asked, knee, budget)?;
+    let faults = faults(scale, trim, surface, false, tangent_asked, knee, budget)?;
     Ok(Read {
         faults,
         least_knee,

@@ -46,6 +46,7 @@ fn run(trim: &NurbsCurve<2>, s: &Surface) -> Vec<Fault> {
         trim,
         trim,
         s,
+        false,
         |_| true,
         |_, _| false,
         &mut Budget::unlimited(),
@@ -317,7 +318,16 @@ fn a_stretch_needs_a_vertex_where_the_faces_are_tangent() {
 fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
     let c = zero_speed_end_curve(false);
     let s = patch(1.0, 1.0);
-    let at_tangent = faults(&c, &c, &s, |_| true, |_, _| false, &mut Budget::unlimited()).unwrap();
+    let at_tangent = faults(
+        &c,
+        &c,
+        &s,
+        false,
+        |_| true,
+        |_, _| false,
+        &mut Budget::unlimited(),
+    )
+    .unwrap();
     assert!(
         at_tangent.iter().all(|f| f.kind != TrimFault::Sharp),
         "{at_tangent:?}"
@@ -326,6 +336,7 @@ fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
         &c,
         &c,
         &s,
+        false,
         |_| false,
         |_, _| false,
         &mut Budget::unlimited(),
@@ -435,4 +446,37 @@ fn a_limit_normal_is_read_along_the_pcurve_and_only_where_a_term_survives() {
         "{m:?}"
     );
     assert_eq!(limit_normal(&s, &line([1.0, 0.0]), whole, 0.0), None);
+}
+
+#[test]
+fn a_conic_trim_needs_a_spatial_proof() {
+    use crate::curves::conic::Radius;
+    use scx_curve::Curve2;
+    use scx_num::budget::Stop;
+    use scx_surface::Plane;
+
+    let c = NurbsCurve::from_homogeneous(
+        KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+        vec![[15., -2.], [18., 1.], [12., 4.]],
+        vec![17., 14., 20.],
+    )
+    .unwrap();
+    let interval = c.domain();
+    let trim = Curve2::Nurbs(Arc::new(c));
+    let (ball, s) = sphere();
+    let plane = Surface::Plane(Plane::new(*s.frame()));
+    let read = |surface, zone| {
+        super::conic_image(
+            &trim,
+            surface,
+            interval,
+            zone,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read(&plane, 0.0625), Some(Radius::Clear));
+    assert!(matches!(read(&plane, 0.063), Some(Radius::Below { .. })));
+    assert_eq!(read(&ball, 0.063), None);
 }
