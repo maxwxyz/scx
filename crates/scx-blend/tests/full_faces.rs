@@ -576,6 +576,75 @@ fn a_curve_that_passes_under_the_middle_face_ends_the_wall() {
     }
 }
 
+/// `asks` on `b` are refused for a wall that is too short for a ball of radius 20: one of `walls`.
+fn too_short_for_20(b: &Brep, asks: &[FullAsk], walls: [FaceId; 2], what: &str) {
+    match run(b, asks) {
+        Err(FullError::TooShort { face, radius, .. }) => {
+            assert!(walls.contains(&face), "{what}: {face:?}");
+            close(radius.mm(), 20.0, 1e-9, what);
+        }
+        Err(e) => panic!("{what}: refused, but not for the wall: {e:?}"),
+        Ok(out) => panic!(
+            "{what}: built, {} mm^3 of {}, where the ball has no wall to touch",
+            vol(out.body()),
+            vol(b)
+        ),
+    }
+}
+
+/// Two asks share both walls: a block 40 wide, rounded over its top and over its bottom in one
+/// call. Each ball has radius 20 and touches the walls 20 from its middle face, so together they
+/// need 40 of each wall. At 41 both are built. At 30 the top ball would touch the wall 20 down,
+/// where the bottom round leaves the part only `sqrt(20^2 - 10^2)` = 17.32 wide to each side.
+#[test]
+fn a_wall_too_short_for_the_two_balls_it_serves_is_refused() {
+    let slab = |high: f64| {
+        let b = prism(&[[-20.0, -high], [20.0, -high], [20.0, 0.0], [-20.0, 0.0]]);
+        let at = |x: f64, z: f64| face_at(&b, p3(x, -LONG / 2.0, z));
+        let walls = [at(-20.0, -high / 2.0), at(20.0, -high / 2.0)];
+        let asks = [at(0.0, 0.0), at(0.0, -high)].map(|middle| ask(walls, middle));
+        (b, walls, asks)
+    };
+    let (b, _, asks) = slab(41.0);
+    let out = run(&b, &asks).unwrap();
+    full_clean(out.body(), "41 high");
+    let taken = vol(&b) - vol(out.body());
+    assert!((taken - 4.0 * corner_area(20.0, 90.0) * LONG).abs() < 1e-6);
+    assert_eq!(out.made.len(), 4);
+
+    let (b, walls, asks) = slab(30.0);
+    too_short_for_20(&b, &asks, walls, "30 high");
+}
+
+/// A wall that is deep enough for the ball only past the end of the middle face. The middle face
+/// runs from y = 0 to 30, the ball needs 20 of the wall, and the wall's lower edge falls from the
+/// corner at y = 0 to 10 down at y = 50: at most 6 down under the middle face. From y = 50 on the
+/// wall is 30 deep. With a side 0.01 high between the corner and that edge it is the same wall.
+#[test]
+fn a_wall_deep_enough_only_past_the_middle_face_is_refused() {
+    let on = frame(
+        p3(-20.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let rest = [
+        [50.0, -10.0],
+        [50.0, -30.0],
+        [60.0, -30.0],
+        [60.0, -2.0],
+        [30.0, -2.0],
+        [30.0, 0.0],
+    ];
+    let stub = [[0.0, 0.0], [0.0, -0.01]];
+    for (what, start) in [("a side of 0.01", &stub[..]), ("no side", &stub[..1])] {
+        let outline = [start, &rest[..]].concat();
+        let b = extrude_on(&on, polygon(&outline), Vec::new(), 0.0, 40.0);
+        let at = |x: f64, z: f64| face_at(&b, p3(x, 15.0, z));
+        let walls = [at(-20.0, -1.0), at(20.0, -1.0)];
+        too_short_for_20(&b, &[ask(walls, at(0.0, 0.0))], walls, what);
+    }
+}
+
 /// A chamfer or a round between the middle face and a wall, and a notch in one end of the
 /// corner, are refused and named; so is a wall that does not border the middle at all.
 #[test]
