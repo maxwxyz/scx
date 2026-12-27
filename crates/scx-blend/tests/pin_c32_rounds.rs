@@ -1913,6 +1913,47 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
     wrong.done();
 }
 
+/// Check the actual polyline indices independently of the volume and closure
+/// checks. At an offset seam the distance *along* the side can exceed the
+/// resolution even though the gap across it is much smaller (#644).
+fn check_rim_node(mesh: &scx_tess::Mesh, seam: Point3, side: [Point3; 2], zone: f64, what: &str) {
+    let point = |i: u32| mesh.positions[i as usize];
+    let line = mesh
+        .edges
+        .iter()
+        .find(|e| {
+            let p = point(e.points[0]);
+            let q = point(*e.points.last().unwrap());
+            side.iter()
+                .all(|&end| (end - p).length().min((end - q).length()) <= zone)
+        })
+        .unwrap_or_else(|| panic!("{what}: missing plate edge"));
+    let shared: Vec<_> = line
+        .points
+        .iter()
+        .copied()
+        .filter(|&i| (point(i) - seam).length() <= zone)
+        .collect();
+    if seam.x - side[0].x > zone {
+        assert!(shared.is_empty(), "{what}: bridged clearance");
+        return;
+    }
+    assert_eq!(shared.len(), 1, "{what}: plate edge at {seam:?}");
+    let v = shared[0];
+    assert!(
+        mesh.edges
+            .iter()
+            .any(|e| e.edge != line.edge && e.points.contains(&v)),
+        "{what}: unshared seam {v}"
+    );
+    let gap = (point(v).x - side[0].x).abs();
+    assert!(
+        gap <= line.chord.mm() && line.chord.mm() <= zone,
+        "{what}: gap {gap}, charged {:?}",
+        line.chord
+    );
+}
+
 /// A quarter-round reaches the side exactly. Its annular volume is the
 /// revolution of a square less a quarter disc about the post axis (#644).
 #[test]
@@ -1975,6 +2016,22 @@ fn the_rounded_foot_or_bore_meshes_at_the_plates_side() {
                 let spec = TessSpec::new(mm(chord), part.resolution()).unwrap();
                 let mesh = tessellate(&part, &spec, &mut Budget::unlimited(), &Stop::new())
                     .unwrap_or_else(|e| panic!("{what}, chord {chord}: {e:?}"));
+                let radius = (5. + r) * scale;
+                let zone = part.resolution().zone().mm();
+                if (1. + c) * radius <= zone {
+                    let x = -radius - clearance * scale;
+                    let z = if hole { 10. * scale } else { 0. };
+                    check_rim_node(
+                        &mesh,
+                        Point3::new(radius * c, radius * s, z),
+                        [
+                            Point3::new(x, -10. * scale, z),
+                            Point3::new(x, 10. * scale, z),
+                        ],
+                        zone,
+                        &format!("{what}, chord {chord}"),
+                    );
+                }
                 let skin = mesh.faceted();
                 assert!(skin.is_closed(), "{what}, chord {chord}");
                 let got = skin.volume_mm3();
