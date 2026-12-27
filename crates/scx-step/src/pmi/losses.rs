@@ -790,7 +790,10 @@ impl Reader<'_> {
                                     length_mm: self.length(length),
                                 });
                             }
-                            if r.name == PROJECTED_WITH_OFFSET {
+                            if r.name == PROJECTED_WITH_OFFSET
+                                && (!projections.contains(&definition)
+                                    || self.projection_offset(d).is_none())
+                            {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }

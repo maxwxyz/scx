@@ -317,10 +317,14 @@ impl Out<'_, '_, '_> {
                 self.aspect(rec, &projection.from)?
             };
             let length = self.length(projection.length_mm)?;
-            self.add(
-                "PROJECTED_ZONE_DEFINITION",
-                vec![r(zone), refs(&[]), r(from), r(length)],
-            )?;
+            let mut p = vec![r(zone), refs(&[]), r(from), r(length)];
+            let kind = if let Some(offset) = projection.offset_mm {
+                p.push(r(self.length(offset)?));
+                "PROJECTED_ZONE_DEFINITION_WITH_OFFSET"
+            } else {
+                "PROJECTED_ZONE_DEFINITION"
+            };
+            self.add(kind, p)?;
         }
         if t.non_uniform {
             self.add("NON_UNIFORM_ZONE_DEFINITION", vec![r(zone), refs(&[])])?;

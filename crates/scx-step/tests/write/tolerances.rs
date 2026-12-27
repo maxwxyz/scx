@@ -1008,13 +1008,49 @@ fn every_zone_form_writes_and_reads_back() {
     }
 }
 
+/// A stated offset of zero, a signed offset, and no offset remain distinct on one zone.
+#[test]
+fn each_projection_keeps_its_own_offset() {
+    let projections = [Some(0.0), Some(-2.5), None].map(|offset_mm| Projection {
+        length_mm: 25.0,
+        offset_mm,
+        from: vec![plain().1],
+    });
+    let ex = back(vec![Tolerance {
+        projected: projections.to_vec(),
+        ..position()
+    }]);
+    assert_eq!(edition(&ex), Ap242Edition::First);
+    assert_eq!(named(&ex, "PROJECTED_ZONE_DEFINITION").len(), 1);
+    let offset = "PROJECTED_ZONE_DEFINITION_WITH_OFFSET";
+    assert_eq!(named(&ex, offset).len(), 2);
+
+    let more = "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#61);
+#61=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.0025),#62);
+#62=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    let got = changed("", "", more);
+    assert!(got.partial.is_empty());
+    let p = &got.parts[0].pmi.tolerances[0].projected[0];
+    assert_eq!((p.length_mm, p.offset_mm), (25.0, Some(-2.5)));
+
+    let got = changed("", "", &more.replace("#6,#61", "#6,#99"));
+    let p = &got.parts[0].pmi.tolerances[0].projected[0];
+    assert_eq!((p.length_mm, p.offset_mm), (25.0, None));
+    assert_eq!(got.partial.len(), 1);
+    assert_eq!(got.partial[0].lost, Loss::Entity(offset.into()));
+}
+
 /// Zones that project, from a face or from a feature without items, once or for two holes; one
 /// that is not uniform; and ones by a plane and by a line square to it.
 #[test]
 fn a_zones_projections_and_planes_write_and_read_back() {
     let (b, _) = plain();
     let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
-    let projection = |length_mm, from| Projection { length_mm, from };
+    let projection = |length_mm, from| Projection {
+        length_mm,
+        offset_mm: None,
+        from,
+    };
     let tilt = frame([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]);
     let ex = back(vec![
         Tolerance {
@@ -1106,6 +1142,7 @@ fn units_shifts_and_limits_write_and_read_back() {
         zone: Zone::NonUniform,
         projected: vec![Projection {
             length_mm: 3.0,
+            offset_mm: None,
             from: vec![plain().1],
         }],
         datums: vec![to("A", Some(Material::Maximum))],
@@ -1243,10 +1280,13 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         zone,
         projected: vec![Projection {
             length_mm,
+            offset_mm: None,
             from: vec![],
         }],
         ..position()
     };
+    let mut bad_offset = zoned(Zone::Diameter, 1.0);
+    bad_offset.projected[0].offset_mm = Some(f64::NAN);
     let valued = |value_mm| DatumModifier::Valued {
         kind: DatumValue::Distance,
         value_mm,
@@ -1262,6 +1302,7 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
             words(&[M::MaximumMaterial, M::LeastMaterial]),
             C::MaximumAndLeast,
         ),
+        (bad_offset, C::ProjectionOffset),
         (words(&[M::FreeState, M::FreeState]), C::RepeatedModifier),
         (words(&[M::Other("no word".into())]), C::NotAWord),
         (words(&[M::Other(String::new())]), C::NotAWord),
@@ -1358,6 +1399,7 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
     let projected = |from| Tolerance {
         projected: vec![Projection {
             length_mm: 25.0,
+            offset_mm: None,
             from,
         }],
         ..base()

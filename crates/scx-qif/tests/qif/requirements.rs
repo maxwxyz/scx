@@ -1623,6 +1623,7 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             with(&|t| {
                 t.projected = vec![Projection {
                     length_mm: 5.0,
+                    offset_mm: None,
                     from: vec![p.top.clone()],
                 }];
             }),

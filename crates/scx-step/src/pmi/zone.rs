@@ -161,6 +161,8 @@ impl Zone {
 pub struct Projection<I> {
     /// How far it projects, mm, positive.
     pub length_mm: f64,
+    /// The signed offset in mm, if stated. Zero is distinct from an absent offset.
+    pub offset_mm: Option<f64>,
     /// The feature it projects from; a file may name none.
     pub from: Vec<I>,
 }

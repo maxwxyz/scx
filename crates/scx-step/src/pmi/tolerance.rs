@@ -263,6 +263,7 @@ impl<I> Tolerance<I> {
                 .map(|p| {
                     Ok(Projection {
                         length_mm: p.length_mm,
+                        offset_mm: p.offset_mm,
                         from: all(&p.from)?,
                     })
                 })

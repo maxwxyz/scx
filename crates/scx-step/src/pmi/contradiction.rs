@@ -36,6 +36,8 @@ pub enum Contradiction {
     Disposition,
     /// A projected zone whose length is not positive.
     ProjectionLength,
+    /// The offset of a projected zone is not finite.
+    ProjectionOffset,
     /// A line of an affected plane that is not finite or has no length.
     AffectedLine,
     /// A projected or a non-uniform zone, or one by an affected plane, on a [`Zone::Width`]:
@@ -66,6 +68,7 @@ impl Contradiction {
             Self::PerUnitSize => "pmi_per_unit_size",
             Self::Disposition => "pmi_disposition",
             Self::ProjectionLength => "pmi_projection_length",
+            Self::ProjectionOffset => "pmi_projection_offset",
             Self::AffectedLine => "pmi_affected_line",
             Self::ZoneNotNamed => "pmi_zone_not_named",
             Self::NonUniformForm => "pmi_non_uniform_form",
@@ -87,6 +90,7 @@ impl fmt::Display for Contradiction {
             Self::PerUnitSize => "a unit's size is not a positive length",
             Self::Disposition => "the shift of an unequally disposed zone is not finite",
             Self::ProjectionLength => "a projected zone's length is not positive",
+            Self::ProjectionOffset => "a projected zone's offset is not finite",
             Self::AffectedLine => "an affected plane's line has no length",
             Self::ZoneNotNamed => "what is said of a zone needs its form",
             Self::NonUniformForm => "a zone that is not uniform has a form of another name",
@@ -191,6 +195,12 @@ impl<I> Tolerance<I> {
             (
                 !self.projected.iter().all(|p| is_size(p.length_mm)),
                 Contradiction::ProjectionLength,
+            ),
+            (
+                self.projected
+                    .iter()
+                    .any(|p| p.offset_mm.is_some_and(|v| !v.is_finite())),
+                Contradiction::ProjectionOffset,
             ),
             (
                 !self.affected_planes.iter().all(line),
