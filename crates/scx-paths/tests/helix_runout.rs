@@ -18,6 +18,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{Helix, sweep_helix};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 /// The radial section is 1 mm high. A whole turn from radius 5 to 6 removes
 /// (36 - 25) pi cubic mm. Supply the removed volume in units of pi.
@@ -64,7 +65,25 @@ fn groove(z: f64, turns: f64, law: &[(f64, f64)], seam: f64, removed: f64) {
         );
         let r = check(&body, cx, Scope::Full).unwrap();
         assert_eq!(r.class, Class::Solid, "{case}");
-        assert!(r.is_clean() && !r.ran_short(), "{case}: {r:?}");
+        assert!(
+            r.is_clean() && !r.ran_short(),
+            "{case}: {r:?}, faces: {:?}",
+            body.faces()
+                .map(|f| {
+                    let kind = match f.surface() {
+                        Surface::Plane(_) => "plane",
+                        Surface::Cylinder(_) => "cylinder",
+                        Surface::Procedural(p) if p.is_screw_sweep() => "screw",
+                        _ => "other",
+                    };
+                    (
+                        f.id(),
+                        kind,
+                        f.uses().map(|u| u.edge().id()).collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        );
         assert!(
             r.unchecked
                 .iter()

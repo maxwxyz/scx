@@ -584,7 +584,8 @@
 //! the two are the very same surface as numbers (two spline sheets laid on each other, row PF9165),
 //! there is no side to tell: the pair is read by the coincident rule above, as it was
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
-//! other tied pair stays [`Undecided::FacesTangent`], unless a net shows the two parting
+//! other tied pair stays [`Undecided::FacesTangent`], unless the two normals are proved
+//! transverse along a screw edge ([`transverse_screw_edge`]) or a net shows the two parting
 //! (below).
 //!
 //! **A slow parting at higher order** (row `PF7486`). A plane and a NURBS face that leaves it
@@ -2826,6 +2827,28 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
     out
 }
 
+/// An edge of a screw cut can have no readable middle tangent at a seam (#742).
+/// Over both complete pcurves, bound the sine between the surface normals from
+/// below. This rules out a tangency only: the pair still has to pass the search.
+fn transverse_screw_edge(edge: Edge<'_>) -> bool {
+    let mut uses = edge.uses();
+    let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
+        return false;
+    };
+    let [Some(x), Some(y)] = [a, b].map(|u| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return None;
+        };
+        let p = curve.point_over(Ivl::new(interval.min(), interval.max()));
+        let uv = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
+        u.face().surface().normal_over(uv)
+    }) else {
+        return false;
+    };
+    let product = x.norm() * y.norm();
+    product.is_finite() && x.cross(y).norm().lo > (Ivl::from(crate::TIED) * product).hi
+}
+
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
@@ -2965,7 +2988,24 @@ fn pair<'n, 'b: 'n>(
                 slow_edges.push(e);
             }
             Some(Fold::Tied) | None => {
-                tied = tied.or(Some(e));
+                if ![a, b]
+                    .iter()
+                    .any(|f| matches!(f.surface(), Surface::Procedural(p) if p.is_screw_sweep()))
+                {
+                    tied = tied.or(Some(e));
+                    continue;
+                }
+                if let Err(h) = spend(budget, stop) {
+                    return halt(h, open, out);
+                }
+                if transverse_screw_edge(edge) {
+                    // Keep the conservative slow-edge search. Transversality does
+                    // not say which way the trims leave or exclude another crossing.
+                    slow = true;
+                    slow_edges.push(e);
+                } else {
+                    tied = tied.or(Some(e));
+                }
             }
         }
     }
