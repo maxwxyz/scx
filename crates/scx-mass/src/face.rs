@@ -2935,13 +2935,12 @@ fn attempt(
     let bbox = face
         .bounding_box()
         .ok_or(MassError::Unsupported(MassUnsupported::NoBox { at }))?;
-    let (surface, size, reference, sides) = match native {
-        Some((s, d)) => (s, d, Point3::ORIGIN, Vec3::new(d, d, d)),
-        None => {
-            let size = bbox.max_length();
-            let at = reference(bbox.mid(), size);
-            (face.surface(), size, at, bbox.max() - bbox.min())
-        }
+    let (surface, size, reference, sides) = if let Some((s, d)) = native {
+        (s, d, Point3::ORIGIN, Vec3::new(d, d, d))
+    } else {
+        let size = bbox.max_length();
+        let at = reference(bbox.mid(), size);
+        (face.surface(), size, at, bbox.max() - bbox.min())
     };
     let domain = surface.domain();
     let periods = (domain.u.period(), domain.v.period());
