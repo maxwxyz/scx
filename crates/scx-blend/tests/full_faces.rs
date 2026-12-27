@@ -645,6 +645,79 @@ fn a_wall_deep_enough_only_past_the_middle_face_is_refused() {
     }
 }
 
+/// The two contacts may coincide. At exactly 40 high the walls disappear into a cylinder.
+#[test]
+fn two_rounds_can_meet_exactly_on_the_wall() {
+    let b = prism(&[[-20.0, -40.0], [20.0, -40.0], [20.0, 0.0], [-20.0, 0.0]]);
+    let at = |x: f64, z: f64| face_at(&b, p3(x, -LONG / 2.0, z));
+    let walls = [at(-20.0, -20.0), at(20.0, -20.0)];
+    let asks = [at(0.0, 0.0), at(0.0, -40.0)].map(|middle| ask(walls, middle));
+    let out = run(&b, &asks).unwrap();
+    full_clean(out.body(), "40 high");
+    close(
+        vol(out.body()),
+        PI * 20.0 * 20.0 * LONG,
+        1e-6,
+        "a full cylinder",
+    );
+}
+
+/// A rib and the groove beside it each need 5 of the same wall, in either order.
+#[test]
+fn a_short_comb_names_the_wall_shared_by_the_rib_and_groove() {
+    let b = prism(&[
+        [0.0, -10.0],
+        [30.0, -10.0],
+        [30.0, 9.0],
+        [20.0, 9.0],
+        [20.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 9.0],
+        [0.0, 9.0],
+    ]);
+    let at = |x: f64, z: f64| face_at(&b, p3(x, -LONG / 2.0, z));
+    let shared = at(10.0, 4.0);
+    let mut asks = [
+        ask([at(0.0, 4.0), shared], at(5.0, 9.0)),
+        ask([shared, at(20.0, 4.0)], at(15.0, 0.0)),
+    ];
+    for _ in 0..2 {
+        let FullError::TooShort {
+            face,
+            reaches,
+            needed,
+            ..
+        } = refused(&b, &asks)
+        else {
+            panic!("expected the short wall between the rib and groove");
+        };
+        assert_eq!(face, shared);
+        close(reaches.mm(), 4.0, 1e-9, "wall left after the first round");
+        close(needed.mm(), 5.0, 1e-9, "wall needed by the second round");
+        asks.reverse();
+    }
+}
+
+/// A sloping end cuts the round short, but leaves a stretch of wall under the top.
+#[test]
+fn an_end_can_lean_in_under_the_middle_face() {
+    let on = frame(
+        p3(-20.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    for angle in [10.0_f64, 40.0] {
+        let shift = 30.0 * fmath::tan(angle.to_radians());
+        let outline = [[0.0, 0.0], [shift, -30.0], [60.0, -30.0], [60.0, 0.0]];
+        let b = extrude_on(&on, polygon(&outline), Vec::new(), 0.0, 40.0);
+        let walls = [-20.0, 20.0].map(|x| face_at(&b, p3(x, 40.0, -10.0)));
+        let middle = face_at(&b, p3(0.0, 40.0, 0.0));
+        let out = run(&b, &[ask(walls, middle)]).unwrap();
+        full_clean(out.body(), "a sloping end");
+        close(out.radii[0][0].mm(), 20.0, 1e-9, "a sloping end");
+    }
+}
+
 /// A chamfer or a round between the middle face and a wall, and a notch in one end of the
 /// corner, are refused and named; so is a wall that does not border the middle at all.
 #[test]

@@ -17,7 +17,7 @@
 //! half the width where both walls stand square to the middle. Its two contacts on the middle
 //! face are one line, and nothing of that face is left. The radius and the middle face's edges
 //! go to [`blend`] in one call, so a full round is the body two edge rounds of that size give,
-//! with its two faces on one cylinder, and there is one way to build it. What happens at the
+//! usually with two faces on one cylinder (see [`BlendedFull::made`]). What happens at the
 //! ends, and to what stands on the middle face or opens in it, is [`blend`]'s to decide.
 //!
 //! **Both ways round.** Where the walls fall away from the middle face (a rib) the ball lies in
@@ -25,12 +25,13 @@
 //! in the open and the round adds some. One wall of each kind is a step, and no ball touches
 //! its three faces ([`FullError::Step`]).
 //!
-//! **How far down.** The ball touches a wall `r tan(t / 2)` from the edge, too. A wall whose far
-//! side comes nearer than that, over the length of the edge, is refused with both lengths
-//! ([`FullError::TooShort`]): the ball leaves it before it touches the middle.
+//! **How far down.** The ball touches a wall `r tan(t / 2)` from the edge, too. Each run of
+//! the edge must have that much wall under it. A sloping end can trim the round, but a ledge
+//! nearer than the contact cuts it off ([`FullError::TooShort`]).
 //!
 //! **Several asks** are blended together. A wall may serve two of them (the ribs and grooves of
-//! a comb); a face that one ask replaces can be in no other ([`FullError::AskedTwice`]).
+//! a comb). Where the two runs overlap, the wall must hold both setbacks. A face that one
+//! ask replaces can be in no other ([`FullError::AskedTwice`]).
 //!
 //! **Not built yet**, each refused by its own name: walls that run together along the round
 //! ([`FullError::Wedge`], a cone), the walls of a ring ([`FullError::Ring`], a torus), any
@@ -38,9 +39,10 @@
 //! ([`FullError::SeveralFaces`]).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, Outcome, Warning};
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Vertex};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -65,7 +67,7 @@ pub use error::FullError;
 const STRAY: f64 = 0.1;
 
 /// The share of the resolution within which a curved edge of a wall is read where it comes in under
-/// the middle face's edge ([`Under::least`]).
+/// the middle face's edge ([`Under::curve_depths`]).
 const NEAR: f64 = 0.01;
 
 /// The sine of the angle up to which a wall runs on smoothly from the middle face: half a
@@ -89,6 +91,8 @@ pub struct BlendedFull {
     /// The faces made, ask by ask in the order asked, side A's before side B's: a list, not two
     /// faces for each ask. Where the middle face's edge with a wall is in pieces, each may give
     /// a face; read each by [`MadeFull::ask`] and [`MadeFull::between`], not by its place.
+    /// At a chamfered end [`blend`] can make one face across both walls. Its single entry
+    /// names the wall of the edge [`blend`] reports. The ask still names both walls.
     pub made: Vec<MadeFull>,
     /// For each ask, the smallest and the largest radius of its ball. They are equal for
     /// three flat faces with parallel edges, all that is built today.
@@ -114,8 +118,8 @@ impl Outcome for BlendedFull {
 }
 
 /// One face of a round between three faces: the record that names it, as [`crate::MadeFace`]
-/// names a round along an edge. The round is a face on each side of the line where the ball
-/// touches the middle face, both on one surface.
+/// names a round along an edge. Usually the round has one face on each side of the line
+/// where the ball touches the middle face (see [`BlendedFull::made`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MadeFull {
     face: FaceId,
@@ -238,9 +242,12 @@ fn rounded(
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
     let mut rounds = Vec::with_capacity(named.len());
+    // Each picked edge belongs to one middle face and one wall. Record the step from the
+    // edge to the ball's line of contact on that wall for later asks on the same wall.
+    let mut setbacks = BTreeMap::new();
     for faces in named {
         cx.stop.check()?;
-        rounds.push(Full::read(body, *faces, budget, cx.stop)?);
+        rounds.push(Full::read(body, *faces, &mut setbacks, budget, cx.stop)?);
     }
     let read = budget.used();
     cx.scratch.note_charged(read);
@@ -314,6 +321,7 @@ impl Full {
     fn read(
         body: &Brep,
         faces: Named,
+        setbacks: &mut BTreeMap<EdgeId, Vec3>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, FullError> {
@@ -367,7 +375,8 @@ impl Full {
         }
         for (corner, wall) in [&a, &b].into_iter().zip(&walls) {
             let needed = radius * corner.lean;
-            let reaches = corner.reach(body, (&top, wall), falls[0], zone, budget, stop)?;
+            let reaches =
+                corner.reach(body, (&top, wall), falls[0], needed, setbacks, budget, stop)?;
             if reaches < needed - zone {
                 return Err(FullError::TooShort {
                     face: wall.face,
@@ -545,91 +554,118 @@ impl Corner {
         })
     }
 
-    /// How far down `wall` goes on from the middle face `top` over the length of the corner's
-    /// edges, across them: to the first edge of its outline that crosses there, at most to its
-    /// farthest point. An edge that starts where they end is the wall's own end, which cuts the
-    /// round as [`blend`] says. `falls`: whether the walls fall away from the middle face.
+    /// Join pieces of a straight run at their common vertices, without borrowing wall
+    /// depth across a gap between runs.
+    fn runs<'a>(&self, body: &'a Brep) -> Vec<[Vertex<'a>; 2]> {
+        let place = |v: Vertex<'_>| (v.point() - self.at).dot(self.along);
+        let mut spans: Vec<_> = self
+            .edges
+            .iter()
+            .filter_map(|&id| body.edge(id))
+            .map(|e| {
+                let (a, b) = (e.start(), e.end());
+                if place(a) < place(b) { [a, b] } else { [b, a] }
+            })
+            .collect();
+        spans.sort_by(|[a, _], [b, _]| place(*a).total_cmp(&place(*b)));
+        let mut runs: Vec<[Vertex<'_>; 2]> = Vec::new();
+        for [start, end] in spans {
+            if let Some([_, last]) = runs.last_mut()
+                && last.id() == start.id()
+            {
+                *last = end;
+            } else {
+                runs.push([start, end]);
+            }
+        }
+        runs
+    }
+
+    /// How far down the wall is available to this ball over each run of the corner.
+    /// A sloping end cuts the round short, but need not leave room for the ball at the
+    /// very end. Even then the wall must reach the ball somewhere under the run.
     fn reach(
         &self,
         body: &Brep,
         (top, wall): (&Flat, &Flat),
         falls: bool,
-        zone: f64,
+        needed: f64,
+        setbacks: &mut BTreeMap<EdgeId, Vec3>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, FullError> {
+        let zone = body.resolution().zone().mm();
         let up = top.out - wall.out * top.out.dot(wall.out);
         let down = match up.normalized() {
             Some(up) if falls => Vec3::from(up) * -1.0,
             Some(up) => up.into(),
             None => return Ok(0.0),
         };
-        let depth = |p: Point3| (p - self.at).dot(down);
-        let place = |p: Point3| (p - self.at).dot(self.along);
-        let ours = |e: &Edge<'_>| self.edges.contains(&e.id());
-        let corners: Vec<_> = self
-            .edges
-            .iter()
-            .filter_map(|&e| body.edge(e))
-            .flat_map(|e| [e.start(), e.end()])
-            .collect();
-        let (from, to) = corners
-            .iter()
-            .map(|v| place(v.point()))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| {
-                (lo.min(s), hi.max(s))
-            });
-        let (mut deepest, mut first) = (0.0_f64, f64::INFINITY);
-        let outlines = body
-            .face(wall.face)
-            .into_iter()
-            .flat_map(scx_brep::Face::loops)
-            .filter(|l| l.uses().any(|u| ours(&u.edge())));
-        for e in outlines
-            .flat_map(scx_brep::Loop::uses)
-            .map(scx_brep::Use::edge)
-        {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                continue;
-            };
-            if ours(&e) {
-                continue;
-            }
-            let ends = curve
-                .ends_along_within(interval.min(), interval.max(), down, budget, stop)
-                .map_err(FullError::curve)?
-                .unwrap_or_else(|| [e.start().point(), e.end().point()]);
-            for p in ends {
-                deepest = deepest.max(depth(p));
-            }
-            if [e.start().id(), e.end().id()]
-                .iter()
-                .any(|v| corners.iter().any(|c| c.id() == *v))
-            {
-                continue;
-            }
-            if curve.as_line().is_some() {
-                let ends = [e.start(), e.end()].map(|v| [place(v.point()), depth(v.point())]);
-                if let Some(at) = least_over(ends, [from + zone, to - zone]) {
-                    first = first.min(at);
-                }
-            } else {
-                let under = Under {
-                    at: self.at,
-                    along: self.along,
-                    down,
-                    stretch: [from + zone, to - zone],
-                    near: NEAR * zone,
-                };
-                first = under.least(curve, interval, first, budget, stop)?;
-            }
+        for &id in &self.edges {
+            setbacks.insert(id, down * needed);
         }
-        Ok(deepest.min(first))
+        let mut reaches = f64::INFINITY;
+        for run in self.runs(body) {
+            let [from, to] = run.map(|v| (v.point() - self.at).dot(self.along));
+            let ends_of_run = run.map(Vertex::id);
+            let inset = zone.min((to - from) / 2.0);
+            let under = Under {
+                at: self.at,
+                along: self.along,
+                down,
+                stretch: [from + inset, to - inset],
+                near: NEAR * zone,
+            };
+            let mut deepest = 0.0_f64;
+            let mut first = f64::INFINITY;
+            // Follow only the wall outline carrying this run.
+            let outlines = body
+                .face(wall.face)
+                .into_iter()
+                .flat_map(scx_brep::Face::loops)
+                .filter(|l| l.uses().any(|u| u.edge().ends().contains(&ends_of_run[0])));
+            for e in outlines
+                .flat_map(scx_brep::Loop::uses)
+                .map(scx_brep::Use::edge)
+            {
+                budget.charge(1).map_err(FullError::Exhausted)?;
+                stop.check()?;
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                if self.edges.binary_search(&e.id()).is_ok() {
+                    continue;
+                }
+                let ends = [e.start().point(), e.end().point()];
+                let [shallow, deep] = if curve.as_line().is_some() {
+                    under.depths(ends)
+                } else {
+                    under.curve_depths(curve, interval, budget, stop)?
+                };
+                deepest = deepest.max(deep);
+                // The edges leaving the ends of the run trim the round. They count for
+                // the greatest depth above, but their zero depth at the corner is no limit.
+                if e.ends().iter().any(|v| ends_of_run.contains(v)) {
+                    continue;
+                }
+                first = first.min(shallow);
+                // An earlier ball on the opposite edge has already taken its strip of
+                // this wall. Its contact line, clipped to this run, is the new boundary.
+                if let Some(&step) = setbacks.get(&e.id())
+                    && step.dot(down) < 0.0
+                {
+                    let [left, _] = under.depths(ends.map(|p| p + step));
+                    first = first.min(left.max(0.0));
+                }
+            }
+            reaches = reaches.min(deepest.min(first));
+        }
+        Ok(reaches)
     }
 }
 
-/// The part of a wall under the corner's edges: the points whose place along the corner's line lies
-/// in `stretch`.
+/// The part of a wall under a run of the corner: the points whose place along the corner's
+/// line lies in `stretch`.
 #[derive(Debug, Clone, Copy)]
 struct Under {
     /// A point of the corner's line.
@@ -643,27 +679,46 @@ struct Under {
     near: f64,
 }
 
+/// No part of the edge lies under the run.
+const NO_DEPTHS: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
+
 impl Under {
-    /// The least depth of `curve` over `interval` where it comes under the corner's edges, or
-    /// `least` where that is less.
-    ///
-    /// The highest point of the whole curve does not tell it: that can lie past the edges' ends, and
-    /// the curve still pass under them. So a piece of the curve that is not all under them is halved,
-    /// until its half is, is clear of them, lies no higher than `least`, or is one point (`near`),
-    /// which is where the curve comes in under an end.
-    // perf: for a curved edge of the wall alone, two reads of a piece's outermost points, some twenty
-    // halvings at each place where the curve passes an end; closed forms on circles and ellipses
-    fn least(
+    /// Least and greatest depth of the straight segment under the run.
+    fn depths(&self, ends: [Point3; 2]) -> [f64; 2] {
+        let [[s, y], [t, z]] = ends.map(|p| {
+            let v = p - self.at;
+            [v.dot(self.along), v.dot(self.down)]
+        });
+        let [from, to] = self.stretch;
+        let (lo, hi) = (s.min(t).max(from), s.max(t).min(to));
+        if lo > hi {
+            return NO_DEPTHS;
+        }
+        if s == t {
+            return [y.min(z), y.max(z)];
+        }
+        let at = |x: f64| y + (z - y) * ((x - s) / (t - s));
+        let (a, b) = (at(lo), at(hi));
+        [a.min(b), a.max(b)]
+    }
+
+    /// Both extrema of a curve can lie past the ends. Halve a piece that crosses an end until
+    /// it is inside, outside, cannot change either bound or is one point to `near`.
+    // perf: two reads of a piece's outermost points, some twenty halvings at each place
+    // where the curve passes an end, with closed forms on circles and ellipses
+    fn curve_depths(
         &self,
         curve: &Curve,
         interval: &Extent1d,
-        mut least: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, FullError> {
+    ) -> Result<[f64; 2], FullError> {
         let [from, to] = self.stretch;
+        let [mut least, mut greatest] = NO_DEPTHS;
         let mut pieces = vec![[interval.min(), interval.max()]];
         while let Some([lo, hi]) = pieces.pop() {
+            budget.charge(1).map_err(FullError::Exhausted)?;
+            stop.check()?;
             let mut span = |d: Vec3| {
                 let ends = curve
                     .ends_along_within(lo, hi, d, budget, stop)
@@ -677,34 +732,21 @@ impl Under {
                 continue;
             }
             let [high, low] = span(self.down)?;
-            if high >= least {
+            if high >= least && low <= greatest {
                 continue;
             }
             let inside = left >= from && right <= to;
             let point = right - left <= self.near && low - high <= self.near;
             let half = 0.5 * (lo + hi);
             if inside || point || half <= lo || half >= hi {
-                least = high;
+                least = least.min(high);
+                greatest = greatest.max(low);
             } else {
                 pieces.extend([[lo, half], [half, hi]]);
             }
         }
-        Ok(least)
+        Ok([least, greatest])
     }
-}
-
-/// The least second coordinate of the segment between two points over the stretch `[from, to]`
-/// of the first, or `None` where it does not come there.
-fn least_over([[s, y], [t, z]]: [[f64; 2]; 2], [from, to]: [f64; 2]) -> Option<f64> {
-    let (lo, hi) = (s.min(t).max(from), s.max(t).min(to));
-    if lo > hi {
-        return None;
-    }
-    if s.total_cmp(&t).is_eq() {
-        return Some(y.min(z));
-    }
-    let at = |x: f64| y + (z - y) * ((x - s) / (t - s));
-    Some(at(lo).min(at(hi)))
 }
 
 /// Why the middle face `top` and `wall` share no edge: a face between the two, such as a
