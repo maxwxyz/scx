@@ -31,7 +31,9 @@ fn read(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs) -> Result<f64, String
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = boolean(a, b, op, &mut cx).map_err(|e| format!("{e:?}"))?.body;
+    let body = boolean(a, b, op, &mut cx)
+        .map_err(|e| format!("{e:?}"))?
+        .body;
     let solids = body.regions().filter(|r| r.is_solid()).count();
     if solids != 1 {
         return Err(format!("{solids} solids"));
@@ -89,7 +91,11 @@ fn the_end_walls_cross_between_the_two_rims() {
 fn a_rim_inside_or_beyond_the_lower_block() {
     let a = slab(Point3::new(-10.0, -10.0, 0.0), 0.0, [20.0; 3]);
     for angle in ANGLES {
-        for (x, y, w) in [(-5.0, -5.0, 10.0), (-10.0, -5.0, 10.0), (-10.0, -15.0, 30.0)] {
+        for (x, y, w) in [
+            (-5.0, -5.0, 10.0),
+            (-10.0, -5.0, 10.0),
+            (-10.0, -15.0, 30.0),
+        ] {
             let b = slab(Point3::new(x, y, 20.0), angle, [w, w, 20.0]);
             // Below the top the triangle ends on the tool's end wall for
             // the small tools and on the cube's end wall for the large one.
@@ -97,7 +103,10 @@ fn a_rim_inside_or_beyond_the_lower_block() {
             let want = 8000.0 + 20.0 * w * w - 0.5 * side * side * side * angle.tan();
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let got = read(&a, &b, BooleanOp::Union, proofs).unwrap();
-                assert!((got - want).abs() <= 1e-6, "{angle:e} {x} {w} {got} vs {want}");
+                assert!(
+                    (got - want).abs() <= 1e-6,
+                    "{angle:e} {x} {w} {got} vs {want}"
+                );
             }
         }
     }
