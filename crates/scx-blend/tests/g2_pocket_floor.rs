@@ -11,7 +11,7 @@ use crate::sc::b5::{blend_sampled, full_clean_sampled, g2_ask, round_ask, with_s
 use crate::sc::{block, chain, edge_at, mm, p2};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Proofs, Scratch, Settings};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom};
 use scx_curve::{Curve, Measure};
 use scx_make::{Span, extrude_joined};
 use scx_mass::{MassSpec, RelAccuracy, edge_length, mass};
@@ -156,10 +156,31 @@ fn checked_volume(b: &Brep, label: &str) -> f64 {
     m.volume
 }
 
+// Check the spatial edge and the lifts of both its trims. The normals on
+// the support and on the fillet must both point towards the ball centre.
+fn rail(body: &Brep, p: Point3, normal: Vec3) -> EdgeId {
+    let zone = body.resolution().zone().mm();
+    let id = edge_near(body, p, zone);
+    let near =
+        scx_bodyq::edge_closest_point(body, id, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    for u in body.edge(id).unwrap().uses() {
+        let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            panic!("collapsed rail")
+        };
+        let uv = curve.point(near.parameter);
+        let q = u.face().surface().point(uv);
+        assert!((q - p).length() < zone, "{id}: {q:?} vs {p:?}");
+        let n = scx_bodyq::outward_normal(body, u.face().id(), uv)
+            .unwrap()
+            .unwrap();
+        assert!((n - normal).length() < 1e-4, "{id}: {n:?} vs {normal:?}");
+    }
+    id
+}
+
 // A ball on a vertical wall touches it r above the old edge. Its floor
 // contact is r along the inward normal. Check both on the new boundary.
 fn contacts(before: &Brep, edges: &[EdgeId], after: &Brep, r: f64) {
-    let zone = after.resolution().zone().mm();
     let floor = flat(after, 14.);
     for &id in edges {
         let EdgeShape::Curve { curve, interval } = before.edge(id).unwrap().shape() else {
@@ -171,9 +192,9 @@ fn contacts(before: &Brep, edges: &[EdgeId], after: &Brep, r: f64) {
         if inward.dot(Point3::ORIGIN - j.point) < 0.0 {
             inward = -inward;
         }
-        let foot = edge_near(after, j.point + inward * r, zone);
+        let foot = rail(after, j.point + inward * r, Vec3::Z);
         assert!(floor.uses().any(|u| u.edge().id() == foot));
-        let wall = edge_near(after, j.point + Vec3::Z * r, zone);
+        let wall = rail(after, j.point + Vec3::Z * r, inward);
         let strip = after
             .edge(foot)
             .unwrap()
@@ -241,12 +262,17 @@ fn floor_under_a_circular_round() {
 #[test]
 fn the_actual_g2_corners_have_room_for_the_ball() {
     let b = blank(true);
+    let zone = b.resolution().zone().mm();
+    let mut sides = 0;
     let mut corners = 0;
     for u in flat(&b, 24.).uses() {
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             panic!("collapsed edge")
         };
-        if matches!(curve, Curve::Line(_)) {
+        // A straight rail of a G2 patch can itself be stored as a spline.
+        if curve.line_within(*interval, zone).is_some() {
+            assert!(((u.end().point() - u.start().point()).length() - 44.).abs() < zone);
+            sides += 1;
             continue;
         }
         assert!(matches!(curve, Curve::Nurbs(_)), "G2 corner: {curve:?}");
@@ -265,7 +291,7 @@ fn the_actual_g2_corners_have_room_for_the_ball() {
         );
         corners += 1;
     }
-    assert_eq!(corners, 4);
+    assert_eq!((sides, corners), (4, 4));
 }
 
 // A separate pocket with four tangent lines and four rational quadratic
@@ -288,11 +314,33 @@ fn the_rational_circle_still_has_room_at_1_98() {
 
 #[test]
 fn the_flatter_middle_changes_the_limit_at_the_ends() {
-    use scx_blend::InsertError;
+    use scx_blend::{InsertError, PlanError, TraceError};
 
-    let pocket = control(0.70);
+    let w = 0.70;
+    let pocket = control(w);
+    sweep(&pocket, &[1.5]);
     let edges = chain(&pocket, &[edge_at(&pocket, [0., -24., 14.])]);
     assert_eq!(edges.len(), 8);
+    // Check the cut itself, independently of how the blend reports a limit.
+    // At 1.96 the offset speed vanishes at the ends. At 1.98 it changes
+    // sign between each end and the middle.
+    let limit = 4. * w * w;
+    let mut corners = 0;
+    for &id in &edges {
+        let EdgeShape::Curve { curve, interval } = pocket.edge(id).unwrap().shape() else {
+            panic!("collapsed edge")
+        };
+        if matches!(curve, Curve::Nurbs(_)) {
+            let start = radius(curve, interval.min(), Approach::Above);
+            let end = radius(curve, interval.max(), Approach::Below);
+            let mid = radius(curve, interval.mid(), Approach::Above);
+            assert!((start - limit).abs() < 1e-10 && (end - limit).abs() < 1e-10);
+            assert!((mid - 2f64.sqrt() / w).abs() < 1e-10);
+            assert!(start < 1.98 && end < 1.98 && mid > 1.98);
+            corners += 1;
+        }
+    }
+    assert_eq!(corners, 4);
     for r in [1.96, 1.98] {
         match blend_sampled(&pocket, &[round_ask(edges.clone(), r)]) {
             Ok(b) => {
@@ -300,10 +348,33 @@ fn the_flatter_middle_changes_the_limit_at_the_ends() {
                 contacts(&pocket, &edges, &b, r);
             }
             Err(InsertError::TooLarge { fits, .. }) => assert!(fits <= 1.96),
+            Err(InsertError::Plan(PlanError::Trace {
+                cause:
+                    TraceError::TooTight {
+                        edge, offset, fits, ..
+                    },
+                ..
+            })) => {
+                assert!(edges.contains(&edge));
+                assert!((offset - r).abs() < 1e-10 && fits <= 1.96);
+            }
+            Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::BallFolds { edge, radius, fits },
+                ..
+            })) => {
+                assert!(edges.contains(&edge));
+                assert_eq!(radius, r);
+                assert!(fits.is_none_or(|f| f <= 1.96));
+            }
             Err(e) => panic!("R{r}: {e:?}"),
         }
     }
-    sweep(&pocket, &[1.5]);
+}
+
+fn radius(curve: &Curve, t: f64, side: Approach) -> f64 {
+    let [v, a] = curve.jet::<2>(t, side).d;
+    let speed = v.length();
+    speed * speed * speed / v.cross(a).length()
 }
 
 // #506, comment 8116078877. With u = t(1-t) and D the weight polynomial,
@@ -333,12 +404,16 @@ fn the_two_offset_singularities_survive_reversal_and_knot_insertion() {
         let split = c.insert_knot(0.5, 1).unwrap();
         for n in [c.reversed(), c, split.reversed(), split] {
             let domain = n.domain();
+            // Reversal negates the parameter, including the knot at 1/2.
+            let reversed = domain.min() < 0.;
             let curve = Curve::from(n);
             for t in [0., 0.25, 0.5, 0.75, 1.] {
-                let [v, a] = curve.jet::<2>(t, Approach::Above).d;
-                let speed = v.length();
-                let radius = speed * speed * speed / v.cross(a).length();
-                assert!((radius - rho(w, t)).abs() < 1e-12);
+                let at = if reversed { -t } else { t };
+                let s = 1. - t;
+                let d = 1. - 2. * (1. - w) * t * s;
+                let p = Point3::new(2. - 2. * t * t / d, 2. - 2. * s * s / d, 0.);
+                assert!((curve.point(at) - p).length() < 1e-14);
+                assert!((radius(&curve, at, Approach::Above) - rho(w, t)).abs() < 1e-12);
             }
             for r in [1.5, 1.96, 1.98] {
                 let zeros = curve
@@ -357,14 +432,19 @@ fn the_two_offset_singularities_survive_reversal_and_knot_insertion() {
                 let [left, right] = zeros.as_slice() else {
                     panic!("w={w} R{r}: {zeros:?}")
                 };
-                assert!(left.end() < 0.5 && right.start() > 0.5);
-                for t in [left.start(), right.end()] {
+                assert!(left.end() < domain.mid() && right.start() > domain.mid());
+                let (a, b) = if reversed {
+                    (-right.end(), -left.start())
+                } else {
+                    (left.start(), right.end())
+                };
+                for t in [a, b] {
                     assert!((rho(w, t) - r).abs() < 1e-9, "R{r}: {zeros:?}");
                 }
                 if r > 1.96 {
-                    assert!(left.start() > 0. && right.end() < 1.);
+                    assert!(a > 0. && b < 1.);
                 } else {
-                    assert!(left.start() < 1e-8 && right.end() > 1. - 1e-8);
+                    assert!(a < 1e-8 && b > 1. - 1e-8);
                 }
             }
         }
