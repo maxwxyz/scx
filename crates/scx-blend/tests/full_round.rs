@@ -326,7 +326,7 @@ fn wedge(groove: bool, height: f64) -> Brep {
     );
     if groove {
         combine(
-            &rect(0.0, 60.0, -25.0, 25.0, -10.0, height),
+            &rect(0.0, -25.0, 60.0, 25.0, -10.0, height),
             &tool,
             BooleanOp::Subtract,
         )
