@@ -1160,6 +1160,31 @@ fn direction_and_orientation_take_their_own_system_and_edition() {
     }
 }
 
+/// The zone keeps the modifier of the pair separate from the modifier of B.
+#[test]
+fn a_directed_zone_can_reference_a_common_datum() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, 0.0)))],
+    };
+    let mut t = directed(ZoneDirection::Including);
+    let common = Compartment {
+        references: vec![DatumRef::new("A"), one("B", Some(Material::Least))],
+        modifiers: vec![DatumModifier::MaximumMaterial],
+    };
+    t.zone_with_datum.as_mut().unwrap().datums = vec![common];
+    let pmi = Pmi {
+        datums: vec![datum("A", 0), datum("B", 1)],
+        ..pmi_of(vec![t])
+    };
+    let ex = returned(&b, &pmi);
+    let got = read_pmi(&ex);
+    let ids = &got.parts[0].ids;
+    let (a, b) = (ids.datums[0], ids.datums[1]);
+    assert_eq!(ids.tolerances[0].datums, [a, a, b]);
+}
+
 /// A zone's datum is a real dependency even when the frame has no datum of its own.
 #[test]
 fn a_missing_zone_datum_or_an_earlier_edition_excludes_the_whole_frame() {
@@ -1209,6 +1234,10 @@ fn an_oriented_zone_uses_the_stated_angle_unit_and_requires_the_right_attributes
         assert_eq!(z.direction, ZoneDirection::OrientedAngular(0.125));
         assert_eq!(z.datums, t.datums);
     }
+    let wrong = ANGLE.replace("PLANE_ANGLE_MEASURE_WITH_UNIT", "LENGTH_MEASURE_WITH_UNIT");
+    let got = changed(PLAIN_ZONE, simple, &wrong);
+    assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
+    assert_eq!(got.partial.len(), 1);
     for (old, new) in [
         ("#61", "$"),
         ("#61", "#6"),
@@ -1335,11 +1364,16 @@ fn each_projection_keeps_its_own_offset() {
     let p = &got.parts[0].pmi.tolerances[0].projected[0];
     assert_eq!((p.length_mm, p.offset_mm), (25.0, Some(-2.5)));
 
-    let got = changed("", "", &more.replace("#6,#61", "#6,#99"));
-    let p = &got.parts[0].pmi.tolerances[0].projected[0];
-    assert_eq!((p.length_mm, p.offset_mm), (25.0, None));
-    assert_eq!(got.partial.len(), 1);
-    assert_eq!(got.partial[0].lost, Loss::Entity(offset.into()));
+    for invalid in [
+        more.replace("#6,#61", "#6,#99"),
+        more.replace("LENGTH_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE_WITH_UNIT"),
+    ] {
+        let got = changed("", "", &invalid);
+        let p = &got.parts[0].pmi.tolerances[0].projected[0];
+        assert_eq!((p.length_mm, p.offset_mm), (25.0, None));
+        assert_eq!(got.partial.len(), 1);
+        assert_eq!(got.partial[0].lost, Loss::Entity(offset.into()));
+    }
 }
 
 /// Zones that project, from a face or from a feature without items, once or for two holes; one

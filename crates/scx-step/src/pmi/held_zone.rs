@@ -16,7 +16,7 @@ use super::{
 };
 
 /// What one zone holds, by the file's entities: the definition of each projection, the shape
-/// aspect of each plane.
+/// aspect of each plane and the definition of each runout.
 #[derive(Default)]
 struct HeldZone {
     projections: Vec<(u64, Projection<FileItem>)>,
@@ -34,7 +34,7 @@ pub(super) type ContextUnits = BTreeMap<Option<u64>, Option<Units>>;
 pub(super) struct HeldZones {
     zones: BTreeMap<u64, HeldZone>,
     units: ContextUnits,
-    /// The tolerances there was no room for their zone's projections and planes.
+    /// The frames for which the shared definitions and planes did not fit.
     without: BTreeSet<u64>,
     /// Frames that hold the zone's own datum system and direction or orientation.
     pub(super) directed: BTreeSet<u64>,
@@ -58,12 +58,17 @@ impl HeldZones {
 impl Reader<'_> {
     /// A plane angle in radians, never a length or a number without a unit.
     fn zone_angle(&self, value: &Param) -> Option<f64> {
-        let (v, _, angle) = self.measure(value.as_ref_id()?).ok()?;
+        let id = value.as_ref_id()?;
+        let e = self.find(id)?;
+        if !e.has("PLANE_ANGLE_MEASURE_WITH_UNIT") || e.has("LENGTH_MEASURE_WITH_UNIT") {
+            return None;
+        }
+        let (v, _, angle) = self.measure(id).ok()?;
         (angle && v.is_finite()).then_some(v)
     }
 
     /// The two subtypes are alternatives. An oriented zone takes an angle exactly when
-    /// angular (ISO 10303-47, oriented_tolerance_zone WR1).
+    /// angular (ISO 10303-47, `oriented_tolerance_zone` WR1).
     fn direction(&self, e: &Instance) -> Option<ZoneDirection> {
         use ZoneDirection as D;
         let directed = "DIRECTED_TOLERANCE_ZONE";

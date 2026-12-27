@@ -213,6 +213,10 @@ impl Reader<'_> {
         let [value] = offset else {
             return None;
         };
+        let m = self.find(value.as_ref_id()?)?;
+        if !m.has("LENGTH_MEASURE_WITH_UNIT") || m.has("PLANE_ANGLE_MEASURE_WITH_UNIT") {
+            return None;
+        }
         self.length(Some(value))
     }
 
