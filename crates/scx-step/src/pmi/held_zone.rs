@@ -1,17 +1,19 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
-//! What the zones of a file's tolerances hold, each zone read once. Any number of tolerances may
-//! be of one zone, and any number of its projections from one feature, so what is read and what is
-//! handed to a tolerance is within the room of the read ([`Room`](super::losses::Room)): past it a
-//! tolerance has none of its zone's projections and planes, and [`losses`](super::losses) names
-//! them.
+//! Read a shared zone's projections, runout definitions and planes once. Count both the
+//! original and each copy against the read's budget. Read its datum system against each
+//! frame's own part, as for the references of the frame itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::units::Units;
 
+use super::held::MAX_HELD;
 use super::losses::{Room, attributes, compartments};
-use super::{AffectedPlane, FileItem, FrameIds, Projection, Reader, ZoneDirection, ZoneWithDatum};
+use super::{
+    AffectedPlane, FileItem, FrameIds, Projection, Reader, Runout, RunoutReference, Tolerance,
+    ZoneDirection, ZoneWithDatum,
+};
 
 /// What one zone holds, by the file's entities: the definition of each projection, the shape
 /// aspect of each plane.
@@ -19,6 +21,7 @@ use super::{AffectedPlane, FileItem, FrameIds, Projection, Reader, ZoneDirection
 struct HeldZone {
     projections: Vec<(u64, Projection<FileItem>)>,
     planes: Vec<(u64, AffectedPlane)>,
+    runout: Vec<(u64, Runout<FileItem>)>,
     /// How many visits handing them to one tolerance takes.
     size: usize,
 }
@@ -38,14 +41,16 @@ pub(super) struct HeldZones {
 }
 
 impl HeldZones {
-    /// The definitions of the projections and the aspects of the planes that the record of the
-    /// tolerance `id` holds of `zone`.
-    pub(super) fn of(&self, id: u64, zone: u64) -> (Vec<u64>, Vec<u64>) {
+    /// The projection definitions, plane aspects and runout definitions held by frame `id`.
+    pub(super) fn of(&self, id: u64, zone: u64) -> [Vec<u64>; 3] {
         let held = self.zones.get(&zone);
         held.filter(|_| !self.without.contains(&id))
             .map_or_else(Default::default, |z| {
-                let projections = z.projections.iter().map(|p| p.0).collect();
-                (projections, z.planes.iter().map(|p| p.0).collect())
+                [
+                    z.projections.iter().map(|p| p.0).collect(),
+                    z.planes.iter().map(|p| p.0).collect(),
+                    z.runout.iter().map(|p| p.0).collect(),
+                ]
             })
     }
 }
@@ -136,39 +141,131 @@ impl Reader<'_> {
         Some(ZoneWithDatum { direction, datums })
     }
 
-    /// The projections and the planes the record of the tolerance `id` holds of its `zone`: all
-    /// that the zone holds, or none where they are more than the `left` visits.
-    pub(super) fn of_zone(
+    /// The orientation's reference is a relationship, with two distinct roles. Do not
+    /// substitute an absolute angle for one whose reference is missing or unreadable.
+    fn runout_reference(
+        &self,
+        zone: u64,
+        relation: &Param,
+        left: &mut usize,
+    ) -> Option<RunoutReference<FileItem>> {
+        let e = self.find(relation.as_ref_id()?)?;
+        let [name, description, from, to] = e.record("SHAPE_ASPECT_RELATIONSHIP")? else {
+            return None;
+        };
+        let name = name.as_str()?;
+        let description = match description {
+            Param::Unset => None,
+            p => Some(p.as_str()?),
+        };
+        let shape = self.shape(zone)?;
+        let mut items = |p: &Param| {
+            let aspect = p.as_ref_id()?;
+            if self.shape(aspect) != Some(shape) {
+                return None;
+            }
+            self.items_within(aspect, left)?.ok()
+        };
+        let relating = items(from)?;
+        let related = items(to)?;
+        let text = name.len().saturating_add(description.map_or(0, str::len));
+        *left = left.checked_sub(text / super::MAX_TEXT)?;
+        Some(RunoutReference {
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+            relating,
+            related,
+        })
+    }
+
+    /// The angle belongs to the orientation, never to the tolerance itself.
+    fn runout(&self, zone: u64, id: u64, left: &mut usize) -> Option<Runout<FileItem>> {
+        let definition = self.find(id)?;
+        let kind = "RUNOUT_ZONE_DEFINITION";
+        if !definition.has(kind)
+            || definition.has("PROJECTED_ZONE_DEFINITION")
+            || definition.has("NON_UNIFORM_ZONE_DEFINITION")
+        {
+            return None;
+        }
+        let [orientation] = attributes(definition, kind, 2) else {
+            return None;
+        };
+        let e = self.find(orientation.as_ref_id()?)?;
+        let base = "RUNOUT_ZONE_ORIENTATION";
+        let relative = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+        let (angle, relation) = if e.is_complex() {
+            let [angle] = e.record(base)? else {
+                return None;
+            };
+            let [relation] = e.record(relative)? else {
+                return None;
+            };
+            (angle, Some(relation))
+        } else {
+            match (e.name(), e.params()) {
+                (name, [angle]) if name == base => (angle, None),
+                (name, [angle, relation]) if name == relative => (angle, Some(relation)),
+                _ => return None,
+            }
+        };
+        let angle_rad = self.zone_angle(angle)?;
+        let reference = match relation {
+            Some(p) => Some(self.runout_reference(zone, p, left)?),
+            None => None,
+        };
+        Some(Runout {
+            angle_rad,
+            reference,
+        })
+    }
+
+    /// Read shared definitions once and count the items copied into each frame.
+    pub(super) fn fill_zone(
         &self,
         id: u64,
         zone: u64,
-        zones: &mut HeldZones,
-        left: &mut usize,
-    ) -> (Vec<Projection<FileItem>>, Vec<AffectedPlane>) {
+        room: &mut Room,
+        t: &mut Tolerance<FileItem>,
+    ) {
+        let (zones, left) = (&mut room.zones, &mut room.visits);
         let units = &mut zones.units;
         let held = zones.zones.entry(zone).or_insert_with(|| {
             let projections = self.projections(zone, left);
             let planes = self.affected_planes(zone, units);
             let from = projections.iter().map(|(_, p)| match &*p.from {
                 [] => 1,
-                from => from.iter().map(size).sum(),
+                from => from.iter().map(item_size).sum(),
             });
-            let size = from.sum::<usize>() + planes.len();
+            let runout: Vec<_> = self
+                .zone_definitions(zone)
+                .iter()
+                .take(MAX_HELD)
+                .filter_map(|&d| Some((d, self.runout(zone, d, left)?)))
+                .collect();
+            let references = runout.iter().filter_map(|(_, r)| r.reference.as_ref());
+            let mut size = from.sum::<usize>() + planes.len() + runout.len();
+            for d in references {
+                let text = d.name.len() + d.description.as_ref().map_or(0, String::len);
+                size += text / super::MAX_TEXT;
+                let ends = d.relating.iter().chain(&d.related);
+                size += ends.map(item_size).sum::<usize>();
+            }
             HeldZone {
                 projections,
                 planes,
+                runout,
                 size,
             }
         });
         let Some(rest) = left.checked_sub(held.size) else {
             zones.without.insert(id);
-            return Default::default();
+            return;
         };
         *left = rest;
-        (
-            held.projections.iter().map(|p| p.1.clone()).collect(),
-            held.planes.iter().map(|p| p.1).collect(),
-        )
+        t.projected = held.projections.iter().map(|p| p.1.clone()).collect();
+        t.affected_planes = held.planes.iter().map(|p| p.1).collect();
+        t.runout = held.runout.iter().map(|p| p.1.clone()).collect();
     }
 }
 
@@ -178,7 +275,7 @@ pub(super) fn zone_system(e: &Instance) -> Option<&Param> {
 }
 
 /// How many entities `item` names.
-fn size(item: &FileItem) -> usize {
+fn item_size(item: &FileItem) -> usize {
     match item {
         FileItem::CentreOf(faces) => faces.len(),
         _ => 1,

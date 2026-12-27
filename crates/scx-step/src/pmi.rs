@@ -34,8 +34,9 @@
 //!   (`A-B`) is a compartment whose base is a `COMMON_DATUM_LIST` of datum reference elements
 //!   (RP 4.1 §6.9.8);
 //! - a zone that is no plain width is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; its
-//!   projections and that it is not uniform are zone definitions, the planes it lies by shape
-//!   aspects related to it (RP 4.1 §6.9.2);
+//!   directed and oriented subtypes have a datum system of their own. Projections, runout
+//!   orientations and non-uniformity are zone definitions. The planes it lies by are shape
+//!   aspects related to it (RP 4.1 §6.9.2).
 //! - Ⓜ, Ⓛ and the other modifiers are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum
 //!   reference modifiers (§6.9.3, §6.9.7), a value per unit, an unequal disposition and an upper
 //!   limit records of the tolerance beside them (§6.9.4-6);
@@ -127,7 +128,9 @@ pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
 pub use tolerance::{Tolerance, ToleranceKind};
-pub use zone::{AffectedPlane, Projection, Zone, ZoneDirection, ZoneWithDatum};
+pub use zone::{
+    AffectedPlane, Projection, Runout, RunoutReference, Zone, ZoneDirection, ZoneWithDatum,
+};
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1594,18 +1597,16 @@ impl<'a> Reader<'a> {
         ids.entity = id;
         let zone = self.held_zone(id);
         let zone_with_datum = zone.and_then(|z| self.zone_with_datum(z, shape, room, &mut ids));
-        let (projected, affected_planes) = zone.map_or_else(Default::default, |z| {
-            self.of_zone(id, z, &mut room.zones, &mut room.visits)
-        });
-        let tolerance = Tolerance {
+        let mut tolerance = Tolerance {
             kind,
             name,
             value_mm,
             zone: self.zone(id),
             zone_with_datum,
             non_uniform: zone.is_some_and(|z| self.non_uniform(z)),
-            projected,
-            affected_planes,
+            projected: Vec::new(),
+            runout: Vec::new(),
+            affected_planes: Vec::new(),
             modifiers: held::held_modifiers(e),
             per_unit: self.per_unit(e),
             unequal_mm: self.unequal(e),
@@ -1615,6 +1616,9 @@ impl<'a> Reader<'a> {
             element_sizes,
             lower: Vec::new(),
         };
+        if let Some(z) = zone {
+            self.fill_zone(id, z, room, &mut tolerance);
+        }
         debug_assert_eq!(tolerance.contradiction(), None);
         Ok((shape, (tolerance, ids)))
     }

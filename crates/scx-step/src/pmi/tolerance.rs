@@ -6,7 +6,7 @@
 use super::datum::{Compartment, Material};
 use super::modifier::ToleranceModifier;
 use super::per_unit::PerUnit;
-use super::zone::{AffectedPlane, Projection, Zone, ZoneWithDatum};
+use super::zone::{AffectedPlane, Projection, Runout, RunoutReference, Zone, ZoneWithDatum};
 
 /// The kind of a geometric tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +109,8 @@ pub struct Tolerance<I> {
     /// Its projected zones (Ⓟ, RP 4.1 §6.9.2.2): one, or one for each hole of a pattern that
     /// projects from a feature of its own.
     pub projected: Vec<Projection<I>>,
+    /// The runout definitions of this zone, in file order.
+    pub runout: Vec<Runout<I>>,
     /// The intersection and orientation planes the zone lies by (RP 4.1 §6.9.2.1).
     pub affected_planes: Vec<AffectedPlane>,
     /// Its modifiers, each once: Ⓜ or Ⓛ, free state, tangent plane and the rest of RP 4.1
@@ -152,6 +154,7 @@ impl<I> Tolerance<I> {
             zone_with_datum: None,
             non_uniform: false,
             projected: Vec::new(),
+            runout: Vec::new(),
             affected_planes: Vec::new(),
             modifiers: Vec::new(),
             per_unit: None,
@@ -278,6 +281,25 @@ impl<I> Tolerance<I> {
                     })
                 })
                 .collect::<Result<_, _>>()?,
+            runout: self
+                .runout
+                .iter()
+                .map(|r| {
+                    let reference = match &r.reference {
+                        Some(d) => Some(RunoutReference {
+                            name: d.name.clone(),
+                            description: d.description.clone(),
+                            relating: all(&d.relating)?,
+                            related: all(&d.related)?,
+                        }),
+                        None => None,
+                    };
+                    Ok(Runout {
+                        angle_rad: r.angle_rad,
+                        reference,
+                    })
+                })
+                .collect::<Result<_, X>>()?,
             affected_planes: self.affected_planes.clone(),
             modifiers: self.modifiers.clone(),
             per_unit: self.per_unit,

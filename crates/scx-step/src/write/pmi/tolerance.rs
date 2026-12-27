@@ -337,6 +337,26 @@ impl Out<'_, '_, '_> {
             };
             self.add(kind, p)?;
         }
+        for runout in &t.runout {
+            let angle = self.zone_angle(runout.angle_rad)?;
+            let orientation = if let Some(d) = &runout.reference {
+                let from = self.aspect(rec, &d.relating)?;
+                let to = self.aspect(rec, &d.related)?;
+                let description = d.description.as_deref().map_or(Param::Unset, s);
+                let p = vec![s(&d.name), description, r(from), r(to)];
+                let relation = self.add("SHAPE_ASPECT_RELATIONSHIP", p)?;
+                self.add(
+                    "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION",
+                    vec![r(angle), r(relation)],
+                )?
+            } else {
+                self.add("RUNOUT_ZONE_ORIENTATION", vec![r(angle)])?
+            };
+            self.add(
+                "RUNOUT_ZONE_DEFINITION",
+                vec![r(zone), refs(&[]), r(orientation)],
+            )?;
+        }
         if t.non_uniform {
             self.add("NON_UNIFORM_ZONE_DEFINITION", vec![r(zone), refs(&[])])?;
         }

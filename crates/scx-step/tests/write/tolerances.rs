@@ -10,7 +10,7 @@ use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
     AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection,
-    ToleranceModifier, ZoneDirection, ZoneWithDatum,
+    Runout, RunoutReference, ToleranceModifier, ZoneDirection, ZoneWithDatum,
 };
 
 /// The block of these tests with its top face.
@@ -1105,6 +1105,86 @@ fn an_oriented_zone_uses_the_stated_angle_unit_and_requires_the_right_attributes
         assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
         assert_eq!(got.partial.len(), 1);
         let loss = Loss::Entity("ORIENTED_TOLERANCE_ZONE".into());
+        assert_eq!(got.partial[0].lost, loss);
+    }
+}
+
+#[test]
+fn runout_keeps_both_reference_features_in_order_and_an_absolute_angle() {
+    let (b, top) = plain();
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    let t = Tolerance {
+        kind: ToleranceKind::CircularRunout,
+        datums: vec![to("A", None)],
+        zone: Zone::BetweenConcentricCircles,
+        runout: vec![
+            Runout {
+                angle_rad: 0.25,
+                reference: Some(RunoutReference {
+                    name: "direction".into(),
+                    description: Some("top to bottom".into()),
+                    relating: vec![top],
+                    related: vec![bottom],
+                }),
+            },
+            Runout {
+                angle_rad: 0.0,
+                reference: None,
+            },
+        ],
+        ..position()
+    };
+    let ex = back(vec![t.clone()]);
+    assert_eq!(edition(&ex), Ap242Edition::First);
+    assert_eq!(named(&ex, "RUNOUT_ZONE_DEFINITION").len(), 2);
+    assert_eq!(named(&ex, "RUNOUT_ZONE_ORIENTATION").len(), 1);
+    let kind = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    assert_eq!(named(&ex, kind).len(), 1);
+    let mut invalid = t;
+    invalid.runout[0].angle_rad = f64::INFINITY;
+    assert_eq!(invalid.contradiction(), Some(Contradiction::ZoneAngle));
+    invalid.runout[0].angle_rad = 0.25;
+    invalid.runout[0].reference.as_mut().unwrap().related.clear();
+    assert_eq!(refused(invalid), PmiCause::NoItems);
+}
+
+#[test]
+fn runout_never_loses_its_reference_or_takes_a_length_as_an_angle() {
+    let relative = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    let simple = format!("{relative}(#61,#64)");
+    let complex = format!("(RUNOUT_ZONE_ORIENTATION(#61){relative}(#64))");
+    let read = |orientation: &str, related: u64| {
+        let more = format!(
+            "{ANGLE}
+#62=(RUNOUT_ZONE_DEFINITION(#63)TOLERANCE_ZONE_DEFINITION(#45,()));
+#63={orientation};
+#64=SHAPE_ASPECT_RELATIONSHIP('from',$,#20,#{related});"
+        );
+        changed("", "", &more)
+    };
+    for orientation in [&simple, &complex] {
+        let got = read(orientation, 22);
+        assert!(got.partial.is_empty(), "{:?}", got.partial);
+        let frame = &got.parts[0].pmi.tolerances[0];
+        let [r] = frame.runout.as_slice() else {
+            panic!("{orientation}");
+        };
+        assert_eq!(r.angle_rad, 0.125);
+        let reference = r.reference.as_ref().unwrap();
+        assert_eq!(reference.relating, [FileItem::Face(11)]);
+        assert_eq!(reference.related, [FileItem::Face(12)]);
+        assert_eq!(reference.description, None);
+    }
+    for got in [
+        read(&simple, 24),
+        read(&complex, 999),
+        read("RUNOUT_ZONE_ORIENTATION(#6)", 22),
+        read("RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,$)", 22),
+    ] {
+        assert!(got.parts[0].pmi.tolerances[0].runout.is_empty());
+        assert_eq!(got.partial.len(), 1);
+        assert_eq!(got.partial[0].entity, 43);
+        let loss = Loss::Entity("RUNOUT_ZONE_DEFINITION".into());
         assert_eq!(got.partial[0].lost, loss);
     }
 }

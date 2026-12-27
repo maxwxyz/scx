@@ -756,9 +756,7 @@ impl Reader<'_> {
                 return;
             }
             let directed = is_held && lost.zones.directed.contains(&id);
-            if directed
-                && let Some(system) = self.find(zone).and_then(zone_system)
-            {
+            if directed && let Some(system) = self.find(zone).and_then(zone_system) {
                 self.datum_losses(core::slice::from_ref(system), true, lost);
             }
             for r in records {
@@ -771,7 +769,7 @@ impl Reader<'_> {
                     name => lost.push(Loss::Entity(clip(name))),
                 }
             }
-            let (projections, planes) = if is_held {
+            let [projections, planes, runout] = if is_held {
                 lost.zones.of(id, zone)
             } else {
                 Default::default()
@@ -808,6 +806,7 @@ impl Reader<'_> {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }
+                        "RUNOUT_ZONE_DEFINITION" if runout.contains(&definition) => {}
                         "NON_UNIFORM_ZONE_DEFINITION" if non_uniform => {}
                         "NON_UNIFORM_ZONE_DEFINITION" => lost.push(Loss::NonUniformZone),
                         // The kind of definition is in another record.

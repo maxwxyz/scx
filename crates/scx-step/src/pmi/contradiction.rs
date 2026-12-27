@@ -177,17 +177,21 @@ impl<I> Tolerance<I> {
             }
         };
         let with_datum = self.zone_with_datum.as_ref();
-        let bad_angle = with_datum.is_some_and(|z| {
-            matches!(z.direction, ZoneDirection::OrientedAngular(v) if !v.is_finite())
-        });
+        let bad_angle = with_datum.is_some_and(
+            |z| matches!(z.direction, ZoneDirection::OrientedAngular(v) if !v.is_finite()),
+        );
         let of_a_zone = self.non_uniform
             || with_datum.is_some()
             || !self.projected.is_empty()
+            || !self.runout.is_empty()
             || !self.affected_planes.is_empty();
         let sizes = self.per_unit.map(PerUnit::sizes);
         let found = [
             (most && least, Contradiction::MaximumAndLeast),
-            (bad_angle, Contradiction::ZoneAngle),
+            (
+                bad_angle || self.runout.iter().any(|r| !r.angle_rad.is_finite()),
+                Contradiction::ZoneAngle,
+            ),
             (
                 with_datum.is_some_and(|z| z.datums.is_empty()),
                 Contradiction::ZoneDatum,

@@ -342,6 +342,10 @@ impl<'p> Seen<'_, 'p> {
                 self.feature(f)
             }
         })?;
+        for d in t.runout.iter().filter_map(|r| r.reference.as_ref()) {
+            self.feature(&d.relating)?;
+            self.feature(&d.related)?;
+        }
         for c in t.compartments() {
             let mut letters = BTreeSet::new();
             if c.0.is_empty() || !c.0.iter().all(|d| letters.insert(&d.letters)) {

@@ -189,6 +189,28 @@ pub enum ZoneDirection {
     OrientedAngular(f64),
 }
 
+/// A runout zone definition. Its orientation may be given relative to a pair of features.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Runout<I> {
+    /// The orientation angle in radians.
+    pub angle_rad: f64,
+    /// The relationship defining the reference direction, when given.
+    pub reference: Option<RunoutReference<I>>,
+}
+
+/// The ordered ends of the runout orientation's shape aspect relationship.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunoutReference<I> {
+    /// The relationship's name.
+    pub name: String,
+    /// Its optional description.
+    pub description: Option<String>,
+    /// Items of the relating feature.
+    pub relating: Vec<I>,
+    /// Items of the related feature.
+    pub related: Vec<I>,
+}
+
 /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2): the zone is outside the toleranced feature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Projection<I> {
