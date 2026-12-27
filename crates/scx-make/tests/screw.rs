@@ -1469,6 +1469,9 @@ fn a_tall_profile_can_turn_about_the_opposite_axis() {
         )
         .unwrap()
         .body;
+        let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert_eq!(found.class, Class::Solid, "reversed axis, pitch {pitch}");
+        assert!(found.list.is_empty(), "pitch {pitch}: {:?}", found.list);
         assert_volume(&b, &frame, PI * 41.0 * 10.5, "reversed axis");
         assert_eq!(
             refusal(&rect, &motion(pitch, -1.5, &[])),
