@@ -30,6 +30,26 @@ const TOP: f64 = 10.;
 /// The pair allowance.
 const A: f64 = 1e-3;
 
+/// #798. In a tilted plane a rim's box reaches across the plane.
+/// Against the plane through the chord and the axis, both ends have
+/// height zero but the arc between them rises well past the allowance.
+#[test]
+fn a_tilted_rim_is_flat_only_in_its_own_plane() {
+    let o = Point3::new(1e6, -1e6, 1e6);
+    let f = Frame::new(o, Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)).unwrap();
+    let arc = Curve::Circle(Circle::new(f, Length::from_mm(4000.), Sense::Forward).unwrap());
+    let span = (0., FRAC_PI_2);
+    let flat = |p: Point3<Ivl>| (p - o.map(Ivl::from)).dot(f.z().as_vec().map(Ivl::from));
+    assert!(flat(arc.enclose_over(span.0, span.1)).hi > A);
+    assert!(heights(&arc, span, flat, A, || Some(())).is_some());
+    let d = (f.x().as_vec() + f.y().as_vec()).map(Ivl::from);
+    let across = |p: Point3<Ivl>| (p - o.map(Ivl::from)).dot(d) - Ivl::from(4000.);
+    for t in [span.0, span.1] {
+        assert!(across(arc.point_over(Ivl::from(t))).mag() < A);
+    }
+    assert!(heights(&arc, span, across, A, || Some(())).is_none());
+}
+
 /// The lower rim past the shared arc, which runs from 0 to 1 at height 0.
 #[derive(Clone, Copy)]
 enum Rim {

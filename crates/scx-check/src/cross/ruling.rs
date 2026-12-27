@@ -332,11 +332,15 @@ pub(super) fn near_trim(
     stop: &Stop,
 ) -> Option<()> {
     let &[id] = shared else { return None };
-    let (wall, patch, net) = match (a.surface(), b.surface()) {
-        (Surface::Cylinder(_) | Surface::Procedural(_), Surface::Nurbs(n)) => (a, b, n),
-        (Surface::Nurbs(n), Surface::Cylinder(_) | Surface::Procedural(_)) => (b, a, n),
+    let (wall, patch) = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(_), _) | (Surface::Procedural(_), Surface::Nurbs(_)) => (a, b),
+        (_, Surface::Cylinder(_)) | (Surface::Nurbs(_), Surface::Procedural(_)) => (b, a),
         _ => return None,
     };
+    // A spindle round beside the straight run (#798) evaluates its placed net
+    // exactly. A fitted procedural surface gives no such height bound.
+    let net = patch.surface().exact_net()?;
+    let placed_patch = matches!(patch.surface(), Surface::Procedural(_));
     let placed;
     let surface = match wall.surface() {
         Surface::Cylinder(_) => wall.surface(),
@@ -350,9 +354,9 @@ pub(super) fn near_trim(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let Curve::Nurbs(_) = curve else {
+    if !(matches!(curve, Curve::Nurbs(_)) || placed_patch && matches!(curve, Curve::Circle(_))) {
         return None;
-    };
+    }
     if edge.fins().len() != 2 {
         return None;
     }
@@ -385,7 +389,7 @@ pub(super) fn near_trim(
             return None;
         };
         let (a, b) = (interval.min(), interval.max());
-        let h = if blend {
+        let h = if blend || placed_patch {
             // A box loses the correlation of the coordinates on an
             // oblique rim. Bound its signed height on the control hull.
             heights(curve, (a, b), signed, f64::INFINITY, &mut step)?
@@ -412,11 +416,15 @@ pub(super) fn near_trim(
     // uv box is cut at that end and does not tell). A wrapped net
     // cannot be bounded by the patches in its original domain alone.
     // perf: the continuation is made for a face past an end by however little.
-    let uv = patch.net_reach()?;
+    let uv = if placed_patch {
+        patch.uv_whole()?
+    } else {
+        patch.net_reach()?
+    };
     let domain = net.domain();
     let longer;
     let (net, off) = if uv.is_contained_by(&domain, 0.0) {
-        (&**net, 0.0)
+        (net, 0.0)
     } else {
         let wraps = |axis, have: Extent1d, want: Extent1d| {
             net.period(axis).is_some() && (want.min() < have.min() || want.max() > have.max())
@@ -495,10 +503,10 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // Decided by the wall: a placed blend is read as its exact net, whose
-        // rail is its boundary row and whose traced trim composes over the
-        // knot cells; a cylinder's image is bounded by its derivatives.
-        if let Some(goal) = target {
+        // A placed blend's rail is its boundary row. On the cylinder beside
+        // one, read the arc in its chart too: enclosing the two tangents
+        // separately loses their agreement over a long common meridian.
+        if let Some(goal) = target.or_else(|| placed_patch.then_some(cap)) {
             let trim = match q {
                 Curve2::Nurbs(trim) => trim.knots().len(),
                 _ => 0,

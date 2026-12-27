@@ -108,6 +108,9 @@
 //! above that plane by the wall's boundary and the spline's Bézier hulls.
 //! If height changes along the rulings, a common point reaches the wall's
 //! boundary within the overlap divided by the absolute rate of change.
+//! A blend evaluated on its placed net has the same hull proof. Along
+//! a circular meridian (#798), project the arcs' control hulls, since
+//! a box in world coordinates loses the height of an oblique rim.
 //! It can leave through a side edge. Include the image gap both in the
 //! height range and on the way from that boundary to the edge in space.
 //! Two consecutive images need not meet: the join between them in uv is

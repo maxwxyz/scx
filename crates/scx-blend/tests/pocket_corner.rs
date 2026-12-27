@@ -277,8 +277,12 @@ fn a_resolvable_floor_rail_survives_a_change_of_scale() {
 }
 
 #[test]
-fn a_small_floor_rail_turns_and_moves_with_the_pocket() {
+fn a_small_floor_rail_turns_with_the_pocket() {
     pocket_floor(1000.0, 2e-5, relations::turned());
+}
+
+#[test]
+fn a_small_floor_rail_moves_with_the_turned_pocket() {
     pocket_floor(1000.0, 1e-4, relations::far());
 }
 
