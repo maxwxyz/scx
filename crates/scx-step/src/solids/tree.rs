@@ -32,7 +32,7 @@ use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{self, BoxDomain, Solid, SolidOperator};
 use scx_p21::part42::read::Reader;
 use scx_p21::product::{BodyKind, body_kind};
-use scx_p21::{Exchange, P21Error};
+use scx_p21::{Exchange, P21Error, Param};
 use scx_surface::Surface;
 
 use super::{Plan, Primitive};
@@ -280,7 +280,8 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
     Ok(tree)
 }
 
-/// The shells of the solid `#id`, where it is one by its faces, each counted before one is read.
+/// The shells of the solid `#id`, where it is one by its faces: each of them, and each list of the bounds
+/// of a face, counted before one is read.
 fn shells(
     ex: &Exchange,
     id: u64,
@@ -294,7 +295,12 @@ fn shells(
         ) => {
             for (shell, faces) in e.into_iter().flat_map(|e| skeleton::listed(ex, e)) {
                 // And the shell itself.
-                count.list(shell, faces + 1)?;
+                count.list(shell, faces.len() + 1)?;
+                for id in faces.iter().filter_map(Param::as_ref_id) {
+                    if let Some((face, bounds)) = skeleton::bounds_listed(ex, id) {
+                        count.list(face, bounds)?;
+                    }
+                }
             }
             Ok(Some(skeleton::body(ex, id, kind, ClosedModels::Solids)?.1))
         }
