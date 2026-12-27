@@ -479,6 +479,40 @@ fn a_common_datum_writes_its_own_modifiers_on_the_compartment() {
     assert_eq!(compartments[1].1.params()[5], Param::Unset);
 }
 
+/// A word that no edition has is omitted only from its own level. Empty letters
+/// identify the common datum in the report, as on import.
+#[test]
+fn an_unknown_compartment_modifier_is_listed_or_refused() {
+    let (bodies, mut pmi) = every_kind();
+    pmi.tolerances[1].datums = vec![Compartment {
+        references: vec![one("A", None), one("B", Some(Material::Maximum))],
+        modifiers: vec![DatumModifier::Translation],
+    }];
+    let clean = export(&bodies, pmi.clone()).unwrap();
+    let word = "NEW_WORD".to_owned();
+    pmi.tolerances[1].datums[0]
+        .modifiers
+        .push(DatumModifier::Other(word.clone()));
+    let written = export_by(&bodies, pmi.clone(), WriteOptions::default()).unwrap();
+    assert_eq!(
+        written.omitted,
+        [(
+            0,
+            Omitted::Modifier {
+                record: Record::Tolerance(1),
+                datum: Some(String::new()),
+                word: word.clone(),
+            }
+        )]
+    );
+    assert_eq!(written.into_parts().0.text, clean.into_parts().0.text);
+    let Err(WriteError::Pmi { record, cause, .. }) = export(&bodies, pmi) else {
+        panic!("strict output must refuse the unknown modifier");
+    };
+    assert_eq!(record, Record::Tolerance(1));
+    assert_eq!(cause, PmiCause::UnknownModifier { word });
+}
+
 /// A single datum already has a place for its modifiers. Giving it a second set
 /// would lose one of them. A common datum follows the same checks as its members.
 #[test]

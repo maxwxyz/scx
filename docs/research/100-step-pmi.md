@@ -209,8 +209,9 @@ A public type change: SolidCraft's frames are `vec![DatumRef.into()]` per compar
 writer writes one datum as the compartment's base, as before, and two or more as a typed
 `COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s, each on its `DATUM` with its own material
 modifier; the system's name joins them with `-` (`A(M)-B|C`). An empty compartment or one datum
-twice refuses (`step_pmi_compartment`). The reader reads the list back; a nested common datum or
-a modifier on the compartment itself still skips as `DatumReference`.
+twice refuses (`step_pmi_compartment`). This slice skipped a nested common datum or a modifier
+on the compartment itself as `DatumReference`. The latter is now supported (see “Modifiers of a
+common datum” below).
 
 The 8 `DatumReference` skips now read: ctc_05 tolerances 6 -> 9, ftc_08 31 -> 33, ftc_10 35 -> 36,
 stc_08 28 -> 29, stc_10 31 -> 32; tolerances 328 -> 336 of 362, 666 -> 674 of 727 in all. Ruling

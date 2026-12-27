@@ -631,6 +631,38 @@ fn the_common_datum_and_its_elements_keep_their_own_modifiers() {
     );
 }
 
+/// The limit of 64 applies separately to the list and each of its elements. Beyond it
+/// the modifier is a loss of the common datum. A list with one element is malformed.
+#[test]
+fn the_common_datums_own_modifiers_have_the_same_bound_as_an_elements() {
+    let old = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let more = "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)));
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#62,$);
+#62=DATUM('',$,#1,.F.,'B');";
+    let full = "SIMPLE_DATUM_REFERENCE_MODIFIER(.BASIC.),".repeat(64);
+    let own = format!("({full}SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.))");
+    let got = changed(old, &format!("COMMON_DATUM_LIST((#60,#61)),{own}"), more);
+    assert_eq!(got.skipped, vec![]);
+    let c = &got.parts[0].pmi.tolerances[0].datums[0];
+    assert_eq!(c.modifiers, [DatumModifier::Basic]);
+    assert_eq!(c.references[0].modifiers, [DatumModifier::FreeState]);
+    assert_eq!(
+        got.partial,
+        [lost(
+            43,
+            Loss::DatumModifier {
+                letters: String::new(),
+                word: "FREE_STATE".into(),
+                value_mm: None,
+            }
+        )]
+    );
+
+    let got = changed(old, "COMMON_DATUM_LIST((#60)),$", more);
+    assert_eq!(got.skipped.len(), 1);
+    assert_eq!(got.skipped[0].why, Skip::DatumReference);
+}
+
 /// The first element names a feature instead of a datum. The skipped tolerance lists
 /// the compartment's modifiers, including a material modifier.
 #[test]
