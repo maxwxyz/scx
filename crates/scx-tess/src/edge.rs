@@ -552,10 +552,9 @@ pub(crate) fn sample_edge_for(
         && edges == Proofs::Prove
         && need.floor == 0.0
         && let Some(angle) = need.angle
-        && let Some(gap) = section_end_gap(curve, &ends, &out, angle)
+        && let Some(chord) = section_end_chord(curve, &ends, &out, angle)
     {
-        // Only the two endpoints move, from curve ends to vertices.
-        out.chord = Length::from_mm(round_up(out.chord.mm() + gap));
+        out.chord = chord;
         return Ok(out);
     }
     if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
@@ -734,15 +733,16 @@ fn insert(
 }
 
 /// A small end section of a varying round can turn past the requested angle inside
-/// the vertex zone (#701). Return the endpoint gap to charge when keeping its proved
-/// subdivision on both faces. The tangent test only asks to keep points. It never
-/// certifies a larger step. Leave samples within the endpoint gap to `clear_ends`.
-fn section_end_gap(curve: &Curve, ends: &Ends, samples: &EdgeSamples, angle: f64) -> Option<f64> {
+/// the vertex zone (#701). Keep its proved subdivision on both faces only when the
+/// turn calls for it and we can bound the displacement of every point within the
+/// zone. Otherwise `clear_ends` handles the edge as usual.
+fn section_end_chord(
+    curve: &Curve,
+    ends: &Ends,
+    samples: &EdgeSamples,
+    angle: f64,
+) -> Option<Length> {
     let ([a, b], [lo, hi]) = (ends.at, ends.over);
-    let (front, back) = (curve.point(lo).distance(a), curve.point(hi).distance(b));
-    if samples.points.first()?.distance(a) <= front || samples.points.last()?.distance(b) <= back {
-        return None;
-    }
     let near = |p: Point3, v: Point3| p.distance(v) <= ends.zone;
     let points = samples.points.iter().zip(&samples.params);
     let turns = |t, side, at: Option<(&Point3, &f64)>| {
@@ -753,9 +753,39 @@ fn section_end_gap(curve: &Curve, ends: &Ends, samples: &EdgeSamples, angle: f64
         })
     };
     let head = points.clone().take_while(|&(&p, _)| near(p, a)).last();
-    let tail = points.rev().take_while(|&(&p, _)| near(p, b)).last();
-    (turns(lo, Approach::Above, head) || turns(hi, Approach::Below, tail))
-        .then_some(front.max(back))
+    let tail = points
+        .clone()
+        .rev()
+        .take_while(|&(&p, _)| near(p, b))
+        .last();
+    if !turns(lo, Approach::Above, head) && !turns(hi, Approach::Below, tail) {
+        return None;
+    }
+
+    // Enclose C(t) - p directly. Far from the origin C(t) rounded to a point can
+    // equal p even when the gap exceeds the sag. For a rational rim use the
+    // stored homogeneous coordinates, subtracting the weighted p in the sum.
+    let gap = |t: f64, p: Point3| {
+        let t = Ivl::from(t);
+        let delta = match curve {
+            Curve::Nurbs(n) => n.point_less(t, Approach::Above, p.to_array()).into(),
+            _ => curve.point_about(t, p),
+        };
+        let d = delta.norm();
+        (d.is_finite() && d.hi <= ends.zone).then_some(d.hi)
+    };
+    let (front, back) = (gap(lo, a)?, gap(hi, b)?);
+    if samples.points.first()?.distance(a) <= front || samples.points.last()?.distance(b) <= back {
+        return None;
+    }
+    // Along each chord the displacement interpolates its two endpoint
+    // displacements, so their maximum covers the whole segment in both directions.
+    let mut worst = front.max(back);
+    for (&p, &t) in points {
+        worst = worst.max(gap(t, p)?);
+    }
+    let chord = round_up(samples.chord.mm() + worst);
+    chord.is_finite().then_some(Length::from_mm(chord))
 }
 
 /// An edge's ends, for [`clear_ends`].
@@ -2819,6 +2849,20 @@ mod tests {
         p
     }
 
+    fn small_section(curve: &Curve, hi: f64) -> (Ends, EdgeSamples) {
+        let need = Need {
+            angle: Some(0.04),
+            zone: 1e-5,
+            ..need(1e-5, 2)
+        };
+        let ends = Ends {
+            at: [curve.point(0.0), curve.point(hi)],
+            over: [0.0, hi],
+            zone: need.zone,
+        };
+        (ends, run(curve, 0.0, hi, &need).unwrap())
+    }
+
     /// A quarter circle about `(x, 0, 0)` of radius 512.375 * 2^-22, a small end section whose
     /// first samples lie inside the vertex zone, sampled as `sample_edge_for` does: the
     /// chord it states, and the polyline from vertex to vertex.
@@ -2826,21 +2870,11 @@ mod tests {
         let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let r = Length::from_mm(SMALL_END);
         let curve = Curve::Circle(Circle::new(at, r, Sense::Forward).unwrap());
-        let need = Need {
-            angle: Some(0.04),
-            zone: 1e-5,
-            ..need(1e-5, 2)
-        };
-        let mut s = run(&curve, 0.0, HALF_PI, &need).unwrap();
-        let ends = Ends {
-            at: [curve.point(0.0), curve.point(HALF_PI)],
-            over: [0.0, HALF_PI],
-            zone: need.zone,
-        };
-        if let Some(gap) = section_end_gap(&curve, &ends, &s, 0.04) {
-            s.chord = Length::from_mm(round_up(s.chord.mm() + gap));
+        let (ends, mut s) = small_section(&curve, HALF_PI);
+        if let Some(chord) = section_end_chord(&curve, &ends, &s, 0.04) {
+            s.chord = chord;
         } else {
-            assert!(clear_ends(&mut s, &ends, need.least, |t| curve.point(t)));
+            assert!(clear_ends(&mut s, &ends, 2, |t| curve.point(t)));
         }
         (s.chord.mm(), polyline(&curve, 0.0, HALF_PI, &s))
     }
@@ -2871,6 +2905,38 @@ mod tests {
         let (chord, polyline) = small_end_section(x);
         let past = start_past_polyline(x, &polyline);
         assert!(past <= chord, "the start is {past:e} off, stated {chord:e}");
+    }
+
+    /// At 2^30 a radius of 514 steps fits at the start. At the middle the two
+    /// offsets in steps are 363 and less than 363.5. Their squared sum is less
+    /// than 513.75 squared, so this sample alone is over a quarter step inside.
+    #[test]
+    fn the_chord_covers_rounding_at_an_interior_sample() {
+        let step = 1.0 / 4_194_304.0;
+        let o = Point3::new(1_073_741_824.0, 0.0, 0.0);
+        let at = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(514.0 * step);
+        let curve = Curve::Circle(Circle::new(at, r, Sense::Forward).unwrap());
+        let (ends, s) = small_section(&curve, HALF_PI);
+        let mid = s.points[s.points.len() / 2];
+        assert!(mid.distance(o) < r.mm() - 0.25 * step);
+        assert!(s.chord.mm() < 0.25 * step);
+        let chord = section_end_chord(&curve, &ends, &s, 0.04).unwrap();
+        assert!(chord.mm() >= 0.25 * step);
+    }
+
+    #[test]
+    fn a_rational_section_charges_the_stored_vertex_and_checks_every_sample() {
+        let curve = rational_circle(SMALL_END);
+        let (mut ends, mut s) = small_section(&curve, 1.0);
+        ends.at[1].z = 1e-7;
+        let chord = section_end_chord(&curve, &ends, &s, 0.04).unwrap();
+        let moved = ends.at[1].distance(curve.point(1.0));
+        assert!(chord.mm() >= s.chord.mm() + moved);
+
+        let middle = s.points.len() / 2;
+        s.points[middle].z = 2.0 * ends.zone;
+        assert!(section_end_chord(&curve, &ends, &s, 0.04).is_none());
     }
 
     /// The largest distance from the circle of radius `r` about `o` to a polyline in its
