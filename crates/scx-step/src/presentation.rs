@@ -9,7 +9,7 @@
 //!   colours, white otherwise). A curve, point, symbol, text or null style, and a surface
 //!   style's boundary, silhouette, segmentation, control-grid or parameter lines, are not
 //!   the surface's colour and are not followed. The first definition style of an item wins.
-//!   A style in the shape listing the target or in the presentation listing its styled item
+//!   A style in a shape containing the target or in the presentation listing its styled item
 //!   is the definition's, unless that representation identifies a usage.
 //!   A context-dependent override belongs to one path through the assembly, even where
 //!   several placements share the very same styled item. See [`Presentation::occurrences`].
@@ -21,6 +21,8 @@
 //!   (`SHAPE_REPRESENTATION_RELATIONSHIP`), a layer every item assigned to it.
 //!
 //! Each search through a style list is bounded (the pin's 64 entities, 4 levels of nesting).
+//! Membership searches below bodies and mesh containers share a limit of 10 million visits.
+//! A target whose membership cannot be established stays in [`Presentation::unresolved`].
 
 mod occurrence;
 
@@ -72,7 +74,7 @@ pub struct Presentation {
     /// Overrides by occurrence path (outermost [`crate::Use::entity`] first), then by
     /// target item. Removing an entry restores the definition's look.
     pub occurrences: BTreeMap<Vec<u64>, BTreeMap<u64, OccurrenceStyle>>,
-    /// A placement look not applied, by styled item or invisibility record. Its value
+    /// A contextual look not applied, by styled item or invisibility record. Its value
     /// is the original context path, including any unresolved relationship ids.
     pub unresolved: BTreeMap<u64, Vec<u64>>,
     /// The layers, by entity id.
@@ -138,17 +140,15 @@ pub(crate) fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
         let name = e.name();
         match name {
             "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" | occurrence::OVERRIDE if !e.is_complex() => {
-                let target = rf(2);
-                if let Some(item) = target {
-                    styled.insert(id, item);
-                }
-                if let Some(context) = contexts.placement(ex, id, e) {
+                let (definition, placement) = contexts.split(ex, id, e);
+                if let Some(context) = placement {
                     scoped.styles.insert(id, context);
-                    continue;
                 }
-                let Some(item) = target else { continue };
-                if let std::collections::btree_map::Entry::Vacant(slot) = styles.entry(item)
-                    && let Some(style) = surface(ex, &mut long, p.get(1))
+                let Some(item) = rf(2) else { continue };
+                styled.insert(id, item);
+                if let Some(list) = definition.as_deref()
+                    && let std::collections::btree_map::Entry::Vacant(slot) = styles.entry(item)
+                    && let Some(style) = surface(ex, &mut long, Some(list))
                 {
                     slot.insert(style);
                 }
@@ -188,19 +188,22 @@ pub(crate) fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
     let mut seen = BTreeSet::new();
     // Keep scoped ids through invisibility, even inside a layer. Substituting
     // their targets here would hide the shared item on every path.
-    while let Some(id) = queue.pop() {
-        let t = if scoped.styles.contains_key(&id) {
+    let hidden = |id| {
+        if scoped.styles.contains_key(&id) {
             id
         } else {
             item_of(id)
-        };
+        }
+    };
+    while let Some(id) = queue.pop() {
+        let t = hidden(id);
         if !seen.insert(t) {
             continue;
         }
         if let Some(l) = by_layer.get(&t) {
             queue.extend(l.items.iter().copied());
         } else if let Some(items) = reps.get(&t) {
-            invisible.extend(items.iter().copied());
+            invisible.extend(items.iter().copied().map(hidden));
             queue.extend(links.get(&t).into_iter().flatten().copied());
         } else {
             invisible.insert(t);
@@ -217,7 +220,7 @@ pub(crate) fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
         invisible,
         ..Presentation::default()
     };
-    let used = scoped.apply(ex, &mut long, &mut out);
+    let used = scoped.apply(ex, &contexts, &mut long, &mut out);
     (out, used)
 }
 
@@ -235,14 +238,15 @@ pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
         let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
             continue;
         };
-        if out.contains_key(&item) || contexts.placement(ex, id, e).is_some() {
+        if out.contains_key(&item) {
             continue;
         }
+        let (definition, _) = contexts.split(ex, id, e);
         // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
         let own = search(
             ex,
             &mut long,
-            p.get(1),
+            definition.as_deref(),
             |n| n.starts_with("SURFACE_"),
             |e| match e.name() {
                 "CURVE_STYLE" | "POINT_STYLE" => e.params().get(3).cloned(),

@@ -558,3 +558,81 @@ fn a_style_in_the_parts_own_shape_reaches_its_faces_and_joined_shapes() {
         .map(|(what, item, to)| (what, look(item, &to).styles.get(&item).map(|s| s.colour)));
     assert_eq!(got, own.map(|(what, ..)| (what, Some(BLUE))));
 }
+
+/// Three plain links close a loop, and the assembly is across a placement.
+/// The same edge and vertex belong to every shape in the loop, never to the assembly.
+#[test]
+fn the_parts_shape_reaches_edges_and_vertices_but_stops_at_a_placement() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let first = |kind: &str| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let shape = first("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let units = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+    let colour = first("SURFACE_STYLE_USAGE");
+    let link = first("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
+    let rel = ex.get(link).unwrap().params()[0].as_ref_id().unwrap();
+    let assembly = ex
+        .get(rel)
+        .unwrap()
+        .record("REPRESENTATION_RELATIONSHIP")
+        .unwrap()[3]
+        .as_ref_id()
+        .unwrap();
+    let at = |item: u64, context: u64| {
+        let records = format!(
+            "#9100=SHAPE_REPRESENTATION('',(),#{units});\n\
+             #9101=SHAPE_REPRESENTATION('',(),#{units});\n\
+             #9102=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#9100);\n\
+             #9103=SHAPE_REPRESENTATION_RELATIONSHIP('','',#9100,#9101);\n\
+             #9104=SHAPE_REPRESENTATION_RELATIONSHIP('','',#9101,#{shape});\n\
+             #9105=PRESENTATION_STYLE_BY_CONTEXT((#{colour}),#{context});\n\
+             #9106=STYLED_ITEM('',(#9105),#{item});"
+        );
+        presentation(&with_records(&text, &records))
+    };
+    for item in [first("EDGE_CURVE"), first("VERTEX_POINT")] {
+        let own = at(item, 9101);
+        assert!(own.unresolved.is_empty());
+        assert_eq!(own.styles[&item].colour, BLUE);
+        let other = at(item, assembly);
+        assert!(!other.styles.contains_key(&item));
+        assert!(other.occurrences.is_empty());
+        assert_eq!(other.unresolved[&9106], [assembly]);
+    }
+}
+
+/// Only the full import hands out the resolved override. A caller keeping
+/// just the lightweight read and its nets can still recover that record.
+#[test]
+fn the_lightweight_read_keeps_a_body_override_in_its_nets() {
+    use scx_step::nets::{self, Limits};
+
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([red(&[1])]);
+    let (ex, full) = read_back(&save(&parts, 1, &opts));
+    assert_eq!(full.presentation.occurrences.len(), 1);
+    let id = ex
+        .instances()
+        .find(|(_, e)| e.name() == OVERRIDE)
+        .unwrap()
+        .0;
+    let options = ReadOptions::default();
+    let light = read(&ex, &options).unwrap();
+    assert!(
+        light
+            .report
+            .warnings
+            .iter()
+            .any(|w| { matches!(w, ImportWarning::Unused { first, .. } if *first == id) })
+    );
+    let kept = nets::read(&ex, &options, &Limits::default()).unwrap();
+    assert!(kept.left_out().is_empty());
+    assert!(kept.iter().any(|net| net.records().contains(&id)));
+}

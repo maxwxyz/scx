@@ -711,3 +711,121 @@ fn a_usage_context_wins_over_membership_even_when_ambiguous() {
         assert!(look.occurrences.is_empty());
     }
 }
+
+#[test]
+fn hiding_a_presentation_respects_the_scope_of_each_styled_item() {
+    for (context, shared) in [(90, true), (614, false)] {
+        let data = red_in(context)
+            + "#810=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#700),#2);\
+               #811=INVISIBILITY((#810));";
+        let got = read(&data);
+        let look = &got.presentation;
+        assert!(!look.invisible.contains(&700));
+        assert_eq!(look.invisible.contains(&10), shared);
+        assert_eq!(got.meshes[0].invisible, shared);
+        assert_eq!(look.hidden_at(&[600], 10), shared);
+        assert!(look.hidden_at(&[610], 10));
+    }
+}
+
+#[test]
+fn a_triangulated_face_can_be_painted_on_one_use_of_its_solid_or_shell() {
+    for container in ["TESSELLATED_SOLID", "TESSELLATED_SHELL"] {
+        let data = red_in(614)
+            .replace("TESSELLATED_SOLID", container)
+            .replace("STYLED_ITEM('',(#701),#10)", "STYLED_ITEM('',(#701),#21)")
+            + "#810=CONTEXT_DEPENDENT_INVISIBILITY((#700),#614);";
+        let look = read(&data).presentation;
+        assert!(look.styles.is_empty());
+        assert!(look.unresolved.is_empty());
+        assert!(look.style_at(&[600], 21).is_none());
+        assert!(!look.hidden_at(&[600], 21));
+        assert_eq!(look.style_at(&[610], 21).unwrap().colour, [1., 0., 0.]);
+        assert!(look.hidden_at(&[610], 21));
+        assert!(!look.hidden_at(&[610], 10));
+        assert!(look.style_at(&[610], 22).is_none());
+    }
+}
+
+#[test]
+fn a_definition_and_a_placement_can_share_one_styled_item_in_either_order() {
+    let blue = styled(710, 10, "blue", "0.,0.,1.")
+        .replace("#710=STYLED_ITEM('',(#711),#10);", "")
+        .replace(
+            "PRESENTATION_STYLE_ASSIGNMENT((#712))",
+            "PRESENTATION_STYLE_BY_CONTEXT((#712),#90)",
+        );
+    for list in ["#701,#711", "#711,#701"] {
+        let data = red_in(614).replace("(#701)", &format!("({list})")) + &blue;
+        let look = read(&data).presentation;
+        assert!(look.unresolved.is_empty());
+        assert_eq!(look.styles[&10].colour, [0., 0., 1.]);
+        assert_eq!(look.style_at(&[600], 10).unwrap().colour, [0., 0., 1.]);
+        assert_eq!(look.style_at(&[610], 10).unwrap().colour, [1., 0., 0.]);
+    }
+}
+
+/// The two sets share the box and refer back to one another. A reference
+/// from the box to exact geometry is a link, never another mesh child.
+#[test]
+fn cyclic_mesh_sets_do_not_pass_a_style_to_an_unrelated_item() {
+    use scx_step::presentation::presentation;
+
+    let data = red_in(614)
+        .replace(
+            LISTS_THE_BOX,
+            "TESSELLATED_SHAPE_REPRESENTATION('',(#820,#92),#2)",
+        )
+        .replace("#25),$)", "#25),#822)")
+        + "#820=TESSELLATED_GEOMETRIC_SET('',(#821,#10));\
+           #821=TESSELLATED_GEOMETRIC_SET('',(#820,#10));\
+           #822=MANIFOLD_SOLID_BREP('other',#823);#823=CLOSED_SHELL('',());";
+    let at = |item| {
+        presentation(&exchange(&data.replace(
+            "STYLED_ITEM('',(#701),#10)",
+            &format!("STYLED_ITEM('',(#701),#{item})"),
+        )))
+    };
+    assert!(at(21).style_at(&[610], 21).is_some());
+    let other = at(822);
+    assert_eq!(other.unresolved[&700], [614]);
+    assert!(other.styles.is_empty());
+    assert!(other.occurrences.is_empty());
+}
+
+/// The lightweight reader has no presentation field. Keep the records for
+/// a caller that can map the mesh and the occurrence when saving a net.
+#[test]
+fn a_mesh_override_remains_available_to_the_unused_record_writer() {
+    use scx_step::nets::{self, Anchor, Limits, UseRecord};
+
+    let data = red_in(610) + "#810=CONTEXT_DEPENDENT_INVISIBILITY((#700),#610);";
+    let ex = exchange(&data);
+    let opts = ReadOptions::default();
+    let look = read(&data).presentation;
+    assert!(look.hidden_at(&[610], 10));
+    assert_eq!(look.style_at(&[610], 10).unwrap().colour, [1., 0., 0.]);
+    let report = scx_step::read(&ex, &opts).unwrap().report;
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, ImportWarning::Unused { first: 810, .. }))
+    );
+    let kept = nets::read(&ex, &opts, &Limits::default()).unwrap();
+    assert!(kept.left_out().is_empty());
+    let net = kept
+        .iter()
+        .find(|net| net.records().contains(&810))
+        .unwrap();
+    assert!(net.records().contains(&700));
+    assert!(net.records().contains(&701));
+    assert_eq!(kept.anchor(10), Some(Anchor::Mesh(10)));
+    assert_eq!(
+        kept.anchor(610),
+        Some(Anchor::Occurrence {
+            usage: 610,
+            record: UseRecord::Usage
+        })
+    );
+}
