@@ -318,14 +318,17 @@ fn the_flatter_middle_changes_the_limit_at_the_ends() {
 
     let w = 0.70;
     let pocket = control(w);
-    sweep(&pocket, &[1.5]);
+    // The fit named for the collapsed offset is 0.01 mm below the limit.
+    // It must itself build and make both contacts.
+    let fit = 1.95;
+    sweep(&pocket, &[1.5, fit]);
     let edges = chain(&pocket, &[edge_at(&pocket, [0., -24., 14.])]);
     assert_eq!(edges.len(), 8);
     // Check the cut itself, independently of how the blend reports a limit.
     // At 1.96 the offset speed vanishes at the ends. At 1.98 it changes
     // sign between each end and the middle.
     let limit = 4. * w * w;
-    let mut corners = 0;
+    let mut corners = Vec::new();
     for &id in &edges {
         let EdgeShape::Curve { curve, interval } = pocket.edge(id).unwrap().shape() else {
             panic!("collapsed edge")
@@ -337,37 +340,46 @@ fn the_flatter_middle_changes_the_limit_at_the_ends() {
             assert!((start - limit).abs() < 1e-10 && (end - limit).abs() < 1e-10);
             assert!((mid - 2f64.sqrt() / w).abs() < 1e-10);
             assert!(start < 1.98 && end < 1.98 && mid > 1.98);
-            corners += 1;
+            corners.push(id);
         }
     }
-    assert_eq!(corners, 4);
+    assert_eq!(corners.len(), 4);
+    let floor = flat(&pocket, 14.).id();
     for r in [1.96, 1.98] {
-        match blend_sampled(&pocket, &[round_ask(edges.clone(), r)]) {
+        let (edge, face, fits) = match blend_sampled(&pocket, &[round_ask(edges.clone(), r)]) {
             Ok(b) => {
                 checked_volume(&b, &format!("limit R{r}"));
                 contacts(&pocket, &edges, &b, r);
+                continue;
             }
-            Err(InsertError::TooLarge { fits, .. }) => assert!(fits <= 1.96),
+            // A partial collapse can be read at the end itself or, beyond
+            // the limit, by the ball scan inside the edge. A stalled trace
+            // or an empty rail is neither diagnosis.
             Err(InsertError::Plan(PlanError::Trace {
+                ask: 0,
+                cause: TraceError::OffsetCollapses { edge, face, fits },
+            })) => (edge, face, fits),
+            Err(InsertError::Plan(PlanError::Trace {
+                ask: 0,
                 cause:
                     TraceError::TooTight {
-                        edge, offset, fits, ..
+                        edge,
+                        face,
+                        offset,
+                        fits,
+                        below: Some(bound),
+                        ..
                     },
-                ..
-            })) => {
-                assert!(edges.contains(&edge));
-                assert!((offset - r).abs() < 1e-10 && fits <= 1.96);
-            }
-            Err(InsertError::Plan(PlanError::Trace {
-                cause: TraceError::BallFolds { edge, radius, fits },
-                ..
-            })) => {
-                assert!(edges.contains(&edge));
-                assert_eq!(radius, r);
-                assert!(fits.is_none_or(|f| f <= 1.96));
+            })) if r > 1.96 => {
+                assert!((offset - r).abs() < 1e-10 && (bound - limit).abs() < 1e-10);
+                (edge, face, fits)
             }
             Err(e) => panic!("R{r}: {e:?}"),
-        }
+        };
+        assert!(corners.contains(&edge));
+        assert_ne!(face, floor);
+        assert!(pocket.edge(edge).unwrap().fins().any(|f| f.face == face));
+        assert!((fits - fit).abs() < 1e-10, "R{r}: {fits}");
     }
 }
 
