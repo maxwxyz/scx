@@ -127,10 +127,10 @@ impl Reader<'_> {
         let (datums, references) = self.read_systems(systems, shape, room).ok()?;
         for c in &datums {
             let mut letters = BTreeSet::new();
-            if c.0.is_empty() {
+            if c.references.is_empty() {
                 return None;
             }
-            for d in &c.0 {
+            for d in &c.references {
                 if d.letters.is_empty() || !letters.insert(&d.letters) {
                     return None;
                 }

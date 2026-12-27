@@ -348,11 +348,14 @@ impl<'p> Seen<'_, 'p> {
         }
         for c in t.compartments() {
             let mut letters = BTreeSet::new();
-            if c.0.is_empty() || !c.0.iter().all(|d| letters.insert(&d.letters)) {
+            if c.references.is_empty()
+                || (c.references.len() == 1 && !c.modifiers.is_empty())
+                || !c.references.iter().all(|d| letters.insert(&d.letters))
+            {
                 return Err(PmiCause::Compartment);
             }
         }
-        let mut datums = t.compartments().flat_map(|c| &c.0);
+        let mut datums = t.compartments().flat_map(|c| &c.references);
         datums.try_for_each(|d| self.known(&d.letters))
     }
 }
