@@ -24,8 +24,8 @@ fn up(x: f64, y: f64, z: f64) -> Frame {
     Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap()
 }
 
-fn cut(a: &Brep, b: &Brep, doc: &Document) -> Brep {
-    boolean(a, b, BooleanOp::Subtract, &mut PlainCx::new().cx(doc))
+fn cut(a: &Brep, b: &Brep, doc: Document) -> Brep {
+    boolean(a, b, BooleanOp::Subtract, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body
 }
@@ -48,13 +48,13 @@ fn motions() -> [Affine; 3] {
     ]
 }
 
-fn moved(b: &Brep, a: &Affine, doc: &Document) -> Brep {
+fn moved(b: &Brep, a: &Affine, doc: Document) -> Brep {
     let mut draft = b.edit();
-    draft.transform(a, doc).unwrap();
-    draft.finish(doc).unwrap().0
+    draft.transform(a, &doc).unwrap();
+    draft.finish(&doc).unwrap().0
 }
 
-fn copies(b: &Brep, doc: &Document, exact: f64) {
+fn copies(b: &Brep, doc: Document, exact: f64) {
     let acc = RelAccuracy::new(1e-9).unwrap();
     let spec = MassSpec::new(acc);
     let (own, work) = measure(b, &spec);
@@ -69,7 +69,7 @@ fn copies(b: &Brep, doc: &Document, exact: f64) {
         let kept = own.placed(&at, acc);
         let mut scratch = Scratch::new();
         let stop = Stop::new();
-        let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let full = check(&copy, &mut cx, Scope::Full).unwrap();
         let good = m.volume > 0.0
             && (m.volume - own.volume).abs() <= own.error.volume
@@ -91,7 +91,7 @@ fn copies(b: &Brep, doc: &Document, exact: f64) {
     assert!(
         failures.is_empty(),
         "expected {exact}, source {own:?} work={work}, faces {:?}, edges {:?}\n{}",
-        b.faces().map(|f| f.surface()).collect::<Vec<_>>(),
+        b.faces().map(scx_brep::Face::surface).collect::<Vec<_>>(),
         b.edges().map(|e| (e.id(), e.shape())).collect::<Vec<_>>(),
         failures.join("\n")
     );
@@ -110,7 +110,7 @@ fn the_ring_left_at_the_base_of_a_cone() {
         // Integrate 2 pi x h (1 - x/r) from the stored bore radius to r.
         let g = r - bore;
         let exact = PI * h * g * g * (1.0 - 2.0 * g / (3.0 * r));
-        copies(&cut(&outer.body, &tool.body, &doc), &doc, exact);
+        copies(&cut(&outer.body, &tool.body, doc), doc, exact);
     }
 }
 
@@ -127,7 +127,54 @@ fn the_notch_beside_a_pole() {
             let tool = block(&at, sizes, &mut cx).unwrap();
             // Three quarters of the ball plus the signed integral of half-discs.
             let exact = PI * (r * r * r + 0.5 * g * (r * r - g * g / 3.0));
-            copies(&cut(&ball.body, &tool.body, &doc), &doc, exact);
+            copies(&cut(&ball.body, &tool.body, doc), doc, exact);
         }
+    }
+}
+
+/// Centroidal inertia of a rectangular plate less a through hole. Resolve the tensor
+/// along the three moved principal axes, independently of the mass transform.
+#[test]
+fn the_bored_plate_keeps_its_principal_moments() {
+    let doc = Document::default();
+    let mut kit = PlainCx::new();
+    let mut cx = kit.cx(&doc);
+    let plate = block(&Frame::WORLD, [40.0, 30.0, 8.0].map(mm), &mut cx).unwrap();
+    let drill = cylinder(&up(20.0, 15.0, -1.0), mm(5.0), mm(10.0), &mut cx).unwrap();
+    let b = cut(&plate.body, &drill.body, doc);
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let spec = MassSpec::new(acc);
+    let (own, _) = measure(&b, &spec);
+    let hole = 200.0 * PI;
+    let v = 9600.0 - hole;
+    let transverse = hole * (3.0 * 25.0 + 64.0) / 12.0;
+    let moments = [
+        800.0 * (900.0 + 64.0) - transverse,
+        800.0 * (1600.0 + 64.0) - transverse,
+        800.0 * (1600.0 + 900.0) - hole * 12.5,
+    ];
+    for a in motions() {
+        let copy = moved(&b, &a, doc);
+        let at = Placement::between(&b, &copy, &a).unwrap();
+        let centre = a.apply(Point3::new(20.0, 15.0, 4.0));
+        let direct = measure(&copy, &spec).0;
+        let local = measure(&copy, &spec.with_about(centre)).0;
+        let kept = own.placed_for_inertia(&at, acc).unwrap();
+        for m in [direct, local, kept] {
+            assert!((m.volume - v).abs() <= m.error.volume);
+            assert!((m.area - (3520.0 + 30.0 * PI)).abs() <= m.error.area);
+            assert!(m.centroid().unwrap().distance(centre) < 1e-9);
+            let i = m.inertia().unwrap();
+            let axes = [a.x_axis(), a.y_axis(), a.z_axis()];
+            for (u, expected) in axes.into_iter().zip(moments) {
+                let actual = Vec3::new(
+                    i.xx * u.x + i.xy * u.y + i.zx * u.z,
+                    i.xy * u.x + i.yy * u.y + i.yz * u.z,
+                    i.zx * u.x + i.yz * u.y + i.zz * u.z,
+                );
+                assert!((actual - u * expected).length() <= acc.get() * expected);
+            }
+        }
+        assert!(own.placed(&at, RelAccuracy::new(1e-16).unwrap()).is_none());
     }
 }
