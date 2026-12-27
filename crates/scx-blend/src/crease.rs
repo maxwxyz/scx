@@ -12573,6 +12573,24 @@ fn turned_region(
     let Some((reg, frame, x0)) = turned_profile(r, t, cx)? else {
         return Ok(Err(RollWhy::Section));
     };
+    // A whole ring can start at any meridian. With one plane trimming the foot, put its
+    // seam farthest from the cut (#645). A seam through the shallow cap splits the short
+    // intersection, and even the plane loop's sense can depend on the post's seam. Keep
+    // the section in its original local coordinates and turn only its placement.
+    let frame = if t.whole
+        && r.circle.is_some()
+        && let [wall] = walls
+        && wall.within.is_none()
+        && let Continued::Plane { at, normal } = wall.wall
+        // The rim search grows the rail by the tolerance. Leave a mere touch alone.
+        && r.feet
+            .iter()
+            .any(|f| (w + *f).dot(x0) > (at - t.centre).dot(normal) + tol)
+    {
+        Frame::toward_y(t.centre, t.axis.cross(normal), t.axis).unwrap_or(frame)
+    } else {
+        frame
+    };
     let [fa, fb] = r.feet;
     // the turns it covers, split where each end cut is kept to its own part
     let clear::Turns { from, to, middle } = match clear::turns(r, t, cuts, tol) {

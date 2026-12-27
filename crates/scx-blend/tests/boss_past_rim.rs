@@ -207,3 +207,74 @@ fn a_boss_foot_round_past_the_blocks_rim_is_trimmed_by_its_sides() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// #645: the plate and post plus the complete foot ring (Pappus), less the part beyond
+/// x = -d. Integrate the height of the round times the arc beyond that side. With
+/// rho = d + over * t² the arc starts smoothly at t = 0.
+fn post_volume(over: f64) -> f64 {
+    let d = 6.0 - over;
+    let past: f64 = gauss_legendre(32)
+        .into_iter()
+        .map(|(x, weight)| {
+            let t = (x + 1.0) * 0.5;
+            let rho = d + over * t * t;
+            let height = 1.0 - (1.0 - (6.0 - rho) * (6.0 - rho)).sqrt();
+            weight * height * 2.0 * rho * fmath::acos(d / rho) * over * t
+        })
+        .sum();
+    let ring = 2.0 * PI * (5.0 * (1.0 - PI / 4.0) + 5.0 / 6.0 - PI / 4.0);
+    4000.0 + 200.0 * PI + ring - past
+}
+
+#[test]
+fn a_post_foot_just_past_a_plate_side_is_cut_for_every_seam() {
+    use crate::sc::{block, edge_at, round, sound, union};
+
+    let mut failed = Vec::new();
+    for over in [2e-5, 1e-4, 2e-4, 5e-4, 1e-3, 5e-3, 1e-2, 0.2, 0.5] {
+        let d = 6.0 - over;
+        let plate = block([-d, -10.0, -10.0], [20.0, 20.0, 10.0]);
+        let want = post_volume(over);
+        for degrees in [0, 1, 37, 90, 179, 180] {
+            let case = format!("over {over}, seam {degrees}");
+            let x = match degrees {
+                0 => Vec3::X,
+                90 => Vec3::Y,
+                180 => -Vec3::X,
+                _ => {
+                    let a = f64::from(degrees).to_radians();
+                    Vec3::new(fmath::cos(a), fmath::sin(a), 0.0)
+                }
+            };
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+            let post = with_cx(|cx| scx_make::cylinder(&frame, mm(5.0), mm(8.0), cx))
+                .unwrap()
+                .body;
+            let b = union(&plate, &post);
+            let foot = edge_at(&b, [5.0, 0.0, 0.0]);
+            let got = match round(&b, &[foot], 1.0) {
+                Ok(body) => body,
+                Err(e) => {
+                    failed.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            sound(&case, &got);
+            assert_eq!(got.regions().filter(|r| r.is_solid()).count(), 1, "{case}");
+            assert_eq!(got.faces().count(), 9, "{case}");
+            let v = vol(&got);
+            assert!((v - want).abs() < 1e-7, "{case}: {v} vs {want}");
+            // At small overruns even the entire missing cap weighs less than the volume
+            // tolerance. Check both ends of the cut on the plate's top edge as well.
+            let y = (over * (12.0 - over)).sqrt();
+            for end in [-y, y] {
+                let p = Point3::new(-d, end, 0.0);
+                assert!(
+                    got.vertices().any(|v| (v.point() - p).length() < 1e-5),
+                    "{case}: missing cut at {p:?}"
+                );
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
