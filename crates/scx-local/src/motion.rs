@@ -76,6 +76,7 @@
 mod cap;
 mod ends;
 pub use cap::clip_end;
+pub(crate) use cap::closing_end;
 
 use std::collections::BTreeSet;
 
@@ -104,7 +105,7 @@ use crate::swept::{Apart, Swept};
 /// taken as a tangent joint of a blend.
 pub const TANGENT_ANGLE: f64 = 1.0e-8;
 
-/// The result kind of [`move_faces`]: its report has nothing besides its work.
+/// The result kind of [`move_faces`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moved {}
 
@@ -723,6 +724,14 @@ fn moved_as_given(
     let torn = touches_blend(body, &changed, (&with, rigid), &mut budget, cx)?;
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
+    }
+    // A turn has no common offset distance for the passes to read. A
+    // closing prism wall can instead be read at the requested end plane.
+    if sweep == Sweep::Asked
+        && matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. })
+        && let Some(done) = closing_end(body, &with, cx)?
+    {
+        return Ok(Some(done));
     }
     // Flat faces that pass other faces on the way (a pocket's floor through the underside, or
     // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).

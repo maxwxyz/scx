@@ -197,7 +197,7 @@ pub const AXIS_ALONG_PULL: f64 = 1e-9;
 /// The widest relative enclosure of `m . N` that proves a hinge: `2^-20`.
 pub const HINGE_CONDITION: f64 = 1.0 / 1_048_576.0;
 
-/// The result kind of [`draft_faces`]: its report has nothing besides its work.
+/// The result kind of [`draft_faces`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drafted {}
 
@@ -439,7 +439,9 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// The work in the report is the roof's reading, [`replace_faces`]' and the break-through check's
+/// A single planar end drafted through a convex polygonal right prism's base can
+/// use up a chain of walls. [`WarningKind::FaceUsedUp`] names the first of them.
+/// The work in the report counts the end clip or the roof's reading, [`replace_faces`]' and the break-through check's
 /// surface and curve-surface intersections.
 ///
 /// # Errors
@@ -601,6 +603,11 @@ fn draft_made(
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
+    }
+    if angle != 0.0
+        && let Some(done) = crate::motion::closing_end(body, &with, cx)?
+    {
+        return Ok(done.say_used_up(body, faces).kind());
     }
     // A flat on a round bar drafted past the bar's far rim: the bar made whole and cut by the
     // drafted plane (`rim`).

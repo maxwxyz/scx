@@ -38,6 +38,7 @@ mod resize;
 mod rim;
 mod ringed;
 mod round;
+mod steep;
 mod stops;
 mod taper;
 mod termination;
