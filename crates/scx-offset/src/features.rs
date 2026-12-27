@@ -1504,7 +1504,11 @@ fn sunk_within(body: &Brep, face: Face<'_>, bore: &Bore, wall: f64, reach: f64) 
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the convexity reads.
-fn convex_without(body: &Brep, gone: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+pub(crate) fn convex_without(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
     // The outside and the solid, a shell each.
     let ordinary = body.regions().len() == 2
         && body.lumps().count() == 1
