@@ -9,8 +9,8 @@ use super::losses::{changed, changed_twice};
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
-    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection,
-    Runout, RunoutReference, ToleranceModifier, ZoneDirection, ZoneWithDatum,
+    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection, Runout,
+    RunoutReference, ToleranceModifier, ZoneDirection, ZoneWithDatum,
 };
 
 /// The block of these tests with its top face.
@@ -1144,7 +1144,12 @@ fn runout_keeps_both_reference_features_in_order_and_an_absolute_angle() {
     invalid.runout[0].angle_rad = f64::INFINITY;
     assert_eq!(invalid.contradiction(), Some(Contradiction::ZoneAngle));
     invalid.runout[0].angle_rad = 0.25;
-    invalid.runout[0].reference.as_mut().unwrap().related.clear();
+    invalid.runout[0]
+        .reference
+        .as_mut()
+        .unwrap()
+        .related
+        .clear();
     assert_eq!(refused(invalid), PmiCause::NoItems);
 }
 
