@@ -80,14 +80,15 @@ enum Primitive {
     Wedge(Frame, [f64; 3], f64),
 }
 
-/// The solid `#id` in millimetres, its placement made a frame.
+/// The build plan and the solid it came from. Keep the original axes and sweep
+/// references alongside the plan, before making a frame or adjusting a turn.
 ///
 /// # Errors
 ///
 /// What the data has wrong, at the entity that has it: [`Reader::solid`]'s causes, those of the
 /// area ([`area::read`]), a placement whose directions make no frame, and an area that is moved
 /// along its plane or turned about an axis outside it.
-fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
+fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(Plan, Solid), P21Error> {
     let invalid = |why| P21Error::entity(id, EntityCause::Invalid(why));
     let placed = |p: Option<Frame>| p.ok_or_else(|| invalid(InvalidValue::SolidPlacement));
     let at = |p: &Placement| placed(frame(p));
@@ -146,7 +147,7 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
             let by = area.moved(direction, depth);
             let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
-            return Ok(Plan::Extruded(area, by));
+            return Ok((Plan::Extruded(area, by), solid));
         }
         Solid::Revolved {
             swept,
@@ -157,7 +158,7 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
             let about = area.about(&axis, near(context));
             let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
-            return Ok(Plan::Revolved(area, angle, written));
+            return Ok((Plan::Revolved(area, angle, written), solid));
         }
         _ => {
             let why = EntityCause::WrongType {
@@ -167,7 +168,7 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             return Err(P21Error::entity(id, why));
         }
     };
-    Ok(Plan::Primitive(primitive))
+    Ok((Plan::Primitive(primitive), solid))
 }
 
 /// What the solid `#id` is planned as where [`read()`] reads it: a solid of no shells, as the build
@@ -198,8 +199,8 @@ pub(crate) fn build(
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     work: &mut Budget,
-) -> Result<(Brep, Vec<Note>), BuildError> {
-    let plan = read(ex, body.entity, &body.context)?;
+) -> Result<(Brep, Vec<Note>, Solid), BuildError> {
+    let (plan, source) = read(ex, body.entity, &body.context)?;
     let (context, mut notes) = (&body.context, Vec::new());
     let made = match plan {
         Plan::Primitive(of) => {
@@ -252,7 +253,7 @@ pub(crate) fn build(
             made
         }
     };
-    made.map(|made| (made, notes)).map_err(|cause| {
+    made.map(|made| (made, notes, source)).map_err(|cause| {
         if cause.kind() == ErrorKind::Cancelled {
             return BuildError::Cancelled;
         }

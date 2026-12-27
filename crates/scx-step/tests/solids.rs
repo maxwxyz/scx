@@ -349,6 +349,12 @@ fn holds(row: &Row) {
                     panic!("{what}: {} bodies", got.built.len());
                 };
                 assert_eq!((b.entity, &b.name[..]), (40, NAME), "{what}");
+                // In particular, keep the original swept face or area id and axis,
+                // even when building the solid needed a different frame.
+                let units = got.read.bodies[0].context.units;
+                let reader = scx_p21::part42::read::Reader::new(&ex, units);
+                let source = reader.solid(40).unwrap();
+                assert_eq!(b.source_solid.as_deref(), Some(&source), "{what}");
                 assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
                 assert_eq!((&b.notes[..], &b.raised[..]), (&[][..], &[][..]), "{what}");
                 let looks = scx_step::presentation::presentation(&ex);
@@ -380,8 +386,7 @@ fn holds(row: &Row) {
                     .map(|p| &tree.parts[tree.instances[p.instance].part].name[..])
                     .collect();
                 let at: Vec<Point3> = tree
-                    .placed
-                    .iter()
+                    .placements_of(b.entity)
                     .map(|p| p.world.placed().unwrap().apply(c))
                     .collect();
                 let [x, y, z] = centre;
