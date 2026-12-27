@@ -88,7 +88,19 @@ fn groove(z: f64, turns: f64, law: &[(f64, f64)], seam: f64, removed: f64) {
             r.unchecked
                 .iter()
                 .all(|(_, owed)| *owed != Owed::CrossPairs),
-            "{case}: {r:?}"
+            // Sample files unsettled pairs as debt. On failure report the
+            // actual pair and cause from the same body, before that filing.
+            "{case}: {r:?}, pairs: {:?}, rims: {:?}",
+            scx_check::faces_cross(&body, cx).unwrap().undecided,
+            body.faces()
+                .map(|f| {
+                    let pad = match f.surface() {
+                        Surface::Procedural(p) => p.bound(),
+                        _ => 0.0,
+                    };
+                    (f.id(), pad, f.rim_accuracy())
+                })
+                .collect::<Vec<_>>()
         );
         if mode == Proofs::Prove {
             assert!(r.is_proved(), "{case}: {r:?}");
@@ -101,15 +113,27 @@ fn three_full_turns_inside_the_bar() {
     groove(2., 3., &[], 0., 33.);
 }
 
+fn runout(h: f64) {
+    // Over the final half turn integrate 36 - (5 + x)^2 against dx/(2 h).
+    // Once the tool has left the stock the integrand is zero.
+    let x = h.min(1.);
+    let last = (11. * x - 5. * x * x - x * x * x / 3.) / (2. * h);
+    groove(2., 2.5, &[(2., 0.), (2.5, h)], 0., 22. + last);
+}
+
 #[test]
-fn running_out_inside_at_and_past_the_wall() {
-    for h in [0.9_f64, 1., 1.2] {
-        // Over the final half turn integrate 36 - (5 + x)^2 against dx/(2 h).
-        // Once the tool has left the stock the integrand is zero.
-        let x = h.min(1.);
-        let last = (11. * x - 5. * x * x - x * x * x / 3.) / (2. * h);
-        groove(2., 2.5, &[(2., 0.), (2.5, h)], 0., 22. + last);
-    }
+fn running_out_inside_the_wall() {
+    runout(0.9);
+}
+
+#[test]
+fn running_out_at_the_wall() {
+    runout(1.);
+}
+
+#[test]
+fn running_out_past_the_wall() {
+    runout(1.2);
 }
 
 #[test]

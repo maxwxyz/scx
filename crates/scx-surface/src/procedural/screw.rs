@@ -798,8 +798,8 @@ impl Screw {
     /// `law`; its stations cut the turn into spans of at most `pi / 4`, the law's angles
     /// inside the turn among them. Without a moving radial law the goal is
     /// `res.net_goal()`, a third of the zone: a wall's own bound and twice that bound
-    /// more on its net stay within the zone (PF3083). With a changing offset, reserve
-    /// half of that room for the trims across the varying radius (#742).
+    /// more on its net stay within the zone (PF3083). With a changing offset, use
+    /// a tenth of the zone per pad, leaving four fifths for the trim records (#742).
     ///
     /// # Errors
     ///
@@ -827,7 +827,14 @@ impl Screw {
                 matches!((t,w), ([lo,hi],[a,b]) if *lo < turn.max() && *hi > turn.min() && a != b)
             })
         });
-        let goal = res.net_goal().mm() * if moving { 0.5 } else { 1.0 };
+        // The fit can cost a pad on the trim itself as well as two in the
+        // crossing check. Leave room beyond the half-zone approximation for
+        // the end records too. The check still reads the actual records.
+        let goal = if moving {
+            res.zone().mm() / 10.0
+        } else {
+            res.net_goal().mm()
+        };
         Self::within(origin, axis, pitch, turn, law, goal, &[])
     }
 
@@ -1678,7 +1685,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_moving_radius_reserves_half_the_net_goal_for_trims() {
+    fn only_a_moving_radius_reserves_extra_room_for_trims() {
         let res = Resolution::DEFAULT;
         let goal = res.net_goal().mm();
         let turn = Extent1d::new(0.0, 3.0 * TAU).unwrap();
@@ -1695,7 +1702,11 @@ mod tests {
             make(Some(law(turn.max()))).stations(),
             make(None).stations()
         );
-        assert!(make(Some(law(2.5 * TAU))).approx() <= 0.5 * goal);
+        let flat = RadialLaw::new(Vec3::X, vec![0.0, turn.max()], vec![0.9, 0.9]).unwrap();
+        assert_eq!(make(Some(flat)).stations(), make(None).stations());
+        let moving = make(Some(law(2.5 * TAU)));
+        assert!(moving.approx() <= res.zone().mm() / 10.0);
+        assert!(moving.stations().contains(&(2.5 * TAU)));
     }
 
     /// The pin's `atan_is_enclosed`: the series encloses `atan` tightly on its range and is
