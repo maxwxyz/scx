@@ -26,7 +26,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_bodyq::meet_at_rims_on_a_plane;
+use scx_bodyq::{BodyqError, meet_at_rims_on_a_plane};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, Face};
 use scx_check::{Class, Scope};
@@ -324,4 +324,33 @@ fn walls_that_cross_are_not_told_apart_by_a_plane() {
     // side by side on one side of the plane, and one that comes back through it
     assert_eq!(near(&on, &bend(o, down, 8.0, 1.0, false)), None);
     assert_eq!(near(&on, &bend(o, down, 8.0, 4.0, true)), None);
+}
+
+/// Whether two walls lie on either side of a plane is asked with a limit of its own. Far from the
+/// origin the coordinates do not tell it as finely as it is asked: `2^22` out nothing is told, and at
+/// once. Up to there, and for a reach as small as the rounding, the question ends however much the
+/// caller would spend; a caller with less than it takes is told so.
+#[test]
+fn walls_far_out_are_asked_with_a_limit() {
+    let ask = |far: f64, reach: f64, limit: u64| {
+        let at = Point3::new(far, far, 0.0);
+        let on = bend(at, Vec3::Z, 10.0, 1.0, false);
+        let back = bend(at, -Vec3::Z, 8.0, 1.0, true);
+        let (stop, mut budget) = (Stop::new(), Budget::new(limit));
+        let near = meet_at_rims_on_a_plane(wall(&on), wall(&back), reach, &mut budget, &stop);
+        (near, budget.used())
+    };
+    for far in [0.0, 1e5] {
+        let (near, used) = ask(far, 1e-5, u64::MAX);
+        assert!(near.unwrap().is_some() && used < 1_000, "{far}: {used}");
+    }
+    for limit in [1_000_000, u64::MAX] {
+        assert_eq!(ask(4_194_304.0, 1e-5, limit), (Ok(None), 0));
+    }
+    for k in 5..16 {
+        let (near, used) = ask(0.0, fmath::powi(10.0, -k), u64::MAX);
+        assert!(near.is_ok() && used <= 10_100, "1e-{k}: {near:?} {used}");
+    }
+    let (near, _) = ask(0.0, 1e-5, 10);
+    assert_eq!(near, Err(BodyqError::Exhausted { limit: 10 }));
 }
