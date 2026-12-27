@@ -60,7 +60,8 @@
 //! **Poles.** Where `det` vanishes along a side of the domain whose row of control points is
 //! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the
 //! pole is `(v - v0)` times a mean of `s_uv`, so the normal is that mean crossed with `s_v`,
-//! whose divisor stays away from zero. A box where neither rate is proved is quartered, and
+//! whose divisor stays away from zero. Where two rows close to points, the cross product
+//! can vanish quadratically instead ([`tip::turn`]). A box with no proved rate is quartered, and
 //! a face with one left is refused (`FaceKind`). The corners on a pole take the surface's
 //! limit normal along the triangle's way in ([`crate::curved`]).
 //!
@@ -549,6 +550,8 @@ impl Bend {
 struct Pole {
     axis: ParamAxis,
     at: f64,
+    /// A cubic circular round with zero end slope on its own net.
+    flat_tip: bool,
 }
 
 impl Pole {
@@ -602,7 +605,16 @@ fn sides(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Vec<(Boundary, Pole)>
             out.extend(
                 on.into_iter()
                     .filter(|&(_, _, on)| on)
-                    .map(|(side, at, _)| (side, Pole { axis, at })),
+                    .map(|(side, at, _)| {
+                        (
+                            side,
+                            Pole {
+                                axis,
+                                at,
+                                flat_tip: false,
+                            },
+                        )
+                    }),
             );
         }
     }
@@ -767,7 +779,15 @@ fn pole_turn(
     } else {
         0.0
     };
-    (det > 0.0 && t.is_finite()).then_some((t, axes, tilt))
+    if det > 0.0 && t.is_finite() {
+        return Some((t, axes, tilt));
+    }
+    // A bound on the displacement of first partials alone does not survive dividing
+    // by the square of the distance to the tip. Use only the unperturbed net here.
+    if !pole.flat_tip || apart != Apart::ZERO {
+        return None;
+    }
+    tip::turn(net, glo, ghi, pole, scale)
 }
 
 /// How far the direction of a cross product turns when its factors, at most `a` and `b` long,
@@ -2074,11 +2094,16 @@ impl Grid {
         // bound ([`pole_turn`]) is read, under an angle bound: that reads the net's own mixed
         // partial, not one within a jump. With no angle bound no pole is read, and a side that
         // is one point exactly is meshed as one a rounding wide (row PF8632).
-        let poles = if own {
+        let mut poles = if own {
             poles_of(net, lo, hi)
         } else {
             Vec::new()
         };
+        if !poles.is_empty() && read.is_none() && crate::curved::flat_tip(surface) {
+            for pole in &mut poles {
+                pole.flat_tip = pole.axis == ParamAxis::U;
+            }
+        }
         let budget = poles.is_empty().then_some(MERGE * chord);
         let (creases, hinge, kinks) = creases_of(net, lo, hi, budget);
         delta += hinge;
@@ -3674,6 +3699,17 @@ impl Grid {
         }
         let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
+        // A flat-ended round (#700) opens as the square of the distance
+        // from the pole. At a quarter step the boundary clearance removes
+        // every other point. Put the first section a common three quarters
+        // of a step in, so the fan has a point on every row. The other
+        // sections keep their stagger and all triangles take the same tests.
+        let tips = if s.pole.contains(&true) && crate::curved::flat_tip(surface) {
+            let on = |x| s.uv.iter().zip(&s.pole).any(|(p, &pole)| pole && p.x == x);
+            [on(self.lo.x), on(self.hi.x)]
+        } else {
+            [false; 2]
+        };
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
         let mut index = Rows::default();
@@ -3740,7 +3776,14 @@ impl Grid {
                     let near_row = index.over(y - cv, y + cv);
                     let mut k = 0.0;
                     while k < nu {
-                        let x = u0 + (k + shift) * du;
+                        let offset = if tips[0] && u0 == self.lo.x && k == 0.0 {
+                            0.75
+                        } else if tips[1] && u1 == self.hi.x && k + 1.0 == nu {
+                            0.25
+                        } else {
+                            shift
+                        };
+                        let x = u0 + (k + offset) * du;
                         if s.cross.iter().all(|xs| inside(xs, x, cu))
                             && clear_of(&s.uv, near_row, Point2::new(x, y), (cu, cv))
                         {
@@ -4468,6 +4511,7 @@ fn bisect(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 }
 
 mod reach;
+mod tip;
 
 /// The refinement cap of a face in a plan under `mode`, by the bound site of
 /// [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid) (rows PF4324, PF4476): none (the

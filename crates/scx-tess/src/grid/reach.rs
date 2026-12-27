@@ -356,7 +356,11 @@ mod tests {
             let net = pole_net(40, along_v);
             let axis = if along_v { ParamAxis::V } else { ParamAxis::U };
             for at in [0.0, 1.0] {
-                let pole = Pole { axis, at };
+                let pole = Pole {
+                    axis,
+                    at,
+                    flat_tip: false,
+                };
                 let mut memo = Reach::new(&net);
                 let mut read = 0;
                 for k in 0..400 {
@@ -417,6 +421,7 @@ mod tests {
         let pole = Pole {
             axis: ParamAxis::U,
             at: 1.0,
+            flat_tip: false,
         };
         let (lo, hi) = (Point2::new(0.2, 0.1), Point2::new(1.0, 0.4));
         let own = two

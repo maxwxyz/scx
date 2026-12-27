@@ -1,21 +1,25 @@
 // Written for solidcorex. Apache-2.0.
 //! The proved mesh of a cube of side 100 with one edge rounded by circles square to it whose
 //! radius eases between a very small and a large one (row `PF9976`, issue #701): the same solid
-//! whichever end is the small one, so both mesh.
+//! whichever end is the small one, so both mesh. At zero (#700) the section closes to a
+//! single vertex shared by the round, the two walls and the end face.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::FRAC_PI_4;
 
 use scx_blend::{BlendAsk, EdgeLaw, Size, blend};
-use scx_brep::op::PlainCx;
-use scx_brep::{Document, EdgeShape};
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_check::Contacts;
 use scx_make::block;
+use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_surface::blend::{LawRound, Measure, Section};
-use scx_tess::{TessSpec, tessellate};
+use scx_tess::{Mesh, TessSpec, tessellate};
 use scx_testkit::mesh as oracle;
 
 /// The cube's edge along x rounded from radius `p` at x = 0 to `q` at x = 100, the radius level
@@ -50,12 +54,32 @@ fn meshes(p: f64, q: f64) {
         section: Section::Circle,
     };
     let body = blend(&cube, &[ask], cx).unwrap().done.body;
-    let spec = TessSpec::new(mm(0.02), body.resolution())
-        .unwrap()
-        .with_angle(0.05)
+    let chord = TessSpec::new(mm(0.02), body.resolution()).unwrap();
+    let mesh = |spec: &TessSpec| {
+        tessellate(&body, spec, &mut Budget::new(1 << 32), &Stop::new())
+            .unwrap_or_else(|e| panic!("{p} to {q}, turn {:?}: {e:?}", spec.angle()))
+    };
+    let m = mesh(&chord.clone().with_angle(0.05).unwrap());
+    let cut = 100.0 * (1.0 - FRAC_PI_4) * (p * q + 13.0 * (p - q) * (p - q) / 35.0);
+    if p == 0.0 || q == 0.0 {
+        for contact in [Contacts::Manifold, Contacts::Radial] {
+            scx_check::contract(&body, cx, contact).unwrap();
+        }
+        let v = volume(
+            &body,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
         .unwrap();
-    let m = tessellate(&body, &spec, &mut Budget::new(1 << 32), &Stop::new())
-        .unwrap_or_else(|e| panic!("{p} to {q}: {e}"));
+        assert!((v.value - (1e6 - cut)).abs() <= v.error, "{p} to {q}");
+        check_tip(&body, &m, p, q, Some(0.05));
+        // A chord alone lays a coarser lattice and can expose a different fold.
+        let coarse = mesh(&chord);
+        check_tip(&body, &coarse, p, q, None);
+        check_closed(&coarse, p, q, cut);
+    }
     // A few needles stand edge on to the surface at the small end, none higher than the
     // resolution's few-fold: what does not face out has no area to speak of.
     let at = |i: u32| m.positions.get(i as usize).copied().unwrap();
@@ -67,15 +91,76 @@ fn meshes(p: f64, q: f64) {
         }
     }
     assert!(back < 1e-5, "{p} to {q}: {back} mm2 facing in");
+    check_closed(&m, p, q, cut);
+}
+
+fn check_closed(m: &Mesh, p: f64, q: f64, cut: f64) {
     let mesh = oracle::Mesh {
         vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
         triangles: m.triangles.clone(),
     };
     let bad = oracle::violations(&mesh, oracle::Limits::default());
     assert!(bad.is_empty(), "{p} to {q}: {:?}", bad.first());
-    let cut = 100.0 * (1.0 - FRAC_PI_4) * (p * q + 13.0 * (p - q) * (p - q) / 35.0);
     let gap = oracle::volume_gap(&mesh, 1e6 - cut, oracle::chord_bound(0.02, mesh.area()));
     assert!(gap.holds(), "{p} to {q}: {gap:?}");
+}
+
+/// Check the corner normals within each triangle, including those meeting the tip. They
+/// need not agree across the whole fan: each triangle approaches its own limit normal.
+fn check_tip(body: &Brep, mesh: &Mesh, p: f64, q: f64, angle: Option<f64>) {
+    let at = format!("{p} to {q}, turn {angle:?}");
+    let covered = mesh.faces_with_triangles(body.face_slots());
+    assert!(
+        body.faces()
+            .all(|f| covered.get(f.id().index()) == Some(&true)),
+        "{at}"
+    );
+    assert_eq!(mesh.chord_bound.len(), body.faces().count(), "{at}");
+    assert!(mesh.chord_bound.iter().all(|(_, d)| d.mm() <= 0.02), "{at}");
+    assert_eq!(mesh.normals.len(), mesh.triangles.len(), "{at}");
+    assert_eq!(mesh.face_of.len(), mesh.triangles.len(), "{at}");
+    let x = if p == 0.0 { 0.0 } else { 100.0 };
+    let mut tips = mesh
+        .positions
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| (v.x - x).abs() + v.y.abs() + v.z.abs() < 1e-9);
+    let tip = u32::try_from(tips.next().unwrap().0).unwrap();
+    assert!(tips.next().is_none(), "{at}: split tip");
+    let mut faces = std::collections::BTreeSet::new();
+    let limit = angle.map(fmath::cos);
+    for ((tri, &[a, b, c]), face) in mesh.triangles.iter().zip(&mesh.normals).zip(&mesh.face_of) {
+        if tri.contains(&tip) {
+            faces.insert(face.index());
+        }
+        if let Some(limit) = limit {
+            for cos in [a.dot(b), b.dot(c), c.dot(a)] {
+                assert!(cos >= limit, "{at}: {tri:?} turn cosine {cos}");
+            }
+        }
+    }
+    let vertex = body
+        .vertices()
+        .find(|v| v.point() == *mesh.positions.get(tip as usize).unwrap())
+        .unwrap();
+    let expected: std::collections::BTreeSet<_> = vertex
+        .edges()
+        .flat_map(scx_brep::Edge::uses)
+        .map(|u| u.face().id().index())
+        .collect();
+    assert_eq!(expected.len(), 4, "{at}: round, walls and end face");
+    assert_eq!(
+        faces, expected,
+        "{at}: every incident face must share the tip"
+    );
+}
+
+#[test]
+fn a_cubic_round_to_a_point_meshes_from_either_end() {
+    for r in [20.0, 30.0, 1.0, 2.0, 10.0] {
+        meshes(r, 0.0);
+        meshes(0.0, r);
+    }
 }
 
 /// Folds at the small end moved along the rim a cell a round until the rounds ran out.

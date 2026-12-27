@@ -1337,24 +1337,35 @@ pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     if n > 0.0 { Point2::new(u / n, g.y) } else { g }
 }
 
-/// A circular cross section with a varying radius and strictly positive Bernstein values.
-pub(crate) fn positive_round(surface: &Surface) -> bool {
+/// The Bernstein radii of a varying circular cross section, in spine order.
+fn round_radii(surface: &Surface) -> Option<&[f64]> {
     use scx_surface::blend::{LawRound, Measure, Section, Size};
     let Surface::Procedural(p) = surface else {
-        return false;
+        return None;
     };
     let scx_surface::Definition::Blend(b) = p.definition() else {
-        return false;
+        return None;
     };
     let blend = b.base().blend();
     let Size::Law(law) = blend.size() else {
-        return false;
+        return None;
     };
-    blend.section() == Section::Circle
+    (blend.section() == Section::Circle
         && law.measure() == Measure::Radius
         && law.round() == LawRound::CrossSection
-        && law.varies()
-        && law.values().iter().all(|&v| v > 0.0)
+        && law.varies())
+    .then(|| law.values())
+}
+
+/// Only a positive section has an end arc on which to keep the interior samples.
+pub(crate) fn positive_round(surface: &Surface) -> bool {
+    round_radii(surface).is_some_and(|r| r.iter().all(|&v| v > 0.0))
+}
+
+/// A circular section closing quadratically at one end. The other two Bernstein
+/// coefficients must be positive, so there is no second zero inside the span.
+pub(crate) fn flat_tip(surface: &Surface) -> bool {
+    matches!(round_radii(surface), Some([0.0, 0.0, p, q] | [p, q, 0.0, 0.0]) if *p > 0.0 && *q > 0.0)
 }
 
 /// Whether the triangle `c` faces away from its surface at its [`middle`] (the bound's
@@ -3579,7 +3590,7 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
-    let taper = !rims && cap.is_none() && positive_round(surface);
+    let taper = !rims && cap.is_none() && (positive_round(surface) || flat_tip(surface));
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
@@ -3880,6 +3891,8 @@ pub(crate) fn refine(
                             // At the small end of a varying round a fold can walk along the
                             // rim one cell per centroid. Bisect its long inner side too, only
                             // on a fold at the middle where the grid checks it (#701).
+                            // The same fold can run beside a flat tip (#700). Keep the
+                            // pole fan itself intact: longest_inner excludes its triangles.
                             let away = (taper && faces_away(&c, surface))
                                 || (narrow && {
                                     let [p, q, r] = c.at;
