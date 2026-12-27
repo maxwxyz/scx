@@ -8,6 +8,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::axial::Axial;
 use crate::error::{MassError, MassRefusal, MassUnsupported};
 use crate::face::{debt, meets, reference, rim};
 use crate::guard::Shells;
