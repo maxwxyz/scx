@@ -11,7 +11,7 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::Finding;
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
@@ -178,6 +178,67 @@ fn round_and_straight_openings_close() {
             assert_eq!(count(&blind, full), [6; 2]);
             assert_eq!(count(&slot, full), [6; 2]);
         }
+    }
+}
+
+// A block has twelve edges to prove convex once the bore is set aside.
+// The check must reach the meter even when the first edge runs out of budget.
+#[test]
+fn closing_the_wall_reports_its_distance_and_work() {
+    let b = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.)],
+        BooleanOp::Subtract,
+    );
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let one = [(wall, mm(2.5))];
+    let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let deleted = run(proofs, |cx| scx_local::delete_picks_alone(&b, &[wall], cx)).unwrap();
+        for asks in [&one[..], &every[..]] {
+            let mut budget = Budget::unlimited();
+            let done = run(proofs, |cx| {
+                cx.metered(&mut budget, |inner| {
+                    offset_faces(&b, asks, Join::Extend, inner)
+                })
+            })
+            .unwrap();
+            assert!(budget.used() >= 12);
+            if asks.len() == 1 {
+                assert_eq!(done.report.work, deleted.report.work + 12);
+            }
+            let mut events = done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }));
+            let warning = events.next().unwrap();
+            assert!(events.next().is_none());
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp {
+                at,
+                after: Some(after),
+                ..
+            } = warning.kind
+            else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, scx_brep::op::Mm::new(2.));
+            assert_eq!(at, [10., 10., 5.].map(scx_brep::op::Mm::new));
+        }
+        let mut empty = Budget::new(0);
+        let err = run(proofs, |cx| {
+            cx.metered(&mut empty, |inner| {
+                offset_faces(&b, &one, Join::Extend, inner)
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Exhausted);
+        assert_eq!(empty.used(), 1);
     }
 }
 

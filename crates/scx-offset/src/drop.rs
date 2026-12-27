@@ -52,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, identify, stored_supports};
@@ -435,28 +435,42 @@ pub(crate) fn closed_wall(
         return Ok(None);
     }
     cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-    let Some(faces) = isolated_wall(body, id, by.mm() > 0.) else {
+    let Some((faces, event)) = isolated_wall(body, id, by, single) else {
         return Ok(None);
     };
     // No pocket, internal shell, wire or other feature can enter the
     // volume that closes. Leave interrupted walls to the normal offset.
-    if !crate::features::convex_without(body, &faces, cx)? {
-        return Ok(None);
+    let mut budget = cx.budget();
+    let checked = crate::features::convex_without(body, &faces, &mut budget, cx.stop);
+    let work = budget.used();
+    cx.scratch.note_charged(work);
+    if !matches!(checked, Ok(true)) {
+        cx.scratch.note_unreported(work);
+        return checked.map(|_| None);
     }
     let dropped = Dropped {
         faces,
         ..Dropped::default()
     };
-    if single {
-        delete(body, &dropped, cx).map(|d| Some(d.kind()))
+    let mut done = if single {
+        delete(body, &dropped, cx).map(Done::kind)
     } else {
-        offset_dropped(body, &dropped, by, cx).map(Some)
+        offset_dropped(body, &dropped, by, cx)
     }
+    .inspect_err(|_| cx.scratch.note_unreported(work))?;
+    done.report = done.report.plus_work(work);
+    done.report.closed.insert(0, event);
+    Ok(Some(done))
 }
 
 /// One full wall between two planes square to the axis. Count only
 /// inner loops as mouths. A cap must be a disc bounded by its rim alone.
-fn isolated_wall(body: &Brep, id: FaceId, bore: bool) -> Option<BTreeSet<FaceId>> {
+fn isolated_wall(
+    body: &Brep,
+    id: FaceId,
+    by: Length,
+    single: bool,
+) -> Option<(BTreeSet<FaceId>, Closure)> {
     let wall = body.face(id)?;
     let Surface::Cylinder(cylinder) = wall.surface() else {
         return None;
@@ -473,6 +487,11 @@ fn isolated_wall(body: &Brep, id: FaceId, bore: bool) -> Option<BTreeSet<FaceId>
     let mut gone = BTreeSet::from([id]);
     let mut ends = BTreeSet::new();
     let mut mouths = 0;
+    // At closure the wall is the axis segment between the two rim
+    // centres. The end planes moved one radius, or stayed put when
+    // only the wall was picked.
+    let radius = cylinder.radius().mm();
+    let mut middle = Vec3::ZERO;
     for u in wall.uses() {
         let edge = u.edge();
         let [a, b] = body.edge_face_pair(edge.id())?;
@@ -500,6 +519,11 @@ fn isolated_wall(body: &Brep, id: FaceId, bore: bool) -> Option<BTreeSet<FaceId>
         {
             return None;
         }
+        let mut centre = circle.frame().origin().to_vec();
+        if !single {
+            centre += flat.outward_flat()?.1 * radius;
+        }
+        middle += centre * 0.5;
         let rim = flat.loops().find(|lp| {
             let mut uses = lp.uses();
             uses.len() == 1 && uses.next().is_some_and(|x| x.edge().id() == edge.id())
@@ -519,7 +543,19 @@ fn isolated_wall(body: &Brep, id: FaceId, bore: bool) -> Option<BTreeSet<FaceId>
             _ => return None,
         }
     }
-    (ends.len() == 2 && (mouths == 1 || (bore && mouths == 2))).then_some(gone)
+    if ends.len() != 2 || !(mouths == 1 || (by.mm() > 0. && mouths == 2)) {
+        return None;
+    }
+    let event = Closure {
+        after: Some(Mm::new(radius)),
+        faces: vec![UsedUp {
+            face: id,
+            at: [middle.x, middle.y, middle.z].map(Mm::new),
+            met: Vec::new(),
+            asked: Some(Mm::new(by.mm())),
+        }],
+    };
+    Some((gone, event))
 }
 
 /// The faces an inward [`Join::Extend`] offset drops ([`dropped`]), and those of them deleted

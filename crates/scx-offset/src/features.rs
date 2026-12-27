@@ -1369,7 +1369,7 @@ pub(crate) fn bores_meet(
     if !overlap {
         return Ok(false);
     }
-    convex_without(body, &of_bores, cx)
+    convex_without(body, &of_bores, &mut cx.budget(), cx.stop)
 }
 
 /// Points tried across a face each way by [`breaks_out`], and the halvings of their spacing that
@@ -1507,7 +1507,8 @@ fn sunk_within(body: &Brep, face: Face<'_>, bore: &Bore, wall: f64, reach: f64) 
 pub(crate) fn convex_without(
     body: &Brep,
     gone: &BTreeSet<FaceId>,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
 ) -> Result<bool, OffsetError> {
     // The outside and the solid, a shell each.
     let ordinary = body.regions().len() == 2
@@ -1524,7 +1525,6 @@ pub(crate) fn convex_without(
         .map(|f| (f.id(), Vec::new()))
         .filter(|(f, _)| !gone.contains(f))
         .collect();
-    let mut budget = cx.budget();
     for edge in body.edges() {
         if matches!(edge.shape(), EdgeShape::Collapsed) {
             continue;
@@ -1536,7 +1536,7 @@ pub(crate) fn convex_without(
         if f == g || gone.contains(&f) || gone.contains(&g) {
             continue;
         }
-        match convex_along(body, edge.id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+        match convex_along(body, edge.id(), EFF_ZERO_RAD, budget, stop) {
             Ok(ConvexAlong::Convex) => {}
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
