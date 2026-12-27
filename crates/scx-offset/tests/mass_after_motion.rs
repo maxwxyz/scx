@@ -9,7 +9,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_make::{block, cone, cylinder, sphere};
-use scx_mass::{Mass, MassSpec, Placement, RelAccuracy, mass};
+use scx_mass::{Mass, MassError, MassSpec, Placement, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -54,10 +54,21 @@ fn moved(b: &Brep, a: &Affine, doc: Document) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
-fn copies(b: &Brep, doc: Document, exact: f64) {
+fn copies(b: &Brep, doc: Document, exact: f64) -> Mass {
     let acc = RelAccuracy::new(1e-9).unwrap();
     let spec = MassSpec::new(acc);
     let (own, work) = measure(b, &spec);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    assert!(matches!(
+        mass(b, &spec, &mut scratch, &mut Budget::new(0), &stop),
+        Err(MassError::Exhausted { .. })
+    ));
+    stop.set();
+    assert!(matches!(
+        mass(b, &spec, &mut scratch, &mut Budget::new(work), &stop),
+        Err(MassError::Cancelled)
+    ));
     let settings = Settings::new()
         .with_budget(1 << 30)
         .with_proofs(Proofs::Sample);
@@ -71,7 +82,10 @@ fn copies(b: &Brep, doc: Document, exact: f64) {
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let full = check(&copy, &mut cx, Scope::Full).unwrap();
+        let v = volume(&copy, acc, &mut scratch, &mut Budget::new(1 << 30), &stop).unwrap();
         let good = m.volume > 0.0
+            && (v.value - exact).abs() <= v.error
+            && (v.value - m.volume).abs() <= m.error.volume + v.error
             && (m.volume - own.volume).abs() <= own.error.volume
             && (m.volume - exact).abs() <= m.error.volume
             && m.error.volume <= 2.0 * own.error.volume
@@ -79,7 +93,7 @@ fn copies(b: &Brep, doc: Document, exact: f64) {
             && full.is_clean();
         if !good {
             failures.push(format!(
-                "{at:?} kept={} work={used} V={} +/- {} {:?} {:?}",
+                "{at:?} kept={} work={used} V={} +/- {} {v:?} {:?} {:?}",
                 kept.is_some(),
                 m.volume,
                 m.error.volume,
@@ -95,6 +109,7 @@ fn copies(b: &Brep, doc: Document, exact: f64) {
         b.edges().map(|e| (e.id(), e.shape())).collect::<Vec<_>>(),
         failures.join("\n")
     );
+    own
 }
 
 #[test]
@@ -110,7 +125,23 @@ fn the_ring_left_at_the_base_of_a_cone() {
         // Integrate 2 pi x h (1 - x/r) from the stored bore radius to r.
         let g = r - bore;
         let exact = PI * h * g * g * (1.0 - 2.0 * g / (3.0 * r));
-        copies(&cut(&outer.body, &tool.body, doc), doc, exact);
+        let m = copies(&cut(&outer.body, &tool.body, doc), doc, exact);
+        // At height w u the section is an annulus of width g (1 - u).
+        // Integrate its area, and pi (outer^4 - inner^4) / 4 for each
+        // transverse second moment. Factor out g before evaluating.
+        let w = h * g / r;
+        let b = bore;
+        let scale = PI * w * g;
+        let z = w * (b / 3.0 + g / 12.0) / (b + g / 3.0);
+        let zz = scale * w * w * (b / 6.0 + g / 30.0) - exact * z * z;
+        let xx = 0.25 * scale * (2.0 * b * b * r + g * g * (b + g / 5.0));
+        let c = m.centroid().unwrap();
+        assert!((c.z - z).abs() <= 1e-9 * w, "{c:?} vs {z}");
+        let i = m.inertia().unwrap();
+        assert!((i.zz - 2.0 * xx).abs() <= 1e-9 * i.zz);
+        for transverse in [i.xx, i.yy] {
+            assert!((transverse - (xx + zz)).abs() <= 1e-9 * transverse);
+        }
     }
 }
 
