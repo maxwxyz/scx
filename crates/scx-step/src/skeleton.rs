@@ -282,12 +282,12 @@ fn shell(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     plain(ex, id, role)
 }
 
-/// The shells that the body `e` lists, each without the `ORIENTED_*_SHELL` that turns it, and how many
-/// faces it has: what a plan of the body holds, told before there is one.
+/// The shells that the body `e` lists, each without the `ORIENTED_*_SHELL` that turns it, and the list
+/// of its faces: what a plan of the body holds, told before there is one.
 pub(crate) fn listed<'a>(
     ex: &'a Exchange,
     e: &'a Instance,
-) -> impl Iterator<Item = (u64, usize)> + 'a {
+) -> impl Iterator<Item = (u64, &'a [Param])> + 'a {
     let of = e.params().iter().skip(1).flat_map(|p| match p {
         Param::List(l) => l.as_slice(),
         p => core::slice::from_ref(p),
@@ -302,8 +302,20 @@ pub(crate) fn listed<'a>(
             let p = e.record("CLOSED_SHELL").or_else(|| e.record("OPEN_SHELL"));
             p?.get(1)?.as_list()
         });
-        (shell, faces.map_or(0, <[Param]>::len))
+        (shell, faces.unwrap_or_default())
     })
+}
+
+/// The face that a shell lists as `id`, without the `ORIENTED_FACE` that turns it, and how many bounds
+/// it has: all of them are read for its plan ([`face`]).
+pub(crate) fn bounds_listed(ex: &Exchange, id: u64) -> Option<(u64, usize)> {
+    let e = ex.get(id)?;
+    let id = match e.record("ORIENTED_FACE") {
+        Some(p) => p.get(2)?.as_ref_id()?,
+        None => id,
+    };
+    let bounds = face_params(ex.get(id)?)?.get(1)?.as_list()?;
+    Some((id, bounds.len()))
 }
 
 /// A `CLOSED_SHELL` or `OPEN_SHELL`, or the `CONNECTED_FACE_SET` they are kinds of.
