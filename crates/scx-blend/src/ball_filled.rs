@@ -618,22 +618,26 @@ fn hemisphere(
         ids if ids == inward => -normal,
         _ => return Ok(None),
     };
+    let Some(Size::Radius(size)) = asks.first().map(|a| &a.size) else {
+        return Ok(None);
+    };
+    if !size.mm().is_finite() || size.mm() < radius {
+        return Ok(None);
+    }
     let mut rim = BTreeSet::new();
     for ask in asks {
-        if ask.size != Size::Radius(Length::from_mm(radius))
-            || ask.section != Section::Circle
-            || ask.edges.is_empty()
+        if ask.size != Size::Radius(*size) || ask.section != Section::Circle || ask.edges.is_empty()
         {
             return Ok(None);
         }
         rim.extend(ask.edges.iter().copied());
     }
-    if rim.is_empty() {
+    let Some(&edge) = rim.first() else {
         return Ok(None);
-    }
-    stop.check()?;
+    };
+    let mut units = 0;
     for u in flat.uses() {
-        budget.charge(1)?;
+        stop.check()?;
         let e = u.edge().id();
         if !rim.remove(&e)
             || !body
@@ -642,9 +646,16 @@ fn hemisphere(
         {
             return Ok(None);
         }
+        units += 1;
     }
     if !rim.is_empty() {
         return Ok(None);
+    }
+    // As in lumps, charge only a complete pick. Above the limit the
+    // two constraints on the centre are disjoint.
+    budget.charge(units)?;
+    if size.mm() > radius {
+        return Err(InsertError::too_large(edge, radius));
     }
     // Remove the sphere's seam and poles too. Only the rim is picked.
     let mut edges = BTreeSet::new();
@@ -937,6 +948,48 @@ fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Ori
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two poles split this rim. Its first arc alone must leave
+    /// the entire budget available to the following routes.
+    #[test]
+    fn only_a_complete_hemisphere_rim_costs_work() {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        let axis = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let ball = sphere(&axis, mm(10.), &mut cx).unwrap().body;
+        let at = Frame::new(Point3::new(-20., -20., -20.), Vec3::Z, Vec3::X).unwrap();
+        let base = scx_make::block(&at, [40., 40., 20.].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let half = scx_boolean::boolean(&ball, &base, scx_boolean::BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let flat = half
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap();
+        let mut ask = BlendAsk {
+            edges: flat.uses().map(|u| u.edge().id()).collect(),
+            size: Size::Radius(mm(5.)),
+            section: Section::Circle,
+        };
+        let mut budget = Budget::new(0);
+        let last = ask.edges.pop().unwrap();
+        assert!(!ask.edges.is_empty());
+        assert!(
+            hemisphere(&half, core::slice::from_ref(&ask), &mut budget, cx.stop)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(budget.used(), 0);
+        ask.edges.push(last);
+        assert!(matches!(
+            hemisphere(&half, &[ask], &mut budget, cx.stop),
+            Err(InsertError::Exhausted(_))
+        ));
+    }
 
     /// A bar's planes in mm: `z` within 10, `y` within `10 + k x`, `x` up to 100010, and a slanted
     /// cap that the ball of 10 about the origin does not reach.

@@ -144,7 +144,12 @@ fn the_whole_rim_at_half_the_radius_leaves_one_ball() {
 fn a_ball_too_large_for_the_hemisphere_is_refused() {
     let (half, rim) = hemisphere(Vec3::Z, Vec3::X);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        assert!(round(&half, rim.clone(), 5.0001, proofs).is_err());
+        let error = round(&half, rim.clone(), 5.0001, proofs).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Refused, "{error:?}");
+        assert!(
+            matches!(error, InsertError::TooLarge { fits: 5.0, .. }),
+            "{error:?}"
+        );
     }
 }
 
