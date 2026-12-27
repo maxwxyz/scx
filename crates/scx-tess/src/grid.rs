@@ -3697,19 +3697,17 @@ impl Grid {
         if let Some(laid) = self.lines.as_deref() {
             return Self::crossings(&laid.lines, surface, s, budget);
         }
+        // A fractional step from the pole is not a common section: the
+        // step changes between bands. Keep the sections of a flat-ended
+        // round together across the whole face, including beside its rails.
+        if s.pole.contains(&true)
+            && crate::curved::flat_tip(surface)
+            && let Some(lines) = tip::sections(&s.uv, self.lo, self.hi)
+        {
+            return Self::crossings(&lines, surface, s, budget);
+        }
         let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
-        // A flat-ended round (#700) opens as the square of the distance
-        // from the pole. At a quarter step the boundary clearance removes
-        // every other point. Put the first section a common three quarters
-        // of a step in, so the fan has a point on every row. The other
-        // sections keep their stagger and all triangles take the same tests.
-        let tips = if s.pole.contains(&true) && crate::curved::flat_tip(surface) {
-            let on = |x| s.uv.iter().zip(&s.pole).any(|(p, &pole)| pole && p.x == x);
-            [on(self.lo.x), on(self.hi.x)]
-        } else {
-            [false; 2]
-        };
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
         let mut index = Rows::default();
@@ -3776,14 +3774,7 @@ impl Grid {
                     let near_row = index.over(y - cv, y + cv);
                     let mut k = 0.0;
                     while k < nu {
-                        let offset = if tips[0] && u0 == self.lo.x && k == 0.0 {
-                            0.75
-                        } else if tips[1] && u1 == self.hi.x && k + 1.0 == nu {
-                            0.25
-                        } else {
-                            shift
-                        };
-                        let x = u0 + (k + offset) * du;
+                        let x = u0 + (k + shift) * du;
                         if s.cross.iter().all(|xs| inside(xs, x, cu))
                             && clear_of(&s.uv, near_row, Point2::new(x, y), (cu, cv))
                         {
@@ -3799,7 +3790,7 @@ impl Grid {
         Ok(())
     }
 
-    /// A sampled grid's lattice ([`Grid::lattice`]): the inner crossings of its lines
+    /// A lattice on given lines ([`Grid::lattice`]): the inner crossings of its lines
     /// inside the face, each clear of the boundary by [`CLEAR`] of the
     /// lines' least gap beside it each way (the pin's grid of `mesher::uv::divide`'s lines).
     /// A direction with no inner line (a strip narrower than a side across) lays none: the

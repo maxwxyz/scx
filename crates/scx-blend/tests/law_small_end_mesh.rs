@@ -25,7 +25,7 @@ use scx_testkit::mesh as oracle;
 /// The cube's edge along x rounded from radius `p` at x = 0 to `q` at x = 100, the radius level
 /// at both ends (`p + (q - p)(3 u^2 - 2 u^3)`), meshes closed at a chord of 0.02 and a turn of 0.05,
 /// facing out, and its volume is the closed form's within the chord.
-fn meshes(p: f64, q: f64) {
+fn meshes(p: f64, q: f64, angle: Option<f64>) {
     let mm = Length::from_mm;
     let doc = Document::default();
     let mut plain = PlainCx::new();
@@ -55,11 +55,12 @@ fn meshes(p: f64, q: f64) {
     };
     let body = blend(&cube, &[ask], cx).unwrap().done.body;
     let chord = TessSpec::new(mm(0.02), body.resolution()).unwrap();
-    let mesh = |spec: &TessSpec| {
-        tessellate(&body, spec, &mut Budget::new(1 << 32), &Stop::new())
-            .unwrap_or_else(|e| panic!("{p} to {q}, turn {:?}: {e:?}", spec.angle()))
+    let spec = match angle {
+        Some(a) => chord.with_angle(a).unwrap(),
+        None => chord,
     };
-    let m = mesh(&chord.clone().with_angle(0.05).unwrap());
+    let m = tessellate(&body, &spec, &mut Budget::new(1 << 32), &Stop::new())
+        .unwrap_or_else(|e| panic!("{p} to {q}, turn {angle:?}: {e:?}"));
     let cut = 100.0 * (1.0 - FRAC_PI_4) * (p * q + 13.0 * (p - q) * (p - q) / 35.0);
     if p == 0.0 || q == 0.0 {
         for contact in [Contacts::Manifold, Contacts::Radial] {
@@ -74,11 +75,7 @@ fn meshes(p: f64, q: f64) {
         )
         .unwrap();
         assert!((v.value - (1e6 - cut)).abs() <= v.error, "{p} to {q}");
-        check_tip(&body, &m, p, q, Some(0.05));
-        // A chord alone lays a coarser lattice and can expose a different fold.
-        let coarse = mesh(&chord);
-        check_tip(&body, &coarse, p, q, None);
-        check_closed(&coarse, p, q, cut);
+        check_tip(&body, &m, p, q, angle);
     }
     // A few needles stand edge on to the surface at the small end, none higher than the
     // resolution's few-fold: what does not face out has no area to speak of.
@@ -155,24 +152,46 @@ fn check_tip(body: &Brep, mesh: &Mesh, p: f64, q: f64, angle: Option<f64>) {
     );
 }
 
+fn both_ends(r: f64, angle: Option<f64>) {
+    meshes(r, 0.0, angle);
+    meshes(0.0, r, angle);
+}
+
 #[test]
 fn a_cubic_round_to_a_point_meshes_from_either_end() {
-    for r in [20.0, 30.0, 1.0, 2.0, 10.0] {
-        meshes(r, 0.0);
-        meshes(0.0, r);
+    both_ends(20.0, Some(0.05));
+}
+
+#[test]
+fn a_cubic_round_of_radius_thirty_meshes_to_a_point_from_either_end() {
+    both_ends(30.0, Some(0.05));
+}
+
+// A chord alone lays a coarser lattice and can expose a different fold.
+#[test]
+fn a_cubic_round_to_a_point_meshes_at_the_chord_alone() {
+    both_ends(20.0, None);
+    both_ends(30.0, None);
+}
+
+#[test]
+fn smaller_cubic_rounds_mesh_to_a_point_with_and_without_a_turn_limit() {
+    for r in [1.0, 2.0, 10.0] {
+        both_ends(r, Some(0.05));
+        both_ends(r, None);
     }
 }
 
 /// Folds at the small end moved along the rim a cell a round until the rounds ran out.
 #[test]
 fn a_round_from_a_thousandth_meshes_from_either_end() {
-    meshes(0.001, 20.0);
-    meshes(20.0, 0.001);
+    meshes(0.001, 20.0, Some(0.05));
+    meshes(20.0, 0.001, Some(0.05));
 }
 
 /// The small end's samples lie within the resolution of its corners and turn more than asked.
 #[test]
 fn a_round_to_ten_times_the_resolution_meshes_from_either_end() {
-    meshes(0.0001, 20.0);
-    meshes(20.0, 0.0001);
+    meshes(0.0001, 20.0, Some(0.05));
+    meshes(20.0, 0.0001, Some(0.05));
 }
