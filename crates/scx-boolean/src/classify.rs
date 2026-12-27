@@ -2107,12 +2107,19 @@ fn strips(
                 // Read at the faces' own, a dip past the zone under a rim recorded wider was
                 // no strip, and went with no record (PF6749).
                 let mut reach = ops.coincidence(sa.accuracy(), sb.accuracy());
+                let mut one_sided = false;
                 let gap = match read {
                     Read::Wall(walk, piece, to) => m
                         .draft
                         .face(piece)
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
-                    Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
+                    Read::Flat(piece, own, to) => {
+                        let Some(pair) = flat_gap(&m.draft, piece, own, to) else {
+                            continue;
+                        };
+                        one_sided = !pair.crosses;
+                        Some((pair.gap, pair.with))
+                    }
                     Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
                     Read::Bent(s, piece, to) => m.draft.face(piece).and_then(|f| {
                         let uv = f.uv_enclosure()?;
@@ -2123,10 +2130,6 @@ fn strips(
                 let Some((gap, with)) = gap else {
                     continue;
                 };
-                let flat = matches!(
-                    (sa.surface(), sb.surface()),
-                    (Surface::Plane(_), Surface::Plane(_))
-                );
                 if gap <= reach {
                     // PF9323: a piece found lying on another face of the other operand is one place
                     // with that face already, and the two faces of that operand bound a slit or a
@@ -2149,7 +2152,10 @@ fn strips(
                     // strip; the wedge between the two strips is one operand's material, so
                     // they are not one place: each takes its witness's class
                     // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
-                    if same && flat {
+                    // If the planes exchange sides *inside* the strip, no
+                    // single witness can classify either whole piece (#640).
+                    // The shared outline and gap prove one place instead.
+                    if same && one_sided {
                         apart.insert(([pa, pb], i));
                         continue;
                     }
@@ -2400,16 +2406,28 @@ fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, b
     Some((gap, facing?))
 }
 
-/// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,
-/// and whether their normals agree. `None` where an edge of the piece is not a line.
+/// Two plane pieces with the same outline. A crossing at a boundary alone
+/// leaves the strip on one side (PF5222).
+struct FlatGap {
+    gap: f64,
+    with: bool,
+    crosses: bool,
+}
+
+/// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`.
+/// `None` where an edge of the piece is not a line.
 ///
 /// Bounded by lines, the piece is a polygon of its plane, and the distance from `to` is
 /// affine along it: its largest size is at a corner. Each corner's distance carries its
 /// rounding (the pin's `PlanePos::signed_distance` bound).
-fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f64, bool)> {
+fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<FlatGap> {
     let face = draft.face(piece)?;
     let origin = to.frame().origin();
     let normal = to.frame().z().as_vec();
+    let c = own.frame().z().dot(normal);
+    let base = own.frame().origin();
+    let (mut positive, mut negative) = (false, false);
+    let mut projected = 0.0_f64;
     let mut gap: f64 = 0.0;
     for u in face.uses() {
         let edge = u.edge()?;
@@ -2424,9 +2442,28 @@ fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f6
         }
         let x = u.start()?.point();
         let rounding = gamma(16) * (x.to_vec().length() + origin.to_vec().length());
-        gap = gap.max((x - origin).dot(normal).abs() + rounding);
+        let b = (x - origin).dot(normal);
+        gap = gap.max(b.abs() + rounding);
+        // A shared vertex can be stored on either rim. At the feet on
+        // the two planes the signed offsets are b - c a and a - c b.
+        // Require the same strict order at both feet, beyond the rounding
+        // of both distances and their combination. Reversing a normal
+        // changes the comparison's sense, never whether it crosses.
+        let a = (x - base).dot(*own.frame().z());
+        let u = b - c * a;
+        let v = (c * b - a) * c.signum();
+        let size = 2.0 * x.to_vec().length() + origin.to_vec().length() + base.to_vec().length();
+        let err = gamma(32) * size;
+        positive |= u > err && v > err;
+        negative |= u < -err && v < -err;
+        projected = projected.max(u.abs().max(v.abs()) + err);
     }
-    Some((gap, own.frame().z().dot(*to.frame().z()) > 0.0))
+    let crosses = positive && negative;
+    Some(FlatGap {
+        gap: if crosses { gap.max(projected) } else { gap },
+        with: c > 0.0,
+        crosses,
+    })
 }
 
 /// The farthest any point of the cylinder `c` over `uv` lies from `s`, a plane or a cylinder
