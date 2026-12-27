@@ -46,51 +46,11 @@ fn moved(b: Brep, by: &Affine) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
-/// Print only the evidence at the node when a regression fails in CI.
-fn report(b: &Brep, touch: Point3) {
-    use scx_num::interval::Ivl;
-    for face in b.faces() {
-        for u in face.uses() {
-            let scx_brep::UseGeom::Pcurve {
-                curve: uv,
-                interval,
-            } = u.geom()
-            else {
-                continue;
-            };
-            let EdgeShape::Curve {
-                curve: scx_curve::Curve::Nurbs(c),
-                ..
-            } = u.edge().shape()
-            else {
-                continue;
-            };
-            for t in [interval.min(), interval.max()] {
-                let p = Point3::from(c.point(t, scx_nurbs::Approach::Above).unwrap());
-                if p.distance(touch) < 0.1 {
-                    eprintln!(
-                        "face {:?} edge {:?}, degree {} of {} controls, [{:.12},{:.12}] t={t:?} delta {:?}, uv {:?}, enclosure {:?}",
-                        face.id(),
-                        u.edge().id(),
-                        c.degree(),
-                        c.points().len(),
-                        interval.min(),
-                        interval.max(),
-                        p - touch,
-                        uv.point(t),
-                        uv.point_over(Ivl::from(t))
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn verify(pair: [Brep; 2], op: BooleanOp, touch: Point3, expected: f64) {
+fn verify(pair: [Brep; 2], op: BooleanOp, touch: Point3, expected: f64, modes: &[Proofs]) {
     let [a, b] = pair;
     let doc = Document::default();
     let stop = Stop::new();
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+    for &proofs in modes {
         let settings = Settings::new().with_proofs(proofs);
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -112,13 +72,13 @@ fn verify(pair: [Brep; 2], op: BooleanOp, touch: Point3, expected: f64) {
         );
         // Read both results afresh under Prove, including a build made under Sample.
         let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-        if !found.undecided.is_empty() {
-            report(&body, touch);
-        }
         assert!(
             found.undecided.is_empty(),
-            "{proofs:?} at {touch:?}: {:?}",
-            found.undecided
+            "{proofs:?} at {touch:?}: {:?}, node record {:?}",
+            found.undecided,
+            body.vertices()
+                .find(|v| v.point().distance(touch) <= body.resolution().zone().mm())
+                .map(|v| (v.id(), v.accuracy().map(|r| r.acc.length().mm())))
         );
         for finding in found.list {
             let Finding::VertexNotManifold { vertex, pieces: 2 } = finding else {
@@ -130,14 +90,12 @@ fn verify(pair: [Brep; 2], op: BooleanOp, touch: Point3, expected: f64) {
             );
         }
         contract(&body, &mut PlainCx::new().cx(&doc), Contacts::Radial).unwrap_or_else(|e| {
-            report(&body, touch);
             let bounds = scx_mass::enclose_volume(&body, expected / 2.0, &mut budget, &stop);
             panic!("{proofs:?} at {touch:?}: {e:?}, enclosure {bounds:?}");
         });
         let chord = (body.span() * 2e-4).max(2e-5);
         let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
         let mesh = tessellate(&body, &spec, &mut budget, &stop).unwrap_or_else(|e| {
-            report(&body, touch);
             let bounds = scx_mass::enclose_volume(&body, expected / 2.0, &mut budget, &stop);
             panic!("{proofs:?} at {touch:?}: {e:?}, enclosure {bounds:?}");
         });
@@ -160,7 +118,9 @@ fn verify(pair: [Brep; 2], op: BooleanOp, touch: Point3, expected: f64) {
     }
 }
 
-fn drum(distance: f64, turned: bool, seam: Vec3) {
+const BOTH: &[Proofs] = &[Proofs::Sample, Proofs::Prove];
+
+fn drum(distance: f64, turned: bool, seam: Vec3, modes: &[Proofs]) {
     let doc = Document::default();
     let by = place(distance, turned);
     let rod = |p, z, x, r| {
@@ -179,41 +139,67 @@ fn drum(distance: f64, turned: bool, seam: Vec3) {
         BooleanOp::Subtract,
         by.apply(Point3::new(0.0, 15.0, 0.0)),
         9000.0 * PI - removed,
+        modes,
     );
 }
 
 #[test]
 fn tangent_bore() {
     for d in [1e3, 1e4] {
-        drum(d, false, Y);
+        drum(d, false, Y, BOTH);
     }
 }
 
 #[test]
 fn distant_bore() {
     for d in [1e5, 1e6] {
-        drum(d, false, Y);
+        drum(d, false, Y, BOTH);
+    }
+}
+
+// Keep the two marches independent in CI. A failure under Sample must not
+// prevent the same placement from being built and checked under Prove.
+fn turned(modes: &[Proofs]) {
+    for d in [1e3, 1e4, 1e5] {
+        drum(d, true, Y, modes);
+    }
+}
+
+fn off_seam(modes: &[Proofs]) {
+    let (sin, cos) = 37.0_f64.to_radians().sin_cos();
+    for seam in [Vec3::new(0.0, cos, sin), Z, -Y] {
+        drum(1e5, true, seam, modes);
     }
 }
 
 #[test]
 fn turned_tangent_bore() {
-    for d in [1e3, 1e4, 1e5] {
-        drum(d, true, Y);
-    }
+    turned(&[Proofs::Sample]);
+}
+
+#[test]
+fn turned_tangent_bore_proved() {
+    turned(&[Proofs::Prove]);
 }
 
 #[test]
 fn most_distant_turned_bore() {
-    drum(1e6, true, Y);
+    drum(1e6, true, Y, &[Proofs::Sample]);
+}
+
+#[test]
+fn most_distant_turned_bore_proved() {
+    drum(1e6, true, Y, &[Proofs::Prove]);
 }
 
 #[test]
 fn turned_bore_with_the_seam_off_the_node() {
-    let (sin, cos) = 37.0_f64.to_radians().sin_cos();
-    for seam in [Vec3::new(0.0, cos, sin), Z, -Y] {
-        drum(1e5, true, seam);
-    }
+    off_seam(&[Proofs::Sample]);
+}
+
+#[test]
+fn turned_bore_with_the_seam_off_the_node_proved() {
+    off_seam(&[Proofs::Prove]);
 }
 
 #[test]
@@ -241,6 +227,7 @@ fn viviani() {
             BooleanOp::Intersect,
             by.apply(Point3::new(10.0, 0.0, 0.0)),
             expected,
+            BOTH,
         );
     }
 }

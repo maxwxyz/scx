@@ -225,8 +225,11 @@
 //! crossing's spans touching the node are bounded only by their reach from it, while the rest
 //! are proved tightly; the certificate then carries that tighter bound outside balls about
 //! its nodes (`general::Away`). A piece whose box is clear of the balls claims three times
-//! the tighter bound, for the same reason as the whole bound's three (above); others claim
-//! the whole bound. A crossing piece whose box, grown by its curve's own bound, lies within a
+//! the tighter bound, for the same reason as the whole bound's three (above). Where the
+//! balls themselves, grown by the curve bound, lie inside shared vertices' records, only
+//! points outside them can score a crossing. The tighter bound then suffices for the upper
+//! end even on a piece straddling a ball. A witness still needs the point's own bound.
+//! A crossing piece whose box, grown by its curve's own bound, lies within a
 //! shared vertex's recorded accuracy of its point is the vertex's, as a touch within a
 //! vertex's reach is: the op that made the vertex records the node run in its accuracy. Only
 //! a recorded accuracy counts, never the zone's floor, which would take the whole allowance.
@@ -2511,10 +2514,20 @@ fn records_near_in(
                 // A vertex where the faces only touch: its record is held there,
                 // in its own ball (`kept`, and a crossing piece within it, "Shared corners"),
                 // not over the whole pair (PF3522, PF3367).
+                // Where two closed cuts of a cylinder wall meet, the vertex holds the
+                // run of their crossing there (#652). Keep that record local too: using
+                // it as the coincidence of the walls also grows the node error of the
+                // very crossing being checked, and loosens the check away from the node.
                 if !vertices.insert(id)
                     || touching
                         .get_or_init(|| TouchCorners::of([ra, rb]))
                         .contains(id)
+                    || (ra.has(id)
+                        && rb.has(id)
+                        && faces
+                            .iter()
+                            .all(|(f, _)| matches!(f.surface(), Surface::Cylinder(_)))
+                        && (ra.pinched(id) || rb.pinched(id)))
                     || !vertex_near(id, point, faces, record.acc, zone)
                 {
                     continue;
@@ -2630,6 +2643,17 @@ impl Rim {
     /// Whether `v` ends an edge of the rim.
     fn has(&self, v: VertexId) -> bool {
         self.at.contains_key(&v)
+    }
+
+    /// Two distinct closed edges return to this vertex.
+    fn pinched(&self, v: VertexId) -> bool {
+        self.at.get(&v).is_some_and(|edges| {
+            edges
+                .iter()
+                .filter(|e| self.edges.get(e) == Some(&[v, v]))
+                .nth(1)
+                .is_some()
+        })
     }
 }
 
@@ -7988,6 +8012,30 @@ impl Pair<'_> {
             })
     }
 
+    /// The claim needed for an upper bound on a crossing (#652). A true point
+    /// whose fitted point lies in a node ball is at most the radius plus the
+    /// branch's whole bound from its centre. If every such point is the shared
+    /// vertex's, the only points left to bound are those covered by `Away`.
+    fn crossing_claim(&self, it: &Item<'_>, whole: f64) -> f64 {
+        let Some(away) = it.away else { return whole };
+        let tight = claim_of(away.within);
+        if self.offset == 0.0
+            && matches!(it.target, Target::Both)
+            && tight < whole
+            && away.balls.iter().flatten().all(|&(at, radius)| {
+                self.corners.iter().any(|k| {
+                    k.recorded.is_some_and(|r| {
+                        round_up_by(k.at.distance(at) + radius.mm() + it.claim / 3.0) <= r
+                    })
+                })
+            })
+        {
+            tight
+        } else {
+            whole
+        }
+    }
+
     /// The piece `[s0, s1]` of item `i`: its lower bound and witness, and its upper bound.
     fn piece(
         &self,
@@ -8028,8 +8076,9 @@ impl Pair<'_> {
         // A traced branch's claim widens both bounds (module doc); zero on exact curves. A
         // piece clear of the balls about a crossing's nodes claims the branch's bound away
         // from them (row PF2491).
-        let claim = it.claim_over(&bx);
-        let mut lower = v.lo - claim;
+        let witness_claim = it.claim_over(&bx);
+        let mut lower = v.lo - witness_claim;
+        let claim = self.crossing_claim(it, witness_claim);
         let far = box_far(p, &bx);
         let mut upper = v.hi + far + slack;
         let mut unproved = false;
@@ -8073,7 +8122,9 @@ impl Pair<'_> {
                     .corners
                     .iter()
                     .filter_map(|k| Some((k.at, k.recorded?)))
-                    .any(|(at, r)| ((p - at).length() + c) * (1.0 + 4.0 * f64::EPSILON) <= r)
+                    .any(|(at, r)| {
+                        ((p - at).length() + witness_claim / 3.0) * (1.0 + 4.0 * f64::EPSILON) <= r
+                    })
             {
                 lower = f64::NEG_INFINITY;
             }
@@ -10688,6 +10739,14 @@ mod tests {
         // One short of it does not.
         let short = piece(&pair(Some(need * (1.0 - 1e-6))), 1.0 - 1e-4, 1.0);
         assert!(short.upper > allowed, "{:e}", short.upper);
+        // A piece straddling the ball is never wholly held, however often it is cut.
+        // Only a record covering the ball *and* the true point's displacement lets
+        // the search use the tighter upper bound. Its witness still pays the whole.
+        let across = |r| piece(&pair(Some(r)), 1.0 - 2e-3, 1.0);
+        assert_eq!(across(ball).claim, item.claim);
+        let covered = across((ball + c) * (1.0 + 1e-9));
+        assert_eq!(covered.claim, claim_of(Length::from_mm(tight)));
+        assert!(covered.lower <= across(ball).lower);
     }
 
     /// The first rim of a cylinder and its circle's points by the share of a turn from the
