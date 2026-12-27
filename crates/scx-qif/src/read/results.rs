@@ -483,15 +483,15 @@ fn time(
     None
 }
 
-/// A QPIdFullReferenceType carries one item and zero or more documents. Never return a
-/// partial list: losing the only document would turn a scoped reference into an unscoped one.
+/// A `QPIdFullReferenceType` carries one item and zero or more documents. Losing the
+/// only document would turn a scoped reference into an unscoped one.
 fn plan_instance(at: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
-    let item = at.only("ItemQPId").ok()??;
-    let item = item.uuid().ok()?;
+    let mut item = None;
     let mut documents = Vec::new();
     for c in at.children() {
         match c.name() {
-            "ItemQPId" => {}
+            "ItemQPId" if item.is_none() => item = Some(c.uuid().ok()?),
+            "ItemQPId" => return None,
             "DocumentQPId" => documents.push(c.uuid().ok()?),
             name => unread.add(
                 Some("InspectionTraceability/ReferencedQIFPlanInstance"),
@@ -500,7 +500,10 @@ fn plan_instance(at: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
             ),
         }
     }
-    Some(PlanReference::Instance { item, documents })
+    Some(PlanReference::Instance {
+        item: item?,
+        documents,
+    })
 }
 
 /// The two plan elements are alternatives. Name an unusable or ambiguous reference and
@@ -510,12 +513,11 @@ fn plan(trace: At<'_, '_>, unread: &mut Unread) -> Result<Option<PlanReference>,
     let instance = trace.only("ReferencedQIFPlanInstance")?;
     let reference = match (local, instance) {
         // The schema fixes the value to ThisFile even for an empty element.
-        (Some(p), None)
-            if !p.has_children()
-                && p.given("xId").is_none()
-                && (p.text().is_empty() || p.text().trim() == "ThisFile") =>
-        {
-            Some(PlanReference::ThisFile)
+        (Some(p), None) => {
+            let token = p.text().trim_matches([' ', '\t', '\r', '\n']);
+            let local = p.text().is_empty() || token == "ThisFile";
+            (local && !p.has_children() && p.given("xId").is_none())
+                .then_some(PlanReference::ThisFile)
         }
         (None, Some(p)) => plan_instance(p, unread),
         _ => None,

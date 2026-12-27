@@ -875,9 +875,9 @@ fn each_inspection_keeps_its_plan_instance_and_report_in_either_order() {
     let trace = |n: usize| {
         format!(
             "<InspectionTraceability><ReportNumber>R-{n:02}</ReportNumber>\
-         <InspectionStart>{start}</InspectionStart><ReferencedQIFPlanInstance>\
-         <ItemQPId>{}</ItemQPId><DocumentQPId>{PLAN}</DocumentQPId>\
-         </ReferencedQIFPlanInstance></InspectionTraceability>",
+             <InspectionStart>{start}</InspectionStart><ReferencedQIFPlanInstance>\
+             <ItemQPId>{}</ItemQPId><DocumentQPId>{PLAN}</DocumentQPId>\
+             </ReferencedQIFPlanInstance></InspectionTraceability>",
             uuid(10 + n)
         )
     };
@@ -885,24 +885,19 @@ fn each_inspection_keeps_its_plan_instance_and_report_in_either_order() {
     let second = run(702, &trace(2));
     let third = run(703, "");
     for (name, sets) in [
-        ("runs", [&first, &second, &third]),
-        ("reversed_runs", [&third, &second, &first]),
+        ("runs", format!("{first}{second}{third}")),
+        ("reversed_runs", format!("{third}{second}{first}")),
     ] {
-        let r = read(
-            name,
-            format!(
-                "<QIFDocument xmlns=\"http://qifstandards.org/xsd/qif3\" versionQIF=\"3.0.0\" idMax=\"999\">\
+        let document = format!(
+            "<QIFDocument xmlns=\"http://qifstandards.org/xsd/qif3\" versionQIF=\"3.0.0\" idMax=\"999\">\
              <QPId>{OWN}</QPId>{STANDARD}<FileUnits>{MM}</FileUnits>{}\
-             <Results><MeasurementResultsSet n=\"3\">{}{}{}</MeasurementResultsSet>\
+             <Results><MeasurementResultsSet n=\"3\">{sets}</MeasurementResultsSet>\
              <ActualComponentSets n=\"1\"><ActualComponentSet n=\"1\"><ActualComponent id=\"951\">\
              <SerialNumber>S17</SerialNumber><Status><InspectionStatusEnum>PASS</InspectionStatusEnum>\
              </Status></ActualComponent></ActualComponentSet></ActualComponentSets></Results></QIFDocument>",
-                characteristics(),
-                sets[0],
-                sets[1],
-                sets[2]
-            ),
+            characteristics()
         );
+        let r = read(name, document);
         assert_eq!(r.skipped, []);
         assert_eq!(r.document.as_str(), OWN);
         assert_eq!(r.components[0].serial.as_deref(), Some("S17"));
@@ -1004,56 +999,73 @@ fn an_unreadable_plan_never_becomes_a_different_reference() {
         name: format!("InspectionTraceability/{name}"),
         of: vec![],
     };
-    let here = skipped("ReferencedQIFPlan");
-    let there = skipped("ReferencedQIFPlanInstance");
-    for (trace, expected) in [
-        (
-            "<ReferencedQIFPlan>101</ReferencedQIFPlan>".to_owned(),
-            vec![here.clone()],
-        ),
-        (
-            "<ReferencedQIFPlan><Id>101</Id></ReferencedQIFPlan>".to_owned(),
-            vec![here.clone()],
-        ),
-        (
-            "<ReferencedQIFPlan> </ReferencedQIFPlan>".to_owned(),
-            vec![here.clone()],
-        ),
-        (
-            "<ReferencedQIFPlan xId=\"7\"/>".to_owned(),
-            vec![here.clone()],
-        ),
-        (instance(""), vec![there.clone()]),
-        (instance("<ItemQPId>101</ItemQPId>"), vec![there.clone()]),
-        (instance(&item.repeat(2)), vec![there.clone()]),
-        (
-            instance(&format!(
-                "{item}<DocumentQPId>{OWN}</DocumentQPId><DocumentQPId>bad</DocumentQPId>"
-            )),
-            vec![there.clone()],
-        ),
-        (
-            format!("{local}{}", instance(&item)),
-            vec![here.clone(), there.clone()],
-        ),
-        (format!("{}{local}", instance(&item)), vec![here, there]),
-    ] {
+    let check = |trace: &str, names: &[&str]| {
         let t = with_trace(&format!("<ReportNumber>R-01</ReportNumber>{trace}"));
         let r = results(t.as_bytes()).unwrap();
         assert_eq!(r.sets[0].plan, None, "{trace}");
         assert_eq!(r.sets[0].report_number.as_deref(), Some("R-01"));
+        let expected: Vec<_> = names.iter().map(|name| skipped(name)).collect();
         assert_eq!(r.skipped, expected, "{trace}");
+    };
+    for bad in ["101", "<Id>101</Id>", " ", "&#160;ThisFile"] {
+        check(
+            &format!("<ReferencedQIFPlan>{bad}</ReferencedQIFPlan>"),
+            &["ReferencedQIFPlan"],
+        );
     }
+    check("<ReferencedQIFPlan xId=\"7\"/>", &["ReferencedQIFPlan"]);
+    for bad in [
+        String::new(),
+        "<ItemQPId>101</ItemQPId>".into(),
+        item.repeat(2),
+        format!("{item}<DocumentQPId>{OWN}</DocumentQPId><DocumentQPId>bad</DocumentQPId>"),
+    ] {
+        check(&instance(&bad), &["ReferencedQIFPlanInstance"]);
+    }
+    let both = ["ReferencedQIFPlan", "ReferencedQIFPlanInstance"];
+    check(&format!("{local}{}", instance(&item)), &both);
+    check(&format!("{}{local}", instance(&item)), &both);
 
     for (name, value) in [
         ("ReportNumber", "one"),
         ("ReferencedQIFPlan", "ThisFile"),
-        ("ReferencedQIFPlanInstance", &*item),
+        ("ReferencedQIFPlanInstance", item.as_str()),
     ] {
         let t = with_trace(&format!("<{name}>{value}</{name}>").repeat(2));
         assert!(matches!(results(t.as_bytes()),
             Err(ReadError::Malformed {what: Malformed::Repeated(n), ..}) if n == name));
     }
+}
+
+#[test]
+fn nested_children_are_named_without_taking_their_ids_or_text() {
+    let t = with_trace(&format!(
+        "<ReportNumber><Other>7</Other></ReportNumber>\
+         <ReferencedQIFPlanInstance><ItemQPId>{}</ItemQPId>\
+         <Extra><DocumentQPId>{PLAN}</DocumentQPId></Extra></ReferencedQIFPlanInstance>",
+        uuid(11)
+    ));
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(r.sets[0].report_number, None);
+    assert_eq!(
+        r.sets[0].plan,
+        Some(PlanReference::Instance {
+            item: uuid(11),
+            documents: vec![],
+        })
+    );
+    let part = |name| Skipped::Part {
+        set: Some(900),
+        name: format!("InspectionTraceability/{name}"),
+        of: vec![],
+    };
+    assert_eq!(
+        r.skipped,
+        [
+            part("ReferencedQIFPlanInstance/Extra"),
+            part("ReportNumber")
+        ]
+    );
 }
 
 #[test]
