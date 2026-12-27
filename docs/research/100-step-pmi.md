@@ -1086,10 +1086,18 @@ them: the filter is written back with its tolerance as the file had it, in editi
 listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
 group, as the file does not say that it is of the tolerance.
 
-Not held, and named as a loss: the offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout,
-directed and oriented zones, cylindrical and spherical unit areas (edition 2). Skipped as before:
-a common datum with a modifier of the compartment's own. Neither held nor named: a tolerance's
-description text.
+**Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
+`DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole
+list. They read and write as `Compartment::modifiers`. Each `DATUM_REFERENCE_ELEMENT` keeps
+its own modifiers on its `DatumRef` in `Compartment::references`, in list order. In the system
+name, `(A-B)(M)` puts Ⓜ on the common datum and `A-B(M)` puts it on B. A single datum still
+takes its modifiers on its reference alone. For callers, `Compartment::new(references)` replaces
+`Compartment(references)` and `DatumRef::into` still gives one compartment. A modifier of the
+whole list that cannot be kept has empty datum letters in the loss or omission report.
+
+The offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout, directed and oriented zones,
+and cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's
+description text is neither held nor named.
 
 ## Slice 20: what a dimension says beside its value (12-24, scx issue 424)
 
