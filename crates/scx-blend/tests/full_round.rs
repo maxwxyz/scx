@@ -301,3 +301,153 @@ fn a_round_past_half_the_bar_s_width_builds_a_and_b() {
         );
     }
 }
+
+// The middle is the one face common to the two rim edges, independent of vertex
+// order and of which side of the solid is rounded.
+fn full_faces(b: &Brep, picks: [Point3; 2]) -> ([scx_brep::FaceId; 2], scx_brep::FaceId) {
+    let rims = picks.map(|p| b.edge(crate::sc::b3::edge_at(b, p)).unwrap());
+    let middle = rims[0]
+        .fins()
+        .map(|f| f.face)
+        .find(|&id| rims[1].fins().any(|f| f.face == id))
+        .unwrap();
+    let sides = rims.map(|e| e.fins().map(|f| f.face).find(|&id| id != middle).unwrap());
+    (sides, middle)
+}
+
+fn wedge(groove: bool, height: f64) -> Brep {
+    let width = |x: f64| 15.0 - 0.1 * x;
+    let [a, b] = if groove { [-1.0, 61.0] } else { [0.0, 60.0] };
+    let tool = extruded(
+        polygon(&[[a, -width(a)], [b, -width(b)], [b, width(b)], [a, width(a)]]),
+        &Frame::WORLD,
+        0.0,
+        height + f64::from(groove),
+    );
+    if groove {
+        combine(
+            &rect(0.0, 60.0, -25.0, 25.0, -10.0, height),
+            &tool,
+            BooleanOp::Subtract,
+        )
+    } else {
+        tool
+    }
+}
+
+#[test]
+fn the_wedge_runs_past_the_wide_end_but_its_cone_stops_on_the_end_planes() {
+    use scx_surface::Surface;
+    for groove in [false, true] {
+        let b = wedge(groove, 40.0);
+        let z = if groove { 0.0 } else { 40.0 };
+        let (sides, middle) = full_faces(&b, [-12.0, 12.0].map(|y| Point3::new(30.0, y, z)));
+        for walls in [sides, [sides[1], sides[0]]] {
+            let plan = scx_blend::full_exact::plan(&b, walls, middle).unwrap();
+            let scale = 1.01_f64.sqrt();
+            for (end, half) in [9.0, 15.0].into_iter().enumerate() {
+                close(plan.design[end].mm(), half / scale);
+                close(
+                    plan.construction[end].mm(),
+                    if end == 0 { half / scale } else { half * scale },
+                );
+            }
+            for round in &plan.rounds {
+                let Size::Law(law) = &round.size else {
+                    panic!("expected a cone")
+                };
+                let mut radii = law.values(0).to_vec();
+                radii.sort_by(f64::total_cmp);
+                close(radii[0], 9.0 * scale);
+                close(radii[1], 15.0 * scale);
+                // The centre reaching the last wall contact is 151.5 mm from the apex.
+                close(radii[1] * scale / 0.1, 151.5);
+            }
+            let out = run(&b, &plan.rounds);
+            let result = &out.done.body;
+            crate::sc::b3::full_clean(result, "wedge");
+            assert!(result.face(middle).is_none());
+            assert!(!out.made.is_empty());
+            for made in &out.made {
+                let f = result.face(made.face()).unwrap();
+                assert!(matches!(f.surface(), Surface::Cone(_)));
+                for v in f.uses().map(|u| u.edge().start().point()) {
+                    assert!(v.x.abs().min((v.x - 60.0).abs()) < 1e-6, "{v:?}");
+                }
+            }
+            let sign = if groove { 1.0 } else { -1.0 };
+            // The cone's end sections are similar. The integral of their area
+            // scales as (150³ - 90³)/(3 · 150²), with no extension to 151.5.
+            assert!((vol(result) - vol(&b) - sign * 3804.457195).abs() < 1e-4);
+        }
+    }
+}
+
+fn annulus(groove: bool, h: f64) -> Brep {
+    use crate::sc::b3::{cut, cylinder};
+    let axis = [0.0, 0.0, 1.0];
+    let tube = cut(
+        &cylinder([0.0; 3], axis, 18.0, h + f64::from(groove)),
+        &cylinder([0.0, 0.0, -1.0], axis, 14.0, h + 3.0),
+    );
+    if groove {
+        cut(&cylinder([0.0, 0.0, -5.0], axis, 25.0, h + 5.0), &tube)
+    } else {
+        tube
+    }
+}
+
+#[test]
+fn the_ring_rolls_on_a_circle_of_radius_sixteen() {
+    use scx_surface::Surface;
+    for groove in [false, true] {
+        let b = annulus(groove, 10.0);
+        let z = if groove { 0.0 } else { 10.0 };
+        let (sides, middle) = full_faces(&b, [14.0, 18.0].map(|r| Point3::new(0.0, r, z)));
+        for walls in [sides, [sides[1], sides[0]]] {
+            let plan = scx_blend::full_exact::plan(&b, walls, middle).unwrap();
+            assert_eq!(plan.design, [mm(2.0); 2]);
+            assert_eq!(plan.design, plan.construction);
+            let out = run(&b, &plan.rounds);
+            let result = &out.done.body;
+            crate::sc::b3::full_clean(result, "ring");
+            assert!(result.face(middle).is_none());
+            assert!(!out.made.is_empty());
+            for m in out.made {
+                assert!(matches!(
+                    result.face(m.face()).unwrap().surface(),
+                    Surface::Torus(_)
+                ));
+            }
+            let removed = (2.0 - PI / 2.0) * 4.0 * 2.0 * PI * 16.0;
+            close(
+                vol(&b) - vol(result),
+                if groove { -removed } else { removed },
+            );
+        }
+    }
+}
+
+#[test]
+fn wall_depth_is_checked_at_the_last_contact() {
+    use scx_blend::full_exact::{Refusal, plan};
+    for (b, picks, need) in [
+        (
+            wedge(false, 15.0),
+            [-12.0, 12.0].map(|y| Point3::new(30.0, y, 15.0)),
+            15.0 * 1.01_f64.sqrt(),
+        ),
+        (
+            annulus(false, 1.9),
+            [14.0, 18.0].map(|r| Point3::new(0.0, r, 1.9)),
+            2.0,
+        ),
+    ] {
+        let (sides, middle) = full_faces(&b, picks);
+        let Refusal::TooShort { face, needed, .. } = plan(&b, sides, middle).unwrap_err() else {
+            panic!("expected a short wall")
+        };
+        assert!(sides.contains(&face));
+        close(needed.mm(), need);
+    }
+}

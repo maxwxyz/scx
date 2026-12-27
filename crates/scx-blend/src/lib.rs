@@ -136,6 +136,7 @@ mod flat_corner;
 mod flat_end;
 mod foot;
 mod free_cap;
+pub mod full_exact;
 mod gap_under;
 mod geom;
 mod groove_net;
