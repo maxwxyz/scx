@@ -35,6 +35,57 @@ pub(super) fn scan(
     Ok(found)
 }
 
+/// A blend beyond the end of a cylinder (#798). Read the cylinder's
+/// axial extent on the trim itself: pulling a space arc's box through
+/// a tilted frame can carry the cylinder far past its end. Cut only
+/// the usual wide rim strips, leaving a side near a seam whole.
+/// The blend is kept whole, including any continuation of its net.
+/// A common point outside the strips must project into both intervals
+/// after widening by the continuation error. A strict gap rules it out.
+/// Only used at a shared edge, where there is no shell contact to test.
+pub(super) fn past_end(
+    [(a, wa), (b, wb)]: [(Face<'_>, f64); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let (wall, wide, patch, net) = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(_), Surface::Procedural(p)) => (a, wa, b, p.exact_shared_net()?),
+        (Surface::Procedural(p), Surface::Cylinder(_)) => (b, wb, a, p.exact_shared_net()?),
+        _ => return None,
+    };
+    let uv = wall.uv_enclosure_within(budget, stop).ok()??;
+    let s = wall.surface();
+    let axes = super::band::axis_speeds(s, uv)?;
+    let cut = super::inner(wall, s, uv, Some(&axes), 0., wide, (wide, &[], &[]))?;
+    let whole = patch.uv_whole()?;
+    let (net, off) = if whole.is_contained_by(&net.domain(), 0.) {
+        (Arc::clone(net), 0.)
+    } else {
+        if [ParamAxis::U, ParamAxis::V]
+            .iter()
+            .any(|&axis| net.period(axis).is_some())
+        {
+            return None;
+        }
+        stop.check().ok()?;
+        budget.charge(1).ok()?;
+        let (longer, off) = net.extended_within(whole).ok()?;
+        (Arc::new(longer), off?)
+    };
+    super::apart_along_axis(
+        [s, &Surface::Nurbs(net)],
+        [cut, whole],
+        off,
+        &mut BTreeMap::new(),
+        budget,
+        stop,
+    )
+    .ok()?
+    .then_some(())
+}
+
 /// Bound travel along a generator. For plane normal n and ruling
 /// direction z the absolute rate per unit length is
 /// |n.z| / (|n| |z|). A parallel ruling proves nothing.
@@ -332,15 +383,11 @@ pub(super) fn near_trim(
     stop: &Stop,
 ) -> Option<()> {
     let &[id] = shared else { return None };
-    let (wall, patch) = match (a.surface(), b.surface()) {
-        (Surface::Cylinder(_), _) | (Surface::Procedural(_), Surface::Nurbs(_)) => (a, b),
-        (_, Surface::Cylinder(_)) | (Surface::Nurbs(_), Surface::Procedural(_)) => (b, a),
+    let (wall, patch, net) = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(_) | Surface::Procedural(_), Surface::Nurbs(n)) => (a, b, n),
+        (Surface::Nurbs(n), Surface::Cylinder(_) | Surface::Procedural(_)) => (b, a, n),
         _ => return None,
     };
-    // A spindle round beside the straight run (#798) evaluates its placed net
-    // exactly. A fitted procedural surface gives no such height bound.
-    let net = patch.surface().exact_net()?;
-    let placed_patch = matches!(patch.surface(), Surface::Procedural(_));
     let placed;
     let surface = match wall.surface() {
         Surface::Cylinder(_) => wall.surface(),
@@ -354,9 +401,9 @@ pub(super) fn near_trim(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    if !(matches!(curve, Curve::Nurbs(_)) || placed_patch && matches!(curve, Curve::Circle(_))) {
+    let Curve::Nurbs(_) = curve else {
         return None;
-    }
+    };
     if edge.fins().len() != 2 {
         return None;
     }
@@ -389,7 +436,7 @@ pub(super) fn near_trim(
             return None;
         };
         let (a, b) = (interval.min(), interval.max());
-        let h = if blend || placed_patch {
+        let h = if blend {
             // A box loses the correlation of the coordinates on an
             // oblique rim. Bound its signed height on the control hull.
             heights(curve, (a, b), signed, f64::INFINITY, &mut step)?
@@ -416,15 +463,11 @@ pub(super) fn near_trim(
     // uv box is cut at that end and does not tell). A wrapped net
     // cannot be bounded by the patches in its original domain alone.
     // perf: the continuation is made for a face past an end by however little.
-    let uv = if placed_patch {
-        patch.uv_whole()?
-    } else {
-        patch.net_reach()?
-    };
+    let uv = patch.net_reach()?;
     let domain = net.domain();
     let longer;
     let (net, off) = if uv.is_contained_by(&domain, 0.0) {
-        (net, 0.0)
+        (&**net, 0.0)
     } else {
         let wraps = |axis, have: Extent1d, want: Extent1d| {
             net.period(axis).is_some() && (want.min() < have.min() || want.max() > have.max())
@@ -503,10 +546,10 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // A placed blend's rail is its boundary row. On the cylinder beside
-        // one, read the arc in its chart too: enclosing the two tangents
-        // separately loses their agreement over a long common meridian.
-        if let Some(goal) = target.or_else(|| placed_patch.then_some(cap)) {
+        // Decided by the wall: a placed blend is read as its exact net, whose
+        // rail is its boundary row and whose traced trim composes over the
+        // knot cells; a cylinder's image is bounded by its derivatives.
+        if let Some(goal) = target {
             let trim = match q {
                 Curve2::Nurbs(trim) => trim.knots().len(),
                 _ => 0,
