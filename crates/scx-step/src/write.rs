@@ -64,6 +64,7 @@
 //! for is a typed [`WriteError`].
 mod attributes;
 pub mod composite;
+mod construction;
 pub mod drawn;
 mod edition;
 mod error;
@@ -98,6 +99,7 @@ use attributes::{Attributes, Bearer};
 pub use attributes::{Attribute, AttributeCounts, AttributePlace};
 
 pub use composite::Composite;
+pub use construction::Construction;
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{
@@ -458,6 +460,11 @@ pub struct Part<'a> {
     pub description: &'a str,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
+    /// Its construction geometry, also when the part has no bodies. Written in one list
+    /// beside the part's shape, read back in [`crate::ProductTree::construction`].
+    /// An invalid item or more than [`crate::MAX_CONSTRUCTION`] such items in a file
+    /// refuses the export.
+    pub construction: Vec<Construction<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
     /// Its user attributes, which [`crate::attributes`] reads back.
@@ -1227,11 +1234,23 @@ fn instances(
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
     let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
-    if !order
-        .iter()
-        .filter_map(|&i| parts.get(i))
-        .flat_map(|p| &p.bodies)
-        .any(|b| b.body.faces().len() > 0)
+    let mut construction = 0;
+    for &part in &order {
+        let count = parts.get(part).map_or(0, |p| p.construction.len());
+        if count > crate::MAX_CONSTRUCTION - construction {
+            return Err(WriteError::ConstructionLimit {
+                part,
+                item: crate::MAX_CONSTRUCTION - construction,
+            });
+        }
+        construction += count;
+    }
+    if construction == 0
+        && !order
+            .iter()
+            .filter_map(|&i| parts.get(i))
+            .flat_map(|p| &p.bodies)
+            .any(|b| b.body.faces().len() > 0)
         && external.is_empty()
         && drawn.kept.is_empty()
     {
@@ -1548,6 +1567,7 @@ fn instances(
         if let Some(file) = external.get(&pi) {
             files::reference(&mut w, file, d, srep, ctx)?;
         }
+        construction::write(&mut w, pi, &p.construction, srep, ctx)?;
         identified.part(pi, d, pds);
         for slot in [
             (&mut pd, d),
