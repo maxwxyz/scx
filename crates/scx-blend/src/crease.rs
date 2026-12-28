@@ -2665,6 +2665,77 @@ fn walls_past(
     Ok(true)
 }
 
+/// Before the band check refuses two chamfers, whether the same two sections
+/// that the crease trim would cut can return to the flat at any seam (#649).
+/// Only two whole convex rims qualify. Two bores have the same radial sign.
+///
+/// # Errors
+///
+/// A failed section read, a stop or a spent budget.
+pub(crate) fn chamfer_rims_meet(
+    body: &Brep,
+    asks: &[BlendAsk],
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut rounds = Vec::with_capacity(2);
+    let mut flats = Flats::default();
+    for (i, ask) in asks.iter().enumerate() {
+        let (Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) = (&ask.size, ask.section)
+        else {
+            return Ok(false);
+        };
+        for &edge in &ask.edges {
+            let Some(e) = body.edge(edge) else {
+                return Ok(false);
+            };
+            if e.start().id() != e.end().id()
+                || !matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+            {
+                return Ok(false);
+            }
+            cx.stop.check()?;
+            budget.charge(1)?;
+            match crate::plan::convex(body, edge, d.mm(), budget, cx.stop) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+                Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(e) => return Err(InsertError::Plan(e)),
+            }
+            let Ok(mut r) = section(
+                body,
+                rounds.len(),
+                i,
+                ask,
+                edge,
+                false,
+                &Nets::default(),
+                &mut flats,
+                budget,
+                cx,
+            )?
+            else {
+                return Ok(false);
+            };
+            // Test the most demanding start: both rails have to return from
+            // beyond the opposite rim. No trace or starting point is changed.
+            r.off = r.faces.map(|f| f == face);
+            rounds.push(r);
+        }
+    }
+    let zone = cx.doc.resolution().zone().mm();
+    Ok(returning_rims(body, &rounds, face, zone)
+        && walls_past(body, &rounds, face, zone, budget, cx.stop)?)
+}
+
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
 fn cut_rounds(
     body: &Brep,
@@ -13357,6 +13428,13 @@ mod tests {
         };
         assert!(!returns([round, chamfer(inner, 0.5)]));
         for (size, clears) in [(0.5, true), (3.0, false)] {
+            let asks = rims.map(|edge| chamfer(edge, size));
+            let meets = |budget: &mut Budget| chamfer_rims_meet(&body, &asks, top, budget, &cx);
+            assert_eq!(meets(&mut Budget::unlimited()), Ok(clears));
+            assert!(matches!(
+                meets(&mut Budget::new(0)),
+                Err(InsertError::Exhausted(_))
+            ));
             let cuts = pair(rims.map(|edge| chamfer(edge, size)));
             let walk = |budget: &mut Budget, stop: &Stop| {
                 walls_past(&body, &cuts, top, 1e-5, budget, stop)
