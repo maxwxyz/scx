@@ -1,0 +1,243 @@
+// Written for solidcorex. Apache-2.0.
+//! A no-splice area on the second of two otherwise identical plies (issue 936).
+
+use scx_p21::part42::geom::Curve;
+use scx_step::composite::{Composites, UnreadKind};
+
+use super::file::File;
+
+struct Case {
+    file: File,
+    p: u64,
+    q: u64,
+    uses_q: u64,
+    target: u64,
+    area: u64,
+    shape: u64,
+    location: u64,
+    outline: u64,
+    frame: u64,
+}
+
+fn sample(complex: bool) -> Case {
+    let mut f = File::new();
+    let (formation, part) = f.product("plate", "ply_laminate");
+    let table = f.definition("PLY_LAMINATE_TABLE", "table", "", formation);
+    f.made_from(part, table);
+    let basis = f.cartesian(table, 0.0);
+    let (_, tape) = f.product("tape", "filament_assembly");
+    let (_, p) = f.product("same", "ply");
+    let (_, q) = f.product("same", "ply");
+    let mut previous = table;
+    let mut layer = |d| {
+        let seq = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", formation);
+        f.uses(previous, seq);
+        previous = seq;
+        let usage = f.uses(seq, d);
+        f.made_from(d, tape);
+        f.thickness(d, 0.125, 1);
+        f.angle(d, 45.0, basis);
+        let sheet = f.sheet([10.0, 5.0], 0.0);
+        let rep = f.laid(sheet);
+        f.aspect(d, "laid ply shape", rep);
+        (usage, rep)
+    };
+    layer(p);
+    let (uses_q, target) = layer(q);
+    let area = if complex {
+        f.add(format!("(AREA_BASED_LLAI()LIMITED_LENGTH_AREA_INDICATOR()NO_SPLICE_AREA()PRODUCT_DEFINITION('a',$,#{formation},#7))"))
+    } else {
+        f.definition("NO_SPLICE_AREA", "a", "", formation)
+    };
+    let shape = f.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{area})"));
+    f.add(format!(
+        "SHAPE_DEFINITION_REPRESENTATION(#{shape},#{target})"
+    ));
+    let aspect = f.add(format!("SHAPE_ASPECT('','',#{shape},.T.)"));
+    let property = f.add(format!("PROPERTY_DEFINITION('','',#{aspect})"));
+    let [a, b, c, d] = [[2., 1.], [6., 1.], [6., 4.], [2., 4.]].map(|[x, y]| f.point([x, y, 0.]));
+    let outline = f.add(format!("POLYLINE('',(#{a},#{b},#{c},#{d},#{a}))"));
+    let origin = f.point([80., 0., 0.]);
+    let frame = f.add(format!("AXIS2_PLACEMENT_3D('',#{origin},$,$)"));
+    let location = f.add(format!("SHAPE_REPRESENTATION('',(#{frame},#{outline}),#4)"));
+    f.add(format!(
+        "SHAPE_DEFINITION_REPRESENTATION(#{property},#{location})"
+    ));
+    Case {
+        file: f,
+        p,
+        q,
+        uses_q,
+        target,
+        area,
+        shape,
+        location,
+        outline,
+        frame,
+    }
+}
+
+fn remove(f: &mut File, id: u64) {
+    let prefix = format!("#{id}=");
+    f.text = f
+        .text
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with(&prefix))
+        .collect();
+}
+
+fn missing(c: &Composites, id: u64, what: UnreadKind) -> bool {
+    c.unread.iter().any(|u| u.entity == id && u.what == what)
+}
+
+#[test]
+fn the_areas_own_outline_and_frame_and_the_exact_ply() {
+    for complex in [false, true] {
+        let f = sample(complex);
+        let c = f.file.composites();
+        assert_eq!(c.tables[0].thickness, Some(0.25));
+        assert_eq!(c.no_splice_areas.len(), 1);
+        let a = &c.no_splice_areas[0];
+        assert_eq!(a.entity, f.area);
+        assert_eq!(a.targets, [f.target]);
+        assert_eq!(a.definitions, [f.q]);
+        assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+        assert_eq!(a.locations[0].representation, f.location);
+        assert_eq!(a.locations[0].items, [f.frame, f.outline]);
+        let (id, frame) = a.frame.unwrap();
+        assert_eq!(id, f.frame);
+        assert_eq!(frame.origin, [80., 0., 0.]);
+        let outline = a.outline.as_ref().unwrap();
+        assert_eq!(outline.entity, f.outline);
+        let Curve::Polyline(points) = outline.segments[0].curve.as_ref() else {
+            panic!()
+        };
+        assert_eq!(points[0], [2., 1., 0.]);
+        assert_eq!(points[2], [6., 4., 0.]);
+        let twice: f64 = points
+            .windows(2)
+            .map(|p| p[0][0] * p[1][1] - p[1][0] * p[0][1])
+            .sum();
+        assert_eq!(twice, 24.);
+        assert!(!c.unread.iter().any(|u| u.entity == f.area));
+    }
+}
+
+#[test]
+fn each_broken_link_is_reported_without_losing_the_other_two_or_the_ids() {
+    for mask in 1..8 {
+        let mut f = sample(false);
+        let (ply, outline, frame) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+        if ply {
+            remove(&mut f.file, f.uses_q);
+            remove(&mut f.file, f.q);
+        }
+        if outline {
+            remove(&mut f.file, f.outline);
+        }
+        if frame {
+            remove(&mut f.file, f.frame);
+        }
+        let c = f.file.composites();
+        assert!(c.plies.iter().any(|p| p.definition == f.p));
+        let a = &c.no_splice_areas[0];
+        assert_eq!(a.definitions, [f.q]);
+        assert_eq!(a.locations[0].items, [f.frame, f.outline]);
+        assert_eq!(a.ply.is_none(), ply);
+        assert_eq!(a.outline.is_none(), outline);
+        assert_eq!(a.frame.is_none(), frame);
+        assert_eq!(missing(&c, f.area, UnreadKind::NoSplicePly), ply);
+        assert_eq!(missing(&c, f.area, UnreadKind::NoSpliceOutline), outline);
+        assert_eq!(missing(&c, f.area, UnreadKind::NoSpliceFrame), frame);
+    }
+}
+
+#[test]
+fn shared_geometry_stays_ambiguous_even_if_one_definition_is_gone() {
+    let mut f = sample(true);
+    f.file.aspect(f.p, "laid ply shape", f.target);
+    for remove_q in [false, true] {
+        if remove_q {
+            remove(&mut f.file, f.uses_q);
+            remove(&mut f.file, f.q);
+        }
+        let c = f.file.composites();
+        let a = &c.no_splice_areas[0];
+        assert_eq!(a.definitions, [f.p, f.q]);
+        assert!(a.ply.is_none());
+        assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
+        assert!(a.outline.is_some() && a.frame.is_some());
+    }
+}
+
+#[test]
+fn a_general_property_and_a_product_relationship_do_not_select_a_ply() {
+    let mut f = sample(false);
+    f.file.text = f.file.text.replace(
+        &format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{},#{})",
+            f.shape, f.target
+        ),
+        &format!(
+            "PROPERTY_DEFINITION_REPRESENTATION(#{},#{})",
+            f.shape, f.target
+        ),
+    );
+    f.file.add(format!(
+        "PRODUCT_DEFINITION_RELATIONSHIP('','ply',$,#{},#{})",
+        f.area, f.p
+    ));
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert!(a.targets.is_empty() && a.definitions.is_empty());
+    assert!(a.ply.is_none());
+    assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
+    assert!(a.outline.is_some() && a.frame.is_some());
+}
+
+#[test]
+fn a_second_frame_leaves_the_curve_and_ply_alone() {
+    let mut f = sample(false);
+    let point = f.file.point([0., 0., 0.]);
+    let other = f.file.add(format!("AXIS2_PLACEMENT_3D('',#{point},$,$)"));
+    f.file.text = f.file.text.replace(
+        &format!("(#{},#{})", f.frame, f.outline),
+        &format!("(#{},#{other},#{})", f.outline, f.frame),
+    );
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.locations[0].items, [f.outline, other, f.frame]);
+    assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert!(a.frame.is_none());
+    assert!(missing(&c, f.area, UnreadKind::NoSpliceFrame));
+}
+
+#[test]
+fn broken_representation_links_keep_their_ids() {
+    let mut f = sample(true);
+    remove(&mut f.file, f.target);
+    remove(&mut f.file, f.location);
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.targets, [f.target]);
+    assert_eq!(a.definitions, [f.q]);
+    assert_eq!(a.locations[0].representation, f.location);
+    assert!(a.locations[0].items.is_empty());
+    assert!(a.ply.is_none() && a.frame.is_none() && a.outline.is_none());
+}
+
+#[test]
+fn an_orphan_area_keeps_its_broken_target_and_has_no_spatial_frame_from_the_context() {
+    let mut f = File::new();
+    let (formation, _) = f.product("area", "");
+    let id = f.definition("NO_SPLICE_AREA", "a", "", formation);
+    f.shape(id, 999999);
+    let c = f.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.targets, [999999]);
+    assert!(a.locations.is_empty());
+    assert!(missing(&c, id, UnreadKind::NoSplicePly));
+    assert!(missing(&c, id, UnreadKind::NoSpliceOutline));
+    assert!(missing(&c, id, UnreadKind::NoSpliceFrame));
+}

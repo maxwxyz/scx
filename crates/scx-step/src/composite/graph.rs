@@ -155,6 +155,8 @@ pub(super) struct Property<'a> {
     pub entity: u64,
     pub name: &'a str,
     pub representation: u64,
+    /// Given by a `SHAPE_DEFINITION_REPRESENTATION`, rather than a general property.
+    pub shape_definition: bool,
 }
 
 /// The relationship of a ply angle representation to its basis.
@@ -169,6 +171,8 @@ pub(super) struct AngleLink {
 pub(super) struct Graph<'a> {
     /// The tables, read or not, and the smeared materials.
     pub tables: Vec<(u64, Role)>,
+    /// Area instructions are product definitions, including in complex instances.
+    pub no_splice: Vec<u64>,
     /// Each definition's occurrences.
     pub below: BTreeMap<u64, Vec<Usage<'a>>>,
     /// Each definition's `MAKE_FROM_USAGE_OPTION`s: (ranking, what it is made from).
@@ -323,11 +327,17 @@ pub(super) fn definition(e: &Instance) -> &[Param] {
 
 /// Whether the file has a laminate table under any of its names.
 pub(super) fn any_table(ex: &Exchange) -> bool {
+    any_composite(ex, false)
+}
+
+/// A reader can also report an orphan area when there is no table to filter from a part.
+pub(super) fn any_composite(ex: &Exchange, include_areas: bool) -> bool {
     ex.instances().any(|(_, e)| {
         e.records().iter().any(|r| {
             TABLES.iter().any(|t| t.entity() == r.name)
                 || OLD_TABLES.contains(&r.name.as_str())
                 || r.name == SMEARED
+                || (include_areas && r.name == "NO_SPLICE_AREA")
         })
     })
 }
@@ -336,7 +346,7 @@ impl<'a> Graph<'a> {
     pub fn new(ex: &'a Exchange) -> Self {
         let mut g = Self::default();
         let mut property: BTreeMap<u64, (&str, u64)> = BTreeMap::new();
-        let mut represented: Vec<(u64, u64)> = Vec::new();
+        let mut represented = Vec::new();
         let all = ex.in_id_order();
         for (id, e) in all.iter() {
             g.add(ex, id, e, &mut property, &mut represented);
@@ -357,7 +367,7 @@ impl<'a> Graph<'a> {
                 g.related.entry(b).or_default().push(a);
             }
         }
-        for (p, representation) in represented {
+        for (p, representation, shape_definition) in represented {
             // One given to an aspect itself, with no property between, is the aspect's.
             let direct = || ex.get(p).and_then(|e| aspect(ex, e)).map(|_| ("", p));
             let Some((name, of)) = property.get(&p).copied().or_else(direct) else {
@@ -373,6 +383,7 @@ impl<'a> Graph<'a> {
                 entity: p,
                 name,
                 representation,
+                shape_definition,
             });
         }
         g
@@ -384,9 +395,11 @@ impl<'a> Graph<'a> {
         id: u64,
         e: &'a Instance,
         property: &mut BTreeMap<u64, (&'a str, u64)>,
-        represented: &mut Vec<(u64, u64)>,
+        represented: &mut Vec<(u64, u64, bool)>,
     ) {
-        if let Some(role) = role(e) {
+        if e.has("NO_SPLICE_AREA") {
+            self.no_splice.push(id);
+        } else if let Some(role) = role(e) {
             if matches!(role, Role::Table(_) | Role::OldTable(_) | Role::Smeared) {
                 self.tables.push((id, role));
             }
@@ -462,7 +475,7 @@ impl<'a> Graph<'a> {
             .find_map(|n| record(e, n, "PROPERTY_DEFINITION_REPRESENTATION"))
         {
             if let (Some(of), Some(rep)) = (reference(p, 0), reference(p, 1)) {
-                represented.push((of, rep));
+                represented.push((of, rep, e.has("SHAPE_DEFINITION_REPRESENTATION")));
             }
         } else if let Some(p) = [
             "PROPERTY_DEFINITION",
