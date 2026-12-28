@@ -4,7 +4,9 @@
 //! intersection record nor small distances to two faces identify a section.
 //! The usual gap, extent and clearance checks still apply.
 
-use scx_brep::{Edge, EdgeShape, Face, Use, UseGeom};
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Use, UseGeom};
 use scx_curve::{Circle, Curve, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
@@ -85,99 +87,190 @@ fn layers(arc: &Circle, inner: &Surface, outer: &Surface, zero: f64, zone: f64) 
     }
 }
 
-fn rim(arc: &Circle, inner: Face<'_>, wall: Face<'_>, zero: f64, zone: f64) -> bool {
-    wall.uses().any(|u| {
-        u.edge()
-            .uses()
-            .any(|v| layers(arc, inner.surface(), v.face().surface(), zero, zone))
-    })
+/// Shared by the edges and planar uses of one full check only. No
+/// geometry-dependent answer survives an edit to a neighbouring face.
+pub(crate) struct Sections<'a> {
+    body: &'a Brep,
+    proved: BTreeMap<EdgeId, Option<f64>>,
 }
 
-/// The scaled zero at which a planar trim must also follow this edge,
-/// where its sub-resolution radius is accounted for by its supports.
-fn supported(edge: Edge<'_>, zone: f64) -> Option<f64> {
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
-    };
-    if let Curve::Ellipse(e) = curve
-        && e.semi_x() != e.semi_y()
-    {
-        let (x, y) = (e.semi_x().mm(), e.semi_y().mm());
-        let size = 1.0 + e.frame().origin().max_dimension() + x.max(y);
-        return edge
-            .uses()
-            .any(|u| {
-                edge.uses()
-                    .any(|v| section(e, u.face().surface(), v.face().surface()))
-            })
-            .then_some((EFF_ZERO * size).min(EFF_ZERO_SQRT * x.min(y)));
-    }
-    let mut uses = edge.uses();
-    let (a, b) = (uses.next()?.face(), uses.next()?.face());
-    if a.id() == b.id() || uses.next().is_some() {
-        return None;
-    }
-    // A circular NURBS rim must follow the arc over its entire used
-    // interval, including all interior knots (Curve::as_arc).
-    let zero = (EFF_ZERO * (1.0 + edge.start().point().max_dimension())).min(EFF_ZERO_SQRT * zone);
-    let arc = match curve {
-        Curve::Circle(c) => *c,
-        Curve::Ellipse(e) => Circle::new(*e.frame(), e.semi_x(), e.sense()).ok()?,
-        Curve::Nurbs(_) => curve.as_arc(*interval, zero)?.0,
-        _ => return None,
-    };
-    (rim(&arc, a, b, zero, zone) || rim(&arc, b, a, zero, zone)).then_some(zero)
+fn charge(budget: &mut Budget, stop: &Stop) -> Result<(), CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    budget
+        .charge(1)
+        .map_err(|e| CheckError::Exhausted { limit: e.limit })
 }
 
-pub(crate) fn edge_radius(edge: Edge<'_>, zone: f64, answer: Radius) -> Radius {
-    match answer {
-        Radius::Below { .. } if supported(edge, zone).is_some() => Radius::Clear,
-        _ => answer,
+impl<'a> Sections<'a> {
+    pub(crate) fn new(body: &'a Brep) -> Self {
+        Self {
+            body,
+            proved: BTreeMap::new(),
+        }
     }
-}
 
-/// A trim inherits the section only after a same-parameter proof on the
-/// whole interval. Use no recorded bounds, even on a freshly built body.
-pub(crate) fn trim_radius(
-    u: Use<'_>,
-    zone: f64,
-    answer: Radius,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Radius, CheckError> {
-    let (
-        Radius::Below { .. },
-        EdgeShape::Curve { curve, interval },
-        UseGeom::Pcurve {
-            curve: pc,
-            interval: over,
-        },
-    ) = (answer, u.edge().shape(), u.geom())
-    else {
-        return Ok(answer);
-    };
-    if interval != over {
-        return Ok(answer);
+    /// The scaled zero at which a planar trim must also follow this edge.
+    /// Read the face ids straight from the fins to avoid rescanning loops.
+    fn recognize(
+        &self,
+        edge: Edge<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CheckError> {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let faces = || edge.fins().filter_map(|fin| self.body.face(fin.face));
+        if let Curve::Ellipse(e) = curve
+            && e.semi_x() != e.semi_y()
+        {
+            for plane in faces() {
+                charge(budget, stop)?;
+                if !matches!(plane.surface(), Surface::Plane(_)) {
+                    continue;
+                }
+                for wall in faces() {
+                    charge(budget, stop)?;
+                    if section(e, plane.surface(), wall.surface()) {
+                        let (x, y) = (e.semi_x().mm(), e.semi_y().mm());
+                        let size = 1.0 + e.frame().origin().max_dimension() + x.max(y);
+                        return Ok(Some((EFF_ZERO * size).min(EFF_ZERO_SQRT * x.min(y))));
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        let mut pair = faces();
+        let (Some(a), Some(b), None) = (pair.next(), pair.next(), pair.next()) else {
+            return Ok(None);
+        };
+        let round = |s: &Surface| matches!(s, Surface::Cylinder(_) | Surface::Sphere(_));
+        if a.id() == b.id() || !(round(a.surface()) || round(b.surface())) {
+            return Ok(None);
+        }
+        let zone = self.body.resolution().zone().mm();
+        let zero =
+            (EFF_ZERO * (1.0 + edge.start().point().max_dimension())).min(EFF_ZERO_SQRT * zone);
+        let arc = match curve {
+            Curve::Circle(c) => Some(*c),
+            Curve::Ellipse(e) => Circle::new(*e.frame(), e.semi_x(), e.sense()).ok(),
+            Curve::Nurbs(_) => super::conic::circular(curve, *interval, zero, budget, stop)?,
+            _ => None,
+        };
+        let Some(arc) = arc else { return Ok(None) };
+        for (inner, wall) in [(a, b), (b, a)] {
+            if !round(inner.surface()) {
+                continue;
+            }
+            for u in wall.uses() {
+                for fin in u.edge().fins() {
+                    charge(budget, stop)?;
+                    if let Some(outer) = self.body.face(fin.face)
+                        && layers(&arc, inner.surface(), outer.surface(), zero, zone)
+                    {
+                        return Ok(Some(zero));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
-    let Some(zero) = supported(u.edge(), zone) else {
-        return Ok(answer);
-    };
-    let aim = Aim::Decide {
-        allowance: zero,
-        width: zero,
-    };
-    match pcurve_edge_gap(u.face().surface(), pc, curve, interval, aim, budget, stop) {
-        Ok(b) if b.upper() <= zero => Ok(Radius::Clear),
-        Ok(b) if b.lower() > zero => Ok(answer),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => Err(CheckError::Cancelled),
-        Err(GapError::Undecided {
-            why: Short::Exhausted(_),
-            ..
-        }) => Ok(Radius::Open(ShapeOpen::Exhausted)),
-        _ => Ok(super::conic::open()),
+
+    fn supported(
+        &mut self,
+        edge: Edge<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CheckError> {
+        if let Some(&answer) = self.proved.get(&edge.id()) {
+            return Ok(answer);
+        }
+        let answer = self.recognize(edge, budget, stop)?;
+        self.proved.insert(edge.id(), answer);
+        Ok(answer)
+    }
+
+    pub(crate) fn edge_radius(
+        &mut self,
+        edge: Edge<'_>,
+        answer: Radius,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Radius, CheckError> {
+        if !matches!(answer, Radius::Below { .. }) {
+            return Ok(answer);
+        }
+        match self.supported(edge, budget, stop) {
+            Ok(Some(_)) => Ok(Radius::Clear),
+            Ok(None) => Ok(answer),
+            Err(CheckError::Exhausted { .. }) => Ok(Radius::Open(ShapeOpen::Exhausted)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Only a whole-interval, same-parameter proof may remove an existing
+    /// sharp reading or pass a tight section on to its planar trim.
+    /// None means keep the previous sampled reading.
+    pub(crate) fn trim_radius(
+        &mut self,
+        u: Use<'_>,
+        answer: Radius,
+        sharp: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Radius>, CheckError> {
+        let edge = u.edge();
+        let zero = match answer {
+            Radius::Below { .. } => match self.supported(edge, budget, stop) {
+                Ok(Some(zero)) => zero,
+                Ok(None) => return Ok(Some(answer)),
+                Err(CheckError::Exhausted { .. }) => {
+                    return Ok(Some(Radius::Open(ShapeOpen::Exhausted)));
+                }
+                Err(e) => return Err(e),
+            },
+            Radius::Clear if sharp => {
+                EFF_ZERO
+                    * (1.
+                        + edge
+                            .start()
+                            .point()
+                            .max_dimension()
+                            .max(edge.end().point().max_dimension()))
+            }
+            _ => return Ok(Some(answer)),
+        };
+        let fallback = matches!(answer, Radius::Below { .. }).then_some(answer);
+        let (
+            EdgeShape::Curve { curve, interval },
+            UseGeom::Pcurve {
+                curve: pc,
+                interval: over,
+            },
+        ) = (edge.shape(), u.geom())
+        else {
+            return Ok(fallback);
+        };
+        if interval != over {
+            return Ok(fallback);
+        }
+        let aim = Aim::Decide {
+            allowance: zero,
+            width: zero,
+        };
+        match pcurve_edge_gap(u.face().surface(), pc, curve, interval, aim, budget, stop) {
+            Ok(b) if b.upper() <= zero => Ok(Some(Radius::Clear)),
+            Ok(b) if b.lower() > zero => Ok(fallback),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(CheckError::Cancelled),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) => Ok(Some(Radius::Open(ShapeOpen::Exhausted))),
+            _ => Ok(Some(super::conic::open())),
+        }
     }
 }
 

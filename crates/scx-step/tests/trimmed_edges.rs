@@ -587,6 +587,9 @@ fn ellipse_radius_is_checked_on_the_imported_arc() {
             })
             .count();
         assert_eq!(faults, if below { 2 } else { 0 }, "{check:?}");
+        if !below {
+            assert!(check.is_clean(), "{check:?}");
+        }
     }
 }
 

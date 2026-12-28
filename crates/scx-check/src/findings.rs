@@ -1802,7 +1802,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         let mut list = trims::run_on(body, cx.scratch, only, &mut knees, budget, cx.stop, None)?;
         let proofs = cx.settings.proofs;
         let shaped = curves::run_on(
-            body, cx.scratch, only, true, proofs, &mut knees, budget, cx.stop,
+            body, cx.scratch, only, None, proofs, &mut knees, budget, cx.stop,
         )?;
         list.extend(shaped.list);
         let mut undecided = shaped.undecided;
@@ -1880,7 +1880,7 @@ pub fn radius_failures_read(
             body,
             cx.scratch,
             Some(edges),
-            true,
+            None,
             scx_num::cert::Proofs::Prove,
             &mut knees,
             budget,
@@ -2486,8 +2486,10 @@ fn checked(
                 .settle_with(|_| ());
             unchecked.extend(owed);
             undecided.extend(rest);
+            let mut sections = curves::section::Sections::new(body);
             list.extend(trims::run(
                 body,
+                &mut sections,
                 &mut undecided,
                 cx.scratch,
                 &mut knees,
@@ -2497,6 +2499,7 @@ fn checked(
             let shaped = curves::run(
                 body,
                 cx.scratch,
+                &mut sections,
                 cx.settings.proofs,
                 &mut knees,
                 budget,

@@ -3,12 +3,15 @@
 //! part in use counts. All polynomial operations below are exact on the
 //! stored doubles, including the cut at an edge end inside a knot span.
 
-use scx_curve::{ShapeTest, Undecided};
+use scx_curve::{Circle, Curve, Ellipse, Ellipse2, ShapeTest, Undecided};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion as E;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
+use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::NurbsCurve;
 
 use crate::{CheckError, ShapeOpen};
@@ -34,36 +37,94 @@ fn cube(x: &E) -> E {
     square(x).mul(x)
 }
 
-/// Axes may be in either order. The minimum over all angles is b²/a
-/// (a >= b); on a cut arc the sine enclosure includes any tip, even over
-/// the seam. A negative answer needs a witness, not a wide enclosure.
-pub(crate) fn ellipse(x: f64, y: f64, over: Extent1d, zone: f64) -> Radius {
-    let (a, b) = (x.max(y), x.min(y));
-    let b2 = square(&E::of(b));
-    let az = E::of(a).mul(&E::of(zone));
-    if b2.sub(&az).sign() >= 0 {
+fn vector(v: Vec3) -> Vector {
+    [v.x, v.y, v.z].map(E::of)
+}
+
+fn lift(frame: &Frame, [u, v]: [f64; 2]) -> Vector {
+    let (x, y) = (frame.x(), frame.y());
+    let map = |a, b| E::of(a).mul(&E::of(u)).add(&E::of(b).mul(&E::of(v)));
+    [map(x.x, y.x), map(x.y, y.y), map(x.z, y.z)]
+}
+
+pub(crate) fn ellipse(e: &Ellipse, over: Extent1d, zone: f64) -> Radius {
+    let u = scale(&vector(*e.frame().x()), &E::of(e.semi_x().mm()));
+    let v = scale(
+        &vector(*e.frame().y()),
+        &E::of(e.semi_y().mm() * e.sense().sign()),
+    );
+    axes(&u, &v, over, zone)
+}
+
+pub(crate) fn on_plane(e: &Ellipse2, plane: &Frame, over: Extent1d, zone: f64) -> Radius {
+    let (x, y) = (e.frame().x(), e.frame().y());
+    let u = scale(&lift(plane, [x.x, x.y]), &E::of(e.semi_x().mm()));
+    let v = scale(
+        &lift(plane, [y.x, y.y]),
+        &E::of(e.semi_y().mm() * e.sense().sign()),
+    );
+    axes(&u, &v, over, zone)
+}
+
+/// For U cos t + V sin t the squared speed is the quadratic form
+/// of the stored axes on (-sin t, cos t), and radius² = speed^6 / det.
+/// The smaller eigenvalue of the Gram matrix is (trace - sqrt(disc))/2.
+/// Compare its cube with zone² det exactly, even if the frame's stored
+/// axes are only approximately unit or perpendicular.
+fn axes(u: &Vector, v: &Vector, over: Extent1d, zone: f64) -> Radius {
+    let (xx, yy, xy) = (dot(u, u), dot(v, v), dot(u, v));
+    let det = xx.mul(&yy).sub(&square(&xy));
+    if det.sign() <= 0 {
+        return open();
+    }
+    let threshold = square(&E::of(zone)).mul(&det);
+    let (a2, b2, offset) = if xx.sub(&yy).sign() >= 0 {
+        (&xx, &yy, 0.0)
+    } else {
+        (&yy, &xx, 0.5)
+    };
+    let twice = xy.mul(&E::of(2.));
+    let square_axes = xy.sign() == 0;
+    let clears = if square_axes {
+        cube(b2).sub(&threshold).sign() >= 0
+    } else {
+        let tr = xx.add(&yy);
+        let disc = square(&xx.sub(&yy)).add(&square(&twice));
+        let three = E::of(3.);
+        let plain = tr
+            .mul(&square(&tr).add(&three.mul(&disc)))
+            .sub(&E::of(8.).mul(&threshold));
+        let factor = three.mul(&square(&tr)).add(&disc);
+        plain.sign() >= 0 && square(&plain).sub(&disc.mul(&square(&factor))).sign() >= 0
+    };
+    if clears {
         return Radius::Clear;
     }
     let (lo, hi) = (over.min(), over.max());
-    // A tip strictly inside the arc can be decided even one ulp below
-    // the zone. Enclose its angle before relying on its membership.
     let pi = core::f64::consts::PI;
-    let offset = if x >= y { 0.0 } else { 0.5 };
     let turns = (lo / pi - offset).ceil() + offset;
     let tip = Ivl::from(turns) * Ivl::new(pi.next_down(), pi.next_up());
     let at = (turns * pi).clamp(lo, hi);
-    let zero = x >= y && lo <= 0.0 && hi >= 0.0;
-    if zero || (turns.abs() < 4_503_599_627_370_496.0 && tip.lo >= lo && tip.hi <= hi) {
+    if lo <= 0.0 && hi >= 0.0 && cube(&yy).sub(&threshold).sign() < 0 {
         return Radius::Below {
-            at: if zero { 0.0 } else { at },
-            value: b2.quotient(&E::of(a)),
+            at: 0.,
+            value: cube(&yy).quotient(&det).sqrt(),
         };
     }
+    if square_axes && turns.abs() < 4_503_599_627_370_496.0 && tip.lo >= lo && tip.hi <= hi {
+        return Radius::Below {
+            at,
+            value: cube(b2).quotient(&det).sqrt(),
+        };
+    }
+    // Enclose a clipped interval, including across the seam. For axes
+    // slightly off square an axis tip is only a candidate witness.
     let radius = |t: Ivl| {
         let (s, c) = t.sin_cos();
-        let q = if x >= y { s } else { c };
-        let u = b2.enclosure() + square(&E::of(a)).sub(&b2).enclosure() * q.square();
-        (u * u.sqrt()) / E::of(a).mul(&E::of(b)).enclosure()
+        let q = if offset == 0.0 { s } else { c };
+        let speed2 =
+            b2.enclosure() + a2.sub(b2).enclosure() * q.square() - twice.enclosure() * s * c;
+        speed2 * speed2.sqrt() / det.enclosure().sqrt()
     };
     if radius(Ivl::new(lo, hi)).lo >= zone {
         return Radius::Clear;
@@ -251,6 +312,125 @@ fn span(
     Ok(result)
 }
 
+/// Visit exactly the active spans in knot order. Skip the unused prefix
+/// by binary search. Interior knots have multiplicity at most two.
+fn pieces<const N: usize>(
+    curve: &NurbsCurve<N>,
+    over: Extent1d,
+    lift: impl Fn([f64; N]) -> Vector,
+) -> Option<impl Iterator<Item = (f64, f64, [Control; 3])>> {
+    let (points, weights) = (curve.weighted_points()?, curve.weights()?);
+    if curve.degree() != 2 || over.min() < curve.domain().min() || over.max() > curve.domain().max()
+    {
+        return None;
+    }
+    let skip = curve
+        .knots()
+        .partition_point(|&t| t <= over.min())
+        .saturating_sub(3);
+    Some(
+        curve
+            .knots()
+            .array_windows::<4>()
+            .skip(1)
+            .zip(points.array_windows::<3>())
+            .zip(weights.array_windows::<3>())
+            .skip(skip)
+            .take_while(move |((k, _), _)| k[1] < over.max())
+            .filter_map(move |((knots, points), weights)| {
+                let [_, a, b, _] = *knots;
+                let (lo, hi) = (a.max(over.min()), b.min(over.max()));
+                if lo >= hi {
+                    return None;
+                }
+                let control = |p, w| Control {
+                    p: lift(p),
+                    w: E::of(w),
+                };
+                let controls = [
+                    control(points[0], weights[0]),
+                    control(points[1], weights[1]),
+                    control(points[2], weights[2]),
+                ];
+                Some((lo, hi, piece(&controls, *knots, lo, hi)))
+            }),
+    )
+}
+
+/// Three points suggest a circle. Only the coefficient test over every
+/// used span below can accept it.
+fn candidate(curve: &Curve, over: Extent1d) -> Option<Circle> {
+    let at = |f| curve.point(over.min() + over.length() * f);
+    let p = at(0.);
+    let (u, v) = (at(1. / 3.) - p, at(2. / 3.) - p);
+    let n = u.cross(v);
+    let d = 2. * n.dot(n);
+    if !(d > 0. && d.is_finite()) {
+        return None;
+    }
+    let to = (v * u.dot(u) - u * v.dot(v)).cross(n) * (1. / d);
+    let f = Frame::new(p + to, n, -to)?;
+    Circle::new(f, Length::from_mm(to.length()), Sense::Forward).ok()
+}
+
+/// With P the homogeneous displacement from the centre and w the
+/// weight, bound n.P and P.P - r² w² by their Bernstein coefficients.
+/// The middle coefficient of the quartic is (a.c + 2 b.b)/3. Bound
+/// height and radial error separately within a quarter of scaled zero.
+/// Each span costs one unit and never needs another scan of the knots.
+pub(super) fn circular(
+    curve: &Curve,
+    over: Extent1d,
+    zero: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Circle>, CheckError> {
+    let Curve::Nurbs(c) = curve else {
+        return Ok(None);
+    };
+    let Some(spans) = pieces(c, over, |p| p.map(E::of)) else {
+        return Ok(None);
+    };
+    let Some(arc) = candidate(curve, over) else {
+        return Ok(None);
+    };
+    let centre = vector(arc.frame().origin().to_vec());
+    let normal = vector(*arc.frame().z());
+    let r = E::of(arc.radius().mm());
+    let eps = E::of(zero * 0.25);
+    let within = |a: &E, b: &E| a.sub(b).sign() <= 0 && a.add(b).sign() >= 0;
+    let radial = |q: &E, w: &E| within(&q.sub(&square(&r).mul(w)), &r.mul(&eps).mul(w));
+    let mut seen = false;
+    for (_, _, mut controls) in spans {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        budget
+            .charge(1)
+            .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+        for p in &mut controls {
+            p.p = sub(&p.p, &scale(&centre, &p.w));
+            if !within(&dot(&p.p, &normal), &eps.mul(&p.w)) {
+                return Ok(None);
+            }
+        }
+        let [a, b, c] = &controls;
+        if ![(a, a), (a, b), (b, c), (c, c)]
+            .into_iter()
+            .all(|(p, q)| radial(&dot(&p.p, &q.p), &p.w.mul(&q.w)))
+            || !radial(
+                &dot(&a.p, &c.p).add(&E::of(2.).mul(&dot(&b.p, &b.p))),
+                &a.w.mul(&c.w).add(&E::of(2.).mul(&square(&b.w))),
+            )
+            || ![(a, b), (a, c), (b, c)]
+                .into_iter()
+                .all(|(p, q)| dot(&cross(&p.p, &q.p), &normal).sign() >= 0)
+        {
+            return Ok(None);
+        }
+        seen = true;
+    }
+    Ok(seen.then_some(arc))
+}
+
 /// Only stored rational quadratics are candidates. The NURBS constructors
 /// check finite homogeneous coordinates and strictly positive weights.
 /// A single span, in particular a polynomial fit, proves nothing by itself.
@@ -263,37 +443,13 @@ fn quadratic<const N: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Radius>, CheckError> {
-    let (Some(points), Some(weights)) = (curve.weighted_points(), curve.weights()) else {
+    let Some(spans) = pieces(curve, over, lift) else {
         return Ok(None);
     };
-    if curve.degree() != 2 || over.min() < curve.domain().min() || over.max() > curve.domain().max()
-    {
-        return Ok(None);
-    }
     let mut result = None;
-    for ((knots, points), weights) in curve
-        .knots()
-        .array_windows::<4>()
-        .skip(1)
-        .zip(points.array_windows::<3>())
-        .zip(weights.array_windows::<3>())
-    {
-        let [_, a, b, _] = *knots;
-        let (lo, hi) = (a.max(over.min()), b.min(over.max()));
-        if lo >= hi {
-            continue;
-        }
+    for (lo, hi, controls) in spans {
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let control = |p, w| Control {
-            p: lift(p),
-            w: E::of(w),
-        };
-        let controls = [
-            control(points[0], weights[0]),
-            control(points[1], weights[1]),
-            control(points[2], weights[2]),
-        ];
-        let Some((d, k)) = velocity(piece(&controls, *knots, lo, hi)) else {
+        let Some((d, k)) = velocity(controls) else {
             return Ok(None);
         };
         let answer = span(d, &k, &square(&E::of(zone)), lo, hi, budget, stop)?;
@@ -322,24 +478,13 @@ pub(crate) fn spatial(
 /// rounded dehomogenisation nor the metric sampled at the middle is needed.
 pub(crate) fn planar(
     curve: &NurbsCurve<2>,
-    frame: &scx_num::frame::Frame,
+    frame: &Frame,
     over: Extent1d,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Radius>, CheckError> {
-    let (x, y) = (frame.x(), frame.y());
-    quadratic(
-        curve,
-        over,
-        zone,
-        |[u, v]| {
-            let map = |a, b| E::of(a).mul(&E::of(u)).add(&E::of(b).mul(&E::of(v)));
-            [map(x.x, y.x), map(x.y, y.y), map(x.z, y.z)]
-        },
-        budget,
-        stop,
-    )
+    quadratic(curve, over, zone, |p| lift(frame, p), budget, stop)
 }
 
 #[cfg(test)]
@@ -415,7 +560,37 @@ mod tests {
     }
 
     #[test]
+    fn stored_axes_move_the_radius_across_the_limit() {
+        use scx_num::frame::Frame2;
+        use scx_num::vector3d::Point3;
+        let (a, b) = (Length::from_mm(1.), Length::from_mm(0.25));
+        let over = Extent1d::new(0., 1.).unwrap();
+        let trim = Ellipse2::new(Frame2::WORLD, a, b, Sense::Forward).unwrap();
+        for z in [1.0_f64.next_down(), 1., 1.0_f64.next_up()] {
+            let f = Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z * z).unwrap();
+            let e = Ellipse::new(f, a, b, Sense::Forward).unwrap();
+            for answer in [ellipse(&e, over, 0.0625), on_plane(&trim, &f, over, 0.0625)] {
+                if z < 1. {
+                    assert!(matches!(answer, Radius::Below { at: 0., .. }));
+                } else {
+                    assert_eq!(answer, Radius::Clear);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ellipse_axes_and_tips_across_the_seam() {
+        let ellipse = |a, b, over, zone| {
+            let e = Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(a),
+                Length::from_mm(b),
+                Sense::Forward,
+            )
+            .unwrap();
+            ellipse(&e, over, zone)
+        };
         let z = 1.0_f64 / 16.0;
         for (a, b, t) in [
             (1., 0.25, core::f64::consts::TAU),
@@ -432,6 +607,45 @@ mod tests {
                 Radius::Clear
             );
         }
+    }
+
+    #[test]
+    fn a_rim_is_checked_and_charged_once_per_used_span() {
+        use std::sync::Arc;
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let c = NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 2.]).unwrap(),
+            vec![
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [-1., 1., 0.],
+                [-1., 0., 0.],
+            ],
+            Some(vec![1., w, 1., w, 1.]),
+        )
+        .unwrap();
+        let whole = c.domain();
+        let curve = Curve::Nurbs(Arc::new(c));
+        let stop = Stop::new();
+        let mut budget = Budget::new(2);
+        let read = |over, budget: &mut Budget| circular(&curve, over, 1e-12, budget, &stop);
+        assert!(read(whole, &mut budget).unwrap().is_some());
+        assert_eq!(budget.used(), 2);
+        assert!(
+            read(Extent1d::new(1., 2.).unwrap(), &mut Budget::new(1))
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            read(whole, &mut Budget::new(1)),
+            Err(CheckError::Exhausted { .. })
+        ));
+        stop.set();
+        assert!(matches!(
+            read(whole, &mut Budget::unlimited()),
+            Err(CheckError::Cancelled)
+        ));
     }
 
     #[test]

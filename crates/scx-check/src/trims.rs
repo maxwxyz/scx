@@ -219,7 +219,7 @@ pub fn sharp_places(
             out.push(t);
             true
         };
-        faults(trim, trim, surface, false, |_| true, place, budget)?;
+        faults(trim, trim, surface, |_| true, place, budget)?;
     }
     out.sort_by(f64::total_cmp);
     out.dedup();
@@ -431,7 +431,6 @@ fn faults(
     scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     surface: &Surface,
-    conic: bool,
     mut tangent: impl FnMut(usize) -> bool,
     mut knee: impl FnMut(f64, Approach) -> bool,
     budget: &mut Budget,
@@ -459,7 +458,6 @@ fn faults(
     // parameter unit (the pin's `bounded_radius_tol`; on the surface, the mapped box's), not
     // the speed's box over the parameter length.
     let radius_tol = match l {
-        _ if conic => None,
         Some(_) => mapped_size.map(|d| bounded_radius_tol(d, len)),
         None => Some(bounded_radius_tol(size, len)),
     };
@@ -528,13 +526,47 @@ fn faults(
 /// Each radius reading passed over as a true knee is pushed to `knees` ([`crate::knee`]).
 pub(crate) fn run(
     body: &Brep,
+    sections: &mut crate::curves::section::Sections<'_>,
     open: &mut Vec<crate::Undecided>,
     scratch: &mut Scratch,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
-    run_on(body, scratch, None, knees, budget, stop, Some(open))
+    // Finish the original readings first. No additional radius proof
+    // can spend a later speed reading's budget or lose an earlier fault.
+    let mut pending = Vec::new();
+    let mut out = run_on(body, scratch, None, knees, budget, stop, Some(&mut pending))?;
+    let tol = body.resolution().zone().mm();
+    for (u, sharp) in pending {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        let edge = u.edge().id();
+        let face = u.face().id();
+        let radius = match conic_image(curve, u.face().surface(), *interval, tol, budget, stop)? {
+            Some(r) => sections.trim_radius(u, r, sharp.is_some(), budget, stop)?,
+            None => None,
+        };
+        match radius {
+            None => out.extend(sharp),
+            Some(conic::Radius::Clear) => {}
+            Some(conic::Radius::Below { at, value }) => out.push(Finding::TrimShape {
+                face,
+                edge,
+                fault: TrimFault::Sharp,
+                at,
+                value,
+                tol,
+                basis: Basis::Measured,
+            }),
+            Some(conic::Radius::Open(opened)) => {
+                open.push(crate::Undecided::CurveShape { edge, open: opened });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A conic in parameter space need not be a conic on the face. The affine
@@ -551,26 +583,21 @@ fn conic_image(
         return Ok(None);
     };
     match curve {
-        Curve2::Ellipse(e) => Ok(Some(conic::ellipse(
-            e.semi_x().mm(),
-            e.semi_y().mm(),
-            interval,
-            tol,
-        ))),
+        Curve2::Ellipse(e) => Ok(Some(conic::on_plane(e, plane.frame(), interval, tol))),
         Curve2::Nurbs(c) => conic::planar(c, plane.frame(), interval, tol, budget, stop),
         _ => Ok(None),
     }
 }
 
 /// [`run`] on the uses of the edges `only` (all where `None`).
-pub(crate) fn run_on(
-    body: &Brep,
+pub(crate) fn run_on<'a>(
+    body: &'a Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
-    mut open: Option<&mut Vec<crate::Undecided>>,
+    mut pending: Option<&mut Vec<(Use<'a>, Option<Finding>)>>,
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
@@ -586,53 +613,12 @@ pub(crate) fn run_on(
                     continue;
                 }
                 stop.check().map_err(|_| CheckError::Cancelled)?;
-                let tol = body.resolution().zone().mm();
-                if let Some(undecided) = open.as_deref_mut()
-                    && let Some(radius) =
-                        conic_image(curve, face.surface(), *interval, tol, budget, stop)?
+                let plane = matches!(face.surface(), Surface::Plane(_));
+                if plane
+                    && matches!(curve, Curve2::Ellipse(_))
+                    && let Some(later) = pending.as_deref_mut()
                 {
-                    let edge = u.edge().id();
-                    let face = face.id();
-                    if let Curve2::Nurbs(c) = curve {
-                        let speed = faults(
-                            c,
-                            &piece(c, *interval),
-                            u.face().surface(),
-                            true,
-                            |_| false,
-                            |_, _| false,
-                            budget,
-                        )?;
-                        out.extend(speed.into_iter().map(|f| Finding::TrimShape {
-                            face,
-                            edge,
-                            fault: f.kind,
-                            at: f.at,
-                            value: f.value,
-                            tol: f.tol,
-                            basis: Basis::Sampled {
-                                owed: Owed::TrimShape,
-                            },
-                        }));
-                    }
-                    match crate::curves::section::trim_radius(u, tol, radius, budget, stop)? {
-                        conic::Radius::Clear => {}
-                        // The inequality is exact. The displayed value is a reading
-                        // at the witness, not a stored distance certificate.
-                        conic::Radius::Below { at, value } => out.push(Finding::TrimShape {
-                            face,
-                            edge,
-                            fault: TrimFault::Sharp,
-                            at,
-                            value,
-                            tol,
-                            basis: Basis::Measured,
-                        }),
-                        conic::Radius::Open(open) => {
-                            undecided.push(crate::Undecided::CurveShape { edge, open });
-                        }
-                    }
-                    continue;
+                    later.push((u, None));
                 }
                 let Curve2::Nurbs(trim) = curve else {
                     continue;
@@ -654,7 +640,27 @@ pub(crate) fn run_on(
                     }
                     None => read(u, scale, trim, *interval, budget)?,
                 };
-                out.extend(found(u, read, knees));
+                let mut findings = found(u, read, knees);
+                if plane
+                    && scale.degree() == 2
+                    && scale.weights().is_some()
+                    && let Some(later) = pending.as_deref_mut()
+                {
+                    let sharp = findings
+                        .iter()
+                        .position(|f| {
+                            matches!(
+                                f,
+                                Finding::TrimShape {
+                                    fault: TrimFault::Sharp,
+                                    ..
+                                }
+                            )
+                        })
+                        .map(|i| findings.remove(i));
+                    later.push((u, sharp));
+                }
+                out.extend(findings);
             }
         }
     }
@@ -761,7 +767,7 @@ fn read(
         }
         true
     };
-    let faults = faults(scale, trim, surface, false, tangent_asked, knee, budget)?;
+    let faults = faults(scale, trim, surface, tangent_asked, knee, budget)?;
     Ok(Read {
         faults,
         least_knee,

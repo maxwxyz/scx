@@ -46,7 +46,6 @@ fn run(trim: &NurbsCurve<2>, s: &Surface) -> Vec<Fault> {
         trim,
         trim,
         s,
-        false,
         |_| true,
         |_, _| false,
         &mut Budget::unlimited(),
@@ -318,16 +317,7 @@ fn a_stretch_needs_a_vertex_where_the_faces_are_tangent() {
 fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
     let c = zero_speed_end_curve(false);
     let s = patch(1.0, 1.0);
-    let at_tangent = faults(
-        &c,
-        &c,
-        &s,
-        false,
-        |_| true,
-        |_, _| false,
-        &mut Budget::unlimited(),
-    )
-    .unwrap();
+    let at_tangent = faults(&c, &c, &s, |_| true, |_, _| false, &mut Budget::unlimited()).unwrap();
     assert!(
         at_tangent.iter().all(|f| f.kind != TrimFault::Sharp),
         "{at_tangent:?}"
@@ -336,7 +326,6 @@ fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
         &c,
         &c,
         &s,
-        false,
         |_| false,
         |_, _| false,
         &mut Budget::unlimited(),
@@ -479,4 +468,73 @@ fn a_conic_trim_needs_a_spatial_proof() {
     assert_eq!(read(&plane, 0.0625), Some(Radius::Clear));
     assert!(matches!(read(&plane, 0.063), Some(Radius::Below { .. })));
     assert_eq!(read(&ball, 0.063), None);
+}
+
+// Exercise the trim pass alone. Give one use of a block a quarter
+// ellipse and its edge the same curve, or one shifted on the plane.
+// The shift is inside the body zone and well outside scaled zero.
+#[test]
+fn replacing_a_sharp_reading_needs_the_same_lift_and_work_for_the_proof() {
+    use crate::curves::{conic::Radius, section::Sections};
+    use crate::{ShapeOpen, Undecided};
+    use scx_brep::{Document, EdgeShape, UseGeom, op::Scratch};
+    use scx_curve::{Curve, Curve2};
+    use scx_num::budget::Stop;
+    use scx_testkit::bodies::{Kind, generate};
+
+    let stop = Stop::new();
+    for shift in [0., 1e-7] {
+        let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+        let f = d.faces().next().unwrap().id();
+        let face = d.face_mut(f).unwrap();
+        let points = [[100., 0.], [100., 0.95], [0., 0.95]];
+        let lifted = points.map(|[x, y]| {
+            let p = face.surface.point(Point2::new(x + shift, y));
+            [p.x, p.y, p.z]
+        });
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let weights = Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]);
+        let trim = NurbsCurve::new(knots.clone(), points.to_vec(), weights.clone()).unwrap();
+        let work = super::readings(&trim).len() as u64;
+        let interval = trim.domain();
+        let u = &mut face.loops[0].uses[0];
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(trim)),
+            interval,
+        };
+        let edge = u.edge;
+        let c = NurbsCurve::new(knots, lifted.to_vec(), weights).unwrap();
+        d.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(c)),
+            interval,
+        };
+        let body = d
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let mut sections = Sections::new(&body);
+        let u = body.face(f).unwrap().uses().next().unwrap();
+        let answer = sections
+            .trim_radius(u, Radius::Clear, true, &mut Budget::unlimited(), &stop)
+            .unwrap();
+        assert_eq!(answer, (shift == 0.).then_some(Radius::Clear));
+
+        // Enough to finish all earlier readings, no unit left for
+        // the radius. The report remains available with the question open.
+        let mut open = Vec::new();
+        super::run(
+            &body,
+            &mut sections,
+            &mut open,
+            &mut Scratch::new(),
+            &mut Vec::new(),
+            &mut Budget::new(work),
+            &stop,
+        )
+        .unwrap();
+        assert!(matches!(open.as_slice(),
+            [Undecided::CurveShape { edge: e, open: ShapeOpen::Exhausted }] if *e == edge
+        ));
+    }
 }

@@ -87,12 +87,22 @@ fn record_radius(out: &mut Found, edge: EdgeId, radius: conic::Radius) {
 pub(crate) fn run(
     body: &Brep,
     scratch: &mut Scratch,
+    sections: &mut section::Sections<'_>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let mut out = run_on(body, scratch, None, false, proofs, knees, budget, stop)?;
+    let mut out = run_on(
+        body,
+        scratch,
+        None,
+        Some(sections),
+        proofs,
+        knees,
+        budget,
+        stop,
+    )?;
     for edge in body.edges() {
         if let EdgeShape::Curve {
             curve: Curve::Ellipse(e),
@@ -100,20 +110,15 @@ pub(crate) fn run(
         } = edge.shape()
         {
             stop.check().map_err(|_| CheckError::Cancelled)?;
-            let radius = conic::ellipse(
-                e.semi_x().mm(),
-                e.semi_y().mm(),
-                *interval,
-                body.resolution().zone().mm(),
-            );
-            let radius = section::edge_radius(edge, body.resolution().zone().mm(), radius);
+            let radius = conic::ellipse(e, *interval, body.resolution().zone().mm());
+            let radius = sections.edge_radius(edge, radius, budget, stop)?;
             record_radius(&mut out, edge.id(), radius);
         }
     }
     Ok(out)
 }
 
-/// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
+/// [`run`] on the edges `only` (all where `None`); without `sections`, each proved failure is a
 /// finding ([`ShapeCheck::failures_in`]: one per run for tests 12 and 14, one a test under
 /// [`Proofs::Sample`]), not only the first
 /// (`crate::shapes`, the cusp heal's reading).
@@ -122,7 +127,7 @@ pub(crate) fn run_on(
     body: &Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
-    every: bool,
+    mut sections: Option<&mut section::Sections<'_>>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
@@ -178,7 +183,7 @@ pub(crate) fn run_on(
             }),
             res,
         };
-        if every {
+        let Some(sections) = sections.as_deref_mut() else {
             let all = check
                 .failures_in(proofs, &mut sub, stop)
                 .settle_with(|m| out.unchecked.push((id, m.site().owed())));
@@ -203,7 +208,7 @@ pub(crate) fn run_on(
             }
             budget.record(sub.used().min(share));
             continue;
-        }
+        };
         // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
         // crossing's own knee is passed over (PF2147); asked only of a failure, and the knees
         // kept are those of the failures the check passed over (it may ask of a run's reading
@@ -214,7 +219,7 @@ pub(crate) fn run_on(
         // interval. Keep it out of the memo keyed by enclosing knot spans.
         let conic = conic::spatial(curve, interval, res.zone().mm(), &mut sub, stop)?;
         let key = if let Some(radius) = conic {
-            let radius = section::edge_radius(edge, res.zone().mm(), radius);
+            let radius = sections.edge_radius(edge, radius, &mut sub, stop)?;
             record_radius(&mut out, id, radius);
             None
         } else {
