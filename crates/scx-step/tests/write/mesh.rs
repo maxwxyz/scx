@@ -9,7 +9,7 @@ use scx_mesh::mesh_mass;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_step::tessellated::{Counted, GivenNormals, MAX_VERTICES, MeshKind, TessellatedMesh};
-use scx_step::write::{Mesh, MeshCause, MeshFace};
+use scx_step::write::{Mesh, MeshCause, MeshFace, MeshLinks, UnresolvedMeshLink};
 use scx_step::{ImportWarning, ImportedMesh};
 use scx_tess::{TessSpec, face_id, tessellate};
 
@@ -345,6 +345,158 @@ fn the_mesh_of_a_sheet_is_tied_to_its_shell() {
     assert_eq!(get(&ex, got.link.unwrap()).name(), "OPEN_SHELL");
     let m = tessellation(got);
     assert_eq!(get(&ex, m.faces[0].link.unwrap()).name(), "ADVANCED_FACE");
+}
+
+/// One tessellated face, two triangles of 24 mm² each. Only the face link is optional here.
+fn sheet_mesh(linked: bool) -> (Written, Exchange, Import) {
+    let sheet = run(|cx| scx_make::sheet(&[rectangle(0., 0., 8., 6.)], &at([0.; 3]), cx))
+        .unwrap()
+        .body;
+    let mut face = MeshFace::new(vec![[0, 1, 2], [0, 2, 3]]);
+    if linked {
+        face.face = Some(sheet.faces().next().unwrap().id());
+    }
+    let points = [(0., 0.), (8., 0.), (8., 6.), (0., 6.)].map(|(x, y)| Point3::new(x, y, 0.));
+    let mut mesh = Mesh::new("sheet", points.to_vec(), vec![face]);
+    mesh.body = Some(0);
+    with(&[Body::new("S", &sheet)], vec![mesh])
+}
+
+#[test]
+fn a_colour_edit_keeps_the_exact_face_or_the_absence_of_a_link() {
+    for linked in [true, false] {
+        let (first, _, imp) = sheet_mesh(linked);
+        let src = &imp.meshes[0];
+        let built = &imp.built[0];
+        let [(old, id)] = built.faces[..] else {
+            panic!()
+        };
+        assert_eq!(tessellation(src).faces[0].link, linked.then_some(old));
+        let plain = Mesh::of_import(src, 0).unwrap();
+        assert_eq!((plain.body, plain.faces[0].face), (None, None));
+
+        // Put a different body first so that neither the body index nor the STEP number survives.
+        let other = block([10., 0., 0.], [1.; 3]);
+        let mut links = MeshLinks::default();
+        links.add_body(src.link.unwrap(), 1);
+        links.add_face(old, 1, id);
+        let (mut mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(mesh.body, Some(1));
+        assert_eq!(mesh.faces[0].face, linked.then_some(id));
+        mesh.colour = Some(Colour::opaque([0., 0., 1.]).unwrap());
+        let bodies = [Body::new("B", &other), Body::new("S", &built.body)];
+        let (second, ex, again) = with(&bodies, vec![mesh]);
+        assert_eq!(second.edition, first.edition);
+        let [(written_id, new)] = second.faces[0][1][..] else {
+            panic!()
+        };
+        assert_eq!(written_id, id);
+        assert_ne!(new, old);
+        assert_eq!(get(&ex, new).name(), "ADVANCED_FACE");
+        let got = &again.meshes[0];
+        assert_eq!(got.style.as_ref().unwrap().colour, [0., 0., 1.]);
+        assert_eq!(drawn(tessellation(got)), drawn(tessellation(src)));
+        let face = &tessellation(got).faces[0];
+        assert_eq!(face.link, linked.then_some(new));
+        let entity = get(&ex, face.entity);
+        assert_eq!(entity.name(), "TRIANGULATED_FACE");
+        if linked {
+            assert_eq!(rid(&entity.params()[4]), new);
+        } else {
+            assert_eq!(entity.params()[4], Param::Unset);
+        }
+    }
+}
+
+#[test]
+fn a_face_listed_on_its_own_has_just_one_link() {
+    let (_, ex, imp) = sheet_mesh(true);
+    let mut listed = imp.read.meshes[0].clone();
+    listed.entity = tessellation(&imp.meshes[0]).faces[0].entity;
+    listed.kind = MeshKind::Face;
+    let read = scx_step::tessellated::read(&ex, &[listed], &doc(), &Stop::new());
+    let src = &read[0];
+    let (target, id) = imp.built[0].faces[0];
+    let mut links = MeshLinks::default();
+    let (_, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert_eq!(
+        missing,
+        [UnresolvedMeshLink {
+            item: src.entity,
+            target
+        }]
+    );
+
+    links.add_face(target, 0, id);
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert!(missing.is_empty());
+    assert_eq!((mesh.body, mesh.faces[0].face), (Some(0), Some(id)));
+}
+
+#[test]
+fn a_split_needs_the_callers_choice_of_face() {
+    use scx_boolean::{Tool, split_faces};
+    use scx_surface::{Plane, Surface};
+
+    let (_, _, imp) = sheet_mesh(true);
+    let src = &imp.meshes[0];
+    let built = &imp.built[0];
+    let (old, face) = built.faces[0];
+    let cut = Surface::Plane(Plane::new(frame([4., 0., 0.], [1., 0., 0.], [0., 1., 0.])));
+    let split = run(|cx| split_faces(&built.body, &[face], &[Tool::Surface(&cut)], cx)).unwrap();
+    let ids: Vec<_> = split.body.faces().map(|f| f.id()).collect();
+    let [a, b] = ids[..] else { panic!() };
+    let mut chosen = MeshLinks::default();
+    chosen.add_body(src.link.unwrap(), 0);
+    chosen.add_face(old, 0, b);
+    let mut ambiguous = chosen.clone();
+    ambiguous.add_face(old, 0, a);
+    ambiguous.add_face(old, 0, b);
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &ambiguous).unwrap();
+    assert_eq!(
+        missing,
+        [UnresolvedMeshLink {
+            item: tessellation(src).faces[0].entity,
+            target: old
+        }]
+    );
+    assert_eq!(mesh.body, Some(0));
+    assert_eq!(mesh.faces[0].face, None);
+    assert_eq!(mesh.faces[0].triangles.len(), 2);
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &chosen).unwrap();
+    assert!(missing.is_empty());
+    assert_eq!(mesh.faces[0].face, Some(b));
+}
+
+#[test]
+fn every_unresolved_link_is_reported_in_mesh_order() {
+    let unit = block([0.; 3], [1.; 3]);
+    let (_, _, imp) = with(&[Body::new("B", &unit)], vec![mesh_of(&unit, 0.1, 0)]);
+    let src = &imp.meshes[0];
+    let faces = &tessellation(src).faces;
+    let mut links = MeshLinks::default();
+    let (plain, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert_eq!(plain, Mesh::of_import(src, 0).unwrap());
+    let mut expected = vec![UnresolvedMeshLink {
+        item: src.entity,
+        target: src.link.unwrap(),
+    }];
+    expected.extend(faces.iter().map(|f| UnresolvedMeshLink {
+        item: f.entity,
+        target: f.link.unwrap(),
+    }));
+    assert_eq!(missing, expected);
+
+    // The same face ID in another body does not identify a face on this one.
+    links.add_body(src.link.unwrap(), 0);
+    for &(entity, id) in &imp.built[0].faces {
+        links.add_face(entity, usize::from(Some(entity) == faces[1].link), id);
+    }
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert_eq!(missing, [expected[2]]);
+    assert!(mesh.faces[1].face.is_none());
+    assert_eq!(mesh.faces.iter().filter(|f| f.face.is_some()).count(), 5);
 }
 
 #[test]

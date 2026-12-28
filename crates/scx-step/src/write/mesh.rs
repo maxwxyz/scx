@@ -31,7 +31,7 @@ use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
     Counted, GivenNormals, ImportedMesh, MAX_COORDINATE, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES,
-    welded,
+    MeshKind, welded,
 };
 
 /// A mesh for a part, written as tessellated geometry ([`WriteOptions::meshes`]).
@@ -168,6 +168,100 @@ impl Mesh {
             colour: imported.style.as_deref().and_then(colour),
             layer: imported.layers.first().map_or("", |l| l).to_owned(),
         })
+    }
+}
+
+/// The caller's correspondence between exact STEP entities and the bodies and faces of
+/// one output part. Build it once for all the part's meshes. Give only the chosen successor
+/// of a split face. Two different successors leave the link unresolved, in either order.
+#[derive(Clone, Debug, Default)]
+pub struct MeshLinks {
+    targets: BTreeMap<u64, Target>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Body(usize),
+    Face(usize, FaceId),
+    Ambiguous,
+}
+
+impl MeshLinks {
+    /// Map an exact solid or shell named by [`ImportedMesh::link`] to its body index in the part.
+    pub fn add_body(&mut self, entity: u64, body: usize) {
+        self.add(entity, Target::Body(body));
+    }
+
+    /// Map an exact face to its body index and face in that body. For an unchanged body the
+    /// entity and face pairs are [`Built::faces`](crate::Built::faces).
+    pub fn add_face(&mut self, entity: u64, body: usize, face: FaceId) {
+        self.add(entity, Target::Face(body, face));
+    }
+
+    fn add(&mut self, entity: u64, target: Target) {
+        let current = self.targets.entry(entity).or_insert(target);
+        if *current != target {
+            *current = Target::Ambiguous;
+        }
+    }
+}
+
+/// One relationship the converted mesh could not carry. Both numbers are from the input file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnresolvedMeshLink {
+    /// The tessellated solid, shell or face.
+    pub item: u64,
+    /// The exact entity it named.
+    pub target: u64,
+}
+
+impl Mesh {
+    /// Like [`Self::of_import`], with the links the caller can carry to the same edition.
+    /// Returns the mesh even with unresolved links, listed outer item first, then in face
+    /// order. An absent link stays absent and has no entry in the list.
+    ///
+    /// A face must belong to the mapped body. Without a body link on a solid or shell we
+    /// cannot write its face links without inventing a body link. A face listed on its own
+    /// gets its body from the caller's face mapping. The writer still checks that the
+    /// selected body and faces exist in the part.
+    #[must_use]
+    pub fn of_import_with_links(
+        imported: &ImportedMesh,
+        part: usize,
+        links: &MeshLinks,
+    ) -> Option<(Self, Vec<UnresolvedMeshLink>)> {
+        let mut mesh = Self::of_import(imported, part)?;
+        let mut unresolved = Vec::new();
+        if matches!(imported.kind, MeshKind::Solid | MeshKind::Shell)
+            && let Some(target) = imported.link
+        {
+            if let Some(&Target::Body(body)) = links.targets.get(&target) {
+                mesh.body = Some(body);
+            } else {
+                unresolved.push(UnresolvedMeshLink {
+                    item: imported.entity,
+                    target,
+                });
+            }
+        }
+        // A standalone face's link is also on the item. Handle it just once, here.
+        let from = imported.mesh.as_ref().ok()?;
+        for (src, face) in from.faces.iter().zip(&mut mesh.faces) {
+            let Some(target) = src.link else { continue };
+            let standalone = imported.kind == MeshKind::Face && imported.entity == src.entity;
+            if let Some(&Target::Face(body, id)) = links.targets.get(&target)
+                && (mesh.body == Some(body) || standalone)
+            {
+                mesh.body = Some(body);
+                face.face = Some(id);
+            } else {
+                unresolved.push(UnresolvedMeshLink {
+                    item: src.entity,
+                    target,
+                });
+            }
+        }
+        Some((mesh, unresolved))
     }
 }
 
