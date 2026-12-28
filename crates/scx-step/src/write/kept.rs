@@ -62,9 +62,9 @@ fn proved(b: &Brep, uncertainty: &mut f64, cx: &Cx<'_>) -> Result<Cones, WriteEr
         if cx.stop.is_set() {
             return Err(WriteError::Cancelled);
         }
-        // The definition alone is not a certificate. `kept` proves distance over the
+        // The definition alone is not a certificate. `kept_chamfer` proves distance over the
         // face's box and checks that the two natural normals point to the same side.
-        let Some((Surface::Cone(cone), gap)) = scx_blend::kept(face, cx) else {
+        let Some((Surface::Cone(cone), gap)) = scx_bodyq::kept_chamfer(face, cx) else {
             continue;
         };
         // The edge curves stay where they were. A missing edge or vertex record already

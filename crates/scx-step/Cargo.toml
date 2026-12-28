@@ -20,8 +20,6 @@ publish.workspace = true
 # swept from, and scx-boolean does the operations of their trees (`BOOLEAN_RESULT`); the writer's
 # tests make their bodies with the first two too (SP3, 74 §64; SP5, 74 §67).
 [dependencies]
-# Proves a held chamfer's net on its cone before export (PF5146).
-scx-blend = { path = "../scx-blend" }
 scx-algo = { path = "../scx-algo" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
@@ -45,6 +43,10 @@ scx-surface = { path = "../scx-surface" }
 # hlr, so this is a dev-dependency edge only).
 [dev-dependencies]
 scx-hlr = { path = "../scx-hlr" }
+# A round written and read back (SolidCraft's #3212 test, PF3018), and rounds on bodies read
+# back (B17, B19).
+scx-blend = { path = "../scx-blend" }
+
 # An imported face untrimmed (SolidCraft port, B23).
 scx-local = { path = "../scx-local" }
 # SolidCraft's STEP tests (PF3018 B17, B19): bodies read back mesh closed.
