@@ -88,7 +88,8 @@ impl PlanFile<'_> {
 
     /// Write the current choices to UTF-8. Whole-document output preserves
     /// untouched XML. Selection supports specified measurements with local
-    /// characteristic items, methods and fixtures. External rule documents
+    /// characteristic items, methods and fixtures. A characteristic group
+    /// can stay only if all its members are selected. External rule documents
     /// remain the caller's responsibility. This never updates signatures.
     ///
     /// # Errors
@@ -167,8 +168,8 @@ impl PlanFile<'_> {
                 | "FileUnits"
                 | "Plan"
                 | "MeasurementResources"
-                | "Characteristics"
                 | "StandardsDefinitions" => {}
+                "Characteristics" => check_groups(section, &items)?,
                 "Rules" => {
                     let instance = self.rules.as_ref().and_then(|r| r.instance.as_ref());
                     if !c
@@ -274,6 +275,28 @@ fn keep(
     }
     if let Some(n) = wanted.first() {
         return Err(Error::Missing(*n));
+    }
+    Ok(())
+}
+
+// Groups are retained intact. Sharing a nominal with a selected item does
+// not keep another item alive, and trimming a group would change its meaning.
+fn check_groups(chars: At<'_, '_>, items: &BTreeSet<u32>) -> Result<(), Error> {
+    for group in chars
+        .children()
+        .filter(|c| c.name() == "CharacteristicGroups")
+        .flat_map(At::children)
+    {
+        let members = group
+            .only("CharacteristicItemIds")
+            .map_err(|_| Error::Structure)?
+            .ok_or(Error::Structure)?;
+        for member in members.children() {
+            let item = id(member.text()).ok_or(Error::Structure)?;
+            if member.given("xId").is_some() || !items.contains(&item) {
+                return Err(Error::Unsupported(group.name().to_owned()));
+            }
+        }
     }
     Ok(())
 }

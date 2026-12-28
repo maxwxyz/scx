@@ -377,6 +377,50 @@ fn unused_definitions_do_not_pull_in_resources_or_set_the_highest_id() {
 }
 
 #[test]
+fn a_retained_group_cannot_lose_an_item_even_when_the_nominal_survives() {
+    let grouped = |members: &str| {
+        input(false)
+            .replace(
+                r#"<CharacteristicItems n="1">"#,
+                r#"<CharacteristicItems n="2">"#,
+            )
+            .replace(
+                "</CharacteristicItems>",
+                &format!(
+                    r#"<DiameterCharacteristicItem id="102">
+<CharacteristicNominalId>51</CharacteristicNominalId></DiameterCharacteristicItem>
+</CharacteristicItems><CharacteristicGroups n="1">
+<CharacteristicGroup id="201">{members}</CharacteristicGroup></CharacteristicGroups>"#
+                ),
+            )
+    };
+    for members in [
+        r#"<CharacteristicItemIds n="1"><Id>102</Id></CharacteristicItemIds>"#,
+        r#"<CharacteristicItemIds n="2"><Id>101</Id><Id>102</Id></CharacteristicItemIds>"#,
+    ] {
+        let xml = grouped(members);
+        let file = read(&xml);
+        assert_eq!(file.choices().actions[0].characteristics, [local(101)]);
+        assert_eq!(
+            file.write(PlanScope::Dependencies),
+            Err(PlanWriteError::Unsupported("CharacteristicGroup".into()))
+        );
+        assert_eq!(file.write(PlanScope::WholeDocument).unwrap(), xml);
+    }
+
+    let members = r#"<CharacteristicItemIds n="1"><Id>101</Id></CharacteristicItemIds>"#;
+    let xml = grouped(members);
+    let part = kept(
+        "choices_group",
+        read(&xml).write(PlanScope::Dependencies).unwrap(),
+    );
+    let group = format!(r#"<CharacteristicGroup id="201">{members}</CharacteristicGroup>"#);
+    assert!(part.contains(&group));
+    assert!(part.contains(r#"<CharacteristicItems n="1"><DiameterCharacteristicItem id="101">"#));
+    assert!(!part.contains(r#"id="102""#));
+}
+
+#[test]
 fn selection_refuses_unchecked_dependencies_and_an_edit_cannot_reuse_a_signature() {
     let unknown = input(false)
         .replace("<FeatureRules>", "<FutureRules>")
