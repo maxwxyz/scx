@@ -477,8 +477,9 @@ pub struct Part<'a> {
 }
 
 impl<'a> From<&'a crate::Part> for Part<'a> {
-    /// Borrow the product fields of a read part, including empty strings. The caller supplies
-    /// the bodies, children, attributes and PMI separately.
+    /// Borrow the product fields of a read part. The writer uses `Part` for an empty or
+    /// whitespace-only name and writes the other product fields as given, including empty
+    /// strings. The caller supplies the bodies, children, attributes and PMI separately.
     fn from(part: &'a crate::Part) -> Self {
         Self {
             name: &part.name,
