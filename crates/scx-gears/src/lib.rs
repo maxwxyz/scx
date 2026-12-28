@@ -23,6 +23,7 @@
 
 mod error;
 mod exit;
+mod gear_record;
 mod kernel;
 mod params;
 mod round_end;
@@ -31,6 +32,7 @@ mod spline_record;
 mod toothed;
 
 pub use error::{Caused, FeatureError, Stage, StepName};
+pub use gear_record::{GearForm, GearParams};
 pub use kernel::{Combine, Kernel, KernelError};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
 pub use shaft_spline::{
