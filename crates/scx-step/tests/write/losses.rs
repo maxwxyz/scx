@@ -5,8 +5,8 @@
 
 use super::*;
 use scx_step::pmi::{
-    AngleSide, DatumModifier, DimensionModifier, FrameIds, Loss, Partial, Principle, RecordIds,
-    ToleranceModifier,
+    AngleSide, DatumModifier, DimensionModifier, FilterKind, FilterParameter, FrameIds, Loss,
+    Partial, Principle, RecordIds, ToleranceModifier,
 };
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
@@ -192,12 +192,144 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
     }
 }
 
+/// The two lists of the AP242 edition 4 fixture in research 100. The second specification
+/// comes first in the file. Each tolerance is on a different face.
+fn gps_filters(change: impl FnOnce(&str) -> String) -> Read {
+    let records = "#46=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('first','',#60,#22)
+GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.FREE_STATE.)));
+#47=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('second','',#60,#20)
+GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.FREE_STATE.)));
+#48=FLATNESS_TOLERANCE('third','',#60,#30);
+#60=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.020),#5);
+#71=GPS_FILTRATION_SPECIFICATION(#47,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#73));
+#73=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.5),#5);
+#61=GPS_FILTRATION_SPECIFICATION(#46,(#62));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#63));
+#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(800.),#64);
+#64=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MICRO.,.METRE.));
+#65=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),#5);";
+    changed(
+        "#46=FLATNESS_TOLERANCE('flat','',#40,#22);",
+        &change(records),
+        "",
+    )
+}
+
+#[test]
+fn gps_filters_belong_to_their_frames_in_their_own_units() {
+    let read = gps_filters(str::to_owned);
+    assert_eq!(read.skipped, []);
+    let part = &read.parts[0];
+    let frames = &part.ids.tolerances[1..];
+    let [first, second, third] = frames else {
+        panic!("{frames:?}");
+    };
+    assert_eq!((first.entity, second.entity, third.entity), (46, 47, 48));
+    for (t, face) in part.pmi.tolerances[1..].iter().zip([12, 11, 13]) {
+        assert_eq!(t.kind, ToleranceKind::Flatness);
+        assert_eq!(t.value_mm, 0.020);
+        assert_eq!(t.items, [FileItem::Face(face)]);
+    }
+    assert!(third.filters.is_empty());
+    let length = |frame: &FrameIds, specification, filter| {
+        let [f] = frame.filters.as_slice() else {
+            panic!("{frame:?}");
+        };
+        assert_eq!(f.specification, specification);
+        assert_eq!(f.filter, Some(filter));
+        assert_eq!(f.kind, FilterKind::Gaussian);
+        let [FilterParameter::Length(l)] = f.parameters.as_slice() else {
+            panic!("{f:?}");
+        };
+        *l
+    };
+    let a = length(first, 61, 62);
+    let b = length(second, 71, 72);
+    assert_eq!((a.measure, a.unit, a.value()), (63, 64, 800.0));
+    assert_eq!((b.measure, b.unit, b.value()), (73, 5, 2.5));
+    assert_eq!((a.mm_per_unit(), b.mm_per_unit()), (0.001, 1.0));
+    assert_eq!((a.mm(), b.mm()), (0.8, 2.5));
+    let same = gps_filters(|s| s.replace("(#63)", "(#65)"));
+    let c = length(&same.parts[0].ids.tolerances[1], 61, 62);
+    assert_eq!((c.measure, c.unit, c.value()), (65, 5, 0.8));
+    assert_eq!(c.mm(), a.mm());
+}
+
+#[test]
+fn gps_filters_keep_both_list_orders() {
+    for (values, want) in [("(#63,#73)", [0.8, 2.5]), ("(#73,#63)", [2.5, 0.8])] {
+        let read = gps_filters(|s| {
+            s.replace("(#63)", values).replace("(#62)", "(#67,#62)")
+                + "#67=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#65));"
+        });
+        let filters = &read.parts[0].ids.tolerances[1].filters;
+        assert_eq!(filters.len(), 2);
+        assert_eq!(filters[0].kind, FilterKind::CutoffLength);
+        assert_eq!(filters[1].kind, FilterKind::Gaussian);
+        let lengths = filters[1].parameters.iter().map(|p| match p {
+            FilterParameter::Length(l) => l.mm(),
+            _ => panic!("{p:?}"),
+        });
+        assert_eq!(lengths.collect::<Vec<_>>(), want);
+    }
+}
+
+#[test]
+fn gps_filters_unread_on_one_tolerance_are_not_absent() {
+    for (old, new, id) in [
+        (".GAUSSIAN.", ".INVENTED.", 62),
+        ("GPS_FILTRATION_ENUMERATION", "OTHER_TYPE", 62),
+        ("(#62)", "(#99)", 99),
+    ] {
+        let read = gps_filters(|s| {
+            let (before, after) = s.split_once("#61=").unwrap();
+            format!("{before}#61={}", after.replace(old, new))
+        });
+        let frames = &read.parts[0].ids.tolerances;
+        assert_eq!(frames[2].filters[0].kind, FilterKind::Gaussian);
+        assert!(frames[3].filters.is_empty());
+        let frame = &frames[1];
+        assert_eq!(frame.entity, 46);
+        assert_eq!(frame.filters[0].filter, Some(id));
+        assert_eq!(frame.filters[0].kind, FilterKind::Unread);
+        let affected = read.losses().find_map(|(t, l)| match l {
+            Loss::Filter {
+                specification: 61, ..
+            } => Some(t),
+            _ => None,
+        });
+        assert_eq!(affected, Some(46));
+    }
+    for bad in ["UNKNOWN_MEASURE(800.),#64", "LENGTH_MEASURE(800.),#99"] {
+        let read = gps_filters(|s| s.replace("LENGTH_MEASURE(800.),#64", bad));
+        let frame = &read.parts[0].ids.tolerances[1];
+        assert_eq!(frame.entity, 46);
+        let parameters = &frame.filters[0].parameters;
+        assert_eq!(parameters, &[FilterParameter::Unread(Some(63))]);
+    }
+    let read = gps_filters(|s| s.replace("(#63)", "(#63,#99,#65)"));
+    let filter = &read.parts[0].ids.tolerances[1].filters[0];
+    assert!(matches!(
+        filter.parameters.as_slice(),
+        [
+            FilterParameter::Length(_),
+            FilterParameter::Unread(Some(99)),
+            FilterParameter::Length(_)
+        ]
+    ));
+}
+
 /// A filter of the flatness #46, as the records `more`, and what is said of it: its
 /// specification, its word and its values.
 fn filters(more: &str) -> Vec<(u64, String, Vec<Option<f64>>)> {
     let whole = changed("", "", "");
-    let got = changed("", "", more);
+    let mut got = changed("", "", more);
     assert_eq!(got.skipped, vec![], "{more}");
+    // Only the source information of #46 can differ.
+    let entries = &mut got.parts[0].ids.tolerances[1].filters;
+    assert_eq!(entries.is_empty(), got.partial.is_empty(), "{more}");
+    entries.clear();
     assert_eq!(got.parts, whole.parts, "{more}");
     let filter = |p: Partial| match (p.entity, p.lost) {
         (
@@ -357,13 +489,18 @@ fn the_filters_that_specifications_share_are_within_the_room_of_the_file() {
     for k in 0..count {
         more += &format!("#{}=GPS_FILTRATION_SPECIFICATION(#46,(#900));\n", 1000 + k);
     }
-    let got = changed("", "", &more);
+    let mut got = changed("", "", &more);
+    let entries = std::mem::take(&mut got.parts[0].ids.tolerances[1].filters);
+    let (unread, held) = entries.split_last().unwrap();
+    assert_eq!(unread.kind, FilterKind::Unread);
+    assert!(unread.parameters.is_empty());
     assert_eq!(got.parts, changed("", "", "").parts);
     let (last, filters) = got.partial.split_last().unwrap();
     assert_eq!(last, &lost(46, Loss::More));
     // 16 members for each entity and for 1024 more, of the 3001 each one asks for.
     let entities = 32 + count;
     assert_eq!(filters.len(), 16 * (entities + 1024) / (count + 1));
+    assert_eq!(held.len(), filters.len());
 }
 
 /// A relationship from the plane to the toleranced feature, against the practice, is not named:

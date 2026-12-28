@@ -1087,6 +1087,22 @@ them: the filter is written back with its tolerance as the file had it, in editi
 listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
 group, as the file does not say that it is of the tolerance.
 
+**Reading the filters of a frame (issue 937).** The
+[AP242 edition 4 EXPRESS long form](https://standards.iso.org/iso/ts/10303/-442/ed-7/tech/express/mim_lf.exp)
+(lines 3950–3985 and 18585–18613) gives the two lists their order. The hand-written
+`gps_filters` fixture uses a tolerance with modifiers as the specification's first attribute.
+Its second is a list of filter references. Each filter has a type and a list of
+`measure_with_unit` references. The inverse owner adds no field to the file. The examples use
+`GPS_FILTRATION_ENUMERATION` with `GAUSSIAN` and `CUTOFF_LENGTH`. Each length takes its
+unit from its own measure. A position in the list alone gives no basis for calling that
+length a nesting index.
+
+`FrameIds::filters` belongs to the source frame, including a lower frame. An empty list
+means no specification was stated for it. A broken reference or an unrecognised type gives
+`FilterKind::Unread` on that frame. An unread parameter keeps its place. The same bounded
+walk supplies `Loss::Filter` because writing the editable tolerance alone still drops the
+filter. The writer and the preservation of unchanged records through nets are unchanged.
+
 **Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
 `DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole
 list. They read and write as `Compartment::modifiers`. Each `DATUM_REFERENCE_ELEMENT` keeps
