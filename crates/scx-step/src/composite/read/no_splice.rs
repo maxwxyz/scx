@@ -29,7 +29,7 @@ pub struct NoSpliceArea {
     pub definitions: Vec<u64>,
     /// Index into [`Composites::plies`](crate::composite::Composites::plies), if unambiguous.
     pub ply: Option<usize>,
-    /// The representations of its location, empty where none is given.
+    /// The distinct aspect and representation pairs locating it, empty where none is given.
     pub locations: Vec<AreaLocation>,
     /// The single curve, if it reads. This does not certify a closed or planar boundary.
     pub outline: Option<Arc<Outline>>,
@@ -84,12 +84,24 @@ impl Reading<'_> {
                 frame: None,
             };
             let mut shapes = BTreeSet::new();
+            let mut links = BTreeSet::new();
             for (shape, aspect, property) in graph
                 .shape_links(entity)
                 .filter(|(_, _, p)| p.shape_definition)
             {
                 shapes.insert(shape);
                 let rep = property.representation;
+                // Count every contributing shape, but read and charge each link's items once.
+                if !links.insert((aspect, rep)) {
+                    continue;
+                }
+                let instance = match skeleton::get(self.ex, rep) {
+                    Ok(e) => Some(e),
+                    Err(why) => {
+                        self.unread.say(rep, UnreadKind::of(why));
+                        None
+                    }
+                };
                 let Some(aspect) = aspect else {
                     area.targets.push(rep);
                     continue;
@@ -99,9 +111,7 @@ impl Reading<'_> {
                     representation: rep,
                     items: Vec::new(),
                 };
-                if let Some(list) = self
-                    .ex
-                    .get(rep)
+                if let Some(list) = instance
                     .and_then(representation)
                     .and_then(|p| p.get(1))
                     .and_then(Param::as_list)
@@ -118,7 +128,6 @@ impl Reading<'_> {
                 area.locations.push(location);
             }
             area.targets.sort_unstable();
-            area.targets.dedup();
             self.identify_ply(&mut area, &owners);
             // Never combine a target on one product definition shape with a location on another.
             self.locate_area(&mut area, shapes.len() == 1);

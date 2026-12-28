@@ -16,6 +16,8 @@ struct Case {
     target: u64,
     area: u64,
     shape: u64,
+    aspect: u64,
+    property: u64,
     location: u64,
     outline: u64,
     frame: u64,
@@ -73,6 +75,8 @@ fn sample(complex: bool) -> Case {
         target,
         area,
         shape,
+        aspect,
+        property,
         location,
         outline,
         frame,
@@ -254,6 +258,78 @@ fn repeated_links_to_one_target_still_identify_the_ply() {
 }
 
 #[test]
+fn repeated_links_to_the_same_location_keep_the_outline_and_frame() {
+    let mut f = sample(false);
+    // Repeat the link directly and through another property of the same aspect.
+    let other = f
+        .file
+        .add(format!("PROPERTY_DEFINITION('','',#{})", f.aspect));
+    for property in [f.property, other] {
+        f.file.add(format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{property},#{})",
+            f.location
+        ));
+    }
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.locations.len(), 1);
+    assert_eq!(a.locations[0].aspect, f.aspect);
+    assert_eq!(a.locations[0].representation, f.location);
+    assert_eq!(a.locations[0].items, [f.frame, f.outline]);
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
+    assert_eq!(a.frame.unwrap().0, f.frame);
+    assert!(!c.unread.iter().any(|u| u.entity == f.area));
+
+    // Even the same target on a second shape makes the location ambiguous.
+    f.file.shape(f.area, f.target);
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.targets, [f.target]);
+    assert_eq!(a.locations.len(), 1);
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert!(a.outline.is_none() && a.frame.is_none());
+}
+
+#[test]
+fn changing_either_end_of_a_location_link_makes_it_ambiguous() {
+    for new_aspect in [false, true] {
+        let mut f = sample(true);
+        let (aspect, property, rep) = if new_aspect {
+            let aspect = f.file.add(format!("SHAPE_ASPECT('','',#{},.T.)", f.shape));
+            let property = f.file.add(format!("PROPERTY_DEFINITION('','',#{aspect})"));
+            (aspect, property, f.location)
+        } else {
+            let rep = f.file.add(format!(
+                "SHAPE_REPRESENTATION('',(#{},#{}),#4)",
+                f.frame, f.outline
+            ));
+            (f.aspect, f.property, rep)
+        };
+        f.file.add(format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{property},#{rep})"
+        ));
+        // Repeat the first link after the second one.
+        f.file.add(format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{},#{})",
+            f.property, f.location
+        ));
+        let c = f.file.composites();
+        let a = &c.no_splice_areas[0];
+        let links: Vec<_> = a
+            .locations
+            .iter()
+            .map(|l| (l.aspect, l.representation))
+            .collect();
+        assert_eq!(links, [(f.aspect, f.location), (aspect, rep)]);
+        assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+        assert!(a.outline.is_none() && a.frame.is_none());
+        assert!(missing(&c, f.area, UnreadKind::NoSpliceOutline));
+        assert!(missing(&c, f.area, UnreadKind::NoSpliceFrame));
+    }
+}
+
+#[test]
 fn a_missing_extra_item_is_reported_even_when_all_three_roles_read() {
     let mut f = sample(false);
     f.file.text = f.file.text.replace(
@@ -310,6 +386,11 @@ fn broken_representation_links_keep_their_ids() {
     assert_eq!(a.locations[0].representation, f.location);
     assert!(a.locations[0].items.is_empty());
     assert!(a.ply.is_none() && a.frame.is_none() && a.outline.is_none());
+    for id in [f.target, f.location] {
+        let why = UnreadKind::Malformed(Box::new(P21Error::entity(id, EntityCause::Missing)));
+        assert!(missing(&c, id, why));
+        assert_eq!(c.unread.iter().filter(|u| u.entity == id).count(), 1);
+    }
 }
 
 #[test]
@@ -322,6 +403,8 @@ fn an_orphan_area_keeps_its_broken_target_and_has_no_spatial_frame_from_the_cont
     let a = &c.no_splice_areas[0];
     assert_eq!(a.targets, [999999]);
     assert!(a.locations.is_empty());
+    let why = UnreadKind::Malformed(Box::new(P21Error::entity(999_999, EntityCause::Missing)));
+    assert!(missing(&c, 999_999, why));
     assert!(missing(&c, id, UnreadKind::NoSplicePly));
     assert!(missing(&c, id, UnreadKind::NoSpliceOutline));
     assert!(missing(&c, id, UnreadKind::NoSpliceFrame));
