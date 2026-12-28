@@ -10,6 +10,7 @@ use scx_p21::part42::geom::Placement;
 use super::super::Outline;
 use super::super::shape::is_curve;
 use super::{PlyKind, Reading, UnreadKind, representation};
+use crate::skeleton;
 
 /// A `NO_SPLICE_AREA`. Its product definition shape names a target representation.
 /// We can identify the ply when that very representation is given to one ply alone.
@@ -22,7 +23,7 @@ use super::{PlyKind, Reading, UnreadKind, representation};
 pub struct NoSpliceArea {
     /// The area instruction (entity id).
     pub entity: u64,
-    /// Its target representations (entity ids), including broken links.
+    /// Its distinct target representations (entity ids), including broken links.
     pub targets: Vec<u64>,
     /// The definitions (entity ids) giving the same shape, even if a definition is missing.
     pub definitions: Vec<u64>,
@@ -82,7 +83,12 @@ impl Reading<'_> {
                 outline: None,
                 frame: None,
             };
-            for (aspect, property) in graph.shapes_of(entity).filter(|(_, p)| p.shape_definition) {
+            let mut shapes = BTreeSet::new();
+            for (shape, aspect, property) in graph
+                .shape_links(entity)
+                .filter(|(_, _, p)| p.shape_definition)
+            {
+                shapes.insert(shape);
                 let rep = property.representation;
                 let Some(aspect) = aspect else {
                     area.targets.push(rep);
@@ -111,11 +117,11 @@ impl Reading<'_> {
                 }
                 area.locations.push(location);
             }
+            area.targets.sort_unstable();
+            area.targets.dedup();
             self.identify_ply(&mut area, &owners);
             // Never combine a target on one product definition shape with a location on another.
-            if graph.shapes.get(&entity).is_some_and(|s| s.len() == 1) {
-                self.locate_area(&mut area);
-            }
+            self.locate_area(&mut area, shapes.len() == 1);
             if area.ply.is_none() {
                 self.unread.say(entity, UnreadKind::NoSplicePly);
             }
@@ -154,8 +160,28 @@ impl Reading<'_> {
         }
     }
 
-    fn locate_area(&mut self, area: &mut NoSpliceArea) {
-        let [location] = area.locations.as_slice() else {
+    fn locate_area(&mut self, area: &mut NoSpliceArea, one_shape: bool) {
+        let location = match area.locations.as_slice() {
+            [location] if one_shape => Some(location),
+            _ => None,
+        };
+        // Even when the location is ambiguous, each broken item link can be named.
+        let mut curves = BTreeSet::new();
+        let mut frames = BTreeSet::new();
+        for &id in area.locations.iter().flat_map(|l| &l.items) {
+            match skeleton::get(self.ex, id) {
+                Err(why) => self.unread.say(id, UnreadKind::of(why)),
+                Ok(_) if location.is_none() => {}
+                Ok(item) if item.has("AXIS2_PLACEMENT_3D") => {
+                    frames.insert(id);
+                }
+                Ok(item) if is_curve(item) => {
+                    curves.insert(id);
+                }
+                Ok(_) => {}
+            }
+        }
+        let Some(location) = location else {
             return;
         };
         let rep = location.representation;
@@ -165,17 +191,6 @@ impl Reading<'_> {
         let context = representation(e)
             .and_then(|p| p.get(2))
             .and_then(Param::as_ref_id);
-        let mut curves = BTreeSet::new();
-        let mut frames = BTreeSet::new();
-        for &id in &location.items {
-            if let Some(item) = self.ex.get(id) {
-                if item.has("AXIS2_PLACEMENT_3D") {
-                    frames.insert(id);
-                } else if is_curve(item) {
-                    curves.insert(id);
-                }
-            }
-        }
         self.unread.takes(rep);
         if let Some(&id) = curves.first().filter(|_| curves.len() == 1) {
             self.unread.takes(id);

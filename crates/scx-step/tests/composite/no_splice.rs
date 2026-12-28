@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A no-splice area on the second of two otherwise identical plies (issue 936).
 
+use scx_p21::P21Error;
+use scx_p21::error::EntityCause;
 use scx_p21::part42::geom::Curve;
 use scx_step::composite::{Composites, UnreadKind};
 
@@ -193,6 +195,89 @@ fn a_general_property_and_a_product_relationship_do_not_select_a_ply() {
     assert!(a.ply.is_none());
     assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
     assert!(a.outline.is_some() && a.frame.is_some());
+}
+
+#[test]
+fn an_empty_shape_does_not_separate_the_target_from_the_location() {
+    let mut f = sample(false);
+    let other = f
+        .file
+        .add(format!("PRODUCT_DEFINITION_SHAPE('','',#{})", f.area));
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
+    assert_eq!(a.frame.unwrap().0, f.frame);
+    assert!(!c.unread.iter().any(|u| u.entity == f.area));
+
+    // Move just the target to the other shape. The two shapes cannot be combined.
+    let link = |shape| format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{})", f.target);
+    f.file.text = f.file.text.replace(&link(f.shape), &link(other));
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert_eq!(a.locations[0].items, [f.frame, f.outline]);
+    assert!(a.outline.is_none() && a.frame.is_none());
+    assert!(missing(&c, f.area, UnreadKind::NoSpliceOutline));
+    assert!(missing(&c, f.area, UnreadKind::NoSpliceFrame));
+}
+
+#[test]
+fn repeated_links_to_one_target_still_identify_the_ply() {
+    let mut f = sample(true);
+    f.file.add(format!(
+        "SHAPE_DEFINITION_REPRESENTATION(#{},#{})",
+        f.shape, f.target
+    ));
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.targets, [f.target]);
+    assert_eq!(a.definitions, [f.q]);
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert!(!c.unread.iter().any(|u| u.entity == f.area));
+
+    // Two distinct targets stay distinct even when both belong to Q.
+    let sheet = f.file.sheet([10., 5.], 0.);
+    let other = f.file.laid(sheet);
+    f.file.aspect(f.q, "laid ply shape", other);
+    f.file.add(format!(
+        "SHAPE_DEFINITION_REPRESENTATION(#{},#{other})",
+        f.shape
+    ));
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.targets, [f.target, other]);
+    assert_eq!(a.definitions, [f.q]);
+    assert!(a.ply.is_none());
+    assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
+    assert!(a.outline.is_some() && a.frame.is_some());
+}
+
+#[test]
+fn a_missing_extra_item_is_reported_even_when_all_three_roles_read() {
+    let mut f = sample(false);
+    f.file.text = f.file.text.replace(
+        &format!("(#{},#{})", f.frame, f.outline),
+        &format!("(#{},#999999,#{})", f.frame, f.outline),
+    );
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.locations[0].items, [f.frame, 999_999, f.outline]);
+    assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+    assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
+    assert_eq!(a.frame.unwrap().0, f.frame);
+    assert!(!c.unread.iter().any(|u| u.entity == f.area));
+    let why = UnreadKind::Malformed(Box::new(P21Error::entity(999_999, EntityCause::Missing)));
+    assert!(missing(&c, 999_999, why.clone()));
+
+    // Two aspects leave the location ambiguous, but the missing item is still known.
+    f.file.aspect(f.area, "", f.location);
+    let c = f.file.composites();
+    let a = &c.no_splice_areas[0];
+    assert_eq!(a.locations.len(), 2);
+    assert!(a.outline.is_none() && a.frame.is_none());
+    assert!(missing(&c, 999_999, why));
+    assert_eq!(c.unread.iter().filter(|u| u.entity == 999_999).count(), 1);
 }
 
 #[test]

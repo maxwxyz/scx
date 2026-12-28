@@ -544,15 +544,23 @@ impl<'a> Graph<'a> {
     /// The representations of the shape of definition `d` as properties give them, each with the
     /// `SHAPE_ASPECT` it is of (`None`: the whole shape).
     pub fn shapes_of(&self, d: u64) -> impl Iterator<Item = (Option<u64>, Property<'a>)> + '_ {
+        self.shape_links(d).map(|(_, aspect, p)| (aspect, p))
+    }
+
+    /// Like `shapes_of`, retaining the product definition shape each link comes from.
+    pub fn shape_links(
+        &self,
+        d: u64,
+    ) -> impl Iterator<Item = (u64, Option<u64>, Property<'a>)> + '_ {
         let shapes = self.shapes.get(&d).map_or(&[][..], Vec::as_slice);
-        shapes.iter().flat_map(move |shape| {
-            let aspects = self.aspects.get(shape).map_or(&[][..], Vec::as_slice);
-            let whole = self.properties_of(*shape).iter();
+        shapes.iter().flat_map(move |&shape| {
+            let aspects = self.aspects.get(&shape).map_or(&[][..], Vec::as_slice);
+            let whole = self.properties_of(shape).iter();
             whole
-                .map(|p| (None, *p))
+                .map(move |p| (shape, None, *p))
                 .chain(aspects.iter().flat_map(move |a| {
                     let of = self.properties_of(*a).iter();
-                    of.map(move |p| (Some(*a), *p))
+                    of.map(move |p| (shape, Some(*a), *p))
                 }))
         })
     }
