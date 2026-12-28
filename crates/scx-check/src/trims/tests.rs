@@ -470,7 +470,7 @@ fn a_conic_trim_needs_a_spatial_proof() {
     assert_eq!(read(&ball, 0.063), None);
 }
 
-// Exercise the trim pass alone. Give one use of a block a quarter
+// Exercise the trim pass alone. Give a sheet boundary a quarter
 // ellipse and its edge the same curve, or one shifted on the plane.
 // The shift is inside the body zone and well outside scaled zero.
 #[test]
@@ -484,10 +484,15 @@ fn replacing_a_sharp_reading_needs_the_same_lift_and_work_for_the_proof() {
 
     let stop = Stop::new();
     for shift in [0., 1e-7] {
-        let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+        let mut d = generate(Kind::QuadSheet, 0, 1).unwrap().draft;
         let f = d.faces().next().unwrap().id();
         let face = d.face_mut(f).unwrap();
-        let points = [[100., 0.], [100., 0.95], [0., 0.95]];
+        // The first edge of the unit sheet runs from (0, 0) to (1, 0).
+        // Fit perpendicular control legs in the same 0.95 : 100 ratio
+        // to that chord, with the arc outside the square.
+        let ratio = 0.95 / 100.;
+        let offset = ratio / (1. + ratio * ratio);
+        let points = [[0., 0.], [ratio * offset, -offset], [1., 0.]];
         let lifted = points.map(|[x, y]| {
             let p = face.surface.point(Point2::new(x + shift, y));
             [p.x, p.y, p.z]
