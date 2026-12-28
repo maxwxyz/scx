@@ -122,6 +122,7 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
                 .collect(),
             pmi: p.pmi.clone(),
             attributes: p.attributes.iter().map(OwnAttribute::given).collect(),
+            ..Part::default()
         })
         .collect();
     let opts = WriteOptions::default()
