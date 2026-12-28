@@ -21,12 +21,63 @@ pub(crate) struct Sections {
 }
 
 impl Sections {
-    /// One rectangular ring, with a matching station on each rail. Sorting
-    /// alone would fill a slit, a hole, or a trim across a corner. Require
-    /// each consecutive pair on each side to be a boundary segment.
-    pub(crate) fn of(s: &Points, lo: Point2, hi: Point2) -> Option<Self> {
+    /// The three real polylines, in loop order starting after the
+    /// collapsed edge. Gather omits the last point of each use. The
+    /// number of intervals, not a pcurve's representation or bounding
+    /// box, therefore locates the corners. Only the two rails need an
+    /// affine parameter, and only to request a missing station.
+    pub(crate) fn on_wire(
+        face: scx_brep::Face<'_>,
+        mesh: &super::Mesh,
+        lines: &super::Lines<'_>,
+        s: &Points,
+        zone: f64,
+    ) -> Option<(Self, Vec<Split>)> {
+        use scx_brep::{EdgeShape, UseGeom};
+        use scx_curve::Curve2;
+
+        let mut uses = face.uses().take(5).collect::<Vec<_>>();
+        let i = uses
+            .iter()
+            .position(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))?;
+        uses.rotate_left(i);
+        let [_, a, end, b] = uses.as_slice() else {
+            return None;
+        };
+        let count = |u: &scx_brep::Use<'_>| {
+            if !matches!(u.edge().shape(), EdgeShape::Curve { .. })
+                || !matches!(u.geom(), UseGeom::Pcurve { .. })
+            {
+                return None;
+            }
+            let line = *lines.line_of.get(u.edge().id().index())?;
+            mesh.edges.get(line)?.points.len().checked_sub(1)
+        };
+        let r = Self::of(s, [count(a)?, count(end)?, count(b)?])?;
+        let cuts = r.align(s, zone)?;
+        if !cuts.is_empty()
+            && ![a, b].iter().all(|u| {
+                matches!(
+                    u.geom(),
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return None;
+        }
+        Some((r, cuts))
+    }
+
+    /// Walk one unbroken, unconstrained ring. Keep all its points,
+    /// including a trimmed end section, in their original order.
+    /// The end must run strictly across the two rails and stay wholly
+    /// beyond the last interior row. Otherwise use the general fill.
+    pub(super) fn of(s: &Points, intervals: [usize; 3]) -> Option<Self> {
         let n = s.uv.len();
-        if !(lo.x < hi.x && lo.y < hi.y)
+        if intervals.contains(&0)
             || s.rings.as_slice() != [(0, n)]
             || s.segments.len() != n
             || s.shape.is_some()
@@ -44,60 +95,83 @@ impl Sections {
         {
             return None;
         }
-        let tip = s.pole.iter().position(|&p| p)?;
-        let at = s.uv.get(tip)?.x;
-        let reverse = at == hi.x;
-        if !reverse && at != lo.x {
+        let [a, width, b] = intervals;
+        let far = a.checked_add(width)?;
+        let last = far.checked_add(b)?;
+        if last >= n || s.pole.len() != n {
             return None;
         }
-        let end = if reverse { lo.x } else { hi.x };
-        let vertex = s.mesh.get(tip)?.as_ref()?;
-        let (mut bottom, mut top, mut arc, mut pole) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (i, &p) in (0u32..).zip(&s.uv) {
-            if *s.pole.get(i as usize)? != (p.x == at) {
+        let start = (0..n)
+            .find(|&i| s.pole.get(i) == Some(&true) && s.pole.get((i + 1) % n) == Some(&false))?;
+        let indices = (0..=n)
+            .map(|k| u32::try_from((start + k) % n).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let point = |i: u32| s.uv.get(i as usize).copied();
+        let tip = s.uv.get(start)?.x;
+        let vertex = s.mesh.get(start)?.as_ref()?;
+        for (k, &i) in indices.iter().enumerate() {
+            let on = k == 0 || k >= last;
+            if *s.pole.get(i as usize)? != on
+                || (on && (point(i)?.x != tip || s.mesh.get(i as usize)?.as_ref()? != vertex))
+            {
                 return None;
-            }
-            if p.y == lo.y {
-                bottom.push((p.x, i));
-            } else if p.y == hi.y {
-                top.push((p.x, i));
-            } else if p.x != end && p.x != at {
-                return None;
-            }
-            if p.x == end {
-                arc.push((p.y, i));
-            } else if p.x == at {
-                if s.mesh.get(i as usize)?.as_ref()? != vertex {
-                    return None;
-                }
-                pole.push((p.y, i));
             }
         }
-        let line = |mut side: Vec<(f64, u32)>, a, b| {
-            side.sort_unstable_by(|p, q| p.0.total_cmp(&q.0));
-            if side.first()?.0 != a || side.last()?.0 != b {
-                return None;
+        let mut bottom = indices.get(..=a)?.to_vec();
+        let mut top = indices.get(far..=last)?.to_vec();
+        top.reverse();
+        let mut arc = indices.get(a..=far)?.to_vec();
+        let mut pole = indices.get(last..)?.to_vec();
+        pole.reverse();
+        if point(*pole.first()?)?.y > point(*pole.last()?)?.y {
+            std::mem::swap(&mut bottom, &mut top);
+            arc.reverse();
+            pole.reverse();
+        }
+        let reverse = point(*bottom.last()?)?.x < tip;
+        let along = |p: Point2| if reverse { -p.x } else { p.x };
+        // The far corner can be gathered from the end pcurve, with
+        // a last-bit difference from the rail. Never snap that point.
+        // Keep the interior v levels strictly between the two rails.
+        let low = point(*bottom.first()?)?.y;
+        let high = point(*top.first()?)?.y;
+        let noise = 32.0 * f64::EPSILON * low.abs().max(high.abs());
+        if high - low <= 2.0 * noise
+            || (width > 1
+                && (point(*arc.get(1)?)?.y <= low + noise
+                    || point(*arc.get(width - 1)?)?.y >= high - noise))
+        {
+            return None;
+        }
+        let mut before = along(*s.uv.get(start)?);
+        for rail in [&bottom, &top] {
+            let v = point(*rail.first()?)?.y;
+            for pair in rail.windows(2) {
+                let &[i, j] = pair else { return None };
+                let (p, q) = (point(i)?, point(j)?);
+                if (q.y - v).abs() > noise || along(p) >= along(q) {
+                    return None;
+                }
+                before = before.max(along(p));
             }
-            for w in side.windows(2) {
-                let &[(x, i), (y, j)] = w else { return None };
-                let d = i.abs_diff(j) as usize;
-                if x >= y || !(d == 1 || d == n - 1) {
+        }
+        for side in [&pole, &arc] {
+            for pair in side.windows(2) {
+                let &[i, j] = pair else { return None };
+                if point(i)?.y >= point(j)?.y {
                     return None;
                 }
             }
-            Some(side.into_iter().map(|(_, i)| i).collect::<Vec<_>>())
-        };
-        let mut rails = [line(bottom, lo.x, hi.x)?, line(top, lo.x, hi.x)?];
-        if reverse {
-            for rail in &mut rails {
-                rail.reverse();
+        }
+        for &i in &arc {
+            if along(point(i)?) <= before {
+                return None;
             }
         }
         Some(Self {
-            rails,
-            arc: line(arc, lo.y, hi.y)?,
-            pole: line(pole, lo.y, hi.y)?,
+            rails: [bottom, top],
+            arc,
+            pole,
             reverse,
         })
     }
@@ -185,7 +259,17 @@ impl Sections {
         let mut tris = Vec::with_capacity(count);
         let mut prev = Vec::new();
         let mut row = Vec::new();
-        let mut add = |a, b, c| tris.push(if self.reverse { [a, c, b] } else { [a, b, c] });
+        let mut add = |s: &Points, a: u32, b: u32, c: u32| {
+            let t = if self.reverse { [a, c, b] } else { [a, b, c] };
+            let [Some(x), Some(y), Some(z)] = t.map(|i| s.uv.get(i as usize).copied()) else {
+                return Err(lost());
+            };
+            if !scx_num::predicates::orient2d(x, y, z).is_gt() {
+                return Err(lost());
+            }
+            tris.push(t);
+            Ok(())
+        };
         for (k, (&a, &b)) in bottom.iter().zip(top).enumerate().skip(1) {
             stop.check()?;
             row.clear();
@@ -210,10 +294,11 @@ impl Sections {
                     // two off-pole corners. Read the bound through the
                     // same foot. Rounding to a fixed pole sample would
                     // leave a non-shrinking side after a cut of the arc.
-                    let y = vs
-                        .get(j)
-                        .ok_or_else(lost)?
-                        .midpoint(*vs.get(j + 1).ok_or_else(lost)?);
+                    let y =
+                        s.uv.get(c as usize)
+                            .ok_or_else(lost)?
+                            .y
+                            .midpoint(s.uv.get(d as usize).ok_or_else(lost)?.y);
                     let foot = if let Ok(i) = poles.binary_search_by(|p| p.total_cmp(&y)) {
                         *self.pole.get(i).ok_or_else(lost)?
                     } else {
@@ -225,12 +310,12 @@ impl Sections {
                         s.push(Point2::new(p.x, y), at, mesh, true);
                         k
                     };
-                    add(foot, c, d);
+                    add(s, foot, c, d)?;
                 } else {
                     let a = *prev.get(j).ok_or_else(lost)?;
                     let b = *prev.get(j + 1).ok_or_else(lost)?;
-                    add(a, c, d);
-                    add(a, d, b);
+                    add(s, a, c, d)?;
+                    add(s, a, d, b)?;
                 }
             }
             std::mem::swap(&mut prev, &mut row);

@@ -2997,11 +2997,6 @@ impl Grid {
         }
     }
 
-    /// The matching rails on either side of a round opening from a point.
-    pub(crate) fn sections(&self, s: &Points) -> Option<crate::curved::Sections> {
-        crate::curved::Sections::of(s, self.lo, self.hi)
-    }
-
     /// How many steps a pole's line from `a` to `b` is cut into.
     pub(crate) fn pole_steps(&self, a: Point2, b: Point2) -> f64 {
         let (su, sv) = self.mesh;

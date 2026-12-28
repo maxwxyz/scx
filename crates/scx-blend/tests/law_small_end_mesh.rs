@@ -71,9 +71,24 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
     let m = tessellate(&body, &spec, &mut budget, &Stop::new()).unwrap_or_else(|e| {
         // With no faces requested the same eager grids have to bound
         // the edges, but no face has yet had to insert a crease.
-        let wire =
-            scx_tess::tessellate_faces(&body, &spec, &[], &mut Budget::new(limit), &Stop::new())
-                .map(|w| w.edges.iter().map(|edge| edge.points.len()).collect::<Vec<_>>());
+        let mut wire_work = Budget::new(limit);
+        let wire = scx_tess::tessellate_faces(&body, &spec, &[], &mut wire_work, &Stop::new())
+            .map(|w| w.edges.iter().map(|edge| edge.points.len()).collect::<Vec<_>>());
+        // With just one unit after the identical wire, a section join
+        // charges its whole first pass. A CDT charges one point at a time.
+        // Never repeat the entire failed refinement to get this number.
+        let probe = body.faces().find(|f| f.surface().exact_net().is_some()).map(|f| {
+            let curves = f.uses().map(|u| match u.geom() {
+                scx_brep::UseGeom::Point(_) => None,
+                scx_brep::UseGeom::Pcurve { curve, interval } =>
+                    Some((matches!(curve, scx_curve::Curve2::Line(_)), curve.point(interval.min()),
+                          curve.point(interval.mid()), curve.point(interval.max()))),
+            }).collect::<Vec<_>>();
+            let mut work = Budget::new((wire_work.used() + 1).min(limit));
+            let hit = scx_tess::tessellate_faces(&body, &spec, &[f.id()], &mut work, &Stop::new())
+                .map(|m| m.triangles.len());
+            (work.used().saturating_sub(wire_work.used()), hit, curves)
+        });
         let ends = body.faces().find_map(|f| {
             let net = f.surface().exact_net()?;
             let row = |i, at| {
@@ -91,7 +106,7 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
                 row(n - 1, net.domain().max().x)?,
             ))
         });
-        panic!("{p} to {q}, turn {angle:?}: {e:?}, work {}, wire {wire:?}, U rows (equal, rounded) {ends:?}", budget.used())
+        panic!("{p} to {q}, turn {angle:?}: {e:?}, work {}, wire {wire:?} in {}, first face charge and trims {probe:?}, U rows (equal, rounded) {ends:?}", budget.used(), wire_work.used())
     });
     let cut = 100.0 * (1.0 - FRAC_PI_4) * (p * q + 13.0 * (p - q) * (p - q) / 35.0);
     if p == 0.0 || q == 0.0 {
@@ -135,15 +150,42 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
 /// A display plan can succeed by leaving out a failed face. Here it
 /// must keep the same proved mesh, including the tip.
 fn check_plan(body: &Brep, spec: &TessSpec, mesh: &Mesh, limit: u64, at: &str) {
-    let (shown, stats) = scx_tess::plan(body, spec, &mut Budget::new(limit), &Stop::new())
+    let (mut shown, stats) = scx_tess::plan(body, spec, &mut Budget::new(limit), &Stop::new())
         .unwrap_or_else(|e| panic!("{at}: failed to plan: {e:?}"));
     assert!(
         stats.unmeshed.is_empty()
             && stats.unsampled_edges.is_empty()
             && stats.lenient.is_empty()
-            && stats.averaged_poles.is_empty(),
+            && stats.averaged_poles.is_empty()
+            && stats.grid == 1
+            && stats.over_chord.is_empty()
+            && stats.sampled_edges.is_empty()
+            && stats.owed.is_none(),
         "{at}: {stats:?}"
     );
+    // PF4707: only the certified mesh carries the collapsed polyline.
+    // Check both representations before restoring that one record for
+    // an exact comparison of the entire mesh, including all real edges.
+    let mut collapsed = body
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed));
+    let pole = collapsed.next().unwrap();
+    assert!(collapsed.next().is_none(), "{at}");
+    let i = mesh
+        .edges
+        .iter()
+        .position(|l| l.edge.index() == pole.id().index())
+        .unwrap();
+    let line = mesh.edges.get(i).unwrap();
+    let tip = body
+        .vertices()
+        .position(|v| v.id() == pole.start().id())
+        .unwrap();
+    assert_eq!(line.points, [u32::try_from(tip).unwrap(); 2], "{at}");
+    assert_eq!(line.chord, Length::ZERO, "{at}");
+    assert!(shown.edges.iter().all(|l| l.edge != line.edge), "{at}");
+    assert_eq!(shown.edges.len() + 1, mesh.edges.len(), "{at}");
+    shown.edges.insert(i, line.clone());
     assert!(&shown == mesh, "{at}: display plan differs");
 }
 
@@ -180,6 +222,44 @@ fn check_tip(body: &Brep, mesh: &Mesh, p: f64, q: f64, angle: Option<f64>) {
         .filter(|(_, v)| (v.x - x).abs() + v.y.abs() + v.z.abs() < 1e-9);
     let tip = u32::try_from(tips.next().unwrap().0).unwrap();
     assert!(tips.next().is_none(), "{at}: split tip");
+    // The final wire, after any common cuts, must still be a fan
+    // followed by complete strips. Checking the counts on the real
+    // blend catches falling back to an unrelated triangulation.
+    let round = body
+        .faces()
+        .find(|f| f.surface().exact_net().is_some())
+        .unwrap();
+    let mut rim = round
+        .uses()
+        .map(|u| {
+            let line = mesh
+                .edges
+                .iter()
+                .find(|l| l.edge.index() == u.edge().id().index())
+                .unwrap();
+            (
+                matches!(u.edge().shape(), EdgeShape::Collapsed),
+                line.points.len() - 1,
+            )
+        })
+        .collect::<Vec<_>>();
+    let start = rim.iter().position(|(pole, _)| *pole).unwrap();
+    rim.rotate_left(start);
+    let [(true, 1), (false, m), (false, n), (false, other)] = rim.as_slice() else {
+        panic!("{at}: unexpected round rim {rim:?}")
+    };
+    assert_eq!(m, other, "{at}: unmatched rails");
+    let mut strip = mesh
+        .triangles
+        .iter()
+        .zip(&mesh.face_of)
+        .filter_map(|(tri, f)| (f.index() == round.id().index()).then_some(tri));
+    assert_eq!(strip.clone().count(), (2 * m - 1) * n, "{at}: {rim:?}");
+    assert!(
+        strip.by_ref().take(*n).all(|tri| tri.contains(&tip)),
+        "{at}"
+    );
+    assert!(strip.all(|tri| !tri.contains(&tip)), "{at}");
     let mut faces = std::collections::BTreeSet::new();
     let limit = angle.map(fmath::cos);
     for ((tri, &[a, b, c]), face) in mesh.triangles.iter().zip(&mesh.normals).zip(&mesh.face_of) {

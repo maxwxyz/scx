@@ -2588,17 +2588,7 @@ fn grid_face(
         && !grid.is_sampled()
         && s.pole.contains(&true)
         && crate::curved::flat_tip(surface)
-        && face.uses().all(|u| {
-            matches!(
-                u.geom(),
-                scx_brep::UseGeom::Pcurve {
-                    curve: scx_curve::Curve2::Line(_),
-                    ..
-                }
-            )
-        })
-        && let Some(r) = grid.sections(s)
-        && let Some(cuts) = r.align(s, grid.zone)
+        && let Some((r, cuts)) = crate::curved::Sections::on_wire(face, mesh, lines, s, grid.zone)
     {
         if cuts.is_empty() {
             let needed = r.needed();

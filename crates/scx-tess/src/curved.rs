@@ -3759,6 +3759,9 @@ pub(crate) fn refine(
                 pass = None;
             }
             let mut added = Vec::new();
+            // A whole row can ask for the same two rail cuts at each
+            // column. Keep one request per wire segment as we go.
+            let mut shared = std::collections::BTreeSet::new();
             // Whether every failure is a fold to mend by inner bisection.
             let mut only_away = true;
             // Whether a fold's inner side was halved.
@@ -3833,13 +3836,16 @@ pub(crate) fn refine(
                         if let Some(r) = &sections {
                             // A centroid separates aligned stations and leaves the
                             // failing diagonal. Divide the panel at its shared edges.
-                            let before = cuts.len();
-                            cuts.extend(r.cuts(s, ti, zone));
-                            if cuts.len() == before {
+                            let mut needed = r.cuts(s, ti, zone).peekable();
+                            if needed.peek().is_none() {
                                 return Err(defect(TessDefect::Refinement {
                                     face: face_index(id),
                                 }));
                             }
+                            if !s.cut_folds {
+                                failing.push(*t);
+                            }
+                            shared.extend(needed);
                             continue;
                         }
                         if strip {
@@ -3956,6 +3962,7 @@ pub(crate) fn refine(
             }
             // While the edges may be cut, the run is made again on those sides halved, this
             // face meshed as it is till then, as for a fold against the boundary.
+            cuts.extend(shared);
             if !cuts.is_empty() {
                 if !s.cut_folds {
                     return Err(defect(TessDefect::Refinement {
@@ -3967,6 +3974,11 @@ pub(crate) fn refine(
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
                 s.awaiting.push(id);
+                // A section pass with a pending wire cut cannot be reused.
+                // Do not write its triangles or compute their pole normals.
+                if sections.is_some() {
+                    return Ok(());
+                }
                 break 'mesh;
             }
             // Under a cap ([`Capping`]), past its points or rounds no point is added and no side
@@ -7744,8 +7756,6 @@ mod tests {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
             .unwrap()
             .into();
-        let lo = Point2::new(0., 0.);
-        let hi = Point2::new(1., 1.);
         for reverse in [false, true] {
             for cuts in [2, 1024] {
                 let mut rim = vec![
@@ -7780,7 +7790,7 @@ mod tests {
                         s.at[i] = Point3::new(tip, 0., 0.);
                     }
                 }
-                let r = Sections::of(&s, lo, hi).unwrap();
+                let r = Sections::of(&s, [2, 4, 2]).unwrap();
                 assert!(r.align(&s, 1e-5).unwrap().is_empty());
                 let n = s.uv.len();
                 let join = |s: &mut Points, work: &mut Budget, stop: &Stop| {
@@ -7825,9 +7835,66 @@ mod tests {
     }
 
     #[test]
+    fn a_trimmed_end_keeps_its_own_samples_and_must_not_cross_the_last_row() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        for reverse in [false, true] {
+            let mut rim = vec![
+                [0., 0.],
+                [0.5, 0.],
+                [0.95, 0.],
+                [0.875, 0.125],
+                [1., 0.625],
+                [0.95, 1_f64.next_down()],
+                [0.5, 1.],
+                [0., 1.],
+                [0., 0.5],
+            ];
+            if reverse {
+                for p in &mut rim {
+                    p[0] = 1. - p[0];
+                }
+                rim.reverse();
+            }
+            for _ in 0..rim.len() {
+                rim.rotate_left(1);
+                let mut s = gathered(&[rim.clone()]);
+                let tip = if reverse { 1. } else { 0. };
+                for (i, p) in s.uv.iter().enumerate() {
+                    if p.x == tip {
+                        s.pole[i] = true;
+                        s.mesh[i] = Some(20);
+                    }
+                }
+                let sections = |s: &Points| Sections::of(s, [2, 3, 2]);
+                let r = sections(&s).unwrap();
+                assert!(r.align(&s, 1e-5).unwrap().is_empty());
+                let trim = s.uv.iter().position(|p| p.y == 0.125).unwrap();
+                let original = s.uv[trim];
+                s.uv[trim].x = 0.5;
+                assert!(sections(&s).is_none());
+                s.uv[trim] = Point2::new(original.x, 0.75);
+                assert!(sections(&s).is_none());
+                s.uv[trim] = original;
+                assert!(Sections::of(&s, [2, 2, 2]).is_none());
+                let boundary = s.uv.clone();
+                let mut work = Budget::new(9);
+                let tris = r
+                    .join(&mut s, &surface, &mut work, &Stop::new(), &|| {
+                        TessError::Cancelled
+                    })
+                    .unwrap();
+                assert_eq!(tris.len(), 9);
+                assert_eq!(work.used(), 9);
+                assert_eq!(&s.uv[..boundary.len()], boundary);
+                assert!(tris.iter().any(|t| t.contains(&(trim as u32))));
+            }
+        }
+    }
+
+    #[test]
     fn only_a_missing_rail_station_asks_for_a_shared_cut() {
-        let lo = Point2::new(0., 0.);
-        let hi = Point2::new(1., 1.);
         let mut s = gathered(&[vec![
             [0., 0.],
             [0.25, 0.],
@@ -7840,7 +7907,7 @@ mod tests {
         s.pole[0] = true;
         s.pole[6] = true;
         s.mesh[6] = s.mesh[0];
-        let r = Sections::of(&s, lo, hi).unwrap();
+        let r = Sections::of(&s, [2, 1, 3]).unwrap();
         let cuts = r.align(&s, 1e-5).unwrap();
         assert_eq!(
             cuts,
@@ -7850,7 +7917,7 @@ mod tests {
             }]
         );
         s.uv[3] = Point2::new(0.9, 0.9);
-        assert!(Sections::of(&s, lo, hi).is_none());
+        assert!(Sections::of(&s, [2, 1, 3]).is_none());
     }
 
     #[test]
