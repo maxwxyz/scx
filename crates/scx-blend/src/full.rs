@@ -44,10 +44,16 @@
 //! neither may take any of the other's line. The order of the asks does not matter. A face that
 //! one ask replaces can be in no other ([`FullError::AskedTwice`]).
 //!
+//! **Split walls.** For one ask on a straight strip with a single flat middle,
+//! square walls on either side may each be split into faces of the same plane.
+//! [`crate::full_trace::trace`] checks the joins and follows the three contacts.
+//! The width determines the radius. Each wall piece must pass the same reach
+//! check as an unsplit wall. The trace alone never authorizes a cut.
+//!
 //! **Not built yet**, each refused by its own name: walls that run together along the round
 //! ([`FullError::Wedge`], a cone), the walls of a ring ([`FullError::Ring`], a torus), any
 //! other curved face ([`FullError::NotFlat`]) and several faces to a side
-//! ([`FullError::SeveralFaces`]).
+//! outside that case ([`FullError::SeveralFaces`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -71,6 +77,7 @@ use crate::insert::NoItems;
 use crate::{BlendAsk, Blended, MadeBlend, Size, blend, radius_supported};
 
 mod error;
+mod split;
 
 pub use error::FullError;
 
@@ -200,7 +207,8 @@ impl MadeFull {
 ///   middle does not lie between, a step, a middle too narrow to round, a wall too short for
 ///   the ball;
 /// - unsupported: walls that run together along the round, the walls of a ring, another face
-///   that is not flat, several faces to a side;
+///   that is not flat, several faces outside the split-wall case above;
+/// - a failed trace of a split wall ([`FullError::Trace`]);
 /// - what [`blend`] answers for the two edge rounds ([`FullError::Blend`]);
 /// - a spent budget, a stop, or a defect.
 pub fn blend_full(
@@ -211,10 +219,16 @@ pub fn blend_full(
     if body.resolution() != cx.doc.resolution() {
         return Err(FullError::OtherDocument);
     }
-    cx.own_budget(|budget, cx| {
-        let named = named(body, asks, budget, cx.stop)?;
-        rounded(body, &named, budget, cx)
-    })
+    cx.own_budget(
+        |budget, cx| match (asks, named(body, asks, budget, cx.stop)) {
+            (_, Ok(faces)) => rounded(body, &faces, budget, cx),
+            ([ask], Err(e @ FullError::SeveralFaces { .. })) => {
+                let round = split::read(body, ask, e, budget, cx.stop)?;
+                build(body, &[round], budget, cx)
+            }
+            (_, Err(e)) => Err(e),
+        },
+    )
 }
 
 /// The faces of one ask.
@@ -329,6 +343,16 @@ fn rounded(
         rounds.push(Full::read(body, *faces, budget, cx.stop)?);
     }
     shared_walls(body, &rounds, budget, cx.stop)?;
+    build(body, &rounds, budget, cx)
+}
+
+/// Build the edge rounds once, after all wall checks.
+fn build(
+    body: &Brep,
+    rounds: &[Full],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<BlendedFull, FullError> {
     let read = budget.used();
     cx.scratch.note_charged(read);
     let edges: Vec<BlendAsk> = rounds.iter().map(Full::ask).collect();
@@ -347,12 +371,15 @@ fn rounded(
         let round = rounds.get(m.ask).ok_or(FullError::NotPlaced)?;
         // always an edge asked: the arc a convex round takes along the end of a concave one
         // (row `BL32`) needs two asks that share a middle face, which [`named`] refuses
-        let (side, wall) = round
+        let side = round
             .edges
             .iter()
-            .zip(round.faces.sides)
-            .enumerate()
-            .find_map(|(k, (edges, wall))| edges.contains(&m.edge).then_some((k, wall)))
+            .position(|edges| edges.contains(&m.edge))
+            .ok_or(FullError::NotPlaced)?;
+        // A split side has several original faces. Name the one at this edge.
+        let wall = body
+            .edge(m.edge)
+            .and_then(|e| across(&e, round.faces.middle))
             .ok_or(FullError::NotPlaced)?;
         by_side.push((
             side,
