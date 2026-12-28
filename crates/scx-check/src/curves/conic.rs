@@ -382,6 +382,39 @@ mod tests {
     }
 
     #[test]
+    fn a_simple_knot_before_the_tip_preserves_the_limit() {
+        // Insert u = 1/4 in arc(16, 24) by homogeneous interpolation.
+        // The first span clears the limit. The second contains the tip.
+        let split = NurbsCurve::from_homogeneous(
+            KnotVector::new(2, vec![16., 16., 16., 18., 24., 24., 24.]).unwrap(),
+            vec![
+                [15., -2., 0.],
+                [15.75, -1.25, 0.],
+                [16.5, 1.75, 0.],
+                [12., 4., 0.],
+            ],
+            vec![17., 16.25, 15.5, 20.],
+        )
+        .unwrap();
+        let z = 1.0_f64 / 16.0;
+        let read = |lo, hi, zone| {
+            spatial(
+                &split,
+                Extent1d::new(lo, hi).unwrap(),
+                zone,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(read(16., 24., z), Radius::Clear);
+        assert!(matches!(read(16.,24.,z.next_up()),Radius::Below{at,..} if at > 18. && at < 20.));
+        assert_eq!(read(16., 18., z.next_up()), Radius::Clear);
+        assert_eq!(read(20., 24., z.next_up()), Radius::Clear);
+    }
+
+    #[test]
     fn ellipse_axes_and_tips_across_the_seam() {
         let z = 1.0_f64 / 16.0;
         for (a, b, t) in [
