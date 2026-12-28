@@ -124,6 +124,7 @@ pub use note::{Line, Note, NoteOn};
 pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record, Unspecified};
 pub use per_unit::PerUnit;
+pub(crate) use per_unit::UnitSize;
 pub(crate) use placements::placed_ends;
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
@@ -232,6 +233,10 @@ pub enum Skip {
     RangeKind,
     /// A tolerance with no length magnitude.
     NoMagnitude,
+    /// The area type and its sizes do not agree, or a size is missing or invalid.
+    UnitArea,
+    /// A spherical unit area has no usable oriented zone on this tolerance (WR5).
+    SphericalZone,
     /// A datum reference this reader does not read: one not on a `DATUM`, a nested common
     /// datum, a common datum with no elements, or with one and modifiers of the list's own, or a
     /// datum of another part where the tolerance's own has one of the same letters, which they
@@ -1604,8 +1609,16 @@ impl<'a> Reader<'a> {
         let systems = losses::members(Self::systems(e));
         let (datums, mut ids) = self.read_systems(systems, shape, room)?;
         ids.entity = id;
+        // An unreadable area must not turn a local requirement into a whole-feature one.
+        let per_unit = self.per_unit(e);
+        if per_unit.is_none() && e.has("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT") {
+            return Err(Skip::UnitArea);
+        }
         let zone = self.held_zone(id);
         let zone_with_datum = zone.and_then(|z| self.zone_with_datum(z, shape, room, &mut ids));
+        if per_unit.is_some_and(|u| !u.fits_zone(zone_with_datum.as_ref())) {
+            return Err(Skip::SphericalZone);
+        }
         let mut tolerance = Tolerance {
             kind,
             name,
@@ -1617,7 +1630,7 @@ impl<'a> Reader<'a> {
             runout: Vec::new(),
             affected_planes: Vec::new(),
             modifiers: held::held_modifiers(e),
-            per_unit: self.per_unit(e),
+            per_unit,
             unequal_mm: self.unequal(e),
             upper_limit_mm: self.upper_limit(e),
             datums,
