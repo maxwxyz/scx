@@ -169,7 +169,7 @@ impl Reader<'_> {
                     entity: link,
                     why,
                     lost: Vec::new(),
-                })
+                });
             };
             let kind = match (rep.has(TEXTURE), rep.has(HARDNESS)) {
                 (true, false) => Kind::Texture(Texture::default()),
@@ -486,7 +486,7 @@ impl Requirement {
             }
         }
         // The SRF symbol carries no unit. Only use the ISO convention when stated.
-        let standard = self.standard.as_deref().map(str::trim).unwrap_or("");
+        let standard = self.standard.as_deref().map_or("", str::trim);
         let iso = ["ISO 21920-1", "ISO 1302"]
             .iter()
             .any(|s| standard.eq_ignore_ascii_case(s));
