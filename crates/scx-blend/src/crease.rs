@@ -365,6 +365,9 @@ struct Round {
     feet: [Vec3; 2],
     /// The circle's centre and radius from the edge, for a circular round.
     circle: Option<(Vec3, f64)>,
+    /// For an equal-distance chamfer, the inset on either support. The two feet can
+    /// round to slightly different lengths at different starts of the same circle.
+    equal_chamfer: Option<f64>,
     /// The ends: the edge's start and end vertices.
     ends: [VertexId; 2],
     /// The edge's faces, in the order of `feet`.
@@ -2531,7 +2534,7 @@ fn off_its_plane(
 }
 
 /// Whether `rounds` are the two whole rims of a disc and of a hole off its centre in the plane
-/// `face`, of one radius, that cross at the thin end and leave flat between them at the wide end
+/// `face`, crossing at the thin end and leaving flat between them at the wide end
 /// (#649, row `PF9841`). A closed rail that starts off the flat there comes back to it, and the two
 /// regions are the ones taken away where the first stations lie on the flat and the trace records
 /// two leaves: neither has end cuts to be parted at in [`all_apart`].
@@ -2539,17 +2542,25 @@ fn off_its_plane(
 /// On the line of centres the widths are `R - H - d` and `R - H + d`. Both walls are cylinders square
 /// to the face; [`walls_past`] says that they reach down past the rounds.
 fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
-    let [a, b] = rounds else { return false };
+    let [first, second] = rounds else {
+        return false;
+    };
     let Some(flat) = body.face(face) else {
         return false;
     };
     let Surface::Plane(plane) = flat.surface() else {
         return false;
     };
+    // On square walls two equal chamfers have the same insets as rounds of
+    // that radius. The sections remain chords: the two cones meet in a ridge.
+    // Keep mixed sections and unequal chamfers out of this test.
+    if first.equal_chamfer != second.equal_chamfer {
+        return false;
+    }
     let normal = *plane.frame().z();
     let rim = |r: &Round| {
         let t = r.turned.filter(|t| t.whole)?;
-        let (_, size) = r.circle?;
+        let size = r.circle.map(|(_, radius)| radius).or(r.equal_chamfer)?;
         let k = r.faces.iter().position(|&f| f == face)?;
         let wall = body.face(*r.faces.get(1 - k)?)?;
         let Surface::Cylinder(c) = wall.surface() else {
@@ -2562,7 +2573,7 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
         let radial = between(r.start, t.centre).dot(held(foot));
         Some((t, size, radial))
     };
-    let (Some((a, r, da)), Some((b, s, db))) = (rim(a), rim(b)) else {
+    let (Some((a, r, da)), Some((b, s, db))) = (rim(first), rim(second)) else {
         return false;
     };
     let (outer, hole) = if da.hi < 0. && db.lo > 0. {
@@ -2606,7 +2617,7 @@ fn walls_past(
     };
     let top = plane.frame();
     for r in rounds {
-        let (Some(k), Some((_, size))) = (r.faces.iter().position(|&f| f == face), r.circle) else {
+        let Some(k) = r.faces.iter().position(|&f| f == face) else {
             return Ok(false);
         };
         let (Some(wall), Some(foot)) = (
@@ -2614,6 +2625,11 @@ fn walls_past(
             r.feet.get(1 - k),
         ) else {
             return Ok(false);
+        };
+        // A chord has no ball. Bound the depth by the actual setback on this wall.
+        let size = match r.circle {
+            Some((_, radius)) => radius,
+            None => held(*foot).norm_squared().sqrt().hi,
         };
         let below = foot.dot(Vec3::from(top.z())) < 0.0;
         for e in wall.uses().map(scx_brep::Use::edge) {
@@ -5300,6 +5316,10 @@ fn section(
         dir,
         feet,
         circle,
+        equal_chamfer: match (&ask.size, ask.section) {
+            (Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) => Some(d.mm()),
+            _ => None,
+        },
         ends: [e.start().id(), e.end().id()],
         faces: reading.faces,
         blend,
@@ -13293,6 +13313,66 @@ mod tests {
             assert_eq!(walk(&mut free, &set), Err(InsertError::Stopped), "{size}");
             assert_eq!(free.used(), 0);
         }
+
+        // The chord must clear the same floor. With the rail starting off the
+        // flat, contact alone and mixed sections must not qualify as a return.
+        let [outer, inner] = rims;
+        let chamfer = |edge, size| BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(crate::Chamfer::Equal(mm(size))),
+            section: Section::Chord,
+        };
+        let pair = |asks: [BlendAsk; 2]| {
+            rims.into_iter()
+                .zip(asks)
+                .enumerate()
+                .map(|(i, (e, ask))| {
+                    let mut r = section(
+                        &body,
+                        i,
+                        i,
+                        &ask,
+                        e,
+                        true,
+                        &Nets::default(),
+                        &mut Flats::default(),
+                        &mut Budget::unlimited(),
+                        &cx,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    r.off = r.faces.map(|f| f == top);
+                    r
+                })
+                .collect::<Vec<_>>()
+        };
+        let returns = |asks| returning_rims(&body, &pair(asks), top, 1e-5);
+        assert!(returns(rims.map(|edge| chamfer(edge, 0.5))));
+        assert!(!returns(rims.map(|edge| chamfer(edge, 0.1))));
+        assert!(!returns([chamfer(outer, 0.5), chamfer(inner, 0.3)]));
+        let round = BlendAsk {
+            edges: vec![outer],
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        };
+        assert!(!returns([round, chamfer(inner, 0.5)]));
+        for (size, clears) in [(0.5, true), (3.0, false)] {
+            let cuts = pair(rims.map(|edge| chamfer(edge, size)));
+            let walk = |budget: &mut Budget, stop: &Stop| {
+                walls_past(&body, &cuts, top, 1e-5, budget, stop)
+            };
+            assert_eq!(walk(&mut Budget::unlimited(), &stop), Ok(clears));
+            assert!(matches!(
+                walk(&mut Budget::new(0), &stop),
+                Err(InsertError::Exhausted(_))
+            ));
+            let set = Stop::new();
+            set.set();
+            assert_eq!(
+                walk(&mut Budget::unlimited(), &set),
+                Err(InsertError::Stopped)
+            );
+        }
     }
 
     /// The side of a cylinder of radius 5 and height 2 is what a net end's cylinder made at the end
@@ -13489,6 +13569,7 @@ mod tests {
             dir: Vec3::new(1.0, 0.0, 0.0),
             feet: [Vec3::new(0.0, side, 0.0), Vec3::new(0.0, 0.0, -1.0)],
             circle: None,
+            equal_chamfer: None,
             ends: [edge.start().id(), edge.end().id()],
             faces: [face.id(); 2],
             blend: None,
@@ -14237,6 +14318,7 @@ mod tests {
             dir: Vec3::new(1.0, 0.0, 0.0),
             feet,
             circle: None,
+            equal_chamfer: None,
             ends: [edge.start().id(), edge.end().id()],
             faces: [faces[0], faces[1]],
             blend: None,
