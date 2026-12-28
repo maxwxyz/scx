@@ -162,70 +162,6 @@ fn a_pocket_floor_rounded_round_its_rounded_corner_is_the_torus() {
     }
 }
 
-/// On a failed full check show where the first corner reaches along
-/// its neighbours' axes. A trim can reach past the net's own box.
-fn corner_extents(body: &Brep) -> String {
-    use std::fmt::Write;
-
-    let mut out = String::new();
-    for face in body.faces() {
-        let id = face.id();
-        let kind = match face.surface() {
-            Surface::Cylinder(_) => "cylinder",
-            Surface::Procedural(_) => "procedural",
-            Surface::Nurbs(_) => "net",
-            Surface::Plane(_) => continue,
-            _ => "other",
-        };
-        write!(out, "{id:?} {kind} ").unwrap();
-    }
-    let Some(f) = body.faces().find(|f| f.surface().exact_net().is_some()) else {
-        return out;
-    };
-    let s = f.surface().exact();
-    let n = s.exact_net().unwrap();
-    let d = n.domain();
-    let whole = f.uv_whole();
-    let partials = |surface: &Surface, bx| {
-        [Vec3::X, Vec3::Y, Vec3::Z].map(|v| surface.along(v, bx).map(|p| [p.du.mag(), p.dv.mag()]))
-    };
-    write!(
-        out,
-        "\n{:?} domain {d:?}, trim {whole:?}, speeds {:?}, rim {:?}",
-        f.id(),
-        whole.map(|bx| partials(&s, bx)),
-        f.rim_accuracy()
-    )
-    .unwrap();
-    for u in f.uses() {
-        for fin in u.edge().fins().filter(|x| x.face != f.id()) {
-            let wall = body.face(fin.face).unwrap();
-            let Surface::Cylinder(c) = wall.surface() else {
-                continue;
-            };
-            let z = c.frame().z().as_vec() * c.sense().sign();
-            let origin = c.frame().origin().to_vec().dot(z);
-            let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-            let hulls = n.visit_hulls_over(&d, |h| {
-                let p = h.range_along(z);
-                range = [range[0].min(p.lo - origin), range[1].max(p.hi - origin)];
-                Some(())
-            });
-            let bx = wall.uv_enclosure();
-            writeln!(
-                out,
-                "\n{:?} cylinder {bx:?}, speeds {:?}, rim {:?}, projected net {:?}",
-                wall.id(),
-                bx.map(|b| partials(wall.surface(), b)),
-                wall.rim_accuracy(),
-                hulls.map(|()| range)
-            )
-            .unwrap();
-        }
-    }
-    out
-}
-
 /// #798. Keep the difference in mm as the block grows. Pick all four arcs and all
 /// four lines in one ask, using the same sampled operations as the report.
 fn pocket_floor(k: f64, eps: f64, pose: Map) {
@@ -292,12 +228,7 @@ fn pocket_floor(k: f64, eps: f64, pose: Map) {
     }
     let out = result.expect(&case).done.body;
     assert_eq!(out.faces().count(), 23, "{case}");
-    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
-    assert!(
-        report.is_clean() && report.class == Class::Solid,
-        "{case}: {report:?}\n{}",
-        corner_extents(&out)
-    );
+    crate::sc::sound(&case, &out);
     // At the lower right corner measure the input spine and both contacts, from
     // the middle in each direction. The floor contact can move less than two
     // zones on each half even though its whole chord is resolvable.
