@@ -41,7 +41,7 @@ pub(super) fn scan(
 /// the usual wide rim strips, leaving a side near a seam whole.
 /// The blend is kept whole, including any continuation of its net.
 /// A common point outside the strips must project into both intervals
-/// after widening by the continuation error. A strict gap rules it out.
+/// after widening by the travel past the net. A strict gap rules it out.
 /// Only used at a shared edge, where there is no shell contact to test.
 pub(super) fn past_end(
     [(a, wa), (b, wb)]: [(Face<'_>, f64); 2],
@@ -60,8 +60,10 @@ pub(super) fn past_end(
     let axes = super::band::axis_speeds(s, uv)?;
     let cut = super::inner(wall, s, uv, Some(&axes), 0., wide, (wide, &[], &[]))?;
     let whole = patch.uv_whole()?;
-    let (net, off) = if whole.is_contained_by(&net.domain(), 0.) {
-        (Arc::clone(net), 0.)
+    let on = whole.intersect(net.domain())?;
+    let surface = Surface::Nurbs(Arc::clone(net));
+    let off = if whole == on {
+        0.
     } else {
         if [ParamAxis::U, ParamAxis::V]
             .iter()
@@ -71,12 +73,22 @@ pub(super) fn past_end(
         }
         stop.check().ok()?;
         budget.charge(1).ok()?;
-        let (longer, off) = net.extended_within(whole).ok()?;
-        (Arc::new(longer), off?)
+        // A trim can pass an open end by a rounding. Follow the end
+        // polynomial back to the domain, one coordinate at a time.
+        // Bound its speed over the continuation too. Extending the
+        // homogeneous net first multiplies its rounding by the reach
+        // of the placed points when it is converted back to mm.
+        let [du, dv] = super::band::speeds(&surface, whole)?;
+        let past = |x: Extent1d, y: Extent1d| {
+            (Ivl::from(y.min()) - Ivl::from(x.min())).hull(Ivl::from(x.max()) - Ivl::from(y.max()))
+        };
+        let u = past(whole.x_interval(), on.x_interval());
+        let v = past(whole.y_interval(), on.y_interval());
+        (u * Ivl::from(du) + v * Ivl::from(dv)).hi
     };
     super::apart_along_axis(
-        [s, &Surface::Nurbs(net)],
-        [cut, whole],
+        [s, &surface],
+        [cut, on],
         off,
         &mut BTreeMap::new(),
         budget,
