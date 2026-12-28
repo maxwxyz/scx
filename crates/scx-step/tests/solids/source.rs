@@ -8,6 +8,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
+use scx_p21::part42::geom::SolidOperator;
 
 use super::*;
 
@@ -143,6 +144,39 @@ fn inches_and_degrees() {
     near(volume(turned), turns, turns, "turned");
 }
 
+/// A swept disc has its radii in millimetres, and what it is swept along by its entity: from where to
+/// where is as the file has it, here in degrees on a circle.
+#[test]
+fn a_swept_disc() {
+    let records = format!(
+        "{}#40=SWEPT_DISK_SOLID('',#42,2.,1.,30.,120.);
+#42=CIRCLE('',#30,10.);",
+        PLAIN.records()
+    );
+    let got = read(&in_degrees(&part(Unit::Inch, "#40", &records)));
+    assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
+    for b in &got.built {
+        let source = b.source_solid.as_deref().unwrap();
+        assert_eq!(source.entity, 40);
+        let Solid::SweptDisk {
+            directrix,
+            radius,
+            inner_radius: Some(inner),
+            span,
+        } = source.solid
+        else {
+            panic!("{source:?}");
+        };
+        assert_eq!((directrix, span), (42, [30.0, 120.0]));
+        near(radius, 50.8, 50.8, "radius");
+        near(inner, 25.4, 25.4, "inner radius");
+        // Pappus, on what is kept.
+        let ring = PI * (radius * radius - inner * inner);
+        let volume = ring * 254.0 * FRAC_PI_2;
+        near(measure(&b.body).volume, volume, volume, "volume");
+    }
+}
+
 /// A primitive listed by itself and in two trees is what three bodies were made from: each says so
 /// with the primitive's number, and keeps its own.
 #[test]
@@ -216,6 +250,65 @@ fn a_mirrored_and_scaled_copy() {
             for (got, want) in [at.x, at.y, at.z].into_iter().zip(want) {
                 near(got, want, 100.0 * mm, "corner");
             }
+        }
+    }
+}
+
+/// Of a tree with operations the last one is kept, with its operands by number; of a copy the copy,
+/// with its move, and what it copies by number, also where that is a copy itself.
+#[test]
+fn operations_and_copies() {
+    let records = format!(
+        "{}#40=CSG_SOLID('a',#41);
+#41=BOOLEAN_RESULT('',.DIFFERENCE.,#42,#43);
+#42=BOOLEAN_RESULT('',.UNION.,#44,#45);
+#43=SPHERE('',1.,#32);
+#44=BLOCK('',#30,10.,20.,30.);
+#45=BLOCK('',#30,20.,10.,30.);
+#46=SOLID_REPLICA('b',#40,#47);
+#47=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#48,1.,$);
+#48=CARTESIAN_POINT('',(1.,2.,3.));
+#49=SOLID_REPLICA('c',#46,#47);
+",
+        PLAIN.records()
+    );
+    for unit in [Unit::Mm, Unit::Inch] {
+        let got = read(&part(unit, "#40,#46,#49", &records));
+        assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+        assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
+        let of = |id: u64| {
+            let b = got.built.iter().find(|b| b.entity == id);
+            b.unwrap().source_solid.as_deref().copied()
+        };
+        let cut = of(40).unwrap();
+        assert_eq!(cut.entity, 41);
+        let Solid::Boolean {
+            operator,
+            first,
+            second,
+        } = cut.solid
+        else {
+            panic!("{cut:?}");
+        };
+        assert_eq!(
+            (operator, first, second),
+            (SolidOperator::Difference, 42, 43)
+        );
+        for (id, of_solid) in [(46, 40), (49, 46)] {
+            let copy = of(id).unwrap();
+            assert_eq!(copy.entity, id);
+            let Solid::Replica {
+                parent,
+                transformation,
+            } = copy.solid
+            else {
+                panic!("{copy:?}");
+            };
+            assert_eq!(parent, of_solid);
+            assert_eq!(
+                transformation.origin,
+                [1.0, 2.0, 3.0].map(|c| c * unit.mm())
+            );
         }
     }
 }

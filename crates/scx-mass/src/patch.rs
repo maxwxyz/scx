@@ -29,17 +29,6 @@ pub(crate) enum PatchFail {
     Table,
 }
 
-/// The NURBS surface whose knots cut `s` into smooth patches and whose series stand for it:
-/// a NURBS surface itself, a procedural surface's net (within its
-/// [`bound`](scx_surface::Procedural::bound) of the definition).
-pub(crate) fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
-}
-
 /// The period a closed net's copies repeat by along `axis`, as the surface's domain states
 /// it: a NURBS surface's own; a procedural surface's where its net spans exactly one period
 /// there (its uv is the definition's, so the net's knots run from the domain's base a whole
@@ -82,7 +71,7 @@ pub(crate) fn eval<const L: usize>(
         // gap to the definition is added by the caller, [`crate::enclose`]'s allowance, not
         // read here), each read on its own copy of a period (PF826, PF1163).
         Surface::Nurbs(_) | Surface::Procedural(_) => {
-            let n = net_of(s).ok_or(PatchFail::Kind)?;
+            let n = s.net().ok_or(PatchFail::Kind)?;
             let (u, nu) = own_copy(copies(s, ParamAxis::U), n.knots(ParamAxis::U), u, near.x);
             let (v, nv) = own_copy(copies(s, ParamAxis::V), n.knots(ParamAxis::V), v, near.y);
             return nurbs(n, &u, &v, Point2::new(nu, nv));
@@ -387,6 +376,12 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
     knots.get(i).is_some_and(|&k| k < hi)
 }
 
+/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
+/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+pub(crate) fn short_of(m: f64, lo: f64, hi: f64) -> f64 {
+    if m < hi { m } else { lo }
+}
+
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
 /// span (no knot strictly inside it), in the span's power form about the box's middle, as
 /// [`nurbs`]: `None` for a point, a box across a knot, or one not finite. A rational curve is
@@ -417,7 +412,7 @@ fn centred_in<const D: usize, const L: usize>(
     if knot_inside(knots, lo, hi) {
         return None;
     }
-    let m = 0.5 * lo + 0.5 * hi;
+    let m = short_of(0.5 * lo + 0.5 * hi, lo, hi);
     let p = kv.degree();
     let span = kv.span(m, Approach::Above).ok()?;
     let nb = basis(knots, p, span, m).ok()?;

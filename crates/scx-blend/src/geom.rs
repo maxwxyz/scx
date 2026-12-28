@@ -383,6 +383,9 @@ const CHECKS: usize = 9;
 /// The share of each side an extent is widened by before a closed-form cut.
 const PAD: f64 = 0.25;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod deferred_tests;
 mod groups;
 pub(crate) use groups::EndSlots;
 mod other_way;
@@ -2888,7 +2891,9 @@ fn past_the_end(
 }
 
 /// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports, or on
-/// to the run's own end (row `PF1002`).
+/// to the run's own end (row `PF1002`). A piece the plan traced is judged there; one traced here
+/// is judged here, once, before any face is made of it ([`crate::trace::piece_folds`], row
+/// `PF10674`).
 fn roll_on_run(
     body: &Brep,
     runs: &[Run],
@@ -2924,13 +2929,17 @@ fn roll_on_run(
             crate::trace::roll_on_to_end(body, run, s.at, s.boundary, tol, s.scale, budget, stop)
         }
     };
-    piece.map_err(typed)?.ok_or_else(|| {
+    let piece = piece.map_err(typed)?.ok_or_else(|| {
         typed(crate::TraceError::RollOn {
             edge: run.lead(),
             boundary: s.boundary,
             face: s.at.onto,
         })
-    })
+    })?;
+    match crate::trace::piece_folds(&piece, tol, budget, stop).map_err(typed)? {
+        Some(cause) => Err(typed(cause)),
+        None => Ok(piece),
+    }
 }
 
 /// Row `PF8629`: a rail round a circular edge whose two ends are one point a turn apart (the
@@ -3127,6 +3136,8 @@ struct Crossed {
     tips: [Point3; 2],
     /// How far past an end an away edge's crossing may lie: the round's width.
     slack: f64,
+    /// Which side of the corner the edge's line meets the round on.
+    side: MeetsAt,
 }
 
 /// The least sine between a rail and an end face's surface that tells which way the rail
@@ -3140,6 +3151,22 @@ struct Crossed {
 /// [`GeomError::RibNeedsGeneral`]). A cut that comes back over a rail is never built
 /// ([`Ctx::clear_of_rails`]), however flat the rail.
 const STEEP: f64 = 1e-3;
+
+/// How much farther than [`MeetsAt::Before`]'s distance the crossing is looked for. Room for the
+/// search alone: it proves nothing, and what the search finds is judged as any crossing is.
+const BEFORE_SPARE: f64 = 1.125;
+
+/// The side of the corner the shared edge of the end faces, carried on straight from there, meets
+/// the round on, told from the rails' ends alone ([`Ctx::meets_at`], row `PF10625`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MeetsAt {
+    /// The blend's side, a straight edge's line no farther off than this.
+    Before(f64),
+    /// The edge's own side.
+    Past,
+    /// It runs along the blend, or is not at its corner.
+    Untold,
+}
 
 /// Where the edge two end faces share meets a round ([`Ctx::met`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3264,10 +3291,11 @@ impl Crossed {
 
     /// Whether crossing `hit` (`None`: none in reach) of this edge, at the round's end
     /// vertex, lies past its end `far` (0 its start) by more than `reach`: the cuts meet beyond
-    /// that vertex (row `PF1003`).
+    /// that vertex (row `PF1003`). No crossing found is one past it only where the edge's
+    /// line is known to meet the round on the edge's side of the corner (row `PF10625`).
     fn passed(&self, hit: Option<(f64, Point3)>, far: usize, reach: f64) -> bool {
         let Some((t, p)) = hit else {
-            return true;
+            return self.side == MeetsAt::Past;
         };
         let beyond = if far == 0 {
             t < self.interval.min()
@@ -9774,10 +9802,26 @@ impl Ctx<'_> {
                     })?;
             // and along the spine toward the end, as far as the end chain's edges reach past
             // the rails' ends (row `PF2359`)
-            if let Some(u) = Self::toward_chain(surface, rails, end, &along) {
+            if let Some(u) = self.toward_chain(surface, &re, rails, end, &along) {
                 let x = grown.x_interval();
                 let x = Extent1d::new(x.min().min(u), x.max().max(u)).ok_or(general)?;
                 grown = grown.with_x_interval(x);
+            }
+            // a blend round an arc turns about its tube, and a box more than once round it names
+            // each point twice: one turn at most, the same each side of the rails (row `PF9234`)
+            if self.run.stops()
+                && let Some(period) = surface.domain().v.period()
+                && grown.size().y > period
+            {
+                let from = re.mid().y - 0.5 * period;
+                let to = from + period;
+                let to = if to - from > period {
+                    to.next_down()
+                } else {
+                    to
+                };
+                let turn = Extent1d::new(from, to).ok_or(general)?;
+                grown = grown.with_y_interval(turn);
             }
             let ext = scx_surface::extend(surface, grown);
             continued = ext
@@ -9795,7 +9839,7 @@ impl Ctx<'_> {
             }
         }
         // the cuts meet past the far vertex of a shared edge at the round's end vertex, or
-        // nowhere in reach of it (row `PF1003`): the edge lies inside the round, and the cut
+        // on its side and out of reach (row `PF1003`): the edge lies inside the round, and the cut
         // crosses the faces round that vertex in its place, as the pin's insertion cuts the
         // round by every face it crosses. Their edges are away from the corner, so this is
         // asked once. Where those cuts are not made either, the end is answered as before
@@ -10155,26 +10199,33 @@ impl Ctx<'_> {
     }
 
     /// The `u` to which [`Ctx::round_cuts`]'s grown search runs on along the spine past the
-    /// rails' end `end`, toward the end chain `along` (row `PF2359`), for a plane round (a
-    /// chamfer between planes; its chart is affine and its `u` runs along the spine, its
-    /// rails the lines `v = const`). The search box ends a pad past the rails' ends, so where
-    /// the chain's shared edges lie farther along the spine, their crossing with the plane is
+    /// rails' end `end`, toward the end chain `along` (row `PF2359`), for a round whose `u` runs
+    /// along the spine: a plane (a chamfer between planes, its rails the lines `v = const`), and
+    /// a cylinder, a cone or a torus turned about its axis (a blend round an arc, row `PF9234`).
+    /// The search box ends a pad past the rails' ends, a share of their own length, so where
+    /// the chain's shared edges lie farther along the spine, their crossing with the round is
     /// outside the box however wide it grows across: the octahedron's upper chamfer
     /// `x + z = 8` ends on the equator chamfers `x ± y = 8` and crosses their ridge at
-    /// `(8, 0, 0)`, `2 sqrt 2` past its rails' ends along the spine. The reach is the chain's
+    /// `(8, 0, 0)`, `2 sqrt 2` past its rails' ends along the spine; and a blend round a cove's
+    /// last 0.2 rad crosses a slope's edge 0.08 past them, which it reached only while its other
+    /// end ran on and made the rails longer. The reach is the chain's
     /// own: the `u` of the corners of the edges' boxes (each edge over its own interval), the
-    /// farthest toward the end. `None` where none lies past the rails' ends, and for a round
+    /// farthest toward the end, on a turned round within half a turn of the rails' end. `None`
+    /// where none lies past the rails' ends, and for a round
     /// of another kind: a net is run on past such an end before it is built ([`ready`]'s
     /// `ahead`, the pin's trace past the end), so its own domain holds the crossing.
     fn toward_chain(
+        &self,
         surface: &Surface,
+        re: &Extent2d,
         rails: &[FaceRail; 2],
         end: usize,
         along: &[Crossed],
     ) -> Option<f64> {
-        let Surface::Plane(pl) = surface else {
+        // by the rule before D166 a plane alone
+        if !(self.run.stops() || matches!(surface, Surface::Plane(_))) {
             return None;
-        };
+        }
         let at = |r: &FaceRail, k: usize| {
             let o = r.over();
             if k == 0 { o.min() } else { o.max() }
@@ -10187,20 +10238,40 @@ impl Ctx<'_> {
             return None;
         }
         let high = e0 + e1 > o0 + o1;
-        let (o, x) = (pl.frame().origin(), *pl.frame().x());
+        // a point's `u`: along a plane a length, round an arc its foot's, on the turn nearest the
+        // rails' end (the chart is no even share of the turn)
+        let round = |foot: scx_num::invert::Inversion<Point2>| {
+            let at = foot.into_foot().at;
+            nearest_turn(surface, at, Point2::new(0.5 * (e0 + e1), at.y)).x
+        };
+        let u_of = |p: Point3| match surface {
+            Surface::Plane(pl) => Some((p - pl.frame().origin()).dot(*pl.frame().x())),
+            Surface::Cylinder(c) => Some(round(c.invert(p, None))),
+            Surface::Cone(c) => Some(round(c.invert(p, None))),
+            Surface::Torus(t) => Some(round(t.invert(p, None))),
+            _ => None,
+        };
         let mut far: Option<f64> = None;
         for a in along {
             let b = a.curve.enclose_over(a.interval.min(), a.interval.max());
             for cx in [b.x.lo, b.x.hi] {
                 for cy in [b.y.lo, b.y.hi] {
                     for cz in [b.z.lo, b.z.hi] {
-                        let u = (Point3::new(cx, cy, cz) - o).dot(x);
+                        let u = u_of(Point3::new(cx, cy, cz))?;
                         far = Some(far.map_or(u, |m| if high { m.max(u) } else { m.min(u) }));
                     }
                 }
             }
         }
+        // on a turned round past it as the box goes past the rails' ends: a crossing may lie at that
+        // corner itself, and its `u` is read off an inverse, not a product
+        let past = match (surface, re.x_interval()) {
+            (Surface::Plane(_), _) => 0.0,
+            (_, x) if high => (x.max() - e0.max(e1)).max(0.0),
+            (_, x) => (e0.min(e1) - x.min()).max(0.0),
+        };
         far.filter(|&u| if high { u > e0.max(e1) } else { u < e0.min(e1) })
+            .map(|u| if high { u + past } else { u - past })
     }
 
     /// Crossing `p` of the end faces' shared edge `a` (between `faces`) with the round
@@ -10488,8 +10559,28 @@ impl Ctx<'_> {
             ends.is_some_and(|y| y.contains(&v))
                 && matches!(crate::chain::runs_on(self.body, e, x, v), Ok(true))
         };
-        let back = if smooth(s) { 0.0 } else { reach };
-        let on = if smooth(t) { 0.0 } else { reach };
+        let mut back = if smooth(s) { 0.0 } else { reach };
+        let mut on = if smooth(t) { 0.0 } else { reach };
+        // a wide blend's end meets a short `x`'s line farther before the corner than `x` is long
+        let mut side = MeetsAt::Untold;
+        for (v, end, past) in [(s, interval.min(), &mut back), (t, interval.max(), &mut on)] {
+            if !ends.is_some_and(|y| y.contains(&v)) {
+                continue;
+            }
+            side = if smooth(v) {
+                MeetsAt::Past
+            } else {
+                self.meets_at(x, v, q)
+            };
+            if let MeetsAt::Before(d) = side
+                && matches!(curve, Curve::Line(_) | Curve::Nurbs(_))
+            {
+                let speed = curve.jet::<1>(end, Approach::Above).d[0].length();
+                if speed > 0.0 {
+                    *past = past.max(BEFORE_SPARE * d / speed);
+                }
+            }
+        }
         let mut wide =
             Extent1d::new(interval.min() - back, interval.max() + on).unwrap_or(interval);
         // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
@@ -10520,7 +10611,31 @@ impl Ctx<'_> {
             away,
             tips,
             slack: (q[1] - q[0]).length(),
+            side,
         })
+    }
+
+    /// Which side of the corner `v` the line of the end faces' shared edge `x` meets the flat on
+    /// that holds both rails' ends `q` and runs along the blended edge (row `PF10625`).
+    ///
+    /// A chamfer of one section is that flat, and a round's arc lies between it and the corner: a
+    /// straight `x`'s line meets either one on that side, no farther off. For an `x` that bends, or
+    /// a blend along a bent edge, the tangents at `v` prove no side: they choose how far to look and
+    /// whether the faces past `x`'s far vertex are asked, and any end is still checked as made.
+    fn meets_at(&self, x: EdgeId, v: VertexId, q: [Point3; 2]) -> MeetsAt {
+        let told = || {
+            let along = crate::runout::leaving(self.body, self.run.at_vertex(self.body, v), v)?;
+            let line = crate::runout::leaving(self.body, x, v)?;
+            let normal = Vec3::from((q[1] - q[0]).cross(along).normalized()?);
+            let rise = line.dot(normal);
+            let off = (q[0] - self.body.vertex(v)?.point()).dot(normal);
+            (rise.abs() > scx_local::TANGENT_ANGLE && off.abs() > self.tol).then_some(off / rise)
+        };
+        match told() {
+            Some(d) if d < 0.0 => MeetsAt::Before(-d),
+            Some(_) => MeetsAt::Past,
+            None => MeetsAt::Untold,
+        }
     }
 
     /// The piece of the round `surface` (over `re`) cut by end face `f` that passes through

@@ -94,10 +94,10 @@ use scx_surface::{Procedural, Surface, SurfaceJets};
 
 use crate::chart::{Chart, Warp};
 use crate::curved::{
-    CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, clear_of, enclosing_squared, inside, leans,
-    middle,
+    CLEAR, Corners, Held, Miss, Points, ROW, SIDE, SLACK, clear_of, enclosing_squared, inside,
+    leans, middle,
 };
-use crate::error::{TessError, TessRefusal};
+use crate::error::{RefinementCheck as Check, TessError, TessRefusal};
 use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use reach::Memo;
@@ -1112,17 +1112,21 @@ pub(crate) struct OnFace<'g> {
 impl OnFace<'_> {
     /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
     /// and needs a point inside.
+    #[cfg(test)]
     pub(crate) fn bound(&self, t: &Corners) -> Option<Held> {
-        self.grid
-            .bound_in(
-                self.surface,
-                t,
-                &self.boxes,
-                &self.sides,
-                self.jets.as_ref(),
-                self.side_at,
-            )
-            .ok()
+        self.check(t).ok()
+    }
+
+    /// The same test with the failed limit retained.
+    pub(crate) fn check(&self, t: &Corners) -> Result<Held, Miss> {
+        self.grid.bound_in(
+            self.surface,
+            t,
+            &self.boxes,
+            &self.sides,
+            self.jets.as_ref(),
+            self.side_at,
+        )
     }
 
     /// The sag a sampled grid shows on triangle `t`, measured as its bound measures it
@@ -3052,7 +3056,7 @@ impl Grid {
         sides: &crate::sampled::Sides,
         jets: Option<&crate::sampled::Jets<'_>>,
         side_at: &[f64],
-    ) -> Result<Held, &'static str> {
+    ) -> Result<Held, Miss> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
@@ -3068,7 +3072,7 @@ impl Grid {
                 .and_then(|(su, sv)| su.cross(sv).normalized()),
             None => surface.normal(g, [Approach::Above; 2]),
         }
-        .ok_or("normal")?
+        .ok_or(Miss::new(Check::Unresolved))?
         .as_vec();
         let up = n.dot(ns);
         // A triangle that folds over or leans off its surface is held only where it bends
@@ -3088,7 +3092,7 @@ impl Grid {
         // the strips at a corner patch's point took a centroid each round and never passed.
         let folded = up <= 0.0;
         if folded && self.fold_floor <= 0.0 {
-            return Err("fold");
+            return Err(Miss::new(Check::Fold));
         }
         let held = |sag| Held {
             sag,
@@ -3100,7 +3104,7 @@ impl Grid {
                 .map(|v| v.length_squared())
                 .fold(0.0, f64::max);
             if longest > e * e * (1.0 + SLACK) {
-                return Err("edge");
+                return Err(Miss::over(Check::Edge, sqrt(longest), e));
             }
         }
         if self.sampled {
@@ -3112,7 +3116,7 @@ impl Grid {
             // (PF4015).
             let sag =
                 crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides), jets, side_at)
-                    .ok_or("sag")?;
+                    .ok_or(Miss::new(Check::Unresolved))?;
             let seen = |x: f64| x / crate::sampled::SEEN;
             // A fold held under the floor stands as it is, not leaning: it has nothing to
             // mend, and mended ([`crate::curved::refine`]'s unfold) the strips at a corner
@@ -3123,11 +3127,11 @@ impl Grid {
                         sag: seen(sag.shown).max(sag.edge),
                         leans: false,
                     })
-                    .ok_or("fold");
+                    .ok_or_else(|| Miss::over(Check::FoldFloor, seen(sag.bend), self.fold_floor));
             }
             return (seen(sag.bend) <= self.chord * (1.0 + SLACK))
                 .then(|| held(seen(sag.shown).max(sag.edge)))
-                .ok_or("sag");
+                .ok_or_else(|| Miss::over(Check::SampledChord, seen(sag.bend), self.chord));
         }
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -3139,8 +3143,8 @@ impl Grid {
         // The cells' own bounds, then met with their quarters' ([`Grid::fine`]).
         for fine in [false, true] {
             let cells = self.bend_at(lo, hi, 0, fine);
-            if let Some(sag) = self.sag(cells, self.delta, &shape)
-                && self.turns(cells, &shape)
+            if let Ok(sag) = self.sag(cells, self.delta, &shape)
+                && self.turns(cells, &shape).is_ok()
                 && let Some(h) = self.unfolded(held(sag), folded, cells, &shape)
             {
                 return Ok(h);
@@ -3149,7 +3153,7 @@ impl Grid {
         // The cells' bounds are too loose for this triangle: its own box's.
         let (net, delta) = match self.read.as_deref() {
             Some(n) => (n, self.delta),
-            None => net_of(surface, lo, hi).ok_or("net")?,
+            None => net_of(surface, lo, hi).ok_or(Miss::new(Check::Unresolved))?,
         };
         let key = [lo.x, lo.y, hi.x, hi.y].map(f64::to_bits);
         let mut boxes = boxes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3159,12 +3163,17 @@ impl Grid {
                 Some(b) => Some(b),
                 None => self.floored(net, lo, hi),
             }))
-        .ok_or("bend")?;
-        let sag = self.sag(bend, delta, &shape).ok_or("sag")?;
-        if self.turns(bend, &shape) {
-            return self.unfolded(held(sag), folded, bend, &shape).ok_or("fold");
-        }
-        Err("turn")
+        .ok_or(Miss::new(Check::Unresolved))?;
+        let sag = self.sag(bend, delta, &shape)?;
+        self.turns(bend, &shape)?;
+        self.unfolded(held(sag), folded, bend, &shape)
+            .ok_or_else(|| {
+                if self.floor > 0.0 {
+                    Miss::over(Check::FoldFloor, Self::bending(bend, &shape), self.floor)
+                } else {
+                    Miss::new(Check::Fold)
+                }
+            })
     }
 
     /// The sag of a triangle of shape `t` under `bend`, when it holds the chord: the less of
@@ -3181,10 +3190,14 @@ impl Grid {
     /// The sag is bounded above, rounding included: `t`'s parts are ([`Grid::shape`]), and
     /// each product and sum here of positive parts adds `ε/2` at most. It holds the chord
     /// with no slack (PF2917).
-    fn sag(&self, bend: Bend, delta: f64, t: &Shape) -> Option<f64> {
+    fn sag(&self, bend: Bend, delta: f64, t: &Shape) -> Result<f64, Miss> {
         const E: f64 = f64::EPSILON;
         let sag = (Self::bending(bend, t) + 2.0 * delta) * (1.0 + E);
-        (sag.is_finite() && sag <= self.chord).then_some(sag)
+        if sag.is_finite() && sag <= self.chord {
+            Ok(sag)
+        } else {
+            Err(Miss::over(Check::Chord, sag, self.chord))
+        }
     }
 
     /// `h`, for a triangle of shape `t` under `bend`, that folds over its surface where
@@ -3217,11 +3230,11 @@ impl Grid {
     /// `size::Turn::exceeds`, a facet is divided for its turn only where it sags more than
     /// the floor. Along a side `d` it turns at most the less of `turn |d|` and `r_0 |d_u| +
     /// r_1 |d_v|`.
-    fn turns(&self, bend: Bend, t: &Shape) -> bool {
+    fn turns(&self, bend: Bend, t: &Shape) -> Result<(), Miss> {
         if self.floor > 0.0 && Self::bending(bend, t) <= self.floor {
-            return true;
+            return Ok(());
         }
-        self.angle.is_none_or(|a| {
+        if let Some(a) = self.angle {
             let [r0, r1] = bend.r;
             let most = t
                 .sides
@@ -3232,8 +3245,15 @@ impl Grid {
                     even.min(axes)
                 })
                 .fold(0.0, f64::max);
-            most + 2.0 * bend.tilt <= a * (1.0 + SLACK)
-        })
+            let turn = most + 2.0 * bend.tilt;
+            if turn <= a * (1.0 + SLACK) {
+                Ok(())
+            } else {
+                Err(Miss::over(Check::Turn, turn, a))
+            }
+        } else {
+            Ok(())
+        }
     }
 
     /// The `uv` triangle's shape in the scaled `uv`, each part bounded above, rounding
@@ -3719,6 +3739,7 @@ impl Grid {
         let (su, sv) = self.mesh;
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
+        let contacts = crate::curved::Contacts::new(s);
         let mut index = Rows::default();
         for (rows, columns) in self.blocks() {
             let (Some(&v0), Some(&v1)) = (self.vs.get(rows.0), self.vs.get(rows.1)) else {
@@ -3735,6 +3756,7 @@ impl Grid {
                 }
             }
             index.build(&s.uv, &near, v0, v1);
+            let beside = contacts.band(v0, v1);
             // A band of several rows lays one row spacing across all its runs, the least any
             // of them asks for, so neighbouring runs meet on the same rows (PF2907). Laid at
             // their own spacings, runs of one deep band meet with rows apart, and the
@@ -3766,6 +3788,7 @@ impl Grid {
                 }
                 let (du, dv) = ((u1 - u0) / nu, (v1 - v0) / nv);
                 let (cu, cv) = (CLEAR * du, CLEAR * dv);
+                let mut contacts = beside.run(u0 - cu, u1 + cu);
                 let mut row = 0.0;
                 while row < nv {
                     let y = v0 + (row + 0.5) * dv;
@@ -3781,10 +3804,12 @@ impl Grid {
                         0.75
                     };
                     let near_row = index.over(y - cv, y + cv);
+                    contacts.row(y - cv, y + cv);
                     let mut k = 0.0;
                     while k < nu {
                         let x = u0 + (k + shift) * du;
                         if s.cross.iter().all(|xs| inside(xs, x, cu))
+                            && contacts.clear(x, cu)
                             && clear_of(&s.uv, near_row, Point2::new(x, y), (cu, cv))
                         {
                             let uv = Point2::new(x, y);
@@ -3846,6 +3871,7 @@ impl Grid {
                 near.push([a, b]);
             }
         }
+        let mut contacts = crate::curved::Contacts::new(s);
         let mut index = Rows::default();
         index.build(&s.uv, &near, v0, v1);
         for (&y, &dv) in vs.iter().skip(1).zip(&gv) {
@@ -3857,8 +3883,10 @@ impl Grid {
                 crossings_of(s, index.at(yy), yy, c);
             }
             let near_row = index.over(y - cv, y + cv);
+            contacts.row(y - cv, y + cv);
             for (&x, &du) in us.iter().skip(1).zip(&gu) {
                 if s.cross.iter().all(|xs| inside(xs, x, CLEAR * du))
+                    && contacts.clear(x, CLEAR * du)
                     && clear_of(&s.uv, near_row, Point2::new(x, y), (CLEAR * du, cv))
                 {
                     let uv = Point2::new(x, y);
@@ -5336,6 +5364,17 @@ mod tests {
         assert_eq!(h.sag, read.edge);
         assert!(h.sag > chord);
         assert!(on.bound(&t(None)).is_none());
+        let miss = on.check(&t(None)).unwrap_err();
+        assert_eq!(miss.check, Check::SampledChord);
+        let (bend, limit) = miss.reading.unwrap();
+        assert_eq!(limit, chord);
+        assert!(bend > chord && bend < gap);
+        let mut folded = t(held);
+        folded.at.swap(1, 2);
+        folded.uv.swap(1, 2);
+        let fold = on.check(&folded).unwrap_err();
+        assert_eq!(fold.check, Check::Fold);
+        assert!(fold.reading.is_none());
     }
 
     /// The grid of the cylinder of `a_cylinders_lattice_is_stretched_along_its_straight_direction`,
@@ -5385,6 +5424,108 @@ mod tests {
         grid.lattice(&surface, &mut s, &Budget::new(u64::MAX))
             .unwrap();
         assert!(s.uv.len() as f64 >= needed);
+    }
+
+    /// `columns` runs of one cell, over `[0, 1] x [0, 0.01]` of the plane of [`creased`]: every
+    /// other run (`apart`) at a quarter of the others' side, so with rows of its own.
+    fn column_runs(columns: u32, apart: bool) -> (Surface, Grid) {
+        let (surface, mut grid) = creased();
+        grid.creases.clear();
+        grid.us = (0..=columns)
+            .map(|i| f64::from(i) / f64::from(columns))
+            .collect();
+        grid.vs = vec![0.0, 0.01];
+        let bend = |m: f64| Bend {
+            m,
+            q: [m; 3],
+            ..Bend::ZERO
+        };
+        // A side goes as one over the root of the bend: a little under a cell's width.
+        let one = grid.side(bend(1.0)) * f64::from(columns);
+        let m = 1.01 * one * one;
+        grid.m = (0..columns)
+            .map(|i| if apart && i % 2 == 1 { 16.0 * m } else { m })
+            .map(|m| OnceCell::from(Some(bend(m))))
+            .collect();
+        grid.fine = (0..columns).map(|_| OnceCell::new()).collect();
+        let runs = grid.blocks();
+        assert_eq!((runs.len(), runs[0].1.len()), (1, columns as usize));
+        (surface, grid)
+    }
+
+    /// The lattice of `grid` over the face of [`column_runs`], with the contacts `at`.
+    fn laid_about(surface: &Surface, grid: &Grid, at: &[Point2]) -> Vec<Point2> {
+        let mut s = polygon(surface, &[(0.0, 0.0), (1.0, 0.0), (1.0, 0.01), (0.0, 0.01)]);
+        for &q in at {
+            s.point_loops.push(s.uv.len() as u32);
+            s.push(q, surface.point(q), None, false);
+        }
+        let before = s.uv.len();
+        grid.lattice(surface, &mut s, &Budget::unlimited()).unwrap();
+        s.uv[before..].to_vec()
+    }
+
+    /// Each run of columns gives way to the contacts within its own points' clearance, those
+    /// just past its ends in the next run too, and to no other: the lattice is the one without
+    /// contacts less the points a scan of them all takes out.
+    #[test]
+    fn a_column_run_gives_way_to_a_contact_just_past_its_end() {
+        let columns = 40;
+        let (surface, grid) = column_runs(columns, true);
+        let free = laid_about(&surface, &grid, &[]);
+        // Each run's steps, as `Grid::lattice` rounds them.
+        let steps: Vec<[f64; 2]> = grid.blocks()[0]
+            .1
+            .iter()
+            .map(|&(i, j, bend)| {
+                let side = grid.side(bend);
+                let (w, h) = (grid.us[j] - grid.us[i], 0.01);
+                [w / (w / side).ceil(), h / (h / (ROW * side)).ceil()]
+            })
+            .collect();
+        let run = |q: Point2| ((q.x * f64::from(columns)) as usize).min(steps.len() - 1);
+        // Beside the points nearest each run's ends, a little past the end, at their height.
+        let mut at = Vec::new();
+        for (i, &[du, _]) in steps.iter().enumerate().skip(1).step_by(3) {
+            let (u0, u1) = (grid.us[i], grid.us[i + 1]);
+            let first = free.iter().find(|q| run(**q) == i && q.x - u0 < 0.3 * du);
+            let last = free
+                .iter()
+                .rev()
+                .find(|q| run(**q) == i && u1 - q.x < 0.3 * du);
+            at.extend(first.map(|q| Point2::new(u0 - 0.1 * du, q.y)));
+            at.extend(last.map(|q| Point2::new(u1 + 0.1 * du, q.y)));
+        }
+        at.retain(|q| q.x > 0.0 && q.x < 1.0);
+        let mut across = 0;
+        let want: Vec<Point2> = (free.iter().copied())
+            .filter(|&q| {
+                let [du, dv] = steps[run(q)];
+                let hit =
+                    |c: &&Point2| (q.x - c.x).abs() < CLEAR * du && (q.y - c.y).abs() < CLEAR * dv;
+                across += usize::from(at.iter().any(|c| hit(&c) && run(*c) != run(q)));
+                !at.iter().any(|c| hit(&c))
+            })
+            .collect();
+        assert!(across >= 20, "{across}");
+        assert_eq!(laid_about(&surface, &grid, &at), want);
+    }
+
+    /// 200,000 contacts on one row of 2,000 runs of columns: that row alone is left out. Taken
+    /// and sorted whole by every run, they were 4e8 reads.
+    #[test]
+    fn a_crowded_row_is_shared_out_over_many_column_runs() {
+        let (surface, grid) = column_runs(2000, false);
+        let free = laid_about(&surface, &grid, &[]);
+        let y = free[free.len() / 2].y;
+        let n = 200_000_u32;
+        let at: Vec<Point2> = (0..n)
+            .map(|k| (u64::from(k) * 77_773 % u64::from(n)) as u32)
+            .map(|k| Point2::new((f64::from(k) + 0.5) / f64::from(n), y))
+            .collect();
+        let want: Vec<Point2> = free.iter().copied().filter(|q| q.y != y).collect();
+        assert!(free.len() - want.len() >= 2000);
+        assert_eq!(laid_about(&surface, &grid, &at), want);
     }
 
     /// PF2872: cells far narrower than a lattice step (a skin's knot spans, a few hundred

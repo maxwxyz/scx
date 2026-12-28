@@ -253,6 +253,7 @@ pub enum TraceEnd {
 /// One edge's traced round: the blend with its traced rails, the certified spans, and each
 /// rail's run and ends.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent readings of one edge
 pub struct Run {
     pieces: EdgePieces,
     faces: [FaceId; 2],
@@ -296,6 +297,8 @@ pub struct Run {
     unrolled: [Option<(ParamAxis, f64)>; 2],
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
+    /// [`Run::stops`].
+    stops: bool,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
@@ -718,6 +721,13 @@ impl Run {
     #[must_use]
     pub const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// Whether its blend stops at the end of the edge picked ([`crate::EndStyle::Square`]), or ends by
+    /// the rule before it.
+    #[must_use]
+    pub const fn stops(&self) -> bool {
+        self.stops
     }
 
     /// Where its march read the rails' exits from their faces by samples: the decision site
@@ -1881,6 +1891,35 @@ fn folding_ball(run: &Run) -> Option<TraceError> {
             radius,
             fits,
         })
+}
+
+/// The refusal of the piece `run`, rolled on past a seam, whose ball folds over itself there
+/// (row `PF10674`, [`ball_regular::piece`]); `None` where it does not, and for a piece of a run
+/// that is cut along its crease ([`Run::creased`]), whose fold is known and dealt with.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn piece_folds(
+    run: &Run,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TraceError>, TraceError> {
+    if run.creased().is_some() {
+        return Ok(None);
+    }
+    let [[a0, b0], [a1, b1]] = run.rails();
+    let over = [a0.max(a1), b0.min(b1)];
+    let folds = ball_regular::piece(run.blend(), run.spans(), over, tol, budget, stop)?;
+    Ok(match folds {
+        Some(ball_regular::Irregular::Folds { radius, fits }) => Some(TraceError::BallFolds {
+            edge: run.lead(),
+            radius,
+            fits,
+        }),
+        _ => None,
+    })
 }
 
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
@@ -5234,6 +5273,8 @@ struct Tracer<'a> {
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
+    /// [`closed::Rims::stops`], carried to the run ([`Run::stops`]).
+    stops: bool,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
     /// The march's questions of where a rail's foot or cell lies against its face
@@ -7497,6 +7538,7 @@ fn run<R: Reach>(
         rim: measured,
         on_meeting,
         proofs: rims.proofs(),
+        stops: rims.stops(),
         grown: None,
         stretch: Stretch::Edge,
         flat_past: [[None; 2]; 2],
@@ -7981,6 +8023,7 @@ fn run<R: Reach>(
                 on_meeting: tracer.on_meeting,
                 unrolled: tracer.unrolled,
                 proofs: tracer.proofs,
+                stops: tracer.stops,
                 lims: m.lims,
                 room: None,
                 held_at: None,
@@ -11294,6 +11337,7 @@ fn march_run<R: Reach>(
         on_meeting: tracer.on_meeting,
         unrolled: tracer.unrolled,
         proofs: tracer.proofs,
+        stops: tracer.stops,
         lims,
         room: Some(room::Room {
             caps,
@@ -19379,6 +19423,7 @@ mod tests {
                 rim: None,
                 on_meeting: false,
                 proofs: Proofs::Sample,
+                stops: false,
                 grown: None,
                 stretch: Stretch::Edge,
                 flat_past: [[None; 2]; 2],
@@ -20826,6 +20871,7 @@ mod tests {
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
+            stops: false,
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
@@ -22771,6 +22817,7 @@ mod tests {
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
+            stops: false,
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],

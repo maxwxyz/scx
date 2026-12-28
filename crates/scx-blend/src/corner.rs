@@ -704,6 +704,14 @@ pub struct BlendOptions {
     /// built ([`crate::InsertError::EndPick`]): an edge listed twice (but once for each of its two
     /// ends), one not in the body, and one no ask blends.
     pub edge_extensions: Vec<EdgeExtension>,
+    /// How the blend ends where a picked edge stops and the part goes on past it (row `PF7967`,
+    /// Brett D166): by the rule before it (the default, [`crate::EndStyle::AsBefore`]), square at the
+    /// edge's end, or run on straight along the edge's line. For every end [`BlendOptions::end_at`] does not list; an end with no choice
+    /// ([`crate::EndChoice::None`]) is left alone.
+    pub ends: crate::EndStyle,
+    /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
+    /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
+    pub end_at: Vec<crate::EndAt>,
 }
 
 /// What a chamfer held from its edge does at a small turn of that edge ([`BlendOptions`], row
@@ -1096,6 +1104,7 @@ impl BlendOptions {
             proofs,
             extension: self.surface_extension,
             listed: self.edge_extensions.as_slice(),
+            ends: self.ends,
         }
     }
 
@@ -2136,7 +2145,9 @@ fn auto_route(
                 // beside a foot not read stay with their other paths
                 // (`crate::rollover::concave`, the refusal)
                 [e] if (ball_round(plan, asks, *e)
-                    || (chamfered(plan, asks, *e) && crate::side_trim::clear(body, *e, v)))
+                    || (chamfered(plan, asks, *e)
+                        && (crate::side_trim::clear(body, *e, v)
+                            || (plan.stops() && crate::side_trim::falls_away(body, *e, v)))))
                     && bend_of(plan, *e) == Some(Bend::Convex)
                     && crease_takes(body, plan, *e, budget, stop).map_err(halted)? =>
                 {
@@ -7229,20 +7240,10 @@ pub(crate) fn one_between(
 
 /// The one edge faces `f` and `g` share, `None` for none or more.
 pub(crate) fn shared_edge(body: &Brep, f: FaceId, g: FaceId) -> Option<EdgeId> {
-    let mut found = None;
-    for lp in body.face(f)?.loops() {
-        for u in lp.uses() {
-            let edge = u.edge();
-            if found == Some(edge.id()) || !edge.fins().any(|fin| fin.face == g) {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            found = Some(edge.id());
-        }
+    match body.shared_edges(f, g).as_slice() {
+        [one] => Some(*one),
+        _ => None,
     }
-    found
 }
 
 /// Row `PF6113`: the edge faces `f` and `g` share through vertex `v`: their one shared edge,
@@ -7255,6 +7256,8 @@ pub(crate) fn shared_edge_at(
     g: FaceId,
     v: VertexId,
 ) -> Result<Option<EdgeId>, EdgeId> {
+    // in the order of `f`'s loops, not of their ids ([`Brep::shared_edges`]): a refusal names
+    // the first
     let mut shared: Vec<EdgeId> = Vec::new();
     let Some(face) = body.face(f) else {
         return Ok(None);
@@ -12857,5 +12860,93 @@ mod renamed_ends {
             }
         }
         assert_ne!(first[0], first[1], "both storage orders");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod shared_twice {
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+
+    use super::*;
+
+    /// A block 3 by 2 by 2 with a notch cut into the edge of its front and its top, which
+    /// leaves the two sharing an edge on either side of it. At an end of either the shared edge
+    /// is that one. Away from both it is not known, and the refusal names the first in the
+    /// order of the face asked of, which is not the lower id from both faces.
+    #[test]
+    fn the_first_of_two_shared_edges_is_the_first_round_the_face() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [3.0, 0.0, 2.0],
+            [3.0, 2.0, 2.0],
+            [0.0, 2.0, 2.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 2.0],
+            [2.0, 0.0, 2.0],
+            [2.0, 1.0, 2.0],
+            [1.0, 1.0, 2.0],
+        ]
+        .map(|[x, y, z]| Point3::new(x, y, z));
+        let rings: [&[usize]; 10] = [
+            &[0, 1, 5, 13, 9, 8, 12, 4],
+            &[4, 12, 15, 14, 13, 5, 6, 7],
+            &[0, 3, 2, 1],
+            &[2, 3, 7, 6],
+            &[0, 4, 7, 3],
+            &[1, 2, 6, 5],
+            &[8, 9, 10, 11],
+            &[8, 11, 15, 12],
+            &[9, 13, 14, 10],
+            &[11, 10, 14, 15],
+        ];
+        let doc = Document::default();
+        let body = scx_make::polyhedron(&points, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let vertex = |q: Point3| {
+            let mut all = body.vertices();
+            all.find(|v| (v.point() - q).length() < 1e-9).unwrap().id()
+        };
+        let facing = |n: Vec3, at: Point3| {
+            let mut all = body.faces();
+            all.find(|f| match f.surface() {
+                Surface::Plane(p) => {
+                    Vec3::from(p.frame().z()).cross(n).length() < 1e-9
+                        && (p.frame().origin() - at).dot(n).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .unwrap()
+            .id()
+        };
+        let front = facing(Vec3::Y, Point3::ORIGIN);
+        let top = facing(Vec3::Z, Point3::new(0.0, 0.0, 2.0));
+        let shared = body.shared_edges(front, top);
+        assert_eq!(shared.len(), 2);
+        let mut lower = Vec::new();
+        for (f, g) in [(front, top), (top, front)] {
+            assert_eq!(shared_edge(&body, f, g), None);
+            for (end, other) in [(4, 12), (5, 13)] {
+                let [end, other] = [end, other].map(|i: usize| vertex(points[i]));
+                let at = shared_edge_at(&body, f, g, end).unwrap().unwrap();
+                assert!(shared.contains(&at));
+                assert_eq!(shared_edge_at(&body, f, g, other), Ok(Some(at)));
+            }
+            let mut round = body.face(f).unwrap().uses().map(|u| u.edge().id());
+            let first = round.find(|e| shared.contains(e)).unwrap();
+            assert_eq!(shared_edge_at(&body, f, g, vertex(points[0])), Err(first));
+            lower.push(shared.first() == Some(&first));
+        }
+        lower.sort_unstable();
+        assert_eq!(lower, [false, true]);
     }
 }

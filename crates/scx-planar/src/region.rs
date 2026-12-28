@@ -49,6 +49,16 @@ impl Loop {
         signed_area(&self.segments)
     }
 
+    /// `samples_per_segment` points sampled uniformly along each segment (`k / n` for
+    /// `k in 0..samples_per_segment`), in loop order, each made as it is asked for. Empty when
+    /// `samples_per_segment == 0`.
+    pub fn sample(&self, samples_per_segment: usize) -> impl Iterator<Item = Point2> + '_ {
+        let denom = samples_per_segment as f64;
+        self.segments
+            .iter()
+            .flat_map(move |s| (0..samples_per_segment).map(move |k| s.point_at(k as f64 / denom)))
+    }
+
     /// The number of turns it makes about `p` counter-clockwise, for a point off it.
     fn winding(&self, p: Point2) -> Option<i64> {
         winding(&self.segments, p)
@@ -1094,10 +1104,16 @@ pub(crate) fn close(l: &mut Pending, res: f64) -> Result<Option<Vec<usize>>, Pla
     Ok(Some(from))
 }
 
+/// Whether a segment that ends at `end` and one that starts at `start` close within `res`: proved,
+/// so a gap of `res` itself may not.
+pub(crate) fn joint_closes(end: Point2, start: Point2, res: f64) -> bool {
+    let gap2 = IP::exact(end).sub(IP::exact(start)).norm2();
+    greater(gap2, Iv::exact(res).sq()) == Verdict::No
+}
+
 /// Whether each joint of `l` closes within `res`.
 fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
     let n = l.segments.len();
-    let res2 = Iv::exact(res).sq();
     let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
     // An open chain has no joint from its last segment back to its first.
     let joints = if l.open { n.saturating_sub(1) } else { n };
@@ -1108,8 +1124,7 @@ fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
         .take(joints)
         .enumerate()
     {
-        let gap2 = IP::exact(seg.end()).sub(IP::exact(*next)).norm2();
-        if greater(gap2, res2) != Verdict::No {
+        if !joint_closes(seg.end(), *next, res) {
             return Err(PlanarError::Open {
                 in_loop: l.id,
                 joint: j,

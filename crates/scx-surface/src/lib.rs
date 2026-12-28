@@ -219,12 +219,13 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
-    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, conic_off_wall, curve_curve_gap,
-    curve_point_past, curve_surface_end_gaps, curve_surface_gap, curve_surface_gap_then,
-    edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap, pcurve_trim_seen_gap,
-    point_curve_gap, point_patch_reach, sampled_curve_curve_gap, sampled_curve_surface_gap,
-    seam_angle, seam_proved_within, sheet_surface_gap, vertex_curve_gap, wave_gap,
+    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, circles_clear, conic_off_wall,
+    curve_curve_gap, curve_point_past, curve_surface_end_gaps, curve_surface_gap,
+    curve_surface_gap_then, edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap,
+    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap,
+    pcurve_trim_seen_gap, point_curve_gap, point_patch_reach, sampled_curve_curve_gap,
+    sampled_curve_surface_gap, seam_angle, seam_proved_within, sheet_surface_gap, vertex_curve_gap,
+    wave_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
@@ -255,7 +256,7 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
-pub use on_plane::net_on_plane;
+pub use on_plane::{net_on_plane, net_on_plane_by};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,

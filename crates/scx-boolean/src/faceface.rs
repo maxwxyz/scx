@@ -700,6 +700,21 @@ impl Index {
         *self.capture.get_or_init(|| ops.capture())
     }
 
+    /// [`Self::capture`], the sweep behind it paid for and stopped when asked to
+    /// ([`Operands::paid_capture`]). Only a finished one is kept.
+    fn paid_capture(
+        &self,
+        ops: Operands<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, BooleanError> {
+        if let Some(&c) = self.capture.get() {
+            return Ok(c);
+        }
+        let c = ops.paid_capture(budget, stop)?;
+        Ok(*self.capture.get_or_init(|| c))
+    }
+
     fn of(
         ops: Operands<'_>,
         touched: &Touched,
@@ -7173,13 +7188,8 @@ fn lone_lens(
                         e.at = hold;
                     }
                 }
-                let mut kept: Vec<([FaceId; 2], Option<usize>)> = Vec::new();
-                out.edge_touches.retain(|e| {
-                    let key = (e.faces, e.point);
-                    let new = !kept.contains(&key);
-                    kept.push(key);
-                    new
-                });
+                let mut kept: BTreeSet<([FaceId; 2], Option<usize>)> = BTreeSet::new();
+                out.edge_touches.retain(|e| kept.insert((e.faces, e.point)));
             }
             if let Some(faces) = gone {
                 dips.push(DipLens {
@@ -8419,11 +8429,18 @@ impl Asked {
 /// `rod_into_thread`'s rod 3e-6 off the thread's rim). The other's moves where its `v` is a height
 /// too and the touch at an end of it ([`rim_ends`]).
 ///
+/// Unless the other's rim there is a straight edge ([`on_a_ruling`]) and its section with the wall
+/// runs nearly along this rim ([`runs_along_rim`], row PF10280): the two rims cross there, tangent
+/// point or not, and with the wall's left where it is stored the section ends short of the ruling (a hole's wall over the round
+/// of an upright edge, at `(1e5, -2e5, 5e4)`: 1.3e-11 of height is 1.4e-6 along the round and 5e-5
+/// along the hole's rim, past the reach of the point where the rims cross).
+///
 /// `side` is the operand of the face `window` is of, `wall` its surface; `other` and `beside` are
 /// the other face's. A cone's window stops at its apex. A net ends at its knots and a sphere's or
 /// a torus's `v` is an angle: their windows are left as they are, as is every window of bodies so
 /// far out (2.8e9 mm at the usual resolution) that the rounding reaches the zone.
-/// perf: one height per tangent point of a pair with a cylinder or a cone, two on both rims.
+/// perf: one height per tangent point of a pair with a cylinder or a cone, two on both rims; one
+/// normal per point of a pair of two such walls.
 fn rim_window(
     ops: Operands<'_>,
     ix: &Index,
@@ -8437,21 +8454,31 @@ fn rim_window(
         return window;
     }
     let round = scx_num::tol::rounding_of_copies(ops.size()).mm();
-    if round >= ops.a.resolution().zone().mm() {
+    let zone = ops.a.resolution().zone().mm();
+    if round >= zone {
         return window;
     }
     let (mut lo, mut hi) = (window.y_min(), window.y_max());
     for i in ix.through(faces[0], faces[1]) {
-        let Some(q) = points.get(i).filter(|q| q.tangent) else {
+        let Some(q) = points.get(i) else {
             continue;
         };
         let ([_, face], [_, on]) = match side {
             Side::A => (faces, [&q.on[0], &q.on[1]]),
             Side::B => ([faces[1], faces[0]], [&q.on[1], &q.on[0]]),
         };
+        let grazing = on_a_ruling(ops, side.other(), face, on)
+            && runs_along_rim(wall, other, q.at, round / zone, zone);
+        if !(q.tangent || grazing) {
+            continue;
+        }
         if ends_there(ops, side.other(), face, on)
             && rim_ends(other, beside, q.at, round) == [false; 2]
         {
+            if !grazing {
+                continue;
+            }
+        } else if !q.tangent {
             continue;
         }
         let [low, high] = rim_ends(wall, window, q.at, round);
@@ -8469,6 +8496,60 @@ fn rim_window(
         _ => {}
     }
     Extent2d::from_bounds(window.x_min(), lo, window.x_max(), hi).unwrap_or(window)
+}
+
+/// Whether the section of the cylinder or cone `wall` with the cylinder or cone `other` runs at `p`
+/// so nearly along `wall`'s rim, a circle about its axis, that `slope` of its way may be all it
+/// climbs. A choice of where to search a little farther, read at the point, and no proof that the
+/// section stays near the rim or leaves it: a window that is wider than it need be finds the same
+/// section, cut by the same trims.
+///
+/// The section's direction is square to both normals, its climb the part of it along `wall`'s axis;
+/// over a chord of `zone` the two walls turn it by about `zone (1 / rho + 1 / rho') / (2 |n x m|)`,
+/// allowed past `slope`. No where a wall has no normal at `p`, or the two normals are so near
+/// parallel that the walls' turn over the zone may hold any direction.
+fn runs_along_rim(wall: &Surface, other: &Surface, p: Point3, slope: f64, zone: f64) -> bool {
+    // the unit normal at `p`, the axis and one over the radius
+    let read = |s: &Surface| {
+        let (frame, grows) = match s {
+            Surface::Cylinder(c) => (c.frame(), 0.0),
+            Surface::Cone(c) => (c.frame(), c.slope_along_z()),
+            _ => return None,
+        };
+        let (out, axis) = (p - frame.origin(), frame.z().as_vec());
+        let radial = out - axis * out.dot(axis);
+        let rho = radial.length();
+        let normal = radial - axis * (grows * rho);
+        Some((normal * normal.length().recip(), axis, rho.recip()))
+    };
+    let (Some((n, axis, bend)), Some((m, _, other_bend))) = (read(wall), read(other)) else {
+        return false;
+    };
+    let along = n.cross(m);
+    let (sine, turn) = (along.length(), zone * (bend + other_bend));
+    // false for a NaN or an infinite curvature too
+    sine > turn && along.dot(axis).abs() <= sine * slope + 0.5 * turn
+}
+
+/// Whether a point `on` entities of `side` is on a straight rim of its cylinder or cone `face`, a
+/// ruling: a line edge the face uses once, or a vertex of one.
+fn on_a_ruling(ops: Operands<'_>, side: Side, face: FaceId, on: &[On]) -> bool {
+    let body = ops.of(side);
+    let ruling = |e: Edge<'_>| {
+        let straight = matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        straight && e.fins().filter(|f| f.face == face).count() == 1
+    };
+    on.iter().any(|o| match *o {
+        On::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(ruling)),
+        On::Edge { edge, .. } => body.edge(edge).is_some_and(ruling),
+        On::Face { .. } => false,
+    })
 }
 
 /// Which ends of a cylinder's or a cone's `window`, low and high, stand within `round` of the
@@ -9044,6 +9125,21 @@ fn pairs<'o>(
         if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
             out.crossed.insert([fa, fb]);
         }
+        // A ball or a rod that touches a rod as designed is stored a rounding off it. A join and
+        // a common part take the touch's curves. A cut asks for the walls as stored, which gives
+        // the touch only within the radius' own rounding: both its faces lie on one side of the
+        // touch, so past that a gap the stored numbers do hold would be told as a pinch, and no
+        // reading of the numbers tells it from a touch (PF10301, PF10309).
+        let places = if found.pinch.is_some_and(|p| !p.parts()) {
+            let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
+                .ok_or_else(unbounded)?;
+            let res = ops.a.resolution();
+            let own = |budget: &mut Budget| ix.paid_capture(ops, budget, stop);
+            let held = (reach, res);
+            crate::read_touch::places([face_a, face_b], [&ua, &ub], held, own, budget, stop)?
+        } else {
+            analytic::Places::AsStored
+        };
         // perf: the pair's class once more, only for a cone and a cylinder.
         let crescent = crate::crescent::touch([face_a, face_b], reach);
         if let Some(SharedCrescent::Along(line)) = crescent {
@@ -9060,7 +9156,7 @@ fn pairs<'o>(
                 pa_acc,
                 pb_acc,
                 touched.rims(ops, Side::A, face_a, face_b),
-                lens,
+                (lens, places),
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
@@ -12923,7 +13019,7 @@ pub(crate) fn section_follows(
 /// # Errors
 ///
 /// The first [`GapError`] of a piece's search.
-fn window_within(
+pub(crate) fn window_within(
     curve: &Curve,
     over: Extent1d,
     ends: [f64; 2],
@@ -12932,42 +13028,63 @@ fn window_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, GapError> {
+    window_stands(curve, over, ends, surface, reach, budget, stop).map(|s| s == Some(true))
+}
+
+/// As [`window_within`], a window not proved within told apart: `Some(false)` where a piece of it is
+/// proved past what it is given, `None` where the pieces' distances are told neither way (a procedural
+/// surface's, read off its net, is known no closer than the net's own bound).
+///
+/// # Errors
+///
+/// As [`window_within`].
+pub(crate) fn window_stands(
+    curve: &Curve,
+    over: Extent1d,
+    ends: [f64; 2],
+    surface: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, GapError> {
     // the whole window to the reach alone first: a window that lies on the surface is
     // proved in one search, with no slack wanted at either end. A search it leaves undecided
     // is no answer: the pieces are asked as before (not a retry: the pieces are the proof).
     // perf: PF3601 (SD415): one reading ([`stays_within`]) per window, the pieces' (up to
     // three) only where it is not proved within the reach
-    match stays_within(curve, &over, surface, reach, budget, stop) {
-        Ok(true) => return Ok(true),
-        Err(
-            e @ GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            },
-        ) => return Err(e),
-        _ => {}
+    match stays(curve, &over, surface, reach, budget, stop) {
+        Ok(Some(true)) => return Ok(Some(true)),
+        // told past the reach, or not told by the numbers
+        Ok(_)
+        | Err(GapError::Undecided {
+            why: Short::Precision,
+            ..
+        }) => {}
+        // the work spent, a stop or a fault is the caller's
+        Err(e) => return Err(e),
     }
     let (lo, hi) = (over.min(), over.max());
-    let a = end_stretch(curve, over, ends[0]);
-    let b = end_stretch(curve, over, ends[1]).min(over.length() - a);
-    let lo_end = (lo + a).min(hi);
-    let hi_start = (hi - b).max(lo_end);
+    let [lo_end, hi_start] = end_cuts(curve, over, ends);
+    let (first, last) = (lo_end > lo, hi_start < hi);
     // the interior: present unless the two ends' stretches cover the window (a window with
     // no stretch at either end is all interior, even a point)
-    let middle = (hi_start > lo_end || (a <= 0.0 && b <= 0.0)).then_some((lo_end, hi_start, 0.0));
+    let middle = (hi_start > lo_end || !(first || last)).then_some((lo_end, hi_start, 0.0));
     let pieces = middle
         .into_iter()
-        .chain((a > 0.0).then_some((lo, lo_end, ends[0])))
-        .chain((b > 0.0).then_some((hi_start, hi, ends[1])));
+        .chain(first.then_some((lo, lo_end, ends[0])))
+        .chain(last.then_some((hi_start, hi, ends[1])));
+    let mut told = Some(true);
     for (from, to, slack) in pieces {
         let Some(piece) = Extent1d::new(from, to) else {
             continue;
         };
-        if !stays_within(curve, &piece, surface, reach + slack, budget, stop)? {
-            return Ok(false);
+        match stays(curve, &piece, surface, reach + slack, budget, stop)? {
+            Some(true) => {}
+            Some(false) => return Ok(Some(false)),
+            None => told = None,
         }
     }
-    Ok(true)
+    Ok(told)
 }
 
 /// Whether `curve` over `piece` is proved within `within` of `surface`. Where its distance only grows
@@ -12993,13 +13110,26 @@ pub(crate) fn stays_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, GapError> {
+    stays(curve, piece, surface, within, budget, stop).map(|s| s == Some(true))
+}
+
+/// As [`stays_within`], `None` where the search ends on a bracket that holds `within` and `Some(false)`
+/// only for a piece proved past it.
+fn stays(
+    curve: &Curve,
+    piece: &Extent1d,
+    surface: &Surface,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, GapError> {
     let Some(ends) = curve_surface_end_gaps(curve, piece, surface, budget, stop)? else {
         let gap = curve_surface_gap(curve, piece, surface, Aim::Against(within), budget, stop)?;
-        return Ok(gap.exceeds(within) == Some(false));
+        return Ok(gap.exceeds(within).map(|past| !past));
     };
     // An end past it settles the piece, whatever the other is.
     if ends.iter().any(|gap| gap.exceeds(within) == Some(true)) {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let mut open = None;
     for (reached, t) in ends.into_iter().zip([piece.min(), piece.max()]) {
@@ -13011,17 +13141,59 @@ pub(crate) fn stays_within(
             why: Short::Exhausted(e),
         })?;
         match curve_point_past(curve, t, surface, within) {
-            Some(true) => return Ok(false),
+            Some(true) => return Ok(Some(false)),
             Some(false) => {}
             None => open = Some(reached),
         }
     }
-    open.map_or(Ok(true), |reached| {
+    open.map_or(Ok(Some(true)), |reached| {
         Err(GapError::Undecided {
             reached,
             why: Short::Precision,
         })
     })
+}
+
+/// Where the stretch each end of `over` is given stops: `curve` from `over`'s min to the first, and
+/// from the second to its max, stays within that end's gap (`ends`) of its point there. The two do not
+/// overlap: where they would, the first keeps what it has. An end given nothing has its own place.
+///
+/// A place is a parameter of the curve, so far along it the least step there may be longer than the
+/// stretch: each cut is rounded towards its end, and the width it leaves, rounded up, is held to the gap at
+/// the curve's largest speed. A stretch that is not proved so is given nothing.
+fn end_cuts(curve: &Curve, over: Extent1d, ends: [f64; 2]) -> [f64; 2] {
+    use scx_num::interval::{round_down, round_up};
+
+    let (lo, hi) = (over.min(), over.max());
+    if hi <= lo || !ends.iter().any(|&gap| gap > 0.0) {
+        return [lo, hi];
+    }
+    let speed = top_speed(curve, over);
+    let pays = |from: f64, to: f64, gap: f64| round_up(round_up(to - from) * speed) <= gap;
+    // short of the gap by more than the roundings `pays` widens by
+    let reach = |gap: f64| gap / speed * (1.0 - gamma(8));
+    let inside = |at: f64| lo < at && at < hi;
+    let first = {
+        let (gap, at) = (ends[0], round_down(lo + reach(ends[0])));
+        if gap > 0.0 && pays(lo, hi, gap) {
+            hi
+        } else if gap > 0.0 && inside(at) && pays(lo, at, gap) {
+            at
+        } else {
+            lo
+        }
+    };
+    let last = {
+        let (gap, at) = (ends[1], round_up(hi - reach(ends[1])));
+        if gap > 0.0 && pays(lo, hi, gap) {
+            lo
+        } else if gap > 0.0 && inside(at) && pays(at, hi, gap) {
+            at
+        } else {
+            hi
+        }
+    };
+    [first, last.max(first)]
 }
 
 /// The length of parameter from either end of `over` over which `curve` stays within `gap` of
@@ -19789,5 +19961,112 @@ mod end_tests {
             }
             assert!(read > 0);
         }
+    }
+}
+
+/// Row `PF10280`: where a wall's window goes out at a crossing of its rim with the other wall's.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod rim_run_tests {
+    use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cone, Cylinder, Surface};
+    use scx_testkit::bodies::made;
+    use scx_testkit::relations::{mirrored, turned};
+
+    use super::{on_a_ruling, runs_along_rim};
+    use crate::BooleanOp;
+    use crate::contact::On;
+    use crate::geom::{Operands, Side};
+
+    fn rod(o: Vec3, z: Vec3, x: Vec3) -> Surface {
+        let frame = Frame::new(Point3::ORIGIN + o, z, x).unwrap();
+        let rod = Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward);
+        Surface::Cylinder(rod.unwrap())
+    }
+
+    fn asked(wall: &Surface, other: &Surface, by: &Affine) -> bool {
+        let [a, b] = [wall, other].map(|s| s.transformed(by).unwrap().0);
+        runs_along_rim(&a, &b, by.apply(Point3::ORIGIN), 1e-5, 1e-5)
+    }
+
+    #[test]
+    fn a_section_runs_along_a_rim_by_the_walls_and_not_their_charts() {
+        let wall = rod(Vec3::X * -1.0, Vec3::Z, Vec3::X);
+        let s = FRAC_1_SQRT_2;
+        let (a, u) = (Vec3::new(0.5, 0.5, -s), Vec3::new(0.5, 0.5, s));
+        // one cone in both charts, its normal the wall's axis: the section runs along the rim
+        let flat = |half: f64, sense: Sense| {
+            let frame = Frame::new(Point3::ORIGIN - u, a, u).unwrap();
+            Surface::Cone(Cone::new(frame, Length::from_mm(1.0), half, sense).unwrap())
+        };
+        // a rod as flat to it, one that crosses the rim steeply, and two whose normals are the
+        // wall's own, to a hair or in full
+        let level = rod(Vec3::Z * -1.0, Vec3::X, Vec3::Z);
+        let steep = rod(Vec3::new(-0.6, -0.8, 0.0), Vec3::Z, Vec3::X);
+        let beside = rod(Vec3::X, Vec3::Z, Vec3::X);
+        let hair = Vec3::new(-1.0, 0.0, 1e-6);
+        let nearly = rod(hair * hair.length().recip(), Vec3::Y, Vec3::X);
+        for by in [Affine::IDENTITY, turned().affine, mirrored().affine] {
+            for (half, sense) in [(FRAC_PI_4, Sense::Forward), (-FRAC_PI_4, Sense::Reversed)] {
+                assert!(asked(&wall, &flat(half, sense), &by), "{sense:?}");
+                // the other cone through the point, its normal square to the wall's axis
+                assert!(!asked(&wall, &flat(-half, sense), &by), "{sense:?}");
+            }
+            assert!(asked(&wall, &level, &by));
+            for other in [&steep, &beside, &nearly] {
+                assert!(!asked(&wall, other, &by), "{other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_half_rods_flat_side_is_a_ruling_and_its_arc_is_not() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let rod = made::cylinder(&Frame::WORLD, mm(1.0), mm(2.0), &doc).unwrap();
+        let at = Frame::new(Point3::new(-2.0, 0.25, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let block = made::block(&at, [mm(4.0); 3], &doc).unwrap();
+        let mut plain = PlainCx::new();
+        let half = crate::boolean(
+            &rod.body,
+            &block.body,
+            BooleanOp::Intersect,
+            &mut plain.cx(&doc),
+        );
+        let half = half.unwrap().body;
+        let ops = Operands {
+            a: &half,
+            b: &block.body,
+        };
+        let wall = half
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let wall = wall.unwrap();
+        let mut told = [0, 0];
+        for u in wall.uses() {
+            let e = u.edge();
+            let level = (e.start().point().z - e.end().point().z).abs() < 1e-9;
+            let on = [On::Edge {
+                edge: e.id(),
+                t: 0.5,
+            }];
+            let seam = e.fins().filter(|f| f.face == wall.id()).count() == 2;
+            assert_eq!(
+                on_a_ruling(ops, Side::A, wall.id(), &on),
+                !level && !seam,
+                "{e:?}"
+            );
+            if let Some(n) = told.get_mut(usize::from(level)) {
+                *n += usize::from(!seam);
+            }
+        }
+        assert!(told.iter().all(|&n| n >= 2), "{told:?}");
     }
 }

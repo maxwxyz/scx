@@ -666,13 +666,16 @@ fn draft_made(
         records: BTreeMap::new(),
         fits,
         images: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: false,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         Err(e) => {
@@ -1574,6 +1577,7 @@ fn break_through(
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         touching: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -1590,10 +1594,12 @@ fn break_through(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };
