@@ -332,7 +332,8 @@ pub struct FrameIds {
     /// then those of its directed or oriented zone.
     pub datums: Vec<u64>,
     /// The filters stated directly on this frame, in list order within each specification.
-    /// Empty only when none is stated. These are file data, so [`Loss::Filter`] still warns
+    /// Empty only when none is stated. See [`Self::filters_truncated`] for the reader's limit.
+    /// These are file data, so [`Loss::Filter`] still warns
     /// that writing the [`Tolerance`] alone would leave them out.
     pub filters: Vec<GpsFilter>,
     /// Those of the frames below it, as in [`Tolerance::lower`].
@@ -523,7 +524,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
             match r.tolerance(id, e, kind, &mut done.room) {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
-                    t.1.filters = r.keep(id, &mut done);
+                    r.keep_frame(&mut t.1, &mut done);
                     r.lower_frames(id, shape, &mut t, 0, &mut done, &mut skipped);
                     let (pmi, ids) = parts.entry(shape).or_default();
                     if r.is_unspecified(id) {
@@ -1712,12 +1713,17 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Lists what the record read of `id` does not hold and returns its file filters.
-    fn keep(&self, id: u64, done: &mut Done) -> Vec<GpsFilter> {
-        let (lost, filters) = self.losses_within(id, true, &mut done.room);
+    /// Read the filters only for frames we keep, independently of the loss report.
+    fn keep_frame(&self, frame: &mut FrameIds, done: &mut Done) {
+        self.frame_filters(frame, &mut done.room);
+        self.keep(frame.entity, done);
+    }
+
+    /// Lists what the record read of `id` does not hold.
+    fn keep(&self, id: u64, done: &mut Done) {
+        let lost = self.losses_within(id, true, &mut done.room);
         let partial = lost.into_iter().map(|lost| Partial { entity: id, lost });
         done.partial.extend(partial);
-        filters
     }
 
     /// Lists the entity `id` as skipped for `why`, with what else hung on it.
@@ -1725,7 +1731,7 @@ impl<'a> Reader<'a> {
         skipped.push(Skipped {
             entity: id,
             why,
-            lost: self.losses_within(id, false, &mut done.room).0,
+            lost: self.losses_within(id, false, &mut done.room),
         });
     }
 
@@ -1817,7 +1823,7 @@ impl<'a> Reader<'a> {
             return Err(Skip::ToleranceRelationship);
         }
         done.frames.insert(id);
-        t.1.filters = self.keep(id, done);
+        self.keep_frame(&mut t.1, done);
         self.lower_frames(id, shape, &mut t, depth, done, skipped);
         Ok(t)
     }

@@ -293,6 +293,7 @@ fn gps_filters_unread_on_one_tolerance_are_not_absent() {
         assert_eq!(frame.entity, 46);
         assert_eq!(frame.filters[0].filter, Some(id));
         assert_eq!(frame.filters[0].kind, FilterKind::Unread);
+        assert!(!frame.filters_truncated());
         let affected = read.losses().find_map(|(t, l)| match l {
             Loss::Filter {
                 specification: 61, ..
@@ -478,29 +479,152 @@ fn a_filter_that_is_broken_or_leads_back_is_said_and_nothing_more() {
     }
 }
 
+/// The 65th distinct loss ends the report. Both the rest of that specification and
+/// a later one still belong to the frame, in list order.
+#[test]
+fn gps_filters_outlast_the_loss_report() {
+    let ids: Vec<_> = (100..167).rev().map(|id| format!("#{id}")).collect();
+    let mut more = format!("#61=GPS_FILTRATION_SPECIFICATION(#46,({}));", ids.join(","));
+    for id in 100..167 {
+        more += &format!("#{id}=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#40));");
+    }
+    more += "#71=GPS_FILTRATION_SPECIFICATION(#46,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#6));";
+    let read = changed("", "", &more);
+    assert_eq!(read.partial.len(), 65);
+    assert_eq!(read.partial[64], lost(46, Loss::More));
+    let frame = &read.parts[0].ids.tolerances[1];
+    assert!(!frame.filters_truncated());
+    let (last, first) = frame.filters.split_last().unwrap();
+    assert_eq!(first.len(), 67);
+    for (f, id) in first.iter().zip((100..167).rev()) {
+        assert_eq!((f.specification, f.filter), (61, Some(id)));
+        assert_eq!(f.kind, FilterKind::Gaussian);
+        let [FilterParameter::Length(l)] = f.parameters.as_slice() else {
+            panic!("{f:?}");
+        };
+        assert_eq!((l.measure, l.mm()), (40, 0.1));
+    }
+    assert_eq!((last.specification, last.filter), (71, Some(72)));
+    assert_eq!(last.kind, FilterKind::CutoffLength);
+}
+
+/// A frame holds 64 modifiers. With 64 more, the next loss overflows the report.
+/// With 65 more, the report has already overflowed before the first filter.
+#[test]
+fn gps_filters_survive_a_frame_full_of_modifier_losses() {
+    let more = "#61=GPS_FILTRATION_SPECIFICATION(#43,(#62,#99));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#40));
+#71=GPS_FILTRATION_SPECIFICATION(#43,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#6));";
+    for count in [128, 129] {
+        let words: Vec<_> = (0..count).map(|k| format!(".W{k}.")).collect();
+        let read = changed(
+            "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS",
+            &format!("(({}))POS", words.join(",")),
+            more,
+        );
+        assert_eq!(read.partial.len(), 65);
+        assert_eq!(read.partial[63], lost(43, Loss::Modifier("W127".into())));
+        assert_eq!(read.partial[64], lost(43, Loss::More));
+        let frame = &read.parts[0].ids.tolerances[0];
+        assert!(!frame.filters_truncated());
+        let [first, broken, last] = frame.filters.as_slice() else {
+            panic!("{frame:?}");
+        };
+        assert_eq!(first.kind, FilterKind::Gaussian);
+        assert_eq!(broken.filter, Some(99));
+        assert_eq!(broken.kind, FilterKind::Unread);
+        assert_eq!((last.specification, last.filter), (71, Some(72)));
+        assert_eq!(last.kind, FilterKind::CutoffLength);
+        assert_eq!(last.parameters.len(), 1);
+    }
+}
+
+#[test]
+fn gps_filters_stay_on_the_lower_frame_that_names_them() {
+    let read = gps_filters(|s| {
+        let link = "#80=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#48,#46);";
+        s.replace("'third','',#60,#30", "'third','',#60,#22") + link
+    });
+    let upper = &read.parts[0].ids.tolerances[2];
+    assert_eq!(upper.entity, 48);
+    assert!(upper.filters.is_empty());
+    let [lower] = upper.lower.as_slice() else {
+        panic!("{upper:?}");
+    };
+    assert_eq!(lower.entity, 46);
+    assert_eq!(lower.filters.len(), 1);
+    assert_eq!(lower.filters[0].filter, Some(62));
+    assert_eq!(lower.filters[0].kind, FilterKind::Gaussian);
+}
+
+/// Once the file has no more room for entries, each affected frame still names its
+/// first omitted reference. No measure need be read to do so.
+#[test]
+fn gps_filters_mark_the_first_omitted_entry_on_each_frame() {
+    let entities = TEXT.lines().filter(|l| l.starts_with('#')).count() + 4;
+    let limit = 16 * (entities + 1024);
+    let list = "#62,".repeat(limit);
+    let more = format!(
+        "#61=GPS_FILTRATION_SPECIFICATION(#43,({list}#64,#62));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#40));
+#63=GPS_FILTRATION_SPECIFICATION(#46,(#62));
+#64=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#6));"
+    );
+    let read = changed("", "", &more);
+    let frames = &read.parts[0].ids.tolerances;
+    let (first, second) = (&frames[0], &frames[1]);
+    assert!(first.filters_truncated());
+    assert_eq!(first.filters.len(), limit + 1);
+    let (marker, held) = first.filters.split_last().unwrap();
+    assert!(held.iter().all(|f| !f.truncated));
+    assert!(marker.truncated);
+    assert_eq!((marker.specification, marker.filter), (61, Some(64)));
+    assert_eq!(marker.kind, FilterKind::CutoffLength);
+    assert!(second.filters_truncated());
+    assert_eq!(second.filters.len(), 1);
+    assert_eq!(second.filters[0].filter, Some(62));
+    assert_eq!(second.filters[0].kind, FilterKind::Gaussian);
+}
+
 /// Thousands of specifications of one tolerance that name one filter of thousands of values: the
 /// record's list ends where every record's does, and the read goes through no more than its room.
 #[test]
 fn the_filters_that_specifications_share_are_within_the_room_of_the_file() {
     let count = 3_000;
-    let mut more = "#900=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.HULL.),(".to_owned();
+    let mut more = "#900=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(".to_owned();
     more += &vec!["#40"; count].join(",");
     more += "));";
     for k in 0..count {
         more += &format!("#{}=GPS_FILTRATION_SPECIFICATION(#46,(#900));\n", 1000 + k);
     }
+    more += "#5000=GPS_FILTRATION_SPECIFICATION(#46,(#901));
+#901=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#40));";
     let mut got = changed("", "", &more);
-    let entries = std::mem::take(&mut got.parts[0].ids.tolerances[1].filters);
-    let (unread, held) = entries.split_last().unwrap();
-    assert_eq!(unread.kind, FilterKind::Unread);
-    assert!(unread.parameters.is_empty());
+    let frame = &mut got.parts[0].ids.tolerances[1];
+    assert!(frame.filters_truncated());
+    let entries = std::mem::take(&mut frame.filters);
+    let (short, shared) = entries.split_last().unwrap();
+    assert_eq!(shared.len(), count);
+    assert_eq!(short.filter, Some(901));
+    assert!(!short.truncated);
+    assert_eq!(short.parameters.len(), 1);
     assert_eq!(got.parts, changed("", "", "").parts);
     let (last, filters) = got.partial.split_last().unwrap();
     assert_eq!(last, &lost(46, Loss::More));
     // 16 members for each entity and for 1024 more, of the 3001 each one asks for.
-    let entities = 32 + count;
-    assert_eq!(filters.len(), 16 * (entities + 1024) / (count + 1));
-    assert_eq!(held.len(), filters.len());
+    let entities = TEXT.lines().filter(|l| l.starts_with('#')).count() + count + 3;
+    let limit = 16 * (entities + 1024);
+    assert_eq!(filters.len(), limit / (count + 1));
+    for (k, entry) in shared.iter().enumerate() {
+        assert_eq!(entry.specification, 1000 + k as u64);
+        assert_eq!(entry.filter, Some(900));
+        assert_eq!(entry.kind, FilterKind::Gaussian);
+        assert_eq!(entry.truncated, k >= limit / count);
+        let expected = if entry.truncated { 0 } else { count };
+        assert_eq!(entry.parameters.len(), expected);
+    }
 }
 
 /// A relationship from the plane to the toleranced feature, against the practice, is not named:

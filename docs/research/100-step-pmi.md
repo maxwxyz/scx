@@ -1099,9 +1099,15 @@ length a nesting index.
 
 `FrameIds::filters` belongs to the source frame, including a lower frame. An empty list
 means no specification was stated for it. A broken reference or an unrecognised type gives
-`FilterKind::Unread` on that frame. An unread parameter keeps its place. The same bounded
-walk supplies `Loss::Filter` because writing the editable tolerance alone still drops the
-filter. The writer and the preservation of unchanged records through nets are unchanged.
+`FilterKind::Unread` on that frame. An unread parameter keeps its place. Writing the
+editable tolerance alone still drops the filter, so the loss report keeps `Loss::Filter`.
+
+The limit of 64 losses per record does not limit the frame's filters. The reader allows
+`16 × (entity count + 1024)` entries across the file and as many measures separately.
+Where a measure list does not fit, the entry keeps its references and kind with
+`truncated` set. A shorter list later can still fit. Past the entry limit each frame
+keeps one such marker for its first omitted reference. `FrameIds::filters_truncated()`
+reports either limit on the affected frame, independently of `Loss::More` on the report.
 
 **Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
 `DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole

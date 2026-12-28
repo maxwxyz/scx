@@ -16,8 +16,8 @@ use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
 use super::held::{held_modifiers, projection_params, toleranced};
 use super::held_zone::{HeldZones, zone_system};
 use super::{
-    Bound, COMPOSITES, FileLimits, FilterKind, FilterParameter, Format, GpsFilter, Principle,
-    Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, ToleranceModifier, Why, Zone,
+    Bound, COMPOSITES, FileLimits, Format, Principle, Qualifier, Read, Reader, Skip, Skipped,
+    ToleranceKind, ToleranceModifier, Why, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -209,6 +209,10 @@ const NOTES: usize = 4;
 pub(super) struct Room {
     losses: usize,
     pub(super) visits: usize,
+    /// Separate space for the filters of retained frames and their parameters. A shared
+    /// list of measures can fill the second without using up the first.
+    pub(super) filter_entries: usize,
+    pub(super) filter_values: usize,
     /// How many aspects and items more are looked at for the records' features, and how many
     /// members of the lists of the datum systems for their references.
     pub(super) items: usize,
@@ -227,6 +231,8 @@ impl Room {
         Self {
             losses,
             visits: losses.saturating_mul(VISITS),
+            filter_entries: losses.saturating_mul(VISITS),
+            filter_values: losses.saturating_mul(VISITS),
             items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
             values: HeldValues::default(),
@@ -255,7 +261,6 @@ impl Room {
 /// The losses of one record, each once.
 struct Lost<'a> {
     list: Vec<Loss>,
-    filters: Vec<GpsFilter>,
     /// How many members of shared lists the read still looks at.
     visits: &'a mut usize,
     /// What the records hold of their zones.
@@ -507,15 +512,9 @@ impl Reader<'_> {
     /// not hold; nothing for any other entity. One that is not `read` has no record: all the file
     /// says of it is said, but its material modifiers. The members of shared lists are looked at
     /// for it as long as `room` has visits.
-    pub(super) fn losses_within(
-        &self,
-        id: u64,
-        read: bool,
-        room: &mut Room,
-    ) -> (Vec<Loss>, Vec<GpsFilter>) {
+    fn losses(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
         let mut lost = Lost {
             list: Vec::new(),
-            filters: Vec::new(),
             visits: &mut room.visits,
             zones: &room.zones,
         };
@@ -526,8 +525,13 @@ impl Reader<'_> {
                 self.dimension_losses(id, e, read, &mut lost);
             }
         }
-        let Lost { list, filters, .. } = lost;
-        (room.list(list), filters)
+        lost.list
+    }
+
+    /// [`Reader::losses`], as long as `room` for them is left in the read.
+    pub(super) fn losses_within(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
+        let lost = self.losses(id, read, room);
+        room.list(lost)
     }
 
     /// The datums of a part with the letters of one before them, as long as `room` for them is
@@ -570,7 +574,7 @@ impl Reader<'_> {
                 lost.push(Loss::Modifier(clip(word)));
             }
             if lost.full() {
-                return self.filter_losses(id, lost);
+                return;
             }
         }
         for r in e.records() {
@@ -633,41 +637,33 @@ impl Reader<'_> {
     /// so one that leads back is only one that is no filter or no value.
     fn filter_losses(&self, id: u64, lost: &mut Lost) {
         for &specification in self.filters.get(&id).map_or(&[][..], Vec::as_slice) {
-            let spec = self.find(specification).and_then(|e| e.record(FILTRATION));
-            let list = spec.and_then(|p| p.get(1));
-            let given = members(list);
+            let given = self.find(specification).and_then(|e| e.record(FILTRATION));
+            let given = members(given.and_then(|p| p.get(1)));
             if !lost.visit(given.len().max(1)) {
-                lost.filters.push(GpsFilter::unread(specification, None));
                 return;
             }
+            let filter = |filter: Option<&Param>| {
+                let id = filter?.as_ref_id()?;
+                Some((id, self.find(id)?.record("GPS_FILTER")?))
+            };
             // Without one the specification is said all the same.
             for k in 0..given.len().max(1) {
-                let id = given.get(k).and_then(Param::as_ref_id);
-                let mut entry = GpsFilter::unread(specification, id);
-                let record = id.and_then(|f| self.find(f)?.record("GPS_FILTER"));
-                let filter = record.unwrap_or(&[]);
-                // Any number of specifications may name one filter. Read its values only
-                // once per occurrence, within the same bound as the loss report.
+                let (id, filter) = filter(given.get(k)).unzip();
+                let filter = filter.unwrap_or(&[]);
+                // Any number of specifications may name one filter.
                 let values = members(filter.get(1));
                 if !lost.visit(values.len()) {
-                    lost.filters.push(entry);
                     return;
                 }
-                if list.and_then(Param::as_list).is_some() {
-                    entry.kind = FilterKind::of(filter);
-                }
-                entry.parameters = values.iter().map(|p| self.filter_parameter(p)).collect();
-                let lengths = entry.parameters.iter().map(|p| match p {
-                    FilterParameter::Length(l) => Some(l.mm()),
-                    FilterParameter::Unread(_) => None,
-                });
                 lost.push(Loss::Filter {
                     specification,
-                    filter: id.filter(|_| record.is_some()),
+                    filter: id,
                     word: clip(filter.first().and_then(word).unwrap_or("")),
-                    lengths_mm: lengths.collect(),
+                    lengths_mm: values.iter().map(|v| self.length(Some(v))).collect(),
                 });
-                lost.filters.push(entry);
+                if lost.full() {
+                    return;
+                }
             }
         }
     }
@@ -1255,7 +1251,6 @@ END-ISO-10303-21;
         let mut visits = usize::MAX;
         let mut lost = Lost {
             list: Vec::new(),
-            filters: Vec::new(),
             visits: &mut visits,
             zones: &zones,
         };
