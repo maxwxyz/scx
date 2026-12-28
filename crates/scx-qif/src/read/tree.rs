@@ -249,6 +249,11 @@ impl<'a> Tree<'a> {
         })
     }
 
+    /// The checked source, without its byte order mark.
+    pub(super) const fn text(&self) -> &'a str {
+        self.text
+    }
+
     pub const fn root(&self) -> At<'_, 'a> {
         At {
             tree: self,
@@ -294,6 +299,11 @@ fn version(v: Option<&str>) -> Result<(), ReadError> {
 impl<'t, 'a> At<'t, 'a> {
     fn node(self) -> Option<&'t Node<'a>> {
         self.tree.nodes.get(self.index)
+    }
+
+    /// Start of the opening tag in the checked source.
+    pub(super) fn offset(self) -> usize {
+        self.node().map_or(0, |n| n.at)
     }
 
     pub fn name(self) -> &'t str {

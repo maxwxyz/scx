@@ -2,6 +2,13 @@
 //! The plan an inspection names, among documents the caller supplies (QIF 3.0
 //! `QPIdFullReferenceType`, `PlanType` and `VersionType`).
 
+mod choices;
+
+pub use choices::{
+    ActionMethod, PlanAction, PlanChoices, PlanFile, PlanScope, PlanWriteError, RuleFinding,
+    RuleReference, UnreadPlanForm, plan_file,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::error::{Malformed, ReadError};
@@ -56,18 +63,19 @@ pub fn plan_document(bytes: &[u8], options: &ReadOptions) -> Result<PlanDocument
         "ExternalQIFDocument" => name == "QPId",
         _ => true,
     })?;
-    let read = |root: At<'_, '_>| {
-        let document = root
-            .only("QPId")?
-            .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
-            .uuid()?;
-        let plan = match root.only("Plan")? {
-            Some(at) => Some(plan(at, &super::results::others(root)?)?),
-            None => None,
-        };
-        Ok(PlanDocument { document, plan })
+    document(tree.root()).map_err(|w| tree.place(w))
+}
+
+fn document(root: At<'_, '_>) -> Result<PlanDocument, Wrong> {
+    let document = root
+        .only("QPId")?
+        .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
+        .uuid()?;
+    let plan = match root.only("Plan")? {
+        Some(at) => Some(plan(at, &super::results::others(root)?)?),
+        None => None,
     };
-    read(tree.root()).map_err(|w| tree.place(w))
+    Ok(PlanDocument { document, plan })
 }
 
 fn plan(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Plan, Wrong> {
@@ -87,13 +95,23 @@ fn plan(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Plan, Wrong> {
     if let Some(second) = roots.next() {
         return Err(second.wrong(Malformed::Repeated("PlanRoot")));
     }
-    let instance = match at.only("Version")? {
+    Ok(Plan {
+        instance: instance(at)?,
+        definition: definition(at, others)?,
+    })
+}
+
+fn instance(at: At<'_, '_>) -> Result<Option<Uuid>, Wrong> {
+    Ok(match at.only("Version")? {
         Some(version) => version
             .only("ThisInstanceQPId")?
             .map(At::uuid)
             .transpose()?,
         None => None,
-    };
+    })
+}
+
+fn definition(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Vec<Element>, Wrong> {
     let mut definition = Vec::new();
     let mut pending = vec![at];
     while let Some(e) = pending.pop() {
@@ -123,10 +141,7 @@ fn plan(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Plan, Wrong> {
             children: pending.len() - start,
         });
     }
-    Ok(Plan {
-        instance,
-        definition,
-    })
+    Ok(definition)
 }
 
 /// What the supplied documents establish for one result set.
