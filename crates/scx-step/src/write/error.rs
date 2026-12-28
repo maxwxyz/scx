@@ -1054,7 +1054,7 @@ pub enum WriteError {
     ConstructionLimit {
         /// The part.
         part: usize,
-        /// The item's index in the part.
+        /// The index in the part, counting the items written for PMI after its own.
         item: usize,
     },
     /// No part, a root that is not one, or no geometry to write in the parts it reaches.

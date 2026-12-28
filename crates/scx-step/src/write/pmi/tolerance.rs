@@ -456,6 +456,7 @@ impl Out<'_, '_, '_> {
     /// `aspect` (RP 4.1 §5.1.4, §6.8).
     pub(super) fn supplemental(&mut self, shape: u64, aspect: u64, item: u64) -> R<()> {
         let supplemental = construction::supplemental(self.w, shape, self.at.ctx, &[item])?;
+        self.done.supplemental += 1;
         self.add(
             "GEOMETRIC_ITEM_SPECIFIC_USAGE",
             vec![s(""), Param::Unset, r(aspect), r(supplemental), r(item)],
