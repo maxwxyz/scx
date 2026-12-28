@@ -519,9 +519,7 @@ impl Texture {
     fn agrees(&self, text: &str, iso: bool) -> Option<bool> {
         let parameter = self.parameter.as_deref()?.trim();
         let expected = self.value.or(self.upper)?.mm;
-        if iso
-            && let Ok(Symbol::Surface(symbol)) = Symbol::parse(text)
-        {
+        if iso && let Ok(Symbol::Surface(symbol)) = Symbol::parse(text) {
             // Profile heights in the ISO notation are in micrometres (see symbol::Parameter).
             let mut matching = symbol
                 .values()
