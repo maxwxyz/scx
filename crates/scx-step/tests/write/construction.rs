@@ -193,3 +193,35 @@ fn a_bad_item_is_identified_in_the_plan_and_the_write() {
         })
     ));
 }
+
+#[test]
+fn the_pmi_axis_and_the_child_share_the_files_construction_limit() {
+    use super::pmi::{cylinders, on};
+    use scx_step::pmi::{Dimension, Item, Location, Measured, Pmi};
+    let b = block_less_cylinder([80.0, 40.0, 30.0], [40.0, 15.0, -1.0], 6.0, 32.0);
+    let distance = Measured::Distance {
+        location: Location::Linear,
+        from: vec![on(0, Item::Centre(cylinders(&b)[0].1))],
+        to: vec![on(0, Item::Face(pmi::plane(&b, 0, 0.0)))],
+    };
+    let mut parts = [
+        Part {
+            bodies: vec![Body::new("plate", &b)],
+            children: vec![Child::new(1, at([0.0; 3]))],
+            construction: vec![point(); scx_step::MAX_CONSTRUCTION - 1],
+            pmi: Pmi {
+                dimensions: vec![Dimension::new(distance, 40.0)],
+                ..Pmi::default()
+            },
+            ..Part::default()
+        },
+        Part::default(),
+    ];
+    let opts = WriteOptions::default();
+    let accepted = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    assert!(accepted.omitted.is_empty());
+    parts[1].construction.push(point());
+    let refused = WriteError::ConstructionLimit { part: 1, item: 0 };
+    assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), refused);
+    assert_eq!(run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(), refused);
+}

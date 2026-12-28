@@ -1056,7 +1056,7 @@ pub enum WriteError {
     Construction {
         /// The part.
         part: usize,
-        /// The item's index in the part.
+        /// The index in the part, counting the items written for PMI after its own.
         item: usize,
         /// The exchange structure's reason.
         error: Box<P21Error>,
