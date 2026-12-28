@@ -97,7 +97,7 @@ use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::left_standing::{Goes, say_left_standing};
 use crate::passes::{PassError, Squeezed};
 use crate::read_nets::{Pick, Read};
-use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, is_analytic, replace_carrying};
+use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
 use crate::swept::{Apart, Swept};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
@@ -257,6 +257,14 @@ pub enum MoveRefusal {
     PassesAsNet {
         /// The faces moved.
         faces: Vec<FaceId>,
+    },
+    /// Two walls beside a moved face meet before they reach it, past the face they end on, and
+    /// what stands there is not made to end on that face ([`crate::without_web_tips`]).
+    WebOver {
+        /// The walls, and the face they stop at.
+        walls: Vec<FaceId>,
+        /// The face they end on.
+        face: FaceId,
     },
 }
 
@@ -633,7 +641,7 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::read_through(&read, &onto, Apart::Left, cx)?;
+    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, cx)?;
     if matches!(done, Swept::Made(_)) && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
@@ -662,7 +670,7 @@ fn moved_as_given(
             (Some(a), _) => face.surface().transformed(a)?.0,
             (None, Motion::Offset(d)) => {
                 let out = out_side(body, f)?.ok_or(MoveRefusal::NoMaterialSide { face: f })?;
-                if !is_analytic(face.surface()) {
+                if !face.surface().is_analytic() {
                     let aim = cx.doc.resolution().approx().mm();
                     let by = Length::from_mm(out * d.mm());
                     // A procedural revolution (a revolved Bezier, conic or spline profile) is
@@ -759,7 +767,11 @@ fn moved_as_given(
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
-    let carry = map.map(|map| Carry { map, faces: moved });
+    let carry = map.map(|map| Carry {
+        map,
+        faces: moved,
+        promotes: cx.promotes(),
+    });
     let mut done = match read_beside(body, &with, cx)? {
         Some(nets) => {
             let done = replace_carrying(&nets.body, &with, carry, cx)?;
@@ -823,6 +835,7 @@ fn settled(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     let done = crate::cut_open::without_cut_open(body, faces, done, cx)?;
+    let done = crate::web_tip::without_web_tips(body, done, cx)?;
     if sweep == Sweep::Alone {
         return Ok(done);
     }
@@ -1044,9 +1057,9 @@ fn touches_blend(
             torn.extend([(a, ra), (b, rb)].into_iter().filter(|x| x.1).map(|x| x.0));
             continue;
         }
-        let curved = |s: &Surface| is_analytic(s) && !matches!(s, Surface::Plane(_));
+        let curved = |s: &Surface| s.is_analytic() && !matches!(s, Surface::Plane(_));
         let (ca, cb) = (curved(sa.surface()), curved(sb.surface()));
-        if !(ca || cb) || !is_analytic(sa.surface()) || !is_analytic(sb.surface()) {
+        if !(ca || cb) || !sa.surface().is_analytic() || !sb.surface().is_analytic() {
             continue;
         }
         match tangent_all_along(body, e, TANGENT_ANGLE, budget, cx.stop) {
@@ -1175,6 +1188,11 @@ impl scx_brep::Located for MoveRefusal {
             | Self::PassesEnd { faces }
             | Self::PassesAsNet { faces } => faces.loci(),
             Self::PassesThrough { faces } => faces.to_vec().loci(),
+            Self::WebOver { walls, face } => {
+                let mut loci = walls.loci();
+                loci.extend(face.loci());
+                loci
+            }
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),
         }

@@ -46,7 +46,7 @@
 //! its [`near`](super::IntersectionCurve::near).
 //!
 //! A curve is cut where it leaves the extents. An end cubic the cut leaves within a hair of a joint is
-//! joined to its neighbour and proved again ([`Pair::joined`]).
+//! joined to its neighbour and proved again ([`Run::joined`]).
 
 use std::sync::Arc;
 
@@ -55,6 +55,7 @@ use scx_curve::Curve;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::split;
@@ -64,8 +65,11 @@ use scx_surface::Closed;
 use super::Contact::Transversal;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
-use super::nodal::{cross_e, dot_e, triple};
+use super::nodal::{cross_e, dot_e, places_rounded, triple};
 use super::{Intersection, IntersectionCurve};
+
+/// The least sine of the axes' angle at which bars a rounding apart are read as touching ([`Pair::stored`]).
+const SHALLOW: f64 = 1.0 / 32.0;
 
 /// The deepest halving of an arc: its parameter's last bit.
 const DEPTH: u32 = 52;
@@ -79,11 +83,11 @@ const SHARE: f64 = 1.0 / 16.0;
 /// The most a cubic turns, in radians, the general method's own bound for a step
 /// (`general::march`): a cubic's end curvature is off by 0.57 of the turn squared, and a blend
 /// along the curve reads it.
-const TURN: f64 = 0.12;
+pub(super) const TURN: f64 = 0.12;
 
 /// The rounding of a value built from others by a few sums and products, as a share of their
 /// sizes.
-const ROUND: f64 = 64.0 * f64::EPSILON;
+pub(super) const ROUND: f64 = 64.0 * f64::EPSILON;
 
 /// The share of its neighbour's length under which a clipped end is joined to it. The joined cubic
 /// stands off by the fourth power of its length: `1.004` times as far.
@@ -112,6 +116,8 @@ pub(super) struct Pair {
     /// How far a point of the bisecting planes' sections may be off by the roundings of the
     /// planes' normals and of the axes' nearest point, each over `s`.
     tilt: f64,
+    /// The gap up to which the walls are read as touching ([`places_rounded`]).
+    placed: f64,
 }
 
 /// One arc of the section (module docs): on `a`'s angle with the sign of `y'`, or on `b`'s
@@ -125,20 +131,29 @@ struct Stretch {
 
 /// A point of the section in the pair's axes, with its unit tangent the way the stretch runs.
 #[derive(Clone, Copy, Debug)]
-struct Place {
-    p: [f64; 3],
-    d: [f64; 3],
+pub(super) struct Place {
+    pub(super) p: [f64; 3],
+    pub(super) d: [f64; 3],
 }
 
 /// One proved cubic: its control points in space, its ends in the pair's axes, its length.
 #[derive(Clone, Debug)]
-struct Cubic {
-    p: Vec<[f64; 3]>,
-    ends: [Place; 2],
-    length: f64,
+pub(super) struct Cubic {
+    pub(super) p: Vec<[f64; 3]>,
+    pub(super) ends: [Place; 2],
+    pub(super) length: f64,
 }
 
 impl Cubic {
+    /// The point at `t` of `[0, 1]`.
+    pub(super) fn point(&self, t: f64) -> Option<Point3> {
+        if t <= 0.0 {
+            return self.p.first().map(|p| Point3::from_array(*p));
+        }
+        let (head, _) = split(&self.p, t).ok()?;
+        head.last().map(|p| Point3::from_array(*p))
+    }
+
     /// The part from `t0` to `t1`.
     fn between(&self, [t0, t1]: [f64; 2]) -> Option<Self> {
         let (head, _) = split(&self.p, t1).ok()?;
@@ -158,9 +173,52 @@ impl Cubic {
 }
 
 /// A run of cubics joined end to end; `closed` when the last ends where the first starts.
-struct Run {
-    cubics: Vec<Cubic>,
-    closed: bool,
+pub(super) struct Run {
+    pub(super) cubics: Vec<Cubic>,
+    pub(super) closed: bool,
+}
+
+impl Run {
+    /// The run's length.
+    pub(super) fn length(&self) -> f64 {
+        self.cubics.iter().map(|c| c.length).sum()
+    }
+
+    /// An end cubic a clip cut off within a hair of a joint joined to the one before it, and
+    /// proved again: joints stand at quarter turns and their halves, where the rims of ordinary
+    /// parts cross them, and a cubic `1e-15` long has no end tangent to read. `None` where the
+    /// joined one is not `proved` within `goal`; `space` places a point of the pair's axes.
+    pub(super) fn joined(
+        &mut self,
+        goal: f64,
+        proved: impl Fn(&[[f64; 3]; 4]) -> Option<f64>,
+        space: impl Fn([f64; 3]) -> [f64; 3],
+    ) -> Option<()> {
+        for last in [false, true] {
+            let n = self.cubics.len();
+            if self.closed || n < 2 {
+                return Some(());
+            }
+            let i = if last { n - 2 } else { 0 };
+            let (one, two) = (self.cubics.get(i)?, self.cubics.get(i + 1)?);
+            let (stub, whole) = if last { (two, one) } else { (one, two) };
+            if stub.length > STUB * whole.length {
+                continue;
+            }
+            let ends = [one.ends[0], two.ends[1]];
+            let (q, length) = hermite(&ends[0], &ends[1])?;
+            if proved(&q)? > goal {
+                return None;
+            }
+            *self.cubics.get_mut(i)? = Cubic {
+                p: q.iter().map(|p| space(*p)).collect(),
+                ends,
+                length,
+            };
+            self.cubics.remove(i + 1);
+        }
+        Some(())
+    }
 }
 
 impl Pair {
@@ -248,6 +306,7 @@ impl Pair {
             window,
             rounding: ROUND * size,
             tilt: ROUND * ((b.axes.o - a.axes.o).length() + a.reach + b.reach) / s,
+            placed: places_rounded(o, r[1]),
         })
     }
 
@@ -314,6 +373,77 @@ impl Pair {
             return None;
         }
         Some(if m > 0.0 { near } else { 0.0 })
+    }
+
+    /// Whether the walls are one radius on axes that meet as far as their stored places can say:
+    /// the axes stand apart by no more than the coordinates' rounding, and the branches that
+    /// opens stay near the ellipses beside the radius ([`Self::node`]'s `h`). Bars of 5 turned in
+    /// space `1e5` out stand `1e-11` apart as stored, which parts the branches by `3e-5`: the
+    /// numbers do not say whether they meet, or which way they pass (`super::nodal`, "Placed far
+    /// out"). Radii are stored as they are given, so theirs must agree to a rounding of their own.
+    ///
+    /// A ruling `y` from the node crosses the section up to `h^2 / y` from where it crosses the
+    /// ellipse ([`Self::node`]). A wall's own end in its angle, its seam, is such a ruling, and is
+    /// cut with the other wall, not with the ellipse: the two places may not be more than the
+    /// tolerance apart, unless the seam is on the node.
+    ///
+    /// On the node means where the seam crosses the ellipses, not how near its ruling passes. On
+    /// either wall the ruling at `y` meets them at `(+-1 - c) y / s` along it, so the farther
+    /// crossing is `|y| (1 + c) / s` from the node: at a sine of 0.001 a seam 8e-6 beside the
+    /// node crosses 0.016 mm along. That, with the chord across the wall and the roundings, is
+    /// within the tolerance, or the seam is beside the node.
+    ///
+    /// The branches themselves cross such a seam elsewhere: `y'^2 = y^2 + G`, `|G| <= m`
+    /// ([`Self::node`]), so at most `(sqrt(y^2 + m) + c |y|) / s` along it from the node. That is one
+    /// distance, the seam's own offset in it, and with the way across and the roundings it must be within
+    /// `capture`, the caller's: past it the pair is not taken either. The two are not bounded apart, as they
+    /// add up: with the branches 0.009998 off along a seam 1.9e-7 beside the node, the farther crossing is
+    /// 0.0100027 from it.
+    ///
+    /// Owed: the mesher does not refine a body cut at the nodes of bars that lean by less than about
+    /// 0.7 degrees, exact ones at the origin among them. Until it does, a lean under a sine of
+    /// [`SHALLOW`] leaves the pair to the two branches, whose body it meshes.
+    ///
+    /// Owed: a Boolean takes a seam's crossing within its capture distance of a node into the
+    /// node, and refuses the pair (bars of 5 crossing square at the origin, a seam 0.1 degrees
+    /// from a node). Until it does not, such a seam leaves the pair to the two branches.
+    pub(super) fn stored(&self, walls: [&Revolution; 2], tol: f64, capture: f64) -> bool {
+        if !self.a_rounding_apart() {
+            return false;
+        }
+        let [ra, rb] = self.r;
+        let m = (rb - ra) * (rb + ra) + self.d * (2.0 * rb + 3.0 * self.d);
+        let h2 = m / self.s;
+        // The node on one wall and on the other, and the roundings.
+        let slack = self.tilt + self.rounding + self.d + (rb - ra);
+        walls.iter().all(|w| {
+            let Form::Cylinder { r } = w.form else {
+                return false;
+            };
+            let across = self.axes[0].cross(w.axes.z);
+            w.around.iter().all(|&u| {
+                let out = w.axes.x * fmath::cos(u) + w.axes.y * fmath::sin(u);
+                let y = r * out.dot(across).abs();
+                let sagitta = y * y / (r + r * out.dot(self.axes[0]).abs());
+                // How far from the node the seam is at `along` the wall.
+                let off = |along: f64| (along * along + y * y + sagitta * sagitta).sqrt() + slack;
+                let ellipse = off(y * (1.0 + self.c) / self.s);
+                let branch = off(((y * y + m).sqrt() + self.c * y) / self.s);
+                (ellipse <= tol && branch <= capture)
+                    || (y - slack > capture && h2 / y + slack <= tol)
+            })
+        })
+    }
+
+    /// Whether [`Self::stored`] has to look at the seams at all, and so at the caller's capture
+    /// distance: one radius, axes a rounding apart that lean enough, and a small opening.
+    pub(super) fn a_rounding_apart(&self) -> bool {
+        let [ra, rb] = self.r;
+        let m = (rb - ra) * (rb + ra) + self.d * (2.0 * rb + 3.0 * self.d);
+        rb - ra <= rounding_of_copies(rb).mm()
+            && self.s >= SHALLOW
+            && self.d <= self.placed
+            && (m / self.s).sqrt() <= ra / 128.0
     }
 
     /// Whether the branches cross, within the tolerance, at one neck and pass each other at the
@@ -609,38 +739,6 @@ impl Pair {
         }
         Some(runs(parts))
     }
-
-    /// `run` with an end cubic a clip cut off within a hair of a joint joined to the one before it,
-    /// proved again: joints stand at quarter turns and their halves, where the rims of ordinary
-    /// parts cross them, and a cubic `1e-15` long has no end tangent to read. `None` where the
-    /// joined one is not proved within `goal` (it is a [`STUB`] longer than one that was
-    /// proved within [`Self::trace`]'s share of it).
-    fn joined(&self, run: &mut Run, goal: f64) -> Option<()> {
-        for last in [false, true] {
-            let n = run.cubics.len();
-            if run.closed || n < 2 {
-                return Some(());
-            }
-            let i = if last { n - 2 } else { 0 };
-            let (one, two) = (run.cubics.get(i)?, run.cubics.get(i + 1)?);
-            let (stub, whole) = if last { (two, one) } else { (one, two) };
-            if stub.length > STUB * whole.length {
-                continue;
-            }
-            let ends = [one.ends[0], two.ends[1]];
-            let (q, length) = hermite(&ends[0], &ends[1])?;
-            if self.proved(&q)? > goal {
-                return None;
-            }
-            *run.cubics.get_mut(i)? = Cubic {
-                p: q.iter().map(|p| self.space(*p)).collect(),
-                ends,
-                length,
-            };
-            run.cubics.remove(i + 1);
-        }
-        Some(())
-    }
 }
 
 /// The parts of a loop as runs: a run broken by nothing is closed, else the loop is read
@@ -674,7 +772,7 @@ fn runs(mut parts: Vec<Option<Cubic>>) -> Vec<Run> {
 
 /// The cubic with unit speed at its ends and its middle on its own length, with that length:
 /// `(16 - |d_0 + d_1|^2) l^2 + 12 (p_1 - p_0) . (d_0 + d_1) l - 36 |p_1 - p_0|^2 = 0`.
-fn hermite(from: &Place, to: &Place) -> Option<([[f64; 3]; 4], f64)> {
+pub(super) fn hermite(from: &Place, to: &Place) -> Option<([[f64; 3]; 4], f64)> {
     let chord = sub(to.p, from.p);
     let sum = add(from.d, to.d);
     let (a, b, c) = (
@@ -719,11 +817,16 @@ pub(super) fn section(pair: &Pair, clip: &Clip<'_>, tol: f64) -> Option<Closed<I
     for stretches in pair.loops() {
         let runs = pair.trace(&stretches, FIRST * goal)?;
         for run in runs {
-            for mut kept in clipped(&run, clip, &sides, tol)? {
-                pair.joined(&mut kept, goal)?;
+            // The lone places are left out, as the pieces no longer than the tolerance are below.
+            let (parts, _) = clipped(&run, clip, &sides, tol)?;
+            for mut kept in parts {
+                // The joined cubic is a [`STUB`] longer than one that was proved within [`FIRST`]
+                // of the goal.
+                kept.joined(goal, |q| pair.proved(q), |p| pair.space(p))?;
                 // A piece no longer than the tolerance is a place on the extents' sides.
-                if kept.cubics.iter().map(|c| c.length).sum::<f64>() > tol {
-                    curves.push(written(&kept, clip, goal)?);
+                let length = kept.length();
+                if length > tol {
+                    curves.push(written(&kept, clip, goal, 0.5 * length)?);
                 }
             }
         }
@@ -744,8 +847,18 @@ struct Inside {
 ///
 /// The extents hold a point `tol` past a side, so a cubic whose joint lies that near past one
 /// is held to the joint, though the next cubic is not: such an end is taken back to the side.
-fn clipped(run: &Run, clip: &Clip<'_>, sides: &[(Vec3, f64)], tol: f64) -> Option<Vec<Run>> {
+///
+/// With the places on the run that both extents hold and no part of it beside them: where a side
+/// of the one meets a side of the other on it.
+pub(super) fn clipped(
+    run: &Run,
+    clip: &Clip<'_>,
+    sides: &[(Vec3, f64)],
+    tol: f64,
+) -> Option<(Vec<Run>, Vec<Point3>)> {
     let mut parts: Vec<Option<Inside>> = Vec::new();
+    // Each place the run is cut at or joined, with whether it goes on inside from there.
+    let mut places: Vec<(&Cubic, f64, bool)> = Vec::new();
     for (i, cubic) in run.cubics.iter().enumerate() {
         let mut cuts = vec![0.0, 1.0];
         for (n, k) in sides {
@@ -773,6 +886,7 @@ fn clipped(run: &Run, clip: &Clip<'_>, sides: &[(Vec3, f64)], tol: f64) -> Optio
             let &[t0, t1] = w else { continue };
             let (head, _) = split(&cubic.p, 0.5 * (t0 + t1)).ok()?;
             let inside = clip.contains(Point3::from_array(*head.last()?));
+            places.push((cubic, t0, inside));
             match kept.last_mut() {
                 Some((span, was)) if *was == inside => span[1] = t1,
                 _ => kept.push(([t0, t1], inside)),
@@ -789,6 +903,19 @@ fn clipped(run: &Run, clip: &Clip<'_>, sides: &[(Vec3, f64)], tol: f64) -> Optio
     if !run.closed {
         // An open run's ends are breaks.
         parts.push(None);
+        places.push((run.cubics.last()?, 1.0, false));
+    }
+    let mut lone: Vec<Point3> = Vec::new();
+    let mut before = places.last().is_some_and(|(_, _, inside)| *inside);
+    for &(cubic, t, inside) in &places {
+        if !before && !inside {
+            let p = cubic.point(t)?;
+            // Two sides cross the run at one place up to roundings.
+            if clip.contains(p) && !lone.iter().any(|q| q.distance(p) <= tol) {
+                lone.push(p);
+            }
+        }
+        before = inside;
     }
     let n = parts.len();
     let breaks: Vec<bool> = parts.iter().map(Option::is_none).collect();
@@ -822,11 +949,12 @@ fn clipped(run: &Run, clip: &Clip<'_>, sides: &[(Vec3, f64)], tol: f64) -> Optio
             Some(p) => run.cubics.get(p.cubic)?.between(p.t).map(Some),
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(runs(parts))
+    Some((runs(parts), lone))
 }
 
-/// The run as one C1 cubic spline on its length.
-fn written(run: &Run, clip: &Clip<'_>, near: f64) -> Option<IntersectionCurve> {
+/// The run as one C1 cubic spline on its length, turned to run along `n_a x n_b` as it does at
+/// the length `at`.
+pub(super) fn written(run: &Run, clip: &Clip<'_>, near: f64, at: f64) -> Option<IntersectionCurve> {
     let mut knots = vec![0.0; 4];
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut t = 0.0;
@@ -849,7 +977,12 @@ fn written(run: &Run, clip: &Clip<'_>, near: f64) -> Option<IntersectionCurve> {
         }
     }
     let curve = NurbsCurve::new(KnotVector::new(3, knots).ok()?, points, None).ok()?;
-    let [p, d] = curve.derivs::<2>(0.5 * t, Approach::Above).ok()?;
+    let from = if at < t {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let [p, d] = curve.derivs::<2>(at.min(t), from).ok()?;
     let curve = if clip.backwards(Point3::from_array(p), Vec3::from_array(d)) {
         curve.reversed()
     } else {
@@ -884,7 +1017,7 @@ fn place_on(q: &[[f64; 3]; 4], t: f64) -> Option<Place> {
 }
 
 /// The product of two polynomials in Bernstein form.
-fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
+pub(super) fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
     let (p, q) = (a.len().saturating_sub(1), b.len().saturating_sub(1));
     (0..=p + q)
         .map(|k| {
@@ -905,7 +1038,7 @@ fn dot([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> f64 {
     a * x + b * y + c * z
 }
 
-fn norm(v: [f64; 3]) -> f64 {
+pub(super) fn norm(v: [f64; 3]) -> f64 {
     dot(v, v).sqrt()
 }
 
@@ -917,7 +1050,7 @@ fn add([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
     [a + x, b + y, c + z]
 }
 
-fn sub([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+pub(super) fn sub([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
     [a - x, b - y, c - z]
 }
 

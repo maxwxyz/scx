@@ -26,7 +26,7 @@ use scx_surface::blend::Section;
 /// wall in the plane y = 0, a floor of radius 5 from (y, z) = (0, 0) turning up by `ramp` degrees, and
 /// on from it a flat ramp to the top at z = 10, turned from the floor's end by `kink` radians. With the
 /// edge of the floor on the disc's wall.
-fn grooved(ramp: f64, kink: f64) -> (Brep, EdgeId) {
+pub(crate) fn grooved(ramp: f64, kink: f64) -> (Brep, EdgeId) {
     let turn = ramp.to_radians();
     let (s, c) = (fmath::sin(turn), fmath::cos(turn));
     let low = [5.0 * s, 5.0 * (1.0 - c)];
@@ -100,10 +100,18 @@ fn a_round_on_a_groove_floors_end_runs_out_on_the_ramp_at_every_size() {
 
 /// The floor's end and the ramp's edge run straight on where the sine between them is within 1e-9. Just
 /// inside that, either way, the round comes out on the ramp as at a smooth joint, which the turn
-/// changes by less than 1e-7 of the volume (5.66168, by midpoint sums good to 2e-4). Just outside it may be refused, and is never cut short.
+/// changes by less than 1e-7 of the volume (5.66168, by midpoint sums good to 2e-4). Outside, just or by a hundred
+/// times, it may be refused, and is never cut short (row `PF9482` read the rail's end at the joint there: 2.0762).
 #[test]
 fn a_ramp_turned_a_hair_from_its_groove_floor_never_cuts_the_round_short() {
-    for (kink, inside) in [(5e-10, true), (-5e-10, true), (2e-9, false), (-2e-9, false)] {
+    for (kink, inside) in [
+        (5e-10, true),
+        (-5e-10, true),
+        (2e-9, false),
+        (-2e-9, false),
+        (1e-7, false),
+        (-1e-7, false),
+    ] {
         let (body, edge) = grooved(60.0, kink);
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let case = format!("kink {kink}, {proofs:?}");

@@ -39,8 +39,8 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
-    Along, BodyqError, BodyqUnsupported, PointClass, classify_point_sampled, classify_point_under,
-    sides_along,
+    Along, BodyqError, BodyqUnsupported, PointClass, classify_witness_sampled,
+    classify_witness_under, sides_along,
 };
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide, VertexId,
@@ -184,7 +184,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         Self(Rays::Sampled(licence))
     }
 
-    /// Where `p` lies against `body`, read this way.
+    /// Where the open piece or stretch `p` was taken from lies against `body`, read this way: on an
+    /// edge or a face, or in a region, never on a vertex.
     pub(crate) fn class(
         self,
         body: &Brep,
@@ -193,8 +194,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         stop: &Stop,
     ) -> Result<PointClass, BodyqError> {
         match self.0 {
-            Rays::Sampled(licence) => classify_point_sampled(licence, body, p, budget, stop),
-            Rays::Certified(proofs) => classify_point_under(body, p, proofs, budget, stop),
+            Rays::Sampled(licence) => classify_witness_sampled(licence, body, p, budget, stop),
+            Rays::Certified(proofs) => classify_witness_under(body, p, proofs, budget, stop),
         }
     }
 }
@@ -1289,14 +1290,7 @@ pub(crate) fn exact_side(
             crate::error::NurbsSite::SurfaceFoot,
         )
     };
-    let closed = matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    );
+    let closed = s.is_analytic();
     // An analytic kind's foot is its closed form, within the rounding of copies the bound
     // already holds (PF3843: a cone's wall just above the resolution at its base, thinning
     // to the apex it shares with the other's, every inside point within the coincidence).
@@ -2685,16 +2679,8 @@ impl Joins {
 
     /// Find a face once, then halve the path to its root using only slots.
     fn find(&mut self, f: FaceId) -> Option<usize> {
-        let mut i = self.faces.binary_search(&f).ok()?;
-        loop {
-            let parent = *self.up.get(i)?;
-            if i == parent {
-                return Some(i);
-            }
-            let grand = *self.up.get(parent)?;
-            *self.up.get_mut(i)? = grand;
-            i = grand;
-        }
+        let i = self.faces.binary_search(&f).ok()?;
+        Some(scx_num::union_find::root(&mut self.up, i))
     }
 
     /// The component's lowest face. A face outside this set stands alone.
@@ -2707,10 +2693,8 @@ impl Joins {
 
     /// Joins the components of two members, keeping the lower root.
     pub(crate) fn join(&mut self, f: FaceId, g: FaceId) {
-        if let (Some(a), Some(b)) = (self.find(f), self.find(g))
-            && let Some(parent) = self.up.get_mut(a.max(b))
-        {
-            *parent = a.min(b);
+        if let (Ok(a), Ok(b)) = (self.faces.binary_search(&f), self.faces.binary_search(&g)) {
+            scx_num::union_find::join(&mut self.up, a, b);
         }
     }
 }

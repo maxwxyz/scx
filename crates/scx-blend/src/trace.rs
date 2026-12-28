@@ -253,6 +253,7 @@ pub enum TraceEnd {
 /// One edge's traced round: the blend with its traced rails, the certified spans, and each
 /// rail's run and ends.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent readings of one edge
 pub struct Run {
     pieces: EdgePieces,
     faces: [FaceId; 2],
@@ -296,6 +297,8 @@ pub struct Run {
     unrolled: [Option<(ParamAxis, f64)>; 2],
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
+    /// [`Run::stops`].
+    stops: bool,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
@@ -718,6 +721,13 @@ impl Run {
     #[must_use]
     pub const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// Whether its blend stops at the end of the edge picked ([`crate::EndStyle::Square`]), or ends by
+    /// the rule before it.
+    #[must_use]
+    pub const fn stops(&self) -> bool {
+        self.stops
     }
 
     /// Where its march read the rails' exits from their faces by samples: the decision site
@@ -1881,6 +1891,35 @@ fn folding_ball(run: &Run) -> Option<TraceError> {
             radius,
             fits,
         })
+}
+
+/// The refusal of the piece `run`, rolled on past a seam, whose ball folds over itself there
+/// (row `PF10674`, [`ball_regular::piece`]); `None` where it does not, and for a piece of a run
+/// that is cut along its crease ([`Run::creased`]), whose fold is known and dealt with.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn piece_folds(
+    run: &Run,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TraceError>, TraceError> {
+    if run.creased().is_some() {
+        return Ok(None);
+    }
+    let [[a0, b0], [a1, b1]] = run.rails();
+    let over = [a0.max(a1), b0.min(b1)];
+    let folds = ball_regular::piece(run.blend(), run.spans(), over, tol, budget, stop)?;
+    Ok(match folds {
+        Some(ball_regular::Irregular::Folds { radius, fits }) => Some(TraceError::BallFolds {
+            edge: run.lead(),
+            radius,
+            fits,
+        }),
+        _ => None,
+    })
 }
 
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
@@ -5234,6 +5273,8 @@ struct Tracer<'a> {
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
+    /// [`closed::Rims::stops`], carried to the run ([`Run::stops`]).
+    stops: bool,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
     /// The march's questions of where a rail's foot or cell lies against its face
@@ -7417,7 +7458,7 @@ fn run<R: Reach>(
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
             let measured = asked
-                .held(e.named(), reading.faces, theta, section)
+                .held(e.named(), own_faces, theta, section)
                 .map_err(size_err)?
                 .is_some_and(|held| {
                     let [d0, d1] = held.setbacks.map(Length::mm);
@@ -7497,6 +7538,7 @@ fn run<R: Reach>(
         rim: measured,
         on_meeting,
         proofs: rims.proofs(),
+        stops: rims.stops(),
         grown: None,
         stretch: Stretch::Edge,
         flat_past: [[None; 2]; 2],
@@ -7981,6 +8023,7 @@ fn run<R: Reach>(
                 on_meeting: tracer.on_meeting,
                 unrolled: tracer.unrolled,
                 proofs: tracer.proofs,
+                stops: tracer.stops,
                 lims: m.lims,
                 room: None,
                 held_at: None,
@@ -8577,6 +8620,14 @@ fn run<R: Reach>(
         && !R::SOLVED
         && (R::CENTRES || R::first_on().is_none())
         && !size.from_edge();
+    // Row PF10340: a radius that varies along the link is read at the edge's own parameter, as the
+    // pin reads its law at the edge's station. The centre curve runs by its own length and is made
+    // of the balls of the middle's radius, so a station's parameter on it is another place of the
+    // edge: 1 to 1.5 along a parabola 10.7 long was up to 0.068 mm off its law. Such a round is
+    // traced in the edge's planes, whose march refuses where they fold. That their not folding is
+    // unproved is owed (`Owed::FoldUnproved`) only where the route is decided below; a start on
+    // the roll across a seam goes to the march without that decision.
+    let varies = law.as_ref().is_some_and(Law::varies);
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
         // a length a turn left of a proof does not say the curve is a fit (row PF8011)
         && e.edges().into_iter().filter_map(|e| body.edge(e)).any(|x| {
@@ -8635,7 +8686,7 @@ fn run<R: Reach>(
                 // row PF1171: between two planes along a straight edge the centre curve is the
                 // edge's line moved, so the edge's own spine has the same normal planes and
                 // stations; on it the run is the exact cylinder, its face no net
-                if centre_is_edge_line(curve, tracer.blend.supports()) {
+                if varies || centre_is_edge_line(curve, tracer.blend.supports()) {
                     let (t, uv) = from;
                     budget.charge(1)?;
                     let first =
@@ -8745,9 +8796,11 @@ fn run<R: Reach>(
                             stop,
                         )?,
                     };
-                    fold_unproved = owed;
+                    // a varying radius stays on the edge's planes, and owes that they do not fold where
+                    // this decision says that they may
+                    fold_unproved = owed || (folds && varies);
                     decided = Some((folds, owed));
-                    folds
+                    folds && !varies
                 } =>
             {
                 // past an open end the centre curve itself runs on, by the reach; a link joined
@@ -8765,7 +8818,7 @@ fn run<R: Reach>(
                 marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::FoldUnproved))
             }
             Ok(at_first) => marched(&tracer, at_first, lims, budget),
-            Err(none @ TraceError::Station { .. }) if centre_start => {
+            Err(none @ TraceError::Station { .. }) if centre_start && !varies => {
                 on_centre(None, None, false, budget).unwrap_or(Err(none))
             }
             Err(err) => Err(err),
@@ -11284,6 +11337,7 @@ fn march_run<R: Reach>(
         on_meeting: tracer.on_meeting,
         unrolled: tracer.unrolled,
         proofs: tracer.proofs,
+        stops: tracer.stops,
         lims,
         room: Some(room::Room {
             caps,
@@ -19369,6 +19423,7 @@ mod tests {
                 rim: None,
                 on_meeting: false,
                 proofs: Proofs::Sample,
+                stops: false,
                 grown: None,
                 stretch: Stretch::Edge,
                 flat_past: [[None; 2]; 2],
@@ -20816,6 +20871,7 @@ mod tests {
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
+            stops: false,
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
@@ -22761,6 +22817,7 @@ mod tests {
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
+            stops: false,
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],

@@ -48,7 +48,9 @@ These come from the owner's rules and from the faults in section 11. Every later
 5. **Tolerances are data.** There is one resolution per document. Accuracies are recorded on the
    entities that need them. No tolerance is raised silently.
 6. **The same answer every time.** The answer does not depend on thread count, call order, cache
-   state, a save and load or, in the end, platform.
+   state, a save and load or, in the end, platform. Nor does it depend on where a surface's seam
+   lies: an operation handles a seam it meets and never turns it out of the way
+   ([conventions §3](07-conventions.md#3-parameter-domains), rule 5).
 7. **Typed errors.** Each crate has its own error type, and each failure has a cause an app can match
    on.
 8. **Knowledge, not structure.** Algorithms come from solidcore. Layout, caching and interfaces are
@@ -77,7 +79,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 
 | Layer | Crate | Holds | Depends on | Kernel lines |
 |---:|---|---|---|---:|
-| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, the fixed hash and `Rng` | std | 16,992 |
+| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, the fixed hash and `Rng`, disjoint sets of indices (`union_find`), binomial coefficients as doubles (`binomial`) | std | 16,992 |
 | 1 | `scx-algo` | polynomials and root isolation (with `bernstein_roots`), 1-D and n-D local solvers, Krawczyk, the global solver, the ODE core of the mass integrator, deterministic sorting and grouping, a box tree over `Extent`, point sets, the `Executor` trait | num | 17,515 |
 | 1 | `scx-nurbs` | knots, basis, Bézier, NURBS curves as plain data: evaluation, splitting, degree change, curve fitting and approximation, curve enclosures and deviations, IGES entity 126 | num | 28,669 |
 | 1 | `scx-p21` | STEP Part 21 read and write, Part 42 entities as data, units, product structure | num | — (part of `solidcore-step`) |
@@ -154,7 +156,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
-| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
+| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, written and read, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 
@@ -180,9 +182,10 @@ These are not core. The feature families among them (07 §10, research 89) depen
   `scx-check`, not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
   after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both. Corrected 12-26: it
   has depended on both since it uses `scx-repair` and `scx-mesh`, and it uses `scx-make` and
-  `scx-planar` itself for the solids a file gives by their construction (issue 562). No Boolean is
-  run to read a file, but the constructors link that code: a release program that only imports grew
-  from 51.2 to 66.4 MB with them, 4.2 MB of it `scx-boolean`.
+  `scx-planar` itself for the solids a file gives by their construction (issue 562), and
+  `scx-boolean` for those it gives as a tree of operations (`BOOLEAN_RESULT`). No other body of a
+  file is read by a Boolean. The constructors link that code too: a release program that only
+  imports grew from 51.2 to 66.4 MB with them, 4.2 MB of it `scx-boolean`.
 
 ### 1.3 What maps where: the inventory
 
@@ -304,7 +307,7 @@ A user picks crates, not features. Each row is the closure of its top crates in 
 | mass properties of saved bodies | loading, plus mass |
 | a viewer (load and facet) | loading, plus tess |
 | pick, measure and classification of a body | the body data model, plus planar, ssi and bodyq |
-| a STEP translator (read, sew, check) | the row above, plus mass, check, stitch, p21 and step. No Boolean |
+| a STEP translator (read, sew, check) | the row above, plus mass, check, stitch, p21 and step, and boolean for the solids a file gives as a tree of operations |
 | drawings (hidden lines) | pick and classification, plus hlr. No Boolean |
 | a modeller | the translator, plus record, boolean, hlr, make, and the layer-9 to layer-11 crates it needs |
 | defeaturing imported parts for analysis | the modeller's base up to make, plus local. No blend |

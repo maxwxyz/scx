@@ -393,7 +393,9 @@ mod cells;
 mod indexed;
 mod projection;
 mod pruned;
+mod round_frame;
 mod seat;
+mod turned_frame;
 mod work;
 
 #[test]
@@ -513,6 +515,300 @@ fn indexed_cylinders_preserve_witnesses_and_classification() -> Result<(), Error
 }
 
 #[test]
+fn a_short_stored_axis_changes_the_spherical_foot() -> Result<(), Error> {
+    let x = 1. - 4. * f64::EPSILON;
+    let frame = Frame::from_axes(Point3::new(0., 0., 0.), Axis::X * x, Axis::Z)
+        .map_err(|_| Error::Invalid)?;
+    let r = 1_073_741_824.; // 2^30 mm
+    let made = scx_make::sphere(
+        &frame,
+        Length::from_mm(r),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let p = Point3::new(1. - r, 0., 0.);
+    let stop = Stop::new();
+    let hit = solid.closest_with(p, &mut Budget::unlimited(), &stop)?;
+    assert!(hit.exact);
+    assert_eq!(hit.point, Point3::new(-r * x, 0., 0.));
+    assert_eq!(hit.distance.mm(), 1. - r * (1. - x));
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        solid.query(p.to_array(), &mut work, &stop)?,
+        -hit.distance.mm()
+    );
+    // Too far off for the round sphere's distance, so the search gives it.
+    assert!(!solid.primitive.as_ref().ok_or(Error::Defect)?.samples());
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(work.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rounded_unit_length_cannot_certify_a_cylinder_frame() -> Result<(), Error> {
+    let origin = Point3::new(0., 0., 0.);
+    // The squared length rounds to one, as does the seam's radius.
+    let x = Axis::new(1., 1. / 268_435_456., 0.);
+    assert_eq!(x.length_squared(), 1.);
+    let frame = Frame::from_axes(origin, x, Axis::Z).map_err(|_| Error::Invalid)?;
+    let wall = motor(&frame, 1.)?;
+    // Not exact, but at this radius off by less than the body's own accuracy.
+    assert!(wall.primitive.as_ref().ok_or(Error::Defect)?.samples());
+    let stop = Stop::new();
+    let p = [0., 2., 3.];
+    let d = wall.query(p, &mut Budget::new(1), &stop)?;
+    // Its nominal foot is no proof of the stored one, as it is in an exact frame.
+    let certifies = |solid: &BrepSolid| {
+        let shape = solid.primitive.as_ref().ok_or(Error::Defect)?;
+        Ok::<_, Error>(shape.matches_projection(p, [0., 1., 3.], 1.))
+    };
+    assert!(!certifies(&wall)?);
+    assert!(certifies(&motor(&Frame::WORLD, 1.)?)?);
+    assert!((d - 1.).abs() < 1e-12);
+    let exact = Frame::from_axes(origin, -Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
+    assert_eq!(
+        motor(&exact, 1.)?.query([3., 2., 0.], &mut Budget::new(1), &stop)?,
+        1.
+    );
+    Ok(())
+}
+
+/// A sphere of radius `r`, or a cylinder of that radius and 7/3 of it high.
+fn round(ball: bool, z: Axis, x: Axis, r: f64) -> Result<(Frame, BrepSolid), Error> {
+    let frame = Frame::from_axes(Point3::ORIGIN, x, z).map_err(|_| Error::Invalid)?;
+    let (doc, mut cx) = (Document::default(), PlainCx::new());
+    let (mut cx, r) = (cx.cx(&doc), Length::from_mm(r));
+    let body = if ball {
+        scx_make::sphere(&frame, r, &mut cx).map(|m| m.body)
+    } else {
+        let h = Length::from_mm(r.mm() * 7. / 3.);
+        scx_make::cylinder(&frame, r, h, &mut cx).map(|m| m.body)
+    };
+    let body = body.map_err(|_| Error::Invalid)?;
+    Ok((frame, BrepSolid::metered_only(body)?))
+}
+
+/// The stored x axis meets the support at `r x`, known exactly, so the distances along it are too:
+/// the ranges hold them, and are hardly wider than with an exact frame. A ball's x is made longer
+/// or shorter by whole epsilons. A wall's leans by 2^-27, which makes it longer by under half an
+/// epsilon.
+#[test]
+fn a_range_holds_the_exact_distance_along_a_stored_axis() -> Result<(), Error> {
+    let stop = Stop::new();
+    let lean = 1. / 134_217_728.;
+    let long = |k: f64| {
+        (
+            true,
+            Axis::X * (1. + k * f64::EPSILON),
+            1. + k * f64::EPSILON,
+        )
+    };
+    for (ball, x, most) in [
+        long(-4.),
+        long(-1.),
+        long(1.),
+        long(2.),
+        (false, Axis::new(1., lean, 0.), 1. + f64::EPSILON),
+    ] {
+        for r in [4., 1_048_576., 1_073_741_824.] {
+            let (_, solid) = round(ball, Axis::Z, x, r)?;
+            assert!(solid.primitive.is_some(), "{x:?} {r}");
+            let (_, level) = round(ball, Axis::Z, Axis::X, r)?;
+            let zone = solid.body().resolution().zone().mm();
+            // At the middle of the wall's height, where the wall is the nearest.
+            let up = if ball { 0. } else { r * 7. / 6. };
+            for t in [0.75, 1.5, 4.] {
+                let [a, b, _] = (x * (t * r)).to_array();
+                let p = if ball { [t * r, 0., 0.] } else { [a, b, up] };
+                // A ball's distance to the last bit; a wall's between these two.
+                let (one, two) = if ball {
+                    (t * r - r * most, t * r - r * most)
+                } else {
+                    ((t - 1.) * r, (t - 1.) * r * most)
+                };
+                let cell = Aabb { min: p, max: p };
+                let got = solid.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+                assert!(
+                    got.lo <= one.min(two) && one.max(two) <= got.hi,
+                    "{x:?} {r} {t}"
+                );
+                let wide = got.hi - got.lo;
+                let same = level.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+                let more = wide - (same.hi - same.lo);
+                assert!(more < r * 32. * f64::EPSILON, "{x:?} {r} {t}: {more:e}");
+                let found = solid.query(p, &mut Budget::unlimited(), &stop);
+                if r > 1e9 && found == Err(Error::Unknown) {
+                    // The search for the exact foot may stay undecided on the seam.
+                    continue;
+                }
+                let d = found?;
+                let near = zone / 1024. + r * 8. * f64::EPSILON;
+                assert!((d - one).abs() <= near, "{x:?} {r} {t}: {d}");
+                let g = solid.normal_with(p, &mut Budget::unlimited(), &stop)?;
+                let want = if ball { [1., 0., 0.] } else { x.to_array() };
+                for (u, v) in g.into_iter().zip(want) {
+                    assert!((u - v).abs() < 1e-14, "{x:?} {r} {t}: {g:?}");
+                }
+            }
+            // Next to the centre or axis the direction is open.
+            let got = solid.normal_with([1e-9, 0., up], &mut Budget::unlimited(), &stop);
+            assert_eq!(got, Err(Error::Unknown), "{x:?} {r}");
+        }
+    }
+    Ok(())
+}
+
+/// The top and bottom of a body lean by `d` along their stored x, both rising the same way.
+fn leaning(body: &Brep, d: f64) -> Result<BrepSolid, Error> {
+    let caps: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            scx_surface::Surface::Plane(p) if p.frame().z().as_vec().z != 0. => Some((f.id(), *p)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(caps.len(), 2);
+    let mut draft = body.edit();
+    for (id, plane) in caps {
+        let f = plane.frame();
+        let x = f.x().as_vec();
+        let up = d.copysign(x.x + x.y);
+        let frame = Frame::from_axes(f.origin(), x + Axis::Z * up, f.z().as_vec())
+            .map_err(|_| Error::Invalid)?;
+        draft.face_mut(id).ok_or(Error::Defect)?.surface = scx_surface::Plane::new(frame).into();
+    }
+    let (body, _) = draft
+        .finish(&Document::default())
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(body)
+}
+
+/// Halfway up, the side a plane is on is decided by the lean of its stored x: with 2^-50 both
+/// planes rise by more than the query's height over the middle, so the lower is the nearer. The
+/// normal alone said the upper.
+#[test]
+fn a_leaning_cap_never_gives_the_other_caps_direction() -> Result<(), Error> {
+    let stop = Stop::new();
+    let d = 1. / 1_125_899_906_842_624.; // 2^-50
+    let (doc, mut plain) = (Document::default(), PlainCx::new());
+    let mut cx = plain.cx(&doc);
+    let mut bodies = Vec::new();
+    for x in [Axis::new(1., 1. / 268_435_456., 0.), Axis::X] {
+        let frame = Frame::from_axes(Point3::ORIGIN, x, Axis::Z).map_err(|_| Error::Invalid)?;
+        bodies.push((frame, [8., 0.]));
+    }
+    let turned =
+        Frame::new(Point3::ORIGIN, Axis::Z, Axis::new(3., 4., 0.)).ok_or(Error::Invalid)?;
+    bodies.push((turned, [4.8, 6.4]));
+    let mut made = Vec::new();
+    for (frame, at) in bodies {
+        let body = scx_make::cylinder(&frame, Length::from_mm(16.), Length::from_mm(7.), &mut cx)
+            .map_err(|_| Error::Invalid)?
+            .body;
+        made.push((body, at));
+    }
+    let size = [16., 16., 7.].map(Length::from_mm);
+    let block = scx_make::block(&Frame::WORLD, size, &mut cx).map_err(|_| Error::Invalid)?;
+    made.push((block.body, [12., 12.]));
+    for (n, (body, [x, y])) in made.iter().enumerate() {
+        let (level, lean) = (leaning(body, 0.)?, leaning(body, d)?);
+        for h in [d, 2. * d] {
+            for (side, up) in [(1., 3.5 + h), (-1., 3.5 - h)] {
+                let p = [*x, *y, up];
+                let got = level.normal_with(p, &mut Budget::new(1), &stop)?;
+                assert_eq!(got, [0., 0., side], "{n} {h:e}");
+                let got = lean.normal_with(p, &mut Budget::unlimited(), &stop);
+                let open = got == Err(Error::Unknown);
+                assert!(
+                    open || got.is_ok_and(|g| g[2] < -0.9),
+                    "{n} {h:e} {side}: {got:?}"
+                );
+            }
+        }
+        assert!(level.primitive.is_some() && lean.primitive.is_none(), "{n}");
+    }
+    Ok(())
+}
+
+/// A turned round body keeps its distances, its directions and close ranges.
+#[test]
+fn a_turned_round_body_keeps_its_directions_and_ranges() -> Result<(), Error> {
+    let stop = Stop::new();
+    let tilt = Frame::new(Point3::ORIGIN, Axis::new(1., 2., 3.), Axis::X).ok_or(Error::Invalid)?;
+    let hair =
+        Frame::new(Point3::ORIGIN, Axis::Z, Axis::new(1., 1e-9, 0.)).ok_or(Error::Invalid)?;
+    let turn = Frame::new(Point3::ORIGIN, Axis::Z, Axis::new(3., 4., 0.)).ok_or(Error::Invalid)?;
+    for (name, ball, f) in [
+        ("tilted ball", true, tilt),
+        ("ball by 1e-9", true, hair),
+        ("wall by 1e-9", false, hair),
+        ("wall 3-4-5", false, turn),
+    ] {
+        for r in [3., 1_048_576., 1_073_741_824.] {
+            let (frame, solid) = round(ball, f.z().as_vec(), f.x().as_vec(), r)?;
+            let h = r * 7. / 3.;
+            let (mut value, mut normals, mut units, mut far, mut turned, mut wide) =
+                (0, 0, 0, 0_f64, 0_f64, 0_f64);
+            for n in 0..729_i32 {
+                let at = |k: i32, by: f64| (f64::from(k % 9) - 4.) * r / 2.7 + by * r;
+                let up = if ball { 0. } else { h / 2. };
+                let q = [at(n, 0.004), at(n / 9, -0.002), at(n / 81, 0.003)];
+                let rho = hypot(q[0], q[1]);
+                let (side, cap) = (rho - r, q[2].abs() - h / 2.);
+                let (truth, want) = if ball {
+                    let m = hypot(rho, q[2]);
+                    (m - r, q.map(|v| v / m))
+                } else {
+                    let out = hypot(side.max(0.), cap.max(0.));
+                    let (a, b) = if out > 0. {
+                        (side.max(0.) / out, cap.max(0.) / out)
+                    } else if side > cap {
+                        (1., 0.)
+                    } else {
+                        (0., 1.)
+                    };
+                    let [x, y, z] = q;
+                    let want = [a * x / rho, a * y / rho, b.copysign(z)];
+                    (out + side.max(cap).min(0.), want)
+                };
+                let p = frame
+                    .to_world(Point3::new(q[0], q[1], q[2] + up))
+                    .to_array();
+                let mut work = Budget::unlimited();
+                if let Ok(d) = solid.query(p, &mut work, &stop) {
+                    value += 1;
+                    far = far.max((d - truth).abs() / r);
+                }
+                units += work.used();
+                let e = r / 20.;
+                let cell = Aabb {
+                    min: p.map(|v| v - e),
+                    max: p.map(|v| v + e),
+                };
+                let got = solid.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+                assert!(got.lo <= truth && truth <= got.hi, "{name} {r} {n}");
+                wide = wide.max((got.hi - got.lo) / r);
+                if let Ok(g) = solid.normal_with(p, &mut Budget::unlimited(), &stop) {
+                    normals += 1;
+                    let w = frame.dir_to_world(Axis::from(want)).to_array();
+                    for (a, b) in g.into_iter().zip(w) {
+                        turned = turned.max((a - b).abs());
+                    }
+                }
+            }
+            assert_eq!((value, normals), (729, 729), "{name} {r}");
+            assert!(far < 1e-14 && turned < 1e-14 && wide < 0.18, "{name} {r}");
+            // Off by less than the body's own accuracy, the round shape gives the distance.
+            assert_eq!(units == 729, r < 1e9, "{name} {r}: {units}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn whole_sphere_preserves_medial_ambiguity_but_bounds_the_cell() -> Result<(), Error> {
     let frame =
         Frame::from_axes(Point3::new(8., 2., 1.), Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
@@ -527,6 +823,7 @@ fn whole_sphere_preserves_medial_ambiguity_but_bounds_the_cell() -> Result<(), E
     let stop = Stop::new();
     let mut work = Budget::new(20);
     let p = [8., 2., 1.];
+    assert_eq!(solid.query(p, &mut Budget::new(1), &stop)?, -2.);
     assert_eq!(solid.query(p, &mut work, &stop)?, -2.);
     assert_eq!(solid.normal_with(p, &mut work, &stop), Err(Error::Unknown));
     assert_eq!(
@@ -890,26 +1187,167 @@ fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
 }
 
 #[test]
-fn ring_shortcut_excludes_a_horn() -> Result<(), Error> {
+fn horn_pole_needs_a_meridian_descent() -> Result<(), Error> {
     use scx_num::frame::Sense;
     use scx_surface::{Surface, Torus};
     let r = Length::from_mm(2.);
     let horn = Torus::horn(Frame::WORLD, r, Sense::Forward).map_err(|_| Error::Invalid)?;
     let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
         .map_err(|_| Error::Invalid)?;
-    assert!(round_support(&Surface::Torus(ring)));
-    assert!(!round_support(&Surface::Torus(horn)));
+    let p = Point3::new(1., 0., 0.);
+    assert!(round_support(&Surface::Torus(ring), p, 1e-5));
+    let horn = Surface::Torus(horn);
+    assert!(!round_support(&horn, p, 1e-5));
+    assert!(!round_support(&horn, Point3::ORIGIN, 1e-5));
+    for z in [-1., 1.] {
+        assert!(round_support(&horn, Point3::new(0., 0., z), 1e-5));
+    }
+    let origin = Point3::new(1., 4., 3.);
+    let frame = Frame::from_axes(origin, -Axis::X, Axis::Y).map_err(|_| Error::Invalid)?;
+    let horn = Surface::Torus(Torus::horn(frame, r, Sense::Reversed).map_err(|_| Error::Invalid)?);
+    assert!(!round_support(&horn, Point3::new(0., 4., 7.), 1e-5));
+    assert!(round_support(
+        &horn,
+        Point3::new(1., 4_f64.next_down(), 3.),
+        1e-5
+    ));
     Ok(())
 }
 
 #[test]
-fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
+fn a_skew_torus_can_keep_a_closer_point_opposite_the_projected_foot() -> Result<(), Error> {
+    use scx_num::{extent2d::Extent2d, frame::Sense, vector2d::Point2};
+    use scx_surface::{Inversion, Surface, Torus};
+    let major = 1_099_511_627_776.; // 2^40
+    let tilt = 8. * f64::EPSILON;
+    let x = Axis::new(1., 0., tilt);
+    assert_eq!(x.length_squared(), 1.);
+    let frame = Frame::from_axes(Point3::ORIGIN, x, Axis::Z).map_err(|_| Error::Invalid)?;
+    let r = Length::from_mm(major);
+    let lower = Extent2d::from_bounds(-0.5, 0.5, 0.5, 1.).ok_or(Error::Invalid)?;
+    let p = Point3::new(major, 0., major * tilt / 4.);
+    for torus in [
+        Torus::horn(frame, r, Sense::Forward),
+        Torus::new(frame, r, Length::from_mm(major / 2.), Sense::Forward),
+    ] {
+        let t = torus.map_err(|_| Error::Invalid)?;
+        // The query has positive axial height, so the projected foot
+        // lies above the retained half. Both equators are at least
+        // one minor radius away in the xy plane. But the skew lifts
+        // the bottom of this meridian strictly closer than either rim.
+        assert!(matches!(t.invert(p, Some(&lower)), Inversion::Outside(_)));
+        let d = t.point(Point2::new(0., 0.75)).distance(p);
+        assert!(d < t.minor().mm());
+        let gap = support::torus(&t, p, &mut Budget::new(1), &Stop::new())?;
+        assert!(gap.is_finite() && gap.mig() <= d);
+        assert!(!round_support(&Surface::Torus(t), p, 1e-5));
+    }
+    Ok(())
+}
+
+fn imported_ring(text: &str) -> Result<BrepSolid, Error> {
+    let exchange = scx_p21::parse(text).map_err(|_| Error::Defect)?.exchange;
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(20_000_000);
+    let mut cx = plain.cx(&doc);
+    let mut import = scx_step::import(&exchange, &scx_step::ReadOptions::default(), &mut cx)
+        .map_err(|_| Error::Defect)?;
+    assert!(import.unbuilt.is_empty() && import.built.len() == 1);
+    let part = import.built.pop().ok_or(Error::Defect)?;
+    assert!(part.findings.is_clean());
+    scx_check::contract(&part.body, &mut cx, scx_check::Contacts::Manifold)
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(part.body)
+}
+
+#[test]
+fn a_ring_can_supply_its_own_nearest_rim() -> Result<(), Error> {
+    let solid = imported_ring(include_str!(
+        "../../../scx-step/tests/data/curve_warnings_block.step"
+    ))?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let p = Point3::new(-184.43, -85.381, -6.048);
+    let hit = solid.nearest(p, &mut work, &stop)?.hit;
+    let Entity::Face(id) = hit.member else {
+        return Err(Error::Defect);
+    };
+    assert!(!hit.exact);
+    let face = solid.body.face(id).ok_or(Error::Defect)?;
+    assert!(matches!(face.surface(), scx_surface::Surface::Torus(_)));
+    // The axes are off by roundings. They are admitted beside this body's zone,
+    // not beside one of 1e-12 mm.
+    let zone = solid.body.resolution().zone().mm();
+    assert!(round_support(face.surface(), p, zone));
+    assert!(!round_support(face.surface(), p, 1e-12));
+    let foot = face_uv(&solid.body, id, p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Outside));
+
+    // The nearest point belongs to the lower circular rim (#93).
+    // Its axis is vertical to within 1e-15 in this file.
+    let rho = hypot(p.x + 162.3883159281991, p.y + 29.988905739569844);
+    let want = hypot(rho - 59.619004054415655, p.z + 6.045196167594998);
+    let got = solid.query(p.to_array(), &mut work, &stop)?;
+    assert!((got - want).abs() < 1e-12, "{got} {want}");
+    Ok(())
+}
+
+#[test]
+fn the_two_trims_of_a_ring_have_different_stationary_feet() -> Result<(), Error> {
+    use scx_bodyq::excludes_interior_minimum;
+    let text = include_str!("../../../scx-step/tests/data/b19_torus_patch_and_rest.step");
+    let solid = imported_ring(text)?;
+    // Together the two trims form the full ring. Only one retains
+    // the nearest point, very close to the end of a quarter arc.
+    let [x, y, z] = [
+        13.837974652296339,
+        -0.023633275289696384,
+        -0.8077706368792857,
+    ];
+    let p = Point3::new(x, y, z);
+    let want = hypot(hypot(x, y) - 12., z) - 2.;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let got = solid.query(p.to_array(), &mut work, &stop)?;
+    assert!((got - want).abs() < 1e-12);
+    let run = |n| solid.query(p.to_array(), &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(got));
+    assert_eq!(run(work.used() - 1), Err(Error::Limit));
+
+    let mut counts = [0; 2];
+    for f in solid.body.faces() {
+        let side = face_uv(&solid.body, f.id(), p, &mut work, &stop)
+            .map_err(query_error)?
+            .side;
+        assert!(matches!(side, Some(UvSide::Inside | UvSide::Outside)));
+        let through = Length::from_mm(want + 1e-8);
+        let prove = |work: &mut Budget, stop: &Stop| {
+            excludes_interior_minimum(f, p, through, work, stop).map_err(query_error)
+        };
+        let mut proof = Budget::unlimited();
+        let excludes = prove(&mut proof, &stop)?;
+        assert_eq!(excludes, side == Some(UvSide::Outside));
+        counts[usize::from(excludes)] += 1;
+        let short = &mut Budget::new(proof.used() - 1);
+        assert_eq!(prove(short, &stop), Err(Error::Limit));
+        let cancelled = Stop::new();
+        cancelled.set();
+        assert_eq!(prove(short, &cancelled), Err(Error::Cancelled));
+    }
+    assert_eq!(counts, [1, 1]);
+    stop.set();
+    assert_eq!(run(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn removed_azimuth_on_a_quarter_ball_horn_and_ring() -> Result<(), Error> {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment, Sense};
     use scx_surface::Surface;
     let doc = Document::default();
     let pt = Point2::new;
-    for major in [0., 5.] {
+    for major in [0., 2., 5.] {
         let c = pt(major, 0.);
         let bottom = pt(major, -2.);
         let top = pt(major, 2.);
@@ -934,7 +1372,7 @@ fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
             .faces()
             .find(|f| match f.surface() {
                 Surface::Sphere(_) => major == 0.,
-                Surface::Torus(_) => major == 5.,
+                Surface::Torus(t) => major == t.major().mm(),
                 _ => false,
             })
             .ok_or(Error::Defect)?;
@@ -1254,6 +1692,116 @@ fn a_torus_foot_on_the_first_meridian_cannot_beat_a_nearer_plane() -> Result<(),
     let x = 1.375 - doc.resolution().zone().mm() / 4.;
     assert_eq!(
         solid.query([x, 0., 0.], &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_conical_seam_cannot_hide_the_nearer_cap() -> Result<(), Error> {
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(4.), Length::from_mm(3.)],
+        Length::from_mm(5.),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let wall = solid
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .ok_or(Error::Defect)?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let p = Point3::new(0., 0., 2.);
+    let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut used = Budget::unlimited();
+    assert_eq!(solid.query(p.to_array(), &mut used, &stop)?, -2.);
+    let run = |n| solid.query(p.to_array(), &mut Budget::new(n), &stop);
+    assert_eq!(run(used.used()), Ok(-2.));
+    assert_eq!(run(used.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(used.used()), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn the_cone_bound_includes_the_opposite_nappe() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    for sign in [-1., 1.] {
+        let c = scx_surface::Cone::new(
+            Frame::WORLD,
+            Length::from_mm(3.),
+            sign * core::f64::consts::FRAC_PI_4,
+            Sense::Reversed,
+        )
+        .map_err(|_| Error::Invalid)?;
+        let ask = |p| support::cone(&c, p, &mut Budget::unlimited(), &Stop::new());
+        let gap = ask(Point3::new(0., 0., -sign))?;
+        assert!(gap.mig() <= 4. / hypot(1., c.slope()));
+        assert!(gap.mig() > 2.82);
+        let reflected = Point3::new(2., 0., 5. / c.slope());
+        assert!(ask(reflected)?.mig() < 1e-13);
+        assert!(ask(c.pole().point)?.mig() < 1e-13);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_cone_bound_accounts_for_a_short_transverse_axis() -> Result<(), Error> {
+    use scx_num::{frame::Sense, vector2d::Point2};
+    let r = 1_099_511_627_776.; // 2^40
+    let x = Axis::X * (1. - 4. * f64::EPSILON);
+    let frame = Frame::from_axes(Point3::ORIGIN, x, Axis::Z).map_err(|_| Error::Invalid)?;
+    let cone = scx_surface::Cone::new(frame, Length::from_mm(r), 0.01, Sense::Forward)
+        .map_err(|_| Error::Invalid)?;
+    // A unit x axis would put the closest point almost 1 mm away.
+    // The stored axis brings even the base circle closer by 1/1024 mm.
+    let p = Point3::new(r - 1., 0., 0.);
+    let d = cone.point(Point2::new(0., 0.)).distance(p);
+    let gap = support::cone(&cone, p, &mut Budget::new(1), &Stop::new())?;
+    assert!(
+        gap.is_finite() && gap.mig() > 0.99 && gap.mig() <= d,
+        "{gap:?} {d}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_collapsed_cone_rim_attains_the_supporting_apex() -> Result<(), Error> {
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(0.), Length::from_mm(3.)],
+        Length::from_mm(6.),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let mut solid = BrepSolid::metered_only(made.body)?;
+    let p = Point3::new(0.25, 0., -1.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let hit = solid.nearest(p, &mut work, &stop)?.hit;
+    assert!(!hit.exact);
+    assert_eq!(hit.point, Point3::ORIGIN);
+    let foot = face_uv(&solid.body, made.faces.wall, p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut used = Budget::unlimited();
+    assert_eq!(
+        solid.query(p.to_array(), &mut used, &stop)?,
+        p.distance(Point3::ORIGIN)
+    );
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(used.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    solid.round_domains.fill(false);
+    assert_eq!(
+        solid.query(p.to_array(), &mut work, &stop),
         Err(Error::Unknown)
     );
     Ok(())

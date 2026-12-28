@@ -362,6 +362,63 @@ impl Surface {
         }
     }
 
+    /// The NURBS surface whose points this surface's are (exactly for a NURBS surface, or a
+    /// procedural surface's net within its [`Procedural::bound`](crate::Procedural::bound)).
+    /// `None` for any of the five analytic kinds. The net is the surface's own, whole and
+    /// borrowed: a face's trim does not cut it.
+    #[inline]
+    #[must_use]
+    pub fn net(&self) -> Option<&NurbsSurface<3>> {
+        match self {
+            Self::Nurbs(n) => Some(n),
+            Self::Procedural(p) => Some(p.net()),
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => None,
+        }
+    }
+
+    /// The NURBS surface whose points this surface's are exactly, at the same uv: a NURBS
+    /// surface itself, or a procedural one's exact net
+    /// ([`Procedural::exact_net`](crate::Procedural::exact_net)). `None` for any other,
+    /// one of the analytic kinds or a procedural surface whose net is a fit. The net is the
+    /// surface's own, whole and borrowed: a face's trim does not cut it.
+    #[inline]
+    #[must_use]
+    pub fn exact_net(&self) -> Option<&NurbsSurface<3>> {
+        match self {
+            Self::Nurbs(n) => Some(n),
+            Self::Procedural(p) => p.exact_net(),
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => None,
+        }
+    }
+
+    /// Whether it is held as one of the five analytic kinds: a plane, cylinder, cone, sphere or
+    /// torus.
+    ///
+    /// It asks how the surface is held, not what shape it has: a NURBS or procedural surface is
+    /// not analytic here even where its points are a cylinder's exactly, and `false` is no cause
+    /// to [`recognize`](crate::recognize) it as one. What an operation builds must not depend on
+    /// such a reading.
+    #[inline]
+    #[must_use]
+    pub const fn is_analytic(&self) -> bool {
+        match self {
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => true,
+            Self::Nurbs(_) | Self::Procedural(_) => false,
+        }
+    }
+
     /// The closed-form inverse of the kind's uv (63 D13), as a [`Chart`]: `None` for a
     /// NURBS surface, which has none.
     #[must_use]
@@ -1053,8 +1110,11 @@ impl Surface {
     /// A foot of `p` on the surface near `start`, the foot of a nearby point: on a NURBS
     /// surface found by Newton from `start` alone, the global search ([`Self::invert`]) run
     /// only where that finds none, as [`Self::distances_along`] does; on any other kind the
-    /// nearest point, as [`Self::invert`].
-    /// Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
+    /// nearest point, as [`Self::invert`]. On a procedural surface whose foot is its net's the
+    /// global search is left out where the foot Newton comes to is proved the whole surface's only
+    /// nearest one ([`Self::invert_along`], row PF7284: a round's ball marched along a spindle
+    /// searched all of it at every step, two thirds of the build).
+    /// On a NURBS surface Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
     /// for a caller following a point along the surface (a march), not for one that needs the
     /// nearest.
     ///
@@ -1071,6 +1131,14 @@ impl Surface {
     ) -> Result<Point2, SurfaceError> {
         if let Self::Nurbs(n) = self
             && let Some((uv, _)) = nurbs_invert::local_foot(n, p, start, budget, stop)?
+        {
+            return Ok(uv);
+        }
+        if let Self::Procedural(q) = self
+            // One question, the nearest point, and one answer to it: a foot proved to be it needs no
+            // search, and nothing is told of the search's answer from one that is not.
+            && q.foot_is_nets()
+            && let Some(uv) = nurbs_invert::proved_foot(q.net(), p, start, budget, stop)?
         {
             return Ok(uv);
         }
@@ -1608,6 +1676,15 @@ pub(crate) mod tests {
         assert_eq!(Surface::from(co), Surface::Cone(co));
         assert_eq!(Surface::from(sp), Surface::Sphere(sp));
         assert_eq!(Surface::from(to), Surface::Torus(to));
+        for s in [
+            pl.into(),
+            cy.into(),
+            co.into(),
+            sp.into(),
+            Surface::from(to),
+        ] {
+            assert!(s.is_analytic() && s.exact_net().is_none(), "{s:?}");
+        }
         let Surface::Nurbs(n) = nurbs(&mut Rng::new(34)).remove(0) else {
             unreachable!()
         };
@@ -1618,7 +1695,54 @@ pub(crate) mod tests {
             unreachable!()
         };
         assert!(Arc::ptr_eq(m, &n));
+        assert!(!shared.is_analytic());
+        assert!(std::ptr::eq(shared.exact_net().unwrap(), &raw const *n));
+        assert!(std::ptr::eq(shared.net().unwrap(), &raw const *n));
         assert_ne!(Surface::from(cy), Surface::from(sp));
+    }
+
+    #[test]
+    fn surface_net_returns_nurbs_and_procedural_nets_only() {
+        let f = Frame::WORLD;
+        let analytics: [Surface; 5] = [
+            Plane::new(f).into(),
+            Cylinder::new(f, Length::from_mm(2.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            Cone::new(f, Length::from_mm(2.0), 0.3, Sense::Forward)
+                .unwrap()
+                .into(),
+            Sphere::new(f, Length::from_mm(3.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            Torus::new(
+                f,
+                Length::from_mm(4.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap()
+            .into(),
+        ];
+        for s in analytics {
+            assert!(s.net().is_none(), "{s:?}");
+        }
+
+        let Surface::Nurbs(n) = nurbs(&mut Rng::new(35)).remove(0) else {
+            unreachable!()
+        };
+        let nurbs_surface = Surface::from(Arc::clone(&n));
+        assert!(std::ptr::eq(nurbs_surface.net().unwrap(), &raw const *n));
+
+        let line = scx_curve::Curve::Line(
+            scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap(),
+        );
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let proc = Arc::new(
+            Procedural::new(crate::Extrusion::new(&line, unit, Vec3::Z, unit).unwrap()).unwrap(),
+        );
+        let proc_surface = Surface::from(Arc::clone(&proc));
+        assert!(std::ptr::eq(proc_surface.net().unwrap(), proc.net()));
     }
 
     /// A C0 knot line: the normal differs by side, and the enum follows `side`.

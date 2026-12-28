@@ -117,8 +117,8 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::{
-    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic,
-    loops_hold_read, replace_open,
+    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read,
+    replace_open,
 };
 use crate::roof::{Roof, roof_draft, solid_behind};
 
@@ -666,13 +666,16 @@ fn draft_made(
         records: BTreeMap::new(),
         fits,
         images: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: false,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         Err(e) => {
@@ -1573,6 +1576,8 @@ fn break_through(
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
+        touching: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -1589,10 +1594,12 @@ fn break_through(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };
@@ -1614,9 +1621,9 @@ fn break_through(
         // The band test at a vertex depends on d and the point, not on
         // which incident face supplied it. Reuse a negative answer only
         // where every inversion is closed form and charges no budget.
-        let seen = if is_analytic(&old_surface)
-            && is_analytic(df.surface())
-            && caps.iter().all(is_analytic)
+        let seen = if old_surface.is_analytic()
+            && df.surface().is_analytic()
+            && caps.iter().all(Surface::is_analytic)
         {
             last.as_mut_slice()
         } else {
@@ -1744,7 +1751,7 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
     );
     let nurbs =
         matches!(gf.surface(), Surface::Nurbs(_)) || matches!(df.surface(), Surface::Nurbs(_));
-    if !nurbs && !is_analytic(gf.surface()) {
+    if !nurbs && !gf.surface().is_analytic() {
         return Err(DraftUnsupported::NotAnalytic { face: g }.into());
     }
     let ed = df.uv_box().ok_or(LocalCause::NoUvBox(d))?;

@@ -1933,6 +1933,8 @@ fn a_blend_face_answers_as_its_net() {
     let uv = Extent2d::from_bounds(lo.x, lo.y, lo.x + 0.3 * (hi.x - lo.x), hi.y).unwrap();
     let nurbs = Surface::Nurbs(Arc::new(n.net().clone()));
     let face = Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap()));
+    assert!(!face.is_analytic());
+    assert_eq!(face.exact_net(), nurbs.exact_net());
     let want = nurbs.normal_over(uv).unwrap();
     assert_eq!(face.normal_over(uv), Some(want));
     // The face's box is the net's, rounded outward (no bound added).
@@ -3781,6 +3783,41 @@ fn only_coaxial_rounds_are_revolved() {
             }
         }
     }
+}
+
+/// Row PF10176: a revolved round moved to another radius folds where its section passes the axis on
+/// the way. The centre stands 3 off the axis, the feet in the directions given.
+#[test]
+fn a_moved_section_is_told_to_pass_its_axis() {
+    use crate::blend::exact::Revolved;
+    let off = |radius: f64, dirs: [[f64; 2]; 2], to: f64| {
+        let centre = Point2::new(3.0, 1.0);
+        let r = Revolved {
+            o: Point3::ORIGIN,
+            a: Vec3::Z,
+            x: Vec3::X,
+            y: Vec3::Y,
+            centre,
+            radius,
+            feet: dirs.map(|[x, y]| centre + Vec2::new(x, y) * radius),
+            tol: 1e-12,
+            conic: None,
+        };
+        super::revolve::off_axis(&r, to)
+    };
+    // outward of the centre: a spindle's outer sheet, clear at every radius
+    let outer = [[1.0, 0.0], [0.0, 1.0]];
+    assert!(off(5.0, outer, 3.0) && off(5.0, outer, 0.1) && off(0.1, outer, 50.0));
+    assert!(!off(5.0, outer, 0.0) && !off(5.0, outer, -1.0));
+    // toward the axis by 0.6 of the radius: it stands on the axis at 5
+    let inner = [[0.0, 1.0], [-0.6, 0.8]];
+    assert!(off(4.0, inner, 4.9) && !off(4.0, inner, 5.0) && !off(4.0, inner, 6.0));
+    // already past the axis: its other sheet, or both at once
+    let past = [[-0.8, 0.6], [-0.6, 0.8]];
+    assert!(off(6.0, past, 7.0) && !off(6.0, past, 4.0) && !off(6.0, inner, 7.0));
+    // round the point nearest the axis: the feet clear it and the arc between does not
+    let round = [[-0.6, 0.8], [-0.6, -0.8]];
+    assert!(off(1.0, round, 2.9) && !off(1.0, round, 3.1) && !off(1.0, round, 4.0));
 }
 
 /// Wiring (PF1552 slice 2): the certified exact net of a round in the revolution class is

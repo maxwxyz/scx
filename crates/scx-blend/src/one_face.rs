@@ -344,14 +344,7 @@ fn crease(
         return Ok(None);
     };
     // these meet themselves smoothly or not at all (module docs)
-    if matches!(
-        face.surface(),
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    ) {
+    if face.surface().is_analytic() {
         return Ok(None);
     }
     meter.spend(1)?;
@@ -1147,6 +1140,8 @@ pub(crate) fn whole(
         done,
         mut made,
         corners,
+        // told by the step the blend is one of, on the body given
+        ends: _,
     } = blended;
     let Done {
         mut body,

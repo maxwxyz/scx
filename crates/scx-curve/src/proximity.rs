@@ -99,6 +99,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{Degenerate, Part};
 use crate::hull::controls;
+use crate::property::enclosure_units;
 use crate::{Curve, CurveError};
 
 /// How many times a piece is halved at most.
@@ -260,6 +261,50 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
         cuts.push(b);
     }
     Some(cuts)
+}
+
+/// How many knots [`proof_breaks`] reads between two looks at the stop flag.
+const KNOTS_AT_ONCE: usize = 256;
+
+/// [`hull_breaks`] for a proof over at most [`MAX_PIECES`] pieces: `None` too as soon as a curve
+/// is found to need more, which nothing can be proved of, without its other knots being read. `poll`
+/// is asked before every [`KNOTS_AT_ONCE`] knots.
+pub(crate) fn proof_breaks<E>(
+    curve: &Curve,
+    a: f64,
+    b: f64,
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<f64>>, E> {
+    poll()?;
+    let Curve::Nurbs(n) = curve else {
+        return Ok(hull_breaks(curve, a, b));
+    };
+    if !(a.is_finite() && b.is_finite() && a <= b) {
+        return Ok(None);
+    }
+    let ks = n.knots();
+    let inside = ks
+        .get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))
+        .unwrap_or_default();
+    let mut cuts = vec![a];
+    for (i, block) in inside.chunks(KNOTS_AT_ONCE).enumerate() {
+        if i > 0 {
+            poll()?;
+        }
+        for &u in block {
+            if cuts.last() != Some(&u) {
+                // a piece ends at each cut but the first, and at `b`
+                if cuts.len() == MAX_PIECES {
+                    return Ok(None);
+                }
+                cuts.push(u);
+            }
+        }
+    }
+    if b > a {
+        cuts.push(b);
+    }
+    Ok(Some(cuts))
 }
 
 /// [`hull_breaks`], one unit charged for each cut there may be, and the stop polled, before any
@@ -1037,7 +1082,7 @@ impl Curve {
         if !([a, b, lo, hi, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
             return Ok(None);
         }
-        let Some(mut cuts) = hull_breaks(self, a, b) else {
+        let Some(mut cuts) = proof_breaks(self, a, b, || stop.check())? else {
             return Ok(None);
         };
         if cuts.len() == 1 {
@@ -1704,6 +1749,47 @@ impl Curve {
         hull_points(self, a, b)
     }
 
+    /// [`Self::hull_points`] piece by piece, each given to `piece` with its rounding as it is made and
+    /// charged before: one unit for each cut there may be before any is listed, and
+    /// [`enclosure_units`](crate::enclosure_units) for each piece, whether it has a hull or not. The stop is
+    /// asked for before each piece. So a trim over many knots never holds more than one piece's points, and
+    /// once the cuts are listed, which is one block, it ends within one piece of its budget or a stop. `piece`
+    /// answers whether to go on; `Some(false)` says it
+    /// ended the walk. `None` where the interval is not finite or ordered, or a piece has no hull: pieces
+    /// before that one were given.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`], and no other.
+    pub fn walk_hull(
+        &self,
+        a: f64,
+        b: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+        mut piece: impl FnMut(&[Point3], f64) -> bool,
+    ) -> Result<Option<bool>, CurveError> {
+        let Some(cuts) = charged_breaks(self, a, b, budget, stop)? else {
+            return Ok(None);
+        };
+        let units = enclosure_units(self);
+        let mut points = Vec::new();
+        // one point where the interval is one
+        let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&a));
+        for (&x, &y) in cuts.iter().zip(nexts) {
+            budget.charge(units)?;
+            stop.check()?;
+            points.clear();
+            let Some(rounding) = append_piece(&mut points, self, x, y) else {
+                return Ok(None);
+            };
+            if !piece(&points, rounding) {
+                return Ok(Some(false));
+            }
+        }
+        Ok(Some(true))
+    }
+
     /// An upper bound on how far any point of this curve over `[a, b]` lies from the segment
     /// from `p` to `q`: the largest distance from the segment of its hull points
     /// ([`Self::hull_points`]), each widened by its rounding. The distance to a segment is
@@ -1925,3 +2011,7 @@ impl Curve {
         Ok((!stray.is_nan()).then_some(stray))
     }
 }
+
+#[cfg(test)]
+#[path = "proximity_tests.rs"]
+mod tests;

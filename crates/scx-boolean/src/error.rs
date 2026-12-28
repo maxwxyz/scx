@@ -956,7 +956,9 @@ fn fact_entities(fact: &Fact) -> Vec<(Operand, Entity)> {
     let (a, b) = (Operand::from_raw(0), Operand::from_raw(1));
     let other = |o: Operand| if o == a { b } else { a };
     match *fact {
-        Fact::FaceOnFace { a: fa, b: fb } => vec![(a, fa.into()), (b, fb.into())],
+        Fact::FaceOnFace { a: fa, b: fb } | Fact::OneCut { a: fa, b: fb } => {
+            vec![(a, fa.into()), (b, fb.into())]
+        }
         Fact::SameEdge { a: ea, b: eb } => vec![(a, ea.into()), (b, eb.into())],
         Fact::EdgeOnFace {
             operand,
@@ -1208,7 +1210,7 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Interference(c)) => match c {
                 InterferenceUnsupported::AtCoincidence { gap } => write!(
                     f,
-                    "the gap [{}, {}] mm is the coincidence to within the floating point",
+                    "the gap [{}, {}] mm is too near the coincidence to tell on which side of it",
                     gap.lower(),
                     gap.upper()
                 ),

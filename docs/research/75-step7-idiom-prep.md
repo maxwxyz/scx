@@ -2642,7 +2642,12 @@ Decisions, with cases for and against:
   for the same profile; recorded, open.
 - **Not checked**: the swept body meeting itself across pieces that are not neighbours (a path
   that comes back near itself). The pin does not check it either; a later check would be a
-  distance between non-adjacent pieces' tubes.
+  distance between non-adjacent pieces' tubes. Checked since issue 638 for a region square to a
+  path with a corner or a closed one (`sweep::walls::crossing`): two pieces whose hulls are not
+  shown apart have their finished walls asked by the body check's crossing test. After a proved
+  crossing the path is cut at every corner and the runs united; where that cannot be done it is
+  `Refusal::PiecesMeet` with the two pieces and the place. A pair the test does not decide is
+  united the same way, or refused (`Refusal::PiecesUndecided`).
 
 Pin shapes designed out: per-piece bodies plus copy and global stitch; the planar path's Boolean
 union per piece and SSI per mitre; `cap: bool` (open paths always have caps and closed ones none;
@@ -7485,7 +7490,8 @@ The pin has no such entry; an app ran a Boolean and looked at the result.
   interior, and a sheet through a solid would read as touching. Another document's body
   is `OtherDocument` as in every Boolean.
 - `InterferenceUnsupported`:
-  - `AtCoincidence { gap }`: the gap is the coincidence to within the floating point;
+  - `AtCoincidence { gap }`: the gap is the coincidence to within a quarter of it, or to within what the
+    coordinates tell where that is more (to within all of it until PF10096);
   - `Unsettled { a, b, why: FlushDoubt }`: a face pair `flush_contact` cannot settle;
   - `Query(BodyqUnsupported)`.
 - `BooleanDefect::Query(BodyqError)` and `BooleanDefect::Interference` carry what should
