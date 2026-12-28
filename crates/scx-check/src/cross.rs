@@ -190,6 +190,18 @@
 //! has no pcurve, or the samples run on past a closed branch's end, the reach alone decides,
 //! as before; a closed-form curve has no pcurves and is cut by the reach alone.
 //!
+//! **A ball and its wall a rounding off** (row PF10201). A round and the corner ball of its own
+//! radius touch along the edge they share. A turn of the body leaves the ball's centre a rounding off
+//! the round's axis, and the closed form then reads two crossing circles, to either side of the
+//! edge: `sqrt(2 R g)` from it for a depth `g`, 1e-4 mm for 1e-12 at a radius of 5000, past the
+//! follow reach. Neither circle runs in both faces: the ball's face ends at the edge on the one side,
+//! the round's on the other. That is read from the faces themselves (module `beside`): how far
+//! the trims of each reach along the wall's axis, past the height the two surfaces touch near. The
+//! circle on a side that one of the two faces is proved not to reach into, by more than leaves its points
+//! within the allowance of its edges, is not scored. A face that comes back past that height anywhere
+//! keeps the circle, scored whole as before. How near the surfaces are to touching, and how the faces
+//! fold, decide nothing; a smooth joint only says where to ask.
+//!
 //! **Shared corners** (row PF1213). No point lies further inside a face than its distance
 //! from the end of one of the face's boundary edges, so a point within `d` of a vertex both
 //! faces use scores at most `d` plus the vertex's gap: the least distance from it of an end
@@ -206,8 +218,8 @@
 //! it, from their tangent plane, their curvatures over the ball and their edges' directions,
 //! and a piece whose true points lie in the ball scores at most the disc's bound, so a
 //! piece reaching into the ball is cut on past the certificate's width.
-//! Outside the ball the certificates apply as before. Faces tangent at the vertex that the geometry
-//! there does not separate leave the pair undecided naming it ([`Why::TangentCorner`]).
+//! Outside the ball the certificates apply as before. Faces the check could not separate at the
+//! vertex leave the pair undecided naming it ([`Why::TangentCorner`]).
 //!
 //! **Node runs** (row PF2491). Beside a crossing node, where the faces are tangent, a traced
 //! crossing's spans touching the node are bounded only by their reach from it, while the rest
@@ -314,6 +326,15 @@
 //! of a piece of the net are read only once for this pair. Beside a cone a net is tried
 //! against the planes through its axis at the ask's ends ([`apart_across_meridian`]), and at
 //! its middle where it runs more than half a turn round.
+//!
+//! **Either side of a plane** (issue 753). Two curved analytic faces that end on one plane and
+//! lie on either side of it, as the walls of a sweep's two runs do at a mitre, meet nowhere but
+//! beside a rim ([`scx_bodyq::meet_at_rims_on_a_plane`]): a common point is within the allowance of
+//! one face's boundary, so its depth, the lesser of the two, is no crossing. Their surfaces run on
+//! past the plane and cross beside it, at a small corner in places too near each other to be told
+//! apart, and the search spent minutes on them. Decided from the two faces before the strips, the
+//! bands and the asks. Faces of shells apart are asked as before, since they may touch along such
+//! a rim.
 //!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
@@ -769,7 +790,13 @@
 //! scored costs one unit and the foot and edge searches inside it charge their own.
 //! No pair is granted over [`PAIR_WORK`] of its share, however large the check's budget (row
 //! `PF6737`): a pair that would go on past it is [`Why::Ceiling`], its two faces named, and the
-//! rest are checked.
+//! rest are checked. Two nets that a plane through their shared edges may part have a part of the
+//! grant set aside for that proof (`band::crease::halves`), which is asked last, of a pair the
+//! search leaves undecided. A pair the search decides pays at most for the reading of the poles and shared
+//! edges that says whether to set it aside.
+//! A check is clean only where every pair was proved, by its search or by that proof, whatever the
+//! budget was: a pair whose search ran out of its grant may still be proved on the part set aside, and a
+//! pair neither proves is open for the grant's limit.
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
@@ -816,12 +843,14 @@ use crate::findings::{Finding, Undecided, VanishingTouch, Why};
 use crate::gaps::{Found, Lifts, NEAR};
 use crate::{Fold, fold};
 
+use self::band::crease::halves::{self, HalvesEnd, halves_clean};
 use self::conic_at::ConicAt;
 use self::corner::Local;
 
 mod asks;
 mod balls;
 mod band;
+mod beside;
 mod conic_at;
 mod corner;
 #[cfg(test)]
@@ -831,6 +860,7 @@ mod fan;
 mod fitted;
 mod narrow;
 mod necked;
+mod node;
 mod opposite;
 mod parted;
 mod rims;
@@ -874,28 +904,88 @@ fn asked_box(
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
         Surface::Cone(_) => true,
-        Surface::Cylinder(_) if against_plane => f.uses().any(|u| {
-            matches!(
-                u.geom(),
-                UseGeom::Pcurve {
-                    curve: Curve2::OnChart(_),
-                    ..
-                }
-            )
-        }),
+        Surface::Cylinder(_) if against_plane => charted(f),
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
     if loose {
-        return match f.uv_enclosure_within(budget, stop) {
-            Ok(tight) => Ok(tight.or(Some(bx))),
-            Err(CurveError::Stopped) => Err(CheckError::Cancelled),
-            // Do not retry a spent search with the loose box. The pair
-            // driver names the caller or pair limit from the failed charge.
-            Err(_) => Ok(None),
-        };
+        return enclosed_box(f, bx, budget, stop);
     }
     Ok(Some(bx))
+}
+
+/// The region enclosure of `f` ([`Face::uv_enclosure`]), else its box `bx`.
+fn enclosed_box(
+    f: Face<'_>,
+    bx: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    match f.uv_enclosure_within(budget, stop) {
+        Ok(tight) => Ok(tight.or(Some(bx))),
+        Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+        // Do not retry a spent search with the loose box. The pair
+        // driver names the caller or pair limit from the failed charge.
+        Err(_) => Ok(None),
+    }
+}
+
+/// [`asked_box`] of `f` against `other`. Two tubes alike and level ([`level_tubes`]) ask their
+/// charted faces' enclosures: a round that ends on the tube's top has its rims charted there, whose
+/// boxes pass the top (by a fifth of a turn, issue #636), and past it the tubes have a second
+/// section, through the corners of the faces.
+// perf: a few products for a pair of tori; the pcurve extents are cached per face.
+fn pair_box(
+    f: Face<'_>,
+    other: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    if level_tubes(f.surface(), other.surface())
+        && charted(f)
+        && let Some(bx) = f.uv_box()
+    {
+        return enclosed_box(f, bx, budget, stop);
+    }
+    asked_box(
+        f,
+        matches!(other.surface(), Surface::Plane(_)),
+        budget,
+        stop,
+    )
+}
+
+/// Whether a use of `f` has its pcurve read through the chart.
+fn charted(f: Face<'_>) -> bool {
+    f.uses().any(|u| {
+        matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(_),
+                ..
+            }
+        )
+    })
+}
+
+/// Whether `a` and `b` are tori of one tube radius on parallel axes, their centres level, each to
+/// the roundings of its place: the pair `scx_ssi::analytic` answers on the outside of both.
+fn level_tubes(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Torus(a), Surface::Torus(b)) = (a, b) else {
+        return false;
+    };
+    let (z, between) = (
+        Vec3::from(a.frame().z()),
+        b.frame().origin() - a.frame().origin(),
+    );
+    let size = a.frame().origin().to_vec().length()
+        + b.frame().origin().to_vec().length()
+        + a.major().mm()
+        + b.major().mm();
+    let near = 1e-12 * size;
+    (a.minor().mm() - b.minor().mm()).abs() <= near
+        && between.dot(z).abs() <= near
+        && z.cross(Vec3::from(b.frame().z())).length() <= 1e-12
 }
 
 /// The most work units one pair of faces may spend, whatever the check's budget (whose default
@@ -1086,6 +1176,7 @@ pub(crate) fn run_pairs_capped(
     // Each face's bounds over the narrow ends it tries ([`narrow::ends`]), kept for its other
     // pairs at any room (row PF3955).
     let mut ends = NarrowEnds::default();
+    let zone = body.resolution().zone().mm();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -1094,7 +1185,7 @@ pub(crate) fn run_pairs_capped(
         };
         let grant = Grant::of(budget.remaining() / (n - i) as u64, cap);
         let mut sub = Budget::new(grant.units);
-        let before = out.undecided.len();
+        let (before, found, owing) = (out.undecided.len(), out.list.len(), out.owed.len());
         let crease = (grant.units / CREASE_SHARE).min(creases);
         out.asked = crate::gaps::PairAsked {
             crease,
@@ -1120,12 +1211,34 @@ pub(crate) fn run_pairs_capped(
             &mut out,
         );
         // Also settle work done before a cancellation in this pair.
-        budget.record(sub.used().min(grant.units));
+        let (spent, left) = without_the_share(&sub, &out.asked);
+        budget.record(spent);
         creases = creases.saturating_sub(crease - out.asked.crease);
         result?;
         // A charge that fails is recorded, so it leaves more used than the grant holds.
-        let lost = (out.asked.short || sub.used() > grant.units).then_some(grant.limit);
+        let mut short = out.asked.short || sub.used() > grant.units;
         let allowed = out.asked.allowed;
+        // A finding stands whatever else is open, and a tied fold (`FacesTangent`) was never asked.
+        let open = out.list.len() == found
+            && (out.undecided.iter().skip(before))
+                .any(|u| !matches!(u, Undecided::FacesTangent { .. }));
+        if let Some((_, shared)) = out.asked.last.take().filter(|_| open) {
+            let mut own = Budget::new(left);
+            let from = (before, owing);
+            let ended = settled_last(
+                [fa, fb],
+                &shared,
+                zone,
+                &mut spans,
+                from,
+                &mut own,
+                stop,
+                &mut out,
+            );
+            budget.record(own.used().min(own.limit()));
+            short |= !ended?;
+        }
+        let lost = short.then_some(grant.limit);
         for u in out.undecided.iter_mut().skip(before) {
             name_the_limit(u, lost, allowed);
         }
@@ -1166,6 +1279,95 @@ fn crease_clean<'b>(
         band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, most, own)
     })
 }
+
+/// Asks of a pair the search left undecided whether a plane through its `shared` edges parts the two
+/// nets ([`halves_clean`]), on `budget`, what is left of the pair's grant. Where it does, the pair is
+/// clean, however its search ended: what `out` holds open of it, from `before` on, goes, and what the
+/// search's answer would owe, from `owing` on. Else the pair stays as the search left it. False
+/// where the budget ran out here.
+///
+/// perf: such a pair pays for this on top of its search, up to `halves::WORK` units on each net. A pair
+/// the search decides is not asked, and pays for [`keep_for_last`] alone.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] where the caller stopped the check.
+#[allow(clippy::too_many_arguments)]
+fn settled_last<'b>(
+    faces: [Face<'b>; 2],
+    shared: &[EdgeId],
+    zone: f64,
+    spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
+    (before, owing): (usize, usize),
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<bool, CheckError> {
+    let allowed = out.asked.allowed;
+    #[cfg(test)]
+    let handed = budget.remaining();
+    let ended = halves_clean(faces, shared, allowed, zone, spans, budget, stop);
+    #[cfg(test)]
+    {
+        out.asked.settled = Some((handed, ended == Ok(true)));
+    }
+    match ended {
+        Ok(true) => {
+            out.undecided.truncate(before);
+            out.owed.truncate(owing);
+            Ok(true)
+        }
+        Ok(false) => Ok(true),
+        Err(HalvesEnd::Exhausted) => Ok(false),
+        Err(HalvesEnd::Cancelled) => Err(CheckError::Cancelled),
+    }
+}
+
+/// Sets units of a pair's grant aside for [`settled_last`], before the search has them, and notes the
+/// pair for it: at most [`halves::SHARE`], a part [`HALVES_SHARE`] of the grant and half of what is left
+/// once this has been paid for, so what is set aside is never spent. `budget` is the grant.
+///
+/// perf: a grant with [`AMPLE`] units left sets them aside unread. Else every such pair, the search
+/// decides it or not, pays for [`halves::may_part`]: a unit for every 64 poles of both nets and a few for
+/// each shared edge. Where that says no nothing is set aside, and the proof is not asked.
+///
+/// # Errors
+///
+/// As [`halves::may_part`]; nothing is set aside then.
+fn keep_for_last(
+    faces: [Face<'_>; 2],
+    shared: &Arc<Vec<EdgeId>>,
+    budget: &mut Budget,
+    stop: &Stop,
+    asked: &mut crate::gaps::PairAsked,
+) -> Result<(), HalvesEnd> {
+    if budget.remaining() < AMPLE && !halves::may_part(faces, shared, asked.allowed, budget, stop)?
+    {
+        return Ok(());
+    }
+    let share = halves::SHARE
+        .min(budget.limit() / HALVES_SHARE)
+        .min(budget.remaining() / 2);
+    budget.charge(share).map_err(|_| HalvesEnd::Exhausted)?;
+    asked.last = Some((share, Arc::clone(shared)));
+    Ok(())
+}
+
+/// What a pair has spent of its grant, less what [`keep_for_last`] set aside of it unspent, and what is
+/// left: that and what the search left over.
+fn without_the_share(grant: &Budget, asked: &crate::gaps::PairAsked) -> (u64, u64) {
+    let aside = asked.last.as_ref().map_or(0, |l| l.0);
+    let spent = grant.used().min(grant.limit()).saturating_sub(aside);
+    (spent, grant.limit() - spent)
+}
+
+/// The part of a pair's grant kept for [`halves_clean`]: at most one in this many, and at most
+/// [`halves::SHARE`] units (a choice of method). Under the cap on a
+/// pair ([`PAIR_WORK`]) that is less than a hundredth of it.
+const HALVES_SHARE: u64 = 4;
+
+/// A grant whose share for [`halves_clean`] is a sixty-fourth of it or less: it is set aside unread.
+const AMPLE: u64 = 64 * halves::SHARE;
 
 /// The part of the budget the crease proofs of a check may spend, and of its grant one pair's: at
 /// most one in this many, settled before anything is asked, so that the search has as much (a
@@ -1464,6 +1666,7 @@ fn over_faces(
         res,
         analytic::Rims::default(),
         analytic::ThinLens::Touch,
+        analytic::Places::Stated,
         analytic::Beyond::untold(),
     )
 }
@@ -2742,6 +2945,31 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
     out
 }
 
+/// What one corner of a pair takes out of its asks (module doc, "Corners decided first").
+enum CornerCut {
+    /// The cores of two pole charts cusped at the vertex, and the products beside them.
+    Cusp(cusp::Taken),
+    /// The product of the regions of two faces collapsed to the vertex on opposite sides of it.
+    Product([Extent2d; 2]),
+    /// Each face's holes.
+    Holes([Vec<Extent2d>; 2]),
+}
+
+impl CornerCut {
+    fn out_of(&self, asked: &mut asks::Asks) {
+        let less = |bx: Extent2d, holes: &[Extent2d]| match holes {
+            [] => vec![bx],
+            [h] => corner::less(bx, *h),
+            _ => corner::less_all(bx, holes),
+        };
+        match self {
+            Self::Cusp(taken) => taken.cut(asked),
+            Self::Product([ra, rb]) => asked.cut_product(*ra, *rb),
+            Self::Holes([ha, hb]) => asked.cut([&|x| less(x, ha), &|y| less(y, hb)]),
+        }
+    }
+}
+
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
@@ -2820,8 +3048,8 @@ fn pair<'n, 'b: 'n>(
         why,
     };
     let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
-        asked_box(a, matches!(b.surface(), Surface::Plane(_)), budget, stop)?,
-        asked_box(b, matches!(a.surface(), Surface::Plane(_)), budget, stop)?,
+        pair_box(a, b, budget, stop)?,
+        pair_box(b, a, budget, stop)?,
         bounds_a,
         bounds_b,
     ) else {
@@ -2835,6 +3063,8 @@ fn pair<'n, 'b: 'n>(
         .filter(|x| bb.iter().any(|y| y.edge == x.edge))
         .map(|x| x.edge)
         .collect();
+    // One list for the pair and the proof asked last, which reads it after the pair has returned.
+    let shared = Arc::new(shared);
     let mut apart = false;
     // A shared edge the faces part from slowly (module doc, rim strips).
     let mut slow = false;
@@ -2847,7 +3077,7 @@ fn pair<'n, 'b: 'n>(
     // The shared edges the faces leave as a crease (module doc, "Corners decided first", a
     // crease's unbanded end).
     let mut creases: Vec<EdgeId> = Vec::new();
-    for &e in &shared {
+    for &e in shared.iter() {
         let Some(edge) = body.edge(e) else {
             continue;
         };
@@ -3015,12 +3245,14 @@ fn pair<'n, 'b: 'n>(
         && !shared.is_empty()
         && !band::crease::has_flat(faces, allowed, spans)
         && on_share(budget, &mut out.asked, |own| {
-            band::both::joined_clean(faces, &shared, allowed, zone, own, stop)
+            band::both::joined_clean(faces, &shared, allowed, zone, spans, own, stop)
         })
         .map_err(|_| CheckError::Cancelled)?
     {
         return Ok(());
     }
+    let mut aside =
+        shared.is_empty() || a.surface().exact_net().is_none() || b.surface().exact_net().is_none();
     let mut creased = !plane(a)
         && !plane(b)
         && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
@@ -3144,7 +3376,26 @@ fn pair<'n, 'b: 'n>(
             Some((s, bx)) => (Cow::Owned(s), bx),
             None => (Cow::Borrowed(b.surface()), eb),
         };
-        match over_faces(a.surface(), &ea, &sb, &eb_on, reach, res) {
+        // A ball and a cylinder a rounding off touching inside it (`node` module doc, row
+        // PF10173): the reading that leaves out what the walls share about the touch, taken only
+        // where the faces there are proved to lie side by side. That says nothing of how near two
+        // faces come that share a corner alone: a pair scored for that is asked as any other.
+        let mut near = None;
+        if !check_contact || by_distance {
+            near = analytic::near_node(a.surface(), &ea, b.surface(), &eb, reach, res);
+        }
+        if let Some(n) = &near {
+            match node::side_by_side(body, [a, b], n, (allowed, zone), budget, stop) {
+                Ok(true) => {}
+                Ok(false) => near = None,
+                Err(h) => return halt(h, open, out),
+            }
+        }
+        let met = match near {
+            Some(n) => Closed::Solved(n.answer),
+            None => over_faces(a.surface(), &ea, &sb, &eb_on, reach, res),
+        };
+        match met {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,
@@ -3180,6 +3431,17 @@ fn pair<'n, 'b: 'n>(
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
         (Vec::new(), Vec::new(), band::Trims::of(body, &shared))
     } else {
+        // Two walls either side of a plane that the rims of both lie on (module doc, "Either side of
+        // a plane"): every common point is within the allowance of one of the rims, so no crossing.
+        // Whether shells apart touch there is left to the search.
+        // perf: the cells of two faces for a pair of analytic walls about to be traced.
+        if !check_contact {
+            match scx_bodyq::meet_at_rims_on_a_plane(a, b, allowed, budget, stop) {
+                Ok(Some(near)) if near <= allowed => return Ok(()),
+                Ok(_) => {}
+                Err(e) => return halt(e.into(), open, out),
+            }
+        }
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
         if budget.charge(2).is_err() {
@@ -3591,6 +3853,10 @@ fn pair<'n, 'b: 'n>(
         // The balls proved, each by its centre and radius: an ask with a box inside one is
         // not asked (module doc, "Corners decided first").
         let mut balls: Vec<(Point3, f64)> = Vec::new();
+        // What the corners take out of the asks, taken out once every corner is read: the holes
+        // of two corners on one side of a face are brought to one width first where they differ
+        // by a rounding (`corner::levelled`).
+        let mut cuts: Vec<CornerCut> = Vec::new();
         for (k, &least) in corners_of().iter().zip(&runs).filter(|_| !refused_at_once) {
             // With a shared edge, only a vertex a tube drops an end run at is left to the asks
             // near the joint; elsewhere the bands decide it and the ball would save no ask.
@@ -3667,7 +3933,7 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 ) {
-                    Ok(Some(taken)) => taken.cut(&mut asked),
+                    Ok(Some(taken)) => cuts.push(CornerCut::Cusp(taken)),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
@@ -3681,7 +3947,7 @@ fn pair<'n, 'b: 'n>(
             if poles() && !shared.iter().any(joined) {
                 let faces = [(a, ea), (b, eb)];
                 match opposite::taken(faces, k.vertex, k.at, accs_mm, allowed, budget, stop) {
-                    Ok(Some([ra, rb])) => asked.cut_product(ra, rb),
+                    Ok(Some(regions)) => cuts.push(CornerCut::Product(regions)),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
@@ -3807,14 +4073,21 @@ fn pair<'n, 'b: 'n>(
                 }
                 hs
             });
-            let less = |bx: Extent2d, hs: &[Extent2d]| match hs {
-                [] => vec![bx],
-                [h] => corner::less(bx, *h),
-                _ => corner::less_all(bx, hs),
-            };
-            let [holes_a, holes_b] = holes;
-            let (cut_a, cut_b) = (|x| less(x, &holes_a), |y| less(y, &holes_b));
-            asked.cut([&cut_a, &cut_b]);
+            cuts.push(CornerCut::Holes(holes));
+        }
+        for (j, &bx) in [ia_box, ib_box].iter().enumerate() {
+            corner::levelled(
+                bx,
+                cuts.iter_mut()
+                    .filter_map(|c| match c {
+                        CornerCut::Holes(holes) => holes.get_mut(j),
+                        CornerCut::Cusp(_) | CornerCut::Product(_) => None,
+                    })
+                    .flatten(),
+            );
+        }
+        for cut in &cuts {
+            cut.out_of(&mut asked);
         }
         // Past a slow joint's end (module doc, "Past a joint's end", row PF3438): each face's
         // side band's strip past its stretch toward each end of the edge, where proved outside
@@ -3990,9 +4263,9 @@ fn pair<'n, 'b: 'n>(
             // perf: charge the cell proof to the pair's existing share for
             // boundary proofs. Anything left open takes the usual ask.
             // perf: PF10001: a pair it does not settle pays for up to `Joint`'s cap of cell pairs
-            // and is asked as before: a full check of the rounded segment at radius 0.4 takes 9
-            // times as long in all, 17 at worst, and all but one pair stays undecided (at 0.15 and
-            // under they are settled, in about the same time as before).
+            // and is asked as before. PF10203: of 6,396 pairs of rounded segments whose cells run past
+            // the 1,024th pair (radius 0.3 to 0.6), 19 are left so, none of them a torus's; the rest are settled
+            // in about a third of the units and half of the time they took with the cells alone.
             if let Some(joint) = &mut tip
                 && on_share(budget, &mut out.asked, |own| {
                     joint.clear([a, b], [ea, eb], &mut sides, allowed, own, stop)
@@ -4000,6 +4273,16 @@ fn pair<'n, 'b: 'n>(
                 .is_some()
             {
                 continue;
+            }
+            // What two nets that a plane may part keep of the grant for that proof, asked last
+            // ([`HALVES_SHARE`]).
+            if !aside {
+                aside = true;
+                match keep_for_last([a, b], &shared, budget, stop, &mut out.asked) {
+                    Ok(()) => {}
+                    Err(HalvesEnd::Exhausted) => return halt(Halt::Exhausted, open, out),
+                    Err(HalvesEnd::Cancelled) => return halt(Halt::Cancelled, open, out),
+                }
             }
             let asked = match kept_as {
                 Some((ka, kb)) => general::intersect_kept(
@@ -4221,6 +4504,9 @@ fn pair<'n, 'b: 'n>(
     let mut coincident = false;
     match &closed {
         Some(Intersection::Pieces { curves, .. }) => {
+            // Which sides of a ball and its wall hold no crossing (module doc, "A ball and its
+            // wall a rounding off"), asked at the first circle left beside a smooth joint.
+            let mut sides: Option<Option<beside::Sides>> = None;
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
                 let claim = claim_of(c.near);
                 let spans = unshared(
@@ -4233,10 +4519,28 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 );
-                for (s0, s1) in match spans {
+                let spans = match spans {
                     Ok(s) => s,
                     Err(h) => return halt(h, open, out),
-                } {
+                };
+                if spans.is_empty() {
+                    continue;
+                }
+                if smooth_joint && matches!(c.curve, Curve::Circle(_)) {
+                    let known = match sides.take() {
+                        Some(known) => known,
+                        None => match beside::sides([a, b], (allowed, zone, size), budget, stop) {
+                            Ok(read) => read,
+                            Err(h) => return halt(h, open, out),
+                        },
+                    };
+                    let clear = known.as_ref().is_some_and(|k| k.clears(&c.curve));
+                    sides = Some(known);
+                    if clear {
+                        continue;
+                    }
+                }
+                for (s0, s1) in spans {
                     items.push(Item {
                         claim,
                         ..Item::on(&c.curve, s0, s1)

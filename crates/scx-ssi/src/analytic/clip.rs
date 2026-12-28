@@ -768,6 +768,25 @@ impl<'a> Part<'a> {
         })
     }
 
+    /// The part with a ring torus's extent `by` wider in space all round, narrower where `by` is
+    /// below zero; any other as it is.
+    pub(super) fn widened(mut self, by: f64) -> Self {
+        if let Region::Revolved {
+            kind: Revolved::Torus { big, small },
+            u,
+            v,
+            ..
+        } = &mut self.region
+        {
+            for ([lo, hi], r) in [(u, *big), (v, *small)] {
+                if *hi - *lo < FULL_TURN {
+                    (*lo, *hi) = (*lo - by / r, *hi + by / r);
+                }
+            }
+        }
+        self
+    }
+
     /// The surface's normal at its point `p`, `None` where it has none (a cone's apex).
     fn normal(&self, p: Point3) -> Option<Vec3> {
         let surface = match self.normal {
@@ -842,6 +861,10 @@ pub(super) struct Clip<'a> {
     tol: f64,
     /// Where each surface goes on over a seam of its face ([`super::Beyond`]).
     beyond: [Over<'a>; 2],
+    /// How walls a rounding off their touch are read.
+    places: super::Places,
+    /// The document's own tolerance, without what the faces' recorded accuracy adds to `tol`.
+    zone: f64,
 }
 
 impl<'a> Clip<'a> {
@@ -851,7 +874,43 @@ impl<'a> Clip<'a> {
             b,
             tol,
             beyond: [Over::of(&()), Over::of(&())],
+            places: super::Places::AsStored,
+            zone: 0.0,
         }
+    }
+
+    /// The same pair, its places read as `places` says in a document of the tolerance `zone`.
+    pub(super) fn placed(self, places: super::Places, zone: f64) -> Self {
+        Self {
+            places,
+            zone,
+            ..self
+        }
+    }
+
+    /// Whether walls no more than their coordinates' rounding off a touch are read as touching.
+    pub(super) fn rounded(&self) -> bool {
+        self.capture().is_some()
+    }
+
+    /// The caller's capture distance, in mm, where it asks for that.
+    pub(super) fn capture(&self) -> Option<f64> {
+        match self.places {
+            super::Places::Rounded { capture } => Some(capture.mm()),
+            _ => None,
+        }
+    }
+
+    /// Whether a section proved near the touch's curves is given as those, past the rounding of the
+    /// ball's radius too.
+    pub(super) fn stated(&self) -> bool {
+        self.places == super::Places::Stated
+    }
+
+    /// The most a caller that does not ask for walls read as touching may be told a section stands
+    /// from the touch's curves: half the document's own tolerance, however coarse the faces' accuracy is.
+    pub(super) fn ceiling(&self) -> f64 {
+        0.5 * self.zone
     }
 
     /// The same pair, each surface going on over `beyond` past the seams of its own extent: read

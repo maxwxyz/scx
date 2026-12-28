@@ -29,17 +29,6 @@ pub(crate) enum PatchFail {
     Table,
 }
 
-/// The NURBS surface whose knots cut `s` into smooth patches and whose series stand for it:
-/// a NURBS surface itself, a procedural surface's net (within its
-/// [`bound`](scx_surface::Procedural::bound) of the definition).
-pub(crate) fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
-}
-
 /// The period a closed net's copies repeat by along `axis`, as the surface's domain states
 /// it: a NURBS surface's own; a procedural surface's where its net spans exactly one period
 /// there (its uv is the definition's, so the net's knots run from the domain's base a whole
@@ -82,7 +71,7 @@ pub(crate) fn eval<const L: usize>(
         // gap to the definition is added by the caller, [`crate::enclose`]'s allowance, not
         // read here), each read on its own copy of a period (PF826, PF1163).
         Surface::Nurbs(_) | Surface::Procedural(_) => {
-            let n = net_of(s).ok_or(PatchFail::Kind)?;
+            let n = s.net().ok_or(PatchFail::Kind)?;
             let (u, nu) = own_copy(copies(s, ParamAxis::U), n.knots(ParamAxis::U), u, near.x);
             let (v, nv) = own_copy(copies(s, ParamAxis::V), n.knots(ParamAxis::V), v, near.y);
             return nurbs(n, &u, &v, Point2::new(nu, nv));
@@ -387,9 +376,19 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
     knots.get(i).is_some_and(|&k| k < hi)
 }
 
+/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
+/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+pub(crate) fn short_of(m: f64, lo: f64, hi: f64) -> f64 {
+    if m < hi { m } else { lo }
+}
+
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
 /// span (no knot strictly inside it), in the span's power form about the box's middle, as
-/// [`nurbs`]: `None` for a point, a box across a knot, or one not finite.
+/// [`nurbs`]: `None` for a point, a box across a knot, or one not finite. A rational curve is
+/// taken about its own point `o` at that middle, `C = o + Σ N w (P - o) / Σ N w`, for the reason
+/// a patch is: about the world's origin the quotient's enclosure is as wide as the box times
+/// `|C|`, so a trim 1e5 out took more cells than an enclosure may hold. Each `w P - w o` is an
+/// enclosure and `o` is added back in one, so the shift's rounding is held, not left out.
 fn curve_centred<const D: usize>(c: &NurbsCurve<D>, t: Ivl, n: usize) -> Option<Vec<[Ivl; D]>> {
     if n <= SMALL_TOP {
         centred_in::<D, SMALL>(c, t, n)
@@ -413,13 +412,22 @@ fn centred_in<const D: usize, const L: usize>(
     if knot_inside(knots, lo, hi) {
         return None;
     }
-    let m = 0.5 * lo + 0.5 * hi;
+    let m = short_of(0.5 * lo + 0.5 * hi, lo, hi);
     let p = kv.degree();
     let span = kv.span(m, Approach::Above).ok()?;
     let nb = basis(knots, p, span, m).ok()?;
     let first = span.checked_sub(p)?;
     let points = c.weighted_points().unwrap_or_else(|| c.points());
     let weights = c.weights();
+    let o = match weights {
+        // Any finite `o` serves; the curve's own point makes the quotient's numerator small.
+        Some(_) => c
+            .jet::<0>(m, Approach::Above)
+            .ok()
+            .map(|(o, _)| o)
+            .filter(|o| o.iter().all(|x| x.is_finite()))?,
+        None => [0.0; D],
+    };
     let zero = Ivl::from(0.0);
     let mut cs = vec![vec![zero; p + 1]; D + 1];
     let mut local_w = Vec::new();
@@ -433,10 +441,13 @@ fn centred_in<const D: usize, const L: usize>(
             }
             None => 0.0,
         };
+        // `w (P - o)` from the homogeneous point `w P` (`o` is 0 without weights), then `w`.
+        let w = Ivl::from(wt);
+        let less = |(&x, oc): (&f64, f64)| Ivl::from(x) - w * Ivl::from(oc);
         for (k, &x) in b.iter().enumerate() {
-            for (cc, val) in cs.iter_mut().zip(pt.iter().copied().chain([wt])) {
+            for (cc, val) in cs.iter_mut().zip(pt.iter().zip(o).map(less).chain([w])) {
                 if let Some(slot) = cc.get_mut(k) {
-                    *slot = *slot + x * Ivl::from(val);
+                    *slot = *slot + x * val;
                 }
             }
         }
@@ -457,8 +468,8 @@ fn centred_in<const D: usize, const L: usize>(
             return None;
         }
         let r = Ser::lift(1.0) / w;
-        for x in &mut sers {
-            *x = *x * r;
+        for (x, oc) in sers.iter_mut().zip(o) {
+            *x = *x * r + Ser::lift(oc);
         }
     }
     Some(
@@ -794,6 +805,36 @@ mod tests {
                         let w = w / fact;
                         assert!(holds(*x, w, 1e-9 * (1.0 + w.abs())), "{t} {k} {x:?} {w}");
                     }
+                }
+            }
+        }
+    }
+
+    /// A rational curve 1e5 out keeps its coefficients over a small box as narrow as in place,
+    /// but for its coordinates' rounding, and they still hold its jets there. About the world's
+    /// origin they were as wide as the box times 1e5.
+    #[test]
+    fn a_far_rational_curve_keeps_tight_coefficients() {
+        let curve = |off: f64| {
+            let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let pts = vec![[1.0 + off, off], [1.0 + off, 1.0 + off], [off, 1.0 + off]];
+            NurbsCurve::new(kv, pts, Some(vec![1.0, 0.5, 2.0])).unwrap()
+        };
+        let (near, far) = (curve(0.0), curve(131_072.0));
+        let t = Ivl::new(0.3, 0.3 + 1e-6);
+        let at = |c: &NurbsCurve<2>| coeffs2(&Curve2::Nurbs(Arc::new(c.clone())), t, 2);
+        for (k, (n, f)) in at(&near).iter().zip(&at(&far)).enumerate() {
+            for (a, b) in n.iter().zip(f) {
+                let (a, b) = (a.hi - a.lo, b.hi - b.lo);
+                assert!(b <= a + 1e-8, "degree {k}: far {b} near {a}");
+            }
+        }
+        for q in [t.lo, 0.5 * (t.lo + t.hi), t.hi] {
+            let (p, d) = far.jet::<2>(q, Approach::Above).unwrap();
+            for (k, row) in at(&far).iter().enumerate() {
+                let want = [p, d[0], d[1].map(|x| 0.5 * x)][k];
+                for (x, w) in row.iter().zip(want) {
+                    assert!(holds(*x, w, 1e-9), "{q} {k} {x:?} {w}");
                 }
             }
         }

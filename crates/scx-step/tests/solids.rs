@@ -12,23 +12,38 @@
     clippy::indexing_slicing
 )]
 
+#[path = "solids/copies.rs"]
+mod copies;
+#[path = "solids/discs.rs"]
+mod discs;
 #[path = "solids/faults.rs"]
 mod faults;
 #[path = "solids/files.rs"]
 mod files;
+#[path = "solids/half_spaces.rs"]
+mod half_spaces;
 #[path = "solids/numbers.rs"]
 mod numbers;
+#[path = "solids/operations.rs"]
+mod operations;
 #[path = "solids/primitives.rs"]
 mod primitives;
+#[path = "solids/source.rs"]
+mod source;
 #[path = "solids/swept.rs"]
 mod swept;
+#[path = "solids/trees.rs"]
+mod trees;
+
+use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::part42::geom::Solid;
 use scx_p21::{Exchange, parse};
 use scx_step::write::{Body, Colour, FaceName, WriteOptions, write_bodies};
 use scx_step::{
@@ -171,6 +186,62 @@ fn list(v: [f64; 3]) -> String {
     format!("({:?},{:?},{:?})", v[0], v[1], v[2])
 }
 
+/// A box from `at` in the frame `place`, `size` along its axes, by its faces: the solid #`id` of the
+/// entity type `kind`, on the 45 records that are next.
+fn faceted(kind: &str, id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
+    // A corner is the bits of x, y and z at the far end; the faces run left about their normals.
+    const FACES: [[u64; 4]; 6] = [
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+    ];
+    let mut text = format!("#{id}={kind}('',#{});\n", id + 1);
+    let of = |face: u64| id + 10 + 6 * face;
+    let faces: Vec<_> = (0..6).map(|f| format!("#{}", of(f))).collect();
+    writeln!(text, "#{}=CLOSED_SHELL('',({}));", id + 1, faces.join(",")).unwrap();
+    for corner in 0..8 {
+        let far = |k: usize| f64::from(u32::from(corner >> k & 1 == 1));
+        let p = place.point([0, 1, 2].map(|k| at[k] + size[k] * far(k)));
+        writeln!(
+            text,
+            "#{}=CARTESIAN_POINT('',{});",
+            id + 2 + corner,
+            list(p)
+        )
+        .unwrap();
+    }
+    for (face, corners) in (0..).zip(FACES) {
+        let (f, side) = (of(face), if face % 2 == 0 { -1.0 } else { 1.0 });
+        let mut normal = [0.0; 3];
+        normal[usize::try_from(face / 2).unwrap()] = side;
+        let corners = corners.map(|c| format!("#{}", id + 2 + c));
+        writeln!(
+            text,
+            "#{f}=FACE_SURFACE('',(#{}),#{},.T.);\n#{}=FACE_OUTER_BOUND('',#{},.T.);
+#{}=POLY_LOOP('',({}));\n#{}=PLANE('',#{});
+#{}=AXIS2_PLACEMENT_3D('',{},#{},$);\n#{}=DIRECTION('',{});",
+            f + 1,
+            f + 3,
+            f + 1,
+            f + 2,
+            f + 2,
+            corners.join(","),
+            f + 3,
+            f + 4,
+            f + 4,
+            corners[0],
+            f + 5,
+            f + 5,
+            list(place.direction(normal))
+        )
+        .unwrap();
+    }
+    text
+}
+
 /// The assembly `whole` of `part` twice: at (100, 0, 0), and a quarter turn about z, 50 up.
 const TWICE: &str = "#60=PRODUCT('whole','whole','',(#3));
 #61=PRODUCT_DEFINITION_FORMATION('','',#60);
@@ -271,7 +342,8 @@ fn near(got: f64, want: f64, size: f64, what: &str) {
 }
 
 /// Writes `body`, one that was read and has `faces` faces, as an exact body, red and with a face
-/// named, and reads it again: the same solid in the same place, as sound as the first.
+/// named, and reads it again: the same solid in the same place, as sound as the first. A
+/// `MANIFOLD_SOLID_BREP` has one outer shell, so one of several lumps comes back as a body for each.
 fn comes_back(body: &Brep, faces: usize, what: &str) {
     let red = Colour::opaque([1.0, 0.0, 0.0]).unwrap();
     let opts = WriteOptions::default().naming_faces(body.faces().take(1).map(|f| FaceName {
@@ -289,34 +361,36 @@ fn comes_back(body: &Brep, faces: usize, what: &str) {
     let (ex, got) = (exchange(&text), read(&text));
     assert!(got.read.skipped.is_empty(), "{what}: {:?}", got.read);
     assert!(got.unbuilt.is_empty(), "{what}: {:?}", got.unbuilt);
-    let [b] = &got.built[..] else {
-        panic!("{what}: {} bodies", got.built.len());
-    };
-    assert_eq!(&b.name[..], NAME, "{what}");
+    assert_eq!(got.built.len(), body.lumps().count(), "{what}");
     let looks = scx_step::presentation::presentation(&ex);
-    assert_eq!(looks.styles[&b.entity].colour, [1.0, 0.0, 0.0], "{what}");
+    let (mut volume, mut area, mut moment, mut count) = (0.0, 0.0, Vec3::ZERO, 0);
+    for b in &got.built {
+        assert_eq!(&b.name[..], NAME, "{what}");
+        assert_eq!(looks.styles[&b.entity].colour, [1.0, 0.0, 0.0], "{what}");
+        assert_eq!(b.body.lumps().count(), 1, "{what}");
+        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings);
+        let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
+        assert!(full.list.is_empty(), "{what}: {full:?}");
+        assert!(full.undecided.is_empty(), "{what}: {full:?}");
+        let is = measure(&b.body);
+        count += b.body.faces().count();
+        volume += is.volume;
+        area += is.area;
+        moment += (is.centroid().unwrap() - Point3::ORIGIN) * is.volume;
+    }
     let records = ex.in_id_order();
     let named = records.iter().filter(|(_, e)| {
         e.record("ADVANCED_FACE")
             .is_some_and(|p| p[0].as_str() == Some("a face"))
     });
     assert_eq!(named.count(), 1, "{what}");
-    assert_eq!(b.body.faces().count(), faces, "{what}");
-    let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
-    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings);
-    assert!(full.list.is_empty(), "{what}: {full:?}");
-    assert!(full.undecided.is_empty(), "{what}: {full:?}");
-    let (was, is) = (measure(body), measure(&b.body));
+    assert_eq!(count, faces, "{what}");
+    let was = measure(body);
+    near(volume, was.volume, was.volume, &format!("{what}: volume"));
+    near(area, was.area, was.area, &format!("{what}: area"));
+    let centre = was.centroid().unwrap() - Point3::ORIGIN;
     near(
-        is.volume,
-        was.volume,
-        was.volume,
-        &format!("{what}: volume"),
-    );
-    near(is.area, was.area, was.area, &format!("{what}: area"));
-    let (was, is) = (was.centroid().unwrap(), is.centroid().unwrap());
-    near(
-        (is - was).length(),
+        (moment / volume - centre).length(),
         0.0,
         100.0,
         &format!("{what}: centroid"),
@@ -327,13 +401,19 @@ fn comes_back(body: &Brep, faces: usize, what: &str) {
 /// its name, as large as it has to be and where, and no finding of the full check; and written
 /// and read again the same.
 fn holds(row: &Row) {
-    let what = &row.what;
+    holds_in("SHAPE_REPRESENTATION", row);
+}
+
+/// As [`holds`], listed by a representation of the entity type `kind`.
+fn holds_in(kind: &str, row: &Row) {
+    let what = &format!("{} in a {kind}", row.what);
     for unit in [Unit::Mm, Unit::Inch] {
         for place in [PLAIN, TURNED] {
             let records = format!("{}{}\n{RED}", place.records(), (row.records)(place));
             let alone = part(unit, "#40", &records);
             let twice = part(unit, "#40", &format!("{records}{TWICE}"));
             for (text, whole) in [(alone, false), (twice, true)] {
+                let text = text.replace("#20=SHAPE_REPRESENTATION(", &format!("#20={kind}("));
                 let ex = exchange(&text);
                 let got = read(&text);
                 let what = format!("{what} in {unit:?}, {place:?}, in an assembly: {whole}");
@@ -349,6 +429,16 @@ fn holds(row: &Row) {
                     panic!("{what}: {} bodies", got.built.len());
                 };
                 assert_eq!((b.entity, &b.name[..]), (40, NAME), "{what}");
+                // What it was made from is what the file has, with the swept area or face and the
+                // axis as written, also where the build needed another frame.
+                let units = got.read.bodies[0].context.units;
+                let reader = scx_p21::part42::read::Reader::new(&ex, units);
+                let (entity, solid) = match reader.solid(40).unwrap() {
+                    Solid::Csg { root } => (root, reader.solid(root).unwrap()),
+                    solid => (40, solid),
+                };
+                let source = b.source_solid.as_deref().unwrap();
+                assert_eq!((source.entity, source.solid), (entity, solid), "{what}");
                 assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
                 assert_eq!((&b.notes[..], &b.raised[..]), (&[][..], &[][..]), "{what}");
                 let looks = scx_step::presentation::presentation(&ex);
@@ -362,6 +452,7 @@ fn holds(row: &Row) {
                 assert_eq!(b.body.faces().count(), row.faces, "{what}");
                 let (m, mm) = (measure(&b.body), unit.mm());
                 let (volume, area) = (row.volume * mm * mm * mm, row.area * mm * mm);
+                source::fits(&source.solid, &m, &what);
                 near(m.volume, volume, volume, &format!("{what}: volume"));
                 near(m.area, area, area, &format!("{what}: area"));
                 let centre = place.point(row.centroid).map(|c| c * mm);
@@ -380,8 +471,7 @@ fn holds(row: &Row) {
                     .map(|p| &tree.parts[tree.instances[p.instance].part].name[..])
                     .collect();
                 let at: Vec<Point3> = tree
-                    .placed
-                    .iter()
+                    .placements_of(b.entity)
                     .map(|p| p.world.placed().unwrap().apply(c))
                     .collect();
                 let [x, y, z] = centre;

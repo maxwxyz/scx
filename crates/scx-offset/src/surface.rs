@@ -31,9 +31,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
+use scx_surface::blend::{NetError, NetFit, OffsetBlendError, Size, StationCache};
 use scx_surface::{
-    BlendSurface, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
+    BlendSurface, Coarser, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
     Procedural, ProceduralError, RevolvedError, RevolvedOffset, ScrewedError, Surface, Torus,
     UvMap, WholeBox, offset_revolved, offset_revolved_rimmed, offset_screwed,
 };
@@ -242,7 +242,7 @@ pub(crate) fn offset_with(
         Surface::Cone(c) => cone(c, dd, over(), apex),
         Surface::Procedural(p) => {
             if let Definition::Blend(b) = p.definition()
-                && let Some(made) = identity(surface, b, dd, aim, budget, stop)?
+                && let Some(made) = identity(surface, b, dd, Angles::Defined, aim, budget, stop)?
             {
                 return Ok(made);
             }
@@ -410,17 +410,28 @@ fn replaced(c: &Cone, d: f64, rho0: f64, v0: f64) -> Result<SurfaceOffset, Offse
 
 // --------------------------------------------------------------------- blend
 
+/// What [`identity`] does with a blend that has an angle-line rail on a cylinder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Angles {
+    /// Its offset is left to [`Definition::Offset`](scx_surface::Definition::Offset).
+    Defined,
+    /// The rail is carried to the moved cylinder ([`UvMap::carried`]).
+    Carried,
+}
+
 /// A blend face's offset as a blend (80 `OF1`), or `None` where the identity does not hold
 /// here and the face takes [`Definition::Offset`](scx_surface::Definition::Offset): a
 /// placement that is not rigid, a support that is not analytic (its offset would be a fit
 /// over its whole box, where the face's own definition is one fit over the face), a section
 /// or size with no identity, a support whose offset collapses or moves a rail it cannot map,
-/// a face past its section's feet ([`BlendSurface::across`]), or a net that cannot be built
+/// a face past its section's feet ([`BlendSurface::across`]), a cylinder's
+/// angle-line rail where `angles` leaves it to the definition, or a net that cannot be built
 /// again.
 fn identity(
     face: &Surface,
     b: &BlendSurface,
     d: f64,
+    angles: Angles,
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -436,7 +447,7 @@ fn identity(
     let net = b.base();
     let blend = net.blend();
     let [first, second] = blend.supports();
-    if !analytic(first.surface()) || !analytic(second.surface()) {
+    if !first.surface().is_analytic() || !second.surface().is_analytic() {
         return Ok(None);
     }
     let Some(side) = towards_centre(face, b, 1.0) else {
@@ -445,6 +456,16 @@ fn identity(
     // `d` along the face's normal is `sigma d` along the round's, which is `s0 (c - p) / r`
     // (support 0's at its foot).
     let sigma = side * first.side().sign();
+    // A cylinder's offset scales the arc length its angle-line rails run in. The sheets such a face
+    // is thickened from are met on the definition's offset, and a rim of the moved blend is
+    // refused there (`thicken`), so only a caller that puts the face on a net takes it.
+    let angled = |s: &scx_surface::blend::Support| {
+        matches!(s.surface(), Surface::Cylinder(_))
+            && matches!(s.rail(), scx_curve::Curve2::AngleLine(_))
+    };
+    if angles == Angles::Defined && (angled(first) || angled(second)) {
+        return Ok(None);
+    }
     let moved = match blend.offset(Length::from_mm(sigma * d), aim, budget, stop) {
         Ok(m) => m,
         Err(OffsetBlendError::Collapses { radius, at }) => {
@@ -482,6 +503,46 @@ fn identity(
     )))
 }
 
+/// The exact net of the round `face` moved by `d` along its normal where the round is its section
+/// turned about its supports' common axis ([`scx_surface::blend::Blend::revolves`]): the moved
+/// round is the moved section turned about the same axis, a ring, horn or spindle torus alike, at
+/// the same `uv`, the net proved within its rounding of that revolution. `None` for every
+/// other round, and for one the move takes to the axis or past it: decided from its definition
+/// before anything is built.
+pub(crate) fn revolved_round(
+    face: &Surface,
+    d: f64,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<scx_nurbs_surface::NurbsSurface<3>>>, OffsetSurfaceError> {
+    let Surface::Procedural(p) = face else {
+        return Ok(None);
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return Ok(None);
+    };
+    let net = b.base();
+    let blend = net.blend();
+    let (scx_surface::blend::Leader::Arcs(_), Size::Constant(r)) = (net.leader(), blend.size())
+    else {
+        return Ok(None);
+    };
+    let Some(side) = towards_centre(face, b, 1.0) else {
+        return Ok(None);
+    };
+    // the round folds where its section passes the axis: told from the definition, before a net
+    // is made (a radius not above zero is no round, and keeps off nothing)
+    if !blend.keeps_off_axis(Length::from_mm(r.mm() - side * d)) {
+        return Ok(None);
+    }
+    let made = identity(face, b, d, Angles::Carried, aim, budget, stop)?.map(|m| m.surface);
+    Ok(match made {
+        Some(Surface::Procedural(q)) => Some(Arc::clone(q.shared_net())),
+        _ => None,
+    })
+}
+
 /// Which way the normal of `face`, the blend face `b`, points: to the centre of its ball (`1`)
 /// or away from it (`-1`), read once at the middle of the face's run where it stands. `None`
 /// where it is not told. `k` is what the placement scales by ([`BlendSurface::scale`]).
@@ -498,17 +559,6 @@ pub(crate) fn towards_centre(face: &Surface, b: &BlendSurface, k: f64) -> Option
     let towards = b.place().apply(station.centre()) - face.point(uv);
     let cos = Vec3::from(n).dot(towards) / (k * station.radius());
     (cos.abs() > CLEAR).then(|| cos.signum())
-}
-
-const fn analytic(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
 }
 
 // ------------------------------------------------------------------ defined
@@ -593,13 +643,23 @@ pub(crate) fn fitted(
         .unwrap_or((over, &WholeBox));
     // An operation on a body of tolerance `zone` lets a runaway fit be fitted again at its
     // floor (the pin's retry, #33805); an explicit ask (no zone) keeps its aim.
-    let coarsest = zone.map_or(aim, |zone| scx_surface::fit_floor(aim, d.mm(), zone));
+    // When it is given up goes by the wall's size over that tolerance; a wall with no box counts
+    // as past every size.
+    let coarser = zone.map_or_else(
+        || Coarser::none(aim),
+        |zone| {
+            let size = surface
+                .box_over(over)
+                .map_or(f64::INFINITY, |b| b.size().length());
+            Coarser::allowed(aim, d.mm(), (size, zone))
+        },
+    );
     let (made, map) = surface
         .offset_regular_within(
             d,
             [over, regular],
             region,
-            (aim, coarsest, proofs),
+            (aim, coarser, proofs),
             budget,
             stop,
         )
@@ -608,7 +668,7 @@ pub(crate) fn fitted(
 }
 
 /// Whether `offset` is a net base's offset whose net was fitted again at the coarsest aim,
-/// past `aim`, after its fit at `aim` ran past its knot budget (the pin's retry in
+/// past `aim`, after its fit at `aim` was given up (the pin's retry in
 /// `sampled_offset_within` / `certified_offset_within`, #33805, [`scx_surface::fit_floor`]):
 /// the caller notes `Owed::PinRetry` on the face (RD row of PF5835).
 pub(crate) fn refit_coarse(offset: &Surface, aim: f64) -> bool {

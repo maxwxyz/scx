@@ -117,7 +117,7 @@ fn outer_flat(
         if axis.cross(end.1).length() > EPS {
             continue;
         }
-        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope()], end);
+        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope_along_z()], end);
         let slot = caps.get_mut(usize::from(axis.dot(end.1) > 0.))?;
         if disk.radius().lo <= zone || slot.replace((f.id(), end, disk)).is_some() {
             return None;
@@ -164,12 +164,8 @@ fn outer_flat(
             continue;
         }
         let other = outward_plane(f)?;
-        // The two weights, as for a bar.
-        let across = [other.1, from.1].map(|w| axis.cross(w).length());
-        if ![[1., 1.], across].into_iter().any(|by| {
-            ends.iter()
-                .all(|(_, end, disk)| disk.apart(*end, from, other, by, zone))
-        }) {
+        let disks = ends.iter().map(|(_, end, disk)| (disk, *end));
+        if !support::separated(disks, axis, from, other, zone) {
             return None;
         }
     }
@@ -490,8 +486,8 @@ fn bulges(
     Some(flat)
 }
 
-/// Read a single trimmed outer cylinder. Healing on an outward
-/// stroke also needs two square ends.
+/// Read a single trimmed outer cylinder. A through flat can also leave
+/// between oblique ends when the entire wall comes back.
 /// At a cap centre x the last point in direction n is at signed height
 /// (x-p).n + r |axis x n|. Between the caps this bound is affine.
 /// The flat moves by d from the plane `from` to the plane `to`, and what
@@ -621,6 +617,25 @@ pub(super) fn event(
     if d < 0. && inward(b, id, p, n, d, round(&[p]), tick).is_some() {
         return Some(Event::Inward);
     }
+    // A flat between two oblique end cuts can also leave the wall.
+    // Read the caps from its chords only for a complete removal.
+    // They must face opposite ways and miss each other on the bar,
+    // so the two end disks still bound every ruling.
+    let oblique = caps.iter().any(Option::is_none);
+    if oblique && moving.is_none() && d > 0. && ends.len() == 2 && along(n, axis) {
+        for &id in &ends {
+            let cap = outward_plane(b.face(id)?)?;
+            let dot = cap.1.dot(axis);
+            if dot.abs() <= EPS {
+                return None;
+            }
+            let slot = caps.get_mut(usize::from(dot > 0.))?;
+            if slot.is_some_and(|(other, _)| other != id) {
+                return None;
+            }
+            *slot = Some((id, cap));
+        }
+    }
     let [Some(a), Some(z)] = caps else {
         return None;
     };
@@ -688,6 +703,12 @@ pub(super) fn event(
     // chord that goes last still stands. All of the enclosure is within
     // it: where the rounding reaches past, the flat stays.
     let gone = d >= 0. && left.hi <= zone;
+    if oblique {
+        let reach = wall.height(a.1, z.1)[0];
+        if !gone || !reach.is_finite() || reach.hi >= -zone {
+            return None;
+        }
+    }
     if !change && !gone && moving.is_some() {
         return None;
     }
@@ -703,17 +724,11 @@ pub(super) fn event(
             continue;
         }
         if let Some(other) = outward_plane(g) {
-            // A near-axial flat has a shorter projection into the
-            // section. Also test the direction bisecting the projected
-            // normals. Cross multiply to avoid dividing by a small sine.
-            let separate = |u: f64, v: f64| {
-                [a.1, z.1]
-                    .into_iter()
-                    .chain(original)
-                    .all(|end| wall.apart(end, deep, other, [u, v], zone))
-            };
-            let m = other.1;
-            if !separate(1., 1.) && !separate(axis.cross(m).length(), axis.cross(n).length()) {
+            let disks = [a.1, z.1]
+                .into_iter()
+                .chain(original)
+                .map(|end| (&wall, end));
+            if !support::separated(disks, axis, deep, other, zone) {
                 return None;
             }
         }
@@ -825,6 +840,40 @@ fn inward(
             hit = [e.start(), e.end()]
                 .iter()
                 .any(|v| v.edges().take(4).count() == 4);
+        }
+        // A short chord of the neighbouring plane, or its arc on the
+        // wall, can be long in space yet rise less than a zone. Its free
+        // tip is a separate vertex. Crossing it consumes the edge just as
+        // surely as crossing a vertex farther below the old end.
+        if !hit
+            && d < -zone
+            && low >= -zone
+            && e.fins().all(|u| {
+                u.face != id
+                    && b.face(u.face).is_some_and(|f| {
+                        outward_plane(f).is_some() || matches!(f.surface(), Surface::Cylinder(_))
+                    })
+            })
+        {
+            let a = e.start();
+            let z = e.end();
+            let mut on = false;
+            let mut past = false;
+            for v in [a, z] {
+                let mut boundary = false;
+                for edge in v.edges() {
+                    tick()?;
+                    boundary |= edge.fins().any(|u| u.face == id);
+                }
+                on |= boundary;
+                let h = travel(v.point(), p, n);
+                let x = v.point();
+                let scale = |q: Point3| q.x.abs().max(q.y.abs()).max(q.z.abs());
+                let acc = scx_num::tol::rounding_of_copies(scale(x).max(scale(p))).mm()
+                    + v.accuracy().map_or(0., |a| a.acc.length().mm());
+                past |= !boundary && h < -acc && h - d > zone + acc;
+            }
+            hit = on && past;
         }
         for h in [
             low,
@@ -1043,7 +1092,7 @@ fn lift(
         let g = b.face(e.fins().find(|f| f.face != id)?.face)?;
         if let Some((q, m)) = outward_plane(g) {
             if m.dot(axis).abs() <= EPS {
-                ends.push([e.start(), e.end()]);
+                ends.push(([e.start(), e.end()], m));
             } else if m.dot(axis) > m.cross(axis).length()
                 && other
                     .replace((g.id(), q, m, [e.start(), e.end()]))
@@ -1079,15 +1128,46 @@ fn lift(
         }
         tip |= round_wall && side;
     }
-    for pair in &ends {
+    for (pair, side) in &ends {
         tick()?;
         let at_seam = pair.iter().any(|v| seam.iter().any(|w| w.id() == v.id()));
-        let passed = pair.iter().any(|v| {
-            let h = (v.point() - q).dot(m);
-            h < -zone && h + shift.dot(m) >= -round
-        });
-        shared |= passed && at_seam && !tip;
-        whole |= if tip { at_seam } else { passed && !at_seam };
+        // Before the seam reaches the chord, it shortens an arc on
+        // the wall. Only ask the splitter to resolve a near contact
+        // if the endpoints of that arc, or of the piece of the chord
+        // it meets, approach within a zone.
+        let mut crossed = false;
+        for (v, far) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+            let h = travel(v.point(), q, m);
+            if h >= -zone {
+                continue;
+            }
+            let over = h + shift.dot(m);
+            if over >= -round {
+                crossed = true;
+                break;
+            }
+            if over < -zone {
+                continue;
+            }
+            // Where the partner is reached along the chord itself, what
+            // is left of the chord is the short edge.
+            let run = far.point() - v.point();
+            crossed |= -over * run.length() <= zone * run.dot(m);
+            for e in v.edges() {
+                tick()?;
+                for u in e.fins() {
+                    if let Surface::Cylinder(c) = b.face(u.face)?.surface() {
+                        let from = v.point() - c.frame().origin();
+                        // Behind the side the arc is cut away, and
+                        // no corner of the end stands there.
+                        crossed |= short_arc(from, axis, n, m, over, zone)
+                            .is_some_and(|step| step.dot(*side) <= 0.);
+                    }
+                }
+            }
+        }
+        shared |= crossed && at_seam && !tip;
+        whole |= if tip { at_seam } else { crossed && !at_seam };
     }
     if !whole && !shared && !tip {
         return None;
@@ -1194,6 +1274,35 @@ fn clear_of(
     let z = plane.frame().z().as_vec();
     let m = if z.dot(n) > 0. { z } else { -z };
     (reach((plane.frame().origin(), m))?.hi < -zone).then_some(moved)
+}
+
+// Project the partner onto the moving end along the rulings.
+// In the radial disk its intersection is a line of constant x.
+// Get the change of y from the difference of the squares, then
+// lift the displacement back onto the moving end. The step to that
+// point, where it is within the zone.
+fn short_arc(from: Vec3, axis: Vec3, n: Vec3, m: Vec3, over: f64, zone: f64) -> Option<Vec3> {
+    let w = m - n * (m.dot(axis) / n.dot(axis));
+    let rate = w.length();
+    if rate == 0. || -over > zone * rate {
+        return None;
+    }
+    let across = w / rate;
+    let x = from.dot(across);
+    let y = from.dot(axis.cross(across));
+    let dx = -over / rate;
+    let square = -dx * (2. * x + dx);
+    let next = y * y + square;
+    if next < 0. {
+        return None;
+    }
+    let denom = y + next.sqrt().copysign(y);
+    if denom == 0. {
+        return None;
+    }
+    let radial = across * dx + axis.cross(across) * (square / denom);
+    let step = radial - axis * (radial.dot(n) / n.dot(axis));
+    (step.length() <= zone).then_some(step)
 }
 
 #[cfg(test)]

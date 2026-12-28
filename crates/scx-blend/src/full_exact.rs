@@ -100,8 +100,23 @@ pub fn plan(body: &Brep, walls: [FaceId; 2], middle: FaceId) -> Result<Plan, Ref
     }
 }
 
+// An opening cuts the finished round. A notch open to the outside, on the other
+// hand, is part of the very outline whose reach must be proved.
+fn wall_outline(body: &Brep, face: FaceId, rim: EdgeId) -> Result<scx_brep::Loop<'_>, Refusal> {
+    let outer = body
+        .face(face)
+        .ok_or(Refusal::Face(face))?
+        .loops()
+        .next()
+        .ok_or(Refusal::Other)?;
+    if !outer.uses().any(|u| u.edge().id() == rim) {
+        return Err(Refusal::Other);
+    }
+    Ok(outer)
+}
+
 fn depth(face: FaceId, have: f64, need: f64, zone: f64) -> Result<(), Refusal> {
-    if have + zone < need {
+    if have < need - zone {
         return Err(Refusal::TooShort {
             face,
             reaches: Length::from_mm(have),
@@ -155,12 +170,8 @@ fn ring(
     let down = if out_a == (a > b) { -normal } else { normal };
     for (face, rim) in walls.into_iter().zip(edges) {
         let mut have = f64::INFINITY;
-        for e in body
-            .face(face)
-            .ok_or(Refusal::Face(face))?
-            .uses()
-            .map(scx_brep::Use::edge)
-        {
+        let outer = wall_outline(body, face, rim.id())?;
+        for e in outer.uses().map(scx_brep::Use::edge) {
             if e.id() == rim.id() || e.fins().all(|f| f.face == face) {
                 continue;
             }
@@ -315,13 +326,9 @@ fn check_wall(
     radius: impl Fn(Point3) -> f64,
 ) -> Result<(), Refusal> {
     let zone = body.resolution().zone().mm();
+    let outer = wall_outline(body, face, rim)?;
     let mut lower = false;
-    for e in body
-        .face(face)
-        .ok_or(Refusal::Face(face))?
-        .uses()
-        .map(scx_brep::Use::edge)
-    {
+    for e in outer.uses().map(scx_brep::Use::edge) {
         if e.id() == rim {
             continue;
         }

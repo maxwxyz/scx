@@ -4079,10 +4079,17 @@ fn an_open_leaning_profile_s_ends_are_not_one_wall() {
     let report = scx_check::check(&made.body, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(made.body.faces().count(), 6);
-    // the proof is the operation's work, and most of it here (4067 units of 4173): half of what
-    // it takes ends in the proof, one unit less in the stations, charged after it (PF6801)
+    // the proof is the operation's work, and the first of it (4067 units), then the stations (to
+    // 4173, PF6801), then the search of the sheet for a place where it passes through itself
+    // (PF10040), the most of it here: a budget that ends in any of them says so
     let all = budget.used();
-    for (limit, name) in [(all / 2, "property_exhausted"), (all - 1, "exhausted")] {
+    assert!(all > 2 * 4173, "{all}");
+    for (limit, name) in [
+        (2000, "property_exhausted"),
+        (4100, "exhausted"),
+        (all / 2, "exhausted"),
+        (all - 1, "exhausted"),
+    ] {
         let e = open(&hook(-10.0, -8.5), &mut Budget::new(limit)).unwrap_err();
         assert_eq!(e.name(), name, "{limit} of {all}: {e:?}");
     }
@@ -4465,4 +4472,39 @@ fn a_twisted_skin_round_a_smooth_closed_path_is_cut_at_its_creases() {
             near(volume(&body), 5.76 * polyline_length(&path), 1e-6, &what);
         }
     }
+}
+
+/// Issue 638: a point path that comes back through its first leg, square, is one body, what the two
+/// legs share in it once: `16 / 3` for a round bar and 2 by 2 by 2 for a square one, 2 across.
+/// Lifted 4 over the first leg, the same path is its area times its length. A square tube, 2 across
+/// and its bore 1, is united too: its walls share `8 - 4 + 1`.
+#[test]
+fn a_point_path_that_crosses_itself_is_united() {
+    let square_bar = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let points = |up: f64| PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(20.0, 0.0, 0.0),
+            p3(20.0, 10.0, up),
+            p3(10.0, 10.0, up),
+            p3(10.0, -10.0, up),
+        ])],
+    };
+    let at = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    for (name, bar, area, shared) in [
+        ("disc", circle(1.0), PI, 16.0 / 3.0),
+        ("square", square_bar, 4.0, 8.0),
+    ] {
+        for (up, shared) in [(0.0, shared), (4.0, 0.0)] {
+            let (body, ..) = sweep(&bar, &at, &points(up), Shape::PLAIN).unwrap();
+            full(&body, name);
+            let length = 50.0 + fmath::hypot(10.0, up);
+            near(volume(&body), area * length - shared, 1e-9, name);
+        }
+    }
+    let holes = vec![square(0.5)];
+    let tube = Region::new(square(1.0), holes, doc().resolution()).unwrap();
+    let (body, ..) = sweep(&tube, &at, &points(0.0), Shape::PLAIN).unwrap();
+    full(&body, "tube");
+    near(volume(&body), 3.0 * 60.0 - 5.0, 1e-9, "tube");
 }

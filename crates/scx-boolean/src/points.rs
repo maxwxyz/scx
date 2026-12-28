@@ -87,30 +87,32 @@ pub(crate) struct Point {
     pub(crate) crossed: f64,
 }
 
+impl Point {
+    /// The operands' faces, edges and corners it was found on.
+    pub(crate) fn entities(&self) -> impl Iterator<Item = (Side, Entity)> + '_ {
+        (Side::BOTH.into_iter().zip(&self.on)).flat_map(|(side, on)| {
+            on.iter().map(move |on| {
+                let what = match *on {
+                    On::Vertex(v) => Entity::Vertex(v),
+                    On::Edge { edge, .. } => Entity::Edge(edge),
+                    On::Face { face, .. } => Entity::Face(face),
+                };
+                (side, what)
+            })
+        })
+    }
+}
+
 /// A union-find over contact indices; the root of a set is its lowest index.
 struct Sets(Vec<usize>);
 
 impl Sets {
-    fn find(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            if p == i {
-                break;
-            }
-            let gp = self.0.get(p).copied().unwrap_or(p);
-            if let Some(slot) = self.0.get_mut(i) {
-                *slot = gp;
-            }
-            i = p;
-        }
-        i
+    fn find(&mut self, i: usize) -> usize {
+        scx_num::union_find::root(&mut self.0, i)
     }
 
     fn join(&mut self, i: usize, j: usize) {
-        let (ri, rj) = (self.find(i), self.find(j));
-        let (lo, hi) = (ri.min(rj), ri.max(rj));
-        if let Some(slot) = self.0.get_mut(hi) {
-            *slot = lo;
-        }
+        scx_num::union_find::join(&mut self.0, i, j);
     }
 }
 

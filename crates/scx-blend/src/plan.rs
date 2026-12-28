@@ -1264,7 +1264,9 @@ fn onto_ends(
         if fresh
             && let Some(&v) = vertices.get(l.end())
             && ((rolls(l.end(), &smooth) && before_cap(body, run, v, &l))
-                || (rolls(l.end(), &free) && splits(body, run, v, &l))
+                || (rolls(l.end(), &free)
+                    && splits(body, run, v, &l)
+                    && !(run.stops() && cap_cuts(body, run, v, &l)))
                 || (rolls(l.end(), &mid)
                     && mid_link(body, run, v, &l)
                     && holds_ball(body, run, &l, scale, bend_of, budget, stop)?))
@@ -1418,7 +1420,11 @@ fn read_onto_ends(
 /// merges: no other asked edge there, an edge at `v` splits one of the round's supports (its
 /// two faces on one surface), and the pin's corner reading gives the global merge
 /// ([`EndSides::merges`]): the round is cut by the faces round the vertex, the split's face
-/// among them being the support a rail rolls on to ([`splits`]). The structural tests come
+/// among them being the support a rail rolls on to ([`splits`]). Where the rail meets the split
+/// no sooner than on the edge's last section (row `PF9234`: the split runs in that section, as
+/// the step's does across the cove's edge), nothing of the edge is left to roll on over it: the
+/// face across is an end face there, cut along the rail's own curve run on
+/// (`geom::Ctx::runs_on_rail`). The structural tests come
 /// before the corner's reading.
 #[allow(clippy::too_many_arguments)]
 fn free_end_at(
@@ -1797,9 +1803,14 @@ fn holds_ball(
 /// ends the rail there; it does not roll on.
 fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
     let at_v = |x: EdgeId| body.edge(x).is_some_and(|g| g.ends().contains(&v));
-    at_v(l.edge())
-        && ahead_of_cap(body, run, v, l)
-            .is_some_and(|ahead| ahead.mag() <= body.resolution().approx().mm())
+    at_v(l.edge()) && on_the_cap(body, run, v, l)
+}
+
+/// Whether the leave `l` of a rail of `run` lies on the plane through `v` square to the run's
+/// edge, within the approximation tolerance.
+fn on_the_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+    ahead_of_cap(body, run, v, l)
+        .is_some_and(|ahead| ahead.mag() <= body.resolution().approx().mm())
 }
 
 /// Row PF4311: whether the stall of `run`'s march toward its end `end` at the vertex `v`
@@ -1922,11 +1933,13 @@ fn all_onto_next(
 /// rail's end on the End's plane on its own face (#2406, `end_awaits_rollover`) and caps
 /// there: a line rounded alone into a hollow arc builds the capped closed form
 /// `V - (1 - pi / 4) r^2 L`, and the elliptic quarter's rim rounded alone builds its cap.
-/// Not where the edge beyond `v` turns into the face it shares with the run, toward the
-/// round's side ([`run_on_leaves`]: an earlier round's end arc, the face across that round):
-/// there the ball rolls over onto it and the cap does not hold (the pin rounds a box's side
-/// edge after its front edge's round by rolling over, and refuses the curvature-continuous
-/// round there, `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`).
+/// So too where the edge beyond `v` turns into the face it shares with the run (Brett D166, row
+/// `PF9234`) of a blend that stops at its edge's end ([`Run::stops`]). By the rule before it not there,
+/// where that edge turns toward the round's side ([`run_on_leaves`]: an earlier round's end arc, the
+/// face across that round): there the ball rolls over onto it and the cap does not hold (the pin
+/// rounds a box's side edge after its front edge's round by rolling over, and refuses the
+/// curvature-continuous round there,
+/// `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`).
 fn capped_at_end(
     body: &Brep,
     runs: &[Run],
@@ -1956,6 +1969,10 @@ fn cap_holds(
         if !run.pieces().meets(other.pieces()) && stretch_ends(body, other.pieces())?.contains(&v) {
             return Ok(false);
         }
+    }
+    if run.stops() {
+        // a blend stops at the end of the edge picked, whatever the edges beyond do (Brett D166)
+        return Ok(true);
     }
     let e = run.at_vertex(body, v);
     let sin = crate::corner::PIN_TANGENCY_SIN;
@@ -2557,6 +2574,9 @@ fn none_caps(
         {
             continue;
         }
+        if earlier.stops {
+            return Ok(false);
+        }
         let read = run_on_read(body, v, e, o, budget, stop)?;
         if read.and_then(|r| leaves_shown(body, &r, reach)) != Some(true) {
             return Ok(false);
@@ -2918,6 +2938,7 @@ fn joins_read(
 
 /// The plan of a blend (the module docs).
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 pub struct Plan {
     chains: Vec<Planned>,
     corners: Vec<Corner>,
@@ -2970,6 +2991,11 @@ pub struct Plan {
     net_sampled: Option<bool>,
     /// Row `PF7628`: the ends that meet a chamfer of another pass ([`Earlier::ends`]).
     meets: Vec<(EdgeId, VertexId)>,
+    /// The faces earlier passes of the same blend made ([`Earlier::faces`]), which a plan made
+    /// again after this one meets as this one did.
+    made: Vec<FaceId>,
+    /// [`Earlier::stops`].
+    stops: bool,
     /// Row `PF7319`: the proof owed where a run's smooth crossings, or its stall past an End's
     /// cap, were read in `f64` ([`ends_read`]).
     ends_owed: Option<Owed>,
@@ -2994,6 +3020,30 @@ pub(crate) struct Earlier<'a> {
     /// chamfer is cut on its end face's plane there: it neither runs on past a narrow end face
     /// ([`crate::narrow_end`]) nor stops at a smooth vertex ([`EndKind::AtSmooth`]).
     pub(crate) ends: &'a [(EdgeId, VertexId)],
+    /// Whether the blend stops at the end of the edge picked ([`crate::EndStyle::Square`]) or by the
+    /// rule before Brett's D166 ([`crate::EndStyle::AsBefore`], the default here as there): one rule for
+    /// every end of a plan, taken from [`Reads::ends`] before anything is read.
+    pub(crate) stops: bool,
+}
+
+impl<'a> Earlier<'a> {
+    /// What a pass of a blend under `opts` meets, where the passes before it made `faces` and it meets
+    /// chamfers of another at `ends`: nothing by the rule before D166, under which the passes that ask
+    /// this knew none of them.
+    pub(crate) fn of(
+        opts: &crate::BlendOptions,
+        faces: &'a [FaceId],
+        ends: &'a [(EdgeId, VertexId)],
+    ) -> Self {
+        if !opts.ends.stops() {
+            return Self::default();
+        }
+        Self {
+            faces,
+            ends,
+            stops: true,
+        }
+    }
 }
 
 impl Plan {
@@ -3030,6 +3080,11 @@ impl Plan {
             proofs,
             extension: self.extension,
             listed: self.listed.as_slice(),
+            ends: if self.stops {
+                crate::EndStyle::Square
+            } else {
+                crate::EndStyle::AsBefore
+            },
         }
     }
 
@@ -3109,6 +3164,24 @@ impl Plan {
     #[must_use]
     pub fn on_neighbours(&self) -> bool {
         self.neighbours
+    }
+
+    /// Whether the blend's ends are square ([`Earlier::stops`]).
+    pub(crate) const fn stops(&self) -> bool {
+        self.stops
+    }
+
+    /// What the passes before this plan's made, for a plan of the same asks made again: none by the
+    /// rule before D166, under which such a plan never met them.
+    fn earlier(&self) -> Earlier<'_> {
+        if !self.stops {
+            return Earlier::default();
+        }
+        Earlier {
+            faces: &self.made,
+            ends: &self.meets,
+            stops: true,
+        }
     }
 
     /// Row `PF102`: the arcs bridged.
@@ -3272,6 +3345,9 @@ pub struct Reads<'a> {
     pub extension: SurfaceExtension,
     /// That of single ends ([`crate::BlendOptions::edge_extensions`]): none, or every round's.
     pub listed: &'a [crate::EdgeExtension],
+    /// The rule of the blend's ends ([`crate::BlendOptions::ends`]): [`crate::EndStyle::AsBefore`] or,
+    /// for either other style, the square end (a run-on is built from it, [`crate::straight_on`]).
+    pub ends: crate::EndStyle,
 }
 
 /// Reads of these proofs under the default [`SurfaceExtension`].
@@ -3281,6 +3357,7 @@ impl From<Proofs> for Reads<'_> {
             proofs,
             extension: SurfaceExtension::default(),
             listed: &[],
+            ends: crate::EndStyle::AsBefore,
         }
     }
 }
@@ -3674,7 +3751,7 @@ pub(crate) fn plan_across_seams_after(
         true,
         TracePast::No,
         Some(before),
-        (Earlier::default(), &[]),
+        (before.earlier(), &[]),
         reads,
         promotes,
     )
@@ -3714,7 +3791,7 @@ pub(crate) fn plan_run_out(
         before.across,
         TracePast::No,
         Some(before),
-        (Earlier::default(), &[]),
+        (before.earlier(), &[]),
         reads,
         promotes,
     )
@@ -3777,7 +3854,12 @@ fn plan_body(
         proofs,
         extension,
         listed,
+        ends: style,
     } = reads;
+    let earlier = Earlier {
+        stops: style.stops(),
+        ..earlier
+    };
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();
     let mut ask_of = BTreeMap::new();
@@ -3988,21 +4070,22 @@ fn plan_body(
     }
     // Row PF1002: the ends the plan settles by its roll-on to an End, an End at a smooth
     // vertex, decided before the trace: a march that stalls toward one after a rail left
-    // its face runs out there (the pin's #2406), and the roll-on reads it ([`onto_ends`])
+    // its face runs out there (the pin's #2406), and the roll-on reads it ([`onto_ends`]). In
+    // the plan across seams too, which reads such a rail's crossing itself ([`read_onto_ends`],
+    // row PF9234): another chain's crossing left unsettled does not change where this one ends. By the
+    // rule before D166 that plan settles none
     let mut to_ends = Vec::new();
-    if !neighbours {
-        for &e in &order {
-            let ask = ask_of.get(&e).and_then(|&i| asks.get(i));
-            let size = (
-                ask.map_or(0.0, |a| a.size.scale().mm()),
-                ask.map_or(Reach { foot: None }, Reach::of_ask),
-            );
-            for v in ends(body, e)? {
-                if at_smooth_end(body, e, v, size, (&bend_of, earlier), budget, stop)?
-                    .owing(&mut retried)
-                {
-                    to_ends.push((e, v));
-                }
+    for &e in order.iter().filter(|_| earlier.stops || !neighbours) {
+        let ask = ask_of.get(&e).and_then(|&i| asks.get(i));
+        let size = (
+            ask.map_or(0.0, |a| a.size.scale().mm()),
+            ask.map_or(Reach { foot: None }, Reach::of_ask),
+        );
+        for v in ends(body, e)? {
+            if at_smooth_end(body, e, v, size, (&bend_of, earlier), budget, stop)?
+                .owing(&mut retried)
+            {
+                to_ends.push((e, v));
             }
         }
     }
@@ -4105,6 +4188,7 @@ fn plan_body(
         .settling_stalls()
         .whole_round(matches!(past, TracePast::Whole(_)))
         .under(proofs)
+        .stopping(earlier.stops)
         .promoting(promotes);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
     // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
@@ -4745,39 +4829,59 @@ fn plan_body(
                             rolls.push((k, *l));
                             continue;
                         }
-                        let cut = cut_at_seam(body, &ls, l, tolerance, budget, stop)?
-                            || match ev.get(l.end()) {
-                                Some(&v) => {
-                                    split_turn(body, asks, t.runs(), run, l, v)
-                                        || capped_at_end(body, t.runs(), run, v, l, budget, stop)?
-                                        || cut_by_end_faces(
-                                            body,
-                                            t.runs(),
-                                            run,
-                                            l,
-                                            v,
-                                            budget,
-                                            stop,
-                                        )?
-                                        || section_end(
-                                            body,
-                                            run,
-                                            l,
-                                            v,
-                                            size,
-                                            (&bend_of, earlier),
-                                            &rims,
-                                            budget,
-                                            stop,
-                                        )?
-                                        .owing(&mut retried)
-                                        || ends_past_bend(
-                                            body, run, l, v, size, &bend_of, budget, stop,
-                                        )?
-                                        .owing(&mut retried)
-                                }
-                                None => false,
-                            };
+                        // row PF9234: a rail whose piece was marched to the cap of an End at a
+                        // smooth vertex rolls on to it: the other rail, its trace run on past
+                        // that cap, can leave onto the same round, which is no end face there
+                        let to_cap = earlier.stops
+                            && ends_to.iter().any(|(j, m, _)| *j == k && m == l)
+                            && (ev.get(l.end()))
+                                .is_some_and(|&v| rims.rolls_to_end(run.at_vertex(body, v), v));
+                        let cut = !to_cap
+                            && (cut_at_seam(body, &ls, l, tolerance, budget, stop)?
+                                || match ev.get(l.end()) {
+                                    Some(&v) => {
+                                        split_turn(body, asks, t.runs(), run, l, v)
+                                            || capped_at_end(
+                                                body,
+                                                t.runs(),
+                                                run,
+                                                v,
+                                                l,
+                                                budget,
+                                                stop,
+                                            )?
+                                            || (earlier.stops
+                                                && rims.rolls_to_end(run.at_vertex(body, v), v)
+                                                && on_the_cap(body, run, v, l))
+                                            || cut_by_end_faces(
+                                                body,
+                                                t.runs(),
+                                                run,
+                                                l,
+                                                v,
+                                                budget,
+                                                stop,
+                                            )?
+                                            || section_end(
+                                                body,
+                                                run,
+                                                l,
+                                                v,
+                                                size,
+                                                (&bend_of, earlier),
+                                                &rims,
+                                                budget,
+                                                stop,
+                                            )?
+                                            .owing(&mut retried)
+                                            || (!earlier.stops
+                                                && ends_past_bend(
+                                                    body, run, l, v, size, &bend_of, budget, stop,
+                                                )?
+                                                .owing(&mut retried))
+                                    }
+                                    None => false,
+                                });
                         // a rail already rolled on to the end (its piece traced there) ends
                         // with that piece
                         let on_ends = !cut
@@ -4828,6 +4932,13 @@ fn plan_body(
                             Some(v) => {
                                 rolled_on
                                     || onto_next
+                                    // row PF9234: one that leaves on the cap of its End at a
+                                    // smooth vertex ends with the cap, whichever edge of its
+                                    // face it meets there (a side of an earlier round's arc),
+                                    // smooth or not
+                                    || (earlier.stops
+                                        && rims.rolls_to_end(run.at_vertex(body, v), v)
+                                        && on_the_cap(body, run, v, l))
                                     || on_end_faces.contains(l)
                                     || face_holds(body, l.onto(), v)
                                     || end_face_corner(body, run, l, v).is_some()
@@ -4840,6 +4951,7 @@ fn plan_body(
                                         &ls,
                                         l,
                                         v,
+                                        &bend_of,
                                         budget,
                                         stop,
                                     )?
@@ -5025,6 +5137,14 @@ fn plan_body(
             }
             Err(cause) => return Err(PlanError::trace(ask, cause)),
         };
+        // row PF10674: the ball of each piece kept is judged along it, on the faces it rolls on
+        for piece in &rolled {
+            let folds = crate::trace::piece_folds(piece, tolerance.mm(), budget, stop)
+                .map_err(|cause| PlanError::trace(ask, cause))?;
+            if let Some(cause) = folds {
+                return Err(PlanError::trace(ask, cause));
+            }
+        }
         // a piece to a free end (row PF953) left its faces where the end's cut takes it
         let mut rolled_leaves = Vec::with_capacity(rolled.len());
         for (i, piece) in rolled.iter().enumerate() {
@@ -5160,6 +5280,8 @@ fn plan_body(
         seams_held: None,
         net_sampled: None,
         meets: earlier.ends.to_vec(),
+        made: earlier.faces.to_vec(),
+        stops: earlier.stops,
         ends_owed,
         touch_owed,
         rolls_owed,
@@ -6411,10 +6533,10 @@ pub(crate) fn runs_on_tangent(
 }
 
 /// The edge of `others` at `v` that `e` runs on into there as an [`EndKind::AtSmooth`] end
-/// ([`end_at`]'s rule): not asked, along a face of `e` (row `PF982`), tangent, sharp in `e`'s
-/// bend, and not running out of the part ([`run_on_leaves`]).
+/// ([`end_at`]'s rule): not asked, along a face of `e` (row `PF982`), tangent and sharp in `e`'s
+/// bend; and, by the rule before Brett's D166, not running out of the part ([`run_on_leaves`]).
 #[allow(clippy::too_many_arguments)]
-fn at_smooth(
+pub(crate) fn at_smooth(
     body: &Brep,
     v: VertexId,
     e: EdgeId,
@@ -6446,7 +6568,7 @@ fn at_smooth(
         }
         if shares_face(body, e, o)
             && bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
-            && !run_on_leaves(body, v, e, o, reach, budget, stop)?
+            && (earlier.stops || !run_on_leaves(body, v, e, o, reach, budget, stop)?)
         {
             // no End at the smooth vertex where a face of `e` closes to a point there
             // (#30686): its rail crosses onto the face beyond first
@@ -6842,7 +6964,14 @@ fn run_on_read<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RunOnRead<'a>>, PlanError> {
-    let read_err = |edge: EdgeId| move |cause: TraceError| PlanError::Read { edge, cause };
+    // the budget's and the stop's stay the plan's own: a reading cut short is not one that failed
+    let read_err = |edge: EdgeId| {
+        move |cause: TraceError| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            TraceError::Stopped => PlanError::Stopped,
+            cause => PlanError::Read { edge, cause },
+        }
+    };
     let Some(a) = run_on_face(body, e, o)? else {
         return Ok(None);
     };
@@ -8293,12 +8422,14 @@ fn dropped(
 /// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
 /// its end face onto the face beyond, the other rail's leave (of `ls`) onto its own end face
 /// ([`crate::corner::end_chain`], the end faces one or more). With two end faces (three
-/// other edges, row `BL16-cove`) topology only. Otherwise the face beyond must also continue
-/// its end face smoothly across the edge they share, to the pin's tangency (its walk past
-/// tangent edges round the vertex, `make_nx1_corner_topology`): the end face's surface runs on
-/// into it and still cuts the round there. Across a crease the rail leaves its face before the
-/// end, an overflow. A face beyond on the end face's own surface is a split of it (row
-/// `PF953` B's roll-on), not this end. A side that `rolled` over is read at the vertex by the face it
+/// other edges, row `BL16-cove`) topology only. Otherwise the face beyond may continue its end
+/// face smoothly across the edge they share, to the pin's tangency (its walk past tangent edges
+/// round the vertex, `make_nx1_corner_topology`), or turn from it at a crease (an end wall
+/// folded within the round's depth): each face cuts the round in turn, up to their edge, where
+/// the crease trim is not asked and the fold is met inside the round ([`cut_in_turn`]); one that
+/// comes further forward than the end face's plane is not cut: the round stops at that plane
+/// ([`crate::turned_back`]), or the leave stays an overflow. A face that folds back along its end face there ends nothing, and one on the end face's own
+/// surface is a split of it (row `PF953` B's roll-on), not this end. A side that `rolled` over is read at the vertex by the face it
 /// rolled off (row `PF8622`): the end faces go round from that one.
 fn past_end_faces(
     body: &Brep,
@@ -8307,6 +8438,7 @@ fn past_end_faces(
     ls: &[Leave],
     l: &Leave,
     v: VertexId,
+    bend_of: &BTreeMap<EdgeId, Bend>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
@@ -8361,12 +8493,130 @@ fn past_end_faces(
         Ok(r) => {
             let ([n0, n1], [b0, b1]) = (r.n, r.into);
             let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
-            Ok(n0.cross(n1).length() <= sin && b0.dot(b1) <= 0.0)
+            if n0.cross(n1).length() > sin {
+                // at a hollow fold the face beyond comes forward of the end face's plane, where
+                // the round stops, as in a request the crease trim takes
+                let size = (l.point - other.point).length();
+                if !convex(body, x, size, budget, stop)? {
+                    return Ok(false);
+                }
+                let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
+                return cut_in_turn(body, &asked, run, [l, other], x, v, budget, stop);
+            }
+            Ok(b0.dot(b1) <= 0.0)
         }
         Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Whether the end faces the two rails of `run` leave onto at `v` (`ls`), folded along `fold`, cut
+/// the blend in turn, each up to the fold:
+/// - the blend ends at `v`: at a turn onto another of the `asked` edges, the turn ends the rail;
+/// - the crease trim, which otherwise cuts a rail that leaves across a crease, does not take some
+///   corner of the request ([`crate::crease::takes_corner`]);
+/// - `fold` is a line that meets the blend once, strictly between its rails.
+///
+/// `false` too where the last is not read in closed form: a blend that is no plane or cylinder
+/// along a line, or a curved fold.
+#[allow(clippy::too_many_arguments)]
+fn cut_in_turn(
+    body: &Brep,
+    asked: &BTreeSet<EdgeId>,
+    run: &Run,
+    ls: [&Leave; 2],
+    fold: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    // the edges at a vertex, the asked ones and the rest
+    let at = |v: VertexId| -> (Vec<EdgeId>, Vec<EdgeId>) {
+        let edges = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        edges
+            .map(scx_brep::Edge::id)
+            .partition(|e| asked.contains(e))
+    };
+    let trimmed = asked
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(scx_brep::Edge::ends)
+        .all(|w| {
+            let (on, others) = at(w);
+            crate::crease::takes_corner(body, &on, &others, w)
+        });
+    if trimmed || !matches!(at(v).0[..], [e] if run.covers(e)) {
+        return Ok(false);
+    }
+    let (
+        Some(EdgeShape::Curve {
+            curve: line @ Curve::Line(_),
+            interval,
+        }),
+        Some(Curve::Line(spine)),
+        Some(round),
+    ) = (
+        body.edge(fold).map(scx_brep::Edge::shape),
+        run.blend().spine().single(),
+        run.exact(),
+    )
+    else {
+        return Ok(false);
+    };
+    let surface = round.surface();
+    let [a, b] = ls.map(|l| l.point);
+    let d = spine.direction() * (1.0 / spine.direction().length());
+    let across = |w: Vec3| w - d * w.dot(d);
+    // the arc's side of its chord; a chamfer is its chord
+    let out = match &surface {
+        Surface::Cylinder(c) => across(a - c.frame().origin()) + across(b - c.frame().origin()),
+        Surface::Plane(_) => Vec3::ZERO,
+        _ => return Ok(false),
+    };
+    let mut uv = Vec::with_capacity(4);
+    for q in [a, b, line.point(interval.min()), line.point(interval.max())] {
+        match surface.invert(q, None, None, budget, stop) {
+            Ok(i) => uv.push(i.foot().at),
+            Err(scx_surface::SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(false),
+        }
+    }
+    let Some(region) = crate::geom::bounds(&uv).and_then(|r| crate::geom::padded(&r)) else {
+        return Ok(false);
+    };
+    // the whole turn: a foot's angle says nothing of the arc's side of the seam
+    let turn = surface.domain().u.period();
+    let Some(region) = turn.map_or(Some(region), |p| {
+        let y = region.y_interval();
+        Extent2d::from_bounds(0.0, y.min(), p, y.max())
+    }) else {
+        return Ok(false);
+    };
+    let res = body.resolution();
+    let hits =
+        match scx_surface::intersect_curve(line, interval, &surface, &region, res, budget, stop) {
+            Ok(hits) => hits,
+            Err(scx_surface::SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(false),
+        };
+    let (chord, reach) = (across(b - a), res.zone().mm());
+    let between = |q: Point3| {
+        let (x, y) = (across(q - a), across(q - b));
+        x.dot(chord) > reach * chord.length()
+            && -y.dot(chord) > reach * chord.length()
+            && x.dot(out) >= -reach * out.length()
+    };
+    let inside = hits.iter().filter(|h| match h {
+        scx_surface::CurveSurfaceHit::Point { point, .. } => between(*point),
+        scx_surface::CurveSurfaceHit::Overlap { .. } => true,
+    });
+    Ok(inside.count() == 1
+        && hits
+            .iter()
+            .all(|h| matches!(h, scx_surface::CurveSurfaceHit::Point { .. })))
 }
 
 /// The pin's #15767 case 1 (`rolled_rail_turns_back`): whether leave `l` of `run`, at its

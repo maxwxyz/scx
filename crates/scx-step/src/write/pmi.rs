@@ -250,6 +250,10 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
         toleranced.extend(t.projected.iter().flat_map(|p| &p.from));
+        for d in t.runout.iter().filter_map(|r| r.reference.as_ref()) {
+            toleranced.extend(&d.relating);
+            toleranced.extend(&d.related);
+        }
         frames.extend(&t.lower);
     }
     let datums = records.datums.iter().flat_map(|d| &d.1.items);
@@ -580,12 +584,7 @@ impl Out<'_, '_, '_> {
         }
         let plain = refs_
             .iter()
-            .map(|c| {
-                c.0.iter()
-                    .map(tolerance::reference_name)
-                    .collect::<Vec<_>>()
-                    .join("-")
-            })
+            .map(tolerance::compartment_name)
             .collect::<Vec<_>>()
             .join("|");
         let mut name = plain.clone();
@@ -598,7 +597,7 @@ impl Out<'_, '_, '_> {
         for c in refs_ {
             // One datum is the compartment's base; a common datum is a `COMMON_DATUM_LIST`
             // of one datum reference element per datum (RP 4.1 §6.9.8).
-            let (base, modifiers) = match c.0.as_slice() {
+            let (base, modifiers) = match c.references.as_slice() {
                 [d] => self.datum_base(rec, d)?,
                 several => {
                     let mut elements = Vec::with_capacity(several.len());
@@ -610,7 +609,7 @@ impl Out<'_, '_, '_> {
                     }
                     (
                         Param::typed("COMMON_DATUM_LIST", refs(&elements)),
-                        Param::Unset,
+                        self.datum_modifiers(&c.modifiers)?,
                     )
                 }
             };
@@ -767,7 +766,7 @@ impl Out<'_, '_, '_> {
             .datums
             .iter()
             .map(|c| {
-                let letters: Vec<&str> = c.0.iter().map(|d| d.letters.as_str()).collect();
+                let letters: Vec<&str> = c.references.iter().map(|d| d.letters.as_str()).collect();
                 letters.join("-")
             })
             .collect::<Vec<_>>();

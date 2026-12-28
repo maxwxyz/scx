@@ -74,6 +74,7 @@ use scx_surface::{
     Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
+use self::fitted_off::{Allowed, Stands};
 use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
 use crate::contact::On;
@@ -117,6 +118,8 @@ pub(crate) struct Imprint {
     pub(crate) sections: Vec<EdgeId>,
     /// Each stage-3 merged point's draft vertex, in the points' order.
     pub(crate) points: Vec<VertexId>,
+    /// What of the operands each merged point was found on, whether or not its vertex is left.
+    pub(crate) merged: BTreeSet<(Side, Entity)>,
     /// Each stage-4 lying piece's draft edge, in the pieces' order, where it is a cut
     /// (inside the face, `along` none).
     pub(crate) lying: Vec<Option<EdgeId>>,
@@ -174,6 +177,8 @@ pub(crate) struct Imprint {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]): a piece
     /// of one between the mouth's edges lies within the zone of the other (PF2786).
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
+    /// Whether a cut of one of `a`'s faces was dropped as dangling ([`Dangling::Dropped`]).
+    pub(crate) dangled: bool,
 }
 
 /// The faces of `pieces` whose uv box holds one of `uvs`, in their order; every one where some
@@ -208,11 +213,12 @@ impl Imprint {
     /// the same reach): the result was built from a point placed on it unproven, as the pin
     /// builds it (80 `BO23k` as built). Run last, just before the draft is finished, so no
     /// test of the operation reads the records. Then each of [`Imprint::pairs`], on one edge.
-    pub(crate) fn record_sampled(&mut self) {
+    /// None goes on an edge of `apart`, those of the solids that take no part (row `PF9998`), which
+    /// keep their records: it is recorded as a pair's that has no edge. The body then keeps the kind
+    /// of each as well: moved, two can meet on one edge, which keeps one, or on a solid removed later.
+    pub(crate) fn record_sampled(&mut self, apart: &BTreeSet<EdgeId>) {
+        let mut moved: Vec<Owed> = Vec::new();
         for &(id, ranged) in &self.sampled {
-            let Some(e) = self.draft.edge_mut(id) else {
-                continue;
-            };
             let sampled = if ranged {
                 Basis::Sampled {
                     owed: Owed::CoincidentRange,
@@ -222,10 +228,19 @@ impl Imprint {
                     owed: Owed::NurbsEdgeFoot,
                 }
             };
+            if apart.contains(&id) {
+                moved.extend(sampled.owed());
+                continue;
+            }
+            let Some(e) = self.draft.edge_mut(id) else {
+                continue;
+            };
             e.accuracy = Some(owing(sampled, e.accuracy.as_deref()));
         }
         for &id in &self.runs {
-            if let Some(e) = self.draft.edge_mut(id) {
+            if apart.contains(&id) {
+                moved.push(Owed::RunAlongSampled);
+            } else if let Some(e) = self.draft.edge_mut(id) {
                 let sampled = Basis::Sampled {
                     owed: Owed::RunAlongSampled,
                 };
@@ -233,18 +248,20 @@ impl Imprint {
             }
         }
         for (owed, edges) in &self.pairs {
-            record_pair(&mut self.draft, *owed, edges);
+            record_pair(&mut self.draft, *owed, edges, apart);
         }
         for (basis, edges) in &self.decided {
-            record_decided(&mut self.draft, *basis, edges);
+            record_decided(&mut self.draft, *basis, edges, apart);
         }
         for edges in &self.spliced_late {
-            record_pair(&mut self.draft, Owed::ScxRetry, edges);
+            record_pair(&mut self.draft, Owed::ScxRetry, edges, apart);
         }
         // An edge keeps one owed proof: one already owing (an unproved run along, a sampled
         // foot) owes more than the retry that proved it.
         for &id in &self.retried {
-            if let Some(e) = self.draft.edge_mut(id)
+            if apart.contains(&id) {
+                moved.push(Owed::PinRetry);
+            } else if let Some(e) = self.draft.edge_mut(id)
                 && e.accuracy.as_ref().is_none_or(|r| r.basis.owed().is_none())
             {
                 let retry = Basis::Sampled {
@@ -252,6 +269,30 @@ impl Imprint {
                 };
                 e.accuracy = Some(owing(retry, e.accuracy.as_deref()));
             }
+        }
+        for owed in moved {
+            record_pair(&mut self.draft, owed, &[], apart);
+        }
+        if apart.is_empty() {
+            return;
+        }
+        let owing = |owed| Basis::Sampled { owed };
+        for &(_, ranged) in &self.sampled {
+            self.draft.note(owing(if ranged {
+                Owed::CoincidentRange
+            } else {
+                Owed::NurbsEdgeFoot
+            }));
+        }
+        let kinds = (self.runs.iter().map(|_| Owed::RunAlongSampled))
+            .chain(self.pairs.iter().map(|&(owed, _)| owed))
+            .chain(self.spliced_late.iter().map(|_| Owed::ScxRetry))
+            .chain(self.retried.iter().map(|_| Owed::PinRetry));
+        for owed in kinds {
+            self.draft.note(owing(owed));
+        }
+        for &(basis, _) in &self.decided {
+            self.draft.note(basis);
         }
     }
 
@@ -291,15 +332,7 @@ impl Imprint {
                     how: Removal::Collapsed,
                 },
             }));
-            let area = core::f64::consts::PI * gap * gap;
-            self.draft.note_removed(Removed {
-                how: Removal::Collapsed,
-                area,
-                // It lies in the ball round the vertex, which holds more than its disc the
-                // resolution thick from a gap of 3/4 of that on (PF7598).
-                bound: area * zone.max(4.0 / 3.0 * gap),
-                owed: None,
-            });
+            self.draft.note_removed(ball_removed(gap, zone));
         }
         // PF4177: each corner sliver folded out of a face's loop, named on the faces with an
         // edge at the sliver's corner or at its other end (the edge its sides were folded
@@ -340,9 +373,13 @@ impl Imprint {
 /// Records a sampled face pair's `owed` on the first of `edges` the draft still holds, or
 /// of the whole draft where it holds none. An edge keeps one owed proof, so one that owes
 /// another is passed over while there is an edge that owes none; a pair one of `edges`
-/// already records is left as it is.
-fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
+/// already records is left as it is. An edge of `apart` ([`Imprint::record_sampled`]) is passed
+/// over always: a draft of no other edge has it at body level, by the caller.
+fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId], apart: &BTreeSet<EdgeId>) {
     let of = |id: EdgeId| {
+        if apart.contains(&id) {
+            return None;
+        }
         let e = draft.edge(id)?;
         Some((id, e.accuracy().and_then(|r| r.basis.owed())))
     };
@@ -377,9 +414,12 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
 /// edges that owe nothing, one whose record is not an importer's statement goes first
 /// ([`scx_brep::Brep::owe`] alike, row PF5119): joined over a `Stated` record the mark would
 /// erase it, and the check would read the import's own record as a raise of the
-/// construction's (`LooseEdge`).
-fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
+/// construction's (`LooseEdge`). An edge of `apart` is passed over as [`record_pair`] does.
+fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId], apart: &BTreeSet<EdgeId>) {
     let of = |id: EdgeId| {
+        if apart.contains(&id) {
+            return None;
+        }
         let e = draft.edge(id)?;
         let r = e.accuracy().map(|r| r.basis);
         let stated = matches!(r, Some(Basis::Stated));
@@ -587,6 +627,7 @@ pub(crate) fn imprint(
         bridged,
         reached: core::mem::take(&mut b.reached),
         spurs: core::mem::take(&mut b.spurs),
+        dangled: b.dropped.iter().any(|&(_, s)| s == Side::A.operand()),
         sampled,
         runs,
         retried,
@@ -600,6 +641,9 @@ pub(crate) fn imprint(
         cuts,
         sections: b.sections,
         points: b.at,
+        merged: (found.points.iter())
+            .flat_map(crate::points::Point::entities)
+            .collect(),
         lying: b.lying,
         folded: b.folded,
     })
@@ -615,16 +659,16 @@ pub(crate) const fn unbounded() -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Unbounded)
 }
 
-/// A `Measured` record of `mm`, or `None` where `mm` is no accuracy (NaN, infinite or
-/// negative). Callers refuse or take another route on `None`; it never stands for an exact
-/// record (PF1570).
-pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
+/// What a vertex that records `gap` stands for, removed: it lies in the ball round the vertex, which holds
+/// more than its disc the resolution (`zone`) thick from a gap of 3/4 of that on (PF7598).
+pub(crate) fn ball_removed(gap: f64, zone: f64) -> Removed {
+    let area = core::f64::consts::PI * gap * gap;
+    Removed {
+        how: Removal::Collapsed,
+        area,
+        bound: area * zone.max(4.0 / 3.0 * gap),
+        owed: None,
+    }
 }
 
 /// The record of a piece `shape` of an operand edge recorded `had`, from `ends[0]` to
@@ -765,6 +809,9 @@ struct Build<'a> {
     /// Each merged point's draft vertex, with the merge's own reach there: the farthest any
     /// member, or a crossing the point holds, stands from it ([`reaching`]).
     merged: BTreeMap<VertexId, f64>,
+    /// The edges recorded farther off a face than was allowed before PF10078: beside a merged end
+    /// ([`Allowed::ends`]), or as a fit left them ([`Stands::Off`]).
+    off_raised: BTreeSet<EdgeId>,
     /// `b`'s vertices in the draft.
     bv: BTreeMap<VertexId, VertexId>,
     /// Each operand edge's pieces, along it.
@@ -824,6 +871,7 @@ impl<'a> Build<'a> {
             at: Vec::new(),
             ends_raised: EndsRaised::new(),
             merged: BTreeMap::new(),
+            off_raised: BTreeSet::new(),
             bv: BTreeMap::new(),
             edges: BTreeMap::new(),
             cut: BTreeMap::new(),
@@ -1385,7 +1433,11 @@ impl Build<'_> {
                             let bound = if p.gap.is_nan() { p.gap } else { bound };
                             scx_brep::op::rewrite(
                                 &mut rec.accuracy,
-                                Some(measured(bound).ok_or_else(unbounded)?),
+                                Some(
+                                    Recorded::measured(Length::from_mm(bound))
+                                        .map(Arc::new)
+                                        .ok_or_else(unbounded)?,
+                                ),
                             );
                         }
                     }
@@ -1425,7 +1477,11 @@ impl Build<'_> {
                     let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
                     // A NaN gap is recorded (refused), never left exact (PF1570).
                     if p.gap.is_nan() || p.gap > gamma(64) * size {
-                        rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                        rec.accuracy = Some(
+                            Recorded::measured(Length::from_mm(p.gap))
+                                .map(Arc::new)
+                                .ok_or_else(unbounded)?,
+                        );
                     }
                     self.draft.add_vertex(rec).map_err(draft_defect)?
                 }
@@ -1460,7 +1516,11 @@ impl Build<'_> {
                 if gap.is_nan() || gap > held {
                     scx_brep::op::rewrite(
                         &mut rec.accuracy,
-                        Some(measured(gap).ok_or_else(unbounded)?),
+                        Some(
+                            Recorded::measured(Length::from_mm(gap))
+                                .map(Arc::new)
+                                .ok_or_else(unbounded)?,
+                        ),
                     );
                 }
             }
@@ -2211,7 +2271,8 @@ impl Build<'_> {
             let PcurveWriteError::OffSurface { edge, miss, .. } = e else {
                 return Err(loops_error(&e, operand, f));
             };
-            let within = self.met(edge, operand, f);
+            let allowed = self.allowed(edge, operand, f);
+            let within = allowed.most();
             let refused =
                 BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
             if recorded.contains(&edge) {
@@ -2221,7 +2282,7 @@ impl Build<'_> {
                     refused
                 });
             }
-            if record_plane_run(&mut self.draft, edge, miss, surface, within)? {
+            if record_plane_run(&mut self.draft, edge, miss, surface, allowed.within)? {
                 recorded.push(edge);
                 continue;
             }
@@ -2299,6 +2360,15 @@ impl Build<'_> {
             if gap.upper().is_nan() || gap.upper() > within {
                 return Err(refused);
             }
+            // more than the coincidence is given beside a merged end alone
+            match allowed
+                .holds((&curve, interval), surface, gap, budget, stop)
+                .map_err(|e| search_ended(edge, e))?
+            {
+                Some(true) => {}
+                Some(false) => return Err(off_surface(operand, f)),
+                None => return Err(refused),
+            }
             // The writer's `miss` is its own rounded reading of a distance the bracket holds,
             // so it may stand a few units in the last place above a bracket held to its own
             // last digits (a line's closed form, PF2235: 8.6e-17 over on `pt-08fb8142`).
@@ -2323,22 +2393,94 @@ impl Build<'_> {
                 Some(cert) => self.record_cert(edge, cert)?,
                 None => self.record_gap(edge, mm)?,
             }
+            // the record as written, not the bracket: its width, or the writer's reading, may put it past
+            if mm > allowed.within {
+                self.off_raised.insert(edge);
+            }
             recorded.push(edge);
         }
     }
 
     /// [`record_left_off`], a gap no search tells from the edge's reach recorded with the
-    /// certificate the loops writer gives such a one ([`Build::on_own_faces`]).
+    /// certificate the loops writer gives such a one ([`Build::on_own_faces`]). Of the edges written
+    /// on `operand`'s face `f`, those fitted whose use states no bound within their reach are asked how
+    /// far off it they stand first ([`fitted_off::stands`], PF10078).
+    ///
+    /// # Errors
+    ///
+    /// As [`left_off`], and where one of those stands past what is allowed, or is not proved
+    /// within it ([`Stands::Unproved`]), as [`Build::write_loops`] names the two. No record is
+    /// written then.
     fn record_left<'u>(
         &mut self,
-        uses: impl IntoIterator<Item = &'u EdgeUse>,
+        (operand, f): (scx_brep::Operand, FaceId),
+        uses: impl IntoIterator<Item = &'u EdgeUse> + Clone,
         fitted: &[FittedUse],
         surface: &Surface,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
-        let left = left_off(&self.draft, uses, fitted, surface, zone, budget, stop)?;
+        let mut stood: BTreeMap<EdgeId, Option<f64>> = BTreeMap::new();
+        let mut untold = Vec::new();
+        // the edges fitted here: none is asked on a plane
+        let mut own = BTreeSet::new();
+        if !matches!(surface, Surface::Plane(_)) {
+            for x in fitted {
+                stop.check()?;
+                budget.charge(1)?;
+                if x.fits > 0 {
+                    own.insert(x.edge);
+                }
+            }
+        }
+        for u in uses.clone().into_iter().filter(|u| own.contains(&u.edge)) {
+            let Some(g) = self.draft.edge(u.edge).map(scx_brep::Edge::geometry) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = &g.shape else {
+                continue;
+            };
+            if stood.contains_key(&u.edge) {
+                continue;
+            }
+            let reach = recorded(g.accuracy.as_deref()).map_or(zone, |a| a.length().mm().max(zone));
+            // what a use states, proved or owed, is read as before
+            let stated = (u.bound.as_deref())
+                .is_some_and(|b| b.acc.length().mm() <= reach && on_domain(&u.geom, surface));
+            if stated {
+                continue;
+            }
+            stop.check()?;
+            let found = fitted_off::stands(
+                (curve, *interval),
+                surface,
+                (reach, certified_on(u, surface)),
+                &self.allowed(u.edge, operand, f),
+                zone / 64.0,
+                budget,
+                stop,
+            )
+            .map_err(|e| search_ended(u.edge, e))?;
+            let off = match found {
+                Stands::Within => None,
+                Stands::Left => {
+                    untold.push(u.edge);
+                    None
+                }
+                Stands::Off(mm) => Some(mm),
+                Stands::Past => return Err(off_surface(operand, f)),
+                Stands::Unproved => {
+                    return Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve {
+                        operand,
+                        face: f,
+                    }));
+                }
+            };
+            stood.insert(u.edge, off);
+        }
+        let mut left = left_off(&self.draft, uses, fitted, surface, zone, budget, stop)?;
+        left.retain(|l| !stood.contains_key(&l.edge));
         // every certificate is sought before the first record is written
         let mut certs = Vec::with_capacity(left.len());
         for l in &left {
@@ -2348,6 +2490,22 @@ impl Build<'_> {
             };
             let cert = self.on_own_faces(l.edge, &curve, interval, l.mm, l.held, budget, stop)?;
             certs.push((l, cert));
+        }
+        for edge in untold {
+            if let Some(e) = self.draft.edge_mut(edge) {
+                e.accuracy = Some(owing(
+                    Basis::Sampled {
+                        owed: Owed::OtherWallGap,
+                    },
+                    e.accuracy.as_deref(),
+                ));
+            }
+        }
+        for (edge, off) in stood {
+            if let Some(mm) = off {
+                self.record_gap(edge, mm)?;
+                self.off_raised.insert(edge);
+            }
         }
         for (l, cert) in certs {
             match cert {
@@ -2432,9 +2590,26 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// The coincidence of the draft's `edge` with `operand`'s face `f` ([`met`]).
-    fn met(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> f64 {
-        met(self.ops, &self.draft, edge, operand, f)
+    /// How far the draft's `edge` may stand off `operand`'s face `f`: the coincidence of the two
+    /// ([`met`]), and beside an end at a merged point what the curve ends off its vertex by.
+    ///
+    /// PF10078: an end at a merged point is on `f` by its vertex, which stands within the
+    /// coincidence of it, and the curve may end off that vertex by its own error: the edge then
+    /// stands off `f` by the two together. So the curve's distance from the vertex counts there
+    /// where it is more than the gap the vertices record; a merge's gap within the zone is not
+    /// recorded, and an edge ending at such a vertex was refused where one ending at a wider merge
+    /// was not. (Two bores of radius 4 crossing `1e-5` off, where two of radius 9 meet: the corner
+    /// `9.0e-6` off the last bore's wall, the traced curve ending `1.8e-6` off the corner, `1.08e-5`
+    /// off the wall; how far it ends off it depends on where the bores' seams lie.)
+    fn allowed(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> Allowed {
+        let zone = self.doc.resolution().zone().mm();
+        let gap = ends_gap(&self.draft, [edge]);
+        let off = off_merged_ends(&self.draft, &self.merged, edge, zone);
+        Allowed {
+            within: met(self.ops, &self.draft, edge, operand, f),
+            ends: off.map(|off| if off > gap { round_up(off - gap) } else { 0.0 }),
+            raised: self.off_raised.contains(&edge),
+        }
     }
 
     /// Records the measured distance `mm` as `edge`'s accuracy ([`record_gap`]).
@@ -2501,8 +2676,8 @@ impl Build<'_> {
                 .as_ref()
                 .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
             // `None` (no accuracy) carries nothing, never an exact bound (PF1570).
-            let r = measured(reach(u.bound.as_deref()) + apart)?;
-            Some(Arc::new(Recorded { basis, ..*r }))
+            let r = Recorded::measured(Length::from_mm(reach(u.bound.as_deref()) + apart))?;
+            Some(Arc::new(Recorded { basis, ..r }))
         };
         Some(Given {
             edge: p.edge,
@@ -2563,13 +2738,13 @@ impl Build<'_> {
             .into_iter()
             .flatten()
             .fold(Basis::Measured, |b, r| b.join(r.basis));
-        let r = measured(reach(u.bound.as_deref()) + apart)?;
+        let r = Recorded::measured(Length::from_mm(reach(u.bound.as_deref()) + apart))?;
         Some(Given {
             edge: p.edge,
             sense,
             pcurve: row.pcurve,
             interval,
-            bound: Some(Arc::new(Recorded { basis, ..*r })),
+            bound: Some(Arc::new(Recorded { basis, ..r })),
         })
     }
 
@@ -2643,13 +2818,13 @@ impl Build<'_> {
         let basis = own
             .as_ref()
             .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-        let r = measured(reach + row.apart)?;
+        let r = Recorded::measured(Length::from_mm(reach + row.apart))?;
         Some(Given {
             edge: p.edge,
             sense: Sense::Forward,
             pcurve: row.pcurve,
             interval: t,
-            bound: Some(Arc::new(Recorded { basis, ..*r })),
+            bound: Some(Arc::new(Recorded { basis, ..r })),
         })
     }
 
@@ -3161,7 +3336,7 @@ impl Build<'_> {
                     .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?;
                 certified(&fitted, operand, f)?;
                 let uses = lr.iter().flat_map(|l| &l.uses);
-                self.record_left(uses, &fitted, view.surface(), budget, stop)?;
+                self.record_left((operand, f), uses, &fitted, view.surface(), budget, stop)?;
                 lr
             } else {
                 loops
@@ -3509,7 +3684,7 @@ impl Build<'_> {
             })?;
         certified(&fitted, operand, f)?;
         let uses = alone.iter().flat_map(|l| &l.record().uses);
-        self.record_left(uses, &fitted, surface, budget, stop)?;
+        self.record_left((operand, f), uses, &fitted, surface, budget, stop)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
@@ -4162,7 +4337,7 @@ impl Build<'_> {
                     return false;
                 };
                 matches!(
-                    seam_at_plane((k, 0.0), c, (plane, 0.0), interval.mid(), reach),
+                    seam_at_plane((k, 0.0), c, (plane, 0.0), interval.mid(), (reach, zone)),
                     Some(SeamAtPlane::Crosses([lo, hi]))
                         if lo - slack <= interval.min()
                             && interval.max() <= hi + slack
@@ -4568,6 +4743,10 @@ pub(crate) fn record_plane_run(
 /// that is proved within the coincidence too ([`Build::write_loops`], PF606), a straight run
 /// along a plane as [`record_plane_run`] reads it. The larger of that bound and `miss`, the
 /// writer's own rounded reading, so the writer's next reading is within it. Whether it was.
+///
+/// # Errors
+///
+/// A search ended by the budget, a stop or its own fault ([`reached_by`]).
 // perf: one certified curve-surface gap, only for an edge a writer refused off its face.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_off(
@@ -4613,11 +4792,7 @@ pub(crate) fn record_off(
             first.upper().min(then.upper()),
         ),
         Ok((first, None)) => Some(first),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => return Err(BooleanError::Cancelled),
-        Err(GapError::Undecided { reached, .. }) => Some(reached),
+        Err(GapError::Undecided { reached, why }) => Some(reached_by(edge, reached, why)?),
         Err(_) => None,
     };
     match gap {
@@ -4690,6 +4865,74 @@ pub(crate) fn met(
     ops.coincidence(acc, face) + ends
 }
 
+/// How far the draft's `edge` ends from a merged point's vertex at each end (`merged`: each
+/// merged point's vertex and the merge's own reach), in mm: upper bounds, the curve enclosed at
+/// its end and the distance rounded outward. An end is read as [`reaching`] reads it, only where
+/// that is within the `zone` past the smaller of the merge's reach and the vertex's record:
+/// farther off, the curve does not run to its vertex, and the edge gets nothing for it. Zero for
+/// an edge with no such end.
+fn off_merged_ends(
+    draft: &Draft,
+    merged: &BTreeMap<VertexId, f64>,
+    edge: EdgeId,
+    zone: f64,
+) -> [f64; 2] {
+    let Some(g) = draft.edge(edge).map(scx_brep::Edge::geometry) else {
+        return [0.0; 2];
+    };
+    let EdgeShape::Curve { curve, interval } = &g.shape else {
+        return [0.0; 2];
+    };
+    let mut found = [0.0; 2];
+    let ends = g.ends.into_iter().zip([interval.min(), interval.max()]);
+    for (most, (v, t)) in found.iter_mut().zip(ends) {
+        let (Some(&held), Some(vertex)) = (merged.get(&v), draft.vertex(v)) else {
+            continue;
+        };
+        let (p, q) = (vertex.point(), curve.enclose_over(t, t));
+        let sq = [(p.x, q.x), (p.y, q.y), (p.z, q.z)]
+            .into_iter()
+            .map(|(a, b)| {
+                let d = Ivl::new(a, a).sub_ulp(b);
+                d.mul_ulp(d)
+            })
+            .fold(Ivl::new(0.0, 0.0), Ivl::add_ulp);
+        let off = sq.sqrt_ulp().hi;
+        let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        // a NaN reach or distance reads no end
+        if !held.is_nan() && off <= zone + own.min(held) {
+            *most = off;
+        }
+    }
+    found
+}
+
+/// The defect of an edge off `operand`'s face `f`, as the loops writer names it.
+const fn off_surface(operand: scx_brep::Operand, face: FaceId) -> BooleanError {
+    BooleanError::Defect(BooleanDefect::Loops {
+        operand,
+        face,
+        cause: "pcurve_off_surface",
+    })
+}
+
+/// What ended a gap search of `edge` that has no answer ([`reached_by`]).
+fn search_ended(edge: EdgeId, e: GapError) -> BooleanError {
+    match e {
+        GapError::Undecided { reached, why } => match reached_by(edge, reached, why) {
+            Err(e) => e,
+            Ok(_) => BooleanError::Defect(BooleanDefect::EdgeGap {
+                edge,
+                cause: "a search ended by precision has a bracket",
+            }),
+        },
+        _ => BooleanError::Defect(BooleanDefect::EdgeGap {
+            edge,
+            cause: "the search has no input to ask of",
+        }),
+    }
+}
+
 /// Records the measured distance `mm` as `edge`'s accuracy. A Sampled edge stays Sampled
 /// (its gap joins the record it has).
 fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanError> {
@@ -4700,8 +4943,8 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
         .accuracy
         .as_ref()
         .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-    let r = measured(mm).ok_or_else(unbounded)?;
-    g.accuracy = Some(Arc::new(Recorded { basis, ..*r }));
+    let r = Recorded::measured(Length::from_mm(mm)).ok_or_else(unbounded)?;
+    g.accuracy = Some(Arc::new(Recorded { basis, ..r }));
     Ok(())
 }
 
@@ -5643,11 +5886,18 @@ impl ChordFrame {
 
 mod doubled;
 mod ends_off;
+mod fitted_off;
 mod paired;
 mod pole_pass;
 
 #[cfg(test)]
 mod left_off_tests;
+
+#[cfg(test)]
+mod raised_tests;
+
+#[cfg(test)]
+mod record_off_tests;
 
 #[cfg(test)]
 mod lens_tests;
@@ -6272,10 +6522,10 @@ mod gradients_tests {
 mod unbounded_tests {
     #![allow(clippy::unwrap_used)]
 
-    use scx_num::cert::{Cert, Claim, Method, Reads};
+    use scx_num::cert::{Cert, Claim, Method, Reads, Recorded};
     use scx_num::units::Length;
 
-    use super::{measured, stated_record};
+    use super::stated_record;
     use crate::error::{BooleanError, BooleanUnsupported};
 
     fn cert(mm: f64) -> Cert {
@@ -6296,10 +6546,17 @@ mod unbounded_tests {
                 stated_record(cert(mm)).err(),
                 Some(BooleanError::Unsupported(BooleanUnsupported::Unbounded))
             );
-            assert!(measured(mm).is_none());
+            assert!(Recorded::measured(Length::from_mm(mm)).is_none());
         }
         assert_eq!(stated_record(cert(0.5)).unwrap().acc.length().mm(), 0.5);
-        assert_eq!(measured(0.5).unwrap().acc.length().mm(), 0.5);
+        assert_eq!(
+            Recorded::measured(Length::from_mm(0.5))
+                .unwrap()
+                .acc
+                .length()
+                .mm(),
+            0.5
+        );
     }
 }
 
@@ -6370,10 +6627,47 @@ mod met_tests {
         );
         assert!(at >= 1e-3, "{at}");
     }
+
+    /// PF10078: how far an edge ends off a merged point's vertex counts for that edge only, only
+    /// at an end the merge holds, and only while the curve still runs to its vertex. A unit
+    /// block's top edge, its start vertex moved off the line's end.
+    #[test]
+    fn an_edges_end_off_its_merged_vertex_counts_only_within_the_zone() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let edge = top_edge(&made.body, made.faces.top, 0.0);
+        let other = top_edge(&made.body, made.faces.top, 1.0);
+        let read = |by: f64, edge: EdgeId, held: Option<f64>| {
+            let mut d = made.body.edit();
+            let v = made
+                .body
+                .edge(top_edge(&made.body, made.faces.top, 0.0))
+                .unwrap()
+                .start()
+                .id();
+            d.vertex_mut(v).unwrap().point.y -= by;
+            let merged = held.map(|h| (v, h)).into_iter().collect();
+            let [low, high] = super::off_merged_ends(&d, &merged, edge, zone);
+            assert!(high <= 0.0, "the other end: {high:e}");
+            low
+        };
+        let off = read(1.8e-6, edge, Some(9.0e-6));
+        assert!((1.8e-6..1.8001e-6).contains(&off), "{off:e}");
+        // farther than its vertex explains: nothing, so the writer's refusal stands
+        assert!(read(1.1e-5, edge, Some(9.0e-6)) <= 0.0);
+        assert!(read(1.8e-6, edge, Some(f64::NAN)) <= 0.0);
+        // no merge there, and an edge that does not end there
+        assert!(read(1.8e-6, edge, None) <= 0.0);
+        assert!(read(1.8e-6, other, Some(9.0e-6)) <= 0.0);
+    }
 }
 
 #[cfg(test)]
 mod pair_tests {
+    use std::collections::BTreeSet;
+
     use scx_brep::{Document, EdgeId};
     use scx_num::cert::{Basis, Debts, Owed};
     use scx_num::frame::Frame;
@@ -6382,6 +6676,28 @@ mod pair_tests {
     use scx_testkit::bodies::made::block;
 
     use super::{record_decided, record_pair};
+
+    /// A debt never goes on an edge of a solid that takes no part (row `PF9998`), though it is the
+    /// pair's own: another edge takes it, and with none left no edge does.
+    #[test]
+    fn a_solid_apart_is_given_no_debt() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap().body;
+        let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let decided = Basis::Decided {
+            owed: Owed::MarchCert,
+        };
+        for left in [1, 0] {
+            let apart: BTreeSet<EdgeId> = ids.iter().copied().skip(left).collect();
+            let mut draft = body.edit();
+            record_pair(&mut draft, Owed::TraceMargin, &ids[1..], &apart);
+            record_decided(&mut draft, decided, &ids[1..], &apart);
+            let marked = draft.edges().filter(|e| e.accuracy().is_some());
+            let marked: Vec<EdgeId> = marked.map(scx_brep::Edge::id).collect();
+            assert_eq!(marked, ids[..left]);
+        }
+    }
 
     /// What a face pair's answer owed, the start it does not hold (row PF7637) and the march's
     /// decision are each on the body, whether the pair has one edge or every edge.
@@ -6394,9 +6710,9 @@ mod pair_tests {
         let owed = Owed::MarchCert;
         for near in [&ids[..1], &ids[..]] {
             let mut draft = body.edit();
-            record_decided(&mut draft, Basis::Decided { owed }, near);
+            record_decided(&mut draft, Basis::Decided { owed }, near, &BTreeSet::new());
             for owed in [Owed::SampledNode, Owed::StartUnheld] {
-                record_pair(&mut draft, owed, near);
+                record_pair(&mut draft, owed, near, &BTreeSet::new());
             }
             let on = draft.edges().filter_map(scx_brep::Edge::accuracy);
             let all = on.fold(Debts::default(), |d, r| d.with(Debts::of(r.basis)));
@@ -6441,6 +6757,7 @@ mod loops_error_tests {
             ..FaceFace::default()
         };
         let found = Interference {
+            cuts: Vec::new(),
             pairs: Vec::new(),
             points: Vec::new(),
             spans: Vec::new(),

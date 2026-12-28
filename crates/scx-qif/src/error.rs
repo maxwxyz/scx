@@ -69,7 +69,7 @@ pub enum Omission {
     /// items, more than one below a frame, or too many.
     Composite,
     /// A datum target that is not a placed shape, an area of faces, or one straight or
-    /// circular edge.
+    /// circular edge; or a placed point or line on no face, whose normal QIF has from there.
     Target,
     /// It says more than the document has an element for: what is given would then be another
     /// requirement.
@@ -98,10 +98,15 @@ pub enum Omission {
 pub enum Unsaid {
     /// A modifier of a tolerance other than one of Ⓜ and Ⓛ.
     ToleranceModifier,
-    /// A modifier of a datum reference other than one of Ⓜ and Ⓛ.
+    /// A modifier of a datum reference other than one of Ⓜ and Ⓛ, or any of a common datum as a
+    /// whole.
     DatumModifier,
     /// A zone that is not uniform.
     NonUniformZone,
+    /// A zone with its own direction or orientation.
+    ZoneDirection,
+    /// The orientation of a runout zone.
+    RunoutZone,
     /// A projected zone.
     ProjectedZone,
     /// A plane the zone lies by.
@@ -114,7 +119,7 @@ pub enum Unsaid {
     UpperLimit,
     /// Which items are one element.
     Elements,
-    /// The one centre of several faces.
+    /// The one centre of several faces, but for a distance to that of one whole cylinder.
     CentreOfFaces,
     /// A path a dimension is measured along.
     Path,
@@ -138,6 +143,8 @@ impl Unsaid {
             Self::ToleranceModifier => "a modifier of the tolerance",
             Self::DatumModifier => "a modifier of a datum reference",
             Self::NonUniformZone => "a zone that is not uniform",
+            Self::ZoneDirection => "a directed or oriented zone",
+            Self::RunoutZone => "a runout zone orientation",
             Self::ProjectedZone => "a projected zone",
             Self::AffectedPlane => "a plane the zone lies by",
             Self::PerUnit => "a tolerance per unit",

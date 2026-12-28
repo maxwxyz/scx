@@ -217,7 +217,7 @@ Files in and out.
 |---|---|
 | [scx-p21](crates/scx-p21/README.md) | STEP text and entities |
 | [scx-step](crates/scx-step/README.md) | STEP solids, sheets, assemblies and product data |
-| [scx-qif](crates/scx-qif/README.md) | QIF 3.0 documents of a part's model and requirements, and measured results |
+| [scx-qif](crates/scx-qif/README.md) | QIF 3.0 documents of a part's model and requirements, written and read, and measured results |
 | [scx-iges](crates/scx-iges/README.md) | IGES solids and sheets |
 | [scx-dxf](crates/scx-dxf/README.md) | DXF drawings |
 | [scx-cadir-model](crates/scx-cadir-model/README.md) | A neutral CAD model as plain data |
@@ -302,6 +302,7 @@ The [xtask README](xtask/README.md) lists the other checks.
 
 | Document | What it holds |
 |---|---|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to report a problem, ask a question or send a change |
 | [AGENTS.md](AGENTS.md) | How to send a pull request for review |
 | [docs/README.md](docs/README.md) | The index of the documents, and where to start |
 | [docs/01-architecture.md](docs/01-architecture.md) | The design: principles, crates, the body model, tolerances, errors, determinism |

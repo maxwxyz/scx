@@ -134,7 +134,8 @@ const HANGS: [(&str, &str); 0] = [];
 /// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
 /// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
 /// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
-/// is refused there: its rail finds no end (row PF8076).
+/// is refused there under Prove: its rail finds no end (row PF8076). Under Sample it is built and
+/// within that truth (row PF10048).
 const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
@@ -150,7 +151,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 59] = [
+const DIFFERS: [(&str, &str); 60] = [
     // the rim is kept (Brett D134, a round wider than the side beside it): its truth is in [`TRUTHS`]
     (
         "1080-fillet-sloped-basin-1-mm-rim-r4#3",
@@ -324,6 +325,12 @@ const DIFFERS: [(&str, &str); 59] = [
     ),
     (
         "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    // built under Sample only (row PF10048): V 696016.752, in the case's own bound for a setback of 3
+    // held all along, 695995.5 to 696059.5 (529.3 taken off by its 400 sections); the pin takes 442.6
+    (
+        "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
         "bug:equal-chamfer-distance-held-at-one-station",
     ),
 ];
@@ -1390,7 +1397,8 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
 }
 
 /// The calls with no truth that the pin refuses and scx builds proved: `(case, call, volume)`,
-/// scx's volume under Prove with nothing Sampled. A Sampled build of one is judged by it, in the
+/// scx's volume under Prove with nothing Sampled, or the exact one where the entry says so. A Sampled
+/// build of one is judged by it, in the
 /// place of the pin's. That is a comparison with Prove only: no truth and no pin volume stands
 /// behind it, so `sampled` on such a line says that the two modes agree, not that either is right.
 const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
@@ -1409,6 +1417,15 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
         3,
         49_713.282_476,
     ),
+    // Exact, not Prove's: the pin test open_sloped_boss_end_refusals_name_the_interior_peak_that_fits,
+    // a boss of radius 3 under a top sloped by 30 degrees, a slot beside it. The rail of these radii
+    // stays short of the slot's wall, and the round ends on the ball's section at the crest. The pin
+    // refuses them as too large. The volume is the solid's closed form less the ball's own sections,
+    // integrated over the picked part of the rim: Prove's is within 5e-7 mm3 of it, Sample's 1.6e-5
+    ("pt-30766d488d4148e4", 0, 206.062_638),
+    ("pt-9f5de007e06e2541", 0, 200.802_625),
+    ("pt-3af10bc29d5fecdf", 0, 206.351_087),
+    ("pt-4637a29d1934c95a", 0, 200.964_015),
 ];
 
 /// Named open sheets whose area is compared with the one recorded under Prove, in the place of the

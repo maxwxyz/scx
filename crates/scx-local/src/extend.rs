@@ -1005,6 +1005,8 @@ impl<'a, 'b> Grow<'a, 'b> {
                 carry: None,
                 given: BTreeMap::new(),
                 images: BTreeMap::new(),
+                touching: BTreeMap::new(),
+                moves: crate::replace::Moves::default(),
                 wide: BTreeMap::new(),
                 no_wide: false,
                 owed: Vec::new(),
@@ -1021,10 +1023,12 @@ impl<'a, 'b> Grow<'a, 'b> {
                 noded: Vec::new(),
                 turns: BTreeMap::new(),
                 node_runs: Vec::new(),
+                cone_pairs: crate::replace::cone_pair::ConePairs::default(),
                 held: crate::delete::Held::WORLD,
                 open: BTreeSet::new(),
                 inverts: false,
                 passing: false,
+                stage: crate::replace::Stage::Final,
                 cut: BTreeSet::new(),
                 distances: crate::delete::Distances::Automatic,
             },
@@ -1477,14 +1481,7 @@ impl Grow<'_, '_> {
     /// Calls LO1 on the face's surface over the work box: the identity on the kinds built.
     fn lo1(&mut self, face: FaceId) -> Result<(), LocalError> {
         let s = self.work.surface_of(face)?.clone();
-        if !matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        ) {
+        if !s.is_analytic() {
             return Err(ExtendUnsupported::Surface(face).into());
         }
         let over = self.work.extent(&s, &self.corners)?;

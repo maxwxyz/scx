@@ -77,6 +77,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -85,6 +86,7 @@ use scx_surface::{Plane, Surface};
 
 pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
+use crate::between::read;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 
 /// What the winding path built.
@@ -215,12 +217,28 @@ pub(crate) fn planar_offset(
         }
         outs.extend(made);
     }
-    joins.extend(one_join(&points));
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
-    let slabs = Slabs::of(body, &ins, asks);
-    let built = assemble(body, &outs, tol, asks, slabs.as_ref(), budget, cx)?;
+    let slabs = Slabs::of(body, &ins, asks, budget, cx.stop)?;
+    let joined = !joins.is_empty() || !points.is_empty();
+    let (built, settled) = assemble(
+        body,
+        &outs,
+        [tol, told],
+        joined,
+        asks,
+        slabs.as_ref(),
+        budget,
+        cx,
+    )?;
+    if let Some(slabs) = &slabs
+        && slabs.lost_unsaid(body, &outs, asks, budget, cx.stop)?
+    {
+        return Err(topology(asks));
+    }
+    points.extend(settled);
+    joins.extend(one_join(&points));
     noted(built, &joins, cx).map(Some)
 }
 
@@ -310,10 +328,12 @@ const SLAB_PAD: f64 = 10.0;
 /// thinner wall has no slab that holds a point, so no shell is dropped for it.
 const SLAB_PROBE: f64 = 100.0;
 
-/// The inward faces' removal slabs, for an offset with no outward distance: the points over
-/// a face, within its distance of it on the material's side. No point of the offset lies
-/// in one, so a shell of the winding's result inside one is a cell turned inside out twice
-/// (winding one again), not solid.
+/// The inward faces' removal slabs, for an offset with no outward distance: the points a face
+/// passes over on its way, its corners going where its neighbours' planes, moved or kept, lead
+/// them. No point of the offset lies in one, so a shell of the winding's result inside one is a
+/// cell turned inside out twice (winding one again), not solid. Beside a kept wall that leans, the
+/// points square under the face are not those: the wall runs on through them, with the body
+/// behind it (row `PF10121`).
 struct Slabs {
     faces: Vec<Slab>,
     /// The solid each face of the body bounds.
@@ -321,8 +341,15 @@ struct Slabs {
     tol: f64,
 }
 
-/// A face's plane (outward `n . x = h`), depth, frame and loops in its frame.
+/// A face's plane (outward `n . x = h`), depth, frame and loops in its frame, each corner with how
+/// far it goes in the frame by the whole depth.
+///
+/// A corner's place at a depth is read by the share of the whole depth, which is right for the meet of
+/// three independent planes until their order round it changes. A corner of any other number of planes, or of three
+/// that meet in no one point, is held square under itself, as every corner was before row `PF10121`:
+/// beside a kept wall that leans, the slab there may still take in points the face does not pass over.
 struct Slab {
+    face: FaceId,
     /// The solid it takes from.
     of: RegionId,
     n: Vec3,
@@ -331,22 +358,155 @@ struct Slab {
     o: Vec3,
     x: Vec3,
     y: Vec3,
-    loops: Vec<Vec<Point2>>,
+    loops: Vec<Vec<(Point2, Vec2)>>,
+}
+
+impl Slab {
+    /// Whether the face, one loop, still winds the way it did at the end of its way, by more than its
+    /// corners are held to.
+    fn left(&self, tol: f64) -> bool {
+        let [ring] = self.loops.as_slice() else {
+            return false;
+        };
+        let around = |part: f64| {
+            let at: Vec<Point2> = ring.iter().map(|&(p, by)| p + by * part).collect();
+            let from = at.first().copied().unwrap_or(Point2::ORIGIN);
+            let sides = at.iter().zip(at.iter().cycle().skip(1));
+            sides.fold((0.0, 0.0), |(area, long), (&p, &q)| {
+                let (a, b) = (p - from, q - from);
+                (
+                    area + 0.5 * (a.x * b.y - a.y * b.x),
+                    long + (q - p).length(),
+                )
+            })
+        };
+        let ((was, _), (area, long)) = (around(0.0), around(1.0));
+        area * was.signum() > long * tol * 1e-3
+    }
+
+    /// Whether two of the face's neighbours that share no edge in `body` meet, along the
+    /// plane it goes to, in the faces `made` of each.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]: every pair of sides on the plane is charged;
+    /// [`OffsetError::Stopped`].
+    fn closed_over(
+        &self,
+        body: &Brep,
+        made: &BTreeMap<FaceId, Vec<&Out>>,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let round = |f: FaceId, budget: &mut Budget| {
+            let mut at: BTreeSet<FaceId> = BTreeSet::new();
+            for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                read(budget, 1, stop)?;
+                at.extend(u.edge().fins().map(|x| x.face).filter(|&g| g != f));
+            }
+            Ok::<_, OffsetError>(at)
+        };
+        let on = |v: Vec3| (self.h - self.n.dot(v) - self.depth).abs() <= tol;
+        // The sides each neighbour has on the plane, and the neighbours of each that has one.
+        let mut sides: Vec<Side> = Vec::new();
+        let mut beside: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+        for f in round(self.face, budget)? {
+            let before = sides.len();
+            for l in made.get(&f).into_iter().flatten().flat_map(|o| &o.loops) {
+                read(budget, l.len(), stop)?;
+                let ends = l.iter().zip(l.iter().cycle().skip(1));
+                let ends = ends.filter(|e| on(*e.0) && on(*e.1));
+                sides.extend(ends.map(|(&a, &b)| (f, a, b)));
+            }
+            if sides.len() > before {
+                beside.insert(f, round(f, budget)?);
+            }
+        }
+        shared_by_strangers(&sides, &beside, tol, budget, stop)
+    }
+}
+
+/// A side of a face of the result: the face of the body it is made of, and its ends.
+type Side = (FaceId, Vec3, Vec3);
+
+/// How many pairs of sides are compared between two polls of the stop.
+const PAIRS: usize = 1024;
+
+/// Whether two of `sides` are one, of two faces that are not `beside` each other. Every pair is
+/// charged before it is read, [`PAIRS`] at most at a time.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+fn shared_by_strangers(
+    sides: &[Side],
+    beside: &BTreeMap<FaceId, BTreeSet<FaceId>>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let same = |a: Vec3, b: Vec3| (a - b).length() <= tol;
+    let mut rest = sides;
+    while let Some((&(p, a, b), others)) = rest.split_first() {
+        rest = others;
+        let near = beside.get(&p);
+        for some in others.chunks(PAIRS) {
+            read(budget, some.len(), stop)?;
+            if same(a, b) {
+                continue;
+            }
+            let shared = some.iter().any(|&(q, c, d)| {
+                p != q
+                    && (same(a, d) && same(b, c) || same(a, c) && same(b, d))
+                    && !near.is_some_and(|n| n.contains(&q))
+            });
+            if shared {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl Slabs {
-    /// `None` when some distance is outward or none inward.
-    fn of(body: &Brep, ins: &[In], asks: &[(FaceId, Length)]) -> Option<Self> {
+    /// `None` when some distance is outward or none inward. Each face is charged the edges that end
+    /// at its corners.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn of(
+        body: &Brep,
+        ins: &[In],
+        asks: &[(FaceId, Length)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, OffsetError> {
         if asks.iter().any(|a| a.1.mm() > 0.0) || asks.iter().all(|a| a.1.mm() == 0.0) {
-            return None;
+            return Ok(None);
         }
+        let planes: BTreeMap<FaceId, &In> = ins.iter().map(|i| (i.id, i)).collect();
+        let goes = |v: scx_brep::Vertex<'_>| {
+            let round = v.edges().flat_map(|e| e.fins().map(|x| x.face));
+            let round: BTreeSet<FaceId> = round.collect();
+            let round: Vec<&In> = round
+                .iter()
+                .filter_map(|f| planes.get(f).copied())
+                .collect();
+            let [a, b, c] = round[..] else { return ZERO };
+            meet3((a.n, a.d), (b.n, b.d), (c.n, c.d)).unwrap_or(ZERO)
+        };
         let mut faces = Vec::new();
         for face in body.faces() {
-            let Some(me) = ins.iter().find(|i| i.id == face.id()) else {
+            let Some(me) = planes.get(&face.id()) else {
                 continue;
             };
             if me.d >= 0.0 {
                 continue;
+            }
+            for u in face.uses() {
+                read(budget, u.start().edges().count(), stop)?;
             }
             let o = me.n * me.h;
             let hint = if me.n.x.abs() < 0.6 {
@@ -354,7 +514,9 @@ impl Slabs {
             } else {
                 Vec3::new(0.0, 1.0, 0.0)
             };
-            let frame = Frame::new(o.to_point(), me.n, hint)?;
+            let Some(frame) = Frame::new(o.to_point(), me.n, hint) else {
+                return Ok(None);
+            };
             let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
             let loops = face
                 .loops()
@@ -362,12 +524,15 @@ impl Slabs {
                     l.uses()
                         .map(|u| {
                             let p = u.start().point().to_vec() - o;
-                            Point2::new(p.dot(x), p.dot(y))
+                            let by = goes(u.start());
+                            let by = Vec2::new(by.dot(x), by.dot(y));
+                            (Point2::new(p.dot(x), p.dot(y)), by)
                         })
                         .collect()
                 })
                 .collect();
             faces.push(Slab {
+                face: face.id(),
                 of: me.of,
                 n: me.n,
                 h: me.h,
@@ -378,27 +543,93 @@ impl Slabs {
                 loops,
             });
         }
-        Some(Self {
+        Ok(Some(Self {
             faces,
             of_face: ins.iter().map(|i| (i.id, i.of)).collect(),
             tol: body.resolution().zone().mm(),
-        })
+        }))
+    }
+
+    /// Whether a face that has something left at the plane it was asked to go to is in none of
+    /// `outs`, its neighbours closed over it there: a strip thinner than the resolution, which
+    /// nothing names, as the face does not close by the end of the move
+    /// ([`crate::used_up::closing`]). Read off its corners, so that it does not count where a loop
+    /// starts.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn lost_unsaid(
+        &self,
+        body: &Brep,
+        outs: &[Out],
+        asks: &[(FaceId, Length)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let far = crate::used_up::farthest(asks);
+        let mut made: BTreeMap<FaceId, Vec<&Out>> = BTreeMap::new();
+        for o in outs {
+            read(budget, o.srcs.len(), stop)?;
+            for s in &o.srcs {
+                if let Src::Face(f) = s {
+                    made.entry(*f).or_default().push(o);
+                }
+            }
+        }
+        for f in &self.faces {
+            let corners = f.loops.iter().map(Vec::len).sum::<usize>();
+            read(budget, corners, stop)?;
+            if made.contains_key(&f.face)
+                || !f.left(self.tol)
+                || !f.closed_over(body, &made, self.tol, budget, stop)?
+            {
+                continue;
+            }
+            // The closing looks each neighbour up among the asks.
+            read(budget, corners.saturating_mul(asks.len()), stop)?;
+            let closes = |face| crate::used_up::closing(body, face, asks, far, false);
+            if body.face(f.face).is_some_and(|face| closes(face).is_none()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `q` lies inside some face's removal slab, clear of its bounds: of a face of one of the
     /// solids `of`, as a solid beside it loses nothing there (row PF9262), or of any where `of` has none.
-    fn holds(&self, q: Vec3, of: &BTreeSet<RegionId>) -> bool {
+    /// A slab is charged a unit, and its corners where `q` is within its depth.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn holds(
+        &self,
+        q: Vec3,
+        of: &BTreeSet<RegionId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
         let pad = SLAB_PAD * self.tol;
         let near = |f: &&Slab| of.is_empty() || of.contains(&f.of);
-        self.faces.iter().filter(near).any(|f| {
+        read(budget, self.faces.len(), stop)?;
+        for f in self.faces.iter().filter(near) {
             let depth = f.h - f.n.dot(q);
             if depth <= pad || depth >= f.depth - pad {
-                return false;
+                continue;
             }
+            read(budget, f.loops.iter().map(Vec::len).sum(), stop)?;
             let p = q - f.o;
             let at = Point2::new(p.dot(f.x), p.dot(f.y));
-            f.loops.iter().map(|l| wind(l, at)).sum::<i32>() != 0
-        })
+            let part = depth / f.depth;
+            let there = |l: &Vec<(Point2, Vec2)>| -> Vec<Point2> {
+                l.iter().map(|&(p, by)| p + by * part).collect()
+            };
+            if f.loops.iter().map(|l| wind(&there(l), at)).sum::<i32>() != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -850,8 +1081,8 @@ impl Soup {
         on.sort_unstable();
         // the corners as they stood before the weld (it only renumbers them)
         let area: f64 = held.iter().map(|poly| self.fan_area(poly)).sum();
-        // each triangle's area good to a few roundings, their sum to `gamma(k)` of itself
-        let area = area * (1.0 + gamma(8 + held.len()));
+        // each polygon's area is an upper bound, their sum good to `gamma(k)` of itself
+        let area = area * (1.0 + gamma(held.len() + 2));
         Some(Join {
             on,
             removed: Removed {
@@ -870,37 +1101,13 @@ impl Soup {
     /// by at most `2 r`, that area is at most its own plus `r (|u| + |w|) + 2 r^2`. The
     /// winding of the polygons changes only where they sweep.
     fn swept(&self, polys: &[Poly], r: f64) -> f64 {
-        let mut grown = 0.0;
-        let mut tris = 0;
-        for poly in polys {
-            let k = poly.pts.len();
-            let o = self.point(get(&poly.pts, 0, 0));
-            for j in 1..k.saturating_sub(1) {
-                let (u, w) = (
-                    self.point(get(&poly.pts, j, 0)) - o,
-                    self.point(get(&poly.pts, j + 1, 0)) - o,
-                );
-                grown += 0.5 * u.cross(w).length() + r * (u.length() + w.length()) + 2.0 * r * r;
-                tris += 1;
-            }
-        }
-        // each triangle's term good to a few roundings, their sum to `gamma(k)` of itself
-        grown * r * (1.0 + gamma(16 + tris))
+        let pts = |poly: &Poly| poly.pts.iter().map(|&p| self.point(p)).collect();
+        sweep(&polys.iter().map(pts).collect::<Vec<Vec<Vec3>>>(), r)
     }
 
-    /// The polygon's area: the sum of its fan triangles' areas.
+    /// An upper bound on the polygon's area ([`fan`]).
     fn fan_area(&self, poly: &Poly) -> f64 {
-        let k = poly.pts.len();
-        let o = self.point(get(&poly.pts, 0, 0));
-        (1..k.saturating_sub(1))
-            .map(|j| {
-                let (a, b) = (
-                    self.point(get(&poly.pts, j, 0)),
-                    self.point(get(&poly.pts, j + 1, 0)),
-                );
-                0.5 * (a - o).cross(b - o).length()
-            })
-            .sum()
+        fan(&poly.pts.iter().map(|&p| self.point(p)).collect::<Vec<_>>())
     }
 
     /// Every edge of the polygons is matched by one running the other way.
@@ -1038,8 +1245,8 @@ impl Soup {
             area += self.fan_area(poly);
         }
         on.sort_unstable();
-        // each triangle's area good to a few roundings, their sum to `gamma(k)` of itself
-        (on, area * (1.0 + gamma(8 + polys.len())))
+        // each polygon's area is an upper bound, their sum good to `gamma(k)` of itself
+        (on, area * (1.0 + gamma(polys.len() + 2)))
     }
 
     /// The result's faces on the plane of `g`.
@@ -2108,16 +2315,160 @@ fn solid_angle(a: Vec3, b: Vec3, c: Vec3) -> f64 {
     2.0 * scx_num::fmath::atan2(num, den)
 }
 
-/// The result's faces joined at shared vertices into a body.
+/// Take each corner that a face on it misses by more than `told` to where all its faces meet. A
+/// join within the zone keeps one of the points it joined, and that may be a corner of a face that
+/// is gone: up to the zone off the faces left there. A corner stays where its faces do not meet in
+/// one point, where that lies past the zone, or within the zone of another corner. The volume the
+/// faces sweep is bounded in the join returned, as in [`Soup::moved_on`].
+fn settle(
+    outs: &[Out],
+    faces: &[Vec<Vec<usize>>],
+    verts: &mut [Vec3],
+    [tol, told]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Join>, OffsetError> {
+    let mut on: BTreeMap<usize, Vec<(Vec3, f64)>> = BTreeMap::new();
+    for (loops, out) in faces.iter().zip(outs) {
+        for l in loops {
+            spend(budget, stop, l.len())?;
+            for &v in l {
+                on.entry(v).or_default().push((out.n, out.c));
+            }
+        }
+    }
+    let was = verts.to_vec();
+    let mut by = BTreeMap::new();
+    for (&v, planes) in &on {
+        let at = get(verts, v, ZERO);
+        let misses = |p: Vec3| planes.iter().any(|(n, c)| (n.dot(p) - c).abs() > told);
+        spend(budget, stop, planes.len())?;
+        if !misses(at) {
+            continue;
+        }
+        // the two planes nearest to square, and the one nearest to square to their line
+        let mut square: Option<(f64, [(Vec3, f64); 2])> = None;
+        for (i, &a) in planes.iter().enumerate() {
+            spend(budget, stop, planes.len() - i)?;
+            for &b in planes.iter().skip(i + 1) {
+                let wide = a.0.cross(b.0).length();
+                if square.is_none_or(|(w, ..)| wide.total_cmp(&w).is_ge()) {
+                    square = Some((wide, [a, b]));
+                }
+            }
+        }
+        let Some((_, [a, b])) = square else {
+            continue;
+        };
+        spend(budget, stop, planes.len() + verts.len())?;
+        let line = a.0.cross(b.0);
+        let Some(&c) = planes
+            .iter()
+            .max_by(|x, y| x.0.dot(line).abs().total_cmp(&y.0.dot(line).abs()))
+        else {
+            continue;
+        };
+        let Some(to) = meet3(a, b, c) else {
+            continue;
+        };
+        let far = (to - at).length();
+        let crowded = on
+            .keys()
+            .any(|&w| w != v && (get(verts, w, ZERO) - to).length() <= tol);
+        if far > tol + told || misses(to) || crowded {
+            continue;
+        }
+        by.insert(v, far);
+        if let Some(p) = verts.get_mut(v) {
+            *p = to;
+        }
+    }
+    let Some(far) = by.values().copied().reduce(f64::max) else {
+        return Ok(None);
+    };
+    let mut named = Vec::new();
+    let mut held = Vec::new();
+    for (loops, out) in faces.iter().zip(outs) {
+        if !loops.iter().flatten().any(|v| by.contains_key(v)) {
+            continue;
+        }
+        named.extend(out.srcs.iter().map(|src| match *src {
+            Src::Face(f) => Entity::Face(f),
+            Src::Step(e) => Entity::Edge(e),
+        }));
+        held.extend(
+            loops
+                .iter()
+                .map(|l| l.iter().map(|&v| get(&was, v, ZERO)).collect::<Vec<_>>()),
+        );
+    }
+    named.sort_unstable();
+    named.dedup();
+    let area: f64 = held.iter().map(|l| fan(l)).sum();
+    Ok(Some(Join {
+        on: named,
+        removed: Removed {
+            how: Removal::Collapsed,
+            // each loop's area is an upper bound, their sum good to `gamma(k)` of itself
+            area: area * (1.0 + gamma(held.len() + 2)),
+            bound: sweep(&held, far + told),
+            owed: None,
+        },
+    }))
+}
+
+/// [`Soup::swept`] for polygons given by their points.
+fn sweep(polys: &[Vec<Vec3>], r: f64) -> f64 {
+    let mut grown = 0.0;
+    let mut tris = 0;
+    for l in polys {
+        let o = get(l, 0, ZERO);
+        for j in 1..l.len().saturating_sub(1) {
+            let (u, w) = (get(l, j, ZERO) - o, get(l, j + 1, ZERO) - o);
+            grown += triangle(o, get(l, j, ZERO), get(l, j + 1, ZERO))
+                + r * (u.length() + w.length())
+                + 2.0 * r * r;
+            tris += 1;
+        }
+    }
+    // each triangle's term good to a few roundings, their sum to `gamma(k)` of itself
+    grown * r * (1.0 + gamma(16 + tris))
+}
+
+/// An upper bound on the area of the triangle `o a b`: its sides' differences and their cross
+/// product enclosed, so also where they nearly cancel.
+fn triangle(o: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let from =
+        |p: Vec3| [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(p, o)| Ivl::from(p) - Ivl::from(o));
+    let ([x, y, z], [u, v, w]) = (from(a), from(b));
+    let cross = [y * w - z * v, z * u - x * w, x * v - y * u];
+    0.5 * norm3_upper(cross.map(Ivl::mag))
+}
+
+/// An upper bound on the area of the fan triangles of the polygon `l`, summed: every one's
+/// ([`triangle`]), and the rounding of their sum.
+fn fan(l: &[Vec3]) -> f64 {
+    let o = get(l, 0, ZERO);
+    let count = l.len().saturating_sub(1);
+    let sum: f64 = (1..count)
+        .map(|j| triangle(o, get(l, j, ZERO), get(l, j + 1, ZERO)))
+        .sum();
+    // one rounding for each term of the sum and one for this product
+    sum * (1.0 + gamma(count + 2))
+}
+
+/// The result's faces joined at shared vertices into a body. With `joined`, points the inputs tell
+/// apart were joined on the way: its corners are settled ([`settle`]).
 fn assemble(
     body: &Brep,
     outs: &[Out],
-    tol: f64,
+    [tol, told]: [f64; 2],
+    joined: bool,
     asks: &[(FaceId, Length)],
     slabs: Option<&Slabs>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Planar, OffsetError> {
+) -> Result<(Planar, Option<Join>), OffsetError> {
     let refuse = || topology(asks);
     let stop = cx.stop;
     // Vertices within `tol` are one.
@@ -2202,6 +2553,12 @@ fn assemble(
             l.retain(|&x| x != w);
         }
     }
+    let settled = if joined {
+        settle(outs, &faces, &mut verts, [tol, told], budget, stop)?
+    } else {
+        None
+    };
+    let vp = |i: usize| get(&verts, i, ZERO);
     // Each edge is used once each way.
     let mut uses: BTreeMap<(usize, usize), (u32, u32, Vec<usize>)> = BTreeMap::new();
     for (f, loops) in faces.iter().enumerate() {
@@ -2307,12 +2664,10 @@ fn assemble(
                     }
                 })
                 .collect();
-            let inner: Vec<bool> = outs
-                .iter()
-                .zip(&comp)
-                .filter(|&(_, &c)| c == s)
-                .map(|(o, _)| slabs.holds(o.inside - o.n * eps, &of))
-                .collect();
+            let mut inner: Vec<bool> = Vec::new();
+            for (o, _) in outs.iter().zip(&comp).filter(|&(_, &c)| c == s) {
+                inner.push(slabs.holds(o.inside - o.n * eps, &of, budget, cx.stop)?);
+            }
             if inner.iter().all(|&b| b) {
                 for (d, &c) in drop.iter_mut().zip(&comp) {
                     *d |= c == s;
@@ -2329,9 +2684,9 @@ fn assemble(
                 .map(|(o, _)| o.clone())
                 .collect();
             if kept.is_empty() {
-                return Ok(Planar::Empty);
+                return Ok((Planar::Empty, None));
             }
-            return assemble(body, &kept, tol, asks, None, budget, cx);
+            return assemble(body, &kept, [tol, told], joined, asks, None, budget, cx);
         }
     }
     let vols: Vec<f64> = shells.iter().map(|&s| volume(s)).collect();
@@ -2492,7 +2847,10 @@ fn assemble(
         }
     }
     match draft.finish(cx.doc) {
-        Ok((brep, changes)) => Ok(Planar::Solid(Box::new((brep, changes, Vec::new())))),
+        Ok((brep, changes)) => Ok((
+            Planar::Solid(Box::new((brep, changes, Vec::new()))),
+            settled,
+        )),
         Err(_) => Err(refuse()),
     }
 }
@@ -2500,6 +2858,108 @@ fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The area recorded for what was joined is an upper bound also where a long fan's small
+    /// triangles vanish in the running sum, and where a thin triangle's products cancel.
+    #[test]
+    fn a_fan_s_area_is_an_upper_bound() {
+        let (wide, tall) = (scx_num::fmath::powi(2.0, 21), scx_num::fmath::powi(2.0, 20));
+        let mut l = vec![
+            ZERO,
+            Vec3::new(wide, 0.0, 0.0),
+            Vec3::new(wide, tall, 0.0),
+            Vec3::new(1.0, tall, 0.0),
+        ];
+        l.extend((1..=256).map(|i| Vec3::new(1.0, tall + f64::from(i) / 8192.0, 0.0)));
+        l.push(Vec3::new(0.0, tall + 1.0, 0.0));
+        // 2^41 - 2^19 of the first two triangles, 2^-14 of each of the 256, 2^19 + 1/2 of the last.
+        let want = scx_num::fmath::powi(2.0, 41) + 0.515625;
+        let got = fan(&l);
+        assert!(got >= want && got < want * (1.0 + 1e-12), "{got}");
+
+        // Sides (2^28 + 1, 2^28 - 1) and (2^28, 2^28 - 2): twice the area is 2, less than the last
+        // digit of either product.
+        let big = scx_num::fmath::powi(2.0, 28);
+        let thin = [
+            ZERO,
+            Vec3::new(big + 1.0, big - 1.0, 0.0),
+            Vec3::new(big, big - 2.0, 0.0),
+        ];
+        assert!(fan(&thin) >= 1.0 && fan(&thin) < 100.0);
+    }
+
+    /// The apex of a pyramid of many sides, half a zone off its planes, goes to where they meet. The
+    /// search for the two sides nearest to square is counted and heard side by side.
+    #[test]
+    fn a_corner_of_many_faces_is_settled_side_by_side() {
+        let n = 240;
+        let apex = Vec3::new(0.0, 0.0, 10.0);
+        let ring: Vec<Vec3> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+                Vec3::new(
+                    10.0 * scx_num::fmath::cos(a),
+                    10.0 * scx_num::fmath::sin(a),
+                    0.0,
+                )
+            })
+            .collect();
+        let k = ring.len();
+        let mut verts = vec![apex + Vec3::new(3e-6, 0.0, 4e-6)];
+        verts.extend(&ring);
+        let faces: Vec<Vec<Vec<usize>>> = (0..k)
+            .map(|i| vec![vec![0, i + 1, (i + 1) % k + 1]])
+            .collect();
+        let outs: Vec<Out> = (0..k)
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % k]);
+                let across = (a - apex).cross(b - apex);
+                let normal = across * (1.0 / across.length());
+                Out {
+                    n: normal,
+                    c: normal.dot(apex),
+                    loops: Vec::new(),
+                    srcs: vec![Src::Face(FaceId::from_raw(u32::try_from(i).unwrap()))],
+                    inside: a,
+                }
+            })
+            .collect();
+        let settled = |verts: &mut Vec<Vec3>, budget: &mut Budget, stop: &Stop| {
+            settle(&outs, &faces, verts, [1e-5, 1e-9], budget, stop)
+        };
+        let (go, mut budget, mut there) = (Stop::new(), Budget::unlimited(), verts.clone());
+        let join = settled(&mut there, &mut budget, &go).unwrap().unwrap();
+        assert!((there[0] - apex).length() < 1e-9 && there[1..] == verts[1..]);
+        assert_eq!(join.on.len(), k);
+        let used = budget.used();
+        let pairs = (k * (k + 1) / 2) as u64;
+        assert!(used > pairs && used < 2 * pairs, "{used} of {pairs}");
+        // Each grant short of it ends the search where it runs out, not a whole search later.
+        for limit in (0..used).step_by(97) {
+            let mut short = Budget::new(limit);
+            let got = settled(&mut verts.clone(), &mut short, &go);
+            assert!(matches!(got, Err(OffsetError::Exhausted)), "{limit}");
+            assert!(short.used() <= limit + (k + verts.len()) as u64);
+        }
+        // A stop set while it goes on: later and later, until one falls inside the pairs.
+        let before = 4 * k as u64;
+        let inside = (0..20_000_u32).any(|i| {
+            let (stop, start) = (Stop::new(), std::sync::Barrier::new(2));
+            let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
+            let got = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    (0..i).for_each(|_| core::hint::spin_loop());
+                    stop.set();
+                });
+                start.wait();
+                settled(&mut at, &mut budget, &stop)
+            });
+            let spent = budget.used();
+            matches!(got, Err(OffsetError::Stopped)) && spent > before && spent < before + pairs
+        });
+        assert!(inside, "no stop was heard inside the pairs");
+    }
 
     /// A grid of `n` horizontal and `n` vertical unit-spaced segments across `[0, n]^2`.
     fn grid(n: usize) -> Vec<[Point2; 2]> {
@@ -2934,5 +3394,44 @@ mod tests {
             chain(&kept, 1e-9, &mut Budget::unlimited(), &stop),
             Err(OffsetError::Stopped)
         ));
+    }
+
+    /// The sides on a plane are compared pair by pair, each pair charged and the stop polled between
+    /// batches: `n` of them cost `n (n - 1) / 2`, and one that two faces share is found unless they
+    /// lie beside each other.
+    #[test]
+    fn sides_are_compared_on_the_budget_and_stop() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [1.0; 3].map(Length::from_mm);
+        let cube = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let mut ids = cube.body.faces().map(scx_brep::Face::id);
+        let (f, g) = (ids.next().unwrap(), ids.next().unwrap());
+        let n = 3 * PAIRS;
+        let at = |i: usize| Vec3::new(i as f64, 0.0, 0.0);
+        let mut sides: Vec<Side> = (0..n)
+            .map(|i| (if i % 2 == 0 { f } else { g }, at(2 * i), at(2 * i + 1)))
+            .collect();
+        let apart = BTreeMap::new();
+        let run = |sides: &[Side], beside: &_, limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let found = shared_by_strangers(sides, beside, 1e-6, &mut budget, stop);
+            (found, budget.used())
+        };
+        let (go, all) = (Stop::new(), (n * (n - 1) / 2) as u64);
+        assert!(matches!(run(&sides, &apart, all, &go), (Ok(false), used) if used == all));
+        let (short, used) = run(&sides, &apart, all - 1, &go);
+        assert!(matches!(short, Err(OffsetError::Exhausted)) && used == all);
+        // A small limit ends it within one batch, not after the whole count.
+        assert!(run(&sides, &apart, 10, &go).1 <= 10 + PAIRS as u64);
+        let stopped = Stop::new();
+        stopped.set();
+        let (ended, used) = run(&sides, &apart, all, &stopped);
+        assert!(matches!(ended, Err(OffsetError::Stopped)) && used == 0);
+        // The last side is the first one's, seen from the other face.
+        *sides.last_mut().unwrap() = (g, at(1), at(0));
+        assert!(matches!(run(&sides, &apart, all, &go).0, Ok(true)));
+        let beside = BTreeMap::from([(f, BTreeSet::from([g])), (g, BTreeSet::from([f]))]);
+        assert!(matches!(run(&sides, &beside, all, &go).0, Ok(false)));
     }
 }

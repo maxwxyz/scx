@@ -209,8 +209,9 @@ A public type change: SolidCraft's frames are `vec![DatumRef.into()]` per compar
 writer writes one datum as the compartment's base, as before, and two or more as a typed
 `COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s, each on its `DATUM` with its own material
 modifier; the system's name joins them with `-` (`A(M)-B|C`). An empty compartment or one datum
-twice refuses (`step_pmi_compartment`). The reader reads the list back; a nested common datum or
-a modifier on the compartment itself still skips as `DatumReference`.
+twice refuses (`step_pmi_compartment`). This slice skipped a nested common datum or a modifier
+on the compartment itself as `DatumReference`. The latter is now supported (see “Modifiers of a
+common datum” below).
 
 The 8 `DatumReference` skips now read: ctc_05 tolerances 6 -> 9, ftc_08 31 -> 33, ftc_10 35 -> 36,
 stc_08 28 -> 29, stc_10 31 -> 32; tolerances 328 -> 336 of 362, 666 -> 674 of 727 in all. Ruling
@@ -1031,7 +1032,7 @@ editions of AP242"):
 - Ten zone names are in edition 1's `tolerance_zone_form_name_constraint`, nine more from edition 2
   on. A name of no table is in no edition's; the practice allows it (§6.9.2), so it is written and
   asks for none. `symmetrical_to` is no such name: edition 4 has it as a kind of
-  `directed_tolerance_zone`, which is only named as a loss.
+  `directed_tolerance_zone`, with its own datum system.
 - Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...), each with a type of
   its own, which asks for edition 4. In a file of a lower edition by its name the tolerance is left
   out and listed (`PmiCause::Edition`), never written without the word. RP 4.1 does not have the ten,
@@ -1086,10 +1087,45 @@ them: the filter is written back with its tolerance as the file had it, in editi
 listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
 group, as the file does not say that it is of the tolerance.
 
-Not held, and named as a loss: the offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout,
-directed and oriented zones, cylindrical and spherical unit areas (edition 2). Skipped as before:
-a common datum with a modifier of the compartment's own. Neither held nor named: a tolerance's
-description text.
+**Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
+`DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole
+list. They read and write as `Compartment::modifiers`. Each `DATUM_REFERENCE_ELEMENT` keeps
+its own modifiers on its `DatumRef` in `Compartment::references`, in list order. In the system
+name, `(A-B)(M)` puts Ⓜ on the common datum and `A-B(M)` puts it on B. A single datum still
+takes its modifiers on its reference alone. For callers, `Compartment::new(references)` replaces
+`Compartment(references)` and `DatumRef::into` still gives one compartment. A modifier of the
+whole list that cannot be kept has empty datum letters in the loss or omission report. A list of
+one element, which the schema does not allow, still reads as its one datum; with modifiers of the
+list's own beside it, or with no element at all, the tolerance is skipped as `DatumReference`.
+
+**Zone definitions and directions** (scx issue 423). ISO 10303-442 imports the geometric
+tolerance MIM (ISO 10303-1051, WG12 N11243). The attribute order and types follow the
+shape tolerance schema (ISO 10303-47, WG12 N10087 and N11259).
+
+- Each projection keeps its own optional offset in mm. The offset can be zero or negative.
+  Its unit need not be the projected length's. A bad offset is listed beside the projection.
+- A directed or oriented zone (edition 2 onward) names a datum system independently of the
+  tolerance's. The datum ids of the zone follow the frame's in `FrameIds::datums`. The directions
+  `ANGULAR` and `SYMMETRICAL_TO` need edition 4. An angular *orientation* takes an angle in
+  radians, and no other orientation takes one (WR1).
+- A runout definition has an angle in radians and may name a relationship between two features.
+  The two ends keep their roles through item mapping. An unreadable reference costs the whole
+  definition and is listed. So does one whose relationship is of one more kind. The second end is
+  no component of the first, though `composite_shape_aspect` takes every feature it relates to for
+  one: the reader keeps the relationships that orientations name apart. Both ends are aspects of the
+  tolerance's part, whichever part the zone says it is of; for another tolerance on the zone the
+  definition is a loss. For the items they lead to, through a group, a centre or a
+  representation, the reader rejects explicit conflicts under the dimension reader's ownership
+  rule: a member or a usage of another part. A representation with no owner recorded, or one
+  shared with this part, is accepted; that every face is this part's alone is not checked.
+- The reader takes 64 definitions of a zone, all kinds together, and 64 planes it lies by. A
+  tolerance with more is not written (`PmiCause::TooManyZoneDefinitions`). Boundaries still give `Loss::ZoneBoundaries`. Reading each end
+  and copying its items for each frame count against the same budget as projections.
+- Edition 1 has runout definitions and projected offsets. The existing edition check omits
+  a frame needing a later edition with its whole tolerance, or refuses the write in strict mode.
+
+Cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's
+description text is neither held nor named.
 
 ## Slice 20: what a dimension says beside its value (12-24, scx issue 424)
 
