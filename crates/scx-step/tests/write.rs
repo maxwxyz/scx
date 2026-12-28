@@ -61,6 +61,8 @@ mod notes;
 mod occurrence_styles;
 #[path = "write/pmi.rs"]
 mod pmi;
+#[path = "write/rim_chamfer.rs"]
+mod rim_chamfer;
 #[path = "x/same_file.rs"]
 mod same_file;
 #[path = "write/symbols.rs"]
