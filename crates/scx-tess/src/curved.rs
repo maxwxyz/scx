@@ -38,7 +38,9 @@
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
 mod history;
+mod sections;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
+pub(crate) use sections::Sections;
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::{HashMap, VecDeque};
@@ -1861,6 +1863,8 @@ pub(crate) struct Points {
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
     pub(crate) structured: Option<Structured>,
+    /// A proved round to a point, available only before the first triangulation.
+    pub(crate) sections: Option<Box<Sections>>,
     /// Size decisions of the structured lattice.
     pub(crate) spacing: Option<crate::sampled::Spacing>,
     /// One repeated chart and its first insertion rounds.
@@ -2336,6 +2340,7 @@ impl Points {
 
     fn clear(&mut self) {
         self.spacing = None;
+        self.sections = None;
         self.uv.clear();
         self.at.clear();
         self.mesh.clear();
@@ -3693,6 +3698,11 @@ pub(crate) fn refine(
         capped = false;
         loop {
             stop.check()?;
+            let sections = s.sections.take();
+            let panels = sections
+                .as_ref()
+                .map(|r| r.join(s, surface, budget, stop, &lost))
+                .transpose()?;
             s.keep_surface_points();
             let held = live
                 .as_ref()
@@ -3717,7 +3727,9 @@ pub(crate) fn refine(
             // A sloping rim can give Delaunay a long chord on the rim alone.
             // Keep the strip even where a rung needs splitting.
             let l = live.get_or_insert_default();
-            tris = if let Some(cdt) = l.cdt.as_mut() {
+            tris = if let Some(t) = panels {
+                t
+            } else if let Some(cdt) = l.cdt.as_mut() {
                 s.advance(cdt, budget).map_err(failed)?;
                 s.chart_triangles(cdt).map_err(failed)?
             } else if let Some(strip) = paired_rims(s, surface).or_else(|| ruled_strip(s, surface))
@@ -3768,7 +3780,7 @@ pub(crate) fn refine(
             if !cached {
                 l.fresh.reserve(tris.len());
             }
-            for t in &tris {
+            for (ti, t) in tris.iter().enumerate() {
                 // A triangle read in an earlier round of this triangulation passed then, and
                 // its reading is a function of its corners (and of the boundary's sides,
                 // which a round does not change).
@@ -3818,6 +3830,18 @@ pub(crate) fn refine(
                     }
                     Read::Cut(k) => cuts.extend(k),
                     Read::Fails => {
+                        if let Some(r) = &sections {
+                            // A centroid separates aligned stations and leaves the
+                            // failing diagonal. Divide the panel at its shared edges.
+                            let before = cuts.len();
+                            cuts.extend(r.cuts(s, ti, zone));
+                            if cuts.len() == before {
+                                return Err(defect(TessDefect::Refinement {
+                                    face: face_index(id),
+                                }));
+                            }
+                            continue;
+                        }
                         if strip {
                             failing.push(*t);
                             continue;
@@ -7713,6 +7737,122 @@ mod tests {
             rim.rotate_right(1);
         }
     }
+    /// One fan triangle per real arc segment, however many parameters
+    /// the collapsed edge has. Reversing the patch keeps its winding.
+    #[test]
+    fn joining_a_tip_charges_only_the_real_sections() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        let lo = Point2::new(0., 0.);
+        let hi = Point2::new(1., 1.);
+        for reverse in [false, true] {
+            for cuts in [2, 1024] {
+                let mut rim = vec![
+                    [0., 0.],
+                    [0.5, 0.],
+                    [1., 0.],
+                    [1., 0.25],
+                    [1., 0.5],
+                    [1., 0.75],
+                    [1., 1.],
+                    [0.5_f64.next_up(), 1.],
+                    [0., 1.],
+                ];
+                rim.extend(
+                    (1..cuts)
+                        .rev()
+                        .map(|j| [0., f64::from(j) / f64::from(cuts)]),
+                );
+                if reverse {
+                    for p in &mut rim {
+                        p[0] = 1. - p[0];
+                    }
+                    rim.reverse();
+                }
+                let mut s = gathered(&[rim]);
+                let tip = if reverse { 1. } else { 0. };
+                let id = s.uv.iter().position(|p| p.x == tip).unwrap() as u32;
+                for (i, p) in s.uv.iter().enumerate() {
+                    if p.x == tip {
+                        s.pole[i] = true;
+                        s.mesh[i] = Some(id);
+                        s.at[i] = Point3::new(tip, 0., 0.);
+                    }
+                }
+                let r = Sections::of(&s, lo, hi).unwrap();
+                assert!(r.align(&s, 1e-5).unwrap().is_empty());
+                let n = s.uv.len();
+                let join = |s: &mut Points, work: &mut Budget, stop: &Stop| {
+                    r.join(s, &surface, work, stop, &|| TessError::Cancelled)
+                };
+                let stop = Stop::new();
+                assert!(matches!(
+                    join(&mut s, &mut Budget::new(11), &stop),
+                    Err(TessError::Exhausted { limit: 11 })
+                ));
+                assert_eq!(s.uv.len(), n);
+                let cancelled = Stop::new();
+                cancelled.set();
+                assert!(matches!(
+                    join(&mut s, &mut Budget::new(12), &cancelled),
+                    Err(TessError::Cancelled)
+                ));
+                assert_eq!(s.uv.len(), n);
+                let mut work = Budget::new(12);
+                let tris = join(&mut s, &mut work, &stop).unwrap();
+                assert_eq!(tris.len(), 12);
+                assert_eq!(work.used(), 12);
+                assert_eq!(s.mesh.iter().filter(|m| m.is_none()).count(), 3);
+                assert!(s.uv.len() <= n + 3 + 4);
+                for (i, &tri) in tris.iter().enumerate() {
+                    let [a, b, c] = tri.map(|k| s.uv[k as usize]);
+                    assert!((b.x - a.x) * (c.y - a.y) > (b.y - a.y) * (c.x - a.x));
+                    assert_eq!(
+                        tri.iter()
+                            .filter(|&&k| s.mesh[k as usize] == Some(id))
+                            .count(),
+                        usize::from(i < 4)
+                    );
+                    if i < 4 {
+                        assert_eq!(a.y, b.y.midpoint(c.y));
+                    }
+                    assert_eq!(r.cuts(&s, i, 1e-5).count(), 3);
+                }
+                assert!(r.cuts(&s, 4, 1e-5).eq(r.cuts(&s, 5, 1e-5)));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_missing_rail_station_asks_for_a_shared_cut() {
+        let lo = Point2::new(0., 0.);
+        let hi = Point2::new(1., 1.);
+        let mut s = gathered(&[vec![
+            [0., 0.],
+            [0.25, 0.],
+            [1., 0.],
+            [1., 1.],
+            [0.75, 1.],
+            [0.25_f64.next_up(), 1.],
+            [0., 1.],
+        ]]);
+        s.pole[0] = true;
+        s.pole[6] = true;
+        s.mesh[6] = s.mesh[0];
+        let r = Sections::of(&s, lo, hi).unwrap();
+        let cuts = r.align(&s, 1e-5).unwrap();
+        assert_eq!(
+            cuts,
+            [Split {
+                ends: [1, 2],
+                at: 2. / 3.
+            }]
+        );
+        s.uv[3] = Point2::new(0.9, 0.9);
+        assert!(Sections::of(&s, lo, hi).is_none());
+    }
+
     #[test]
     fn cylinder_strip_needs_two_runs_and_distinct_mesh_points() {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)

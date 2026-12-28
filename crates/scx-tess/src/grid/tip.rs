@@ -22,6 +22,17 @@ use super::{About, Ivl, NurbsSurface, ParamAxis, Point2, cross, hypot, norm, sqr
 
 type Vector = [Ivl; 3];
 
+/// The fallback for a constrained face. Keep the two corners of the
+/// collapsed edge but never copy its virtual samples down the round.
+pub(super) fn rim_sections(s: &super::Points, lo: Point2, hi: Point2) -> Option<[Vec<f64>; 2]> {
+    let rim: Vec<_> =
+        s.uv.iter()
+            .zip(&s.pole)
+            .filter_map(|(&p, &pole)| (!pole || p.y == lo.y || p.y == hi.y).then_some(p))
+            .collect();
+    sections(&rim, lo, hi)
+}
+
 /// A circular round whose width opens as t² needs whole sections (#700).
 /// With staggered samples, the two corners opposite a pole can be at
 /// different distances t. Their widths then differ to first order in the
@@ -34,7 +45,7 @@ type Vector = [Ivl; 3];
 /// of a station a rounding apart. The actual boundary is never changed.
 /// Only the interior seeds differ. All triangles still take the grid's
 /// chord, turn and orientation tests. A trimmed patch keeps its lattice.
-pub(super) fn sections(uv: &[Point2], lo: Point2, hi: Point2) -> Option<[Vec<f64>; 2]> {
+fn sections(uv: &[Point2], lo: Point2, hi: Point2) -> Option<[Vec<f64>; 2]> {
     let (mut bottom, mut top, mut left, mut right) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for p in uv {
@@ -234,6 +245,12 @@ mod tests {
         assert_eq!(lines[1], [0.0, 0.4, 0.8, 1.0]);
         rim.reverse();
         assert_eq!(sections(&rim, lo, hi), Some(lines));
+        let mut s = super::super::Points::default();
+        s.uv.clone_from(&rim);
+        s.pole = rim.iter().map(|p| p.x == 0.).collect();
+        let fallback = rim_sections(&s, lo, hi).unwrap();
+        assert_eq!(fallback[0], [0.0, 0.25, 0.75, 1.0]);
+        assert_eq!(fallback[1], [0.0, 0.5, 1.0]);
         rim.push(Point2::new(0.2, 0.1));
         assert!(sections(&rim, lo, hi).is_none());
     }

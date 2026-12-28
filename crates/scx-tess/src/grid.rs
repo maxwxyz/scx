@@ -151,7 +151,7 @@ const MAX_TILT: f64 = 0.05;
 /// with the rest of the body beside it (as an edge's segments, [`crate::edge`]). The face's
 /// own work is the budget's: a lattice past what the budget has left would run it out in the
 /// triangulation, one unit a point, so it is not laid ([`Grid::lattice`]).
-const MAX_POINTS: f64 = (u32::MAX / 4) as f64;
+pub(crate) const MAX_POINTS: f64 = (u32::MAX / 4) as f64;
 
 /// The fewest steps of the chord [`scale`] measures along each axis (its count since the
 /// NURBS faces were first meshed).
@@ -2997,6 +2997,11 @@ impl Grid {
         }
     }
 
+    /// The matching rails on either side of a round opening from a point.
+    pub(crate) fn sections(&self, s: &Points) -> Option<crate::curved::Sections> {
+        crate::curved::Sections::of(s, self.lo, self.hi)
+    }
+
     /// How many steps a pole's line from `a` to `b` is cut into.
     pub(crate) fn pole_steps(&self, a: Point2, b: Point2) -> f64 {
         let (su, sv) = self.mesh;
@@ -3711,7 +3716,7 @@ impl Grid {
         // round together across the whole face, including beside its rails.
         if s.pole.contains(&true)
             && crate::curved::flat_tip(surface)
-            && let Some(lines) = tip::sections(&s.uv, self.lo, self.hi)
+            && let Some(lines) = tip::rim_sections(s, self.lo, self.hi)
         {
             return Self::crossings(&lines, surface, s, budget);
         }

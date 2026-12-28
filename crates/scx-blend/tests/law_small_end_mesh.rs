@@ -59,12 +59,21 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
         Some(a) => chord.with_angle(a).unwrap(),
         None => chord,
     };
-    let m = tessellate(&body, &spec, &mut Budget::new(1 << 32), &Stop::new()).unwrap_or_else(|e| {
+    // Give each pointed case a deterministic work bound. A regression
+    // must report the input and the size of the wire before the host
+    // runs out of memory retaining successive triangulations.
+    let limit = if p == 0.0 || q == 0.0 {
+        1 << 21
+    } else {
+        1 << 32
+    };
+    let mut budget = Budget::new(limit);
+    let m = tessellate(&body, &spec, &mut budget, &Stop::new()).unwrap_or_else(|e| {
         // With no faces requested the same eager grids have to bound
         // the edges, but no face has yet had to insert a crease.
         let wire =
-            scx_tess::tessellate_faces(&body, &spec, &[], &mut Budget::new(1 << 32), &Stop::new())
-                .map(|_| ());
+            scx_tess::tessellate_faces(&body, &spec, &[], &mut Budget::new(limit), &Stop::new())
+                .map(|w| w.edges.iter().map(|edge| edge.points.len()).collect::<Vec<_>>());
         let ends = body.faces().find_map(|f| {
             let net = f.surface().exact_net()?;
             let row = |i, at| {
@@ -82,7 +91,7 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
                 row(n - 1, net.domain().max().x)?,
             ))
         });
-        panic!("{p} to {q}, turn {angle:?}: {e:?}, wire {wire:?}, U rows (equal, rounded) {ends:?}")
+        panic!("{p} to {q}, turn {angle:?}: {e:?}, work {}, wire {wire:?}, U rows (equal, rounded) {ends:?}", budget.used())
     });
     let cut = 100.0 * (1.0 - FRAC_PI_4) * (p * q + 13.0 * (p - q) * (p - q) / 35.0);
     if p == 0.0 || q == 0.0 {
@@ -99,6 +108,15 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
         .unwrap();
         assert!((v.value - (1e6 - cut)).abs() <= v.error, "{p} to {q}");
         check_tip(&body, &m, p, q, angle);
+        if p.max(q) >= 20.0 {
+            check_plan(
+                &body,
+                &spec,
+                &m,
+                limit,
+                &format!("{p} to {q}, turn {angle:?}"),
+            );
+        }
     }
     // A few needles stand edge on to the surface at the small end, none higher than the
     // resolution's few-fold: what does not face out has no area to speak of.
@@ -112,6 +130,21 @@ fn meshes(p: f64, q: f64, angle: Option<f64>) {
     }
     assert!(back < 1e-5, "{p} to {q}: {back} mm2 facing in");
     check_closed(&m, p, q, cut);
+}
+
+/// A display plan can succeed by leaving out a failed face. Here it
+/// must keep the same proved mesh, including the tip.
+fn check_plan(body: &Brep, spec: &TessSpec, mesh: &Mesh, limit: u64, at: &str) {
+    let (shown, stats) = scx_tess::plan(body, spec, &mut Budget::new(limit), &Stop::new())
+        .unwrap_or_else(|e| panic!("{at}: failed to plan: {e:?}"));
+    assert!(
+        stats.unmeshed.is_empty()
+            && stats.unsampled_edges.is_empty()
+            && stats.lenient.is_empty()
+            && stats.averaged_poles.is_empty(),
+        "{at}: {stats:?}"
+    );
+    assert!(&shown == mesh, "{at}: display plan differs");
 }
 
 fn check_closed(m: &Mesh, p: f64, q: f64, cut: f64) {

@@ -75,7 +75,7 @@ pub fn tessellate(
 ///
 /// On top of the wireframe, triangulation charges one unit of `budget` per point
 /// inserted and per flip, including each new triangulation during refinement.
-/// A cylinder strip instead charges one unit per initial triangle. Refining
+/// A cylinder strip or a round meshed in whole sections instead charges one unit per initial triangle. Refining
 /// an uncapped strip in place also charges one unit per
 /// triangle indexed, per queue entry taken, per neighbour examined while
 /// propagating a split and per triangle in the final scan. These scans cost
@@ -2584,7 +2584,35 @@ fn grid_face(
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
     let chart = grid.chart(surface);
     let bare = guides.is_none() && grid.creases.is_empty();
-    if !(bare && is_strip(s, surface, &chart, bound)) {
+    if bare
+        && !grid.is_sampled()
+        && s.pole.contains(&true)
+        && crate::curved::flat_tip(surface)
+        && face.uses().all(|u| {
+            matches!(
+                u.geom(),
+                scx_brep::UseGeom::Pcurve {
+                    curve: scx_curve::Curve2::Line(_),
+                    ..
+                }
+            )
+        })
+        && let Some(r) = grid.sections(s)
+        && let Some(cuts) = r.align(s, grid.zone)
+    {
+        if cuts.is_empty() {
+            let needed = r.needed();
+            if needed > crate::grid::MAX_POINTS {
+                return Err(crate::grid::too_many(face_index(id), needed, budget));
+            }
+            s.sections = Some(Box::new(r));
+        } else if s.cut_folds {
+            s.stations.extend(cuts);
+            s.awaiting.push(id);
+            return Ok(());
+        }
+    }
+    if s.sections.is_none() && !(bare && is_strip(s, surface, &chart, bound)) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
