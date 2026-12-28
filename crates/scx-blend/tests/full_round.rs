@@ -524,12 +524,34 @@ fn the_ring_rolls_on_a_circle_of_radius_sixteen() {
             let z = if groove { 0.0 } else { 10.0 };
             let (sides, middle) = full_faces(&b, [14.0, 18.0].map(|r| Point3::new(0.0, r, z)));
             for walls in [sides, [sides[1], sides[0]]] {
-                let out = full(&b, &[full_ask(walls, middle)]).unwrap();
+                let out = full(&b, &[full_ask(walls, middle)]).unwrap_or_else(|e| {
+                    panic!("groove {groove}, seam {seam:?}, walls {walls:?}: {e:?}")
+                });
                 contacts(&out, 0, walls, middle);
                 assert_eq!(out.radii, [[mm(2.0); 2]]);
                 assert_eq!(out.radii, out.construction_radii);
                 let result = &out.done.body;
                 crate::sc::b3::full_clean(result, "ring");
+                // The shared rail keeps the two original seam stations. It is
+                // one closed circle only where the two seams coincide.
+                let joins: Vec<_> = result
+                    .face(out.made[0].face())
+                    .unwrap()
+                    .uses()
+                    .map(scx_brep::Use::edge)
+                    .filter(|e| e.fins().any(|f| f.face == out.made[1].face()))
+                    .collect();
+                let outer = Vec3::new(1.0, 0.0, 0.0);
+                assert_eq!(joins.len(), if seam == outer { 1 } else { 2 });
+                for direction in [outer, seam] {
+                    let p = Point3::new(0.0, 0.0, z) + direction * 16.0;
+                    assert!(
+                        joins
+                            .iter()
+                            .any(|e| (e.start().point() - p).length() < 1e-6),
+                        "missing seam at {p:?}"
+                    );
+                }
                 for m in &out.made {
                     let Surface::Torus(torus) = result.face(m.face()).unwrap().surface() else {
                         panic!("expected a torus");
