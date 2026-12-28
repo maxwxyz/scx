@@ -20,7 +20,7 @@ pub(crate) enum Radius {
     Open(ShapeOpen),
 }
 
-fn open() -> Radius {
+pub(super) fn open() -> Radius {
     Radius::Open(ShapeOpen::Test {
         test: ShapeTest::Radius,
         why: Undecided::AtThreshold,

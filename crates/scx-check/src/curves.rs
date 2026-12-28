@@ -46,6 +46,7 @@
 //! reading and the other curves retain PF4510.
 
 pub(crate) mod conic;
+pub(crate) mod section;
 
 use core::convert::Infallible;
 use std::sync::Arc;
@@ -105,6 +106,7 @@ pub(crate) fn run(
                 *interval,
                 body.resolution().zone().mm(),
             );
+            let radius = section::edge_radius(edge, body.resolution().zone().mm(), radius);
             record_radius(&mut out, edge.id(), radius);
         }
     }
@@ -212,6 +214,7 @@ pub(crate) fn run_on(
         // interval. Keep it out of the memo keyed by enclosing knot spans.
         let conic = conic::spatial(curve, interval, res.zone().mm(), &mut sub, stop)?;
         let key = if let Some(radius) = conic {
+            let radius = section::edge_radius(edge, res.zone().mm(), radius);
             record_radius(&mut out, id, radius);
             None
         } else {

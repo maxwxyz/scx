@@ -615,7 +615,7 @@ pub(crate) fn run_on(
                             },
                         }));
                     }
-                    match radius {
+                    match crate::curves::section::trim_radius(u, tol, radius, budget, stop)? {
                         conic::Radius::Clear => {}
                         // The inequality is exact. The displayed value is a reading
                         // at the witness, not a stored distance certificate.

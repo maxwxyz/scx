@@ -24,6 +24,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::parse;
+use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Built, Note, ReadOptions, build_body, read};
 
 const HEIGHT: f64 = 3.0;
@@ -559,6 +560,33 @@ fn ellipse_radius_is_checked_on_the_imported_arc() {
         if !below {
             assert!(full.is_clean(), "{full:?}");
         }
+
+        // The procedural extrusion is written as its net. Whether the
+        // profile fails must survive the change of its supporting face.
+        let doc = Document::default();
+        let written = write_bodies(
+            "profile",
+            &[Body::new("prism", &b.body)],
+            &WriteOptions::default(),
+            &mut scx_brep::op::PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let (again, check) = checked(&written.into_parts().0.text).unwrap();
+        assert_eq!(again.body.resolution(), b.body.resolution());
+        let faults = check
+            .list
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f,
+                    scx_check::Finding::CurveShape {
+                        test: scx_curve::ShapeTest::Radius,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(faults, if below { 2 } else { 0 }, "{check:?}");
     }
 }
 
