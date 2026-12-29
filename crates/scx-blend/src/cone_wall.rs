@@ -110,6 +110,8 @@ struct Tool {
     blend: Blend,
     /// The box about `body`.
     held: Extent3d,
+    /// From the edge's one end to the other, both on the caps.
+    run: Vec3,
     /// The ends at which it is capped on the mitre with the round it turns into there.
     turns: Vec<Mitred>,
     /// The faces of `body` on the mitres nothing may be left of ([`Alike::Taken`]).
@@ -175,19 +177,24 @@ pub(crate) fn cone_wall(
 }
 
 /// Whether the regions of two edges are proved more than `zone` apart: by their boxes, or by the
-/// ranges of their faces along the line between the boxes' middles. Boxes on the world's axes
+/// ranges of their faces along the line between the boxes' middles, or along that line square to
+/// either's edge. Boxes on the world's axes
 /// alone answer by how the body is turned (row `PF9155`): two upright regions 11 apart and 19
-/// long are apart as they stand, and their boxes meet once the block is tilted.
-// perf: one range of each face of the two regions, only where their boxes meet
+/// long are apart as they stand, and their boxes meet once the block is tilted. So does the line
+/// between the middles where the regions are long beside their distance (a narrow pocket's two
+/// long rims, 58 long and 3 apart): it leans along them once the pocket is tilted.
+// perf: one range of each face of the two regions along up to three lines, only where their boxes
+// meet
 fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
     if scx_num::certified::above(a.held.min_distance_squared(&b.held), zone * zone) {
         return true;
     }
-    let Some(way) = (b.held.mid() - a.held.mid()).normalized() else {
-        return false;
+    let between = b.held.mid() - a.held.mid();
+    let square = |t: &Tool| {
+        let run = t.run.normalized()?.as_vec();
+        Some(between - run * between.dot(run))
     };
-    let way = way.as_vec();
-    let over = |t: &Tool| {
+    let over = |t: &Tool, way: Vec3| {
         t.body
             .faces()
             .map(|f| f.surface().range_along(way, f.uv_cover()?))
@@ -196,9 +203,14 @@ fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
     };
     // (the way is a unit vector to rounding)
     let zone = zone * (1.0 + 1e-12);
-    over(a)
-        .zip(over(b))
-        .is_some_and(|(a, b)| scx_num::certified::above((b - a).lo, zone))
+    [Some(between), square(a), square(b)]
+        .into_iter()
+        .filter_map(|way| Some(way?.normalized()?.as_vec()))
+        .any(|way| {
+            over(a, way)
+                .zip(over(b, way))
+                .is_some_and(|(a, b)| scx_num::certified::above((b - a).lo, zone))
+        })
 }
 
 /// The face of `run` whose surface run on holds a foot although the face goes on over a smooth edge
@@ -821,6 +833,7 @@ fn tool(
         edge,
         blend: run.blend().clone(),
         held,
+        run: tips[1] - tips[0],
         turns,
         met,
         sampled,
