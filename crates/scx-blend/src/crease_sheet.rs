@@ -39,7 +39,9 @@
 //! one pass ([`split_faces`], certified as any split's sections are). Each piece's inner
 //! point is classified against the body ([`scx_bodyq::classify_point`]); the pieces outside
 //! are dropped, and one on the body's boundary refuses, as the pin's
-//! `PieceOnBoundaryAwayFromCreases` does.
+//! `PieceOnBoundaryAwayFromCreases` does. Where a rail of a plane/cone round passes
+//! an end corner, the two walls at that corner cut by their surfaces continued
+//! ([`corner`]). Their cuts are parted at the crossing and read against the original trims.
 //!
 //! **The chain's ends.** Before it trims, the pin bounds a chain's open ends by their end
 //! faces' surfaces continued (`bound_open_fillet_ends`): past its end the sheet may run on
@@ -104,6 +106,7 @@ use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
 use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, PlanError};
 
+mod corner;
 mod even_rail;
 mod spent_wall;
 
@@ -201,6 +204,9 @@ pub struct CreaseSheet {
     ends: Vec<(EndBy, Cut)>,
     /// The curved end faces that bound the chain's ends, each once ([`CurvedEnd`]).
     curved: Vec<CurvedEnd>,
+    /// The end and the wall beyond a corner crossed by a rail, cut together
+    /// on their continued surfaces (#2399).
+    across: Option<corner::Across>,
     /// A face of the sheet and the uv of a point inside it, in the chain's middle: what the
     /// curved ends leave of the sheet is what hangs together with it ([`CreaseSheet::cut_off`]).
     /// `None` for a closed chain, which has no ends.
@@ -464,6 +470,12 @@ impl CreaseSheet {
             }
         }
         held.extend(at_sections);
+        // Where a rail crosses the edge at a corner it touches the free boundary
+        // left by removing its support. Cut by the two surfaces through the corner
+        // instead: the cuts meet one another on the sheet, clear of that boundary.
+        if let Some(c) = self.across {
+            held.extend([c.wall, c.plane]);
+        }
         held.sort_unstable();
         held.dedup();
         // a wall taken whole cuts nothing, and the floor the sheet ends on holds its rail
@@ -486,9 +498,8 @@ impl CreaseSheet {
         let Ok(walls) = walls else {
             return Ok(None);
         };
-        // the tools: the walls (operand 1), then each end face's plane continued (operands
-        // 2 and on), as the pin cuts a chain's open ends by their end faces' surfaces before
-        // the trim
+        // The walls, then the wall across a corner if any, then the end
+        // surfaces. Each tool's operand is its index plus one.
         let mut ends: Vec<Surface> = Vec::with_capacity(self.ends.len());
         for &(by, c) in &self.ends {
             match by {
@@ -513,6 +524,12 @@ impl CreaseSheet {
                 sheet: &walls,
                 facing: facing.id(),
             });
+        }
+        if let Some(c) = self.across {
+            let Some(wall) = body.face(c.wall) else {
+                return Ok(None);
+            };
+            tools.push(Tool::Surface(wall.surface()));
         }
         let first_end = tools.len() + 1;
         tools.extend(ends.iter().map(Tool::Surface));
@@ -728,7 +745,11 @@ impl CreaseSheet {
                 let Origin::Operand(op, Entity::Face(g)) = *o else {
                     continue;
                 };
-                if op == walls && first_end > 1 {
+                if let Some(c) = self.across
+                    && op.raw() as usize == first_end - 1
+                {
+                    end = Some(EndBy::Face(c.wall));
+                } else if op == walls && first_end > 1 {
                     cut.push(g);
                 } else if let Some(k) = (op.raw() as usize).checked_sub(first_end) {
                     let curved = || self.curved.get(k.checked_sub(self.ends.len())?);
@@ -750,7 +771,16 @@ impl CreaseSheet {
             // two make one cut, the end face is the wall: on it)
             match (end, cut.is_empty()) {
                 (Some(EndBy::Face(g)), true) => {
-                    on.push((e.id(), Lies::Past(g)));
+                    // At a crossed corner each tool stands for the face only
+                    // inside its trim. Outside, the cut is still past the face.
+                    let lies = if let Some(c) = self.across
+                        && c.holds(body, g, e, budget, cx.stop)?
+                    {
+                        Lies::On(vec![g])
+                    } else {
+                        Lies::Past(g)
+                    };
+                    on.push((e.id(), lies));
                     continue;
                 }
                 (Some(EndBy::Section(v)), true) => {
@@ -2345,6 +2375,11 @@ fn reach_of_feet(
     Ok(reach.is_finite().then(|| Length::from_mm(reach)))
 }
 
+/// Whether the refused rail crosses the corner this trim takes (#2399).
+pub(crate) fn crosses_corner(body: &Brep, edge: EdgeId, leave: &crate::Leave) -> bool {
+    corner::across(body, edge, leave).is_some()
+}
+
 /// The sheet of `plan`'s one chain (the module docs).
 pub(crate) fn sheet_of(
     body: &Brep,
@@ -2365,6 +2400,7 @@ pub(crate) fn sheet_of(
     }
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
+    let mut across = None;
     for link in planned.chain().links() {
         let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
@@ -2379,12 +2415,22 @@ pub(crate) fn sheet_of(
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
             .collect();
-        let pieces = match crate::trace::pieces(body, run, &ts, tol, budget, cx.stop) {
+        let mut pieces = match crate::trace::pieces(body, run, &ts, tol, budget, cx.stop) {
             Ok(Some(p)) => p,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
             Ok(None) | Err(_) => return Ok(None),
         };
+        let extended = if let [piece] = pieces.as_mut_slice()
+            && piece.own
+            && let Some((c, end, cut)) = corner::at_end(body, plan, run)
+        {
+            across = Some(c);
+            corner::run_on(body, run, (end, &cut), piece, tol, budget, cx.stop)?
+        } else {
+            None
+        };
+        let run = extended.as_ref().unwrap_or(run);
         let mut these = Vec::with_capacity(pieces.len());
         let zone = cx.doc.resolution().zone().mm();
         let Some(EdgeShape::Curve { curve: spine, .. }) =
@@ -2529,6 +2575,7 @@ pub(crate) fn sheet_of(
             sheet.curved.push(end);
         }
     }
+    sheet.across = across.filter(|c| sheet.ends.iter().any(|(by, _)| *by == EndBy::Face(c.plane)));
     Ok(Some(sheet))
 }
 
@@ -2943,6 +2990,7 @@ fn written(
         faces,
         bend,
         ends: Vec::new(),
+        across: None,
         curved: Vec::new(),
         middle: None,
         blends,
@@ -3220,6 +3268,7 @@ mod tests {
             faces: vec![face(0, e0), face(1, e1), face(2, e1)],
             bend: Bend::Convex,
             ends: Vec::new(),
+            across: None,
             curved: Vec::new(),
             middle: None,
             blends: Vec::new(),
@@ -3286,6 +3335,7 @@ mod tests {
             faces: Vec::new(),
             bend: Bend::Convex,
             ends: Vec::new(),
+            across: None,
             curved: vec![CurvedEnd {
                 face: FaceId::from_raw(900),
                 surface: wall.clone(),
