@@ -7669,8 +7669,7 @@ fn blend_ends_read(
             // beside a wall on nets (#1085): the same blend, cut off by the wall's own net carried
             // on through the floor's
             if into_wall
-                && let Some(made) =
-                    crate::net_wall::blend_beside_net_walls(body, asks, opts, cx)?
+                && let Some(made) = crate::net_wall::blend_beside_net_walls(body, asks, opts, cx)?
             {
                 return Ok(made);
             }
