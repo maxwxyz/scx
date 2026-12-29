@@ -55,9 +55,9 @@
 //! ([`scx_brep::op::WarningKind::ChamferRanRound`], [`closure`]), as the sphere's is.
 //!
 //! Where it applies: the groove's topology ([`super::groove`]), its host face an analytic
-//! torus or cylinder, or a net that closes both ways ([`rings`]) or runs straight ([`Straight`]), its
-//! walls flat and meeting in a concave root. Every other face of the part is the blend's business
-//! inside `C_w`.
+//! torus or cylinder, or a net that closes both ways ([`rings`]), runs straight ([`Straight`]) or has
+//! two poles ([`poled`]), its walls flat and meeting in a concave root. Every other face of the part
+//! is the blend's business inside `C_w`.
 //!
 //! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
 //! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
@@ -82,6 +82,10 @@
 //!   else a wall's plane cuts more of the rod than its side of the groove) and the picked solid is
 //!   the grooved rod alone, its ends clear of both whole rims. Beside anything else the chamfer is
 //!   the blend's;
+//! - a net with two poles ([`poled`]), as a ball's image has, is always united too (issue 1087): its
+//!   poles and its seam stand anywhere to the bisector. It is taken only where the bevels run round
+//!   ([`run_round`]), which the blend's mitre at the tips does not make, and in a part of the ball
+//!   and the two walls alone. A rail that passes too near a pole is refused ([`near_pole`]);
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
 //!   the rim is a loop of the host's and the wall's edges alone. Trimmed on the bisector, the part
@@ -99,6 +103,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, RegionId, UseGeom,
     VertexId,
 };
+use scx_curve::Curve2;
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -273,6 +278,11 @@ pub(super) fn option_f(
             tip,
             cx,
         ));
+    }
+    if poled(&host)
+        && let Some(at) = near_pole(&done.body, &host, &mut budget, cx)?
+    {
+        return Err(refused(GrooveTipError::NearPole { at }, tip, cx));
     }
     // the made faces: the result's faces on a wall's whole-rim chamfer's made surfaces, each
     // named by the wall's first asked rim edge
@@ -1597,6 +1607,36 @@ pub(super) fn poled(s: &Surface) -> bool {
     ends.into_iter().all(|side| s.collapsed_side(side))
 }
 
+/// Where a rail on `host`, a net with two poles ([`poled`]), fails the full check's shape tests of its
+/// trace in the net's parameters ([`scx_check::trim_shape`]): `None` where every one passes. Within
+/// some 1e-4 mm of a pole the trace turns half round the net in less than the tolerance.
+///
+/// # Errors
+///
+/// [`InsertError`] for a spent allowance or a stop.
+fn near_pole(
+    body: &Brep,
+    host: &Surface,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Point3>, InsertError> {
+    let on_host = body.faces().filter(|f| f.surface() == host);
+    for u in on_host.flat_map(|f| f.loops().flat_map(scx_brep::Loop::uses).collect::<Vec<_>>()) {
+        let UseGeom::Pcurve { curve, interval } = &u.record().geom else {
+            continue;
+        };
+        let Curve2::Nurbs(trim) = curve else {
+            continue;
+        };
+        let found = scx_check::trim_shape(u, trim, *interval, budget, cx.stop)
+            .map_err(|e| refused(GrooveTipError::Check(e), u.edge().start().id(), cx))?;
+        if let Some(scx_check::Finding::TrimShape { at, .. }) = found.first() {
+            return Ok(Some(host.point(curve.point(*at))));
+        }
+    }
+    Ok(None)
+}
+
 /// The lines each way of the grid [`run_round`] reads a net on.
 const GRID: usize = 64;
 
@@ -1615,9 +1655,10 @@ const AT_LIMIT: f64 = 0.02;
 /// Behind the groove the bevel of a wall reaches the bisector where the wall's rim is no more than
 /// `s` from it: a foot's nearest point of the rim is the station whose section holds it. So it runs
 /// round where the point of the bisector's own cut of the host that is farthest from the rim is
-/// within `s`. Both cuts are read on [`GRID`] lines of the net each way, and the distance to the rim
-/// is taken across its tangent at the nearest point read. That is no bound, and none is needed: it
-/// picks the construction, and either one builds option F or refuses.
+/// within `s`, read straight, which is no more than the way along the host. Both cuts are read on
+/// [`GRID`] lines of the net each way, and the distance to the rim is taken across its tangent at the
+/// nearest point read. That is no bound, and none is needed: it picks the construction, and either
+/// one builds option F or refuses.
 fn run_round(host: &Surface, at: Point3, axes: [Vec3; 2], n: Vec3, s: f64) -> bool {
     let Some(grid) = NetGrid::read(host) else {
         return false;
