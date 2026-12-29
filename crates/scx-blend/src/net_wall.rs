@@ -290,6 +290,21 @@ fn taken(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Taken>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
+    // the picks' own solids alone, their ids kept: another, however far off, has no say in how far
+    // the floor is carried on, nor in what is cut
+    let picked = |e: EdgeId| each.iter().any(|p| p.edge == e);
+    let others = crate::set_aside::unpicked(body, &picked);
+    let parted;
+    let body = if others.is_empty() {
+        body
+    } else {
+        let kept: Vec<_> = body.lumps().filter(|r| !others.contains(r)).collect();
+        let Ok((alone, _)) = body.part(&kept, cx.doc) else {
+            return Ok(None);
+        };
+        parted = alone;
+        &parted
+    };
     let Some(all) = body.bounding_box() else {
         return Ok(None);
     };
