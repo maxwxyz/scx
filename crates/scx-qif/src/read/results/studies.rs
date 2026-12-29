@@ -1,8 +1,44 @@
 // Written for solidcorex. Apache-2.0.
-//! The reports named by a simple study (QIF 3.0 `QIFStatistics`, issue 2534).
+//! The plan and reports named by a simple study (QIF 3.0 `QIFStatistics`, issues 2534 and 2549).
 
 use super::{At, BTreeMap, BTreeSet, ReadError, Results, Skipped, Status, Unread, Wrong, id};
 use crate::read::xml;
+
+/// A `SimpleStudyPlan` in this document's `StatisticalStudyPlans`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SimpleStudyPlan {
+    /// The plan's local number.
+    pub id: u32,
+    /// The intended sample count. A missing or unreadable count is named in
+    /// [`Results::skipped`]. No result supplies a default.
+    pub number_of_samples: Option<u64>,
+}
+
+/// What a simple study's `StudyId` names. Only [`Self::Simple`] establishes a local link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StudyPlanReference {
+    /// No plan was specified.
+    Omitted,
+    /// The [`SimpleStudyPlan::id`] of a plan in [`Results::study_plans`].
+    Simple(u32),
+    /// No QIF element has this number.
+    Missing(u32),
+    /// The number belongs to something other than a simple plan in the study plan list.
+    WrongKind(u32),
+    /// A section passed over by the reader also uses this number.
+    Ambiguous(u32),
+    /// A reference into another document, left unresolved.
+    External {
+        /// Local number of the external document reference.
+        document: u32,
+        /// Number of the plan in that document (`xId`).
+        id: u32,
+    },
+    /// An unreadable or repeated `StudyId`.
+    Invalid,
+}
 
 /// A `SimpleStudyResults` in this document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,6 +46,8 @@ use crate::read::xml;
 pub struct SimpleStudy {
     /// The study result's own number, distinct from the plan's `StudyId`.
     pub id: u32,
+    /// The associated study plan, independent of the measurement reports.
+    pub plan: StudyPlanReference,
     /// The reported evaluation, even when some of the inputs are unavailable.
     pub status: Option<Status>,
     /// The reported positive sample count, independent of the number of reports.
@@ -83,22 +121,74 @@ impl StudyInputs {
     }
 }
 
-pub(super) fn read(
-    stats: At<'_, '_>,
-    unread: &mut Unread,
-    skipped: &mut Vec<Skipped>,
-) -> Result<Vec<SimpleStudy>, Wrong> {
-    let mut studies = Vec::new();
+fn samples(at: Option<At<'_, '_>>) -> Option<u64> {
+    at.and_then(|c| c.text().parse().ok()).filter(|n| *n > 0)
+}
+
+/// The number written in the element and, for an external link, the target in that
+/// document. A damaged `xId` must never turn an external reference into a local one.
+fn reference(at: At<'_, '_>) -> Option<(u32, Option<u32>)> {
+    let number = id(at.text())?;
+    let external = match at.given("xId") {
+        Some(value) => Some(id(value)?),
+        None => None,
+    };
+    Some((number, external))
+}
+
+fn plan_reference(study: At<'_, '_>) -> StudyPlanReference {
+    let at = match study.only("StudyId") {
+        Ok(None) => return StudyPlanReference::Omitted,
+        Ok(Some(at)) => at,
+        Err(_) => return StudyPlanReference::Invalid,
+    };
+    match reference(at) {
+        Some((number, None)) => StudyPlanReference::Missing(number),
+        Some((document, Some(id))) => StudyPlanReference::External { document, id },
+        None => StudyPlanReference::Invalid,
+    }
+}
+
+fn plans(list: At<'_, '_>, unread: &mut Unread) -> Result<Vec<SimpleStudyPlan>, Wrong> {
+    let mut plans = Vec::new();
+    for plan in list.children() {
+        if plan.name() != "SimpleStudyPlan" {
+            unread.add(Some(list.name()), plan.name(), plan.number());
+            continue;
+        }
+        let number = plan.id()?;
+        for field in plan.children().filter(|c| c.name() != "NumberOfSamples") {
+            unread.add(Some(plan.name()), field.name(), Some(number));
+        }
+        let count = samples(plan.only("NumberOfSamples").ok().flatten());
+        if count.is_none() {
+            unread.add(Some(plan.name()), "NumberOfSamples", Some(number));
+        }
+        plans.push(SimpleStudyPlan {
+            id: number,
+            number_of_samples: count,
+        });
+    }
+    Ok(plans)
+}
+
+pub(super) fn read(stats: At<'_, '_>, unread: &mut Unread, out: &mut Results) -> Result<(), Wrong> {
     if stats.children().next().is_none() {
         unread.add(None, "Statistics", None);
     }
     for child in stats.children() {
-        if child.name() != "StatisticalStudiesResults" {
+        if !matches!(
+            child.name(),
+            "StatisticalStudiesResults" | "StatisticalStudyPlans"
+        ) {
             unread.add(Some(stats.name()), child.name(), None);
         }
     }
+    if let Some(list) = stats.only("StatisticalStudyPlans")? {
+        out.study_plans = plans(list, unread)?;
+    }
     let Some(list) = stats.only("StatisticalStudiesResults")? else {
-        return Ok(studies);
+        return Ok(());
     };
     for study in list.children() {
         if study.name() != "SimpleStudyResults" {
@@ -109,7 +199,7 @@ pub(super) fn read(
         let mut inputs = StudyInputs::Omitted;
         for part in study.children() {
             match part.name() {
-                "Status" | "NumberOfSamples" => continue,
+                "Status" | "StudyId" | "NumberOfSamples" => continue,
                 "ResultsIds" if inputs == StudyInputs::Omitted => {
                     inputs = StudyInputs::ResultsIds {
                         declared: part.given("n").and_then(|n| n.parse().ok()),
@@ -130,21 +220,19 @@ pub(super) fn read(
             }
             unread.add(Some(study.name()), part.name(), Some(number));
         }
-        let count = study
-            .only("NumberOfSamples")?
-            .and_then(|c| c.text().parse().ok())
-            .filter(|n| *n > 0);
+        let count = samples(study.only("NumberOfSamples")?);
         if count.is_none() {
             unread.add(Some(study.name()), "NumberOfSamples", Some(number));
         }
-        studies.push(SimpleStudy {
+        out.studies.push(SimpleStudy {
             id: number,
-            status: status(study.only("Status")?, number, skipped),
+            plan: plan_reference(study),
+            status: status(study.only("Status")?, number, &mut out.skipped),
             number_of_samples: count,
             inputs,
         });
     }
-    Ok(studies)
+    Ok(())
 }
 
 fn status(at: Option<At<'_, '_>>, of: u32, skipped: &mut Vec<Skipped>) -> Option<Status> {
@@ -169,30 +257,39 @@ fn status(at: Option<At<'_, '_>>, of: u32, skipped: &mut Vec<Skipped>) -> Option
 }
 
 fn input(entry: At<'_, '_>) -> StudyInput {
-    let Some(number) = id(entry.text()).filter(|_| entry.name() == "Id") else {
+    if entry.name() != "Id" {
         return StudyInput::Invalid;
-    };
-    match entry.given("xId") {
-        None => StudyInput::Missing(number),
-        Some(other) => match id(other) {
-            Some(target) => StudyInput::External {
-                document: number,
-                id: target,
-            },
-            None => StudyInput::Invalid,
-        },
+    }
+    match reference(entry) {
+        Some((number, None)) => StudyInput::Missing(number),
+        Some((document, Some(id))) => StudyInput::External { document, id },
+        None => StudyInput::Invalid,
     }
 }
 
+/// A number can be requested as both a report and a plan. Count its occurrences
+/// first, then identify unique targets by membership in the two tables.
+#[derive(Clone, Copy)]
+enum Target {
+    Missing,
+    Other,
+    Ambiguous,
+    Report,
+    Plan,
+}
+
 /// Check all requested local numbers in one bounded scan. Even a link to a report
-/// we read can be ambiguous: the model or another skipped section can reuse its ID.
+/// or plan we read can be ambiguous: a skipped section can reuse its ID.
 pub(super) fn resolve(text: &str, nodes: usize, out: &mut Results) -> Result<(), ReadError> {
     let mut targets = BTreeMap::new();
     for study in &out.studies {
+        if let StudyPlanReference::Missing(n) = study.plan {
+            targets.insert(n, Target::Missing);
+        }
         if let StudyInputs::ResultsIds { entries, .. } = &study.inputs {
             for entry in entries {
                 if let StudyInput::Missing(n) = *entry {
-                    targets.insert(n, *entry);
+                    targets.insert(n, Target::Missing);
                 }
             }
         }
@@ -212,23 +309,39 @@ pub(super) fn resolve(text: &str, nodes: usize, out: &mut Results) -> Result<(),
             && let Some(target) = targets.get_mut(&n)
         {
             *target = match target {
-                StudyInput::Missing(_) => StudyInput::WrongKind(n),
-                _ => StudyInput::Ambiguous(n),
+                Target::Missing => Target::Other,
+                _ => Target::Ambiguous,
             };
         }
     }
     for set in &out.sets {
-        if let Some(target @ StudyInput::WrongKind(_)) = targets.get_mut(&set.id) {
-            *target = StudyInput::ResultSet(set.id);
+        if let Some(target @ Target::Other) = targets.get_mut(&set.id) {
+            *target = Target::Report;
+        }
+    }
+    for plan in &out.study_plans {
+        if let Some(target @ Target::Other) = targets.get_mut(&plan.id) {
+            *target = Target::Plan;
         }
     }
     for study in &mut out.studies {
+        if let StudyPlanReference::Missing(n) = study.plan {
+            study.plan = match targets.get(&n) {
+                Some(Target::Plan) => StudyPlanReference::Simple(n),
+                Some(Target::Other | Target::Report) => StudyPlanReference::WrongKind(n),
+                Some(Target::Ambiguous) => StudyPlanReference::Ambiguous(n),
+                _ => StudyPlanReference::Missing(n),
+            };
+        }
         if let StudyInputs::ResultsIds { entries, .. } = &mut study.inputs {
             for entry in entries {
-                if let StudyInput::Missing(n) = *entry
-                    && let Some(target) = targets.get(&n)
-                {
-                    *entry = *target;
+                if let StudyInput::Missing(n) = *entry {
+                    *entry = match targets.get(&n) {
+                        Some(Target::Report) => StudyInput::ResultSet(n),
+                        Some(Target::Other | Target::Plan) => StudyInput::WrongKind(n),
+                        Some(Target::Ambiguous) => StudyInput::Ambiguous(n),
+                        _ => StudyInput::Missing(n),
+                    };
                 }
             }
         }
