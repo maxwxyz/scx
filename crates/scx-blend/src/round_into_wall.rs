@@ -3902,7 +3902,7 @@ fn into_walls(
 /// # Errors
 ///
 /// Any failure but those two kinds.
-pub(crate) fn gave_nothing(
+fn gave_nothing(
     e: InsertError,
     named: impl FnOnce(InsertError) -> InsertError,
     cx: &Cx<'_>,

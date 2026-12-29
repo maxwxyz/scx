@@ -35,8 +35,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chamfer, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, rel, round, sound,
-    union, vol, with_cx,
+    SEAM_ANGLE, block, chamfer, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, rel, round,
+    sound, union, vol, with_cx,
 };
 
 /// Where the wall stands on the floor, and the hole's radius and centre.
@@ -415,8 +415,8 @@ fn hole([x, y]: [f64; 2], seam: [f64; 2]) -> Brep {
 /// The rim of the step's hole at (20, `y`) blended on nets with geometry promotion disabled
 /// (#1085), refused before (`FaceClosesToPoint` where it touches the wall's foot, `IntoMaterial` 1
 /// off it), as the blend cut off by the wall was built from the floor's plane and the wall's
-/// ruling only. It leaves `left`, as on the plain part, with the hole's seam in the open, at the
-/// touch, across from it and beside it.
+/// ruling only. It leaves `left`, as on the plain part, with the hole's seam in the open, where
+/// [`cylinder`] puts it, at the touch and across from it.
 fn the_steps_rim_on_nets_leaves(y: f64, blend: (bool, f64), left: f64) {
     let (rounded, size) = blend;
     let want = taken_beside_flat(5.0, size, rounded, 20.0 - y);
@@ -425,7 +425,7 @@ fn the_steps_rim_on_nets_leaves(y: f64, blend: (bool, f64), left: f64) {
     assert!((base - want - left).abs() < 1e-6, "{y} {blend:?}: {want}");
     for (seam, in_line) in [
         ([1.0, 0.0], false),
-        ([0.6, 0.31], false),
+        ([fmath::cos(SEAM_ANGLE), fmath::sin(SEAM_ANGLE)], false),
         ([0.0, 1.0], true),
         ([0.0, -1.0], true),
     ] {

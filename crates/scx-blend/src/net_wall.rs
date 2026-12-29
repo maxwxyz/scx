@@ -24,12 +24,16 @@
 //! wall carried on past the end of its foot, leaves a face of the floor's or a step in the floor;
 //! it is not built here and the refusal stands.
 //!
+//! A foot that runs along all of the edge is kept unless rolling past is asked ([`EdgeOverflow`]):
+//! the blend ends on it, which is not built here ([`rests_on_floor`]).
+//!
 //! Tried after the blend's refusal and after [`crate::round_into_wall`], where the faces are nets.
 //! Its steps are a split, a blend and Booleans as any others: they owe what they owe themselves.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_base::union_find::Sets;
 use scx_boolean::{BooleanOp, Tool, split};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, FaceSide, Operand, Origin, VertexId};
@@ -43,8 +47,8 @@ use scx_surface::Surface;
 use crate::carry_on::{concave_edge, own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle_along, edges_through, faces_of, op};
-use crate::round_into_wall::{Pick, carried, followed, gave_nothing, joined_on, picks};
-use crate::{BlendAsk, BlendOptions};
+use crate::round_into_wall::{Pick, carried, followed, joined_on, picks};
+use crate::{BlendAsk, BlendOptions, EdgeOverflow};
 
 /// A NURBS face beside picked edges, and what stands on it.
 struct Floor {
@@ -74,7 +78,7 @@ struct Taken {
 ///
 /// # Errors
 ///
-/// A spent budget, a stop, or a defect of the blend on the part without the walls.
+/// A spent budget or a stop.
 // perf: only where a blend was refused into a wall and no route on planes took it: two splits, two
 // Booleans and the blend on the part without the walls
 pub(crate) fn blend_beside_net_walls(
@@ -132,16 +136,17 @@ fn blend_on(
     };
     let cut = match crate::set_aside::cut(&part, first.edge, &taken.body, cx) {
         Ok(Some(done)) => done,
-        Ok(None) => return Ok(None),
         Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Err(_) => return Ok(None),
+        Ok(None) | Err(_) => return Ok(None),
     };
     let left = crate::crease::solids(&cut.body);
     let made = joined_on(&taken.made, &cut.changes, &cut.body);
+    let kept = cut.changes.faces.kept(floor.face);
     if left == 0
         || left > crate::crease::solids(body)
         || !each.iter().all(|p| made.iter().any(|m| m.edge == p.edge))
         || !taken.holds(&cut.body, &cut.changes, &made, floor.face)
+        || keeps_feet(opts) && !rests_on_floor(body, each, (&cut.body, &made), &kept)
     {
         return Ok(None);
     }
@@ -154,6 +159,41 @@ fn blend_on(
         made,
         Vec::new(),
     )))
+}
+
+/// Whether a wall's foot that runs along all of an edge is kept, the blend ending on it
+/// ([`EdgeOverflow`]).
+fn keeps_feet(opts: &BlendOptions) -> bool {
+    !matches!(
+        opts.edge_overflow,
+        EdgeOverflow::RollPast | EdgeOverflow::NoFarEdge
+    )
+}
+
+/// Whether the blend `made` on `out` comes to rest on the `floor` somewhere along each run of
+/// picked edges of `body` that share vertices. One that does not has a foot beside it all along: a
+/// blend that keeps its feet ends there, and is not this one, cut off behind them.
+fn rests_on_floor(
+    body: &Brep,
+    each: &[Pick],
+    (out, made): (&Brep, &[MadeFace]),
+    floor: &[FaceId],
+) -> bool {
+    let mut runs = Sets::default();
+    for [a, b] in each.iter().filter_map(|p| Some(body.edge(p.edge)?.ends())) {
+        runs.add(a);
+        runs.join(a, b);
+    }
+    let run = |e: EdgeId| body.edge(e).map(|e| runs.root(e.ends()[0]));
+    let rests = |m: &MadeFace| {
+        out.face(m.face).is_some_and(|f| {
+            f.uses()
+                .flat_map(|u| faces_of(out, u.edge().id()))
+                .any(|g| floor.contains(&g))
+        })
+    };
+    each.iter()
+        .all(|p| made.iter().any(|m| run(m.edge) == run(p.edge) && rests(m)))
 }
 
 /// [`concave_edge`], its work noted.
@@ -240,7 +280,7 @@ fn floors(body: &Brep, each: &[Pick], cx: &mut Cx<'_>) -> Result<Vec<Floor>, Ins
 ///
 /// # Errors
 ///
-/// A spent budget, a stop, or a defect of the blend.
+/// A spent budget or a stop.
 fn taken(
     body: &Brep,
     asks: &[BlendAsk],
@@ -264,7 +304,7 @@ fn taken(
         return Ok(None);
     };
     let picked: BTreeSet<VertexId> = (each.iter().filter_map(|p| body.edge(p.edge)))
-        .flat_map(|e| e.ends())
+        .flat_map(scx_brep::Edge::ends)
         .collect();
     let low = low.one_face_across(&picked, cx);
     let mut found = Vec::with_capacity(each.len());
@@ -285,7 +325,9 @@ fn taken(
     let earlier = crate::plan::Earlier::default();
     let done = match crate::insert::blend_seams(&low.body, &moved, &moved_opts, earlier, cx) {
         Ok(done) => done,
-        Err(e) => return gave_nothing(e, |e| e, cx).map(|()| None),
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        // (a defect too: the blend was refused at the wall before the floor was carried on)
+        Err(_) => return Ok(None),
     };
     let mut work = low.work + done.done.report.work;
     let Some(less) = op(&low.body, &done.done.body, BooleanOp::Subtract, cx)? else {
@@ -478,7 +520,7 @@ impl Part {
         let cut = self.by.iter().filter_map(|f| self.body.face(*f));
         for e in cut.flat_map(|f| f.uses().map(|u| u.edge().id())) {
             if d.merge_faces_across(e, &none, cx.doc).is_ok() {
-                at.extend(self.body.edge(e).into_iter().flat_map(|e| e.ends()));
+                at.extend(self.body.edge(e).into_iter().flat_map(scx_brep::Edge::ends));
             }
         }
         if at.is_empty() {

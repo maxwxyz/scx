@@ -65,8 +65,15 @@ fn round_to_the_wall() -> f64 {
 }
 
 /// `by` 1 on the edge at `at` of `body` as made takes `truth`, and so does its net twin (row
-/// PF7037); with geometry promotion off, where no net is read as a plane, that is refused by name.
-fn as_made_takes(what: &str, body: &Brep, at: [f64; 3], by: (By, bool), truth: f64) {
+/// PF7037); with geometry promotion off, where no net is read as a plane, so it does where `nets`
+/// says it is built, else that is refused by name.
+fn as_made_takes(
+    what: &str,
+    body: &Brep,
+    at: [f64; 3],
+    by: (By, bool),
+    (truth, nets): (f64, bool),
+) {
     let (by, round) = by;
     let out = by(body, &[edge_at(body, at)], 1.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     sound(what, &out);
@@ -74,14 +81,20 @@ fn as_made_takes(what: &str, body: &Brep, at: [f64; 3], by: (By, bool), truth: f
     assert!((took - truth).abs() < 1e-7, "{what}: {took}, not {truth}");
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        let got = takes(&net, ask_of(&net, at, round), proofs)
-            .unwrap_or_else(|e| panic!("{what}, net, {proofs:?}: {e:?}"));
-        assert!(
-            (got - truth).abs() < 1e-6,
-            "{what}, net, {proofs:?}: {got}, not {truth}"
-        );
+        for promote in [true, false] {
+            if !promote && !nets {
+                continue;
+            }
+            let what = format!("{what}, net, {proofs:?}, promote {promote}");
+            let ask = ask_of(&net, at, round);
+            let got = takes_with(&net, ask, (proofs, promote), EdgeOverflow::KeepEdges)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!((got - truth).abs() < 1e-6, "{what}: {got}, not {truth}");
+        }
     }
-    as_nets_refused(what, body, at, round, false);
+    if !nets {
+        as_nets_refused(what, body, at, round, false);
+    }
 }
 
 /// The round or chamfer of 1 on the edge of `b` at `at`.
@@ -209,30 +222,32 @@ fn simpson(f: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
 /// The wall bows towards the edge: `y = 0.5 + s^2 / 100` at `s` along from its middle. A chamfer
 /// keeps `(0.5 - s^2 / 100)^2 / 2` past it for `s^2 < 50`, which integrates to
 /// `2 / 15 sqrt(50)`; a round what [`round_past`] sums to over the same. The net twin,
-/// which took the whole band before, takes the same (row PF7037).
+/// which took the whole band before, takes the same (row PF7037). With no net read as a plane the
+/// chamfer does too, cut off by the wall's own net carried down (issue 1085); the round is refused.
 #[test]
 fn a_curved_net_wall_is_never_cut_under() {
     let body = bowed(1.5, -0.5);
     let near = 50.0_f64.sqrt();
     let takes = 30.0 - 2.0 / 15.0 * near;
-    as_made_takes("chamfer", &body, FRONT, (chamfer, false), takes);
+    as_made_takes("chamfer", &body, FRONT, (chamfer, false), (takes, true));
     let kept = 2.0 * simpson(|s| round_past(0.5 - s * s / 100.0), 0.0, near);
     let takes = 60.0 * (1.0 - PI / 4.0) - kept;
-    as_made_takes("round", &body, FRONT, (round, true), takes);
+    as_made_takes("round", &body, FRONT, (round, true), (takes, false));
 }
 
 /// The wall bows away from the edge: `y = 1.5 - s^2 / 100`, so it stands in the band only near
 /// its ends, `s` from `sqrt(50)` to 10. A chamfer keeps `(s^2 / 100 - 0.5)^2 / 2` there, which
-/// integrates to `7 / 6 - 2 / 15 sqrt(50)` over both.
+/// integrates to `7 / 6 - 2 / 15 sqrt(50)` over both. With no net read as a plane it is refused: the
+/// wall ends inside the band.
 #[test]
 fn a_net_wall_bowed_away_is_not_cut_under_at_its_ends() {
     let body = bowed(0.5, 2.5);
     let near = 50.0_f64.sqrt();
     let takes = 30.0 - (7.0 / 6.0 - 2.0 / 15.0 * near);
-    as_made_takes("chamfer", &body, FRONT, (chamfer, false), takes);
+    as_made_takes("chamfer", &body, FRONT, (chamfer, false), (takes, false));
     let kept = 2.0 * simpson(|s| round_past(s * s / 100.0 - 0.5), near, 10.0);
     let takes = 60.0 * (1.0 - PI / 4.0) - kept;
-    as_made_takes("round", &body, FRONT, (round, true), takes);
+    as_made_takes("round", &body, FRONT, (round, true), (takes, false));
 }
 
 /// A disc of radius `rim` with a boss of radius `boss` on it, both about one axis, and a blend of
