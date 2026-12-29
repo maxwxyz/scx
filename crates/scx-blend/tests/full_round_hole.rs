@@ -17,6 +17,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_num::budget::{Budget, Stop};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn drilled(ys: &[f64], h: f64, volumes: [f64; 3], proofs: Proofs) {
@@ -69,6 +70,17 @@ fn drilled(ys: &[f64], h: f64, volumes: [f64; 3], proofs: Proofs) {
         assert_eq!(b.regions().filter(|v| v.is_solid()).count(), 1, "{case}");
         if r == 5.0 && ys.len() == 1 {
             assert_eq!(b.faces().count(), 7, "{case}");
+        }
+        // Even when the strip is too narrow for two rails the two rounds
+        // must still touch their own end planes. Only at r = 5 is one
+        // cylinder tangent to both.
+        for z in [10.0 + r, 20.0 - r] {
+            assert!(
+                b.faces().any(|f| matches!(f.surface(), Surface::Cylinder(c)
+                    if (c.radius().mm() - r).abs() < 1e-9
+                        && (c.frame().origin().z - z).abs() < 1e-9)),
+                "{case}: missing round at z = {z}"
+            );
         }
         for &y in ys {
             assert_eq!(sc::classify(b, [0.0, y, 15.0]), Where::Outside, "{case}");
