@@ -847,8 +847,7 @@ fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it() {
 
 /// The arm 4 thick over the boss, on nets: once the boss's walls, which end where it does, so the tip
 /// runs on past them; once every face but those and the top, so that the arm the tip goes into is on
-/// them. The direct move does not take net walls as closing, with or without an arm: it refuses,
-/// naming the top.
+/// them. The direct move reads net walls as the offset does and builds the same body (issue #1241).
 #[test]
 fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it_on_nets() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
@@ -877,16 +876,15 @@ fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it_on_nets() {
         let apex = [0.0, 0.0, 10.0];
 
         let leaning = on_nets(&b, &walls);
-        used_up(&moved(&leaning, &[(top, 4.0)], want).1, top, apex, 4.0, 0.0);
-        let past = moved(&leaning, &[(top, 9.0)], want).1;
+        used_up(&pushed(&leaning, top, 4.0, want).1, top, apex, 4.0, 0.0);
+        let past = pushed(&leaning, top, 9.0, want).1;
         short_unseen(&past, top, apex, (4.0, 9.0), Ended::Arm);
         let by = scx_local::Motion::Offset(mm(9.0));
-        let direct = with_cx(|cx| scx_offset::direct::move_faces(&leaning, &[top], by, cx));
-        let said = format!("{:?}", direct.err());
-        assert!(
-            said.contains(&format!("GapDoesNotClose {{ faces: [{top:?}")),
-            "{n}: {said}"
-        );
+        let check = with_cx(|cx| {
+            let direct = scx_offset::direct::move_faces(&leaning, &[top], by, cx).unwrap();
+            scx_check::check(&direct.body, cx, Scope::Full).unwrap()
+        });
+        assert!(check.is_clean(), "{n}: {:?}", check.list);
 
         let around = on_nets(&b, &others);
         used_up(&pushed(&around, top, 4.0, want).1, top, apex, 4.0, 0.0);
