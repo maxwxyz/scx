@@ -36,7 +36,8 @@
 //! **A seam of `e` before the place** is a vertex that both `g` and `h` pass within coincidence. Read on
 //! both, it made one edge of the two up to there, with four faces. By the same proof it is on `h` alone.
 //!
-//! Where `e` ends between `w` and the place and another edge of its body goes on, the place stays.
+//! Where `e` ends at the place, or before it and another edge of its body goes on, the place stays: a
+//! corner of that body is a place of its own.
 
 use std::collections::BTreeSet;
 
@@ -167,16 +168,30 @@ pub(crate) fn without_meetings_before_leaving(
     Ok(contacts)
 }
 
-/// The edges of `side` that `c` is on: its member's own, and all that end at the vertex the member
-/// stands at.
-fn edges_at(ops: Operands<'_>, side: Side, c: &Contact) -> BTreeSet<EdgeId> {
-    let own = match of(c, side).on {
-        On::Edge { edge, .. } => Some(edge),
-        On::Vertex(_) | On::Face { .. } => None,
-    };
-    let vertex = as_vertex(ops, side, c).and_then(|v| ops.of(side).vertex(v));
-    let at_vertex = vertex.into_iter().flat_map(|v| v.edges().map(Edge::id));
-    own.into_iter().chain(at_vertex).collect()
+/// The edges of `side` that end at the vertex `c`'s member stands at, or the member's own edge where it
+/// stands at none.
+fn edges_at(ops: Operands<'_>, side: Side, c: &Contact) -> Vec<EdgeId> {
+    if let Some(v) = as_vertex(ops, side, c).and_then(|v| ops.of(side).vertex(v)) {
+        return v.edges().map(Edge::id).collect();
+    }
+    match of(c, side).on {
+        On::Edge { edge, .. } => vec![edge],
+        On::Vertex(_) | On::Face { .. } => Vec::new(),
+    }
+}
+
+/// The edges of `side` that go on through `c`: as [`edges_at`], at a vertex only a closed edge, which
+/// has its seam there.
+fn edges_through(ops: Operands<'_>, side: Side, c: &Contact) -> Vec<EdgeId> {
+    let mut on = edges_at(ops, side, c);
+    if as_vertex(ops, side, c).is_some() {
+        let closed = |e: Edge<'_>| {
+            let [a, b] = e.ends();
+            a == b
+        };
+        on.retain(|e| ops.of(side).edge(*e).is_some_and(closed));
+    }
+    on
 }
 
 /// Whether `c` is where an edge `g` of the other side meets `side`'s edge `e` before it leaves it: `g`
@@ -201,7 +216,7 @@ fn meets_before_leaving(
     if as_vertex(ops, other, c).is_some() {
         return Ok(false);
     }
-    let met = edges_at(ops, side, c);
+    let met = edges_through(ops, side, c);
     for (w, from) in ends(g) {
         let Some(corner) = ops.of(other).vertex(w) else {
             continue;
