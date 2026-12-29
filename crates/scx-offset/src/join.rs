@@ -1600,9 +1600,14 @@ fn replaced_on_nets(
         body,
         &crate::stations::gaps(body, &alongs, &on_nets, budget, stop)?,
     );
+    let in_pieces = moved_round::in_pieces(body, asks);
     let made = offsets_by(body, asks, stop, |face, along| {
         match revolved.remove(&face.id()) {
             Some(meet) => Ok(meet),
+            None if in_pieces.contains(&face.id()) => {
+                let made = moved_round::rolled_again(face, along, aim, budget, stop)?;
+                Ok(made.map_or_else(Meet::No, Meet::Round))
+            }
             None => meet_surface(
                 face,
                 along,

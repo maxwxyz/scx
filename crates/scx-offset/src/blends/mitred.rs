@@ -38,7 +38,7 @@ use scx_surface::{Definition, Surface};
 
 use super::{
     Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, beside, crosses_crease, exact_radius,
-    in_pieces, one_each, rail_normal, rules, stored_on,
+    one_each, pieces, rail_normal, rules, stored_on,
 };
 use crate::error::OffsetError;
 use crate::read_nets::OwnSurfaces;
@@ -142,7 +142,7 @@ fn read(
                 return Ok(None);
             };
             // one with a wall in pieces moves by itself, or is refused by itself
-            if in_pieces(&walls).is_some() {
+            if pieces::walls(b, &walls).is_some() {
                 return Ok(None);
             }
             let Some(walls) = one_each(f, &walls)? else {
