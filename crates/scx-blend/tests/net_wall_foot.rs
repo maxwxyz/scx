@@ -65,14 +65,14 @@ fn round_to_the_wall() -> f64 {
 }
 
 /// `by` 1 on the edge at `at` of `body` as made takes `truth`, and so does its net twin (row
-/// PF7037); with geometry promotion off, where no net is read as a plane, so it does where `nets`
-/// says it is built, else that is refused by name.
+/// PF7037); with geometry promotion off, where no net is read as a plane, so it does by the proofs
+/// `nets`, and by the others that is refused by name.
 fn as_made_takes(
     what: &str,
     body: &Brep,
     at: [f64; 3],
     by: (By, bool),
-    (truth, nets): (f64, bool),
+    (truth, nets): (f64, &[Proofs]),
 ) {
     let (by, round) = by;
     let out = by(body, &[edge_at(body, at)], 1.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
@@ -82,7 +82,7 @@ fn as_made_takes(
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for promote in [true, false] {
-            if !promote && !nets {
+            if !promote && !nets.contains(&proofs) {
                 continue;
             }
             let what = format!("{what}, net, {proofs:?}, promote {promote}");
@@ -92,9 +92,8 @@ fn as_made_takes(
             assert!((got - truth).abs() < 1e-6, "{what}: {got}, not {truth}");
         }
     }
-    if !nets {
-        as_nets_refused(what, body, at, round, false);
-    }
+    let refused = BOTH.into_iter().filter(|p| !nets.contains(p));
+    as_nets_refused(what, body, at, round, refused);
 }
 
 /// The round or chamfer of 1 on the edge of `b` at `at`.
@@ -114,18 +113,23 @@ fn ask_of(b: &Brep, at: [f64; 3], round: bool) -> BlendAsk {
     }
 }
 
-/// The blend of 1 at `at` on the net twin, under Prove and Sample, its planes read as planes
-/// (`promote`) or not: the wall's foot is judged on the nets, and the blend that would run under
-/// it is refused: into the material, or as a foot not decided under Prove, whose arm proves only
-/// that a foot is clear.
-fn as_nets_refused(what: &str, body: &Brep, at: [f64; 3], round: bool, promote: bool) {
+/// The blend of 1 at `at` on the net twin, by the proofs `by`, no net read as a plane: the wall's
+/// foot is judged on the nets, and the blend that would run under it is refused: into the
+/// material, or as a foot not decided under Prove, whose arm proves only that a foot is clear.
+fn as_nets_refused(
+    what: &str,
+    body: &Brep,
+    at: [f64; 3],
+    round: bool,
+    by: impl IntoIterator<Item = Proofs>,
+) {
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     let ask = ask_of(&net, at, round);
     let doc = Document::default();
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    for proofs in by {
         let settings = Settings::new()
             .with_proofs(proofs)
-            .with_geometry_promotion_disabled(!promote);
+            .with_geometry_promotion_disabled(true);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         match blend(&net, std::slice::from_ref(&ask), &mut cx) {
@@ -139,6 +143,8 @@ fn as_nets_refused(what: &str, body: &Brep, at: [f64; 3], round: bool, promote: 
 }
 
 const FRONT: [f64; 3] = [30.0, 0.0, 0.0];
+
+const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 fn slab() -> Brep {
     block([0.0, 0.0, -10.0], [60.0, 30.0, 10.0])
@@ -223,16 +229,23 @@ fn simpson(f: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
 /// keeps `(0.5 - s^2 / 100)^2 / 2` past it for `s^2 < 50`, which integrates to
 /// `2 / 15 sqrt(50)`; a round what [`round_past`] sums to over the same. The net twin,
 /// which took the whole band before, takes the same (row PF7037). With no net read as a plane the
-/// chamfer does too, cut off by the wall's own net carried down (issue 1085); the round is refused.
+/// chamfer does too, cut off by the wall's own net carried down (issue 1085); the round does by
+/// samples, and is refused where every step has to be proved.
 #[test]
 fn a_curved_net_wall_is_never_cut_under() {
     let body = bowed(1.5, -0.5);
     let near = 50.0_f64.sqrt();
     let takes = 30.0 - 2.0 / 15.0 * near;
-    as_made_takes("chamfer", &body, FRONT, (chamfer, false), (takes, true));
+    as_made_takes("chamfer", &body, FRONT, (chamfer, false), (takes, &BOTH));
     let kept = 2.0 * simpson(|s| round_past(0.5 - s * s / 100.0), 0.0, near);
     let takes = 60.0 * (1.0 - PI / 4.0) - kept;
-    as_made_takes("round", &body, FRONT, (round, true), (takes, false));
+    as_made_takes(
+        "round",
+        &body,
+        FRONT,
+        (round, true),
+        (takes, &[Proofs::Sample]),
+    );
 }
 
 /// The wall bows away from the edge: `y = 1.5 - s^2 / 100`, so it stands in the band only near
@@ -244,10 +257,10 @@ fn a_net_wall_bowed_away_is_not_cut_under_at_its_ends() {
     let body = bowed(0.5, 2.5);
     let near = 50.0_f64.sqrt();
     let takes = 30.0 - (7.0 / 6.0 - 2.0 / 15.0 * near);
-    as_made_takes("chamfer", &body, FRONT, (chamfer, false), (takes, false));
+    as_made_takes("chamfer", &body, FRONT, (chamfer, false), (takes, &[]));
     let kept = 2.0 * simpson(|s| round_past(s * s / 100.0 - 0.5), near, 10.0);
     let takes = 60.0 * (1.0 - PI / 4.0) - kept;
-    as_made_takes("round", &body, FRONT, (round, true), (takes, false));
+    as_made_takes("round", &body, FRONT, (round, true), (takes, &[]));
 }
 
 /// A disc of radius `rim` with a boss of radius `boss` on it, both about one axis, and a blend of
@@ -377,8 +390,8 @@ fn a_disc_s_rim_stops_on_the_boss() {
         size: 1.0,
     };
     let [(_, body), _] = ledge.forms([0.0; 3], up, 0.0);
-    as_nets_refused("chamfer", &body, [-20.0, 0.0, 0.0], false, false);
-    as_nets_refused("round", &body, [-20.0, 0.0, 0.0], true, false);
+    as_nets_refused("chamfer", &body, [-20.0, 0.0, 0.0], false, BOTH);
+    as_nets_refused("round", &body, [-20.0, 0.0, 0.0], true, BOTH);
 }
 
 /// The boss 0.2 off the disc's axis: its foot is no circle about the rim's, so there is no one
