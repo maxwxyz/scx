@@ -1787,6 +1787,7 @@ fn instances(
             };
             let mut named = pmi::named(records, bi);
             ids.name_edges(pi, bi, &mut named);
+            drawn.name_edges(pi, bi, &mut named);
             if let Some(drawn) = pmi_drawn {
                 drawn.name(&mut named, bi);
             }

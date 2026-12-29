@@ -66,7 +66,8 @@ take a caller's face map within one edition.
 1. For a wire or a geometric set the ordinary import reads its linear edges. To
    read the edges on shells and solids too, set `ReadOptions::tessellated_edges`
    to `tessellated::MeshEdges::IncludeBoundaries`. Otherwise the checked conversion
-   reports their skipped links. Both reads share the usual limits on points and corners.
+   reports their skipped links. For a staged read, pass the same options to
+   `read` and `tessellated::read_with_options`. The usual point and corner limits apply.
 2. Build one `write::MeshLinks` for the output part. Use `add_body` for the whole
    solid or shell, `add_face` and `add_edge` for topology. For an unchanged body,
    `Built::faces` and `Built::edges` pair input numbers with body IDs. After a

@@ -66,7 +66,7 @@ pub use item::{ImportedMesh, ListedMesh, MeshKind};
 pub(crate) use item::{items_of, listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
-pub use reads::read;
+pub use reads::{read, read_with_options};
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };

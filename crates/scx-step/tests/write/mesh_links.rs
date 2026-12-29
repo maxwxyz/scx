@@ -21,7 +21,8 @@ use super::*;
 use scx_brep::EdgeId;
 use scx_p21::protocol::{Ap242Edition as Edition, Protocol, of_exchange};
 use scx_step::write::{
-    Mesh, MeshCause, MeshLinkIssue, MeshLinkProblem as Problem, MeshLinks, UnresolvedMeshLink, plan,
+    Mesh, MeshCause, MeshEdge, MeshLinkIssue, MeshLinkProblem as Problem, MeshLinks,
+    UnresolvedMeshLink, plan,
 };
 
 const EDITIONS: [(Edition, u8); 4] = [
@@ -350,6 +351,98 @@ fn wires_keep_edges_without_inventing_triangles_or_an_outer_link() {
 }
 
 #[test]
+fn staged_shell_reads_keep_the_same_boundary_links_as_import() {
+    use scx_step::tessellated::{self, MeshEdges};
+
+    let ex = source(
+        3,
+        "TESSELLATED_SHELL('sheet',(#13,#14,#15),$)",
+        "$",
+        "#90002",
+    );
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut opts = ReadOptions::default();
+    opts.tessellated_edges = MeshEdges::IncludeBoundaries;
+    let listed = read(&ex, &opts).unwrap().meshes;
+    let staged = tessellated::read_with_options(&ex, &listed, &opts, &doc, &stop);
+    assert_eq!(staged, read_mesh(&ex, true).meshes);
+    let curves = &staged[0].mesh.as_ref().unwrap().curves;
+    assert_eq!(curves.len(), 2);
+    assert_eq!((curves[0].link, curves[1].link), (Some(90002), None));
+    let default = tessellated::read(&ex, &listed, &doc, &stop);
+    assert_eq!(default, read_mesh(&ex, false).meshes);
+    assert!(default[0].mesh.as_ref().unwrap().curves.is_empty());
+}
+
+#[test]
+fn a_caller_can_write_an_unlinked_wire_without_importing_one() {
+    let points = vec![Point3::new(0., 0., 0.), Point3::new(8., 0., 0.)];
+    let mut mesh = Mesh::new("wire", points, Vec::new());
+    let edge = MeshEdge::new(vec![0, 1]);
+    assert_eq!((edge.edge, edge.line), (None, None));
+    mesh.edges.push(edge);
+    let opts = WriteOptions::default().with_meshes([mesh]);
+    let w = run(|cx| write_bodies("P", &[], &opts, cx)).unwrap();
+    let wire = w.meshes[0].1;
+    let out = parse(&w.into_parts().0.text).unwrap().exchange;
+    assert_eq!(get(&out, wire).name(), "TESSELLATED_WIRE");
+    let imp = read_mesh(&out, false);
+    let curves = &imp.meshes[0].mesh.as_ref().unwrap().curves;
+    assert_eq!(curves.len(), 1);
+    assert_eq!(curves[0].points, [0, 1]);
+    assert_eq!(curves[0].link, None);
+}
+
+#[test]
+fn only_the_sphere_named_by_the_mesh_keeps_its_seam() {
+    let other = ball(&at([30., 0., 0.]), 5.);
+    for x in [[1., 0., 0.], [0., 1., 0.]] {
+        let f = frame([0.; 3], [0., 0., 1.], x);
+        let sphere = ball(&f, 5.);
+        let seam = sphere
+            .edges()
+            .find(|e| e.ends()[0] != e.ends()[1])
+            .unwrap()
+            .id();
+        let points = vec![
+            Point3::new(0., 0., -5.),
+            f.origin() + *f.x() * 5.,
+            Point3::new(0., 0., 5.),
+        ];
+        let mut mesh = Mesh::new("meridian", points, Vec::new());
+        mesh.body = Some(1);
+        let mut edge = MeshEdge::new(vec![0, 1, 2]);
+        edge.edge = Some(seam);
+        mesh.edges.push(edge);
+        let bodies = [Body::new("other", &other), Body::new("linked", &sphere)];
+        let parts = [Part {
+            name: "P",
+            bodies: bodies.to_vec(),
+            ..Part::default()
+        }];
+        let opts = WriteOptions::default()
+            .without_validation()
+            .with_meshes([mesh]);
+        assert!(
+            run(|cx| plan(&parts, 0, &opts, cx))
+                .unwrap()
+                .omitted
+                .is_empty()
+        );
+        let w = run(|cx| write_bodies("P", &bodies, &opts, cx)).unwrap();
+        assert!(w.edges[0][0].is_empty());
+        let target = w.edges[0][1].iter().find(|p| p.0 == seam).unwrap().1;
+        let out = parse(&w.into_parts().0.text).unwrap().exchange;
+        assert_eq!(get(&out, target).name(), "EDGE_CURVE");
+        let imp = read_mesh(&out, false);
+        assert_eq!(
+            imp.meshes[0].mesh.as_ref().unwrap().curves[0].link,
+            Some(target)
+        );
+    }
+}
+
+#[test]
 fn a_skipped_boundary_is_different_from_an_unlinked_edge() {
     let ex = source(
         3,
@@ -532,5 +625,40 @@ fn one_edge_written_for_two_solids_does_not_pick_the_first_sector() {
                 at: scx_brep::Entity::Edge(shared)
             },
         }
+    );
+
+    let ex = source(3, "TESSELLATED_WIRE('wire',(#14),$)", "$", "#90004");
+    let imp = read_mesh(&ex, false);
+    let mut links = MeshLinks::default();
+    links.add_line(90004, 0, shared);
+    let mesh =
+        Mesh::of_import_for_edition(&imp.meshes[0], 0, &links, &ex, Edition::Fourth).unwrap();
+    assert!(mesh.unresolved_links().is_empty());
+    let opts = WriteOptions::default()
+        .in_edition(Edition::Fourth)
+        .with_meshes([mesh]);
+    let bodies = [Body::new("two", &both)];
+    let parts = [Part {
+        name: "P",
+        bodies: bodies.to_vec(),
+        ..Part::default()
+    }];
+    run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    let w = run(|cx| write_bodies("P", &bodies, &opts, cx)).unwrap();
+    let sectors: Vec<_> = w.edges[0][0]
+        .iter()
+        .filter(|p| p.0 == shared)
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(sectors.len(), 2);
+    assert_ne!(sectors[0], sectors[1]);
+    let out = parse(&w.into_parts().0.text).unwrap().exchange;
+    let line = rid(&get(&out, sectors[0]).params()[3]);
+    assert_eq!(rid(&get(&out, sectors[1]).params()[3]), line);
+    assert_eq!(get(&out, line).name(), "LINE");
+    let imp = read_mesh(&out, false);
+    assert_eq!(
+        imp.meshes[0].mesh.as_ref().unwrap().curves[0].link,
+        Some(line)
     );
 }

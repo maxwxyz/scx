@@ -115,6 +115,18 @@ pub struct MeshEdge {
     pub line: Option<EdgeId>,
 }
 
+impl MeshEdge {
+    /// An unlinked polyline on the mesh's points, indexed from zero.
+    #[must_use]
+    pub fn new(points: Vec<u32>) -> Self {
+        Self {
+            points,
+            edge: None,
+            line: None,
+        }
+    }
+}
+
 impl MeshFace {
     /// The face of `triangles`, with nothing else said of it.
     #[must_use]
@@ -354,6 +366,17 @@ pub(super) struct Checked {
     pub kept: Vec<usize>,
     /// Those left out, with their causes, in order.
     pub left: Vec<(usize, MeshCause)>,
+    /// Exact edges needed by the kept meshes, by part and body.
+    edges: BTreeMap<(usize, usize), Vec<EdgeId>>,
+}
+
+impl Checked {
+    /// A mesh may be the only reference keeping a sphere's seam in the file.
+    pub(super) fn name_edges(&self, part: usize, body: usize, named: &mut super::topology::Named) {
+        named
+            .edges
+            .extend(self.edges.get(&(part, body)).into_iter().flatten());
+    }
 }
 
 /// Which of `meshes` are written: those for a part of `reach` that are sound and within the
@@ -389,6 +412,11 @@ pub(super) fn check(
                 }
                 taken = with;
                 out.kept.push(k);
+                if let Some(body) = m.body {
+                    for target in m.edges.iter().filter_map(|e| e.edge.or(e.line)) {
+                        out.edges.entry((m.part, body)).or_default().push(target);
+                    }
+                }
             }
             Err(cause)
                 if cause.is_limit() && m.body.is_some() && unwritable == OnUnwritable::LeaveOut =>
@@ -561,6 +589,14 @@ pub(super) fn write<'a>(
     Ok(out)
 }
 
+/// Several sectors can write distinct `EDGE_CURVE` entities on the same curve.
+struct EdgeTargets {
+    /// The `EDGE_CURVE`, only if there is just one.
+    unique: Option<u64>,
+    /// An owner of the curve, only while every sector names the same geometry.
+    common_curve_owner: Option<u64>,
+}
+
 /// Writes the tessellated item of mesh `k`, `m`.
 fn one(
     w: &mut Writer,
@@ -580,17 +616,24 @@ fn one(
     {
         exact.entry(f).or_insert(id);
     }
-    let mut edges = BTreeMap::new();
+    let mut edges = BTreeMap::<EdgeId, EdgeTargets>::new();
     if !m.edges.is_empty()
         && let Some(written) = m.body.and_then(|b| anchors.edges.get(b))
     {
+        let curve = |id| w.get(id)?.params().get(3)?.as_ref_id();
         for &(edge, id) in written {
-            // One edge can bound more than one sector. Its ID alone cannot
-            // select one of the resulting STEP edges.
             edges
                 .entry(edge)
-                .and_modify(|number| *number = None)
-                .or_insert(Some(id));
+                .and_modify(|targets| {
+                    targets.unique = None;
+                    targets.common_curve_owner = targets
+                        .common_curve_owner
+                        .filter(|&owner| curve(owner) == curve(id));
+                })
+                .or_insert(EdgeTargets {
+                    unique: Some(id),
+                    common_curve_owner: Some(id),
+                });
         }
     }
     let list = coordinates(w, m)?;
@@ -622,11 +665,16 @@ fn one(
             None => Param::Unset,
             Some(id) => {
                 let at = Entity::Edge(id);
-                let number = edges.get(&id).ok_or(WriteError::Mesh {
+                let targets = edges.get(&id).ok_or(WriteError::Mesh {
                     mesh: k,
                     cause: MeshCause::NotItsEdge { at },
                 })?;
-                let entity = number.ok_or(WriteError::Mesh {
+                let entity = if edge.line.is_some() {
+                    targets.common_curve_owner
+                } else {
+                    targets.unique
+                }
+                .ok_or(WriteError::Mesh {
                     mesh: k,
                     cause: MeshCause::AmbiguousEdge { at },
                 })?;
