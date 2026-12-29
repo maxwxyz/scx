@@ -4198,6 +4198,11 @@ fn blend_asked(
     {
         return Err(refused);
     }
+    // a rectangular flat whose rounds on all four sides meet in its middle (issue 1483), built
+    // as two bands that cross are; read before the refusal of a flat taken whole
+    if let Some(tie) = tied_top(body, asks, opts, cx)? {
+        return blend_tied(body, asks, opts, pass, &tie, cx);
+    }
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
     // of it (pin #2401, `refuse_polygons_taken_whole`)
     if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
@@ -8395,8 +8400,9 @@ enum Before {
     Tied(Box<Tie>),
 }
 
-/// Row `PF3953`: the equal chamfers of a blend whose bands cross ([`crossing_bands`]), read
-/// from one plan, which both decides the tie and carries it ([`blend_tied`]).
+/// Row `PF3953`: the equal chamfers of a blend whose bands cross ([`crossing_bands`]), or the
+/// rounds of a flat that meet in its middle ([`tied_top`]), read from one plan, which both
+/// decides the tie and carries it ([`blend_tied`]).
 struct Tie {
     /// The plan of the asks on the body, as read before the build.
     plan: Plan,
@@ -8510,6 +8516,12 @@ fn tied_chamfers(
     if carried.is_empty() {
         return None;
     }
+    tie_on(plan, asks, &carried)
+}
+
+/// `asks`, planned as `plan`, with `carried` taken out of them for their own; `None` where
+/// nothing is left.
+fn tie_on(plan: Plan, asks: &[BlendAsk], carried: &[EdgeId]) -> Option<Tie> {
     let (mut rest, mut places, mut gone) = (Vec::new(), Vec::new(), Vec::new());
     for (i, a) in asks.iter().enumerate() {
         let (out, edges): (Vec<EdgeId>, Vec<EdgeId>) =
@@ -8530,6 +8542,54 @@ fn tied_chamfers(
         places,
         carried: gone,
     })
+}
+
+/// Issue 1483: the tie of the rounds of `asks` on the four sides of a rectangular flat that meet
+/// in its middle ([`crate::full_top`]), or `None` where there is none: the two that meet first,
+/// the two across their ends carried (`A ∩ B`).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: the faces beside the asked rounds are read once (a few edges each); the plan only where
+// the rounds meet so, which was refused
+fn tied_top(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Result<Option<Tie>, InsertError> {
+    if opts.taken_whole != TakenWhole::Carry {
+        return Ok(None);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    let mut budget = cx.budget();
+    for top in crate::full_top::found(body, asks, opts, tol) {
+        let mut mitred = true;
+        for [a, b] in [top.meet, top.ends] {
+            mitred &= ties(body, asks, a, b, top.flat, tol, &mut budget, cx.stop)?;
+        }
+        if !mitred {
+            continue;
+        }
+        let plan = crate::plan::plan_after(
+            body,
+            asks,
+            Earlier::default(),
+            cx.doc.resolution().approx(),
+            &mut budget,
+            cx.stop,
+            cx.settings.proofs,
+        );
+        return match plan {
+            Ok(plan) => Ok(tie_on(plan, asks, &top.ends)),
+            Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => Err(InsertError::Stopped),
+            // the plan's own refusal is the blend's to give
+            Err(_) => Ok(None),
+        };
+    }
+    Ok(None)
 }
 
 /// Row `PF3953`: whether two asked equal chord chamfers (setbacks within `tol`) could tie as

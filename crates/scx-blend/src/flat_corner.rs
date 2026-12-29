@@ -185,7 +185,7 @@ fn pick_of(asks: &[BlendAsk], e: EdgeId) -> Option<Pick> {
 
 /// `tan(α/2)` for the turn `α` between unit normals `a` and `b`: a round of radius `r` on
 /// their edge reaches `r tan(α/2)` across either face.
-fn half_turn_tan(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn half_turn_tan(a: Vec3, b: Vec3) -> f64 {
     a.cross(b).length() / (1.0 + a.dot(b))
 }
 

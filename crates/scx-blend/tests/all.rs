@@ -151,6 +151,7 @@ mod full_roll_over;
 mod full_round;
 mod full_round_on_floor;
 mod full_round_past;
+mod full_top;
 mod g2_band_over_hole;
 mod g2_boss_rim;
 mod g2_corner_insert;

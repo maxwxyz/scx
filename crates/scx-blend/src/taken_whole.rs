@@ -13,6 +13,8 @@
 //! least of the face's balls reaches it, to within the edge's accuracy, the face is taken
 //! whole: its blends have no length on it, and the blend is refused as too large, naming that
 //! bound less the pin's fit margin (open: at it the face is a point or a segment).
+//! A rectangle whose four equal rounds just meet in its middle is a body all the same and is
+//! built before this is read ([`crate::full_top`], issue 1483).
 //!
 //! Decided before the blend, from the face's geometry ([`taken_whole`]): the pin judges it
 //! before its corners and the trace, whose rails of no length would fail first (scx refused
