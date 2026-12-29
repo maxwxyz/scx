@@ -41,7 +41,7 @@ pub(crate) fn faces_round(
     at: &Frame,
     stop: &Stop,
 ) -> Result<BTreeSet<FaceId>, Stopped> {
-    // Every use, by its edge's place in its loop, with its walk's direction.
+    // The uses on the boundary of the faces taken as one that no walk has passed yet.
     let mut left: BTreeMap<(FaceId, usize, usize), Use<'_>> = BTreeMap::new();
     let key = |u: Use<'_>| (u.face().id(), u.lp().index(), u.position());
     for u in start

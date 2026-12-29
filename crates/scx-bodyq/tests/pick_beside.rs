@@ -278,8 +278,7 @@ fn meets(kind: Kind, o: Point3, d: Vec3) -> Meets {
     const STEP: f64 = 0.01;
     let at = |t: f64| o + d * t;
     let gap = |t: f64| kind.foot(at(t)).0;
-    #[allow(clippy::cast_precision_loss)]
-    let ts: Vec<f64> = (0..3000).map(|k| k as f64 * STEP).collect();
+    let ts: Vec<f64> = (0..3000).map(|k| f64::from(k) * STEP).collect();
     let gaps: Vec<f64> = ts.iter().map(|&t| gap(t)).collect();
     let mut crosses = Vec::new();
     for (k, w) in gaps.windows(2).enumerate() {
