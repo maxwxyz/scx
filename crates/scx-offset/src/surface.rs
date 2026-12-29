@@ -531,7 +531,11 @@ fn moved_on_fits(
     // moved on lines, which every wall's map carries
     let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
     let line = line.ok().map(Curve2::Line);
-    let on_lines = railed(blend, fits.each_ref().map(|f| f.as_ref().and(line.clone())));
+    let on_lines = railed(
+        blend,
+        fits.each_ref()
+            .map(|f| f.as_ref().and_then(|_| line.clone())),
+    );
     let moved = on_lines
         .as_ref()
         .unwrap_or(blend)
