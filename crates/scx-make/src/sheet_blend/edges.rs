@@ -94,8 +94,9 @@ pub struct EdgeBlend {
 /// [`SheetBlendRefusal::OtherDocument`] for a sheet of another resolution; the frames'
 /// refusals; [`SheetBlendError::Blend`] for the blend's;
 /// [`SheetBlendUnsupported::ClosedSection`] for a closed edge with an open one, and
-/// [`SheetBlendUnsupported::ClosedCorner`] for a closed one with a corner at its vertex; [`SheetBlendError::Make`] when the sheet does not finish;
-/// [`SheetBlendError::Surface`] for the certificate's exhaustion or stop.
+/// [`SheetBlendUnsupported::ClosedCorner`] for a closed one with a corner at its vertex;
+/// [`SheetBlendError::Make`] when the sheet does not finish; [`SheetBlendError::Surface`] for the
+/// certificate's exhaustion or stop.
 pub fn blend_edges(
     from: BlendSide<'_>,
     to: BlendSide<'_>,
@@ -131,6 +132,9 @@ fn blend_edges_within(
         [true, true] => return band([from, to], stations, crown, cx, budget),
         [false, false] => {}
         [first, _] => {
+            // a side that names no edge at all is refused as that
+            let open = if first { &to } else { &from };
+            Walk::new(open.body, &[open.edge])?;
             return Err(SheetBlendError::Unsupported(
                 SheetBlendUnsupported::ClosedSection {
                     section: usize::from(!first),

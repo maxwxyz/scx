@@ -12,7 +12,8 @@
 //! edge, and the seam between them, used from both sides.
 //!
 //! **Refused**, by name: a rim that turns a corner at its vertex
-//! ([`SheetBlendUnsupported::ClosedCorner`]). The periodic cubic would round it off.
+//! ([`SheetBlendUnsupported::ClosedCorner`]), which the periodic cubic would round off, and fewer
+//! than four stations ([`SheetBlendRefusal::RingStations`]), which go round nothing.
 
 use core::ops::RangeInclusive;
 use std::sync::Arc;
@@ -32,8 +33,10 @@ use super::definition::SectionBlendDefinition;
 use super::edges::{BlendSide, EdgeBlend, Seam, SeamGap, piece_gap, tilt};
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
 use super::rings::{ChainWay, rings_run_against};
-use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
+use crate::blend::{EndOrder, SectionFrame};
 
+/// The fewest stations round a rim: three apart, and the first again.
+const MIN_RING_STATIONS: usize = 4;
 /// The stations two rims are paired at: the blend's own count within these. Fewer do not tell the
 /// way round; the start is found between them, so more place it no better.
 // perf: every start at a station is tried against every station
@@ -79,8 +82,8 @@ pub(super) fn band(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<EdgeBlend, SheetBlendError> {
-    if stations < MIN_STATIONS {
-        return Err(refused(SheetBlendRefusal::Stations { count: stations }));
+    if stations < MIN_RING_STATIONS {
+        return Err(refused(SheetBlendRefusal::RingStations { count: stations }));
     }
     let res = cx.doc.resolution();
     let (la, lb) = (ring(&from, 0, res)?, ring(&to, 1, res)?);
