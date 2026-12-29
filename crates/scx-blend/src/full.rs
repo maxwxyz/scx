@@ -57,6 +57,10 @@
 //! unsplit wall: one that ends at a slanting split above the contact is too short,
 //! whatever its neighbour has below it.
 //!
+//! **Open curved strips.** One ask can also replace a straight extrusion
+//! with cylindrical supports, or follow circular rims between plane cuts.
+//! [`BlendedFull::contact_bounds`] reports the error on each support.
+//!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
 //! ([`FullError::NotFlat`]) and several faces outside that case
 //! ([`FullError::SeveralFaces`]) are unsupported.
@@ -85,6 +89,7 @@ use crate::{
     BlendAsk, BlendOptions, Blended, EdgeOverflow, MadeBlend, Size, blend_with, radius_supported,
 };
 
+mod envelope;
 mod error;
 mod split;
 
@@ -148,6 +153,12 @@ pub struct BlendedFull {
     /// The range including the extra travel to reach the wall contacts at a wedge's ends.
     /// In the other cases this is the same as [`Self::radii`].
     pub construction_radii: Vec<[Length; 2]>,
+    /// For a single round built from a curved trace: the maximum radial
+    /// contact error on side A, side B and middle, respectively. Bounds
+    /// both the interpolated trace and all built centre lines or circles,
+    /// including end extensions on the underlying supports. Other paths
+    /// return `None`.
+    pub contact_bounds: Option<[Length; 3]>,
 }
 
 impl Outcome for BlendedFull {
@@ -351,7 +362,12 @@ fn rounded(
     let mut rounds = Vec::with_capacity(named.len());
     for faces in named {
         cx.stop.check()?;
-        rounds.push(Full::read(body, *faces, budget, cx.stop)?);
+        match Full::read(body, *faces, budget, cx.stop) {
+            Err(e @ (FullError::NotFlat { .. } | FullError::Ring)) if named.len() == 1 => {
+                return envelope::curved(body, *faces, e, budget, cx);
+            }
+            other => rounds.push(other?),
+        }
     }
     shared_walls(body, &rounds, budget, cx.stop)?;
     build(body, rounds, budget, cx)
@@ -421,6 +437,7 @@ fn build(
         done,
         made: by_side.into_iter().map(|(_, m)| m).collect(),
         radii: rounds.iter().map(|r| r.plan.design).collect(),
+        contact_bounds: None,
         construction_radii: rounds.iter().map(|r| r.plan.construction).collect(),
     })
 }
