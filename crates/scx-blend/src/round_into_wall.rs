@@ -2657,7 +2657,7 @@ pub(crate) struct Pick {
 /// Each asked edge as a [`Pick`], in ask order (row PF5612: every convex section, each ask its
 /// own size, t2's 1218zz91). `None` for an edge asked twice or a size that is not finite and
 /// above zero.
-fn picks(asks: &[BlendAsk]) -> Option<Vec<Pick>> {
+pub(crate) fn picks(asks: &[BlendAsk]) -> Option<Vec<Pick>> {
     let mut each: Vec<Pick> = Vec::new();
     for (ask, a) in asks.iter().enumerate() {
         let reach = a.size.scale().mm();
@@ -2879,7 +2879,7 @@ fn given_back(
 }
 
 /// The faces `made`, as they are in `body` after `changes`.
-fn followed(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
+pub(crate) fn followed(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
     let mut out = Vec::new();
     for m in made {
         for face in changes.faces.kept(m.face) {
@@ -2928,7 +2928,7 @@ fn lies_on(
 }
 
 /// The faces `made` of a Boolean's tool, as they are in its result `body` after `changes`.
-fn joined_on(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
+pub(crate) fn joined_on(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
     let tool = Operand::from_raw(1);
     let mut out = Vec::new();
     for m in made {
@@ -3902,7 +3902,7 @@ fn into_walls(
 /// # Errors
 ///
 /// Any failure but those two kinds.
-fn gave_nothing(
+pub(crate) fn gave_nothing(
     e: InsertError,
     named: impl FnOnce(InsertError) -> InsertError,
     cx: &Cx<'_>,

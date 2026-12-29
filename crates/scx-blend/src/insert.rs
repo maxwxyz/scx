@@ -7620,6 +7620,11 @@ fn blend_ends_read(
                     None,
                     cx,
                 )?;
+                // on nets, the same blend cut off by the wall's own net (#1085)
+                let made = match made {
+                    None => crate::net_wall::blend_beside_net_walls(body, asks, opts, cx)?,
+                    made => made,
+                };
                 return angle_into_wall(body, asks, opts, made.ok_or(refused), cx);
             }
             // a rail passing over its end face where that face is the wall of an opening cut
@@ -7658,6 +7663,14 @@ fn blend_ends_read(
                     at_end,
                     cx,
                 )?
+            {
+                return Ok(made);
+            }
+            // beside a wall on nets (#1085): the same blend, cut off by the wall's own net carried
+            // on through the floor's
+            if into_wall
+                && let Some(made) =
+                    crate::net_wall::blend_beside_net_walls(body, asks, opts, cx)?
             {
                 return Ok(made);
             }
