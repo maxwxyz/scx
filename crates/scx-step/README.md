@@ -41,16 +41,14 @@ them.
 - AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
   the part's frame, however often the part is placed. It contributes no body or volume.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
-  PMI (dimensions, tolerances and datums).
+  PMI (dimensions, tolerances and datums). A modifier may be a plain enumeration word.
+  If the file supplies a type, the reader checks it against the attribute. For example,
+  `MAXIMUM_MATERIAL_REQUIREMENT` can occur on both a tolerance and a datum reference.
+  Swapping their types leaves the affected modifier out and reports the word and supplied
+  type in `pmi::Loss::ModifierType` on the tolerance, with the datum letters where applicable.
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
   each group of them tied to the parts, faces and PMI it is about.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
-
-Check a datum modifier with the same word in two different types. On a
-datum, the typed maximum material requirement belongs to
-`SIMPLE_DATUM_REFERENCE_MODIFIER`. On a tolerance, it belongs to
-`GEOMETRIC_TOLERANCE_MODIFIER`. Swapping the two types must be visible
-in the import report. Include a plain word as a control.
 
 ## Main entry points
 
