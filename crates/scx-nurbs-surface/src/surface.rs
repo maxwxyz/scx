@@ -726,9 +726,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// `t` on `side` taken into the domain of `axis` by whole periods where the surface
     /// repeats along it: a parameter inside the domain is kept, and one on an end
     /// approached from outside is read at the other end from inside, so the piece the side
-    /// picks is the one the period continues with. The same holds at the cut of each
-    /// copy, where [`Self::knot_lines`] writes it. A point inside a copy that rounds
-    /// onto one of its ends stays on the inside. Elsewhere `(t, side)` as given.
+    /// picks is the one the period continues with. Elsewhere `(t, side)` as given.
     #[inline]
     #[must_use]
     pub fn home(&self, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
@@ -752,28 +750,6 @@ impl<const D: usize> NurbsSurface<D> {
             _ if t == a || t == b || !t.is_finite() => return (t, side),
             _ => {}
         }
-        // Decide the copy before moving the point. At -3 * 0.3 a positive remainder
-        // gives the first span even when the point is read from below (#2217).
-        if let Some((m, at_cut)) = self.copy_at(axis, t, side) {
-            if at_cut {
-                return match side {
-                    Approach::Below => (b, side),
-                    Approach::Above => (a, side),
-                };
-            }
-            // A neighbour of the cut belongs to its own copy even if it moves onto an end.
-            let x = self.param_domain(axis).turned_to(t, m);
-            if x.is_finite() {
-                return if x <= a {
-                    (a, Approach::Above)
-                } else if x >= b {
-                    (b, Approach::Below)
-                } else {
-                    (x, side)
-                };
-            }
-        }
-        // Too far out to tell the copies or form the shift.
         let x = a + (t - a).rem_euclid(p);
         // A remainder that rounds to the period lands on the end the side reads from.
         let x = match side {
@@ -794,12 +770,10 @@ impl<const D: usize> NurbsSurface<D> {
     /// more than the parameter is off by, so the range so widened has some width wherever one of
     /// its parameters comes out in the domain.
     ///
-    /// At a cut the product of the turns and the period rounds, then its sum with the base.
-    /// Where the copies cannot be told, `home` rounds `t - a`, the period added to a negative
-    /// remainder, and `a` added again. Each rounds by half an ulp at most, as does the length
-    /// of the domain giving the period. The halves are counted whole, which covers this sum's
-    /// own rounding. A move rounded once from its exact place ([`ParamDomain::turned_to`]) is
-    /// off by less.
+    /// `home` rounds `t - a`, the period added to a remainder below nought, and `a` added again,
+    /// each by half an ulp at most; the period itself is the domain's length rounded so. The
+    /// halves are counted whole, which covers this sum's own rounding. A move rounded once from its
+    /// exact place ([`ParamDomain::turned_to`]) is off by less.
     #[must_use]
     pub fn home_off(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<f64> {
         let p = self.period(axis)?;
@@ -888,23 +862,6 @@ impl<const D: usize> NurbsSurface<D> {
         (turns.abs() <= FURTHEST_COPY).then_some(turns)
     }
 
-    /// The copy holding `t` from `side`, and whether it is on a cut. The quotient may be one
-    /// copy off at a line that rounds. The lines as written decide for both spans and points.
-    fn copy_at(&self, axis: ParamAxis, t: f64, side: Approach) -> Option<(f64, bool)> {
-        let p = self.period(axis)?;
-        let (a, b) = self.knot_vector(axis).ends();
-        let m = self.turns_to(axis, t)?;
-        let (start, end) = (line_on([a, b], p, b, m - 1.0), line_on([a, b], p, b, m));
-        let turns = if t < start || (t == start && side == Approach::Below) {
-            m - 1.0
-        } else if t > end || (t == end && side == Approach::Above) {
-            m + 1.0
-        } else {
-            m
-        };
-        Some((turns, t == start || t == end))
-    }
-
     /// The knot span that holds `t` along `axis`, from `side` at a knot line, on the copy of the
     /// surface `t` is on: the piece the surface is at `t`, wherever `t` lies along a direction it
     /// repeats in. The lines are where [`NurbsSurface::knot_lines`] writes them, so a parameter
@@ -943,7 +900,14 @@ impl<const D: usize> NurbsSurface<D> {
         let Some(p) = self.period(axis).filter(|_| !inside) else {
             return kv.span(t, side).ok().map(own);
         };
-        let (m, _) = self.copy_at(axis, t, side)?;
+        // The quotient may be one copy off at a line that rounds: the lines as written decide.
+        let mut m = self.turns_to(axis, t)?;
+        let (start, end) = (line_on([a, b], p, b, m - 1.0), line_on([a, b], p, b, m));
+        if t < start || (t == start && side == Approach::Below) {
+            m -= 1.0;
+        } else if t > end || (t == end && side == Approach::Above) {
+            m += 1.0;
+        }
         if m == 0.0 {
             return kv.span(t, side).ok().map(own);
         }

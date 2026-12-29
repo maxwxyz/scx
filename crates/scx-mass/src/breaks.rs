@@ -74,6 +74,44 @@ pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
         .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Cells))
 }
 
+/// Read a quadrature sample on the span picked by the cell's written lines (#2217).
+/// A point query wraps by the remainder, which may round across a cut. Here the
+/// integral has already been split, and changing spans can reverse its normal.
+pub(crate) fn in_span(s: &Surface, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
+    let Surface::Nurbs(net) = s else {
+        return (t, side);
+    };
+    let (a, b) = net.knot_vector(axis).ends();
+    if net.period(axis).is_none() || (a <= t && t <= b) {
+        return (t, side);
+    }
+    if let Some(on) = net.row_span(axis, t, side)
+        && let Some([start, end]) = net.row_lines(axis, on)
+        && let Some(&[lo, hi]) = net.knots(axis).get(on.span..=on.span + 1)
+    {
+        // Moving a written line back by whole periods need not recover its knot.
+        // A sample between lines that rounds onto a knot stays inside its span.
+        if t == start {
+            return (lo, Approach::Above);
+        }
+        if t == end {
+            return (hi, Approach::Below);
+        }
+        let x = net.param_domain(axis).turned_to(t, on.turns);
+        if x.is_finite() {
+            return if x <= lo {
+                (lo, Approach::Above)
+            } else if x >= hi {
+                (hi, Approach::Below)
+            } else {
+                (x, side)
+            };
+        }
+    }
+    // Keep the surface's own reading where the copy or its shift cannot be told.
+    (t, side)
+}
+
 /// Which of a net's knot lines [`net_lines`] gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lines {
@@ -1306,18 +1344,67 @@ mod tests {
                 }
             }
             let net = s.net().unwrap();
+            let home = |u, side| {
+                let (x, at) = in_span(&s, ParamAxis::U, u, side);
+                net.home(ParamAxis::U, x, at)
+            };
             let du = |u, side| {
-                let jet = net.jet::<1>([u, 0.5], [side, Above]).unwrap();
+                let (x, at) = in_span(&s, ParamAxis::U, u, side);
+                let jet = net.jet::<1>([x, 0.5], [at, Above]).unwrap();
                 jet.get(1, 0).unwrap()[0]
             };
-            assert_eq!(net.home(ParamAxis::U, cut, Below), (b, Below));
-            assert_eq!(net.home(ParamAxis::U, cut, Above), (a, Above));
+            assert_eq!(home(cut, Below), (b, Below));
+            assert_eq!(home(cut, Above), (a, Above));
             assert!(du(cut, Below) < 0.0 && du(cut, Above) > 0.0);
             for side in [Below, Above] {
                 assert!(du(lo, side) < 0.0 && du(hi, side) > 0.0, "{cut} {side}");
                 if cut == 0.0 {
-                    assert_eq!(net.home(ParamAxis::U, lo, side), (b, Below));
-                    assert_eq!(net.home(ParamAxis::U, hi, side), (a, Above));
+                    assert_eq!(home(lo, side), (b, Below));
+                    assert_eq!(home(hi, side), (a, Above));
+                }
+            }
+            if cut == 1.0 {
+                // A point query still takes the rounded remainder (#2404).
+                assert_eq!(net.home(ParamAxis::U, lo, Above), (a, Above));
+                assert_eq!(home(lo, Above), (lo - cut, Above));
+            }
+        }
+    }
+
+    /// At a translated inner knot, moving home can round past the knot in either
+    /// direction. In the last case both neighbours round onto the knot (#2217).
+    #[test]
+    fn a_cell_reads_the_requested_side_of_a_translated_inner_knot() {
+        use Approach::{Above, Below};
+        let u = ParamAxis::U;
+        for (a, inner, b, turns) in [
+            (-1.0, -0.2, 0.1, 7.0),
+            (-0.1, 0.2, 1.0, -7.0),
+            (1.0, 1.5, 2.0, -1.0),
+        ] {
+            let s = closed(a, &[inner], b);
+            let net = s.net().unwrap();
+            let swapped = Surface::Nurbs(std::sync::Arc::new(net.swapped()));
+            let line = inner + turns * (b - a);
+            let (lo, hi) = (line.next_down(), line.next_up());
+            assert_eq!(cell_lines(&s, Dir::U, line, line), [line]);
+            assert_eq!(cell_lines(&swapped, Dir::V, line, line), [line]);
+            assert_eq!(surface_breaks(&s, Dir::U, lo, hi), [line]);
+            for side in [Below, Above] {
+                assert_eq!(in_span(&s, u, line, side), (inner, side));
+                for (t, from) in [(lo, Below), (line, side), (hi, Above)] {
+                    let span = if from == Below { 1 } else { 2 };
+                    assert_eq!(net.row_span(u, t, side).unwrap().span, span);
+                    let (x, at) = in_span(&s, u, t, side);
+                    assert_eq!(in_span(&swapped, ParamAxis::V, t, side), (x, at));
+                    assert_eq!(net.home(u, x, at), (x, at));
+                    assert_eq!(net.knot_vector(u).span(x, at).unwrap(), span);
+                    let jet = net.jet::<1>([x, 0.5], [at, Above]).unwrap();
+                    let dx = jet.get(1, 0).unwrap()[0];
+                    assert!(
+                        if from == Below { dx > 0.0 } else { dx < 0.0 },
+                        "{t} {side}"
+                    );
                 }
             }
         }
