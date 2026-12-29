@@ -2678,7 +2678,7 @@ pub(crate) fn rims_meet(
         };
         cx.stop.check()?;
         budget.charge(1)?;
-        let Ok(mut r) = section(
+        let mut r = match section(
             body,
             i,
             a,
@@ -2689,9 +2689,16 @@ pub(crate) fn rims_meet(
             &mut flats,
             budget,
             cx,
-        )?
-        else {
-            return Ok(false);
+        ) {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => return Ok(false),
+            // Reading either face can spend the last unit. The precheck reports
+            // that halt just as it does when walking the walls below.
+            Err(InsertError::Plan(PlanError::Exhausted(x))) => {
+                return Err(InsertError::Exhausted(x));
+            }
+            Err(InsertError::Plan(PlanError::Stopped)) => return Err(InsertError::Stopped),
+            Err(e) => return Err(e),
         };
         // the plan names the flat itself, and a whole circle has no join to run on across
         let named = r.faces.map(|f| i == off && f == face);
@@ -14418,12 +14425,16 @@ mod tests {
             let mut free = Budget::unlimited();
             assert_eq!(meet(&mut free, &stop), Ok(meets));
             let paid = free.used();
+            assert!(paid > 0);
             assert_eq!(meet(&mut Budget::new(paid), &stop), Ok(meets));
-            for grant in [0, paid - 1] {
+            // When the third round reaches another, the last charge is inside
+            // the section read. On a clear run it is in the walk down the walls.
+            for grant in 0..paid {
                 let short = meet(&mut Budget::new(grant), &stop);
-                assert!(
-                    matches!(short, Err(InsertError::Exhausted(_))),
-                    "{grant} of {paid}: {short:?}"
+                assert_eq!(
+                    short,
+                    Err(InsertError::Exhausted(Exhausted { limit: grant })),
+                    "{grant} of {paid}, third at {third:?}, seam {hole:?}, notched {notched}, {more} extra holes"
                 );
             }
             let set = Stop::new();
