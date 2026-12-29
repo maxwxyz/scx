@@ -58,7 +58,7 @@ pub(crate) fn gone(body: &Brep, plan: &Plan, all: &[Vec<BlendFace>]) -> Vec<Pole
     for got in all {
         let mut faces: Vec<FaceId> = got
             .iter()
-            .flat_map(|f| f.rails())
+            .flat_map(BlendFace::rails)
             .filter(|r| !r.is_pole())
             .map(crate::geom::FaceRail::face)
             .collect();
@@ -84,10 +84,10 @@ fn gone_on(body: &Brep, got: &[BlendFace], face: FaceId) -> Option<PolesGone> {
             own.push(u.edge);
         } else if e.fins().all(|x| x.face == face) {
             own.push(u.edge);
-        } else if let Some(link) = got.iter().find(|g| g.edges().single() == Some(u.edge)) {
-            rims.push((u, link));
         } else {
-            return None;
+            // an edge of no link of the chain: something else is on the face
+            let link = got.iter().find(|g| g.edges().single() == Some(u.edge))?;
+            rims.push((u, link));
         }
     }
     if !poles || rims.is_empty() {
@@ -102,7 +102,7 @@ fn gone_on(body: &Brep, got: &[BlendFace], face: FaceId) -> Option<PolesGone> {
     let mut vertices: Vec<VertexId> = own
         .iter()
         .filter_map(|&e| body.edge(e))
-        .flat_map(|e| e.ends())
+        .flat_map(scx_brep::Edge::ends)
         .collect();
     vertices.sort_unstable();
     vertices.dedup();
