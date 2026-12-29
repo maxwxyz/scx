@@ -54,7 +54,7 @@ use super::ids::{self, Target, There};
 use super::topology::Named;
 use super::{Part, WriteError, pmi, r, refs, s};
 use crate::nets::{Anchor, Net, Nets, PartRecord, PmiEntity, UseRecord};
-use crate::pmi::{Item, On, Record, Tolerance};
+use crate::pmi::{Filtration, Item, On, Record, Tolerance};
 use crate::unused::editions::Editions as Known;
 use crate::unused::refs as named_in;
 
@@ -174,6 +174,20 @@ impl KeptNets {
 
     fn item(&self, id: u64) -> Option<NewItem> {
         self.settled(id).ok()
+    }
+
+    /// A specification on a tolerance frame, resolved through the caller's mapping.
+    /// A filter of a feature or property is independent of the tolerance.
+    fn filter_frame(&self, e: &Instance, here: &Here) -> Option<(Frame, u64)> {
+        let params = e.record("GPS_FILTRATION_SPECIFICATION")?;
+        let source = params.first()?.as_ref_id()?;
+        let Anchor::Pmi { entity, .. } = self.anchor(source)? else {
+            return None;
+        };
+        let NewItem::Record { part, record } = here.item(self.item(source)?)? else {
+            return None;
+        };
+        Some(((part, record, entity), source))
     }
 
     /// Each record of a net that anchors name, with these.
@@ -494,6 +508,8 @@ pub(super) fn share<'a>(
     (structure, files)
 }
 
+type Frame = (usize, Record, PmiEntity);
+
 /// The first and the last edition that has something.
 type Editions = (Ap242Edition, Ap242Edition);
 
@@ -503,6 +519,8 @@ pub(super) struct Held<'a> {
     sets: Vec<Set<'a>>,
     /// In the order they were handed in.
     pub left: Vec<(NetPlace, NetCause)>,
+    /// Frames handed in with no filter but with a net for one.
+    pub removed_filters: BTreeSet<Frame>,
     here: Here,
     /// The edges and vertices that are anchors, by part and body.
     named: BTreeMap<(usize, usize), Named>,
@@ -548,12 +566,23 @@ impl<'a> Held<'a> {
             frames: BTreeMap::new(),
             here: &given.here,
         };
+        let mut filters = BTreeMap::new();
+        for (&part, held) in records {
+            for (record, entity, filtration) in held.records.filtrations() {
+                filters.insert((part, record, entity), filtration);
+            }
+        }
         for (at, kept, nets) in &given.sets {
-            let looked = look(kept, nets, &names, &mut there);
+            let removed = &mut out.removed_filters;
+            let looked = look(kept, nets, &names, &mut there, &filters, removed);
             let mut whole = Vec::new();
             for net in nets {
                 match editions_of(kept, *net, &looked) {
                     Ok(editions) => whole.push((*net, editions)),
+                    // A typed replacement supersedes the specification itself. Any
+                    // other net relying on the obsolete record is a real loss.
+                    Err(NetCause::ReplacedFilter { specification })
+                        if kept.root_of(*net) == Some(specification) => {}
                     Err(cause) => {
                         let at = NetPlace {
                             kept: *at,
@@ -644,6 +673,19 @@ impl<'a> Held<'a> {
         }
         self.left.sort_by_key(|(at, _)| *at);
         self
+    }
+
+    /// Frames whose original specification survived both the anchor and edition checks.
+    pub fn filters(&self) -> BTreeSet<Frame> {
+        let mut frames = BTreeSet::new();
+        for set in &self.sets {
+            for (_, e) in &set.records {
+                if let Some((frame, _)) = set.kept.filter_frame(e, &self.here) {
+                    frames.insert(frame);
+                }
+            }
+        }
+        frames
     }
 
     /// Adds to `named` the edges and vertices of body `body` of part `part` that are anchors, so
@@ -908,7 +950,10 @@ fn look(
     nets: &[usize],
     names: &Known,
     there: &mut Anchors<'_, '_>,
+    filters: &BTreeMap<Frame, &Filtration>,
+    removed: &mut BTreeSet<Frame>,
 ) -> Vec<Looked> {
+    let here = there.here;
     let of = |net: &usize| kept.records_of(*net);
     let mut ids: Vec<u64> = nets.iter().flat_map(of).copied().collect();
     ids.sort_unstable();
@@ -927,6 +972,15 @@ fn look(
             Some(_) => Some(NetCause::NoForm { record: id }),
             None => Some(NetCause::Missing { record: id }),
         };
+        if let Some((frame, source)) = record.and_then(|e| kept.filter_frame(e, here))
+            && let Some(filtration) = filters.get(&frame)
+            && !matches!(filtration, Filtration::FromFile(id) if *id == source)
+        {
+            if matches!(filtration, Filtration::None) {
+                removed.insert(frame);
+            }
+            cause = Some(NetCause::ReplacedFilter { specification: id });
+        }
         for to in record.into_iter().flat_map(refs_of) {
             let place = ids.binary_search(&to).ok();
             match place.and_then(|p| named_by.get_mut(p)) {
