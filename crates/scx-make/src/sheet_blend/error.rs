@@ -107,9 +107,15 @@ pub enum SheetBlendUnsupported {
     /// Trimming or splitting a sheet that is not a plane: the sheet round's cut is not yet
     /// carried by the uv route of `scx_boolean::imprint_curves` (`PF105`).
     CurvedImprint,
-    /// Section `section`'s ends are one point within the resolution: matching a closed
-    /// section's winding and seam to the one before is not a turn, and is not built.
+    /// Section `section`'s ends are one point within the resolution where an open one is asked: a
+    /// closed section has no end to pair with an open one's, and blends to a closed one alone.
     ClosedSection {
+        /// The section.
+        section: usize,
+    },
+    /// Section `section` is one closed edge that turns a corner at its vertex: a blend round it
+    /// in one face would round the corner off, and one that breaks there is not built.
+    ClosedCorner {
         /// The section.
         section: usize,
     },
@@ -212,6 +218,7 @@ impl SheetBlendError {
                 SheetBlendUnsupported::SpindleTorus => "sheet_blend_spindle_torus",
                 SheetBlendUnsupported::CurvedImprint => "sheet_blend_curved_imprint",
                 SheetBlendUnsupported::ClosedSection { .. } => "sheet_blend_closed_section",
+                SheetBlendUnsupported::ClosedCorner { .. } => "sheet_blend_closed_corner",
             },
             Self::Blend(e) => e.name(),
             Self::Net(e) => e.name(),
@@ -271,14 +278,26 @@ impl fmt::Display for SheetBlendRefusal {
 
 impl fmt::Display for SheetBlendUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Self::ClosedSection { section } = self {
-            return write!(
-                f,
-                "section {section} is closed: its winding is not matched yet"
-            );
+        match self {
+            Self::ClosedSection { section } => {
+                return write!(
+                    f,
+                    "section {section} is closed where an open one is asked: a closed section \
+                     blends to a closed one alone"
+                );
+            }
+            Self::ClosedCorner { section } => {
+                return write!(
+                    f,
+                    "section {section} is closed and turns a corner where it ends: no one face \
+                     blends round it"
+                );
+            }
+            _ => {}
         }
         f.write_str(match self {
             Self::ClosedSection { .. } => "a closed section",
+            Self::ClosedCorner { .. } => "a closed section with a corner",
             Self::NurbsSheet => {
                 "a round on a NURBS sheet needs the NURBS surface-surface intersection (SM9)"
             }
