@@ -13,6 +13,10 @@
 //! does not write refuses it in either case, as a part's does. How much work one read does is the
 //! reader's own limit ([`MAX_LINKS`](crate::composite::MAX_LINKS)), which is not looked at here.
 
+mod no_splice;
+
+pub use no_splice::{NoSpliceArea, PlyShapeId};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -63,6 +67,8 @@ pub struct Composite<'a> {
     pub plies: Vec<Ply<'a>>,
     /// The tables.
     pub tables: Vec<Table<'a>>,
+    /// No-splice areas keyed to their ply shapes independently of table and ply order.
+    pub no_splice_areas: Vec<NoSpliceArea<'a>>,
 }
 
 /// A stock material.
@@ -148,6 +154,8 @@ pub struct Angle<'a> {
 /// One shape of a ply, in the part's coordinates.
 #[derive(Clone, Debug)]
 pub struct PlyShape<'a> {
+    /// A caller's stable key for this shape, required only when an area targets it.
+    pub key: Option<PlyShapeId>,
     /// What it shows. [`ShapeKind::Other`], [`ShapeKind::BaseSurface`] and
     /// [`ShapeKind::ResultingSurface`] are no ply's.
     pub kind: ShapeKind,
@@ -200,6 +208,7 @@ impl Composite<'_> {
             && self.rosettes.is_empty()
             && self.plies.is_empty()
             && self.tables.is_empty()
+            && self.no_splice_areas.is_empty()
     }
 
     /// Each entry of `table`, layer by layer.
@@ -233,6 +242,8 @@ pub enum Record {
     Material(usize),
     /// A rosette.
     Rosette(usize),
+    /// A no-splice area.
+    NoSpliceArea(usize),
 }
 
 /// Which records of a [`Composite`] are written, decided for every one before the first is. A
@@ -240,6 +251,8 @@ pub enum Record {
 pub(super) struct Held {
     /// Which tables are written.
     tables: Vec<bool>,
+    /// For each no-splice area, the part it will be written with, if any.
+    areas: Vec<Option<usize>>,
     /// What is not, and why, in the order found, each with the part it is of.
     left: Vec<(Option<usize>, Record, CompositeCause)>,
 }
@@ -251,6 +264,7 @@ impl Held {
     pub fn check(c: &Composite<'_>, parts: usize) -> Self {
         let mut held = Self {
             tables: vec![false; c.tables.len()],
+            areas: Vec::new(),
             left: Vec::new(),
         };
         let mut sift = Sift::new(c, parts);
@@ -318,6 +332,11 @@ impl Held {
         for (table, _) in self.tables.iter().enumerate().filter(|(_, k)| **k) {
             needs.add(Element::Table { table }, FIRST);
         }
+        for (area, part) in self.areas.iter().enumerate() {
+            if part.is_some() {
+                needs.add(Element::NoSpliceArea { area }, FIRST);
+            }
+        }
     }
 
     /// Leaves out every table where the edition `choice` names does not hold them; whether it did.
@@ -331,6 +350,12 @@ impl Held {
                 // The part is filled in by `omitted`, which has the tables.
                 let cause = CompositeCause::Edition { first: FIRST };
                 self.left.push((None, Record::Table(table), cause));
+            }
+        }
+        for (i, part) in self.areas.iter_mut().enumerate() {
+            if let Some(part) = part.take() {
+                let cause = CompositeCause::Edition { first: FIRST };
+                self.left.push((Some(part), Record::NoSpliceArea(i), cause));
             }
         }
         true
@@ -435,6 +460,12 @@ impl Held {
             rosettes: pick(&c.rosettes, &rosettes),
             plies: pick(&c.plies, &plies),
             tables: tables().map(|(_, t)| t.clone()).collect(),
+            no_splice_areas: c
+                .no_splice_areas
+                .iter()
+                .zip(&self.areas)
+                .filter_map(|(a, part)| part.map(|_| a.clone()))
+                .collect(),
         };
         for p in &mut out.plies {
             p.material = p.material.and_then(|m| new_material.get(&m).copied());
@@ -998,6 +1029,8 @@ struct Writing<'a, 'w> {
     category: BTreeMap<String, usize>,
     /// The faces written of each body of a shape, by the ply and the shape's place in it.
     faces: BTreeMap<(usize, usize), Vec<Faces>>,
+    /// The ply and actual representation emitted for each keyed shape.
+    targets: BTreeMap<PlyShapeId, (usize, u64)>,
 }
 
 type Exchanged<T> = Result<T, P21Error>;
@@ -1027,6 +1060,7 @@ pub(super) fn write(
         categories: Vec::new(),
         category: BTreeMap::new(),
         faces: BTreeMap::new(),
+        targets: BTreeMap::new(),
     };
     let mut materials = Vec::with_capacity(c.materials.len());
     for m in &c.materials {
@@ -1047,6 +1081,7 @@ pub(super) fn write(
         let part = owner.get(&i).copied();
         plies.push(x.ply(i, p, part, &materials, &rosettes, out, cx)?);
     }
+    x.no_splice_areas(&owner)?;
     for (p, &d) in c.plies.iter().zip(&plies) {
         let mut before = d;
         for next in p.pieces.iter().filter_map(|&q| plies.get(q)) {
@@ -1460,6 +1495,9 @@ impl Writing<'_, '_> {
                 _ => return Err(CompositeCause::Shape { ply: i }.into()),
             };
             self.aspect(pds, &aspect(shape).unwrap_or_default(), rep)?;
+            if let Some(key) = shape.key {
+                self.targets.insert(key, (i, rep));
+            }
             match shape.kind {
                 ShapeKind::Laid | ShapeKind::OnSurface | ShapeKind::OnView => {
                     defining = defining.or(Some(rep));
