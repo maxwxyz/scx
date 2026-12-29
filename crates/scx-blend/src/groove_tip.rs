@@ -623,6 +623,10 @@ fn on_one_surface(
     if body.faces().count() != 3 {
         return Ok(None);
     }
+    // on nets the same law from the blend's own chamfers, where the bevels run round (issue 1087)
+    if host.is_some_and(host::poled) {
+        return host::option_f(body, asks, &g, opts, cx);
+    }
     let Some(Surface::Sphere(sphere)) = analytic(body, g.ball) else {
         return Ok(None);
     };
