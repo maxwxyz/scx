@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Two cylinders crossed at right angles with offset axes, the section one closed curve that
-//! swings round a cylinder's wall by more than half a turn and back. Its angles
-//! there span more than half a turn about any one line, so its pcurve on that wall was refused
-//! (`no_exact_pcurve`); fitted on one copy of the angle throughout, the Booleans build.
+//! swings round a cylinder's wall by more than half a turn and back. A swing under a
+//! whole turn is eligible for an exact pcurve there, on one copy of the angle throughout, and has it
+//! where that is proved, as on the walls here (rows `PF10324` and `PF11013`).
 //!
 //! **Truth.** `a`, radius `ra`, runs along `z`; `b`, radius `rb`, along `x`, its axis at
 //! `y = d`. The slice at `y` that they share is a rectangle of sides `2 sqrt(ra^2 - y^2)` and
@@ -97,46 +97,45 @@ fn a_section_that_swings_round_a_wall_and_back_builds() {
         0.397_632_397_863_726,
     );
     let half = 0.5 * L;
-    let a = can([0.0, 0.0, -half], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], ra);
     let b = can([-half, d, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], rb);
     let (va, vb, i) = (PI * ra * ra * L, PI * rb * rb * L, common(ra, rb, d));
-    for (what, x, y, op, want) in [
-        ("a + b", &a, &b, Union, va + vb - i),
-        ("b + a", &b, &a, Union, va + vb - i),
-        ("a & b", &a, &b, Intersect, i),
-        ("b & a", &b, &a, Intersect, i),
-        ("a - b", &a, &b, Subtract, va - i),
-        ("b - a", &b, &a, Subtract, vb - i),
-    ] {
-        let body = run(x, y, op, what);
-        let got = volume(&body);
-        assert!(
-            (got - want).abs() <= 1e-6 * want,
-            "{what}: {got} against {want}"
-        );
-        // A fitted pcurve is never exact: its use says by how much.
-        let fitted = body
-            .faces()
-            .flat_map(Face::loops)
-            .flat_map(Loop::uses)
-            .filter(|u| {
+    // On `a` the section runs from 65 degrees below x round to 65 below -x. Its seam at x leaves a
+    // piece that goes 0.68 of a turn and back, 60 degrees below x one of 0.85.
+    for seam in [[1.0, 0.0, 0.0], [1.0, -1.732_050_807_568_877_2, 0.0]] {
+        let a = can([0.0, 0.0, -half], [0.0, 0.0, 1.0], seam, ra);
+        for (what, x, y, op, want) in [
+            ("a + b", &a, &b, Union, va + vb - i),
+            ("b + a", &b, &a, Union, va + vb - i),
+            ("a & b", &a, &b, Intersect, i),
+            ("b & a", &b, &a, Intersect, i),
+            ("a - b", &a, &b, Subtract, va - i),
+            ("b - a", &b, &a, Subtract, vb - i),
+        ] {
+            let body = run(x, y, op, what);
+            let got = volume(&body);
+            assert!(
+                (got - want).abs() <= 1e-6 * want,
+                "{what}: {got} against {want}"
+            );
+            let mut uses = body.faces().flat_map(Face::loops).flat_map(Loop::uses);
+            let fitted = uses.any(|u| {
+                let geom = &u.record().geom;
                 matches!(
-                    &u.record().geom,
+                    geom,
                     UseGeom::Pcurve {
                         curve: Curve2::Nurbs(_),
                         ..
                     }
                 )
-            })
-            .inspect(|u| assert!(u.record().bound.is_some(), "{what}: {:?}", u.record().edge))
-            .count();
-        assert!(fitted > 0, "{what}: no fitted pcurve");
+            });
+            assert!(!fitted, "{what}: a fitted pcurve");
+        }
+        let doc = Document::default();
+        scx_check::contract(
+            &run(&a, &b, Union, "a + b"),
+            &mut PlainCx::new().cx(&doc),
+            Contacts::Refused,
+        )
+        .unwrap_or_else(|e| panic!("contract {e:?}"));
     }
-    let doc = Document::default();
-    scx_check::contract(
-        &run(&a, &b, Union, "a + b"),
-        &mut PlainCx::new().cx(&doc),
-        Contacts::Refused,
-    )
-    .unwrap_or_else(|e| panic!("contract {e:?}"));
 }

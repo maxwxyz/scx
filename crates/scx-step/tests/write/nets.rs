@@ -3,13 +3,19 @@
 //! anchors are now, read again. The truths are the records each test puts into the file of a box and the
 //! places of the box's faces.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::nets::{self, Anchor, FileId, Limits, Net, Nets, PartRecord, PmiEntity};
+use scx_step::pmi::{Loss, Partial};
 use scx_step::write::{
     Element, FileNames, KeptNets, NetCause, NetPlace, NewItem, Omitted, plan, plan_files,
     write_files,
 };
+
+#[path = "filters.rs"]
+mod filters;
 
 const SIZE: V = [40.0, 24.0, 10.0];
 
@@ -237,7 +243,7 @@ fn left(w: &Written) -> Vec<(NetPlace, NetCause)> {
 fn sealed(text: &str) -> String {
     use std::hash::Hasher;
     let body = text.split_once('\n').unwrap().1;
-    let mut to = scx_num::hash::FixedHasher::default();
+    let mut to = scx_base::hash::FixedHasher::default();
     body.lines().for_each(|line| to.write(line.as_bytes()));
     format!("SCX-STEP-NETS 1 {:016X}\n{body}", to.finish())
 }
@@ -291,6 +297,102 @@ fn a_net_reads_back_as_it_was() {
     let same = plain.instances().zip(now.ex.instances());
     assert_eq!(same.filter(|(a, b)| a == b).count(), plain.len());
     assert_eq!(now.ex.len(), plain.len() + 4);
+}
+
+// An AP242 record the import does not use. The number in the string is not a link to the seat.
+const INDEPENDENT: &str = "#900001=REQUIREMENT_ASSIGNMENT('independent','#900012','','');";
+
+/// scx#935, scx#561: after an edit the caller supplies the successors of the old face.
+/// Only the requirement on that face needs a unique successor.
+#[test]
+fn unused_nets_follow_the_callers_face_mapping_after_an_edit() {
+    let was = boxed(&format!(
+        "{INDEPENDENT}{}",
+        requirement(90001, "@ADVANCED_FACE")
+    ));
+    assert_eq!(was.net(0).records(), [900_001]);
+    assert!(was.net(0).anchors().is_empty());
+    assert_eq!(was.net(1).records(), [900_010, 900_011, 900_012, 900_013]);
+    let old = all_of(&was.ex, "ADVANCED_FACE")[0];
+
+    // Make the box taller and put the seat on a different face by hand for comparison.
+    // Only the original file's saved nets go to the writer.
+    let mut size = SIZE;
+    size[2] += 5.0;
+    let text = written(&block([0.0; 3], size), "Box").into_parts().0.text;
+    let edited = Was::new(beside(&text, &requirement(90001, "@ADVANCED_FACE.4")));
+    let faces = all_of(&edited.ex, "ADVANCED_FACE");
+    assert_ne!(was.told(old), edited.told(faces[4]));
+    let successors = [4, 5].map(|i| edited.now(Anchor::Face(faces[i])).unwrap());
+    let with = |items: &[NewItem]| {
+        keeping(KeptNets::new(Arc::clone(&was.nets), |anchor| {
+            if anchor == Anchor::Face(old) {
+                items.to_vec()
+            } else {
+                was.now(anchor).into_iter().collect()
+            }
+        }))
+    };
+
+    // Compare the references by the corners of the face they reach, not by entity numbers.
+    let (w, now) = edited.with(&with(&successors[..1]).refusing_unwritable());
+    assert!(w.omitted.is_empty());
+    assert_eq!((w.nets.nets.len(), w.nets.records), (2, 5));
+    assert_eq!(
+        now.forms(),
+        [was.form(was.net(0)), edited.form(edited.net(0))]
+    );
+    whole(&now.ex);
+
+    for (items, cause) in [
+        (&successors[..0], NetCause::NoItem { anchor: old }),
+        (
+            &successors[..],
+            NetCause::Split {
+                anchor: old,
+                items: 2,
+            },
+        ),
+    ] {
+        let opts = with(items);
+        let planned = run(|cx| plan(&[edited.part()], 0, &opts, cx)).unwrap();
+        let (w, now) = edited.with(&opts);
+        assert_eq!(planned.omitted, w.omitted);
+        assert_eq!(left(&w), [(net(1), cause)]);
+        assert_eq!((w.nets.nets.len(), w.nets.records), (1, 1));
+        assert_eq!(w.nets.nets[0].at, net(0));
+        assert_eq!(now.forms(), [was.form(was.net(0))]);
+        assert_eq!(all_of(&now.ex, "REQUIREMENT_ASSIGNMENT").len(), 1);
+        for kind in [
+            "REQUIREMENT_ASSIGNED_OBJECT",
+            "SHAPE_ASPECT",
+            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+        ] {
+            assert!(all_of(&now.ex, kind).is_empty(), "{kind}");
+        }
+        whole(&now.ex);
+        let strict = opts.refusing_unwritable();
+        let err = run(|cx| write(&[edited.part()], 0, &strict, cx)).unwrap_err();
+        assert!(matches!(err, WriteError::Net { at, cause: c } if at == net(1) && c == cause));
+    }
+}
+
+/// With no nets handed back, even a strict write has nothing to omit. The import gave the warning.
+#[test]
+fn unused_nets_not_handed_to_the_writer_are_reported_on_import() {
+    let was = boxed(INDEPENDENT);
+    assert!(was.imp.read.report.warnings.iter().any(|w| matches!(
+        w,
+        ImportWarning::Unused { what, count: 1, first: 900_001 } if what == "requirements and evidence"
+    )));
+    let opts = WriteOptions::default()
+        .without_validation()
+        .refusing_unwritable();
+    let (w, now) = was.with(&opts);
+    assert!(w.omitted.is_empty());
+    assert_eq!((w.nets.nets.len(), w.nets.records), (0, 0));
+    assert!(now.nets.is_empty());
+    assert!(all_of(&now.ex, "REQUIREMENT_ASSIGNMENT").is_empty());
 }
 
 /// The table of scx#561: a person that two requirements share is written once.
@@ -942,6 +1044,89 @@ fn a_net_goes_with_its_pmi_record() {
     );
 }
 
+/// The filter of a flatness, which no record holds, is said at the tolerance and goes along with it
+/// as a net: into the next file, in the edition it needs, or into the list with the tolerance.
+#[test]
+fn the_filter_of_a_tolerance_goes_with_it() {
+    let b = block([0.0; 3], SIZE);
+    let top = on(0, Item::Face(plane(&b, 2, SIZE[2])));
+    let pmi = Pmi {
+        tolerances: vec![Tolerance::new(ToleranceKind::Flatness, 0.1, vec![top])],
+        ..Pmi::default()
+    };
+    let text = export(std::slice::from_ref(&b), pmi)
+        .unwrap()
+        .into_parts()
+        .0
+        .text;
+    let was = Was::new(beside(
+        &text,
+        "#900001=GPS_FILTRATION_SPECIFICATION(@FLATNESS_TOLERANCE,(#900002));
+#900002=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#900003));
+#900003=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),@LENGTH_UNIT);",
+    ));
+    let said = |ex: &Exchange| {
+        let read = read_pmi(ex);
+        assert_eq!(read.skipped, []);
+        assert_eq!(read.parts[0].pmi.tolerances.len(), 1);
+        let filter = Loss::Filter {
+            specification: all_of(ex, "GPS_FILTRATION_SPECIFICATION")[0],
+            filter: Some(all_of(ex, "GPS_FILTER")[0]),
+            word: "GAUSSIAN".into(),
+            lengths_mm: vec![Some(0.8)],
+        };
+        let entity = all_of(ex, "FLATNESS_TOLERANCE")[0];
+        assert_eq!(
+            read.partial,
+            [Partial {
+                entity,
+                lost: filter
+            }]
+        );
+    };
+    said(&was.ex);
+    let (w, now) = was.again();
+    assert_eq!(w.omitted, vec![]);
+    let kinds = was.net(0).records().iter().map(|id| {
+        let e = was.ex.get(*id).unwrap();
+        if e.has("LENGTH_UNIT") {
+            "a unit"
+        } else {
+            e.name()
+        }
+    });
+    let kinds: BTreeSet<&str> = kinds.collect();
+    let filter = ["GPS_FILTER", "GPS_FILTRATION_SPECIFICATION"];
+    let value = ["LENGTH_MEASURE_WITH_UNIT", "a unit"];
+    assert_eq!(kinds, filter.into_iter().chain(value).collect());
+    assert_eq!((w.nets.nets.len(), w.nets.records), (1, 4));
+    // Editions 2 and 3 have the entities, but not the word.
+    assert_eq!(was.net(0).edition(), Some(Ap242Edition::Fourth));
+    assert_eq!(w.edition, Ap242Edition::Fourth);
+    said(&now.ex);
+    assert_eq!(was.forms(), now.forms());
+    // The others have no such filter: it is listed, and the tolerance is written.
+    for edition in [
+        Ap242Edition::First,
+        Ap242Edition::Second,
+        Ap242Edition::Third,
+    ] {
+        let (w, now) = was.with(&keeping(was.kept()).in_edition(edition));
+        assert!(matches!(left(&w)[..], [(at, NetCause::Edition { .. })] if at == net(0)));
+        assert_eq!(all_of(&now.ex, "GPS_FILTRATION_SPECIFICATION"), []);
+        assert_eq!(all_of(&now.ex, "FLATNESS_TOLERANCE").len(), 1);
+    }
+    // Without its tolerance it is listed too.
+    let mut part = was.part();
+    part.pmi.tolerances[0].value_mm = -1.0;
+    let w = run(|cx| write(&[part], 0, &keeping(was.kept()), cx)).unwrap();
+    let anchor = all_of(&was.ex, "FLATNESS_TOLERANCE")[0];
+    assert!(matches!(
+        left(&w)[..],
+        [(at, NetCause::NotWritten { anchor: a, .. })] if at == net(0) && a == anchor
+    ));
+}
+
 /// The usage of a face names the representation that has the body of the face, a solid's or a
 /// sheet's.
 #[test]
@@ -1499,7 +1684,7 @@ fn a_net_on_a_mesh_goes_to_that_mesh_in_the_file_of_its_part() {
 fn a_forged_text_leads_nowhere() {
     let was = boxed(&requirement(90001, "@ADVANCED_FACE"));
     let text = was.nets.to_text().unwrap();
-    let mut rng = scx_num::hash::Rng::new(603);
+    let mut rng = scx_base::hash::Rng::new(603);
     let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
     let ids: Vec<(usize, usize)> = text
         .match_indices('#')

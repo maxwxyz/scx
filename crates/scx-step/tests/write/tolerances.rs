@@ -3,14 +3,14 @@
 //! modifier, zone, projection, unit, shift and limit written and read back equal, what
 //! contradicts itself refused both ways, centres of several faces, and the NIST files' own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::losses::{changed, changed_twice};
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
-    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection,
-    ToleranceModifier,
+    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection, Runout,
+    RunoutReference, ToleranceModifier, ZoneDirection, ZoneWithDatum,
 };
 
 /// The block of these tests with its top face.
@@ -74,7 +74,7 @@ fn refused(t: Tolerance<On>) -> PmiCause {
 }
 
 /// The `geometric_tolerance_modifier`s of edition 1's long form; those of editions 2 and 3 are the
-/// 34 of the table.
+/// 34 of RP 4.1's Table 14, those of edition 4 also [`NEW_IN_EDITION_4`].
 const IN_EDITION_1: [&str; 15] = [
     "ANY_CROSS_SECTION",
     "COMMON_ZONE",
@@ -93,6 +93,29 @@ const IN_EDITION_1: [&str; 15] = [
     "TANGENT_PLANE",
 ];
 
+/// The ten that edition 4's long form has beside the 34, each with its type and what it is drawn
+/// as.
+const NEW_IN_EDITION_4: [(&str, ToleranceModifier, &str); 10] = {
+    use ToleranceModifier as M;
+    const ANGULAR: &str = "UNSPECIFIED_ANGULAR_TOLERANCE_ZONE_OFFSET";
+    [
+        ("CONTINUOUS_FEATURES", M::ContinuousFeatures, "CF"),
+        ("DERIVED_FEATURE", M::DerivedFeature, "DERIVED_FEATURE"),
+        ("EACH_ELEMENT", M::EachElement, "EACH ELEMENT"),
+        ("INDIVIDUALLY", M::Individually, "INDIVIDUALLY"),
+        ("OFFSET_ZONE", M::OffsetZone, "OZ"),
+        ("SEPARATE_ZONES", M::SeparateZones, "SZ"),
+        ("STOCK", M::Stock, "STOCK"),
+        (ANGULAR, M::UnspecifiedAngularOffset, ANGULAR),
+        (
+            "UNSPECIFIED_LINEAR_TOLERANCE_ZONE_OFFSET",
+            M::UnspecifiedLinearOffset,
+            "OZ",
+        ),
+        ("VARIABLE_ANGLE", M::VariableAngle, "VARIABLE_ANGLE"),
+    ]
+};
+
 /// The edition of AP242 the file `ex` says it is in.
 fn edition(ex: &Exchange) -> Ap242Edition {
     match of_exchange(ex).protocol {
@@ -101,45 +124,44 @@ fn edition(ex: &Exchange) -> Ap242Edition {
     }
 }
 
-/// Each of RP 4.1 Table 14's 34 modifiers is written as its word and reads back, in the first edition of AP242 whose enumeration has it.
+/// A flatness of 0.1 mm with each of the 44 modifiers is written as its word and reads back, in the
+/// first edition of AP242 whose enumeration has it: 15 in edition 1, 19 in edition 2 and 10 in
+/// edition 4. The two of edition 4 that are of a group of elements are on two faces.
 #[test]
 fn every_tolerance_modifier_writes_and_reads_back() {
-    let all = ToleranceModifier::table().to_vec();
-    assert_eq!(all.len(), 34);
+    let (b, top) = plain();
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
     let mut words = BTreeSet::new();
-    for m in all {
-        assert!(words.insert(m.word().to_owned()), "{m:?}");
-        assert_eq!(ToleranceModifier::of(m.word()), m);
+    let mut editions = BTreeMap::new();
+    for m in ToleranceModifier::table() {
+        let word = m.word().to_owned();
+        assert_eq!(ToleranceModifier::of(&word), m);
+        let mut items = vec![top.clone()];
+        if ["EACH_ELEMENT", "INDIVIDUALLY"].contains(&word.as_str()) {
+            items.push(bottom.clone());
+        }
         let ex = back(vec![Tolerance {
-            modifiers: vec![m.clone()],
-            ..position()
+            modifiers: vec![m],
+            ..Tolerance::new(ToleranceKind::Flatness, 0.1, items)
         }]);
-        let e = named(&ex, "POSITION_TOLERANCE")[0].1;
+        let e = named(&ex, "FLATNESS_TOLERANCE")[0].1;
         let written = &e.record("GEOMETRIC_TOLERANCE_WITH_MODIFIERS").unwrap()[0];
-        assert_eq!(written.as_list().unwrap(), [Param::Enum(m.word().into())]);
-        let first = match m.word() {
+        assert_eq!(written.as_list().unwrap(), [Param::Enum(word.clone())]);
+        let first = match word.as_str() {
             w if IN_EDITION_1.contains(&w) => Ap242Edition::First,
+            w if NEW_IN_EDITION_4.iter().any(|x| x.0 == w) => Ap242Edition::Fourth,
             _ => Ap242Edition::Second,
         };
-        assert_eq!(edition(&ex), first, "{m:?}");
+        assert_eq!(edition(&ex), first, "{word}");
+        *editions.entry(first).or_insert(0) += 1;
+        assert!(words.insert(word));
     }
-    // What edition 4 added, but for the two that are of a group of elements.
-    for word in [
-        "CONTINUOUS_FEATURES",
-        "DERIVED_FEATURE",
-        "OFFSET_ZONE",
-        "SEPARATE_ZONES",
-        "STOCK",
-        "UNSPECIFIED_ANGULAR_TOLERANCE_ZONE_OFFSET",
-        "UNSPECIFIED_LINEAR_TOLERANCE_ZONE_OFFSET",
-        "VARIABLE_ANGLE",
-    ] {
-        let ex = back(vec![Tolerance {
-            modifiers: vec![ToleranceModifier::Other(word.into())],
-            ..position()
-        }]);
-        assert_eq!(edition(&ex), Ap242Edition::Fourth, "{word}");
-    }
+    let counts = [
+        (Ap242Edition::First, 15),
+        (Ap242Edition::Second, 19),
+        (Ap242Edition::Fourth, 10),
+    ];
+    assert_eq!(editions, BTreeMap::from(counts));
     // The practice's own spelling of two of them.
     for (spelt, m) in [
         ("TOTAL_RANGE_DEVIATION", ToleranceModifier::TotalRange),
@@ -150,6 +172,90 @@ fn every_tolerance_modifier_writes_and_reads_back() {
     ] {
         assert_eq!(ToleranceModifier::of(spelt), m);
     }
+}
+
+/// A file's flatness of 0.1 mm with each of the 44 words has the modifier of that word and nothing
+/// lost; the ten of edition 4 have the types and symbols listed here. A word of no edition stays
+/// as it is.
+#[test]
+fn each_modifier_of_a_flatness_in_a_file_has_its_type() {
+    let read = |word: &str| {
+        let got = changed(
+            "FLATNESS_TOLERANCE('flat','',#40,#22);",
+            &format!(
+                "(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('flat','',#40,#22)\
+                 GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.{word}.)));"
+            ),
+            "",
+        );
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{word}");
+        let t = &got.parts[0].pmi.tolerances[1];
+        assert_eq!((t.kind, t.value_mm), (ToleranceKind::Flatness, 0.1));
+        let [m] = t.modifiers.as_slice() else {
+            panic!("{word}: {:?}", t.modifiers)
+        };
+        assert_eq!(m.word(), word);
+        m.clone()
+    };
+    for (word, m, symbol) in NEW_IN_EDITION_4 {
+        assert_eq!((read(word), m.symbol()), (m.clone(), symbol));
+    }
+    for word in IN_EDITION_1 {
+        assert!(!matches!(read(word), ToleranceModifier::Other(_)), "{word}");
+    }
+    let table = ToleranceModifier::table();
+    assert_eq!(table.len(), 44);
+    for m in table {
+        assert_eq!(read(m.word()), m);
+    }
+    let unknown = ToleranceModifier::Other("SEPARATE_ZONE".into());
+    assert_eq!(read("SEPARATE_ZONE"), unknown);
+}
+
+/// A tolerance with a word of edition 4 is left out of a file asked for in edition 3, with the
+/// edition it needs in the list, and is never written without the word. The one beside it is.
+#[test]
+fn a_word_of_edition_4_takes_its_tolerance_out_of_edition_3() {
+    let (b, top) = plain();
+    let flatness = |modifiers| Tolerance {
+        modifiers,
+        ..Tolerance::new(ToleranceKind::Flatness, 0.1, vec![top.clone()])
+    };
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Body", &b)],
+        pmi: pmi_of(vec![
+            flatness(vec![ToleranceModifier::SeparateZones]),
+            flatness(vec![ToleranceModifier::CommonZone]),
+        ]),
+        ..Part::default()
+    };
+    let third = WriteOptions::default()
+        .without_validation()
+        .in_edition(Ap242Edition::Third);
+    let w = run(|cx| write(std::slice::from_ref(&part), 0, &third, cx)).unwrap();
+    assert_eq!(w.edition, Ap242Edition::Third);
+    let first = Ap242Edition::Fourth;
+    let left = Omitted::Pmi {
+        record: Record::Tolerance(0),
+        cause: PmiCause::Edition { first },
+    };
+    assert_eq!(w.omitted, [(0, left)]);
+    let ex = w.into_parts().0.exchange;
+    let read = read_pmi(&ex);
+    let [t] = read.parts[0].pmi.tolerances.as_slice() else {
+        panic!("{:?}", read.parts)
+    };
+    assert_eq!(t.modifiers, [ToleranceModifier::CommonZone]);
+    let strict = third.refusing_unwritable();
+    let refused = run(|cx| write(&[part], 0, &strict, cx));
+    assert!(matches!(
+        refused,
+        Err(WriteError::Pmi {
+            cause: PmiCause::Edition { .. },
+            ..
+        })
+    ));
 }
 
 /// Each of RP 4.1 Table 15's 22 modifiers of a datum reference, and one with a value of each kind; on a single datum and on a common datum's.
@@ -264,7 +370,7 @@ fn a_modifier_of_no_edition_is_left_out_and_listed() {
     };
     let mut t = clean.clone();
     t.modifiers.insert(0, ToleranceModifier::Other(new()));
-    t.datums[0].0[0].modifiers = vec![DatumModifier::Other(new()), valued];
+    t.datums[0].references[0].modifiers = vec![DatumModifier::Other(new()), valued];
     t.lower = vec![t.clone()];
     let (b, _) = plain();
     let part = |t: Tolerance<On>| Part {
@@ -315,6 +421,122 @@ fn a_modifier_of_no_edition_is_left_out_and_listed() {
     }
 }
 
+/// Changing only the compartment's modifiers makes a different datum system. Reusing the
+/// same one shares it. Neither the compartment nor its elements inherit the other's modifiers.
+#[test]
+fn a_common_datum_writes_its_own_modifiers_on_the_compartment() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, 0.0)))],
+    };
+    let to = |modifiers| Tolerance {
+        datums: vec![Compartment {
+            references: vec![one("A", Some(Material::Maximum)), DatumRef::new("B")],
+            modifiers,
+        }],
+        ..position()
+    };
+    let own = vec![
+        DatumModifier::LeastMaterial,
+        DatumModifier::Valued {
+            kind: DatumValue::Distance,
+            value_mm: 12.5,
+        },
+    ];
+    let pmi = Pmi {
+        datums: vec![datum("A", 0), datum("B", 1)],
+        tolerances: vec![to(own.clone()), to(vec![]), to(own)],
+        ..Pmi::default()
+    };
+    let ex = returned(&b, &pmi);
+    let names: Vec<_> = named(&ex, "DATUM_SYSTEM")
+        .iter()
+        .map(|s| s.1.params()[0].as_str())
+        .collect();
+    assert_eq!(names, [Some("(A(M)-B)(L)(DISTANCE 12.5)"), Some("A(M)-B")]);
+    let compartments = named(&ex, "DATUM_REFERENCE_COMPARTMENT");
+    let params = compartments[0].1.params();
+    let Param::Typed { name, value } = &params[4] else {
+        panic!()
+    };
+    assert_eq!(name, "COMMON_DATUM_LIST");
+    let [a, b] = value.as_list().unwrap() else {
+        panic!()
+    };
+    assert_eq!(get(&ex, rid(a)).params()[5].as_list().unwrap().len(), 1);
+    assert_eq!(get(&ex, rid(b)).params()[5], Param::Unset);
+    let [material, distance] = params[5].as_list().unwrap() else {
+        panic!()
+    };
+    let Param::Typed { value, .. } = material else {
+        panic!()
+    };
+    assert_eq!(value.as_enum(), Some("LEAST_MATERIAL_REQUIREMENT"));
+    let valued = get(&ex, rid(distance));
+    assert_eq!(valued.name(), "DATUM_REFERENCE_MODIFIER_WITH_VALUE");
+    assert_eq!(valued.params()[0].as_enum(), Some("DISTANCE"));
+    assert_eq!(compartments[1].1.params()[5], Param::Unset);
+}
+
+/// A word that no edition has is omitted only from its own level. Empty letters
+/// identify the common datum in the report, as on import.
+#[test]
+fn an_unknown_compartment_modifier_is_listed_or_refused() {
+    let (bodies, mut pmi) = every_kind();
+    pmi.tolerances[1].datums = vec![Compartment {
+        references: vec![one("A", None), one("B", Some(Material::Maximum))],
+        modifiers: vec![DatumModifier::Translation],
+    }];
+    let clean = export(&bodies, pmi.clone()).unwrap();
+    let word = "NEW_WORD".to_owned();
+    pmi.tolerances[1].datums[0]
+        .modifiers
+        .push(DatumModifier::Other(word.clone()));
+    let written = export_by(&bodies, pmi.clone(), WriteOptions::default()).unwrap();
+    assert_eq!(
+        written.omitted,
+        [(
+            0,
+            Omitted::Modifier {
+                record: Record::Tolerance(1),
+                datum: Some(String::new()),
+                word: word.clone(),
+            }
+        )]
+    );
+    assert_eq!(written.into_parts().0.text, clean.into_parts().0.text);
+    let Err(WriteError::Pmi { record, cause, .. }) = export(&bodies, pmi) else {
+        panic!("strict output must refuse the unknown modifier");
+    };
+    assert_eq!(record, Record::Tolerance(1));
+    assert_eq!(cause, PmiCause::UnknownModifier { word });
+}
+
+/// A single datum already has a place for its modifiers. Giving it a second set
+/// would lose one of them. A common datum follows the same checks as its members.
+#[test]
+fn a_compartments_modifiers_must_fit_its_base() {
+    let to = |references, modifiers| Tolerance {
+        datums: vec![Compartment {
+            references,
+            modifiers,
+        }],
+        ..position()
+    };
+    let a = DatumRef::new("A");
+    assert_eq!(
+        refused(to(vec![a.clone()], vec![DatumModifier::Basic])),
+        PmiCause::Compartment
+    );
+    let both = vec![a, DatumRef::new("B")];
+    let clash = vec![DatumModifier::MaximumMaterial, DatumModifier::LeastMaterial];
+    assert_eq!(
+        refused(to(both, clash)),
+        PmiCause::Contradiction(Contradiction::MaximumAndLeast)
+    );
+}
+
 /// Letters may hold the `-` that joins those of a common datum in a system's name: the datum
 /// `A-B` and the common datum of `A` and `B` are two systems, under two names.
 #[test]
@@ -328,7 +550,7 @@ fn a_datum_with_the_letters_of_a_common_datum_is_another_system() {
         datums: vec![compartment],
         ..position()
     };
-    let common = || Compartment(vec![DatumRef::new("A"), DatumRef::new("B")]);
+    let common = || Compartment::new(vec![DatumRef::new("A"), DatumRef::new("B")]);
     let pmi = Pmi {
         datums: vec![datum("A", 0, 0.0), datum("B", 1, 0.0), datum("A-B", 2, 0.0)],
         tolerances: vec![to(common()), to(DatumRef::new("A-B").into()), to(common())],
@@ -839,7 +1061,7 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
         };
         let id = w.faces[k + 1][0].iter().find(|x| x.0 == *face).unwrap().1;
         assert_eq!(datum.items, [FileItem::Face(id)], "{name}");
-        let [reference] = t.datums[0].0.as_slice() else {
+        let [reference] = t.datums[0].references.as_slice() else {
             panic!("{name}: {:?}", t.datums)
         };
         assert_eq!(&reference.modifiers, modifiers, "{name}");
@@ -875,7 +1097,8 @@ const TEN: [&str; 10] = [
     "unknown",
 ];
 
-/// Each zone form of RP 4.1 Table 13, and one of another name.
+/// Each zone form of RP 4.1 Table 13, and two of another name. `symmetrical to` is in no edition's
+/// list of forms: the schema has it as a kind of `DIRECTED_TOLERANCE_ZONE`.
 #[test]
 fn every_zone_form_writes_and_reads_back() {
     let table = Zone::table();
@@ -884,18 +1107,655 @@ fn every_zone_form_writes_and_reads_back() {
     let diameters = table.iter().filter(|z| z.is_diameter()).count();
     let spheres = table.iter().filter(|z| z.is_spherical_diameter()).count();
     assert_eq!((diameters, spheres), (3, 2));
-    for zone in table.into_iter().chain([Zone::Named("some other".into())]) {
+    let others = ["some other", "symmetrical to"];
+    let named_so = others.map(|name| Zone::Named(name.into()));
+    for zone in table.into_iter().chain(named_so) {
         let name = zone.name().unwrap().to_owned();
         let ex = back(vec![Tolerance { zone, ..position() }]);
         let form = named(&ex, "TOLERANCE_ZONE_FORM")[0].1;
         assert_eq!(form.params()[0].as_str(), Some(name.as_str()));
         // Edition 1's rule of the names has ten of the table; no edition's has another name.
-        let first = if TEN.contains(&name.as_str()) || name == "some other" {
+        let first = if TEN.contains(&name.as_str()) || others.contains(&name.as_str()) {
             Ap242Edition::First
         } else {
             Ap242Edition::Second
         };
         assert_eq!(edition(&ex), first, "{name}");
+    }
+}
+
+/// A system on the zone can name the same datum as the frame with a different modifier.
+fn directed(direction: ZoneDirection) -> Tolerance<On> {
+    Tolerance {
+        datums: vec![to("A", None)],
+        zone_with_datum: Some(ZoneWithDatum {
+            direction,
+            datums: vec![to("A", Some(Material::Maximum))],
+        }),
+        ..position()
+    }
+}
+
+#[test]
+fn direction_and_orientation_take_their_own_system_and_edition() {
+    use Ap242Edition::{Fourth, Second};
+    use ZoneDirection as D;
+    for (direction, first) in [
+        (D::DirectedParallel, Second),
+        (D::DirectedPerpendicular, Second),
+        (D::Including, Second),
+        (D::SymmetricalTo, Fourth),
+        (D::DirectedAngular, Fourth),
+        (D::OrientedParallel, Second),
+        (D::OrientedPerpendicular, Second),
+        (D::OrientedAngular(0.625), Second),
+    ] {
+        let ex = back(vec![directed(direction)]);
+        assert_eq!(edition(&ex), first);
+        assert_eq!(named(&ex, "DATUM_SYSTEM").len(), 2);
+        let read = read_pmi(&ex);
+        let part = &read.parts[0];
+        let datum = part.ids.datums[0];
+        assert_eq!(part.ids.tolerances[0].datums, [datum, datum]);
+    }
+}
+
+/// The zone keeps the modifier of the pair separate from the modifier of B.
+#[test]
+fn a_directed_zone_can_reference_a_common_datum() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, 0.0)))],
+    };
+    let mut t = directed(ZoneDirection::Including);
+    let common = Compartment {
+        references: vec![DatumRef::new("A"), one("B", Some(Material::Least))],
+        modifiers: vec![DatumModifier::MaximumMaterial],
+    };
+    t.zone_with_datum.as_mut().unwrap().datums = vec![common];
+    let pmi = Pmi {
+        datums: vec![datum("A", 0), datum("B", 1)],
+        ..pmi_of(vec![t])
+    };
+    let ex = returned(&b, &pmi);
+    let got = read_pmi(&ex);
+    let ids = &got.parts[0].ids;
+    let (a, b) = (ids.datums[0], ids.datums[1]);
+    assert_eq!(ids.tolerances[0].datums, [a, a, b]);
+}
+
+/// A zone's datum is a real dependency even when the frame has no datum of its own.
+#[test]
+fn a_missing_zone_datum_or_an_earlier_edition_excludes_the_whole_frame() {
+    let (b, top) = plain();
+    let mut t = directed(ZoneDirection::SymmetricalTo);
+    t.datums.clear();
+    assert_eq!(
+        refused(t.clone()),
+        PmiCause::UnknownDatum {
+            letters: "A".into()
+        }
+    );
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![top],
+        }],
+        ..pmi_of(vec![t])
+    };
+    let opts = WriteOptions::default().in_edition(Ap242Edition::Third);
+    let w = export_by(&[b], pmi, opts).unwrap();
+    let first = Ap242Edition::Fourth;
+    let left = Omitted::Pmi {
+        record: Record::Tolerance(0),
+        cause: PmiCause::Edition { first },
+    };
+    assert_eq!(w.omitted, [(0, left)]);
+    assert!(named(&w.into_parts().0.exchange, "POSITION_TOLERANCE").is_empty());
+}
+
+const PLAIN_ZONE: &str = "TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)";
+const ANGLE: &str = "#60=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.RADIAN.));
+#61=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(125.),#60);";
+
+/// The four inherited shape attributes, two zone attributes and one datum system precede
+/// the orientation in a simple instance. A complex one carries each in its own record.
+#[test]
+fn an_oriented_zone_uses_the_stated_angle_unit_and_requires_the_right_attributes() {
+    let simple = "ORIENTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,#42,.ANGULAR.,#61)";
+    let complex = "(ORIENTED_TOLERANCE_ZONE(.ANGULAR.,#61)SHAPE_ASPECT('',$,#1,.F.)\
+        TOLERANCE_ZONE((#43),#44)TOLERANCE_ZONE_WITH_DATUM(#42))";
+    for zone in [simple, complex] {
+        let got = changed(PLAIN_ZONE, zone, ANGLE);
+        assert!(got.partial.is_empty(), "{:?}", got.partial);
+        let t = &got.parts[0].pmi.tolerances[0];
+        let z = t.zone_with_datum.as_ref().unwrap();
+        assert_eq!(z.direction, ZoneDirection::OrientedAngular(0.125));
+        assert_eq!(z.datums, t.datums);
+    }
+    let wrong = ANGLE.replace("PLANE_ANGLE_MEASURE_WITH_UNIT", "LENGTH_MEASURE_WITH_UNIT");
+    let got = changed(PLAIN_ZONE, simple, &wrong);
+    assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
+    assert_eq!(got.partial.len(), 1);
+    for (old, new) in [
+        ("#61", "$"),
+        ("#61", "#6"),
+        ("#42", "#32"),
+        ("#42", "$"),
+        (".ANGULAR.", ".PARALLEL."),
+        (".ANGULAR.", ".OTHER."),
+    ] {
+        let got = changed(PLAIN_ZONE, &simple.replace(old, new), ANGLE);
+        assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
+        assert_eq!(got.partial.len(), 1);
+        let loss = Loss::Entity("ORIENTED_TOLERANCE_ZONE".into());
+        assert_eq!(got.partial[0].lost, loss);
+    }
+}
+
+#[test]
+fn runout_keeps_both_reference_features_in_order_and_an_absolute_angle() {
+    let (b, top) = plain();
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    let t = Tolerance {
+        kind: ToleranceKind::CircularRunout,
+        datums: vec![to("A", None)],
+        zone: Zone::BetweenConcentricCircles,
+        runout: vec![
+            Runout {
+                angle_rad: 0.25,
+                reference: Some(RunoutReference {
+                    name: "direction".into(),
+                    description: Some("top to bottom".into()),
+                    relating: vec![top],
+                    related: vec![bottom],
+                }),
+            },
+            Runout {
+                angle_rad: 0.0,
+                reference: None,
+            },
+        ],
+        ..position()
+    };
+    let ex = back(vec![t.clone()]);
+    assert_eq!(edition(&ex), Ap242Edition::First);
+    assert_eq!(named(&ex, "RUNOUT_ZONE_DEFINITION").len(), 2);
+    assert_eq!(named(&ex, "RUNOUT_ZONE_ORIENTATION").len(), 1);
+    let kind = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    assert_eq!(named(&ex, kind).len(), 1);
+    let mut invalid = t;
+    invalid.runout[0].angle_rad = f64::INFINITY;
+    assert_eq!(invalid.contradiction(), Some(Contradiction::ZoneAngle));
+    invalid.runout[0].angle_rad = 0.25;
+    invalid.runout[0]
+        .reference
+        .as_mut()
+        .unwrap()
+        .related
+        .clear();
+    assert_eq!(refused(invalid), PmiCause::NoItems);
+}
+
+#[test]
+fn runout_never_loses_its_reference_or_takes_a_length_as_an_angle() {
+    let relative = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    let simple = format!("{relative}(#61,#64)");
+    let complex = format!("(RUNOUT_ZONE_ORIENTATION(#61){relative}(#64))");
+    let read = |orientation: &str, related: u64| {
+        let more = format!(
+            "{ANGLE}
+#62=(RUNOUT_ZONE_DEFINITION(#63)TOLERANCE_ZONE_DEFINITION(#45,()));
+#63={orientation};
+#64=SHAPE_ASPECT_RELATIONSHIP('from',$,#20,#{related});"
+        );
+        changed("", "", &more)
+    };
+    for orientation in [&simple, &complex] {
+        let got = read(orientation, 22);
+        assert!(got.partial.is_empty(), "{:?}", got.partial);
+        let frame = &got.parts[0].pmi.tolerances[0];
+        let [r] = frame.runout.as_slice() else {
+            panic!("{orientation}");
+        };
+        assert_eq!(r.angle_rad, 0.125);
+        let reference = r.reference.as_ref().unwrap();
+        assert_eq!(reference.relating, [FileItem::Face(11)]);
+        assert_eq!(reference.related, [FileItem::Face(12)]);
+        assert_eq!(reference.description, None);
+    }
+    for got in [
+        read(&simple, 24),
+        read(&complex, 999),
+        read("RUNOUT_ZONE_ORIENTATION(#6)", 22),
+        read("RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,$)", 22),
+    ] {
+        assert!(got.parts[0].pmi.tolerances[0].runout.is_empty());
+        assert_eq!(got.partial.len(), 1);
+        assert_eq!(got.partial[0].entity, 43);
+        let loss = Loss::Entity("RUNOUT_ZONE_DEFINITION".into());
+        assert_eq!(got.partial[0].lost, loss);
+    }
+}
+
+/// A composite's components are what it has a relationship to, but not the second end of the
+/// direction a runout is measured from: that would be a part of the first.
+#[test]
+fn a_runouts_direction_adds_nothing_to_the_group_it_starts_from() {
+    let (b, top) = plain();
+    let centre = |k, v| on(0, Item::CentreOf(vec![plane(&b, k, 0.0), plane(&b, k, v)]));
+    let centres = vec![centre(0, 40.0), centre(1, 30.0)];
+    let faces = vec![top.clone(), on(0, Item::Face(plane(&b, 0, 0.0)))];
+    let with = |relating, related| Tolerance {
+        runout: vec![Runout {
+            angle_rad: 0.5,
+            reference: Some(RunoutReference {
+                name: String::new(),
+                description: None,
+                relating,
+                related,
+            }),
+        }],
+        ..position()
+    };
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    back(vec![
+        with(vec![top.clone()], centres.clone()),
+        with(centres, vec![top]),
+        with(faces, vec![bottom]),
+    ]);
+
+    // Faces 11 and 13 as a set, as a group, and as the group a tolerance is on.
+    let set = "#65=SHAPE_ASPECT('',$,#1,.T.);
+#66=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#65,#10,SET_REPRESENTATION_ITEM((#11,#13)));";
+    let group = "#65=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#20);
+#67=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#30);
+#68=FLATNESS_TOLERANCE('on the group','',#40,#65);";
+    for feature in [set, group] {
+        let more = format!(
+            "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#22);\n{feature}"
+        );
+        let got = changed("", "", &more);
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let tolerances = &got.parts[0].pmi.tolerances;
+        let reference = tolerances[0].runout[0].reference.as_ref().unwrap();
+        let first = [FileItem::Face(11), FileItem::Face(13)];
+        assert_eq!(reference.relating, first, "{feature}");
+        assert_eq!(reference.related, [FileItem::Face(12)], "{feature}");
+        if let Some(t) = tolerances.iter().find(|t| t.name == "on the group") {
+            assert_eq!(t.items, first);
+        }
+    }
+}
+
+/// Two parts, and one zone for a tolerance of each: the runout is held by the tolerance of the
+/// part its two ends are of, whichever the zone says it is of, and is a loss for the other.
+#[test]
+fn a_runouts_reference_is_of_the_tolerances_own_part() {
+    for of_zone in [1, 70] {
+        let zone = PLAIN_ZONE
+            .replace("#1,", &format!("#{of_zone},"))
+            .replace("(#43)", "(#43,#76)");
+        let more = format!(
+            "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#72,#74);
+#65=RUNOUT_ZONE_DEFINITION(#45,(),#66);
+#66=RUNOUT_ZONE_ORIENTATION(#61);
+#70=PRODUCT_DEFINITION_SHAPE('','',#9901);
+#9901=PRODUCT_DEFINITION('','',$,$);
+#71=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#78,#79),$);
+#72=SHAPE_ASPECT('',$,#70,.T.);
+#73=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#72,#71,#78);
+#74=SHAPE_ASPECT('',$,#70,.T.);
+#75=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#74,#71,#79);
+#76=FLATNESS_TOLERANCE('B','',#40,#72);
+#78=ADVANCED_FACE('',(),$,.T.);
+#79=ADVANCED_FACE('',(),$,.T.);"
+        );
+        let got = changed(PLAIN_ZONE, &zone, &more);
+        assert_eq!(got.skipped, vec![]);
+        let of = |entity: u64| {
+            let parts = got.parts.iter();
+            let mut all = parts.flat_map(|p| p.ids.tolerances.iter().zip(&p.pmi.tolerances));
+            all.find(|t| t.0.entity == entity).unwrap().1
+        };
+        // The angle without a reference is everyone's.
+        assert_eq!(of(43).runout.len(), 1, "zone of #{of_zone}");
+        assert!(of(43).runout[0].reference.is_none());
+        let [measured, plain] = &of(76).runout[..] else {
+            panic!("{:?}", of(76));
+        };
+        let reference = measured.reference.as_ref().unwrap();
+        assert_eq!(reference.relating, [FileItem::Face(78)]);
+        assert_eq!(reference.related, [FileItem::Face(79)]);
+        assert!(plain.reference.is_none());
+        let [p] = &got.partial[..] else {
+            panic!("{:?}", got.partial);
+        };
+        assert_eq!(p.entity, 43);
+        assert_eq!(p.lost, Loss::Entity("RUNOUT_ZONE_DEFINITION".into()));
+    }
+}
+
+/// An end is an aspect of the tolerance's part and leads to a face of another: by a member of its
+/// group that is of that part, by a usage in that part's representation, or by what a centre
+/// derives from. Neither half the group nor the angle alone is held, whichever end it is; a group
+/// of the part's own is.
+#[test]
+fn a_runouts_end_with_a_face_of_another_part_is_said() {
+    let group = |member: &str| {
+        format!(
+            "#65=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#20);
+#67=SHAPE_ASPECT_RELATIONSHIP('',$,#65,{member});"
+        )
+    };
+    let centre = "#65=CENTRE_OF_SYMMETRY('',$,#1,.F.);
+#66=SHAPE_ASPECT_DERIVING_RELATIONSHIP('',$,#65,#20);
+#67=SHAPE_ASPECT_DERIVING_RELATIONSHIP('',$,#65,#72);";
+    let member = |of: u64| {
+        format!(
+            "#72=SHAPE_ASPECT('',$,#{of},.T.);
+#73=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#72,#71,#78);"
+        )
+    };
+    let read = |ends: &str, feature: &str| {
+        changed(
+            "",
+            "",
+            &format!(
+                "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,{ends});
+#70=PRODUCT_DEFINITION_SHAPE('','',#9901);
+#9901=PRODUCT_DEFINITION('','',$,$);
+#71=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#78),$);
+#78=ADVANCED_FACE('',(),$,.T.);
+#80=SHAPE_DEFINITION_REPRESENTATION(#1,#10);
+#81=SHAPE_DEFINITION_REPRESENTATION(#70,#71);
+{feature}"
+            ),
+        )
+    };
+    let set = [FileItem::Face(11), FileItem::Face(13)];
+    let one = [FileItem::Face(12)];
+    for (ends, first, second) in [("#65,#22", &set[..], &one[..]), ("#22,#65", &one, &set)] {
+        let got = read(ends, &group("#30"));
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let reference = got.parts[0].pmi.tolerances[0].runout[0].reference.as_ref();
+        let reference = reference.unwrap();
+        assert_eq!((&*reference.relating, &*reference.related), (first, second));
+        let got = read(ends, &centre.replace("#72", "#30"));
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let [runout] = &got.parts[0].pmi.tolerances[0].runout[..] else {
+            panic!("{ends}: {:?}", got.parts[0].pmi.tolerances[0].runout);
+        };
+        let reference = runout.reference.as_ref().unwrap();
+        let of_both = [FileItem::CentreOf(vec![11, 13])];
+        let (first, second) = if ends == "#65,#22" {
+            (&of_both[..], &one[..])
+        } else {
+            (&one[..], &of_both[..])
+        };
+        assert_eq!((&*reference.relating, &*reference.related), (first, second));
+
+        for of in [70, 1] {
+            for feature in [&group("#72"), centre] {
+                let what = format!("{ends}, #72 of #{of}: {feature}");
+                let got = read(ends, &format!("{feature}\n{}", member(of)));
+                assert_eq!(got.skipped, vec![], "{what}");
+                assert!(got.parts[0].pmi.tolerances[0].runout.is_empty(), "{what}");
+                let [p] = &got.partial[..] else {
+                    panic!("{what}: {:?}", got.partial);
+                };
+                assert_eq!(p.entity, 43);
+                assert_eq!(p.lost, Loss::Entity("RUNOUT_ZONE_DEFINITION".into()));
+            }
+        }
+    }
+}
+
+/// The reader takes 64 definitions of a zone, of all kinds together: 63 projections and a runout
+/// come back, one projection more is refused before anything is written, or listed.
+#[test]
+fn a_zone_with_more_definitions_than_are_read_is_not_written() {
+    let with = |projections, planes, non_uniform| {
+        let projection = Projection {
+            length_mm: 25.0,
+            offset_mm: Some(2.5),
+            from: vec![],
+        };
+        let plane = AffectedPlane::Line {
+            from: [0.0, 0.0, 0.0],
+            to: [0.0, 0.0, 1.0],
+        };
+        Tolerance {
+            zone: if non_uniform {
+                Zone::NonUniform
+            } else {
+                Zone::Diameter
+            },
+            non_uniform,
+            projected: vec![projection; projections],
+            runout: vec![Runout {
+                angle_rad: 0.5,
+                reference: None,
+            }],
+            affected_planes: vec![plane; planes],
+            ..position()
+        }
+    };
+    back(vec![with(63, 64, false), with(62, 0, true)]);
+    for (t, count) in [
+        (with(64, 0, false), 65),
+        (with(63, 0, true), 65),
+        (with(0, 65, false), 65),
+    ] {
+        let cause = PmiCause::TooManyZoneDefinitions { count };
+        assert_eq!(refused(t.clone()), cause);
+        let w = export_by(&[plain().0], pmi_of(vec![t]), WriteOptions::default()).unwrap();
+        let record = Record::Tolerance(0);
+        assert!(w.omitted.contains(&(0, Omitted::Pmi { record, cause })));
+        assert!(named(&w.into_parts().0.exchange, "POSITION_TOLERANCE").is_empty());
+    }
+}
+
+/// An offset of 0.0025 m beside a length of 25 mm.
+#[test]
+fn a_projections_positive_offset_is_in_its_own_unit() {
+    let more = "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#61);
+#61=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0025),#62);
+#62=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    let got = changed("", "", more);
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    let p = &got.parts[0].pmi.tolerances[0].projected[0];
+    assert_eq!((p.length_mm, p.offset_mm), (25.0, Some(2.5)));
+}
+
+/// A relationship or an orientation that is of one more kind says more than the record holds.
+#[test]
+fn a_runouts_reference_of_another_kind_is_said() {
+    let relation = "SHAPE_ASPECT_RELATIONSHIP('',$,#20,#22)";
+    let orientation = "RUNOUT_ZONE_ORIENTATION(#61)";
+    let reference = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#64)";
+    let read = |relation: &str, orientation: &str| {
+        let more = format!(
+            "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=({orientation});
+#64=({relation});"
+        );
+        let got = changed("", "", &more);
+        (
+            got.parts[0].pmi.tolerances[0].runout.len(),
+            got.partial.len(),
+        )
+    };
+    let both = format!("{orientation}{reference}");
+    assert_eq!(read(relation, &both), (1, 0));
+    let located = format!("DIMENSIONAL_LOCATION(){relation}");
+    assert_eq!(read(&located, &both).0, 0);
+    assert_eq!(read(relation, &format!("OTHER(){both}")), (0, 1));
+}
+
+/// The zone has three datums of its own, in another order than the frame's, and the strict
+/// writer refuses the file whose edition has no such zone.
+#[test]
+fn a_zones_three_datums_keep_their_order() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, 0.0)))],
+    };
+    let mut t = directed(ZoneDirection::OrientedAngular(-0.25));
+    t.datums = vec![to("A", None), to("B", None), to("C", None)];
+    let own = vec![to("C", None), to("A", Some(Material::Least)), to("B", None)];
+    t.zone_with_datum.as_mut().unwrap().datums = own;
+    let pmi = Pmi {
+        datums: vec![datum("A", 2), datum("B", 1), datum("C", 0)],
+        ..pmi_of(vec![t])
+    };
+    let read = read_pmi(&returned(&b, &pmi));
+    let ids = &read.parts[0].ids;
+    let [a, second, c] = ids.datums[..] else {
+        panic!("{ids:?}");
+    };
+    assert_eq!(ids.tolerances[0].datums, [a, second, c, c, a, second]);
+
+    let strict = WriteOptions::default()
+        .in_edition(Ap242Edition::First)
+        .refusing_unwritable();
+    let first = Ap242Edition::Second;
+    match export_by(&[b], pmi, strict) {
+        Err(WriteError::Pmi { cause, .. }) => assert_eq!(cause, PmiCause::Edition { first }),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Angles in degrees and an offset in inches beside a length in millimetres.
+#[test]
+fn a_zones_measures_are_each_in_their_own_unit() {
+    let more = "#60=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#61=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925199433),#60);
+#62=(CONVERSION_BASED_UNIT('DEGREE',#61)NAMED_UNIT(*)PLANE_ANGLE_UNIT());
+#63=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(-30.),#62);
+#64=RUNOUT_ZONE_DEFINITION(#45,(),#65);
+#65=RUNOUT_ZONE_ORIENTATION(#63);
+#66=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);
+#67=(CONVERSION_BASED_UNIT('INCH',#66)LENGTH_UNIT()NAMED_UNIT(*));
+#68=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.5),#67);
+#69=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#68);";
+    let zone = "ORIENTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,#42,.ANGULAR.,#63)";
+    let got = changed(PLAIN_ZONE, zone, more);
+    assert_eq!((got.skipped, got.partial), (vec![], vec![]));
+    let t = &got.parts[0].pmi.tolerances[0];
+    let Some(ZoneDirection::OrientedAngular(angle)) =
+        t.zone_with_datum.as_ref().map(|z| z.direction)
+    else {
+        panic!("{t:?}");
+    };
+    // The degree is given to 15 digits.
+    let want = -std::f64::consts::FRAC_PI_6;
+    assert!((angle - want).abs() < 1e-14, "{angle}");
+    assert_eq!(t.runout[0].angle_rad, angle);
+    let p = &t.projected[0];
+    assert!((p.offset_mm.unwrap() + 12.7).abs() < 1e-14);
+    assert_eq!(p.length_mm, 25.0);
+}
+
+/// Runout references on one feature of many faces, for many tolerances, and one on a feature that
+/// leads back to itself: what is held stays within the read's room, and the rest is said.
+#[test]
+fn the_runouts_many_tolerances_share_are_within_the_room_of_the_file() {
+    const TOLERANCES: usize = 100;
+    const RUNOUTS: usize = 32;
+    const FACES: usize = 150;
+    let list = |ids: std::ops::Range<usize>| {
+        let ids: Vec<String> = ids.map(|id| format!("#{id}")).collect();
+        ids.join(",")
+    };
+    let mut more: Vec<String> = (1000..1000 + TOLERANCES)
+        .map(|id| format!("#{id}=FLATNESS_TOLERANCE('','',#40,#22);"))
+        .collect();
+    more.extend((2000..2000 + FACES).map(|id| format!("#{id}=ADVANCED_FACE('',(),$,.T.);")));
+    more.push(ANGLE.into());
+    more.push("#62=SHAPE_ASPECT('',$,#1,.T.);".into());
+    more.push(format!(
+        "#63=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#62,#10,SET_REPRESENTATION_ITEM(({})));",
+        list(2000..2000 + FACES)
+    ));
+    more.push("#64=SHAPE_ASPECT_RELATIONSHIP('',$,#62,#62);".into());
+    more.push("#65=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);".into());
+    more.extend(
+        (3000..3000 + RUNOUTS).map(|id| format!("#{id}=RUNOUT_ZONE_DEFINITION(#45,(),#65);")),
+    );
+    let on = format!("(#43,{}),#44", list(1000..1000 + TOLERANCES));
+    let got = changed("(#43),#44", &on, &more.join("\n"));
+    assert_eq!(got.skipped, vec![]);
+    let tolerances = &got.parts[0].pmi.tolerances;
+    let references = tolerances.iter().flat_map(|t| &t.runout);
+    let ends = references.filter_map(|r| r.reference.as_ref());
+    let held: usize = ends.map(|d| d.relating.len() + d.related.len()).sum();
+    let room = 16 * (more.len() + 60 + 1024);
+    assert!(0 < held && held <= room, "{held} of {room}");
+    for (t, id) in tolerances.iter().zip(&got.parts[0].ids.tolerances) {
+        let said = got.partial.iter().any(|p| p.entity == id.entity);
+        let whole = t.runout.len() == RUNOUTS || id.entity == 46;
+        assert!(whole || said, "#{}", id.entity);
+    }
+
+    let looped = "#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#20,#65);
+#65=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#65);";
+    let got = changed("", "", &format!("{ANGLE}\n{looped}"));
+    assert!(got.parts[0].pmi.tolerances[0].runout.is_empty());
+    assert_eq!(got.partial.len(), 1);
+}
+
+/// A stated offset of zero, a signed offset, and no offset remain distinct on one zone.
+#[test]
+fn each_projection_keeps_its_own_offset() {
+    let projections = [Some(0.0), Some(-2.5), None].map(|offset_mm| Projection {
+        length_mm: 25.0,
+        offset_mm,
+        from: vec![plain().1],
+    });
+    let ex = back(vec![Tolerance {
+        projected: projections.to_vec(),
+        ..position()
+    }]);
+    assert_eq!(edition(&ex), Ap242Edition::First);
+    assert_eq!(named(&ex, "PROJECTED_ZONE_DEFINITION").len(), 1);
+    let offset = "PROJECTED_ZONE_DEFINITION_WITH_OFFSET";
+    assert_eq!(named(&ex, offset).len(), 2);
+
+    let more = "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#61);
+#61=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.0025),#62);
+#62=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    let got = changed("", "", more);
+    assert!(got.partial.is_empty());
+    let p = &got.parts[0].pmi.tolerances[0].projected[0];
+    assert_eq!((p.length_mm, p.offset_mm), (25.0, Some(-2.5)));
+
+    for invalid in [
+        more.replace("#6,#61", "#6,#99"),
+        more.replace("LENGTH_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE_WITH_UNIT"),
+    ] {
+        let got = changed("", "", &invalid);
+        let p = &got.parts[0].pmi.tolerances[0].projected[0];
+        assert_eq!((p.length_mm, p.offset_mm), (25.0, None));
+        assert_eq!(got.partial.len(), 1);
+        assert_eq!(got.partial[0].lost, Loss::Entity(offset.into()));
     }
 }
 
@@ -905,7 +1765,11 @@ fn every_zone_form_writes_and_reads_back() {
 fn a_zones_projections_and_planes_write_and_read_back() {
     let (b, _) = plain();
     let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
-    let projection = |length_mm, from| Projection { length_mm, from };
+    let projection = |length_mm, from| Projection {
+        length_mm,
+        offset_mm: None,
+        from,
+    };
     let tilt = frame([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]);
     let ex = back(vec![
         Tolerance {
@@ -997,6 +1861,7 @@ fn units_shifts_and_limits_write_and_read_back() {
         zone: Zone::NonUniform,
         projected: vec![Projection {
             length_mm: 3.0,
+            offset_mm: None,
             from: vec![plain().1],
         }],
         datums: vec![to("A", Some(Material::Maximum))],
@@ -1134,10 +1999,13 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         zone,
         projected: vec![Projection {
             length_mm,
+            offset_mm: None,
             from: vec![],
         }],
         ..position()
     };
+    let mut bad_offset = zoned(Zone::Diameter, 1.0);
+    bad_offset.projected[0].offset_mm = Some(f64::NAN);
     let valued = |value_mm| DatumModifier::Valued {
         kind: DatumValue::Distance,
         value_mm,
@@ -1153,10 +2021,16 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
             words(&[M::MaximumMaterial, M::LeastMaterial]),
             C::MaximumAndLeast,
         ),
+        (bad_offset, C::ProjectionOffset),
+        (
+            directed(ZoneDirection::OrientedAngular(f64::NAN)),
+            C::ZoneAngle,
+        ),
         (words(&[M::FreeState, M::FreeState]), C::RepeatedModifier),
         (words(&[M::Other("no word".into())]), C::NotAWord),
         (words(&[M::Other(String::new())]), C::NotAWord),
         (words(&[M::Other("FREE_STATE".into())]), C::NotAWord),
+        (words(&[M::Other("SEPARATE_ZONES".into())]), C::NotAWord),
         (words(&[M::Other("A".repeat(201))]), C::NotAWord),
         (
             datum(vec![
@@ -1248,6 +2122,7 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
     let projected = |from| Tolerance {
         projected: vec![Projection {
             length_mm: 25.0,
+            offset_mm: None,
             from,
         }],
         ..base()
@@ -1258,7 +2133,7 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
     };
     let datums = |more| {
         let mut t = base();
-        t.datums[0].0[0].modifiers = more;
+        t.datums[0].references[0].modifiers = more;
         t
     };
     let inch = "#8=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
@@ -1817,7 +2692,7 @@ fn what_edition_4_has_a_rule_against_is_left_out_of_it() {
         std::slice::from_ref(&derived),
         vec![on(0, Item::CentreOf(walls.clone()))],
     );
-    let word = ToleranceModifier::Other("CONTINUOUS_FEATURES".into());
+    let word = ToleranceModifier::ContinuousFeatures;
     let never = with(&[derived.clone(), word], face());
     let below = Tolerance {
         lower: vec![on_face()],
@@ -1897,7 +2772,7 @@ fn a_centre_of_two_faces_states_the_area_of_both() {
         ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
-    let stated = elements::stated(&w.into_parts().0.exchange);
+    let stated = elements::stated(&w.into_parts().0.exchange).stated;
     let [centre, over] = stated.as_slice() else {
         panic!("{stated:?}")
     };
@@ -1966,7 +2841,7 @@ fn the_nist_files_tolerances_hold_what_they_say_and_write_again() {
                 .iter()
                 .flat_map(|t| t.frames())
                 .flat_map(|t| &t.datums)
-                .flat_map(|c| &c.0)
+                .flat_map(|c| &c.references)
                 .map(|d| d.letters.clone())
                 .collect();
             let pmi = Pmi {

@@ -29,11 +29,11 @@ use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Cone, Cylinder, Plane, Surface};
 
 use crate::sc::b3::{
     blend, block, chain, close, cut, faces, full_clean, mm, p3, round_ask, shells, union, vol,
@@ -177,6 +177,10 @@ impl Pair {
         if self.waist(r, hi - 1e-7 * r).1 >= 0.0 {
             return top;
         }
+        // a long ridge between walls that draw apart slowly begins far below the saddle
+        while self.waist(r, lo).1 < 0.0 {
+            (lo, hi) = (lo - 2.0 * r, lo);
+        }
         for _ in 0..60 {
             let mid = 0.5 * (lo + hi);
             if self.waist(r, mid).1 < 0.0 {
@@ -189,8 +193,8 @@ impl Pair {
     }
 
     /// The area at the height `z` between the walls, the plane through both axes and the ball
-    /// in front.
-    fn area(&self, r: f64, z: f64, rule: &[[f64; 2]]) -> f64 {
+    /// in front, `opens` the height the middle opens at.
+    fn area(&self, r: f64, z: f64, opens: f64, rule: &[[f64; 2]]) -> f64 {
         // how far the filling reaches in front of the walls and of the plane
         let deep = |x: f64| {
             let wall = [x, self.apart - x].into_iter().enumerate();
@@ -206,7 +210,7 @@ impl Pair {
         });
         let [a, b] = [self.at(0, z), self.apart - self.at(1, z)];
         let (middle, waist) = self.waist(r, z);
-        let open = waist < 0.0 && self.lowest(r) < z;
+        let open = waist < 0.0 && opens < z;
         let parts = if open {
             // the middle is open: a corner is left at each wall, up to where it runs out
             let out = |from: f64| {
@@ -251,14 +255,14 @@ impl Pair {
     }
 
     /// The volume the ball of `r` leaves in front between the heights `from` and `to`, or up to
-    /// where it leaves nothing.
-    fn half(&self, r: f64, [from, to]: [f64; 2]) -> f64 {
+    /// where it leaves nothing. The middle opens at the height `opens`.
+    fn half(&self, r: f64, opens: f64, [from, to]: [f64; 2]) -> f64 {
         let rule = gauss(24);
         let mut cuts = vec![from];
         if self.fall[0] + self.fall[1] > 0.0 {
             // where the middle opens, and where each wall is left
             let s = self.saddle(r);
-            cuts.extend([self.lowest(r), s - self.below(0, r), s - self.below(1, r)]);
+            cuts.extend([opens, s - self.below(0, r), s - self.below(1, r)]);
         }
         cuts.push(to);
         cuts.retain(|z| *z >= from && *z <= to);
@@ -273,7 +277,7 @@ impl Pair {
                     .iter()
                     .map(|[t, q]| {
                         let (s, ds) = (t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t));
-                        q * ds * self.area(r, w[0] + (w[1] - w[0]) * s, &rule)
+                        q * ds * self.area(r, w[0] + (w[1] - w[0]) * s, opens, &rule)
                     })
                     .sum();
                 part * (w[1] - w[0])
@@ -283,7 +287,14 @@ impl Pair {
 
     /// The volume between the balls of `front` and `behind`, over `levels`.
     pub(crate) fn volume(&self, [front, behind]: [f64; 2], levels: [f64; 2]) -> f64 {
-        self.half(front, levels) + self.half(behind, levels)
+        // Two sizes are filled only where they stay apart, so the middle is closed all the way up,
+        // also where one of them reaches past the plane.
+        let opens = if front.to_bits() == behind.to_bits() {
+            self.lowest(front)
+        } else {
+            f64::INFINITY
+        };
+        self.half(front, opens, levels) + self.half(behind, opens, levels)
     }
 
     /// The bosses from the plate up to `tops`, on a plate or, `None`, joined by a thin bar far
@@ -314,7 +325,7 @@ impl Pair {
             let axis = [0.0, self.apart][i];
             let on = |p: Point3| {
                 let r = fmath::hypot(p.x - axis, p.y);
-                p.z >= -1e-9 && (r - self.at(i, p.z)).abs() < 1e-6
+                p.z >= -1e-6 && (r - self.at(i, p.z)).abs() < 1e-6
             };
             let found: Vec<FaceId> = b
                 .faces()
@@ -590,6 +601,304 @@ fn straight_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
     half(balls[0]) + half(balls[1])
 }
 
+/// A lean of nothing, 2^-34: less than 1.1e-8 over a body of 180.
+const HAIR: f64 = 5.820_766_091_346_741e-11;
+
+/// `body` with every surface told from another origin of its own, the same shape: a cone's or a
+/// cylinder's `up` farther along its axis, that axis turned over where `way` is -1, and a level
+/// plane's `aside` along x, its normal leaned by `lean` towards x about the y axis.
+pub(crate) fn told_from(body: &Brep, (up, way): (f64, f64), (aside, lean): (f64, f64)) -> Brep {
+    let (doc, mut draft) = (Document::default(), body.clone().into_draft());
+    for f in body.faces() {
+        let surface = match f.surface() {
+            Surface::Cone(c) => {
+                let frame = c.frame();
+                let z = Vec3::from(frame.z());
+                let to = Frame::new(frame.origin() + z * up, z * way, frame.x().into()).unwrap();
+                // near the tip a rounding below nothing is nothing
+                let radius = (c.radius().mm() + c.slope() * up).max(0.0);
+                Surface::Cone(Cone::new(to, mm(radius), c.half_angle() * way, c.sense()).unwrap())
+            }
+            Surface::Cylinder(c) => {
+                let frame = c.frame();
+                let z = Vec3::from(frame.z());
+                let to = Frame::new(frame.origin() + z * up, z * way, frame.x().into()).unwrap();
+                Surface::Cylinder(Cylinder::new(to, c.radius(), c.sense()).unwrap())
+            }
+            Surface::Plane(p) if Vec3::from(p.frame().z()).z.abs() > 0.5 => {
+                let (o, z) = (p.frame().origin(), Vec3::from(p.frame().z()));
+                let at = p3(aside, o.y, o.z + lean * aside);
+                let n = Vec3::new(-lean, 0.0, 1.0) * z.z.signum();
+                Surface::Plane(Plane::new(
+                    Frame::new(at, n, Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+                ))
+            }
+            _ => continue,
+        };
+        let loops: Vec<Vec<_>> = f
+            .loops()
+            .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+            .collect();
+        let loops = draft.exact_loops(&surface, &loops, &doc).unwrap();
+        let record = draft.face_mut(f.id()).unwrap();
+        (record.surface, record.loops, record.made_over) = (surface, loops, None);
+    }
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The volume to 1e-10 of it: the 1e-12 of [`vol`] is refused on faces beside a wall told from
+/// 65,536 away (`StepControl`); to 1e-11 and looser they measure as the same faces told from near.
+fn vol_told(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The gap is the walls', not the origins' their surfaces are stored from: the same bosses told
+/// from origins far along their axes, a cone's from its tip too, with the end planes told from far
+/// aside, are filled alike, whichever wall is named first. No wall is told from farther than 65,536:
+/// from 262,144 the fill is the same, but the check's search for the rail's gap from the cone does
+/// not end (row `PF10321`).
+#[test]
+fn the_same_bosses_told_from_other_origins() {
+    let far = f64::from(1_u32 << 21);
+    let straight = Pair {
+        radius: [16.0, 14.0],
+        fall: [0.3, 0.0],
+        apart: 40.0,
+    };
+    for (pair, balls, ups) in [
+        (issue(), [14.0; 2], &[-65_536.0, 40.0][..]),
+        (issue(), [30.0, 32.0], &[-65_536.0]),
+        (straight, [12.0; 2], &[-65_536.0]),
+    ] {
+        let plain = pair.body([20.0; 2], true);
+        let sides = pair.sides(&plain);
+        let want = pair.volume(balls, [0.0, 20.0]);
+        for (&up, aside) in ups.iter().zip([far, -far].into_iter().cycle()) {
+            let b = told_from(&plain, (up, 1.0), (aside, HAIR));
+            let what = format!("{pair:?} {balls:?} from {up}, planes from {aside}");
+            full_clean(&b, &what);
+            for turned in [false, true] {
+                let mut asks = if balls[0] == balls[1] {
+                    vec![ask(&sides, balls[0])]
+                } else {
+                    both(&pair, &sides, balls)
+                };
+                for a in asks.iter_mut().filter(|_| turned) {
+                    a.sides.reverse();
+                }
+                let out = run(&b, &asks).unwrap_or_else(|e| panic!("{what}, {turned}: {e:?}"));
+                full_clean(out.body(), &what);
+                close(vol_told(out.body()) - vol_told(&b), want, 2e-6, &what);
+            }
+        }
+    }
+}
+
+/// A cone stored from its tip, where its radius is nothing or a rounding, is the wall it was: with
+/// its axis up or down, and tilted.
+#[test]
+fn cones_told_from_their_tips_are_the_same_walls() {
+    let pair = issue();
+    let plain = pair.body([20.0; 2], true);
+    let sides = pair.sides(&plain);
+    let want = pair.volume([14.0; 2], [0.0, 20.0]);
+    let tilt = Affine::rotation(p3(3.0, -2.0, 7.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for (way, tilted) in [(1.0, false), (-1.0, false), (-1.0, true), (1.0, true)] {
+        let what = format!("axis {way}, tilted {tilted}");
+        let b = told_from(&plain, (50.0, way), (0.0, 0.0));
+        let b = if tilted { moved(&b, &tilt) } else { b };
+        let out = run(&b, &[ask(&sides, 14.0)]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full_clean(out.body(), &what);
+        let got = vol(out.body()) - vol(&b);
+        assert!((got - want).abs() < 5e-3, "{what}: {got} {want}");
+    }
+}
+
+/// The pair's bosses 20 high on a plate, boss `i` mirrored in the plane through both axes before
+/// it is joined: the same points, its cone of the other sense.
+fn one_reversed(pair: &Pair, i: usize) -> Brep {
+    let mirror = Affine::reflection(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let mut out = block([-60.0, -60.0, -10.0], [pair.apart + 60.0, 60.0, 0.0]);
+    for k in 0..2 {
+        let radii = [pair.radius[k], pair.at(k, 20.0)];
+        let boss = frustum([[0.0, pair.apart][k], 0.0, 0.0], radii, 20.0, 0.0);
+        let boss = if k == i { moved(&boss, &mirror) } else { boss };
+        out = union(&out, &boss);
+    }
+    out
+}
+
+/// The corners of the rounds' faces, in order: where they touch the walls at either end.
+fn feet(out: &BlendedBetween, back: impl Fn(Point3) -> Point3) -> Vec<Point3> {
+    let faces = out.made.iter().map(|m| out.body().face(m.face()).unwrap());
+    let mut feet: Vec<Point3> = faces
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| [u.edge().start(), u.edge().end()])
+        .map(|v| back(v.point()))
+        .collect();
+    feet.sort_by(|p, q| {
+        (p.z.total_cmp(&q.z))
+            .then(p.y.total_cmp(&q.y))
+            .then(p.x.total_cmp(&q.x))
+    });
+    feet
+}
+
+/// Every foot of `got` is one of `want`, and the other way about.
+fn same_feet(got: &[Point3], want: &[Point3], what: &str) {
+    for (a, b) in [(got, want), (want, got)] {
+        for p in a {
+            let near = b
+                .iter()
+                .map(|q| (*p - *q).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(near < 1e-4, "{what}: {p:?} is {near} off");
+        }
+    }
+}
+
+fn reversed_cones(b: &Brep, faces: &[FaceId]) -> usize {
+    let is = |f: &&FaceId| {
+        let s = b.face(**f).unwrap().surface();
+        matches!(s, Surface::Cone(c) if c.sense() == Sense::Reversed)
+    };
+    faces.iter().filter(is).count()
+}
+
+/// A wall's radius falls the way its frame's axis points, whichever way its own heights run: a
+/// mirrored pair of bosses, whose cones are reversed, and a pair with one wall alone told so, with
+/// one ball and with two, either side first, are filled as the plain pair.
+#[test]
+fn reversed_cones_are_the_same_walls() {
+    let pair = issue();
+    let plain = pair.body([20.0; 2], true);
+    let sides = pair.sides(&plain);
+    for balls in [[14.0; 2], [30.0, 32.0]] {
+        let want = pair.volume(balls, [0.0, 20.0]);
+        let asks = |sides: &[Vec<FaceId>; 2]| {
+            if balls[0] == balls[1] {
+                vec![ask(sides, balls[0])]
+            } else {
+                both(&pair, sides, balls)
+            }
+        };
+        let done = |b: &Brep, mut asks: Vec<BetweenAsk>, turned: bool, what: &str| {
+            full_clean(b, what);
+            for a in asks.iter_mut().filter(|_| turned) {
+                a.sides.reverse();
+            }
+            let out = run(b, &asks).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(out.body(), what);
+            close(vol(out.body()) - vol(b), want, 2e-6, what);
+            for m in &out.made {
+                let on_wall = |f: FaceId| {
+                    let s = out.body().face(f).unwrap().surface();
+                    f != m.face() && !matches!(s, Surface::Plane(_))
+                };
+                let round = out.body().face(m.face()).unwrap();
+                let rails = round
+                    .uses()
+                    .filter(|u| u.edge().fins().any(|x| on_wall(x.face)))
+                    .count();
+                assert!(rails >= 2, "{what}: {rails}");
+                tangent_to_walls(out.body(), m, balls[m.ask()], rails, what);
+            }
+            out
+        };
+        let stay = |p: Point3| p;
+        let at = feet(&done(&plain, asks(&sides), false, "plain"), stay);
+        // the picks are in front and behind along y, which this mirror leaves
+        let over = p3(0.5 * pair.apart, 0.0, 0.0);
+        let mirror = Affine::reflection(over, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let b = moved(&plain, &mirror);
+        for turned in [false, true] {
+            let what = format!("mirrored, {balls:?}, turned {turned}");
+            assert!(
+                sides.iter().all(|s| reversed_cones(&b, s) == s.len()),
+                "{what}"
+            );
+            let out = done(&b, asks(&sides), turned, &what);
+            same_feet(&feet(&out, |p| p3(pair.apart - p.x, p.y, p.z)), &at, &what);
+            // one wall alone, either one, named first and second
+            for i in 0..2 {
+                let what = format!("wall {i} alone, {balls:?}, turned {turned}");
+                let b = one_reversed(&pair, i);
+                let sides = pair.sides(&b);
+                assert_eq!(reversed_cones(&b, &sides[i]), sides[i].len(), "{what}");
+                assert_eq!(reversed_cones(&b, &sides[1 - i]), 0, "{what}");
+                let out = done(&b, asks(&sides), turned, &what);
+                same_feet(&feet(&out, stay), &at, &what);
+            }
+        }
+    }
+}
+
+/// A plate that leans by more than the resolution over how far it reaches from the axis is not
+/// square to it, wherever the origins are; leaned by a hair, it is. It reaches 1000 along y and
+/// leans towards x, so its edges stay on it.
+#[test]
+fn a_plate_that_leans_over_its_reach_is_not_square() {
+    let pair = issue();
+    let plate = block([-60.0, -1000.0, -10.0], [120.0, 1000.0, 0.0]);
+    let bosses = [0.0, 60.0].map(|x| frustum([x, 0.0, 0.0], [25.0, 15.0], 20.0, 0.0));
+    let plain = union(&union(&plate, &bosses[0]), &bosses[1]);
+    let sides = pair.sides(&plain);
+    let want = pair.volume([14.0; 2], [0.0, 20.0]);
+    for up in [0.0, -100.0, -f64::from(1_u32 << 21)] {
+        let b = told_from(&plain, (up, 1.0), (0.0, HAIR));
+        let out = run(&b, &[ask(&sides, 14.0)]).unwrap_or_else(|e| panic!("{up}: {e:?}"));
+        close(vol(out.body()) - vol(&b), want, 2e-6, "a hair");
+        // 2e-5 over the reach, 2.4e-6 at the edges
+        let b = told_from(&plain, (up, 1.0), (0.0, 2e-8));
+        full_clean(&b, "the leaning plate");
+        let e = refused(&b, &[ask(&sides, 14.0)]);
+        assert!(
+            matches!(e, BetweenError::EndNotSquare { .. }),
+            "{up}: {e:?}"
+        );
+    }
+}
+
+/// A round plate leans by more than the resolution over its reach, and its one corner lies where
+/// the lean does not show: the reach is the whole edge's, not the corner's.
+#[test]
+fn a_round_plates_reach_is_its_whole_edges() {
+    let pair = issue();
+    // the disc's edge starts and ends 40 off the first axis and runs out to 2040 along y
+    let disc = frustum([0.0, 1000.0, -10.0], [1040.0; 2], 10.0, 0.75);
+    let bosses = [0.0, 60.0].map(|x| frustum([x, 0.0, -5.0], [27.5, 15.0], 25.0, 0.0));
+    // towards x: 1.02e-5 over its reach, 2e-7 over its corner's
+    for lean in [0.0, 5e-9] {
+        let turn = Affine::rotation(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), lean).unwrap();
+        let plate = moved(&disc, &turn);
+        let corners = plate.edges().map(|e| e.start().point());
+        let corners: Vec<f64> = corners.map(|p| fmath::hypot(p.x, p.y)).collect();
+        assert!(
+            !corners.is_empty() && corners.iter().all(|&r| r < 100.0),
+            "{corners:?}"
+        );
+        let b = union(&union(&plate, &bosses[0]), &bosses[1]);
+        full_clean(&b, &format!("leaned by {lean}"));
+        let asks = [ask(&pair.sides(&b), 14.0)];
+        if lean > 0.0 {
+            let e = refused(&b, &asks);
+            assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+        } else {
+            let out = run(&b, &asks).unwrap();
+            let want = pair.volume([14.0; 2], [0.0, 20.0]);
+            close(vol(out.body()) - vol(&b), want, 2e-6, "level");
+        }
+    }
+}
+
 #[test]
 fn no_taper_is_the_straight_boss() {
     let (r, d, balls) = ([15.0, 10.0], 35.0, [10.0, 9.0]);
@@ -772,12 +1081,22 @@ fn a_point_has_nothing_to_choose_at_one_round() {
 
 #[test]
 fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
-    let pair = unlike();
-    let b = pair.body([3.0; 2], true);
+    // walls that draw apart upwards, and ones that draw apart downwards, which are read turned
+    let widening = Pair {
+        radius: [15.0, 12.0],
+        fall: [-0.2, -0.1],
+        apart: 44.0,
+    };
+    keep_their_sizes(&unlike(), 3.0);
+    keep_their_sizes(&widening, 8.0);
+}
+
+fn keep_their_sizes(pair: &Pair, top: f64) {
+    let b = pair.body([top; 2], true);
     let sides = pair.sides(&b);
     let swapped = [sides[1].clone(), sides[0].clone()];
     let radii = |sides: &[Vec<FaceId>; 2]| {
-        let out = run(&b, &both(&pair, sides, [15.0, 16.0])).unwrap();
+        let out = run(&b, &both(pair, sides, [15.0, 16.0])).unwrap();
         full_clean(out.body(), "two sizes");
         let sizes = out.made.iter().map(|m| match m.blend() {
             MadeBlend::Rolled(r) => r.size().length().mm(),
@@ -797,10 +1116,70 @@ fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
     close(w, v, 1e-10, "two sizes");
     close(
         v - vol(&b),
-        pair.volume([15.0, 16.0], [0.0, 3.0]),
+        pair.volume([15.0, 16.0], [0.0, top]),
         2e-6,
         "two sizes",
     );
+}
+
+/// A ball as large as four bosses rolls beside a steep wall: at some heights near the filling's no
+/// ball touches both walls, and the search for a round's points must not go there.
+#[test]
+fn a_ball_beside_a_steep_wall_and_a_straighter_one() {
+    let pair = Pair {
+        radius: [15.0, 10.0],
+        fall: [-0.1, 1.0],
+        apart: 55.0,
+    };
+    built((&pair, [8.0; 2], true), [60.0; 2], (1, &[2, 2]), "steep");
+}
+
+/// Two rounds of two sizes that meet below the tops leave a ridge, named where they first meet:
+/// at that place the balls in front and behind reach the same point.
+#[test]
+fn rounds_of_two_sizes_that_meet_name_where() {
+    let pair = Pair::alike(16.0, 0.2, 40.0);
+    let b = pair.body([12.6; 2], true);
+    let e = refused(&b, &both(&pair, &pair.sides(&b), [8.0, 9.0]));
+    let BetweenError::Ridge { at, .. } = e else {
+        panic!("{e:?}")
+    };
+    let between = |z: f64| pair.edge(8.0, at.x, z) + pair.edge(9.0, at.x, z);
+    assert!(between(at.z).abs() < 1e-3, "{at:?} {}", between(at.z));
+    assert!(between(at.z - 0.1) > 0.1, "{at:?}");
+}
+
+/// Two whole cones, up to their tips: the ball leaves both walls far below those.
+#[test]
+fn cones_with_their_tips() {
+    let pair = Pair::alike(20.0, 0.5, 50.0);
+    built((&pair, [40.0; 2], true), [11.0; 2], (1, &[3]), "tips");
+}
+
+/// A flat wall goes with a straight boss, not with a tapered one, whichever is named first.
+#[test]
+fn a_flat_wall_beside_a_tapered_boss_is_named() {
+    let plate = block([-60.0, -60.0, -10.0], [80.0, 60.0, 0.0]);
+    let wall = block([45.0, -40.0, 0.0], [55.0, 40.0, 20.0]);
+    let boss = frustum([0.0; 3], [25.0, 15.0], 20.0, 0.0);
+    let b = union(&union(&plate, &wall), &boss);
+    let on = |of: &dyn Fn(&scx_brep::Face<'_>) -> bool| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| of(f))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let cone = on(&|f| matches!(f.surface(), Surface::Cone(_)));
+    let flat = on(&|f| {
+        f.uses()
+            .all(|u| (u.edge().start().point().x - 45.0).abs() < 1e-9)
+    });
+    assert_eq!((cone.len(), flat.len()), (1, 1));
+    let named = BetweenError::Wall { face: flat[0] };
+    let sides = [cone, flat];
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    assert_eq!(refused(&b, &[ask(&sides, 14.0)]), named);
+    assert_eq!(refused(&b, &[ask(&swapped, 14.0)]), named);
 }
 
 /// The names of a round follow its own ask: the faces of side A and side B in the asked body, and
@@ -883,7 +1262,7 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
         let b = [-2.0, top].iter().fold(whole.clone(), |b, &z| {
             let up = Vec3::new(0.0, 0.0, 1.0);
             let frame = Frame::new(p3(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            let plane = Surface::Plane(Plane::new(frame));
             with_cx(|cx| split_faces(&b, &walls(&b, 0.0), &[Tool::Surface(&plane)], cx))
                 .unwrap()
                 .body
@@ -1156,6 +1535,65 @@ fn what_is_not_built_is_named() {
         .collect();
     let e = refused(&b, &[ask(&[vec![bores[0]], vec![bores[1]]], 40.0)]);
     assert!(matches!(e, BetweenError::Wall { .. }), "{e:?}");
+}
+
+/// Balls several times larger than both walls, beside a steep thin one, whose rounds are not
+/// fitted or not proved: the refusal says that the ball is too large, not that a net was not made.
+#[test]
+fn a_ball_too_large_to_fit_is_named() {
+    for (radius, fall, apart, high, r) in [
+        (
+            [24.4352, 4.2298],
+            [-0.073_365, 1.075_609],
+            62.8788,
+            0.6282,
+            111.2409,
+        ),
+        (
+            [5.4032, 35.1860],
+            [1.031_036, 0.077_449],
+            80.5415,
+            3.9715,
+            98.6811,
+        ),
+        (
+            [7.0741, 14.8105],
+            [1.070_357, 0.106_783],
+            58.6794,
+            5.4210,
+            134.4465,
+        ),
+        (
+            [16.7205, 27.5900],
+            [1.014_673, 0.085_001],
+            88.7282,
+            13.2373,
+            154.5369,
+        ),
+        (
+            [7.9029, 21.6685],
+            [0.830_100, -0.120_137],
+            53.8841,
+            7.3704,
+            80.2680,
+        ),
+        (
+            [9.0089, 25.7269],
+            [1.122_617, -0.074_880],
+            74.5653,
+            5.8623,
+            110.7225,
+        ),
+    ] {
+        let pair = Pair {
+            radius,
+            fall,
+            apart,
+        };
+        let b = pair.body([high; 2], true);
+        let e = refused(&b, &[ask(&pair.sides(&b), r)]);
+        assert_eq!(e, BetweenError::TooLarge { ask: 0 }, "{pair:?} {r}");
+    }
 }
 
 #[test]

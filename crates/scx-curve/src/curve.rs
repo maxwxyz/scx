@@ -139,12 +139,6 @@ fn nurbs_jet<const N: usize, const D: usize>(
         .unwrap_or(([f64::NAN; N], [[f64::NAN; N]; D]))
 }
 
-/// The common part of two enclosures of one value, or `a` where rounding leaves none.
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
-}
-
 /// A jet's point and first derivative, the seed of [`derivatives`]' quotient rule.
 fn seed3<const K: usize>(j: &CurveJet<K, Ivl>) -> ([Ivl; 3], [Ivl; 3]) {
     let w = Ivl::whole();
@@ -349,15 +343,38 @@ impl Curve {
     /// `None` for anything else, and for ends at one place.
     #[must_use]
     pub fn line_within(&self, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
+        let read = self.line_within_paid(interval, tol, || Ok::<_, core::convert::Infallible>(()));
+        match read {
+            Ok(line) => line,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Curve::line_within`], with `each` asked before the curve's ends are evaluated and before each
+    /// pole is read, for a caller that pays for the read or may stop it: a curve that leaves its line at
+    /// its last pole is read to there. A line is not read.
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once.
+    pub fn line_within_paid<E>(
+        &self,
+        interval: Extent1d,
+        tol: f64,
+        mut each: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<(Point3, Vec3)>, E> {
         let unit = |v: Vec3| {
             let l = v.length();
             (l > 0.0 && l.is_finite()).then(|| v / l)
         };
         match self {
-            Self::Line(l) => Some((l.point(interval.min()), unit(l.direction())?)),
+            Self::Line(l) => Ok(unit(l.direction()).map(|d| (l.point(interval.min()), d))),
             Self::Nurbs(n) => {
+                each()?;
                 let (a, b) = (self.point(interval.min()), self.point(interval.max()));
-                let dir = unit(b - a)?;
+                let Some(dir) = unit(b - a) else {
+                    return Ok(None);
+                };
                 let chord = Chord { a, b, tol };
                 let mut top: Option<StoredPole> = None;
                 let mut runs = |h: &[f64; 3], w: f64| {
@@ -369,13 +386,24 @@ impl Curve {
                     top = far.flatten();
                     top.is_some()
                 };
-                let straight = match (n.weighted_points(), n.weights()) {
-                    (Some(h), Some(w)) => h.iter().zip(w).all(|(h, &w)| w > 0.0 && runs(h, w)),
-                    _ => n.points().iter().all(|p| runs(p, 1.0)),
-                };
-                straight.then_some((a, dir))
+                if let (Some(h), Some(w)) = (n.weighted_points(), n.weights()) {
+                    for (h, &w) in h.iter().zip(w) {
+                        each()?;
+                        if !(w > 0.0 && runs(h, w)) {
+                            return Ok(None);
+                        }
+                    }
+                } else {
+                    for p in n.points() {
+                        each()?;
+                        if !runs(p, 1.0) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                Ok(Some((a, dir)))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
@@ -552,12 +580,12 @@ impl Curve {
             let (_, [_, at]) = n.jet_over::<Ivl, 2>(Ivl::from(m), Approach::Above);
             let dt = t - Ivl::from(m);
             [0, 1, 2].map(|i| match (d2.get(i), at.get(i), d3.get(i)) {
-                (Some(&x), Some(&c), Some(&dx)) => meet(x, c + dx * dt),
+                (Some(&x), Some(&c), Some(&dx)) => x.narrowed(c + dx * dt),
                 _ => Ivl::whole(),
             })
         };
         let d1 = [0, 1, 2].map(|i| match (h.d.get(i), d1.get(i)) {
-            (Some(&x), Some(&y)) => meet(x, y),
+            (Some(&x), Some(&y)) => x.narrowed(y),
             _ => Ivl::whole(),
         });
         jet3((h.point, [d1, d2]))
@@ -578,11 +606,15 @@ impl Curve {
         }
         let meet3 = |v: &mut Vec3<Ivl>, h: [Ivl; 3]| {
             let [x, y, z] = h;
-            *v = Vec3::new(meet(v.x, x), meet(v.y, y), meet(v.z, z));
+            *v = Vec3::new(v.x.narrowed(x), v.y.narrowed(y), v.z.narrowed(z));
         };
         if let Some(h) = hull(n, t.lo, t.hi) {
             let [x, y, z] = h.point;
-            j.point = Point3::new(meet(j.point.x, x), meet(j.point.y, y), meet(j.point.z, z));
+            j.point = Point3::new(
+                j.point.x.narrowed(x),
+                j.point.y.narrowed(y),
+                j.point.z.narrowed(z),
+            );
             if let Some(d) = j.d.first_mut() {
                 meet3(d, h.d);
             }
@@ -808,12 +840,7 @@ impl Curve2 {
             }
             _ => [None, None],
         };
-        let meet = |x: Ivl, exact: Option<Ivl>| {
-            exact.map_or(x, |e| {
-                let (lo, hi) = (x.lo.max(e.lo), x.hi.min(e.hi));
-                if lo <= hi { Ivl::new(lo, hi) } else { x }
-            })
-        };
+        let meet = |x: Ivl, exact: Option<Ivl>| exact.map_or(x, |e| x.narrowed(e));
         Point2::new(meet(near.x, x), meet(near.y, y))
     }
 
@@ -852,11 +879,11 @@ impl Curve2 {
         }
         let meet2 = |v: &mut Vec2<Ivl>, h: [Ivl; 2]| {
             let [x, y] = h;
-            *v = Vec2::new(meet(v.x, x), meet(v.y, y));
+            *v = Vec2::new(v.x.narrowed(x), v.y.narrowed(y));
         };
         if let Some(h) = hull(n, t.lo, t.hi) {
             let [x, y] = h.point;
-            j.point = Point2::new(meet(j.point.x, x), meet(j.point.y, y));
+            j.point = Point2::new(j.point.x.narrowed(x), j.point.y.narrowed(y));
             if let Some(d) = j.d.first_mut() {
                 meet2(d, h.d);
             }
@@ -989,8 +1016,8 @@ impl Curve {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use scx_base::hash::Rng;
     use scx_num::frame::{Frame, Frame2, Sense};
-    use scx_num::hash::Rng;
     use scx_num::interval::Ivl;
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;

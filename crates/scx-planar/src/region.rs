@@ -3,6 +3,8 @@
 //! polycurves, the segments of one open or closed run end to end ([`Polycurve`]), validated as a
 //! loop is.
 
+use core::convert::Infallible;
+
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
 use scx_num::extent2d::Extent2d;
@@ -47,6 +49,16 @@ impl Loop {
     #[must_use]
     pub fn signed_area_bounded(&self) -> (f64, f64) {
         signed_area(&self.segments)
+    }
+
+    /// `samples_per_segment` points sampled uniformly along each segment (`k / n` for
+    /// `k in 0..samples_per_segment`), in loop order, each made as it is asked for. Empty when
+    /// `samples_per_segment == 0`.
+    pub fn sample(&self, samples_per_segment: usize) -> impl Iterator<Item = Point2> + '_ {
+        let denom = samples_per_segment as f64;
+        self.segments
+            .iter()
+            .flat_map(move |s| (0..samples_per_segment).map(move |k| s.point_at(k as f64 / denom)))
     }
 
     /// The number of turns it makes about `p` counter-clockwise, for a point off it.
@@ -180,6 +192,37 @@ pub(crate) struct Parts {
     pub(crate) joints: Vec<(Point2, Vec<crate::pinch::Ray>)>,
 }
 
+/// How many entries one unit of work goes through, where they are only looked at.
+pub(crate) const ENTRIES: usize = 64;
+
+/// The units of work that going through `entries` once is.
+pub(crate) const fn scan(entries: usize) -> u64 {
+    entries.div_ceil(ENTRIES) as u64
+}
+
+/// Why no region was built where the work is paid for ([`Region::paid`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Halt<E> {
+    /// The loops bound none.
+    Refused(PlanarError),
+    /// The next step was not granted.
+    Ended(E),
+}
+
+impl<E> From<PlanarError> for Halt<E> {
+    fn from(e: PlanarError) -> Self {
+        Self::Refused(e)
+    }
+}
+
+/// What was built where every step is granted.
+fn granted<T>(built: Result<T, Halt<Infallible>>) -> Result<T, PlanarError> {
+    built.map_err(|halt| match halt {
+        Halt::Refused(e) => e,
+        Halt::Ended(never) => match never {},
+    })
+}
+
 /// A loop being checked: its id and its segments, and whether it is an open chain (no joint
 /// from its last segment back to its first).
 pub(crate) struct Pending {
@@ -231,7 +274,9 @@ impl Polycurve {
     /// A cubic or Bézier whose tangent turns a half turn or more (a spline that leaves its first
     /// end square to an axis and comes back square to it) is held in halves that turn less, as
     /// [`Region::drawn`] holds it: pieces of the one segment given ([`Polycurve::sources`]), so
-    /// a curve that crosses itself is found between them, and it still sweeps one wall.
+    /// a curve that crosses itself is found between them, and it still sweeps one wall. A cubic's
+    /// own crossing is asked before, of the whole curve: between its halves a small loop is not
+    /// found (issue #738).
     ///
     /// # Errors
     ///
@@ -260,7 +305,14 @@ impl Polycurve {
         let mut of = from
             .clone()
             .unwrap_or_else(|| (0..l.segments.len()).collect());
-        if crate::drawn::halve_turning(&mut l.segments, &mut of, r) {
+        let halved =
+            crate::drawn::halve_turning(&mut l.segments, &mut of, r).map_err(|segment| {
+                crate::drawn::touches_itself(SegmentRef {
+                    in_loop: LoopId::Outer,
+                    segment,
+                })
+            })?;
+        if halved {
             from = Some(of);
         }
         let from = [from];
@@ -398,6 +450,21 @@ impl Region {
         Ok(Self::parts(outer, holes, res, pinched, &[])?.region)
     }
 
+    /// [`Region::new`] (`pinched` false) or [`Region::with_pinches`] on work that is paid for:
+    /// `pay` is asked for the units of each step before it is taken, and what it gives as an
+    /// error ends the build there. A segment is a unit, and so is each pair of them whose boxes
+    /// meet, once when it is found and once when it is checked; the rest goes through lists,
+    /// [`ENTRIES`] to a unit.
+    pub(crate) fn paid<E>(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        pinched: bool,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Self, Halt<E>> {
+        Ok(Self::parts_until(outer, holes, res, pinched, &[], pay)?.region)
+    }
+
     /// The checks of [`Region::new`] (`pinched` false) or [`Region::with_pinches`], where hole
     /// `i` with `may_lobe[i]` may also lie outside the outer loop, a lobe ([`Parts`]): placed
     /// by a point of it that is not a pinch, outside the outer loop, with the outer loop
@@ -412,6 +479,25 @@ impl Region {
         pinched: bool,
         may_lobe: &[bool],
     ) -> Result<Parts, PlanarError> {
+        granted(Self::parts_until(
+            outer,
+            holes,
+            res,
+            pinched,
+            may_lobe,
+            &mut |_| Ok(()),
+        ))
+    }
+
+    /// [`Region::parts`] as [`Region::paid`] pays for it.
+    fn parts_until<E>(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        pinched: bool,
+        may_lobe: &[bool],
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Parts, Halt<E>> {
         let mut loops: Vec<Pending> = core::iter::once(Pending {
             id: LoopId::Outer,
             segments: outer,
@@ -425,27 +511,33 @@ impl Region {
         .collect();
         let r = res.zone().mm();
         for l in &loops {
+            pay(scan(l.segments.len())).map_err(Halt::Ended)?;
             check_numbers(l, true)?;
         }
         let mut from = Vec::with_capacity(loops.len());
         for l in &mut loops {
+            pay(scan(l.segments.len())).map_err(Halt::Ended)?;
             from.push(close(l, r)?);
             exact_forms(l, r);
         }
-        Self::checked(&loops, r, pinched, may_lobe)
-            .map_err(|e| as_given(e, &loops, &from))
-            .and_then(|(pinches, lobe)| Self::assembled(loops, from, res, &pinches, &lobe))
+        match Self::checked(&loops, r, pinched, may_lobe, pay) {
+            Ok((pinches, lobe)) => Self::assembled(loops, from, res, &pinches, &lobe, pay),
+            Err(Halt::Refused(e)) => Err(as_given(e, &loops, &from).into()),
+            Err(ended) => Err(ended),
+        }
     }
 
     /// The checks of [`Region::parts`] on loops closed exactly: their pinches, and which holes
     /// are lobes.
-    fn checked(
+    fn checked<E>(
         loops: &[Pending],
         r: f64,
         pinched: bool,
         may_lobe: &[bool],
-    ) -> Result<(Vec<Point2>, Vec<bool>), PlanarError> {
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(Vec<Point2>, Vec<bool>), Halt<E>> {
         for l in loops {
+            pay(scan(l.segments.len())).map_err(Halt::Ended)?;
             check_degenerate(l, r)?;
         }
         let pinches = if pinched {
@@ -454,15 +546,16 @@ impl Region {
         } else {
             Vec::new()
         };
-        check_contacts(loops, r, &pinches)?;
+        let found = contacts_until(loops, r, &pinches, || pay(1)).map_err(Halt::Ended)?;
+        worst_contact(found)?;
         if !pinches.is_empty() {
             let segs: Vec<(LoopId, &[Segment])> = loops
                 .iter()
                 .map(|l| (l.id, l.segments.as_slice()))
                 .collect();
-            crate::pinch::check_wedges(&segs, &pinches, r)?;
+            crate::pinch::check_wedges(&segs, &pinches, r, pay)?;
             let plain: Vec<&[Segment]> = segs.iter().map(|(_, l)| *l).collect();
-            if let Some(at) = crate::pinch::ring(&plain, &pinches) {
+            if let Some(at) = crate::pinch::ring(&plain, &pinches, pay).map_err(Halt::Ended)? {
                 // loops touching in a ring cut the region in two: no one face
                 let through = |l: &Pending| {
                     l.segments
@@ -475,24 +568,28 @@ impl Region {
                 };
                 let mut refs = loops.iter().filter_map(through);
                 if let (Some(a), Some(b)) = (refs.next(), refs.next()) {
-                    return Err(PlanarError::Touching { a, b });
+                    return Err(PlanarError::Touching { a, b }.into());
                 }
             }
         }
-        let lobe = check_nesting(loops, &pinches, may_lobe)?;
+        let lobe = check_nesting(loops, &pinches, may_lobe, pay)?;
         Ok((pinches, lobe))
     }
 
     /// The parts of [`Region::parts`], from its checked loops, `from` the index each segment had
     /// where one of its loop was split.
-    fn assembled(
+    fn assembled<E>(
         loops: Vec<Pending>,
         from: Vec<Option<Vec<usize>>>,
         res: Resolution,
         pinches: &[Point2],
         lobe: &[bool],
-    ) -> Result<Parts, PlanarError> {
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Parts, Halt<E>> {
         let r = res.zone().mm();
+        let all: usize = loops.iter().map(|l| l.segments.len()).sum();
+        // Their turning senses, each point of theirs gone through.
+        pay(scan(all)).map_err(Halt::Ended)?;
         let mut out = loops.into_iter().zip(from).map(|(l, from)| {
             let ccw = orientation(&l.segments).ok_or(PlanarError::Undecided { in_loop: l.id })?;
             let sources = sources_of(l.segments.len(), from);
@@ -500,7 +597,7 @@ impl Region {
                 segments: l.segments,
                 sources,
             };
-            Ok((whole, ccw))
+            Ok::<_, PlanarError>((whole, ccw))
         });
         let (outer, outer_ccw) = out.next().ok_or(PlanarError::Empty {
             in_loop: LoopId::Outer,
@@ -521,33 +618,35 @@ impl Region {
         let starts = |l: &Loop, p: Point2| l.segments.iter().any(|s| s.start() == p);
         // the region's own pinches, where two of its loops meet; the joints, where a lobe
         // meets another loop
-        let own: Vec<Point2> = pinches
-            .iter()
-            .copied()
-            .filter(|&p| {
-                core::iter::once(&outer)
-                    .chain(&holes)
-                    .filter(|l| starts(l, p))
-                    .count()
-                    >= 2
-            })
-            .collect();
+        let mut own: Vec<Point2> = Vec::new();
+        for &p in pinches {
+            pay(scan(all)).map_err(Halt::Ended)?;
+            let through = core::iter::once(&outer).chain(&holes);
+            if through.filter(|l| starts(l, p)).count() >= 2 {
+                own.push(p);
+            }
+        }
         let main: Vec<&[Segment]> = core::iter::once(outer.segments.as_slice())
             .chain(holes.iter().map(|h| h.segments.as_slice()))
             .collect();
         let mut rays = Vec::with_capacity(own.len());
         for &p in &own {
-            rays.push(crate::pinch::order(&main, p, r)?);
+            pay(scan(all)).map_err(Halt::Ended)?;
+            rays.push(crate::pinch::order(&main, p, r, pay)?);
         }
-        let all: Vec<&[Segment]> = main
+        let with_lobes: Vec<&[Segment]> = main
             .iter()
             .copied()
             .chain(lobes.iter().map(|(_, l)| l.segments.as_slice()))
             .collect();
         let mut joints = Vec::new();
         for &p in pinches {
+            if lobes.is_empty() {
+                break;
+            }
+            pay(scan(all)).map_err(Halt::Ended)?;
             if lobes.iter().any(|(_, l)| starts(l, p)) {
-                joints.push((p, crate::pinch::order(&all, p, r)?));
+                joints.push((p, crate::pinch::order(&with_lobes, p, r, pay)?));
             }
         }
         Ok(Parts {
@@ -1085,10 +1184,16 @@ pub(crate) fn close(l: &mut Pending, res: f64) -> Result<Option<Vec<usize>>, Pla
     Ok(Some(from))
 }
 
+/// Whether a segment that ends at `end` and one that starts at `start` close within `res`: proved,
+/// so a gap of `res` itself may not.
+pub(crate) fn joint_closes(end: Point2, start: Point2, res: f64) -> bool {
+    let gap2 = IP::exact(end).sub(IP::exact(start)).norm2();
+    greater(gap2, Iv::exact(res).sq()) == Verdict::No
+}
+
 /// Whether each joint of `l` closes within `res`.
 fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
     let n = l.segments.len();
-    let res2 = Iv::exact(res).sq();
     let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
     // An open chain has no joint from its last segment back to its first.
     let joints = if l.open { n.saturating_sub(1) } else { n };
@@ -1099,8 +1204,7 @@ fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
         .take(joints)
         .enumerate()
     {
-        let gap2 = IP::exact(seg.end()).sub(IP::exact(*next)).norm2();
-        if greater(gap2, res2) != Verdict::No {
+        if !joint_closes(seg.end(), *next, res) {
             return Err(PlanarError::Open {
                 in_loop: l.id,
                 joint: j,
@@ -1161,15 +1265,8 @@ fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
 /// ascending, from `scx-algo`'s box tree: `O(n log n)` to build, and a self-join whose cost
 /// follows the overlapping pairs in both axes (a sweep on one axis costs `O(n^2)` when every
 /// box spans the same `x`, a comb on its side). Every box is finite (the numbers are checked
-/// first); were one not, every pair is a candidate.
-pub(crate) fn candidate_pairs(boxes: &[[f64; 4]]) -> Vec<(usize, usize)> {
-    match candidate_pairs_until(boxes, || Ok::<(), core::convert::Infallible>(())) {
-        Ok(pairs) => pairs,
-        Err(never) => match never {},
-    }
-}
-
-/// [`candidate_pairs`], given up where `go_on` fails: it is asked at least once for each pair.
+/// first); were one not, every pair is a candidate. Given up where `go_on` fails: it is asked at
+/// least once for each pair.
 fn candidate_pairs_until<E>(
     boxes: &[[f64; 4]],
     mut go_on: impl FnMut() -> Result<(), E>,
@@ -1245,9 +1342,7 @@ pub(crate) fn contacts(
     res: f64,
     pinches: &[Point2],
 ) -> Vec<(Contact, SegmentRef, SegmentRef)> {
-    match contacts_until(loops, res, pinches, || {
-        Ok::<(), core::convert::Infallible>(())
-    }) {
+    match contacts_until(loops, res, pinches, || Ok::<(), Infallible>(())) {
         Ok(found) => found,
         Err(never) => match never {},
     }
@@ -1345,8 +1440,13 @@ fn sliver(l: &Pending, res: f64) -> bool {
 }
 
 fn check_contacts(loops: &[Pending], res: f64, pinches: &[Point2]) -> Result<(), PlanarError> {
+    worst_contact(contacts(loops, res, pinches))
+}
+
+/// The worst of the contacts `found`, as the fault it is.
+fn worst_contact(found: Vec<(Contact, SegmentRef, SegmentRef)>) -> Result<(), PlanarError> {
     let mut worst: Option<(Contact, SegmentRef, SegmentRef)> = None;
-    for (c, a, b) in contacts(loops, res, pinches) {
+    for (c, a, b) in found {
         let better = match worst {
             None => true,
             Some((wc, wa, wb)) => c > wc || (c == wc && (a, b) < (wa, wb)),
@@ -1379,7 +1479,14 @@ fn shared_joints(
         }
         return crate::pinch::shared(pinches, ga, gb);
     }
-    let Some(l) = loops.iter().find(|l| l.id == ra.in_loop) else {
+    // Where a region's loops stand, the outer one first; any other caller's by its id.
+    let place = match ra.in_loop {
+        LoopId::Outer => 0,
+        LoopId::Hole(i) => i + 1,
+    };
+    let own = |l: &&Pending| l.id == ra.in_loop;
+    let there = loops.get(place).filter(own);
+    let Some(l) = there.or_else(|| loops.iter().find(own)) else {
         return Vec::new();
     };
     let n = l.segments.len();
@@ -1398,11 +1505,12 @@ fn shared_joints(
 /// Checks every hole is inside the outer loop and none inside another; a hole `i` with
 /// `may_lobe[i]` outside the outer loop is a lobe instead when the outer loop is outside it.
 /// Returns which holes are lobes.
-fn check_nesting(
+fn check_nesting<E>(
     loops: &[Pending],
     pinches: &[Point2],
     may_lobe: &[bool],
-) -> Result<Vec<bool>, PlanarError> {
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<bool>, Halt<E>> {
     let Some((outer, holes)) = loops.split_first() else {
         return Ok(Vec::new());
     };
@@ -1411,16 +1519,19 @@ fn check_nesting(
     // the first vertex that is none, else its first segment's middle (a circle's).
     let vertex = |l: &Pending| {
         let first = l.segments.first()?;
-        if pinches.is_empty() || !pinches.contains(&first.start()) {
+        let pinched = |p: Point2| crate::pinch::position(pinches, p).is_some();
+        if !pinched(first.start()) {
             return Some(first.start());
         }
         l.segments
             .iter()
             .map(Segment::start)
-            .find(|p| !pinches.contains(p))
+            .find(|&p| !pinched(p))
             .or_else(|| Some(first.point_at(0.5)))
     };
+    let both = |a: &Pending, b: &Pending| scan(a.segments.len() + b.segments.len());
     for (i, h) in holes.iter().enumerate() {
+        pay(both(outer, h)).map_err(Halt::Ended)?;
         let Some(p) = vertex(h) else { continue };
         let w = winding(&outer.segments, p).ok_or(PlanarError::Undecided {
             in_loop: LoopId::Outer,
@@ -1429,15 +1540,16 @@ fn check_nesting(
             continue;
         }
         if !may_lobe.get(i).copied().unwrap_or(false) {
-            return Err(PlanarError::HoleOutside { hole: i });
+            return Err(PlanarError::HoleOutside { hole: i }.into());
         }
         // outside the outer loop, and the outer loop outside it: a lobe
+        pay(both(outer, h)).map_err(Halt::Ended)?;
         let Some(q) = vertex(outer) else { continue };
         let w = winding(&h.segments, q).ok_or(PlanarError::Undecided {
             in_loop: LoopId::Hole(i),
         })?;
         if w != 0 {
-            return Err(PlanarError::HoleOutside { hole: i });
+            return Err(PlanarError::HoleOutside { hole: i }.into());
         }
         if let Some(slot) = lobe.get_mut(i) {
             *slot = true;
@@ -1445,6 +1557,7 @@ fn check_nesting(
     }
     // A hole in another has its box inside the other's, so the boxes overlap: the box tree's
     // pairs, both ways round, in the order of (outer, inner).
+    pay(scan(holes.iter().map(|h| h.segments.len()).sum())).map_err(Halt::Ended)?;
     let boxes: Vec<[f64; 4]> = holes.iter().map(|h| loop_box(&h.segments)).collect();
     let within = |i: usize, j: usize| match (boxes.get(i), boxes.get(j)) {
         (Some(bi), Some(bj)) => {
@@ -1452,21 +1565,24 @@ fn check_nesting(
         }
         _ => false,
     };
-    let mut nested: Vec<(usize, usize)> = candidate_pairs(&boxes)
+    let mut nested: Vec<(usize, usize)> = candidate_pairs_until(&boxes, || pay(1))
+        .map_err(Halt::Ended)?
         .into_iter()
         .flat_map(|(i, j)| [(i, j), (j, i)])
         .filter(|&(i, j)| within(i, j))
         .collect();
     nested.sort_unstable();
     for (i, j) in nested {
-        let (Some(hi), Some(p)) = (holes.get(i), holes.get(j).and_then(vertex)) else {
+        let (Some(hi), Some(hj)) = (holes.get(i), holes.get(j)) else {
             continue;
         };
+        pay(both(hi, hj)).map_err(Halt::Ended)?;
+        let Some(p) = vertex(hj) else { continue };
         let w = winding(&hi.segments, p).ok_or(PlanarError::Undecided {
             in_loop: LoopId::Hole(i),
         })?;
         if w != 0 {
-            return Err(PlanarError::HoleInHole { outer: i, inner: j });
+            return Err(PlanarError::HoleInHole { outer: i, inner: j }.into());
         }
     }
     Ok(lobe)

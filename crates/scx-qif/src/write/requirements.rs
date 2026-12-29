@@ -16,7 +16,8 @@
 //!   characteristic with composite segments (position, profiles; symmetry up to three).
 //! - **Datums** in a frame have no material modifier `NONE`, or `MAXIMUM` or `LEAST`; several of
 //!   equal weight are one `CompoundDatum`. Frames that say the same are one.
-//! - **A datum target** has a feature zone of its shape and place.
+//! - **A datum target** has a feature zone of its shape and place. A point or a line has its normal
+//!   from the feature it lies on, so one on none is left out ([`Omission::Target`]).
 //! - **The standard** is required (`FormalStandardId`); where the part names none, the document
 //!   says `not stated`.
 //!
@@ -25,7 +26,7 @@
 //! - **How a number is shown** ([`scx_step::pmi::Formats`]) is not in the document: it changes no
 //!   limit.
 //!
-//! Notes, general tolerances, and the tolerances of the whole part and of the faces without one
+//! Notes, surface requirements, general tolerances and tolerances of the part or faces without one
 //! of their own are left out and named ([`Omission::Kind`]), and so is a dimension or a tolerance
 //! that says more than is written of it ([`Omission::Unsaid`]).
 //!
@@ -41,9 +42,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_step::pmi::{
-    Compartment, DatumRef, Dimension, Item, Limits, Location, Material, Measured, NoteOn, On, Pmi,
-    Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
-    Zone,
+    Compartment, DatumRef, Dimension, Filtration, Item, Limits, Location, Material, Measured,
+    NoteOn, On, Pmi, Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance,
+    ToleranceKind, Zone,
 };
 
 use super::document::{PERSISTENT_ID, decimal, vector};
@@ -141,6 +142,7 @@ pub(super) fn sections(
     };
     kind(pmi.notes.len(), Record::Note);
     kind(pmi.general.len(), Record::General);
+    kind(pmi.surfaces.len(), Record::Surface);
     kind(pmi.overall.len(), Record::Overall);
     kind(pmi.unspecified.len(), Record::Unspecified);
     // Once where everything is written, and once more for each time something is left out: what
@@ -256,7 +258,7 @@ impl<'a> Lost<'a> {
                 let mut all = frames
                     .iter()
                     .flat_map(|t| t.datums.iter())
-                    .flat_map(|c| &c.0);
+                    .flat_map(|c| &c.references);
                 all.any(|d| of.contains(d.letters.as_str()))
             };
             if named(&datums) {
@@ -293,6 +295,7 @@ fn items(pmi: &Pmi<On>, record: Record) -> Vec<On> {
             NoteOn::Record(record) => items(pmi, *record),
         }),
         Record::General(_) => None,
+        Record::Surface(k) => pmi.surfaces.get(k).map(|s| s.faces.clone()),
         Record::Overall(k) => pmi.overall.get(k).map(|t| t.items.clone()),
         Record::Unspecified(k) => pmi.unspecified.get(k).map(|t| t.items.clone()),
     };
@@ -310,6 +313,7 @@ const fn place(r: Record) -> (u8, usize) {
         Record::General(k) => (5, k),
         Record::Overall(k) => (6, k),
         Record::Unspecified(k) => (7, k),
+        Record::Surface(k) => (8, k),
     }
 }
 
@@ -328,7 +332,8 @@ fn marks<'a>(
             4 => pmi.notes.len(),
             5 => pmi.general.len(),
             6 => pmi.overall.len(),
-            _ => pmi.unspecified.len(),
+            7 => pmi.unspecified.len(),
+            _ => pmi.surfaces.len(),
         };
         if k >= count {
             return Err(QifError::NoSuchRecord { record: m.record });
@@ -398,7 +403,7 @@ const fn is_name_character(c: char) -> bool {
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case, grade
 /// `01`, `0` or `1` to `18`.
-fn is_fit(deviation: &str, grade: &str) -> bool {
+pub(crate) fn is_fit(deviation: &str, grade: &str) -> bool {
     let graded = grade == "01"
         || grade
             .parse::<u8>()
@@ -457,6 +462,7 @@ impl<'a> Work<'a, '_> {
             general: _,
             overall: _,
             unspecified: _,
+            surfaces: _,
         } = pmi;
         let mark = |record: Record| marks.get(&place(record)).copied();
         let poll = || stop.check().map_err(|_| QifError::Cancelled);
@@ -560,10 +566,13 @@ impl<'a> Work<'a, '_> {
         let mut said = Vec::with_capacity(datums.len());
         for c in datums {
             let mut each = BTreeSet::new();
-            if c.0.is_empty() || !c.0.iter().all(|d| each.insert(&d.letters)) {
+            if c.references.is_empty() || !c.references.iter().all(|d| each.insert(&d.letters)) {
                 return Err(RequirementCause::Compartment.into());
             }
-            for d in &c.0 {
+            if !c.modifiers.is_empty() {
+                return Err(Omission::Unsaid(Unsaid::DatumModifier).into());
+            }
+            for d in &c.references {
                 let DatumRef {
                     letters: _,
                     modifiers,
@@ -578,9 +587,10 @@ impl<'a> Work<'a, '_> {
                     return Err(Omission::Datum.into());
                 }
             }
-            let each =
-                c.0.iter()
-                    .map(|d| (d.letters.as_str(), material(d.material())));
+            let each = c
+                .references
+                .iter()
+                .map(|d| (d.letters.as_str(), material(d.material())));
             said.push(each.collect::<Vec<_>>());
         }
         let id = if let Some(id) = self.stated.get(&said) {
@@ -597,6 +607,7 @@ impl<'a> Work<'a, '_> {
     fn dimension(&mut self, d: &Dimension<On>) -> Made<Characteristic> {
         let Dimension {
             measured: _,
+            placements,
             path,
             value,
             bound,
@@ -610,6 +621,7 @@ impl<'a> Work<'a, '_> {
             datum: _,
         } = d;
         let more = [
+            (placements.is_some(), Unsaid::Placements),
             (!path.is_empty(), Unsaid::Path),
             (bound.is_some(), Unsaid::Bound),
             (range.is_some(), Unsaid::Range),
@@ -668,6 +680,7 @@ impl<'a> Work<'a, '_> {
             }
             Measured::Distance { location, from, to } => {
                 size(value)?;
+                let (from, to) = (&self.features.centres(from)?, &self.features.centres(to)?);
                 let straight = match location {
                     Location::Linear => true,
                     // A feature's place is its centre or axis.
@@ -923,6 +936,10 @@ impl<'a> Work<'a, '_> {
                 on,
                 movable,
             } => {
+                // Their normal is their feature's, and the document has no other place for it.
+                if on.is_empty() && matches!(shape, TargetShape::Point | TargetShape::Line { .. }) {
+                    return Err(Omission::Target.into());
+                }
                 let (kind, e) = placed(*shape, at, self.unit)?;
                 if !e.is_finite() {
                     return Err(RequirementCause::Value {
@@ -1131,10 +1148,13 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
         name: _,
         value_mm: _,
         zone: _,
+        zone_with_datum,
         non_uniform,
         projected,
+        runout,
         affected_planes,
         modifiers,
+        filtration,
         per_unit,
         unequal_mm,
         upper_limit_mm,
@@ -1145,12 +1165,15 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
     } = t;
     let more = [
         (*non_uniform, Unsaid::NonUniformZone),
+        (zone_with_datum.is_some(), Unsaid::ZoneDirection),
         (!projected.is_empty(), Unsaid::ProjectedZone),
+        (!runout.is_empty(), Unsaid::RunoutZone),
         (!affected_planes.is_empty(), Unsaid::AffectedPlane),
         (
             modifiers.len() > usize::from(t.material().is_some()),
             Unsaid::ToleranceModifier,
         ),
+        (*filtration != Filtration::None, Unsaid::Filtration),
         (per_unit.is_some(), Unsaid::PerUnit),
         (unequal_mm.is_some(), Unsaid::UnequalZone),
         (upper_limit_mm.is_some(), Unsaid::UpperLimit),
@@ -1229,7 +1252,7 @@ fn frame_el(of: &BTreeMap<String, DatumOut>, datums: &[Compartment]) -> El {
         .iter()
         .zip(["PRIMARY", "SECONDARY", "TERTIARY"])
         .map(|(c, rank)| {
-            let datum = match c.0.as_slice() {
+            let datum = match c.references.as_slice() {
                 [one] => simple(one),
                 all => El::new("CompoundDatum")
                     .with("n", all.len().to_string())

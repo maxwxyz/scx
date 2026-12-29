@@ -15,8 +15,9 @@ use scx_qif::{
 use scx_step::pmi::{
     AffectedPlane, Bound, Compartment, Datum, DatumModifier, DatumRef, Dimension,
     DimensionModifier, Format, General, Item, Limit, Limits, Location, Material, Measured, Note,
-    NoteOn, On, PerUnit, Pmi, Principle, Projection, Qualifier, Range, Record, Size, Standard,
-    Target, TargetKind, TargetShape, Tolerance, ToleranceKind, ToleranceModifier, Zone,
+    NoteOn, On, PerUnit, Placements, Pmi, Principle, Projection, Qualifier, Range, Record, Runout,
+    Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, ToleranceModifier,
+    Zone, ZoneDirection, ZoneWithDatum,
 };
 use scx_surface::Surface;
 
@@ -485,7 +486,7 @@ fn a_position_refers_to_its_datums_in_order() {
         deviation: "H".to_owned(),
         grade: "7".to_owned(),
     });
-    let common = Compartment(vec![DatumRef::new("B"), DatumRef::new("C")]);
+    let common = Compartment::new(vec![DatumRef::new("B"), DatumRef::new("C")]);
     let mut position = tolerance(ToleranceKind::Position, vec![p.hole.clone()], 0.2);
     position.name = " Position  1 ".to_owned();
     position.zone = Zone::Diameter;
@@ -1109,7 +1110,7 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
             ..Pmi::default()
         }
     };
-    let far = On {
+    let other = On {
         body: 3,
         item: p.hole.clone().item,
     };
@@ -1137,9 +1138,19 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
         }],
         ..Pmi::default()
     };
+    let far = |shape: TargetShape| {
+        let mut out = moving([0.0, 0.0, 1.0]);
+        out.targets[0].kind = TargetKind::Placed {
+            shape,
+            at: frame([-1.7e308, -1.7e308, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            on: vec![p.bottom.clone()],
+            movable: None,
+        };
+        out
+    };
     let twice = [plain("A"), plain("A")]
         .into_iter()
-        .flat_map(|c| c.0)
+        .flat_map(|c| c.references)
         .collect();
     let mut basic = size(Size::Diameter, vec![p.hole.clone()], 8.0);
     basic.qualifier = Some(Qualifier::Theoretical);
@@ -1185,7 +1196,7 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
     let cases: Vec<(Pmi<On>, &str)> = vec![
         (with(size(Size::Diameter, vec![], 8.0)), "qif_no_items"),
         (
-            with(size(Size::Diameter, vec![far], 8.0)),
+            with(size(Size::Diameter, vec![other], 8.0)),
             "qif_not_written",
         ),
         (
@@ -1200,8 +1211,8 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
         (with(fit), "qif_fit"),
         (framed(vec![plain("Z")]), "qif_unknown_datum"),
         (framed(vec![plain("A"); 4]), "qif_too_many_datums"),
-        (framed(vec![Compartment(vec![])]), "qif_compartment"),
-        (framed(vec![Compartment(twice)]), "qif_compartment"),
+        (framed(vec![Compartment::new(vec![])]), "qif_compartment"),
+        (framed(vec![Compartment::new(twice)]), "qif_compartment"),
         (with(basic), "qif_basic_toleranced"),
         (with(patterned), "qif_datum_not_on_a_size"),
         (with(turned(90.0)), "qif_value"),
@@ -1232,6 +1243,22 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
         (moving([0.0; 3]), "qif_direction"),
         (moving([0.0, f64::NAN, 1.0]), "qif_direction"),
         (moving([f64::INFINITY, 0.0, 1.0]), "qif_direction"),
+        // Its place and its size are numbers, its corner or its end is none.
+        (far(TargetShape::Line { length: 1.7e308 }), "qif_value"),
+        (
+            far(TargetShape::Rectangle {
+                length: 1.7e308,
+                width: 1.0,
+            }),
+            "qif_value",
+        ),
+        (
+            far(TargetShape::Rectangle {
+                length: 1.0,
+                width: 1.7e308,
+            }),
+            "qif_value",
+        ),
     ];
     for (pmi, name) in cases {
         assert_eq!(p.wrong(pmi), name);
@@ -1328,6 +1355,51 @@ fn point_target(p: &Plate, id: &str, shape: TargetShape) -> Target<On> {
             on: vec![p.bottom.clone()],
             movable: None,
         },
+    }
+}
+
+/// A point and a line have their normal from the feature they lie on: on none it would be lost, and
+/// they are left out by name. The other shapes state it themselves.
+#[test]
+fn a_placed_target_keeps_its_normal_or_is_left_out() {
+    let p = Plate::new();
+    let bare = |id: &str, shape| {
+        let mut t = point_target(&p, id, shape);
+        if let TargetKind::Placed { on, .. } = &mut t.kind {
+            on.clear();
+        }
+        t
+    };
+    let round = TargetShape::Circle { diameter: 3.0 };
+    let area = TargetShape::Rectangle {
+        length: 8.0,
+        width: 2.0,
+    };
+    let pmi = |targets| Pmi {
+        datums: vec![datum("A", vec![p.bottom.clone()])],
+        targets,
+        ..Pmi::default()
+    };
+    for shape in [TargetShape::Point, TargetShape::Line { length: 6.0 }] {
+        let (_, left) = p.left(pmi(vec![bare("1", shape)]));
+        assert!(left.contains(&(Record::Target(0), Omission::Target)));
+        let (_, left) = p.left(pmi(vec![point_target(&p, "1", shape)]));
+        assert_eq!(left, []);
+    }
+    let own = pmi(vec![bare("1", round), bare("2", area)]);
+    let (text, left) = p.left(own.clone());
+    assert_eq!(left, []);
+    // A target on nothing is named, and read as it was.
+    let m = crate::read::read(&text);
+    assert_eq!(m.skipped.len(), 2, "{:?}", m.skipped);
+    let normal = |t: &Target<On>| match &t.kind {
+        TargetKind::Placed { at, on, .. } if on.is_empty() => at.z(),
+        other => panic!("{other:?}"),
+    };
+    let back = &m.requirements.pmi.targets;
+    assert_eq!(back.len(), 2);
+    for (a, b) in back.iter().zip(&own.targets) {
+        assert_eq!(normal(a), normal(b));
     }
 }
 
@@ -1604,6 +1676,8 @@ fn records_of_other_kinds_are_left_out_by_name() {
 /// what it says. How its numbers are shown is none of that.
 #[test]
 fn what_a_record_says_beside_its_value_is_not_passed_over() {
+    use scx_step::pmi::{FilterKind, FilterLength, FilterParameter, Filtration, GpsFilter};
+
     let p = Plate::new();
     let base = || {
         let mut t = tolerance(ToleranceKind::Position, vec![p.hole.clone()], 0.2);
@@ -1617,12 +1691,33 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         t
     };
     let free = || vec![ToleranceModifier::FreeState];
+    let length = FilterParameter::Length(FilterLength::from_mm(0.8).unwrap());
+    let filter = GpsFilter::new(FilterKind::Gaussian, vec![length]);
     let tolerances = vec![
         (with(&|t| t.non_uniform = true), Unsaid::NonUniformZone),
         (
             with(&|t| {
+                t.zone_with_datum = Some(ZoneWithDatum {
+                    direction: ZoneDirection::OrientedParallel,
+                    datums: vec![plain("A")],
+                });
+            }),
+            Unsaid::ZoneDirection,
+        ),
+        (
+            with(&|t| {
+                t.runout = vec![Runout {
+                    angle_rad: 0.25,
+                    reference: None,
+                }];
+            }),
+            Unsaid::RunoutZone,
+        ),
+        (
+            with(&|t| {
                 t.projected = vec![Projection {
                     length_mm: 5.0,
+                    offset_mm: None,
                     from: vec![p.top.clone()],
                 }];
             }),
@@ -1641,6 +1736,20 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         (
             with(&|t| t.modifiers = vec![Material::Least.into(), Material::Maximum.into()]),
             Unsaid::ToleranceModifier,
+        ),
+        (
+            with(&|t| {
+                t.filtration = Filtration::FromFile {
+                    file: scx_step::nets::FileId::default(),
+                    entity: 46,
+                    specifications: [61].into(),
+                };
+            }),
+            Unsaid::Filtration,
+        ),
+        (
+            with(&|t| t.filtration = Filtration::Filters(vec![])),
+            Unsaid::Filtration,
         ),
         (
             with(&|t| t.per_unit = Some(PerUnit::Length(25.0))),
@@ -1669,6 +1778,15 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         ),
         (
             with(&|t| {
+                t.datums = vec![Compartment {
+                    references: vec![DatumRef::new("A"), DatumRef::new("B")],
+                    modifiers: vec![DatumModifier::Translation],
+                }];
+            }),
+            Unsaid::DatumModifier,
+        ),
+        (
+            with(&|t| {
                 t.items = vec![On {
                     body: 0,
                     item: Item::CentreOf(vec![match p.hole.item {
@@ -1680,6 +1798,14 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             Unsaid::CentreOfFaces,
         ),
         // Of a frame below it, too.
+        (
+            with(&|t| {
+                let mut lower = base();
+                lower.filtration = Filtration::Filters(vec![filter.clone()]);
+                t.lower = vec![lower];
+            }),
+            Unsaid::Filtration,
+        ),
         (
             with(&|t| {
                 let mut lower = base();
@@ -1720,6 +1846,10 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             sized(&|d| d.modifiers = vec![DimensionModifier::Other("between".to_owned())]),
             Unsaid::DimensionModifier,
         ),
+        (
+            sized(&|d| d.placements = Some(Placements::default())),
+            Unsaid::Placements,
+        ),
     ];
     let shown = sized(&|d| d.formats.value = Format::of("NR2 1.3"));
     let mut want: Vec<_> = (0..dimensions.len())
@@ -1732,7 +1862,10 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             .zip(tolerances.iter().map(|t| t.1)),
     );
     let pmi = Pmi {
-        datums: vec![datum("A", vec![p.bottom.clone()])],
+        datums: vec![
+            datum("A", vec![p.bottom.clone()]),
+            datum("B", vec![p.left.clone()]),
+        ],
         dimensions: dimensions.into_iter().map(|d| d.0).chain([shown]).collect(),
         tolerances: tolerances
             .into_iter()
@@ -1749,8 +1882,8 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         .map(|(r, what)| (r, Omission::Unsaid(what)))
         .collect();
     assert_eq!(got, want);
-    // The datum, the size with a format alone, and the plain position.
-    assert_eq!(w.requirements.len(), 3);
+    // The two datums, the size with a format alone, and the plain position.
+    assert_eq!(w.requirements.len(), 4);
 }
 
 /// A standard of neither ASME nor ISO is named in its own words.

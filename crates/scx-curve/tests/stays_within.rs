@@ -2,12 +2,14 @@
 //! [`Curve::stays_within`] (`PF854`): whether a whole piece of a curve lies within a distance
 //! of a point, proved on its hull. The first two are the pin's tests of `speck_on_vertex`.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, CurveError, Line};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -101,4 +103,101 @@ fn the_farthest_from_a_segment_is_read_on_the_hull() {
     );
     let d = past.farthest_from_segment(0.0, 1.0, p, q).unwrap();
     assert!((0.5..0.5 + 1e-12).contains(&d), "{d}");
+}
+
+/// [`Curve::walk_hull`] gives the hull of [`Curve::hull_points`] piece by piece. Its work is taken before it is
+/// done: what is left of the budget bounds the pieces given, and a stop ends it before the next.
+#[test]
+fn a_walk_gives_the_hull_and_ends_with_its_budget_or_a_stop() {
+    let (c, go) = (zigzag(TOL), Stop::new());
+    let whole = c.hull_points(0.1, 0.9).unwrap();
+    let mut got = (Vec::new(), 0.0_f64);
+    let mut all = Budget::unlimited();
+    let walked = c.walk_hull(0.1, 0.9, &mut all, &go, |p, by| {
+        got.0.extend_from_slice(p);
+        got.1 = got.1.max(by);
+        true
+    });
+    assert_eq!((walked, got), (Ok(Some(true)), whole));
+    // 13 knots inside, two ends, 14 pieces
+    assert_eq!(all.used(), 29);
+    for (limit, pieces) in [(0, 0), (14, 0), (15, 0), (16, 1), (28, 13)] {
+        let (mut budget, mut n) = (Budget::new(limit), 0);
+        let cut = c.walk_hull(0.1, 0.9, &mut budget, &go, |_, _| {
+            n += 1;
+            true
+        });
+        assert_eq!(
+            (cut, n),
+            (Err(CurveError::Exhausted(Exhausted { limit })), pieces)
+        );
+    }
+    let (stop, mut n) = (Stop::new(), 0);
+    let cut = c.walk_hull(0.1, 0.9, &mut Budget::unlimited(), &stop, |_, _| {
+        n += 1;
+        if n == 3 {
+            stop.set();
+        }
+        true
+    });
+    assert_eq!((cut, n), (Err(CurveError::Stopped), 3));
+}
+
+/// [`Curve::near_segment`] halves a piece whose hull reaches too far, and pays for the cuts
+/// before they are listed and for each piece before its hull is made.
+#[test]
+fn near_a_segment_is_told_by_halving_and_paid_for_before() {
+    // a parabola: its middle pole 1 off the segment, its middle 0.5
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+    let bow = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap()));
+    let ends = [Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)];
+    let (over, go) = (Extent1d::new(0.0, 1.0).unwrap(), Stop::new());
+    let near = |radius| bow.near_segment(&over, ends, radius, &mut Budget::unlimited(), &go);
+    assert!(near(1.1).unwrap().is_some_and(|d| (1.0..1.1).contains(&d)));
+    assert!(near(0.6).unwrap().is_some_and(|d| (0.5..0.6).contains(&d)));
+    assert_eq!(near(0.49), Ok(None));
+    assert_eq!(near(f64::NAN), Ok(None));
+
+    // a long one: 13 knots inside, two ends, 14 pieces, none halved
+    let (c, over) = (zigzag(TOL), Extent1d::new(0.1, 0.9).unwrap());
+    let ends = [
+        Point3::new(VERTEX.x, VERTEX.y, VERTEX.z - 1.0),
+        Point3::new(VERTEX.x, VERTEX.y, VERTEX.z + 1.0),
+    ];
+    let mut all = Budget::unlimited();
+    let whole = c.farthest_from_segment(0.1, 0.9, ends[0], ends[1]);
+    assert_eq!(c.near_segment(&over, ends, 1.0, &mut all, &go), Ok(whole));
+    assert_eq!(all.used(), 29);
+    for (limit, used) in [(0, 15), (14, 15), (15, 16), (28, 29)] {
+        let mut budget = Budget::new(limit);
+        let cut = c.near_segment(&over, ends, 1.0, &mut budget, &go);
+        assert_eq!(cut, Err(CurveError::Exhausted(Exhausted { limit })));
+        assert_eq!(budget.used(), used);
+    }
+    go.set();
+    let cut = c.near_segment(&over, ends, 1.0, &mut Budget::unlimited(), &go);
+    assert_eq!(cut, Err(CurveError::Stopped));
+}
+
+/// A piece with no hull has been paid for, with those before it.
+#[test]
+fn a_walk_that_meets_a_piece_with_no_hull_pays_for_it() {
+    let mut points = vec![[0.0; 3]; 17];
+    points[12][0] = f64::MAX;
+    points[13][0] = -f64::MAX;
+    let mut knots = vec![0.0];
+    knots.extend((0..=16).map(|k| f64::from(k) / 16.0));
+    knots.push(1.0);
+    let knots = KnotVector::new(1, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    assert!(c.hull_points(0.0, 1.0).is_none());
+    let (mut budget, mut n) = (Budget::unlimited(), 0);
+    let walked = c.walk_hull(0.0, 1.0, &mut budget, &Stop::new(), |_, _| {
+        n += 1;
+        true
+    });
+    assert_eq!(walked, Ok(None));
+    assert!((11..=13).contains(&n), "{n}");
+    assert_eq!(budget.used(), 17 + n + 1);
 }

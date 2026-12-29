@@ -47,5 +47,13 @@ test = true
 name = "step_field"
 test = true
 
+[[example]]
+name = "tool_motion"
+test = true
+
+[[example]]
+name = "bracket_rebind"
+test = true
+
 [lints]
 workspace = true

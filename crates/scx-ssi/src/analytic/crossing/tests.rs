@@ -14,7 +14,7 @@ use scx_surface::{Closed, Cylinder, Surface};
 
 use super::{Pair, Stretch};
 use crate::analytic::coaxial::Revolution;
-use crate::analytic::{Intersection, IntersectionCurve, intersect};
+use crate::analytic::{Intersection, IntersectionCurve, Necks, Places, intersect, necks};
 
 /// A cylinder of radius `r` and half length `h` about the unit axis `z` through `o`.
 #[derive(Clone, Copy, Debug)]
@@ -607,6 +607,104 @@ fn the_near_tee_outside_the_crossing_limit_has_both_lobes() {
                 let p = c.curve.point(t);
                 assert!(a.off(p).0.abs() <= bound && b.off(p).0.abs() <= bound);
             }
+        }
+    }
+}
+
+/// Two bars of 5000, their axes square and `1e-6` apart (issue #804): the branches pass each other
+/// 0.2 mm apart at both necks, so the section is one loop however large the bars are.
+#[test]
+fn large_rods_a_hair_apart_have_one_loop() {
+    for (r, d) in [(5000.0, 1e-6), (5000.0, 1.9e-5), (50_000.0, 1e-6)] {
+        let tag = format!("r {r} d {d:e}");
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, r, 3.0 * r);
+        let b = Rod::new(
+            Point3::new(0.0, d, 0.0),
+            core::f64::consts::FRAC_PI_2,
+            0.0,
+            r,
+            3.0 * r,
+        );
+        let found = curves(&tag, &a, &b);
+        assert_eq!(found.len(), 1, "{tag}");
+        assert!(closed(&found[0]), "{tag}");
+        holds(&tag, &a, &b, &found);
+    }
+}
+
+/// Which section two bars square to each other are given, by the radii's difference and the axes' distance, and that
+/// [`necks`] says the same: a caller reads a seam against it before it has it. Bars that touch at one neck are the tee,
+/// one node, where the rounding of the touch is small beside the radii's difference (0.05 by 1e-6, 5 by 4e-6); two
+/// ellipses, two nodes, where it is not and one sphere fits both walls to the resolution (5 by 1e-6); and neither where the
+/// touch is off by 1e-12 and no sphere fits (5 by 8e-6), which is traced.
+#[test]
+fn the_necks_of_two_bars_are_as_their_section_is_given() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let quarter = core::f64::consts::FRAC_PI_2;
+    for (r, wider, d, want, points) in [
+        (0.05, 1e-6, 1e-6, Some(Necks::One), Some(1)),
+        (5.0, 4e-6, 4e-6, Some(Necks::One), Some(1)),
+        (5.0, 1e-6, 1e-6, Some(Necks::Nodes), Some(2)),
+        (5.0, 8e-6, 8e-6 + 1e-12, Some(Necks::One), None),
+        (5.0, 0.0, 0.0, Some(Necks::Nodes), Some(2)),
+        (5.0, 0.0, 1e-6, Some(Necks::Branches), Some(0)),
+        (5.0, 2e-5, 1e-5, None, None),
+    ] {
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, r, 3.0 * r);
+        let b = Rod::new(Point3::new(0.0, d, 0.0), quarter, 0.0, r + wider, 3.0 * r);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let ((sx, ex), (sy, ey)) = (x.surface(), y.surface());
+            let acc = [Accuracy::ZERO; 2];
+            let paid = || Ok::<(), ()>(());
+            let got = necks(&sx, &ex, &sy, &ey, acc, res, Places::AsStored, paid);
+            assert_eq!(got, Ok(want), "{r} {wider:e} {d:e}");
+            let given = match solve(x, y).as_solved() {
+                Some(Intersection::Pieces { points, .. }) => Some(points.len()),
+                _ => None,
+            };
+            assert_eq!(given, points, "{r} {wider:e} {d:e}");
+        }
+    }
+}
+
+/// Two short bars, of 2e-4 and 2.04e-4 with their axes 4e-6 less 1e-10 apart, 0.02 rad to each other: one sphere
+/// fits both walls to the resolution, but over a first wall 4e-4 long the plane of one ellipse has no direction that
+/// can be told, and so no ellipse is given: the two are parallel there to the resolution, and [`necks`] says that in
+/// either order. With both bars long the ellipses are given, and it says two nodes. The section it solves to know
+/// that is paid for before, once.
+#[test]
+fn two_nodes_are_said_only_of_a_section_given_so() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let bars = |h: f64| {
+        let o = Point3::new(0.0, 4e-6 - 1e-10, 0.0);
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, 2e-4, h);
+        (a, Rod::new(o, 0.02, 0.0, 2.04e-4, 0.01))
+    };
+    for (h, want, points, asked) in [
+        (2e-4, Necks::Along, None, 0),
+        (0.01, Necks::Nodes, Some(2), 1),
+    ] {
+        let (a, b) = bars(h);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let ((sx, ex), (sy, ey)) = (x.surface(), y.surface());
+            let ask = |pay: &mut dyn FnMut() -> Result<(), ()>| {
+                let acc = [Accuracy::ZERO; 2];
+                necks(&sx, &ex, &sy, &ey, acc, res, Places::AsStored, pay)
+            };
+            let mut paid = 0;
+            let got = ask(&mut || {
+                paid += 1;
+                Ok(())
+            });
+            assert_eq!((got, paid), (Ok(Some(want)), asked), "{h:e}");
+            if asked > 0 {
+                assert_eq!(ask(&mut || Err(())), Err(()), "{h:e}");
+            }
+            let given = match solve(x, y) {
+                Closed::Solved(Intersection::Pieces { points, .. }) => Some(points.len()),
+                _ => None,
+            };
+            assert_eq!(given, points, "{h:e}");
         }
     }
 }

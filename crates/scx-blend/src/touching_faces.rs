@@ -209,7 +209,7 @@ pub(crate) struct End {
 
 /// The ends of the edges at `v` (a closed edge's two ends both there), in the order the
 /// vertex lists its edges.
-fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
+pub(crate) fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
     let mut out = Vec::new();
     let Some(vertex) = body.vertex(v) else {
         return out;
@@ -829,11 +829,14 @@ pub(crate) fn first(
         edge_extensions: opts.extensions_on(body, &at, of.iter().copied().filter(|(p, e)| p != e)),
         ..opts.clone()
     };
+    // the rounds cut here and the chain's are one blend's (row `PF9234`)
+    let earlier = crate::plan::Earlier::of(opts, &cylinders, &[]);
     let Blended {
         done,
         mut made,
         corners,
-    } = blend_past_touching(&at, &asked, &inner, cx).map_err(|e| {
+        ends: _,
+    } = blend_past_touching(&at, &asked, &inner, earlier, cx).map_err(|e| {
         // the chain's ball stands still on a cylinder cut here: the two faces touch there
         // still, as where the cut itself is refused, and the body with that cylinder is not
         // the caller's (row `PF8174`)

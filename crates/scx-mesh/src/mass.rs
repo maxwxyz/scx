@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
+use scx_base::hash::FixedState;
 use scx_mass::{Mass, MassErrors, Sym3};
-use scx_num::hash::FixedState;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{Corner, MeshError, MeshRefusal};
@@ -333,6 +333,8 @@ impl Sums {
             // a mesh's faces meet in its own edges
             area_edges: 0.0,
             gaps_proved: true,
+            // and share its corners, to the bit
+            rounding_estimated: false,
             area_owed: None,
             area_first: self.area_first * (1.0 / 6.0) * cube,
             error: MassErrors {

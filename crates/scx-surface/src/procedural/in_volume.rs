@@ -33,7 +33,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
-    through_flip,
+    through_flip, unflipped,
 };
 use super::series::{Ser, SeriesPoint};
 use super::{Procedural, ProceduralError};
@@ -232,8 +232,15 @@ impl InVolume {
         super::series::jet::<D>(&(self.def(), side), uv)
     }
 
+    /// The base, and the box of its own parameters that `uv` is.
+    pub(crate) fn on_base(&self, uv: Extent2d) -> Option<(&Surface, Extent2d)> {
+        Some((&self.base, unflipped(uv, self.flip)?))
+    }
+
     /// The base's domain, each flipped direction negated.
     pub(crate) fn domain(&self) -> UvDomain {
+        #[cfg(test)]
+        super::base::visits::note([1, 0]);
         let d = self.base.domain();
         let [fu, fv] = self.flip;
         UvDomain::new(

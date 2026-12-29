@@ -212,6 +212,8 @@ pub enum LocalDefect {
     Reverse(ReverseError),
     /// An analytic face's exact form was not made for a face it takes (PF2961).
     Editable(EditableError),
+    /// A face's exact NURBS image was refused by its own surface ([`crate::convert_faces`]).
+    Image(Box<scx_bodyq::TwinError>),
     /// A side's corner could not be read on a valid body ([`scx_bodyq::past_corner`]).
     Corner(BodyqError),
     /// An offset field's sum the surface refused for its own reason ([`crate::field_face`]).
@@ -226,11 +228,16 @@ impl LocalError {
     /// or [`ErrorKind::Cancelled`]; [`ErrorKind::Exhausted`] where a stage's budget ran out
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
-    /// [`ErrorKind::Cancelled`] too); a Boolean's own kind for [`LocalError::Boolean`].
+    /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764; the clip of a prism's end,
+    /// row PF10840; a face's exact form's or image's, row PF11032); a Boolean's own kind for
+    /// [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
+            Self::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { .. })) => {
+                ErrorKind::Exhausted
+            }
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
@@ -238,9 +245,25 @@ impl LocalError {
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
+            Self::Defect(LocalDefect::Pcurves(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
             Self::Defect(
                 LocalDefect::Tangency(e) | LocalDefect::Query(e) | LocalDefect::Corner(e),
             ) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
+            Self::Defect(LocalDefect::Make(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
+            Self::Defect(LocalDefect::Editable(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
+            Self::Defect(LocalDefect::Image(e)) => match e.kind() {
                 spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
                 _ => ErrorKind::Defect,
             },
@@ -257,8 +280,16 @@ impl LocalError {
     /// [`ErrorKind::Cancelled`]): an answer no retry may stand in for, as a second try would
     /// run on a fresh budget and a refusal kept from the first would hide it (row PF6291).
     #[must_use]
-    pub(crate) const fn spent(&self) -> bool {
+    pub const fn spent(&self) -> bool {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
+    /// Whether the operation refused, or does not support, what was asked: another way of making
+    /// the result, or of closing the same gap, may be asked past it. A stop, a spent budget and a
+    /// defect are the answer (rows PF9764, PF9491).
+    #[must_use]
+    pub(crate) const fn refused(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
     }
 }
 
@@ -638,6 +669,7 @@ impl fmt::Display for LocalDefect {
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
             Self::Editable(e) => write!(f, "the face's exact form: {e}"),
+            Self::Image(e) => write!(f, "the face's NURBS image: {e}"),
             Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
             Self::Field(e) => write!(f, "an offset field's sum was refused: {e}"),
@@ -711,6 +743,12 @@ impl fmt::Display for MoveRefusal {
             Self::PassesEnd { .. } => f.write_str(
                 "the move takes the face past the end of a wall beside it: a hole's floor, a shelf or \
                  a boss's foot or top; move it less far, or remove the hole, step or boss first",
+            ),
+            Self::WebOver { .. } => f.write_str(
+                "two walls beside the moved face meet before they reach it, past the face they \
+                 end on, and the piece of that face between them is not shown to be more than two \
+                 resolutions wide and clear of the faces near it; move it less far, or fill the \
+                 openings first",
             ),
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \
@@ -827,6 +865,9 @@ impl fmt::Display for DeleteUnsupported {
             }
             Self::BlendSideUnextended { cause, .. } => {
                 write!(f, "a blend side does not extend to the cap ({cause})")
+            }
+            Self::BevelEndStays { .. } => {
+                f.write_str("a flat at a bevel's end is not covered by the faces beside it run on")
             }
         }
     }
@@ -1119,6 +1160,10 @@ impl fmt::Display for GapCause {
                 f,
                 "the new surfaces of edge {edge}'s two faces have no one curve through its new ends"
             ),
+            Self::OtherCrossing { edge } => write!(
+                f,
+                "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
+            ),
             Self::NoPoint { vertex } => {
                 write!(
                     f,
@@ -1149,6 +1194,7 @@ impl fmt::Display for ReplaceRefusal {
             Self::LoopsCross { .. } => "two loops of a face cross or touch on the new surface",
             Self::LoopCrossesItself { .. } => "a loop of a face crosses or touches itself on the new surface",
             Self::LoopsUnchecked { .. } => "a curved face's loops could not be told apart within the check's budget",
+            Self::TurnedOver { .. } => "a flat face's loops run the wrong way round on the new surface, so no loop bounds it from outside",
             Self::SeamPassed { .. } => "a seam's end on a broken rim was passed by the rim's next vertex",
             Self::EndsPassed { .. } => "an arc's new ends passed each other, consuming its rim",
         })
@@ -1215,6 +1261,7 @@ impl scx_brep::Located for LocalDefect {
             Self::Tangency(c0) | Self::Query(c0) | Self::Corner(c0) => c0.loci(),
             Self::Reverse(c0) => c0.loci(),
             Self::Editable(c0) => c0.loci(),
+            Self::Image(c0) => c0.loci(),
             Self::Cap { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Extension { face, .. } => face.loci(),
             Self::Full(..)
@@ -1291,5 +1338,21 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted);
         let e = LocalError::extension(face, SurfaceError::Stopped);
         assert_eq!(e, LocalError::Stopped);
+    }
+
+    /// A maker's stop and a full table keep their kinds in a local defect; its own fault is one.
+    #[test]
+    fn a_makers_stop_and_full_table_keep_their_kinds() {
+        let kind = |e: MakeError| LocalError::from(LocalDefect::Make(e)).kind();
+        let full = TableFull {
+            kind: scx_brep::EntityKind::Face,
+        };
+        assert_eq!(kind(MakeError::Full(full)), ErrorKind::Exhausted);
+        let stop = scx_num::budget::Stop::new();
+        stop.set();
+        let stopped = stop.check().map_err(MakeError::from).unwrap_err();
+        assert_eq!(kind(stopped), ErrorKind::Cancelled);
+        let fault = MakeError::Defect(scx_make::Defect::PlaneFrame);
+        assert_eq!(kind(fault), ErrorKind::Defect);
     }
 }

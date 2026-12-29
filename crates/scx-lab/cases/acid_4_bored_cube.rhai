@@ -14,14 +14,15 @@
 //   cube, lift 0 or 1e-5           39190.472   (a volume does not tell the two apart)
 //   the same + rounds              38789.150
 //   pair                            9948.377
-// The test asks for the pair as one solid. Whether the ball's 1e-5 is an overlap at all under the
-// resolution is open in PF7694.
+// The test asks for the pair as one solid. An overlap of 1e-5, the resolution, is one (D103, PF7694).
 
-describe("acid_4_bored_cube", "Acid test 4: a cube with seven crossing bores, the last 1e-5 off, its edges rounded; two cylinders and a ball that overlap by 1e-5. Fails today: final and pair, both at the ball (PF7694)");
+describe("acid_4_bored_cube", "Acid test 4: a cube with seven crossing bores, the last 1e-5 off, its edges rounded; two cylinders and a ball that overlap by 1e-5");
 
 let body   = choice("body", "cube", ["cube", "pair", "both"]);
 let lift   = param("lift", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });    // the test's is 1e-5
 let rounds = choice("rounds", "no", ["no", "yes"]);
+// where the seam of the two bores r 4 along x lies, from +z towards +y; the shape does not depend on it
+let seam   = param("seam", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
 
 let up = [0.0, 0.0, 1.0];
 let x  = [1.0, 0.0, 0.0];
@@ -35,9 +36,9 @@ if body != "pair" {
     out = subtract(out, cylinder(frame([0.0, 0.0, -21.0], up, x), 9.0, 42.0));
     expect(out, #{ check: "clean", solids: 1, volume: [41711.413, 0.05] });
     for at in [-10.0, 10.0] {
-        out = subtract(out, cylinder(frame([-21.0, at, 0.0], x, up), 4.0, 42.0));
+        out = subtract(out, cylinder(frame([-21.0, at, 0.0], x, [0.0, sin_deg(seam), cos_deg(seam)]), 4.0, 42.0));
     }
-    // PF7691: at lift 1e-5 scx refused the second of these (pcurve_off_surface) on 12-23; it builds since
+    // PF10078, PF7691: at lift 1e-5 scx refused the first of these (pcurve_off_surface) at some seams
     for at in [-10.0, 10.0] {
         out = subtract(out, cylinder(frame([at, -21.0, lift], y, up), 4.0, 42.0));
     }
@@ -71,7 +72,7 @@ if body != "cube" {
     let out = union(cylinder(frame([26.0, 0.0, -30.0], up, x), 5.0, 60.0),
                     cylinder(frame([35.99999, 0.0, -30.0], up, x), 5.0, 60.0));
     expect(out, #{ check: "clean", volume: [9424.778, 0.01] });
-    // PF7694: the ball stays a solid of its own
+    // PF7694: until then the ball stayed a solid of its own
     out = union(out, sphere(frame([26.0, 0.0, 34.99999], up, x), 5.0));
     expect(out, #{ check: "clean", solids: 1, volume: [9948.377, 0.01] });
     show(out);

@@ -149,6 +149,8 @@ pub(crate) struct SideCells {
     charged: usize,
     /// The largest coordinate magnitude of the cells' boxes (0 where there are none).
     reach: f64,
+    /// The longest side of the box round all the cells' boxes (0 where there are none).
+    length: f64,
     /// Each cell's rational Bernstein net ([`Net::of`]), made at the first field-sign proof
     /// that reads the cell and kept for every later one, in this pair or a later pair on the
     /// same surface over the same extent (row PF4238: the net of a kept cell was made again
@@ -184,6 +186,11 @@ pub(crate) struct CellStore {
     /// How far each surface can be moved exactly ([`Room`]), by its place; `None` for a kind that
     /// is not moved.
     pub(super) rooms: BTreeMap<usize, Option<Room>>,
+    /// Each NURBS surface's proved plane over an extent ([`Implicit::planar`]), by the same key as
+    /// the cells, `None` where it is not flat (row PF7284: a face's pieces are each asked against
+    /// many pieces of the other face, and whether each is flat was half the cost of those
+    /// asks). It depends on the surface and the extent alone, so the bits are those made afresh.
+    planes: BTreeMap<(SideId, [u64; 4]), Option<Implicit>>,
 }
 
 impl CellStore {
@@ -191,6 +198,13 @@ impl CellStore {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.cells.len()
+    }
+
+    /// How many surface-and-extent entries of planes are kept, and how many of them are flat.
+    #[cfg(test)]
+    pub(crate) fn planes(&self) -> (usize, usize) {
+        let flat = self.planes.values().filter(|p| p.is_some());
+        (self.planes.len(), flat.count())
     }
 
     /// Each net and range form kept with the cells, as its side's id, its cell's uv and its
@@ -233,6 +247,26 @@ pub(crate) fn turned(keep: Keep<'_>) -> Keep<'_> {
     keep.map(|(store, [i, j])| (store, [j, i]))
 }
 
+/// [`Implicit::planar`] of side `side`, `s` over `e`, from `keep` where it is kept there (and kept
+/// there where it is not), made afresh without a store.
+pub(super) fn kept_plane(
+    keep: &mut Keep<'_>,
+    side: usize,
+    s: &Surface,
+    e: &Extent2d,
+) -> Option<Implicit> {
+    let kept = keep
+        .as_mut()
+        .and_then(|(st, ids)| Some((st, *ids.get(side)?)));
+    match kept {
+        Some((st, id)) => (st.planes)
+            .entry((id, extent_bits(e)))
+            .or_insert_with(|| Implicit::planar(s, e))
+            .clone(),
+        None => Implicit::planar(s, e),
+    }
+}
+
 /// The bits of an extent's bounds, as a key.
 pub(super) fn extent_bits(e: &Extent2d) -> [u64; 4] {
     [e.x_min(), e.y_min(), e.x_max(), e.y_max()].map(f64::to_bits)
@@ -267,6 +301,10 @@ impl SideCells {
         let reach = cells.as_ref().map_or(0.0, |cs| {
             cs.iter().fold(0.0_f64, |m, c| m.max(magnitude(&c.bbox)))
         });
+        let length = cells.as_ref().map_or(0.0, |cs| {
+            let all = cs.iter().map(|c| c.bbox).reduce(Extent3d::union);
+            all.map_or(0.0, |b| b.max_length())
+        });
         let cells = cells.map(|cs| {
             let boxes: Vec<Extent3d> = cs.iter().map(|c| c.bbox).collect();
             let tree = BoxTree::new(&boxes);
@@ -278,6 +316,7 @@ impl SideCells {
             cells,
             charged,
             reach,
+            length,
             nets: (0..count).map(|_| OnceLock::new()).collect(),
             alongs: (0..count).map(|_| OnceLock::new()).collect(),
         })
@@ -596,6 +635,13 @@ impl<'s> Candidates<'s> {
     #[must_use]
     pub fn extent(&self, side: usize) -> Option<&Extent2d> {
         self.extents.get(side)
+    }
+
+    /// The longest side of the box round either surface's cells, the longer of the two, in mm: how
+    /// long a surface is over its extent, however many pieces it is cut in.
+    pub(super) fn length(&self) -> f64 {
+        let [a, b] = &self.sides;
+        a.length.max(b.length)
     }
 
     /// The coincidence the proofs use, in mm.

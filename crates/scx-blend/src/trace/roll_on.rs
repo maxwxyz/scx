@@ -149,8 +149,8 @@ pub(crate) fn piece(
     // whose first station is the run's at the crossing: a straight next link may keep its
     // setbacks' closed forms where the run is held from the edge (one law per run)
     let size = match (run.blend().size(), next.blend().size()) {
-        (own @ (Size::Setbacks(_) | Size::Chords(_)), _) => own,
-        (_, held @ (Size::Setbacks(_) | Size::Chords(_))) => held,
+        (own @ (Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. }), _) => own,
+        (_, held @ (Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. })) => held,
         (own, _) => own,
     };
     let side = round.side();
@@ -650,8 +650,7 @@ fn march_piece(
     // offsets, the same chamfer there; on the bending face it rolls onto those offsets are
     // another one (on the groove block's round 0.154 off the asked feet at the round's far
     // seam, and 0.030 on the wall)
-    let held =
-        (run.held_at()).map(|h| Size::Chords(h.distances.map(scx_num::units::Length::from_mm)));
+    let held = run.held_at().map(|h| h.law.size());
     let size = held.as_ref().unwrap_or(size);
     let kept_may_leave = leave != KeptLeave::Stays;
     let e = run.along(body)?;
@@ -816,7 +815,11 @@ fn march_piece(
     // the inversion may give the one the face across does not reach
     let off_uv = *pick(&before.uv(), swap);
     let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
-        Some(line) => crate::unroll::beside(round.surface(), inv.foot().at, line),
+        Some(line) => {
+            stop.check()?;
+            let homing = crate::unroll::Homing::of(round.surface(), budget)?;
+            crate::unroll::beside(&homing, inv.foot().at, line)
+        }
         None => inv.foot().at,
     };
     let kept_uv = *pick(&before.uv(), keep);
@@ -859,8 +862,8 @@ fn march_piece(
     // the lead's seam edge, kept for the End's vertex (row PF5629, t2 1218zzB5)
     let mut seam_edge = None;
     let round_s = match (size, pick(&run.faces(), swap)) {
-        (Size::Chords(_), _) if rolled_back => round_s,
-        (Size::Chords(_), &off) => {
+        (Size::Chords(_) | Size::Angled { .. }, _) if rolled_back => round_s,
+        (Size::Chords(_) | Size::Angled { .. }, &off) => {
             match seam_at(body, e.named(), off, at.onto, seam_foot, tol, budget, stop)? {
                 Some(seam) => {
                     seam_edge = Some(seam);
@@ -925,7 +928,7 @@ fn march_piece(
     // ([`super::rim`]): its planes are the edge's.
     // Row PF8828: so does every other piece of one: it has no ball, its lengths are measured from
     // its spine's point, and the spine is the edge's curve with what was run on past its ends.
-    let held_from_spine = matches!(own.size(), Size::Chords(_));
+    let held_from_spine = own.size().from_edge();
     let centred_run = own.spine().single() != Some(edge_curve) && !held_from_spine;
     // a piece of a run whose ball was grown is that ball rolled on ([`Run::grown`])
     let mut grown = run.grown();
@@ -1072,6 +1075,7 @@ fn march_piece(
         .narrowing_as(own);
     let ring = e.is_closed(body)?;
     let tracer = Tracer {
+        held: Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
@@ -1115,11 +1119,13 @@ fn march_piece(
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         exits: run.exits(),
         exit_past_end: None,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: None,
         rim: run.rim(),
         on_meeting: run.on_meeting,
         proofs: run.proofs(),
+        stops: run.stops(),
+        cut: run.cut(),
         entry: None,
         past: [false, false],
         grown: None,
@@ -1148,7 +1154,7 @@ fn march_piece(
     // A chamfer held from the edge (row PF5145) has no ball: its offset point is the spine's
     // point and each foot is measured from it along its face's section, over the crease as
     // over the face it leaves, so its first station is the run's own at the crossing too
-    let expected = if at.swing > 0.0 && !matches!(size, Size::Chords(_)) {
+    let expected = if at.swing > 0.0 && !size.from_edge() {
         let spine = own.spine().jet::<1>(at.t, Approach::Above).d[0];
         let Some(turned) = over_crease(&before, round.surface(), round_uv, swap, spine) else {
             return Ok(None);
@@ -1163,7 +1169,7 @@ fn march_piece(
     // chamfer) whose centre is the offsets' meeting point, not a point the piece shares
     // (creased_island's run off two planes onto the island's round: feet equal to 1e-15,
     // centres 0.42 apart). Where both are held the centres are the same spine point.
-    let held_piece = matches!(size, Size::Chords(_));
+    let held_piece = size.from_edge();
     let same = (held_piece || (first.centre() - expected.0).length() <= near)
         && first
             .feet()
@@ -1175,7 +1181,7 @@ fn march_piece(
     }
     // a chamfer held from the edge has no ball: its offset point is the spine's point and its
     // offsets the feet's distances from it (row PF5145), so no face can be too tight for it
-    let held_from_edge = matches!(tracer.blend.size(), Size::Chords(_));
+    let held_from_edge = tracer.blend.size().from_edge();
     for (k, face) in faces.iter().enumerate() {
         if held_from_edge {
             break;
@@ -1192,6 +1198,7 @@ fn march_piece(
                 fits: 1.0 / kk,
                 below: None,
                 sampled: Some(Owed::BallNotEnclosed),
+                bend: None,
             });
         }
         // the rolled-on foot is the run's at its certified crossing, on the seam: it may read
@@ -1296,6 +1303,10 @@ fn march_piece(
     } else {
         None
     };
+    let exits_at = [0, 1].map(|j| {
+        let bracket = leg.exits.get(j).copied().flatten()?;
+        Some(leg.rail_end(j, bracket))
+    });
     let mut spans: Vec<RailSpan> = leg.spans;
     let mut joints = leg.joints;
     let mut valleys: Vec<Valley> = leg.valleys.iter().map(|v| v.1).collect();
@@ -1326,10 +1337,10 @@ fn march_piece(
         }
     }
     for (j, r) in rails.iter_mut().enumerate() {
-        if let Some(bracket) = leg.exits.get(j).copied().flatten()
+        if let Some(at) = exits_at.get(j).copied().flatten()
             && (j == swap || free || gone == Some(j))
         {
-            *r = lo_hi(bracket[1]);
+            *r = lo_hi(at);
         }
     }
     let mut curves = Vec::with_capacity(2);
@@ -1380,6 +1391,7 @@ fn march_piece(
             closes: [None, None],
             past: [false; 2],
             sampled: tracer.sampled,
+            held: tracer.held_walls(&run.held),
             exits: tracer.exits,
             exit_past_end: None,
             joined: run.joined,
@@ -1390,6 +1402,8 @@ fn march_piece(
             on_meeting: tracer.on_meeting,
             unrolled: tracer.unrolled,
             proofs: tracer.proofs,
+            stops: tracer.stops,
+            cut: tracer.cut.clone(),
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
             // the run on past an open end goes to the piece's own limit, its supports not

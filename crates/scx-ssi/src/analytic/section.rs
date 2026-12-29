@@ -6,20 +6,23 @@
 //! the kind's origin. Where the plane leans off the axis, `s = |(nx, ny)|`, `e_r` is the
 //! horizontal unit vector along `(nx, ny)` and `e_t = z x e_r`: `e_t` lies in the plane.
 
-use core::f64::consts::{FRAC_PI_2, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::VecDeque;
 
 use scx_curve::Curve2;
+use scx_num::expansion::{Expansion as Exact, difference3, dot3, vec3};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
 use super::Contact::{Tangent, Transversal};
-use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
+use super::clip::{Axes, Clip, Part, Raw, Shape, Side, Tip, step_bounds};
 use super::extruded::parallel::beside;
-use super::{Intersection, extruded, nodal, swept};
+use super::{BallAtPlane, Intersection, extruded, nodal, swept};
 use crate::general::Branch;
 
 pub(super) mod hyperboloid;
@@ -37,6 +40,9 @@ pub(super) struct Found {
     pub(super) raws: Vec<Raw>,
     pub(super) touches: Vec<Point3>,
     pub(super) branches: Vec<Point3>,
+    /// Points of the curves where a surface can write no pcurve for them
+    /// ([`super::IntersectionPoint::narrow`]).
+    unwritable: Vec<Point3>,
 }
 
 impl Found {
@@ -91,6 +97,12 @@ pub(crate) fn may_meet(
         (Surface::Plane(p), Surface::Nurbs(n)) => extruded::may_meet(n, be, p, ae, tol.mm()),
         _ => Vec::new(),
     }
+}
+
+/// The touch of two level tubes a hair off being alike, where no method tells at `tol` whether they
+/// meet ([`super::level::undecided`]); `None` for any other pair.
+pub(crate) fn unresolved_touch(s: [&Surface; 2], e: [&Extent2d; 2], tol: Length) -> Option<Point3> {
+    super::level::undecided(s, e, tol.mm())
 }
 
 /// A place where a net of degree one along one parameter may meet a plane farther than `tol` from each
@@ -244,9 +256,18 @@ pub(super) fn section(
         // Either way's line is held to the faces' trims, which an extent does not tell of.
         Surface::Cone(k) => cone_touch(k, se, (plane, pe), &clip, &mut found)
             .or_else(|| cone(k, se, n, p0, tol, &mut found))
-            .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found)),
+            .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found))
+            .map(|()| {
+                for raw in &mut found.raws {
+                    if let Shape::Conic { circle, .. } = raw.shape {
+                        let cut = tip_cut(k, se, n, p0, circle, tol);
+                        raw.tip = cut.0;
+                        found.unwritable.extend(cut.1);
+                    }
+                }
+            }),
         Surface::Sphere(k) => {
-            sphere(k, plane, p0, tol, &mut found);
+            sphere(k, plane, [tol, res.zone().mm()], &mut found);
             Some(())
         }
         Surface::Torus(k) => torus(k, &clip, n, p0, [tol, res.zone().mm()], &mut found),
@@ -265,6 +286,7 @@ pub(super) fn clipped(clip: &Clip<'_>, found: Found, tol: f64) -> Closed<Interse
         mut raws,
         touches,
         branches,
+        unwritable,
     } = found;
     for raw in &mut raws {
         for &p in &branches {
@@ -277,6 +299,13 @@ pub(super) fn clipped(clip: &Clip<'_>, found: Found, tol: f64) -> Closed<Interse
     }
     for p in touches.into_iter().chain(branches) {
         clip.point(p, Tangent, &mut points);
+    }
+    let first = points.len();
+    for p in unwritable {
+        clip.point(p, Transversal, &mut points);
+    }
+    for p in points.iter_mut().skip(first) {
+        p.narrow = true;
     }
     Closed::Solved(Intersection::pieces(curves, points))
 }
@@ -1264,8 +1293,10 @@ pub(super) fn cone(
         let hc = delta / nz;
         let rc = kk * hc;
         if s * rc.abs() * (kk * kk + 1.0).sqrt() <= tol * den {
-            // Square to the axis within the tolerance: a circle, the apex or nothing.
-            if rc.abs() <= tol {
+            // Square to the axis within the tolerance: a circle, the apex or nothing. A circle
+            // smaller than the tolerance is the apex only where the plane is within it of the
+            // apex: a slim cone's tip stands past the plane by more, and the circle is real.
+            if rc.abs() <= tol && delta.abs() <= tol {
                 found.touches.push(apex);
             } else if rc > 0.0 {
                 let c = apex + axes.z * hc;
@@ -1357,7 +1388,7 @@ fn conic(
         // semi-axes |delta k| / e along e1 and |delta k| / sqrt(e) along e_t, on the nappe
         // where k delta nz > 0.
         let sa = (delta * kk).abs() / e;
-        if sa <= tol {
+        if sa <= tol && delta.abs() <= tol {
             found.touches.push(apex);
             return Some(());
         }
@@ -1411,27 +1442,261 @@ fn conic(
     None
 }
 
-/// A sphere: a circle, a touch point or nothing.
-fn sphere(k: &Sphere, plane: &Plane, p0: Point3, tol: f64, found: &mut Found) {
+/// What the plane `n . p = n . p0` does to the tip of a cone's face that runs to its apex, and
+/// the point of its section where the cone can write no pcurve for it, if there is one.
+///
+/// The tip is cut off where the plane is farther than `tol` from the apex and its section lies
+/// all on the face. No edge can carry that section where every point of it lies within `tol` of
+/// one of the generators that bound the face's sweep (its seam, where the sweep is a whole
+/// turn): an edge along it would run along that one all the way. This is the one place that says
+/// so, and [`Clip::clip`] follows it. An ellipse that passes the axis within half the tolerance
+/// has no pcurve on the cone there; the rest of it may be anywhere.
+///
+/// Where [`cone`] gave a `circle` for the section it is read too: the edge made is that one,
+/// and neither may be too narrow.
+fn tip_cut(
+    k: &Cone,
+    se: &Extent2d,
+    n: Vec3,
+    p0: Point3,
+    circle: bool,
+    tol: f64,
+) -> (Tip, Option<Point3>) {
+    let none = (Tip::None, None);
+    let axes = Axes::new(k.frame(), k.sense());
+    let kk = fmath::tan(k.half_angle());
+    if kk == 0.0 || !kk.is_finite() {
+        return none;
+    }
+    let za = -k.radius().mm() / kk;
+    let (sweep, face) = step_bounds(|p| k.to_step(p), se);
+    let [z0, z1] = [face[0].min(face[1]) - za, face[0].max(face[1]) - za];
+    // The nappe the face is on, from the apex: up or down the axis.
+    let up = if z0.abs() <= tol && z1 > tol {
+        1.0
+    } else if z1.abs() <= tol && z0 < -tol {
+        -1.0
+    } else {
+        return none;
+    };
+    let tall = z0.abs().max(z1.abs());
+    let apex = axes.point([0.0, 0.0, za]);
+    let delta = n.dot(p0 - apex);
+    if delta.abs() <= tol {
+        return none;
+    }
+    // The generator at `u` is `(kk up cos u, kk up sin u, up)` over the height `z'` from the
+    // apex, so the plane meets it at the height `|delta| / (e + f cos(u - at))`.
+    let [nx, ny, nz] = axes.local_vec(n * delta.signum());
+    let section = Section {
+        delta: delta.abs(),
+        e: nz * up,
+        f: fmath::hypot(nx, ny) * kk.abs(),
+        at: fmath::atan2(ny * kk * up, nx * kk * up),
+    };
+    if !section.highest(sweep).is_some_and(|h| h <= tall) {
+        return none;
+    }
+    let level = Section { f: 0.0, ..section };
+    if section.beside(kk, sweep, tol) || circle && level.beside(kk, sweep, tol) {
+        return (Tip::Narrow, None);
+    }
+    let (u, h) = section.lowest(sweep);
+    let near = (!circle && 2.0 * h * kk.abs() <= tol).then(|| {
+        let rho = kk * up * h;
+        axes.point([rho * fmath::cos(u), rho * fmath::sin(u), za + up * h])
+    });
+    (Tip::Past, near)
+}
+
+/// A plane's section of a cone from its apex: at the angle `u` its height from the apex along
+/// the axis is `delta / (e + f cos(u - at))`, `f` not negative.
+#[derive(Clone, Copy)]
+struct Section {
+    delta: f64,
+    e: f64,
+    f: f64,
+    at: f64,
+}
+
+impl Section {
+    /// The height at `u`.
+    fn height(&self, u: f64) -> f64 {
+        self.delta / (self.e + self.f * fmath::cos(u - self.at))
+    }
+
+    /// The greatest height over the angles `over`: opposite `at` where they hold that, else at
+    /// an end. `None` where the plane does not meet every generator there.
+    fn highest(&self, [lo, hi]: [f64; 2]) -> Option<f64> {
+        let least = if holds_angle([lo, hi], self.at + PI) {
+            self.e - self.f
+        } else {
+            let at = |u: f64| self.e + self.f * fmath::cos(u - self.at);
+            at(lo).min(at(hi))
+        };
+        (least > 0.0).then(|| self.delta / least)
+    }
+
+    /// The angle in `over` where the height is least, and that height; [`Section::highest`]
+    /// holds there.
+    fn lowest(&self, [lo, hi]: [f64; 2]) -> (f64, f64) {
+        if holds_angle([lo, hi], self.at) {
+            return (self.at, self.delta / (self.e + self.f));
+        }
+        let (a, b) = (self.height(lo), self.height(hi));
+        if a <= b { (lo, a) } else { (hi, b) }
+    }
+
+    /// Whether every point of the section over `sweep` lies within `tol` of one of the two
+    /// generators at its ends, on a cone of the slope `kk`.
+    ///
+    /// The point at `u` lies `h 2 k q sqrt((1 + k^2 (1 - q^2)) / (1 + k^2))` from the generator
+    /// at `w`, `h` its height and `q = |sin((u - w) / 2)|` (the cross product of the two
+    /// generators, which keeps its digits on a slim cone, as one less the square of their dot
+    /// does not), and `h sqrt(1 + k^2)` from its end at the apex where the two are obtuse. That
+    /// grows with `q` and with `h`, so over a stretch of angles it is no more than its value at
+    /// the greatest of each. A stretch so bounded is within `tol`; one whose middle is farther
+    /// settles the answer; any other is halved, the widest first. The halving stops after
+    /// `HALVINGS` times, where two ends have no number between them, and after `VISITS` stretches
+    /// in all. That limits how finely the angles are searched and says nothing of how far a
+    /// stretch left open is from the bound. Such a stretch is taken as within, for a section
+    /// refused is told and a tip left on is not.
+    fn beside(&self, kk: f64, sweep: [f64; 2], tol: f64) -> bool {
+        const HALVINGS: u32 = 20;
+        const VISITS: usize = 1 << 14;
+        let k2 = kk * kk;
+        let away = |h: f64, q: f64| {
+            if 1.0 + k2 * (1.0 - 2.0 * q * q) <= 0.0 {
+                h * (1.0 + k2).sqrt()
+            } else {
+                h * 2.0 * kk.abs() * q * ((1.0 + k2 * (1.0 - q * q)) / (1.0 + k2)).sqrt()
+            }
+        };
+        let q = |u: f64, w: f64| fmath::sin(0.5 * (u - w)).abs();
+        let nearest =
+            |h: f64, q: &dyn Fn(f64) -> f64| away(h, q(sweep[0])).min(away(h, q(sweep[1])));
+        let mut open = VecDeque::from([(sweep, 0)]);
+        for _ in 0..VISITS {
+            let Some(([lo, hi], halvings)) = open.pop_front() else {
+                break;
+            };
+            let mid = 0.5 * (lo + hi);
+            if nearest(self.height(mid), &|w| q(mid, w)) > tol {
+                return false;
+            }
+            let Some(h) = self.highest([lo, hi]) else {
+                return false;
+            };
+            let most = |w: f64| {
+                if holds_angle([lo, hi], w + PI) {
+                    1.0
+                } else {
+                    q(lo, w).max(q(hi, w))
+                }
+            };
+            if nearest(h, &most) > tol && halvings < HALVINGS && lo < mid && mid < hi {
+                open.extend([([lo, mid], halvings + 1), ([mid, hi], halvings + 1)]);
+            }
+        }
+        true
+    }
+}
+
+/// Whether the angles from `lo` to `hi` hold `at` or a whole number of turns from it.
+fn holds_angle([lo, hi]: [f64; 2], at: f64) -> bool {
+    at + ((lo - at) / TAU).ceil() * TAU <= hi
+}
+
+/// How the whole ball `k` stands to the whole plane: the one decision of the pair, which
+/// [`sphere`] draws and [`super::ball_at_plane`] gives to the callers. The plane's distance is an
+/// exact sum of products of the stored numbers, so neither moving both nor taking the plane's origin
+/// elsewhere in it changes the answer.
+///
+/// PF7694: a cap is one touch only where its depth, with its rounding, is proved under the
+/// `zone`, as a lens between two balls is ([`super::coaxial`]'s depth rule); at the zone, or
+/// where the enclosure straddles it, the two cross in their circle. Whether there is a cap at all,
+/// and whether a gap is over the tolerance, is told exactly.
+// perf: a few exact sums of some twenty products per ball and plane.
+pub(super) fn ball_at_plane(k: &Sphere, plane: &Plane, limits: [f64; 2]) -> BallAtPlane {
+    Stand::of(k, plane).told(limits)
+}
+
+/// A ball beside a plane, exactly: the plane's distance from the ball's centre along its normal is
+/// `far / sqrt(square)`, and `cap` is `(r^2 - distance^2) square`.
+struct Stand {
+    big: f64,
+    far: Exact,
+    square: Exact,
+    cap: Exact,
+}
+
+impl Stand {
+    fn of(k: &Sphere, plane: &Plane) -> Self {
+        let n = vec3(plane.frame().z().as_vec());
+        let from = difference3(plane.frame().origin(), k.frame().origin());
+        let mut stand = Self {
+            big: k.radius().mm(),
+            far: dot3(&from, &n),
+            square: dot3(&n, &n),
+            cap: Exact::default(),
+        };
+        stand.cap = stand.within(&Exact::of(stand.big));
+        stand
+    }
+
+    /// `(r^2 - distance^2) square`: above 0 where the plane is nearer than `r`.
+    fn within(&self, r: &Exact) -> Exact {
+        r.mul(r).mul(&self.square).sub(&self.far.mul(&self.far))
+    }
+
+    /// The decision ([`ball_at_plane`]).
+    fn told(&self, [tol, zone]: [f64; 2]) -> BallAtPlane {
+        let along = self.far.enclosure() / self.square.enclosure().sqrt();
+        let depth = Ivl::from(self.big) - Ivl::new(along.mig(), along.mag());
+        if self.cap.sign() <= 0 {
+            let out = Exact::of(self.big).add(&Exact::of(tol));
+            return if self.within(&out).sign() < 0 {
+                BallAtPlane::Apart
+            } else {
+                BallAtPlane::Touch { depth }
+            };
+        }
+        if depth.hi < zone && depth.lo <= tol {
+            BallAtPlane::Touch { depth }
+        } else {
+            BallAtPlane::Crosses {
+                along,
+                radius: (self.cap.enclosure() / self.square.enclosure()).sqrt(),
+            }
+        }
+    }
+
+    /// The circle to draw: how far its middle stands from the ball's centre along the normal, and its
+    /// radius, each the exact number rounded, not the middle of its enclosure. A plane through the
+    /// centre gets the ball's own radius.
+    fn drawn(&self) -> [f64; 2] {
+        let one = Exact::of(1.0);
+        [
+            self.far.quotient(&one) / self.square.quotient(&one).sqrt(),
+            self.cap.quotient(&self.square).sqrt(),
+        ]
+    }
+}
+
+/// A sphere: a circle, a touch point or nothing ([`ball_at_plane`]).
+fn sphere(k: &Sphere, plane: &Plane, limits: [f64; 2], found: &mut Found) {
     let o = k.frame().origin();
-    let big = k.radius().mm();
     let fp = plane.frame();
     let n = *fp.z();
-    let d = n.dot(p0 - o);
-    let touch = o + n * (d.signum() * big);
-    if d.abs() > big {
-        if d.abs() - big <= tol {
-            found.touches.push(touch);
+    let stand = Stand::of(k, plane);
+    let [d, rho] = stand.drawn();
+    match stand.told(limits) {
+        BallAtPlane::Apart => {}
+        BallAtPlane::Touch { .. } => found.touches.push(o + n * (d.signum() * stand.big)),
+        BallAtPlane::Crosses { .. } => {
+            found.conic(o + n * d, *fp.x() * rho, *fp.y() * rho, true, Transversal);
         }
-        return;
     }
-    if big - d.abs() <= tol {
-        // A cap no deeper than the tolerance: one touch at its centre.
-        found.touches.push(touch);
-        return;
-    }
-    let rho = ((big - d.abs()) * (big + d.abs())).sqrt();
-    found.conic(o + n * d, *fp.x() * rho, *fp.y() * rho, true, Transversal);
 }
 
 /// A torus: circles across the axis, a touch on the tube's outside, meridians along it,
@@ -1581,3 +1846,6 @@ fn villarceau(
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests;

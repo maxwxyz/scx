@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Accuracy;
@@ -52,6 +53,7 @@ impl Work<'_, '_> {
     pub(super) fn came_back(
         &mut self,
         vertices: &BTreeMap<VertexId, Point3>,
+        flips: &[super::flip::Flip],
     ) -> Result<(), LocalError> {
         let body = self.body;
         let Some(bounds) = body.bounding_box() else {
@@ -115,11 +117,18 @@ impl Work<'_, '_> {
                 let met = self.crossings(&a.curve, &surface, u.start().point(), &corners);
                 let hits = match met {
                     Ok(Some(hits)) => hits,
-                    // No answer is no crossing seen: the edge is left to the rest of the plan.
-                    Ok(None)
-                    | Err(LocalError::Defect(LocalDefect::Surface(SurfaceError::Undecided {
+                    // No box to ask over is no crossing seen: the edge is left to the rest of the
+                    // plan. So it is where the search ends undecided, which may have passed one
+                    // over: the replacement owes that.
+                    Ok(None) => continue,
+                    Err(LocalError::Defect(LocalDefect::Surface(SurfaceError::Undecided {
                         ..
-                    }))) => continue,
+                    }))) => {
+                        if !self.owed.contains(&Owed::CrossingUndecided) {
+                            self.owed.push(Owed::CrossingUndecided);
+                        }
+                        continue;
+                    }
                     Err(e) => return Err(e),
                 };
                 for (t, at, contact) in hits {
@@ -138,6 +147,14 @@ impl Work<'_, '_> {
                         .at;
                     if b.curve.point(foot).distance(at) <= self.tol && self.ran(&b, foot) {
                         let edge = u.edge().id();
+                        // An arc a flip takes away closes right here, where the
+                        // round's tangent line ends. No edge is kept past it.
+                        if flips.iter().any(|flip| {
+                            flip.edge == edge
+                                && flip.stop.is_some_and(|tip| tip.distance(at) <= self.tol)
+                        }) {
+                            continue;
+                        }
                         return Err(gap(vec![f, side], GapCause::EdgeVanishes { edge }).into());
                     }
                 }

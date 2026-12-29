@@ -95,6 +95,91 @@ pub fn tr_concat() -> PinDefect<(M, M), scx_num::math::Affine> {
     }
 }
 
+/// `Affine::axis_lengths` where a finite axis image's sum of squares overflows, or is below
+/// the normal range, where a square that underflowed counts: the pin's root is infinite, 0 or
+/// short of digits. The truth is `hypot` twice, each within an ulp. An image not finite has a
+/// length not finite on both sides. `bug:axis-lengths-leave-the-range`.
+pub fn tr_row_lengths() -> PinDefect<(M,), [f64; 3]> {
+    PinDefect {
+        reason: "the pin's squares leave the range",
+        applies: Applies::Inputs(|(t,)| {
+            t.iter().take(3).any(|r| {
+                let [x, y, z, _] = *r;
+                let squares = x * x + y * y + z * z;
+                let finite = [x, y, z].iter().all(|x| x.is_finite());
+                finite
+                    && [x, y, z] != [0.0; 3]
+                    && (squares.is_infinite() || squares < f64::MIN_POSITIVE)
+            })
+        }),
+        check: |(t,), lengths| {
+            for (r, &got) in t.iter().zip(lengths) {
+                let [x, y, z, _] = *r;
+                let want = scx_num::fmath::hypot(scx_num::fmath::hypot(x, y), z);
+                let good = if [x, y, z].iter().all(|x| x.is_finite()) {
+                    got == want
+                        || (want.is_finite()
+                            && (got - want).abs() <= 4.0 * f64::EPSILON * want + 5e-324)
+                } else {
+                    !got.is_finite()
+                };
+                if !good {
+                    return Err(format!("the length of {r:?} is {want:e}, not {got:e}"));
+                }
+            }
+            Ok(())
+        },
+    }
+}
+
+/// `Affine::inverse`, by its definition: with the rows `a`, `b`, `c` of the linear part each
+/// over its largest entry, the columns `b x c`, `c x a` and `a x b` over the determinant, each
+/// over that entry again, and the translation carried back by them. `None` is right for an
+/// entry not finite, no determinant, and where one of these numbers is not finite.
+/// `bug:utilities-overflow-silently`.
+pub fn tr_inverse() -> PinDefect<(M,), Option<scx_num::math::Affine>> {
+    PinDefect {
+        reason: "the pin's determinant, or its inverse, leaves the range of a double",
+        applies: Applies::Disagreeing,
+        check: |(t,), r| {
+            let t = &crate::facade::affine_part(*t);
+            let row = |i: usize| [t[i][0], t[i][1], t[i][2]];
+            let sizes = [0, 1, 2].map(|i| biggest(&row(i)));
+            let known = t.iter().all(|r| finite(r)) && sizes.iter().all(|s| *s > 0.0);
+            let [a, b, c] = [0, 1, 2].map(|i| row(i).map(|x| x / sizes[i]));
+            let cofactors = [cross3(b, c), cross3(c, a), cross3(a, b)];
+            let det = dot3(a, cofactors[0]);
+            // the inverse's columns, then for each `i` the products its translation sums
+            let columns = [0, 1, 2].map(|j| cofactors[j].map(|x| x / det / sizes[j]));
+            let shift = columns.map(|v| [0, 1, 2].map(|j| -t[3][j] * v[j]));
+            let fits = columns.iter().chain(&shift).all(|v| finite(v));
+            match r {
+                None if !known || det.abs() < 1e-15 || !fits => Ok(()),
+                None => Err(format!("the inverse has the columns {columns:?}")),
+                Some(_) if !known => Err("an inverse of a map without one".to_owned()),
+                // before the comparison: any finite answer is within an infinite tolerance
+                Some(_) if !fits => Err(format!("an inverse past the range: {columns:?}")),
+                Some(m) => {
+                    let got: M = (*m).into();
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            let (g, want) = (got[i][j], columns[j][i]);
+                            if past(g - want, 1e-12 * biggest(&columns[j])) {
+                                return Err(format!("entry [{i}][{j}] is {g:e}, not {want:e}"));
+                            }
+                        }
+                        let want: f64 = shift[i].iter().sum();
+                        if past(got[3][i] - want, 1e-12 * biggest(&shift[i])) {
+                            return Err(format!("shift {i} is {:e}, not {want:e}", got[3][i]));
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        },
+    }
+}
+
 /// The linear part's nine entries.
 fn linear(t: &M) -> impl Iterator<Item = f64> + '_ {
     t.iter().take(3).flat_map(|r| r.iter().take(3).copied())
@@ -465,6 +550,41 @@ pub fn v3_make_unit_ortho_vectors()
     }
 }
 
+/// `Vec3::rotate_vec_about_axis` about an axis whose squared length is not finite: the pin
+/// divides a long axis by an infinite length, so that the vector is shortened and not turned,
+/// and an axis that is not a number gives no number. scx takes a unit vector, which the
+/// comparison makes with `Vec3::normalized`, or Z where the axis has no direction. The check:
+/// the answer is the turn of the vector by Rodrigues' formula, to 1e-12 of its largest
+/// coordinate. `bug:utilities-overflow-silently`.
+pub fn v3_rotate_vec_about_axis() -> PinDefect<(V, V, f64), scx_num::vector3d::Vec3> {
+    PinDefect {
+        reason: "the pin does not turn about an axis whose squared length overflows",
+        applies: Applies::Inputs(|(_, axis, _)| !square3(axis).is_finite()),
+        check: |(a, axis, angle), r| {
+            let got = [r.x, r.y, r.z];
+            let size = biggest(a);
+            // A vector whose own squared length overflows has no right answer in either body.
+            if !(square3(a).is_finite() && angle.is_finite()) {
+                return Ok(());
+            }
+            if size == 0.0 {
+                return near3("the turned zero", got, [0.0; 3], 0.0);
+            }
+            let k = dir3(*axis).unwrap_or([0.0, 0.0, 1.0]);
+            // the part square to the axis is no more than nothing: unchanged, by its doc
+            if got == *a && len3(cross3(k, *a)) < NO_LENGTH * (1.0 + 1e-12) {
+                return Ok(());
+            }
+            let v = a.map(|x| x / size);
+            let (sin, cos) = scx_num::fmath::sin_cos(*angle);
+            let along = dot3(k, v) * (1.0 - cos);
+            let side = cross3(k, v);
+            let want: V = core::array::from_fn(|i| v[i] * cos + side[i] * sin + k[i] * along);
+            near3("the turned vector", got.map(|x| x / size), want, 1e-12)
+        },
+    }
+}
+
 /// Within one unit of the last place of `w` (or both NaN).
 fn ulp_close(v: f64, w: f64) -> bool {
     v == w || (v.is_nan() && w.is_nan()) || (v - w).abs() <= f64::EPSILON * w.abs()
@@ -511,6 +631,10 @@ const NO_LENGTH: f64 = 1e-12;
 
 fn finite(a: &[f64]) -> bool {
     a.iter().all(|c| c.is_finite())
+}
+/// Whether the difference `d` is past `tol`; a NaN is.
+fn past(d: f64, tol: f64) -> bool {
+    d.is_nan() || d.abs() > tol
 }
 fn biggest(a: &[f64]) -> f64 {
     a.iter().fold(0.0_f64, |m, c| m.max(c.abs()))
@@ -728,10 +852,11 @@ fn frame_is(a: V, b: Option<V>, x: V, y: V) -> Result<(), String> {
 /// `bug:unit-of-extreme-vector`.
 pub fn tr_orthonormal_frame() -> PinDefect<(V, V), scx_num::Result<[scx_num::vector3d::Vec3; 2]>> {
     PinDefect {
-        reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular",
+        reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular, \
+                 and it takes any perpendicular for a second vector that is not finite",
         applies: Applies::Disagreeing,
         check: |(a, b), r| {
-            if dir3(*a).is_none() {
+            if dir3(*a).is_none() || !finite(b) {
                 return refused(r, "a vector with no direction");
             }
             let [x, y] = answer(r)?.map(|v| v.to_array());
@@ -780,8 +905,13 @@ fn own_axis(t: &M, axis: V) -> Result<Option<V>, scx_num::math::AxisRefusal> {
     if !(t.iter().all(|r| finite(r)) && finite(&axis)) {
         return Err(Ax::NotFinite);
     }
-    let map = Map::try_from(*t).unwrap();
-    let inverse = map.inverse().ok_or(Ax::FlatMap)?;
+    // a direction does not see the translation
+    let linear = [t[0], t[1], t[2], [0.0, 0.0, 0.0, 1.0]];
+    let map = Map::try_from(linear).unwrap();
+    if !map.is_regular(0.0).is_yes() {
+        return Err(Ax::FlatMap);
+    }
+    let inverse = map.inverse().ok_or(Ax::NotFinite)?;
     let a = dir3(axis).ok_or(Ax::ZeroAxis)?;
     let own = inverse.apply_vec(vec(a)).to_array();
     if !finite(&own) {
@@ -1000,6 +1130,51 @@ pub fn mx_eigen() -> PinDefect<(crate::harness::MatR,), Eigen> {
     }
 }
 
+type Svd = (
+    scx_num::Result<(Vec<f64>, scx_num::matrix::Matrix)>,
+    scx_num::matrix::Matrix,
+);
+
+/// `Matrix::sv_decompose`: `U W Vᵀ` is the matrix, `V` is orthogonal and no singular value is
+/// below 0, each to `1e-13` of the largest entry.
+/// `bug:svd-split-keeps-the-rotated-entry`.
+pub fn mx_svd() -> PinDefect<(crate::harness::MatR,), Svd> {
+    PinDefect {
+        reason: "the pin splits off a zero singular value with the entries beside it not rotated",
+        applies: Applies::Disagreeing,
+        check: |(a,), (r, u)| {
+            let (w, v) = answer(r)?;
+            let (rows, cols) = (a.0, a.1);
+            let at = |m: &scx_num::matrix::Matrix, i, j| m.at(i, j).unwrap();
+            let sum = |f: &dyn Fn(usize) -> f64| (0..cols).map(f).sum::<f64>();
+            if let Some(x) = w.iter().find(|x| x.is_nan() || **x < 0.0) {
+                return Err(format!("a singular value {x:e}"));
+            }
+            let tol = 1e-13 * biggest(&a.2);
+            for i in 0..rows {
+                for j in 0..cols {
+                    let got = sum(&|k| at(u, i, k) * w[k] * at(v, j, k));
+                    let want = a.2[i * cols + j];
+                    if past(got - want, tol) {
+                        return Err(format!(
+                            "entry ({i}, {j}) of the product is {got}, not {want}"
+                        ));
+                    }
+                }
+            }
+            for i in 0..cols {
+                for j in 0..cols {
+                    let got = sum(&|k| at(v, k, i) * at(v, k, j));
+                    if past(got - f64::from(u8::from(i == j)), 1e-13) {
+                        return Err(format!("columns {i} and {j} of V: {got}"));
+                    }
+                }
+            }
+            Ok(())
+        },
+    }
+}
+
 /// `transform::Transform::mirror_simple(point, normal)`: the transform followed by the
 /// mirror in the plane (`x - 2 ((x - point)·n) n`), refused (unchanged) when the plane has
 /// no normal or the mirrored transform is too large to represent.
@@ -1072,16 +1247,37 @@ type Periodic = Option<scx_num::Result<Vec<scx_num::extent1d::Extent1d>>>;
 /// defined: scx refuses it (`InvalidInput`). The pin answers on: an empty list for NaN, and
 /// for ±inf the first interval whole, even when the two are apart.
 /// `bug:non-finite-input-answered`.
+///
+/// Ends of `b` out of [`near_by`] are placed to the last bit, and the pin's are not: the pieces are
+/// held to the overlaps ([`common_pieces`]). Where a period changes neither end of `b`, or not the
+/// start of `a`, nothing moves, here or in the pin, and the two are compared. The pin reads a
+/// negative period below the start, and a `b` of more than a turn as the arc between the places of
+/// its ends: scx reads the period's size, and all of `a` is met by the whole circle. Where `a` is
+/// longer than the period, the pin's piece can run past the end of `b`.
+/// `bug:periodic-place-drifts`.
 pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Periodic> {
     PinDefect {
         reason: "the pin names its inner intersect as the failing routine, and intersects \
-                 at a period that is not finite (scx refuses it)",
+                 at a period that is not finite (scx refuses it); its place of an end many periods \
+                 out is off by the rounding of the count times the period",
         applies: Applies::Inputs(|(a, b, p, _)| {
             let ordered = |e: &[f64; 2]| not_inverted(e[0], e[1]);
             let plain = crate::facade::plain_ends(a) && crate::facade::plain_ends(b);
-            plain && ordered(a) && ordered(b) && (!p.is_finite() || (*p == 0.0 && apart(a, b)))
+            let moves = |v: f64| p.abs() > scx_num::math::EFF_ZERO && v + p != v;
+            let far =
+                moves(a[0]) && b.iter().any(|&v| moves(v)) && !b.iter().all(|&v| near_by(a, v, *p));
+            plain
+                && ordered(a)
+                && ordered(b)
+                && (!p.is_finite()
+                    || (*p == 0.0 && apart(a, b))
+                    || far
+                    || (moves(a[0])
+                        && b.iter().any(|&v| moves(v))
+                        && (*p < 0.0 || a[1] - a[0] > p.abs() + scx_num::math::EFF_ZERO))
+                    || (*p != 0.0 && b[1] - b[0] >= p.abs()))
         }),
-        check: |(a, b, p, _), r| match r {
+        check: |(a, b, p, split), r| match r {
             Some(Err(scx_num::NumError::InvalidInput {
                 operation: "geom::extent1d::Extent1d::intersect_periodic",
                 ..
@@ -1090,12 +1286,22 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
                 operation: "geom::extent1d::Extent1d::intersect_periodic",
                 failure: scx_num::error::NumFailure::Disjoint { a: x, b: y },
                 ..
-            })) if apart(a, b)
+            })) if *p == 0.0
+                && apart(a, b)
                 && x.map(f64::to_bits) == a.map(f64::to_bits)
                 && y.map(f64::to_bits) == b.map(f64::to_bits) =>
             {
                 Ok(())
             }
+            // `b` whole, as it was given, where `a` is the circle and may be crossed at its seam
+            Some(Ok(pieces))
+                if !split
+                    && scx_num::tol::are_same(a[1] - a[0], p.abs())
+                    && matches!(&pieces[..], [e] if [e.min(), e.max()] == *b) =>
+            {
+                Ok(())
+            }
+            Some(Ok(pieces)) if p.is_finite() && *p != 0.0 => common_pieces(a, b, *p, pieces),
             _ => Err(format!("{a:?} and {b:?} at period {p}: not {r:?}")),
         },
     }
@@ -1125,6 +1331,106 @@ pub fn e3_intersect_line()
         check: |_, r| refused_line(r),
     }
 }
+type Span = (V, bool, f64, f64, bool);
+type SpanAdded = (
+    scx_num::Result<()>,
+    scx_num::periodic_extent1d::PeriodicExtent1d,
+);
+
+/// The union of the extent `[a, b]`, neither empty nor the whole period, and the span `[f, t]`
+/// (forward), `None` where they are apart. `z` is the period's scaled zero: ends no further apart
+/// meet, and a union that leaves out no more is the whole circle.
+fn pe_union(
+    [a, b, period]: V,
+    [f, t]: [f64; 2],
+    z: f64,
+) -> Option<scx_num::periodic_extent1d::PeriodicExtent1d> {
+    let whole = scx_num::periodic_extent1d::PeriodicExtent1d::full(period);
+    let arc = |min: f64, max: f64| crate::facade::x::pe([min, max, period], false);
+    let across = |min: f64, max: f64| if min <= max + z { whole } else { arc(min, max) };
+    // The point on the seam, stored as the whole circle without its flag.
+    let (a, b) = if a.abs() <= z && (b - period).abs() <= z && period - (b - a) < z {
+        (period, 0.0)
+    } else {
+        (a, b)
+    };
+    match (a > b, f > t) {
+        // Both across the seam.
+        (true, true) => Some(across(a.min(f), b.max(t))),
+        // Neither.
+        (false, false) => (t >= a - z && f <= b + z).then(|| {
+            let (min, max) = (a.min(f), b.max(t));
+            if pe_whole(min, max, period, z) {
+                whole
+            } else {
+                arc(min, max)
+            }
+        }),
+        // One of them, `[f, t]` below: it meets the other at both ends, at its start or at its end.
+        (extent, _) => {
+            let ([a, b], [f, t]) = if extent {
+                ([f, t], [a, b])
+            } else {
+                ([a, b], [f, t])
+            };
+            match (f <= b + z, t >= a - z) {
+                (true, true) => Some(whole),
+                (true, false) => Some(across(a.min(f), t)),
+                (false, true) => Some(across(f, b.max(t))),
+                (false, false) => None,
+            }
+        }
+    }
+}
+
+/// Whether the span forward from `min` to `max` leaves out no more than `z`, across the seam or
+/// from the seam to the seam.
+fn pe_whole(min: f64, max: f64, period: f64, z: f64) -> bool {
+    if min > max {
+        return min <= max + z;
+    }
+    let ends = min.abs() <= 2.0 * z && (max - period).abs() <= 2.0 * z;
+    ends && period <= max + (z - min)
+}
+
+/// `PeriodicExtent1d::add_interval` where the union is the whole circle and the pin does not say so
+/// (two spans across the seam that meet at their other ends; two spans that run from seam to seam;
+/// no more than the period's scaled zero left out), where it takes a span with more than that left
+/// out for the whole circle, where it drops the part before the extent's start from the union, or
+/// where it takes the point on the seam for the whole circle. Every answer
+/// that differs from the pin's is held against the union ([`pe_union`]).
+/// `bug:spans-that-meet-past-the-seam-become-a-point`, `bug:periodic-extent-wrong-at-its-ends`.
+pub fn pe_add_interval() -> PinDefect<Span, SpanAdded> {
+    PinDefect {
+        reason: "the pin's union of two spans of a circle is a point, or wrongly said or not said to \
+                 be the whole circle, or loses the part before the extent's start, or takes a point \
+                 for all of it",
+        applies: Applies::Disagreeing,
+        check: |&([min, max, period], full, x, y, forward), (result, got)| {
+            let [from, to] = if forward { [x, y] } else { [y, x] };
+            let extent = crate::facade::x::pe([min, max, period], full);
+            let z = scx_num::tol::scaled_zero([period]);
+            let want = if full || pe_whole(from, to, period, z) {
+                Some(scx_num::periodic_extent1d::PeriodicExtent1d::full(period))
+            } else if extent.is_empty() {
+                Some(crate::facade::x::pe([from, to, period], false))
+            } else {
+                pe_union([min, max, period], [from, to], z)
+            };
+            // apart: refused, the extent as it was
+            let right = match want {
+                Some(want) => result.is_ok() && *got == want,
+                None => result.is_err() && *got == extent,
+            };
+            if right {
+                Ok(())
+            } else {
+                Err(format!("{result:?} and {got:?} are not {want:?}"))
+            }
+        },
+    }
+}
+
 /// `bug:non-finite-input-answered`.
 pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<u32>>> {
     PinDefect {
@@ -1137,7 +1443,221 @@ pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result
 /// One operation's record in `t_hash::ht_voxels`: kind, integers, numbers, error text.
 type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 
-/// The voxel model, where scx and the pin disagree for one of two reasons (each checked
+/// A state record of `t_hash::ht_voxels`: 14 counts, the buckets' heads, 6 integers for each
+/// bucket item, 2 for each point item; the numbers are 4 for each placed item, then the box.
+struct VoxelState<'a> {
+    dims: [usize; 3],
+    heads: &'a [usize],
+    /// Next used bucket, next in the bucket, bucket, item, id, removed.
+    links: &'a [[usize; 6]],
+    /// Each point item's item and, while it is placed, its point and tolerance.
+    items: Vec<(usize, Option<[f64; 4]>)>,
+    /// The box's two corners.
+    bbox: Option<[f64; 6]>,
+}
+
+impl<'a> VoxelState<'a> {
+    fn of((_, ints, nums, _): &'a VoxelRec) -> Self {
+        let links = 14 + ints[9];
+        let items = links + 6 * ints[11];
+        let mut placed = nums.as_chunks::<4>().0.iter().copied();
+        let items: Vec<_> = (ints[items..].as_chunks::<2>().0.iter())
+            .map(|&[item, at]| (item, if at == 1 { placed.next() } else { None }))
+            .collect();
+        let used = 4 * items.iter().filter(|i| i.1.is_some()).count();
+        Self {
+            dims: [ints[4], ints[5], ints[6]],
+            heads: &ints[14..links],
+            links: ints[links..links + 6 * ints[11]].as_chunks().0,
+            items,
+            bbox: nums[used..].try_into().ok(),
+        }
+    }
+
+    /// Every item not removed is in its bucket's chain once, and in no other.
+    fn chains(&self) -> Result<(), String> {
+        let mut found = vec![false; self.links.len()];
+        for (bucket, &head) in self.heads.iter().enumerate() {
+            let mut at = head;
+            while at != usize::MAX {
+                let l = self.links[at];
+                if l[2] != bucket || std::mem::replace(&mut found[at], true) {
+                    return Err(format!(
+                        "item {at} is in the chain of bucket {bucket}: {l:?}"
+                    ));
+                }
+                at = l[1];
+            }
+        }
+        match (0..found.len()).find(|&i| found[i] == (self.links[i][5] == 1)) {
+            Some(i) => Err(format!("item {i} is in no chain, or removed and in one")),
+            None => Ok(()),
+        }
+    }
+
+    /// The voxels that the tolerance of the point item `i` reaches on each axis: those it must
+    /// be in, and those it may be in, a side of which it only touches to rounding.
+    fn reached(&self, i: usize) -> Option<[[std::ops::RangeInclusive<usize>; 2]; 3]> {
+        let (at, bbox) = (self.items[i].1?, self.bbox?);
+        let axis = |a: usize| {
+            let (near, far, n) = (bbox[a], bbox[a + 3], self.dims[a]);
+            let step = ((far - near) / n as f64).abs();
+            let slack = 1e-12 * (near.abs() + far.abs() + at[a].abs() + at[3]);
+            // The first voxel runs on before the box and the last past it.
+            let voxel = |c: f64| (((c - near) / step).floor().max(0.0) as usize).min(n - 1);
+            let (lo, hi) = (at[a] - at[3], at[a] + at[3]);
+            let must = voxel(lo + slack)..=voxel(hi - slack);
+            // a step further, for a box of no width at a coordinate of 0
+            [
+                must,
+                voxel((lo - slack).next_down())..=voxel((hi + slack).next_up()),
+            ]
+        };
+        Some([axis(0), axis(1), axis(2)])
+    }
+
+    /// The voxels in which the pin enters the point item `i`, whose own voxel is `home`: that
+    /// one, and on each axis the one past the side within its tolerance. Where both sides are,
+    /// the pin takes the near one, also where that is the box's and nothing lies past it.
+    fn pins(&self, i: usize, home: [usize; 3]) -> Option<Vec<[usize; 3]>> {
+        let (at, bbox) = (self.items[i].1?, self.bbox?);
+        let mut voxels = vec![home];
+        for a in 0..3 {
+            let (near, far, n) = (bbox[a], bbox[a + 3], self.dims[a]);
+            let side = |k: usize| near + k as f64 * ((far - near) / n as f64);
+            let mut next = home;
+            if (at[a] - side(home[a])).abs() <= at[3] {
+                next[a] = home[a].saturating_sub(1);
+            } else if (at[a] - side(home[a] + 1)).abs() <= at[3] {
+                next[a] = (home[a] + 1).min(n - 1);
+            }
+            if next != home {
+                voxels.push(next);
+            }
+        }
+        Some(voxels)
+    }
+
+    /// Whether the point item `i` is 2^64 voxels or more past the box on an axis: there the
+    /// pin's cast to an integer wraps.
+    fn past_the_cast(&self, i: usize) -> bool {
+        let Some((at, bbox)) = self.items[i].1.zip(self.bbox) else {
+            return false;
+        };
+        (0..3).any(|a| {
+            let step = (bbox[a + 3] - bbox[a]).abs() / self.dims[a] as f64;
+            (at[a] - bbox[a]) / step >= 18_446_744_073_709_551_616.0
+        })
+    }
+}
+
+/// One `add` of `t_hash::ht_voxels` between two states: the item is entered once in every voxel
+/// that its tolerance reaches and in no other, the list the caller gets is of those voxels, and
+/// nothing before it moved. Answers whether the pin leaves one of those voxels out, or puts the
+/// item in another one because its cast wraps.
+fn placed_where_it_reaches(
+    before: &VoxelState<'_>,
+    (_, ints, _, _): &VoxelRec,
+    after: &VoxelState<'_>,
+) -> Result<bool, String> {
+    let from = before.items.len();
+    let same = before.items == after.items[..from]
+        && (before.links.iter().zip(after.links)).all(|(b, a)| b[2..] == a[2..]);
+    if !same {
+        return Err("an add changed the items before it".to_owned());
+    }
+    if from == after.items.len() {
+        return Ok(false);
+    }
+    let Some(reached) = after.reached(from) else {
+        return Err("an add placed an item in a model with no box".to_owned());
+    };
+    let new: Vec<usize> = after.links[from..].iter().map(|l| l[2]).collect();
+    let [nx, ny, _] = after.dims;
+    let at = |v: usize| [v % nx, v / nx % ny, v / (nx * ny)];
+    let within = |v: usize, k: usize| (0..3).all(|a| reached[a][k].contains(&at(v)[a]));
+    let wrong = |what: &str| Err(format!("{:?} is in {new:?}: {what}", after.items[from]));
+    let mut once = new.clone();
+    once.sort_unstable();
+    once.dedup();
+    if once.len() != new.len() || after.items[from..].iter().any(|i| *i != after.items[from]) {
+        return wrong("one voxel twice, or two items");
+    }
+    if new.iter().any(|&v| !within(v, 1)) {
+        return wrong("a voxel it does not reach");
+    }
+    if (0..after.heads.len()).any(|v| within(v, 0) && !new.contains(&v)) {
+        return wrong("not every voxel it reaches");
+    }
+    if ints[0] != new[0] || (ints.len() > 1 && ints[1..] != new) {
+        return wrong("another voxel or list is answered");
+    }
+    let pins = after.pins(from, at(new[0])).unwrap_or_default();
+    Ok(after.past_the_cast(from) || new.iter().any(|&v| !pins.contains(&at(v))))
+}
+
+/// One search of `t_hash::ht_voxels` in `state`: its record is the limit, whether the gaps are
+/// counted, the number of buckets asked for and those (`usize::MAX`: all), then the answer. The
+/// pairs are exactly those of two items with entries in one of these buckets, not both under the
+/// limit, nearer than the sum of their tolerances, each once; every comparison is counted; and
+/// only a bucket that the model does not have is refused.
+fn pairs_are_all_the_near_ones(
+    state: &VoxelState<'_>,
+    (_, ints, _, err): &VoxelRec,
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let (limit, counted) = (ints[0], ints[1] == 1);
+    let every: Vec<usize> = (0..state.heads.len()).collect();
+    let (asked, answer) = match ints[2] {
+        usize::MAX => (&every[..], &ints[3..]),
+        n => ints[3..].split_at(n),
+    };
+    let known = asked.iter().all(|b| *b < state.heads.len());
+    if err.is_some() || !known {
+        return if err.is_some() && !known {
+            Ok(())
+        } else {
+            Err(format!("a search of the buckets {asked:?} answers {err:?}"))
+        };
+    }
+    let (mut near, mut compared) = (BTreeSet::new(), 0);
+    for &bucket in asked {
+        let live = |l: &&[usize; 6]| l[2] == bucket && l[5] == 0;
+        let entries: Vec<_> = state.links.iter().filter(live).collect();
+        for (n, l) in entries.iter().enumerate() {
+            for k in &entries[..n] {
+                if limit != usize::MAX && l[4] < limit && k[4] < limit {
+                    continue;
+                }
+                compared += 1;
+                let ((a, p), (b, q)) = (state.items[l[3]], state.items[k[3]]);
+                let Some((p, q)) = p.zip(q) else {
+                    return Err(format!("bucket {bucket} holds an item with no place"));
+                };
+                let gap_sq: f64 = (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum();
+                if gap_sq < (p[3] + q[3]) * (p[3] + q[3]) {
+                    near.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+    }
+    let (pairs, gaps) = answer.split_at(answer.len() - 11);
+    let (first, second) = pairs.split_at(pairs.len() / 2);
+    let item = |i: usize| state.items[i].0;
+    let given: Vec<_> = (first.iter().zip(second))
+        .map(|(&i, &j)| (item(i).min(item(j)), item(i).max(item(j))))
+        .collect();
+    let set: BTreeSet<_> = given.iter().copied().collect();
+    if set != near || set.len() != given.len() {
+        return Err(format!("the pairs {given:?} are given, {near:?} are near"));
+    }
+    if gaps.iter().sum::<usize>() != if counted { compared } else { 0 } {
+        return Err(format!("{gaps:?} counts {compared} comparisons"));
+    }
+    Ok(())
+}
+
+/// The voxel model, where scx and the pin disagree for one of four reasons (each checked
 /// against its truth, whichever applies).
 ///
 /// A box that reaches the end of the `f64` range: the voxel grid's ends `min + i * step`
@@ -1153,11 +1673,44 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 /// holds scx to index 0 on every axis where the point is below the box. The pin puts such a
 /// point in the first voxel from 0c0da31e54 (#33810), so only older pins disagree here.
 /// `bug:point-before-voxel-grid-goes-to-last-cell`.
+///
+/// A point 2^64 voxels or more past the box: the pin's cast wraps and puts it in the first voxel;
+/// it is in the last. The same entry.
+///
+/// An item whose tolerance reaches a voxel across an edge or a corner, or both sides of its
+/// own: the pin does not enter it there, and so loses pairs; scx enters it in every voxel that
+/// the tolerance reaches. The check holds every add to exactly those voxels, worked out from the
+/// recorded box, every state to whole chains and every search to all the pairs that its buckets
+/// and limit have in the state before it. What a removal, a resize and a voxel query answer is
+/// not worked out here: the exact inputs hold those to the pin. An input that disagrees has an item of these two kinds or a box near the end of the `f64` range, else the difference is
+/// another one. `bug:voxel-corner-pair-lost`.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
-        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
+        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, it maps a point before the box to the last voxel and one 2^64 voxels past it to the first, and it enters no item across a voxel's edge or corner",
         applies: Applies::Disagreeing,
         check: |(_, _, scale), r| {
+            // The voxel queries go up to 70 steps past the box.
+            let mut explained = !(scale * 71.0).is_finite();
+            for w in r.windows(3).filter(|w| w[0].0 == 255) {
+                let (before, after) = (VoxelState::of(&w[0]), VoxelState::of(&w[2]));
+                after.chains()?;
+                match w[1].0 {
+                    1 if w[1].3.is_none() => {
+                        explained |= placed_where_it_reaches(&before, &w[1], &after)?;
+                    }
+                    1 => {
+                        let voxels: usize = before.dims.iter().product();
+                        if voxels != 0 || before.items != after.items {
+                            return Err("an add is refused in a model with voxels".to_owned());
+                        }
+                    }
+                    3 => pairs_are_all_the_near_ones(&before, &w[1])?,
+                    _ => {}
+                }
+            }
+            if !explained {
+                return Err("no item reaches a voxel that the pin leaves out".to_owned());
+            }
             // The box runs between 0 and `scale` on every axis.
             let near = scale.min(0.0);
             for rec in r {
@@ -1846,34 +2399,100 @@ fn pb_corners(r: &BoxR) -> Vec<V> {
 }
 
 /// Whether the perspective image of `r` from `p.e` onto the plane through `p.p` along `p.n`
-/// is undefined, with slack around each boundary: the eye on the view plane (every ray
-/// meets the plane at the eye or nowhere), the box reaching the plane through the eye
-/// parallel to the view plane (its image is unbounded), or a basis vector at the plane's
-/// point seen along a ray parallel to the plane (its image is at infinity).
-fn pb_perspective_undefined(r: &BoxR, p: &ProjR) -> bool {
-    const SLACK: f64 = 1e-9;
+/// is unbounded, with slack around each boundary: the eye on the view plane (every ray
+/// meets the plane at the eye or nowhere), or the box reaching the plane through the eye
+/// parallel to the view plane.
+fn pb_perspective_unbounded(r: &BoxR, p: &ProjR) -> bool {
     let n = direction(p.n);
-    let near = |d: V| far_dot3(d, n).abs() <= SLACK * (1.0 + len3(d));
-    if near(sub3(p.p, p.e)) {
+    if pb_along_view_plane(sub3(p.p, p.e), n) {
         return true;
     }
     let sides: Vec<f64> = pb_corners(r)
         .into_iter()
         .map(|c| {
             let d = sub3(c, p.e);
-            let s = far_dot3(d, n);
-            if s.abs() <= SLACK * (1.0 + len3(d)) {
+            if pb_along_view_plane(d, n) {
                 0.0
             } else {
-                s.signum()
+                far_dot3(d, n).signum()
             }
         })
         .collect();
-    let one_side = sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0);
-    !one_side
+    !(sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0))
+}
+
+/// Whether the step `d` is square to the unit normal `n`, with slack.
+fn pb_along_view_plane(d: V, n: V) -> bool {
+    far_dot3(d, n).abs() <= 1e-9 * (1.0 + len3(d))
+}
+
+/// Whether the pin's box of the perspective image of `r` is undefined: the image is
+/// ([`pb_perspective_unbounded`]), or a basis vector at the plane's point is seen along a ray
+/// parallel to the plane (its image is at infinity).
+fn pb_perspective_undefined(r: &BoxR, p: &ProjR) -> bool {
+    let n = direction(p.n);
+    pb_perspective_unbounded(r, p)
         || r.b
             .iter()
-            .any(|b| near(add3(sub3(p.p, p.e), direction(*b))))
+            .any(|b| pb_along_view_plane(add3(sub3(p.p, p.e), direction(*b)), n))
+}
+
+/// The widest gap between the true images of `a` and `b`, and the size of their coordinates.
+/// It is negative for images with a common inside, and `None` where an image is unbounded.
+///
+/// A corner's image has two coordinates square to the normal: its own ones in a parallel
+/// projection, those of its ray from the eye at the depth 1 in a perspective. A turn about an
+/// axis keeps the height along it, so there the height is the one coordinate (scx does not
+/// look at the distance from the axis). An image is the convex hull of the corners' images,
+/// and two hulls in the plane are apart along the line through two of the corners' images or
+/// square to it.
+fn pb_image_gap(a: &BoxR, b: &BoxR, p: &ProjR) -> Option<(f64, f64)> {
+    if p.kind == 1 && (pb_perspective_unbounded(a, p) || pb_perspective_unbounded(b, p)) {
+        return None;
+    }
+    let n = direction(p.n);
+    let least = (0..3).min_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs()))?;
+    let mut e = [0.0; 3];
+    e[least] = 1.0;
+    let u = direction(cross3(n, e));
+    let v = cross3(n, u);
+    let image = |c: V| match p.kind {
+        0 => [dot3(c, u), dot3(c, v)],
+        1 => {
+            let d = sub3(c, p.e);
+            [dot3(d, u) / dot3(d, n), dot3(d, v) / dot3(d, n)]
+        }
+        _ => [dot3(c, n), 0.0],
+    };
+    let [a, b] = [a, b].map(|r| pb_corners(r).into_iter().map(image).collect::<Vec<_>>());
+    let all: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
+    let size = all.iter().fold(1.0_f64, |m, c| m.max(biggest(c)));
+    let mut gap = f64::NEG_INFINITY;
+    for (i, q) in all.iter().enumerate() {
+        for r in &all[..i] {
+            let d = [r[0] - q[0], r[1] - q[1]];
+            if biggest(&d) <= 1e-9 * size {
+                continue;
+            }
+            let [x, y] = direction(d);
+            for t in [[x, y], [-y, x]] {
+                let ends = |c: &[[f64; 2]]| {
+                    c.iter()
+                        .map(|c| c[0] * t[0] + c[1] * t[1])
+                        .fold([f64::INFINITY, f64::NEG_INFINITY], |m, h| {
+                            [m[0].min(h), m[1].max(h)]
+                        })
+                };
+                let ([al, ah], [bl, bh]) = (ends(&a), ends(&b));
+                // two images on one line: nothing is told square to it
+                if ah.max(bh) - al.min(bl) > 1e-9 * size {
+                    gap = gap.max(bl - ah).max(al - bh);
+                }
+            }
+        }
+    }
+    // images at one point: no gap
+    Some((if gap == f64::NEG_INFINITY { 0.0 } else { gap }, size))
 }
 
 /// `PseudoBox::project_to_plane` in perspective where the image is undefined
@@ -1901,24 +2520,33 @@ pub fn pb_project() -> PinDefect<(BoxR, ProjR), Option<Option<BoxParts>>> {
     }
 }
 
-/// `PseudoBox::are_project_disjoint` where either box's perspective image is undefined
-/// ([`pb_perspective_undefined`]): nothing shows the images apart, so scx answers `false`
-/// (not proven disjoint); the pin compares its boxes of NaN or of a folded image
-/// ([`pb_project`]) and finds them apart. The check: `false`, and an undefined image.
-/// `bug:perspective-box-called-disjoint`.
+/// `PseudoBox::are_project_disjoint` where the pin compares the boxes of [`pb_project`].
+///
+/// These boxes do not hold the images in a perspective (the pin takes the image of a box from
+/// the images of its axes) or in a rotation, so the pin separates images that meet. A box of a
+/// parallel image is wider than the image, and the pin misses gaps. For an unbounded
+/// perspective image the pin compares boxes of NaN. The check: `true` exactly where the true
+/// images have a gap ([`pb_image_gap`]), either answer for a gap or an overlap of rounding
+/// size, and `false` for an unbounded image, which nothing shows apart.
+///
+/// For a rotation this check compares only the heights along the axis. Thus it also accepts
+/// `false` where the images are apart in their distance from the axis. There the `true` of the
+/// pin can be correct, and the answer of scx is a loss and not a repair.
+/// `bug:perspective-box-called-disjoint`, `bug:projected-boxes-called-disjoint`.
 pub fn pb_project_disjoint() -> PinDefect<(BoxR, BoxR, ProjR), Option<bool>> {
     PinDefect {
-        reason: "the pin separates unbounded perspective images",
+        reason: "the pin compares boxes that do not hold the images, or are wider",
         applies: Applies::Disagreeing,
         check: |(a, b, p), r| {
-            if p.kind != 1 || !(pb_perspective_undefined(a, p) || pb_perspective_undefined(b, p)) {
-                return Err(format!("both images are defined: {r:?}"));
-            }
-            match r {
-                Some(false) => Ok(()),
-                _ => Err(format!(
-                    "undefined images are not proven disjoint, not {r:?}"
-                )),
+            let Some(apart) = *r else {
+                return Err("two boxes and a projection have an answer".to_owned());
+            };
+            match pb_image_gap(a, b, p) {
+                None if apart => Err("an unbounded image is not proven disjoint".to_owned()),
+                Some((gap, size)) if apart != (gap > 0.0) && gap.abs() > 1e-9 * size => {
+                    Err(format!("the images' gap is {gap:e}, not {r:?}"))
+                }
+                _ => Ok(()),
             }
         },
     }
@@ -2716,12 +3344,333 @@ pub fn gu_parallelogram_cross_vectors() -> PinDefect<(V, V, f64), Option<(XV3, X
     }
 }
 
+/// How far a fitted direction may be from an eigenvector, over the trace of the points' matrix:
+/// the solve stops at 1e-12 off the diagonal of a matrix whose trace is at least 1.
+const FIT_REL: f64 = 2e-12;
+
+/// The points' scatter matrix about their mean over its trace, that trace in mm², and the room
+/// the rounding of the fit's centre `c` needs. The points are taken from the first and scaled
+/// by their spread, so nothing here is as small as the set.
+fn unit_scatter(pts: &Pts, c: V) -> Result<([V; 3], f64, f64), String> {
+    let first = *pts.0.first().ok_or("no points")?;
+    let size = pts
+        .0
+        .iter()
+        .fold(0.0_f64, |m, &p| m.max(biggest(&sub3(p, first))));
+    if !(size > 0.0 && size.is_finite()) {
+        return Err("the points have no spread to fit".into());
+    }
+    let q: Vec<V> = pts
+        .0
+        .iter()
+        .map(|&p| sub3(p, first).map(|x| x / size))
+        .collect();
+    let n = q.len() as f64;
+    let mean = q.iter().fold([0.0; 3], |s, &a| add3(s, a)).map(|x| x / n);
+    let mut m = [[0.0; 3]; 3];
+    for &a in &q {
+        let a = sub3(a, mean);
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += a[i] * a[j];
+            }
+        }
+    }
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    // the matrix about `c` is this one and `n d d^T`, `d` from the mean to `c`
+    let d = sub3(sub3(c, first).map(|x| x / size), mean);
+    let room = n * dot3(d, d) / trace;
+    Ok((m.map(|r| r.map(|x| x / trace)), trace * size * size, room))
+}
+
+/// Whether the unit `d` is the direction of least (`least`) or largest squared sum of the points
+/// of `m` ([`unit_scatter`]), by what defines it and no eigen solve: `m d = r d`, and square to
+/// `d` the matrix `m - r` (`r - m`) has no negative eigenvalue, by the lesser one of its 2 by 2
+/// block there. (Not by the product of the two: next to a tolerance that is a product of gaps,
+/// and a middle direction passes.)
+fn extreme(m: &[V; 3], d: V, least: bool, room: f64) -> Result<(), String> {
+    if !finite(&d) || (len3(d) - 1.0).abs() > 8.0 * GU_U {
+        return Err(format!("{d:?} is not a unit vector"));
+    }
+    let tol = FIT_REL + 4.0 * room;
+    let on = |v: V| m.map(|r| dot3(r, v));
+    let r = dot3(on(d), d);
+    let off = len3(sub3(on(d), scale3(d, r)));
+    if off > tol {
+        return Err(format!("{d:?} is no eigenvector, by {off:e} of the trace"));
+    }
+    let k = (0..3).fold(0, |k, i| if d[i].abs() < d[k].abs() { i } else { k });
+    let e = cross3(d, std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }));
+    let e = scale3(e, 1.0 / len3(e));
+    let f = cross3(d, e);
+    let sign = if least { 1.0 } else { -1.0 };
+    let (a, b) = (sign * (dot3(on(e), e) - r), sign * (dot3(on(f), f) - r));
+    let lesser = 0.5 * (a + b) - scx_num::fmath::hypot(0.5 * (a - b), dot3(on(e), f));
+    if lesser < -tol {
+        return Err(format!(
+            "{d:?} is an eigenvector, not the outermost, by {lesser:e} of the trace"
+        ));
+    }
+    Ok(())
+}
+
+/// The centre and the direction of a fit of `pts`, once every number of it is finite, the
+/// centre is the points' mean and the last gap their largest distance from it, each to the
+/// rounding of the points' coordinates. Before anything else: [`extreme`]'s room is taken from
+/// the centre, so a wrong one would excuse a wrong direction.
+fn fit_centre(pts: &Pts, &(_, c, d, gap, far): &FitOut) -> Result<(V, V), String> {
+    let (c, d) = (c.to_array(), d.ok_or("the fit has no direction")?);
+    if !(finite(&c) && finite(&d) && gap.is_finite() && far.is_finite()) {
+        return Err(format!("a number is not finite: {c:?} {d:?} {gap} {far}"));
+    }
+    let first = *pts.0.first().ok_or("no points")?;
+    let n = pts.0.len() as f64;
+    let mean = pts.0.iter().fold([0.0; 3], |s, &p| add3(s, sub3(p, first)));
+    let mean = add3(first, mean.map(|x| x / n));
+    let size = pts.0.iter().fold(0.0_f64, |m, p| m.max(biggest(p)));
+    if len3(sub3(c, mean)) > 4.0 * n * GU_U * size {
+        return Err(format!("the centre {c:?} is not the mean {mean:?}"));
+    }
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| len3(sub3(p, c)))
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, far, want)?;
+    Ok((c, d))
+}
+
+/// The check of a line fit of a set whose matrix has a trace below 1, where the pin's solve
+/// can stop too early: the centre and the distance from it ([`fit_centre`]), the direction is
+/// the points' own ([`extreme`]), the gap the largest distance from that line, and the type is
+/// by the gap.
+/// `bug:small-point-set-fit-direction`.
+fn small_line(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
+    let (c, d) = fit_centre(pts, r)?;
+    let (kind, gap) = (r.0, r.3);
+    let (m, trace, room) = unit_scatter(pts, c)?;
+    if trace >= 1.0 {
+        return Err(format!(
+            "the trace is {trace:e}: outside this small-set exception"
+        ));
+    }
+    extreme(&m, d, false, room)?;
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| len3(cross3(sub3(p, c), d)))
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, gap, want)?;
+    let kind_want = if gap <= tol { "Linear" } else { "Scattered" };
+    if kind != kind_want {
+        return Err(format!(
+            "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
+        ));
+    }
+    Ok(())
+}
+
+/// A gap of `pts` against the true one, to the rounding of the points' own coordinates.
+fn small_gap(pts: &Pts, gap: f64, want: f64) -> Result<(), String> {
+    let size = pts.0.iter().fold(0.0_f64, |m, p| m.max(biggest(p)));
+    if (gap - want).abs() <= 16.0 * GU_U * size {
+        Ok(())
+    } else {
+        Err(format!(
+            "the gap {gap:e} is not the largest distance {want:e}"
+        ))
+    }
+}
+
+/// The check of a plane fit of a set whose matrix has a trace below 1: a linear set's is its
+/// line's ([`small_line`]); any other is no line, has that line's centre and distance from it,
+/// and its normal, gap and type are the points'.
+/// `bug:small-point-set-fit-direction`.
+fn small_plane(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
+    use crate::t_gutil::{xdir, xpt, xtype};
+    let p: Vec<_> = pts.0.iter().map(|&q| xpt(q)).collect();
+    let l = scx_algo::geom::fit::best_fit_line(&p, tol).map_err(|e| format!("{e:?}"))?;
+    let line: FitOut = (
+        xtype(l.set_type),
+        l.point,
+        xdir(l.direction),
+        l.max_line_gap,
+        l.max_centroid_gap,
+    );
+    small_line(pts, tol, &line)?;
+    let (c, n) = fit_centre(pts, r)?;
+    if (r.1, r.4) != (line.1, line.4) {
+        return Err(format!("the centre is not the line fit's: {r:?}, {line:?}"));
+    }
+    let (kind, gap) = (r.0, r.3);
+    if line.0 == "Linear" {
+        return if *r == line {
+            Ok(())
+        } else {
+            Err(format!("a linear set is its line {line:?}, not {r:?}"))
+        };
+    }
+    let (m, _, room) = unit_scatter(pts, c)?;
+    extreme(&m, n, true, room)?;
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| dot3(sub3(p, c), n).abs())
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, gap, want)?;
+    let kind_want = if gap <= tol { "Planar" } else { "Scattered" };
+    if kind != kind_want {
+        return Err(format!(
+            "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
+        ));
+    }
+    Ok(())
+}
+
+/// What `gu_best_fit_point_line` answers: the point fit, and the line fit.
+pub type PointLineOut = (
+    (&'static str, scx_num::vector3d::Point3, f64),
+    Option<FitOut>,
+);
+
+/// The line of a small set: the pin gives the points' matrix to an eigen solve that stops at
+/// an absolute limit, so the direction can be wrong. The point fit, which the row answers too, is
+/// held to the mean and the largest distance from it.
+/// `bug:small-point-set-fit-direction`.
+pub fn gu_small_set_line() -> PinDefect<(Pts, f64), PointLineOut> {
+    PinDefect {
+        reason: "the pin's eigen solve stops at an absolute limit, too early for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), (point, line)| {
+            let line = line.as_ref().ok_or("scx fits these points")?;
+            small_line(pts, *tol, line)?;
+            // the point fit is what the line's centre and distance were just held to
+            if point.0 != "Scattered" || point.2 <= *tol || (line.1, line.4) != (point.1, point.2) {
+                return Err(format!("{point:?} at {tol:e}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The plane of a small set, as [`gu_small_set_line`].
+/// `bug:small-point-set-fit-direction`.
+pub fn gu_small_set_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
+    PinDefect {
+        reason: "the pin's eigen solve stops at an absolute limit, too early for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), r| small_plane(pts, *tol, r.as_ref().ok_or("scx fits these points")?),
+    }
+}
+
+/// What the checks of a small set's fit must refuse, each beside the right answer they take.
+#[test]
+fn small_set_checks_refuse_a_wrong_fit() {
+    use scx_num::vector3d::Point3;
+    let fit = |pts: &Pts, tol: f64| -> FitOut {
+        let p: Vec<_> = pts.0.iter().map(|&q| crate::t_gutil::xpt(q)).collect();
+        let f = scx_algo::geom::fit::best_fit_plane(&p, tol).unwrap();
+        (
+            crate::t_gutil::xtype(f.set_type),
+            f.point,
+            crate::t_gutil::xdir(f.direction),
+            f.max_plane_gap,
+            f.max_centroid_gap,
+        )
+    };
+    let refused = |r: Result<(), String>, why: &str| {
+        let e = r.expect_err(why);
+        assert!(e.contains(why), "{e}");
+    };
+    // four points of the plane x = z
+    let b = 5e-7;
+    let a = b / 2.0_f64.sqrt();
+    let square = Pts(vec![[a, b, a], [a, -b, a], [-a, -b, -a], [-a, b, -a]]);
+    let right = fit(&square, 1e-8);
+    small_plane(&square, 1e-8, &right).unwrap();
+    // the pin's answer; then with a centre so far off that its room would excuse the normal
+    let pins = ("Scattered", right.1, Some([1.0, 0.0, 0.0]), a, right.4);
+    refused(small_plane(&square, 1e-8, &pins), "no eigenvector");
+    let off = Point3::new(0.0, b, 0.0);
+    for far in [right.4, 2.0 * b] {
+        let r = ("Scattered", off, pins.2, a, far);
+        refused(small_plane(&square, 1e-8, &r), "not the mean");
+    }
+    let n = right.2.unwrap();
+    let turned = Some([n[0], 1e-11, n[2]]);
+    let r = (right.0, right.1, turned, right.3, right.4);
+    refused(small_plane(&square, 1e-8, &r), "no eigenvector");
+    let r = (right.0, right.1, right.2, right.3, 1.1 * right.4);
+    refused(small_plane(&square, 1e-8, &r), "largest distance");
+    for r in [
+        (right.0, right.1, right.2, right.3, f64::NAN),
+        (right.0, right.1, right.2, f64::NAN, right.4),
+        (right.0, right.1, Some([f64::NAN; 3]), right.3, right.4),
+        (
+            right.0,
+            Point3::new(f64::NAN, 0.0, 0.0),
+            right.2,
+            right.3,
+            right.4,
+        ),
+    ] {
+        refused(small_plane(&square, 1e-8, &r), "not finite");
+    }
+    // three directions whose squared sums are a millionth apart: the middle one is neither end
+    let l = [1.0 / 3.0 - 1e-6, 1.0 / 3.0, 1.0 / 3.0 + 1e-6].map(|l: f64| (l / 4.0).sqrt());
+    let six = Pts((0..6)
+        .map(|k| {
+            let mut p = [0.0; 3];
+            p[k / 2] = if k % 2 == 0 { l[k / 2] } else { -l[k / 2] };
+            p
+        })
+        .collect());
+    let right = fit(&six, 1e-8);
+    small_plane(&six, 1e-8, &right).unwrap();
+    let middle = Some([0.0, 1.0, 0.0]);
+    let r = ("Scattered", right.1, middle, l[1], right.4);
+    refused(small_plane(&six, 1e-8, &r), "not the outermost");
+    let r = ("Scattered", right.1, middle, l[2], right.4);
+    refused(small_line(&six, 1e-8, &r), "not the outermost");
+    // a loop
+    let n = [0.0, 0.0, 1.0];
+    let ring = Pts(vec![[0.0; 3], [b, 0.0, 0.0], [b, b, 0.0], [0.0, b, 0.0]]);
+    let at = vec!["Inside"; crate::t_pset::queries(&ring).len()];
+    loop_truth(&ring, f64::NAN, n, b * b, &at).unwrap();
+    refused(loop_truth(&ring, f64::NAN, n, f64::NAN, &at), "the area");
+    refused(
+        loop_truth(&ring, f64::NAN, n, b * b, &at[1..]),
+        "answers to",
+    );
+    // the middles of its sides are on a side, but the side's ends are in two quadrants about them:
+    // the pin measures it
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert!(!near_in_one_quadrant(&ring, 1e-3 * b, axes));
+    // the centroid is the origin; the first side is 1.5556 from it, its ends are 1.5620 from it and
+    // in one quadrant, and each other side is as far as those ends or farther
+    let cut = Pts(vec![
+        [1.0, 1.2, 0.0],
+        [1.2, 1.0, 0.0],
+        [12.0, -10.0, 0.0],
+        [-4.2, -4.2, 0.0],
+        [-10.0, 12.0, 0.0],
+    ]);
+    assert!(near_in_one_quadrant(&cut, 1.56, axes));
+    assert!(!near_in_one_quadrant(&cut, 1.55, axes));
+    assert!(!near_in_one_quadrant(&cut, 1.57, axes));
+    // seen along axes turned by 45 degrees, that side's ends are in two quadrants
+    let h = 0.5_f64.sqrt();
+    let turned = [[h, h, 0.0], [-h, h, 0.0]];
+    assert!(!near_in_one_quadrant(&cut, 1.56, turned));
+}
+
 /// `best_fit_plane`'s truth check, which the point-set defects below use.
 ///
 /// `smgu_BestFitPlaneToPoints` kept the largest signed distance `n · (p - c)` up to pin
 /// 3c52d2d4a3, so a set bent to one side of its plane passed for planar however far it
 /// bent below; scx keeps the largest absolute one, and the pin does too since #33700
-/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin on every input.
+/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin but for small sets
+/// ([`gu_small_set_plane`]).
 /// The check: scx's gap is the largest `|n · (p - c)|` over the points for scx's own point
 /// and normal, the set is "Planar" exactly when that gap is within the tolerance, and the
 /// largest signed distance differs from it.
@@ -2841,6 +3790,166 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
         ));
     }
     Ok(out.0)
+}
+
+/// What `ps_loop` answers: the loop's area, and where each query is against it.
+pub type LoopOut = Option<(f64, Vec<&'static str>)>;
+
+/// A loop through a small set: the pin's normal is the wrong one of [`gu_small_set_plane`], and
+/// the area and the containment are seen along it. The check: the set's fit is right
+/// ([`small_plane`]); the area is the polygon's along the set's own normal, which is the fit's
+/// (square to a linear set's line); a query within the tolerance of a segment is on the boundary,
+/// one clear of the loop by the tolerance is not, and is inside by the turns the loop makes
+/// about it as seen along the normal. A query as far from a segment as the tolerance, or nearer
+/// the seen loop than rounding, has no one answer, nor has any at a tolerance that is NaN, nor
+/// one near only a segment shorter than `SM_EFF_ZERO`, which both kernels measure from its start.
+///
+/// The pin also measures no distance to a segment whose ends are in one quadrant about the
+/// query. For a set that is not small this is the only defect: the check asks for a query the pin
+/// must miss ([`near_in_one_quadrant`]), and for the normal of the points ([`extreme`]).
+/// `bug:small-point-set-fit-direction`, `bug:loop-boundary-in-one-quadrant-missed`.
+pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
+    PinDefect {
+        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set; and it measures no distance to a segment whose ends are in one quadrant about the query",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), r| {
+            use crate::t_gutil::{xdir, xpt, xtype};
+            let (area, at) = r.as_ref().ok_or("scx builds this loop")?;
+            let tol = tol.abs();
+            let p: Vec<_> = pts.0.iter().map(|&q| xpt(q)).collect();
+            let f = scx_algo::geom::fit::best_fit_plane(&p, tol).map_err(|e| format!("{e:?}"))?;
+            let fit: FitOut = (
+                xtype(f.set_type),
+                f.point,
+                xdir(f.direction),
+                f.max_plane_gap,
+                f.max_centroid_gap,
+            );
+            let set = scx_algo::point_set::PointSet::new(p, tol).map_err(|e| format!("{e:?}"))?;
+            let [x, y, _] = set.frame().map(|a| a.to_array());
+            if unit_scatter(pts, f.point.to_array())?.1 < 1.0 {
+                small_plane(pts, tol, &fit)?;
+            } else if near_in_one_quadrant(pts, tol, [x, y]) {
+                // the pin's normal is right for this set, but not its boundary
+                let (c, n) = fit_centre(pts, &fit)?;
+                let (m, _, room) = unit_scatter(pts, c)?;
+                extreme(&m, n, true, room)?;
+            } else {
+                return Err("the set is not small, and the pin measures each near segment".into());
+            }
+            let (n, d) = (
+                set.normal().to_array(),
+                fit.2.ok_or("the fit has a direction")?,
+            );
+            let off = if fit.0 == "Linear" {
+                dot3(n, d).abs()
+            } else {
+                len3(cross3(n, d))
+            };
+            if off > 16.0 * GU_U {
+                return Err(format!("the normal {n:?} is not the fit's {d:?}"));
+            }
+            loop_truth(pts, tol, n, *area, at)
+        },
+    }
+}
+
+/// The rounding of a distance from a query to the loop through `pts`.
+fn loop_room(pts: &Pts) -> f64 {
+    let far = pts.0.iter().fold(0.0_f64, |m, a| {
+        m.max(biggest(a)).max(biggest(&sub3(*a, pts.0[0])))
+    });
+    64.0 * GU_U * far
+}
+
+/// The distance from the origin to the segment from `a` to `b`.
+fn near(a: V, b: V) -> f64 {
+    let ab = sub3(b, a);
+    let l = dot3(ab, ab);
+    let t = if l > 0.0 {
+        (-dot3(a, ab) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    len3(add3(a, scale3(ab, t)))
+}
+
+/// Whether the pin must miss the boundary for a query of `ps_loop`: a segment is within the
+/// tolerance, each point is farther than it, and each segment that is not clear of the tolerance
+/// has its two ends in one quadrant of `axes` about the query.
+fn near_in_one_quadrant(pts: &Pts, tol: f64, axes: [V; 2]) -> bool {
+    let (p, room) = (&pts.0, loop_room(pts));
+    let quadrant = |v: V| axes.map(|a| dot3(v, a) > 0.0);
+    crate::t_pset::queries(pts).iter().any(|&q| {
+        let to: Vec<V> = p.iter().map(|&a| sub3(a, q)).collect();
+        let sides = || to.iter().zip(to.iter().cycle().skip(1));
+        to.iter().all(|&a| len3(a) > tol + room)
+            && sides().any(|(&a, &b)| near(a, b) + room <= tol)
+            && sides().all(|(&a, &b)| near(a, b) > tol + room || quadrant(a) == quadrant(b))
+    })
+}
+
+fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), String> {
+    let p = &pts.0;
+    let next = |i: usize| p[(i + 1) % p.len()];
+    let size = p
+        .iter()
+        .fold(0.0_f64, |m, &a| m.max(biggest(&sub3(a, p[0]))));
+    let want = (0..p.len())
+        .map(|i| dot3(cross3(sub3(p[i], p[0]), sub3(next(i), p[0])), n))
+        .sum::<f64>()
+        / 2.0;
+    if !area.is_finite() || (area - want).abs() > 16.0 * p.len() as f64 * GU_U * size * size {
+        return Err(format!("the area {area:e} is not {want:e}"));
+    }
+    let qs = crate::t_pset::queries(pts);
+    if qs.len() != at.len() {
+        return Err(format!("{} answers to {} queries", at.len(), qs.len()));
+    }
+    if tol.is_nan() {
+        // no query is within or clear of a tolerance that is no number
+        return Ok(());
+    }
+    let room = loop_room(pts);
+    let flat = |a: V| sub3(a, scale3(n, dot3(a, n)));
+    for (&q, &got) in qs.iter().zip(at) {
+        let about = |i: usize| (sub3(p[i], q), sub3(next(i), q));
+        let edge = (0..p.len())
+            .map(|i| near(about(i).0, about(i).1))
+            .fold(f64::MAX, f64::min);
+        // both kernels measure a segment shorter than `SM_EFF_ZERO` from its start only
+        let told = (0..p.len())
+            .map(|i| match about(i) {
+                (a, _) if len3(sub3(next(i), p[i])) < 1.01 * NO_LENGTH => len3(a),
+                (a, b) => near(a, b),
+            })
+            .fold(f64::MAX, f64::min);
+        let seen = (0..p.len())
+            .map(|i| near(flat(about(i).0), flat(about(i).1)))
+            .fold(f64::MAX, f64::min);
+        let want = if told + room <= tol {
+            "OnBoundary"
+        } else if edge <= tol + room || seen <= room {
+            continue;
+        } else {
+            let turn: f64 = (0..p.len())
+                .map(|i| {
+                    let (a, b) = (flat(about(i).0), flat(about(i).1));
+                    scx_num::fmath::atan2(dot3(cross3(a, b), n), dot3(a, b))
+                })
+                .sum::<f64>()
+                / std::f64::consts::TAU;
+            match turn.abs().round() {
+                0.0 => "Outside",
+                1.0 => "Inside",
+                _ => "Unknown",
+            }
+        };
+        if got != want {
+            return Err(format!("{q:?} is {want}, not {got}"));
+        }
+    }
+    Ok(())
 }
 
 /// `bug:best-fit-plane-ignores-points-below`.
@@ -4909,10 +6018,7 @@ pub fn taper() -> Vec<PinDefect7> {
 
 // ---- TV3b: the four truth-test defects scx fixed (research 83 §8) ------------------------
 
-type E1Ops = Option<(
-    (bool, f64, f64, f64),
-    (scx_num::extent1d::Inversion, f64, bool),
-)>;
+type E1Ops = Option<((bool, f64, f64, f64), (scx_num::extent1d::Inversion, bool))>;
 
 /// A point interval asked for the parameter of a finite value: `0/0` at its point, which the pin's
 /// `denom < |numer| * SM_EFF_ZERO` lets through as NaN, and `x/0` off it where
@@ -4927,8 +6033,7 @@ pub fn e1_point_inversion() -> PinDefect<([f64; 2], f64), E1Ops> {
             a[0] == a[1] && v.is_finite() && crate::facade::x::e1(a).is_some()
         }),
         check: |&(a, v), r| {
-            let ((_, clamp, eval, dist), (inv, _, _)) =
-                r.as_ref().ok_or("scx takes this interval")?;
+            let ((_, clamp, eval, dist), (inv, _)) = r.as_ref().ok_or("scx takes this interval")?;
             if inv.parameter.is_some() {
                 return Err(format!("{inv:?}: a point interval has no parameter"));
             }
@@ -5377,5 +6482,419 @@ pub fn centroid_and_mean_radius()
             }
             Ok(())
         },
+    }
+}
+
+// ---- places that are whole periods from a value (`Extent1d::periodic_wrap` and its callers) ----
+
+const PLACE_DRIFTS: &str = "the pin's place of a value many periods out is off by the rounding of the count times the period";
+
+/// `x` exactly.
+fn exact(x: f64) -> Result<Rat, String> {
+    Rat::from_f64(x).ok_or_else(|| format!("{x} is not finite"))
+}
+/// What a place worked out from numbers of these sizes may be off by: the zero that ends snap
+/// within, and the rounding of the sums.
+fn place_slack(sizes: &[f64]) -> Result<Rat, String> {
+    let big = sizes.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    exact(scx_num::math::EFF_ZERO + 4.0 * f64::EPSILON * big)
+}
+/// The least value that is whole periods from `v` and at least `from`, exactly.
+fn first_place(v: &Rat, period: &Rat, from: &Rat) -> Option<Rat> {
+    let period = period.abs();
+    let turns = (from - v).checked_div(&period)?.ceil_at(0);
+    Some(v + &(turns * period))
+}
+/// How far `x` is from the nearest value that is whole periods from `v`, exactly.
+fn off_place(x: &Rat, v: &Rat, period: &Rat) -> Option<Rat> {
+    let above = first_place(v, period, x)? - x;
+    let below = period.abs() - &above;
+    Some(above.min(below))
+}
+/// `x` is whole periods from `v`, to the rounding of `sizes`.
+fn whole_periods(what: &str, x: f64, v: f64, period: f64, sizes: &[f64]) -> Result<(), String> {
+    let off = off_place(&exact(x)?, &exact(v)?, &exact(period)?).ok_or("a period of 0")?;
+    if off <= place_slack(sizes)? {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} {x} is {:e} from every place of {v} at period {period}",
+            off.to_f64()
+        ))
+    }
+}
+
+/// `dist` is the distance from `end` to the nearest value that is whole periods from `v`, to the
+/// rounding of `sizes`. Its sign is not read: upstream's is negative below the start.
+fn near_place(
+    what: &str,
+    dist: f64,
+    end: f64,
+    v: f64,
+    period: f64,
+    sizes: &[f64],
+) -> Result<(), String> {
+    let off = off_place(&exact(end)?, &exact(v)?, &exact(period)?).ok_or("a period of 0")?;
+    if (&off - &exact(dist)?.abs()).abs() <= place_slack(sizes)? {
+        Ok(())
+    } else {
+        Err(format!("{what}: {dist}, not {}", off.to_f64()))
+    }
+}
+/// The tolerance the periodic questions use for `tol`.
+fn periodic_zero(tol: f64) -> f64 {
+    if tol > 0.0 {
+        tol
+    } else {
+        scx_num::math::EFF_ZERO_DEG
+    }
+}
+/// Whether the interval `a`, grown by the tolerance, holds a value that is whole periods from `v`;
+/// `None` where that hangs on less than the rounding.
+fn holds_a_place(a: &[f64; 2], v: f64, period: f64, tol: f64) -> Result<Option<bool>, String> {
+    let zero = exact(periodic_zero(tol))?;
+    let slack = place_slack(&[a[0], a[1], period])?;
+    let (v, period) = (exact(v)?, exact(period)?);
+    let (min, max) = (exact(a[0])?, exact(a[1])?);
+    let holds = |by: Rat| -> Result<bool, String> {
+        let first = first_place(&v, &period, &(&min - &by)).ok_or("a period of 0")?;
+        Ok(first <= &max + &by)
+    };
+    let (sure, may) = (holds(&zero - &slack)?, holds(&zero + &slack)?);
+    Ok((sure == may).then_some(sure))
+}
+/// Where "not contained" stands, here and in the pin, though the interval can hold a place of `v`:
+/// a period that is no more than the zero, or that does not change `v`, moves nothing.
+fn may_miss(v: f64, period: f64) -> bool {
+    period.abs() <= scx_num::math::EFF_ZERO || v + period == v
+}
+/// `place` is in the interval `a` grown by the tolerance, to the rounding.
+fn within(place: f64, a: &[f64; 2], tol: f64) -> Result<(), String> {
+    let zero = periodic_zero(tol);
+    let by = exact(zero)? + place_slack(&[a[0], a[1], zero])?;
+    let at = exact(place)?;
+    if at < exact(a[0])? - &by || at > exact(a[1])? + &by {
+        return Err(format!(
+            "contained, and its place {place} is outside of {a:?}"
+        ));
+    }
+    Ok(())
+}
+/// The inputs whose place the pin gets to the bit: `v` at most two periods from the start, and the
+/// circle within sizes where a product of the period is told to less than the zero.
+fn near_by(a: &[f64; 2], v: f64, period: f64) -> bool {
+    let sizes = [a[0], a[1], a[0] - period, a[0] + period, v];
+    sizes.iter().all(|x| x.abs() <= 512.0) && (v - a[0]).abs() <= 2.0 * period.abs()
+}
+/// Fails where `said` is not the answer `truth` settles.
+fn settled(what: &str, said: bool, truth: Option<bool>) -> Result<(), String> {
+    match truth {
+        Some(t) if t != said => Err(format!("{what}: {said}, not {t}")),
+        _ => Ok(()),
+    }
+}
+/// The place of `v` in the interval `a` taken as one period, as `periodic_wrap` gives it.
+fn wrapped(a: &[f64; 2], v: f64, got: f64) -> Result<(), String> {
+    let zero = scx_num::math::EFF_ZERO;
+    if a[1] - a[0] <= zero {
+        // no length to turn by
+        return if got == v {
+            Ok(())
+        } else {
+            Err(format!("{got} is not {v}"))
+        };
+    }
+    if got < a[0] - zero || got > a[1] + zero {
+        return Err(format!("{got} is outside of {a:?}"));
+    }
+    whole_periods("the place", got, v, a[1] - a[0], a)
+}
+
+/// `Extent1d::periodic_wrap` of a value many lengths out is placed to the last bit.
+/// `bug:periodic-place-drifts`.
+pub fn e1_periodic_wrap() -> PinDefect<([f64; 2], f64), Option<f64>> {
+    PinDefect {
+        reason: PLACE_DRIFTS,
+        applies: Applies::Disagreeing,
+        check: |&(a, v), r| wrapped(&a, v, r.ok_or("scx takes this interval")?),
+    }
+}
+
+/// An interval, a value, the period and the tolerance.
+type PeriodicIn = ([f64; 2], f64, f64, f64);
+type Contains = Option<(f64, scx_num::extent1d::PeriodicContainment)>;
+
+/// The value `Extent1d::contains_periodic_value` reports is whole periods from the one it is given,
+/// what it says of the interval agrees with that ([`may_miss`]), and the distances are those to the
+/// ends round the circle, for an interval that is no longer than the period with the tolerance added.
+/// `bug:periodic-place-drifts`.
+pub fn e1_periodic_value() -> PinDefect<PeriodicIn, Contains> {
+    PinDefect {
+        reason: PLACE_DRIFTS,
+        applies: Applies::Disagreeing,
+        check: |&(a, v, p, t), r| {
+            let (clamp, c) = r.as_ref().ok_or("scx takes this interval")?;
+            let sizes = [a[0], a[1], p];
+            whole_periods("the place", c.periodic_value, v, p, &sizes)?;
+            if c.contained {
+                within(c.periodic_value, &a, t)?;
+            }
+            if c.contained || !may_miss(v, p) {
+                settled("contained", c.contained, holds_a_place(&a, v, p, t)?)?;
+            }
+            // the distances are held to the truth below
+            let nearer = usize::from(c.dist_to_min >= c.dist_to_max);
+            let want = if c.contained {
+                c.periodic_value
+            } else {
+                a[nearer]
+            };
+            if *clamp != want {
+                return Err(format!("clamped to {clamp}, not {want}"));
+            }
+            if a[1] - a[0] + periodic_zero(t) > p.abs() {
+                return Ok(()); // the distances are of the place alone, not of the nearest one
+            }
+            for (end, dist) in [(a[0], c.dist_to_min), (a[1], c.dist_to_max)] {
+                near_place("a distance", dist, end, v, p, &sizes)?;
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The distance of `Extent1d::is_value_on_periodic_boundary` is that from the value to the nearer end
+/// round the circle, for an interval that is no longer than the period with the tolerance added.
+/// `bug:periodic-place-drifts`.
+pub fn e1_periodic_boundary() -> PinDefect<PeriodicIn, Option<(bool, f64)>> {
+    PinDefect {
+        reason: PLACE_DRIFTS,
+        applies: Applies::Disagreeing,
+        check: |&(a, v, p, t), r| {
+            let &(on, dist) = r.as_ref().ok_or("scx takes this interval")?;
+            if on != (dist < t) {
+                return Err(format!("{on} at a distance of {dist}"));
+            }
+            if a[1] - a[0] + periodic_zero(t) > p.abs() {
+                return Ok(()); // the distance is of one place, not of the nearest one
+            }
+            let off = |end: f64| -> Result<Rat, String> {
+                off_place(&exact(end)?, &exact(v)?, &exact(p)?)
+                    .ok_or_else(|| "a period of 0".to_owned())
+            };
+            let nearer = off(a[0])?.min(off(a[1])?);
+            // its sign is not read, as in `near_place`
+            if (&nearer - &exact(dist)?.abs()).abs() <= place_slack(&[a[0], a[1], p])? {
+                Ok(())
+            } else {
+                Err(format!("the distance: {dist}, not {}", nearer.to_f64()))
+            }
+        },
+    }
+}
+
+/// Two intervals, the period and the tolerance.
+type PeriodicPair = ([f64; 2], [f64; 2], f64, f64);
+
+/// Two intervals are apart where neither holds a place of an end of the other.
+/// `bug:periodic-place-drifts`.
+pub fn e1_are_disjoint_periodic() -> PinDefect<PeriodicPair, Option<bool>> {
+    PinDefect {
+        reason: PLACE_DRIFTS,
+        applies: Applies::Disagreeing,
+        check: |&(a, b, p, t), r| {
+            let apart = r.ok_or("scx takes these intervals")?;
+            let mut truth = Some(true);
+            for (e, v) in [(&a, b[0]), (&a, b[1]), (&b, a[0]), (&b, a[1])] {
+                match holds_a_place(e, v, p, t)? {
+                    Some(true) if apart && may_miss(v, p) => truth = None,
+                    Some(true) => return settled("apart", apart, Some(false)),
+                    None => truth = None,
+                    Some(false) => {}
+                }
+            }
+            settled("apart", apart, truth)
+        },
+    }
+}
+
+/// A box, a point, the two periods and the tolerance.
+type PeriodicBox = ([f64; 4], [f64; 2], f64, f64, f64);
+type BoxHolds = Option<(bool, scx_num::vector2d::Point2)>;
+
+/// [`e1_periodic_value`] along each axis of a box.
+/// `bug:periodic-place-drifts`.
+pub fn e2_contains_periodic_point() -> PinDefect<PeriodicBox, BoxHolds> {
+    PinDefect {
+        reason: PLACE_DRIFTS,
+        applies: Applies::Disagreeing,
+        check: |&(a, q, u, v, t), r| {
+            let (inside, place) = r.as_ref().ok_or("scx takes this box")?;
+            let mut missed = false;
+            let mut truth = Some(true);
+            for (e, x, p, got) in [
+                ([a[0], a[2]], q[0], u, place.x),
+                ([a[1], a[3]], q[1], v, place.y),
+            ] {
+                let held = if p == 0.0 {
+                    let zero = periodic_zero(t);
+                    if got != x {
+                        return Err(format!(
+                            "{got}: a coordinate that is not periodic stays {x}"
+                        ));
+                    }
+                    Some(e[0] - zero <= x && x <= e[1] + zero)
+                } else if x.is_finite() && p.is_finite() {
+                    whole_periods("the place", got, x, p, &[e[0], e[1], p])?;
+                    if *inside {
+                        within(got, &e, t)?;
+                    }
+                    missed |= may_miss(x, p);
+                    holds_a_place(&e, x, p, t)?
+                } else {
+                    // no place to hold it to: the box does not hold it
+                    Some(false)
+                };
+                truth = match (truth, held) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                };
+            }
+            if missed && !inside {
+                return Ok(());
+            }
+            settled("inside", *inside, truth)
+        },
+    }
+}
+
+type ClampIn = ([f64; 2], [f64; 2], List<f64>, Option<bool>, bool);
+type Clamped = Option<(scx_num::Result<bool>, Vec<f64>, Vec<u64>)>;
+
+/// `ExtentNd::clamp_vector` of periodic values: each wrapped by the length of its interval.
+/// `bug:periodic-place-drifts`.
+pub fn end_clamp_vector() -> PinDefect<ClampIn, Clamped> {
+    PinDefect {
+        reason: PLACE_DRIFTS,
+        applies: Applies::Disagreeing,
+        check: |(a, b, vals, per, _), r| {
+            let (moved, out, counts) = r.as_ref().ok_or("scx takes these intervals")?;
+            if *per != Some(true) || *answer(moved)? || counts.iter().any(|&c| c != 0) {
+                return Err(format!(
+                    "{moved:?}, {counts:?}: a wrapped value is not a clamped one"
+                ));
+            }
+            let (&[x, y], [v, w, ..]) = (out.as_slice(), vals.0.as_slice()) else {
+                return Err(format!("{out:?}: a value for each interval"));
+            };
+            wrapped(a, *v, x)?;
+            wrapped(b, *w, y)
+        },
+    }
+}
+
+/// `pieces` against the values that `a` holds of the copies of `b` by whole periods, the period's
+/// sign without meaning: each piece is in both, no part is there twice, and together they are as
+/// long as the overlaps. All of `a` where `b` is the circle. Else an `a` longer than the period
+/// meets more copies than are intersected, here and in the pin (it is read from its start for one
+/// period): only that the answer is not empty is held there.
+fn common_pieces(
+    a: &[f64; 2],
+    b: &[f64; 2],
+    period: f64,
+    pieces: &[scx_num::extent1d::Extent1d],
+) -> Result<(), String> {
+    let slack = place_slack(&[a[0], a[1], period])?;
+    let (a0, a1, b1, turn) = (
+        exact(a[0])?,
+        exact(a[1])?,
+        exact(b[1])?,
+        exact(period)?.abs(),
+    );
+    if turn.is_zero() {
+        return Err("a period of 0".to_owned());
+    }
+    let length = &b1 - &exact(b[0])?;
+    // By the exact length, told as closed, or a turn as it is stored: one end is the other a turn
+    // on, rounded. The size of ends far out alone is no part of it: an interval in the gap that one
+    // just short of a turn leaves meets nothing.
+    let p = period.abs();
+    let stored = (b[0] + p == b[1] || b[1] - p == b[0]) && &turn - &length <= &turn * &exact(1e-6)?;
+    let circle = length >= turn || scx_num::tol::are_same(b[1] - b[0], p) || stored;
+    let long = &a1 - &a0 > &turn + &slack;
+    let copy = |from: &Rat| first_place(&b1, &turn, from).ok_or("a period of 0");
+    let mut got = Rat::zero();
+    let mut ends = Vec::new();
+    for e in pieces {
+        let (x, y) = (exact(e.min())?, exact(e.max())?);
+        if x < &a0 - &slack || y > &a1 + &slack {
+            return Err(format!("{e:?} is not in {a:?}"));
+        }
+        if !circle && copy(&(&y - &slack))? - &length > &x + &slack {
+            return Err(format!("{e:?} is in no copy of {b:?}"));
+        }
+        got = got + (&y - &x);
+        ends.push((x, y));
+    }
+    ends.sort();
+    if ends.windows(2).any(|w| w[0].1 > &w[1].0 + &slack) {
+        return Err(format!("{pieces:?} hold a part twice"));
+    }
+    let mut want = Rat::zero();
+    if circle {
+        if pieces.is_empty() {
+            return Err(format!("{b:?} is the circle, and meets {a:?}"));
+        }
+        want = &a1 - &a0;
+    } else {
+        // the first copy that ends in `a` or past it
+        let mut end = copy(&(&a0 + &slack))?;
+        if pieces.is_empty() && &end - &length <= &a1 - &slack {
+            return Err(format!("{b:?} has a copy that meets {a:?}"));
+        }
+        if long {
+            return Ok(());
+        }
+        while &end - &length < a1 {
+            let from = (&end - &length).max(a0.clone());
+            want = want + (end.clone().min(a1.clone()) - from);
+            end = end + &turn;
+        }
+    }
+    if (&got - &want).abs() <= slack.scale(3) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{:e} in common, not {:e}",
+            got.to_f64(),
+            want.to_f64()
+        ))
+    }
+}
+
+/// An interval in the gap that one just short of a turn leaves, far out, meets nothing: neither the
+/// check nor scx gives it back, at both seam modes and both signs of the period.
+#[test]
+fn a_gap_far_out_is_no_part_of_the_circle() {
+    let h = 1.0 / (1_u64 << 20) as f64;
+    for scale in [1.0, 1.0 / 1024.0] {
+        let out = 4_294_967_296.0;
+        let (a, b) = (
+            [0.25 * h * scale, 0.5 * h * scale],
+            [(out + h) * scale, (out + 1.0) * scale],
+        );
+        let ext = |e: [f64; 2]| scx_num::extent1d::Extent1d::new(e[0], e[1]).unwrap();
+        for period in [scale, -scale] {
+            assert!(common_pieces(&a, &b, period, &[ext(a)]).is_err());
+            assert_eq!(common_pieces(&a, &b, period, &[]), Ok(()));
+            for at in [
+                scx_num::extent1d::AtSeam::Join,
+                scx_num::extent1d::AtSeam::Split,
+            ] {
+                let got = ext(a).intersect_periodic(&ext(b), period, at).unwrap();
+                assert!(got.is_empty(), "{got:?}");
+            }
+        }
     }
 }

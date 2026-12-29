@@ -129,6 +129,7 @@ mod intersect;
 mod invert;
 mod iso;
 mod joint;
+mod kept_side;
 mod match_side;
 mod meet;
 mod meet_curvature;
@@ -144,6 +145,7 @@ mod offset;
 mod on_plane;
 mod one_plane;
 pub mod one_to_one;
+mod part_foot;
 pub mod parting;
 pub mod patch;
 mod pcurve;
@@ -175,6 +177,7 @@ mod tangent_field;
 mod to_nurbs;
 mod torus;
 pub mod trace_refit;
+mod trim_cut;
 mod trim_image;
 mod trough;
 mod turns;
@@ -186,10 +189,10 @@ pub use about_axis::{
 };
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
-    ApproximateError, Approximation, Bound, CellBound, Ended, KNOTS_PER_FIRST_SPAN,
-    LEAST_KNOT_BUDGET, MAX_CONTROL_POINTS, MAX_PIECES, SAMPLE_STEPS, SPLIT, STATED_FACTOR,
-    STATED_SAMPLES, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_budgeted,
-    approximate_deferred, approximate_sampled,
+    ApproximateError, Approximation, Bound, CellBound, Ended, GiveUp, KNOTS_PER_FIRST_SPAN,
+    LEAST_KNOT_BUDGET, MAX_CAPPED_POINTS, MAX_CONTROL_POINTS, MAX_PIECES, SAMPLE_STEPS, SPLIT,
+    STATED_FACTOR, STATED_SAMPLES, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate,
+    approximate_budgeted, approximate_deferred, approximate_sampled,
 };
 pub use axial::{
     AxialError, AxialPiece, CommonAxis, Holds, axial_section, common_axis, holds_axis,
@@ -201,7 +204,7 @@ pub use cylinder::Cylinder;
 pub use drop_fit::{DropFitError, fit_drop};
 pub use drop_trace::trace_drop;
 pub use edit::UvMap;
-pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart};
+pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart, PastSteps};
 pub use error::{Size, SurfaceError};
 pub use extend::{
     ACROSS_STOP, AcrossOffset, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Held,
@@ -209,20 +212,23 @@ pub use extend::{
     continuation_for, distance_is_uniform, extend, extend_as_itself, extend_by_distance,
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_ruling,
-    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold,
-    extended_within, grown_by, grown_by_sides, grown_to_hold, short_of_poles, swept_along_net,
+    extend_ruling_within_over, extend_short_of_itself, extend_sides, extend_sides_over,
+    extend_sides_over_by, extend_to_hold, extended_within, grown_by, grown_by_sides, grown_to_hold,
+    ruled_short_of_crossing, short_of_poles, swept_along_net,
 };
 pub use fit_pcurve::{
-    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
+    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, PcurveStart, fit_pcurve,
+    spline_pcurve,
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
-    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, conic_off_wall, curve_curve_gap,
-    curve_point_past, curve_surface_end_gaps, curve_surface_gap, curve_surface_gap_then,
-    edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap, pcurve_trim_seen_gap,
-    point_curve_gap, point_patch_reach, sampled_curve_curve_gap, sampled_curve_surface_gap,
-    seam_angle, seam_proved_within, sheet_surface_gap, vertex_curve_gap, wave_gap,
+    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, circle_beyond, circles_clear, conic_off_wall,
+    curve_curve_gap, curve_point_past, curve_surface_end_gaps, curve_surface_gap,
+    curve_surface_gap_then, edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap,
+    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap,
+    pcurve_trim_seen_gap, point_curve_gap, point_patch_reach, sampled_curve_curve_gap,
+    sampled_curve_surface_gap, seam_angle, seam_proved_within, sheet_surface_gap, vertex_curve_gap,
+    wave_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
@@ -234,7 +240,7 @@ pub use health::{
     flat_corners, internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
     step_has_direction, step_rounding, step_turns_back,
 };
-pub use hull::{BezierPatch, Hull, Hulls};
+pub use hull::{BezierPatch, CutGaps, Hull, Hulls, Parts};
 pub use intersect::{
     ClosedCrossing, Contact, CurveSurfaceHit, MeetBy, OnSurface, PathPlaneError, PathPlaneMeet,
     PathPoint, closed_crossing, curve_on_surface, curve_within_nurbs, intersect_curve,
@@ -245,6 +251,7 @@ pub use intersect::{
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
+pub use kept_side::{KeptSide, Leaving, NoSide};
 pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
@@ -253,39 +260,40 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
-pub use on_plane::net_on_plane;
+pub use on_plane::{net_on_plane, net_on_plane_by};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
-    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
+    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_on_row, circle_row_gap,
     flat_projection, is_chart_image, is_projection, lifts_in_kind, near_form, pcurve_of,
-    pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
-    rounding_covers_radius, row_on_wall, row_path, ruling_past_apex, samples_bound_a_turn,
-    spline_off_plane, standing_of, standing_rounding, twin_pcurve,
+    pcurve_of_projection, pcurve_standing, pcurve_standing_from, pcurve_through, phased_helix,
+    phased_row, rounding_covers_radius, row_on_wall, row_path, ruling_past_apex,
+    samples_bound_a_turn, spline_off_plane, standing_of, standing_rounding, twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, FoldProof,
-    Generator, InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
-    MAX_WALL_ORDER, MeridianError, Motion, NetProof, NetRevolution, NetScrew,
-    OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
-    PathMotion, Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw,
-    Rail, RailPiece, Revolution, RevolutionTwin, RevolvedError, RevolvedOffset, SCREW_RECOGNISED,
-    Screw, ScrewLine, ScrewedError, ScrewedOffset, SectionFault, Separator, Smoothness, Sweep,
-    Turning, WholeBox, as_screw, climb, collapses_everywhere, continued_along_meridian,
+    BlendSurface, Carry, Climb, Coarser, Definition, DraftWall, Extrusion, FINE_FIT_LARGEST,
+    FaceRegion, FlankLine, Fold, FoldProof, Generator, InVolume, Lines, MAX_DRAFT_PIECES,
+    MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MAX_WALL_ORDER, MeridianError, Motion,
+    NetProof, NetRevolution, NetScrew, OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE,
+    Offset, OffsetProof, OffsetWritten, OverRadii, PathMotion, Place, Procedural, ProceduralError,
+    REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution, RevolutionTwin,
+    RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine, ScrewedError, ScrewedOffset,
+    SectionFault, Separator, Smoothness, Sweep, ThreadGroove, Turning, WholeBox, as_screw,
+    as_screw_within, climb, collapses_everywhere, continued_along_meridian,
     continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
-    net_screw, offset_revolved, offset_revolved_rimmed, offset_screwed, revolution_axis,
-    revolution_twin, same_revolution, screw_line, turning,
+    net_revolution_proved, net_screw, net_screw_within, offset_revolved, offset_revolved_rimmed,
+    offset_screwed, revolution_axis, revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
-    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, recognize,
+    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, on_own_copy, recognize,
     recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
-pub use same::{same_surface, uv_twin_gap};
+pub use same::{one_sweep, same_surface, uv_twin_gap};
 pub use sector::Sector;
 pub use sheet_reach::{CoverError, SheetCover, sheet_reach};
 pub use sphere::Sphere;
@@ -301,12 +309,16 @@ pub use swept_quadric::{
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
-pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
+pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin};
+pub use trim_image::{
+    HEADING_PIECES, ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_heading, certify_image,
+    certify_stretch, heads_within,
+};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};
 pub use volume_map::{
-    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
-    NotExact, Polar, Twist, Uv, VolumeMap,
+    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapChain,
+    MapError, NotExact, Polar, Twist, Uv, VolumeMap,
 };
 pub use volume_map::{CurveInVolume, InVolumeError, KnotJoin, VolumeAxis, VolumeError};
 

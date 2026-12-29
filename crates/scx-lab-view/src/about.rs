@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_lab::case::{Case, Node};
+use scx_lab::extruded::Drawn;
 use scx_lab::taper::Profile;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Surface};
@@ -390,7 +391,11 @@ pub fn node_label(case: &Case, i: usize) -> String {
         Some(Node::Extruded(x)) => {
             format!(
                 "extruded {}, h {}",
-                profile_about(&x.profile),
+                match &x.profile {
+                    Drawn::Profile(p) => profile_about(p),
+                    Drawn::BezierLoop(b) =>
+                        format!("closed Bezier of {} points", b.control().len()),
+                },
                 num(x.height)
             )
         }
@@ -454,6 +459,8 @@ pub fn node_label(case: &Case, i: usize) -> String {
             };
             format!("sheet {path}, w {}", num(s.width))
         }
+        Some(Node::Stitched(all)) => format!("{} sheets stitched", all.len()),
+        Some(Node::Thickened(t)) => format!("thicken {} and {}", num(t.out), num(t.inside)),
         Some(Node::Trim { .. }) => "trim".to_string(),
         Some(Node::Split { .. }) => "split".to_string(),
         Some(Node::Shell(s)) => format!("shell {}, {} open", num(s.wall), s.open.len()),

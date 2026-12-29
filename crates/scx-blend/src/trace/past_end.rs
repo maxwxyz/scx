@@ -129,6 +129,7 @@ fn march_past(
     }
     let (_, edge_t) = e.curve(body)?;
     let tracer = Tracer {
+        held: std::sync::Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
@@ -154,11 +155,13 @@ fn march_past(
         sampled: run.sampled,
         exits: run.exits,
         exit_past_end: run.exit_past_end,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: run.fold,
         rim: run.rim,
         on_meeting: run.on_meeting,
         proofs: run.proofs,
+        stops: run.stops,
+        cut: &run.cut,
         grown: room.as_ref().map(|r| r.grown),
         stretch: super::Stretch::PastEnd,
         flat_past: [[None; 2]; 2],
@@ -261,6 +264,7 @@ fn march_past(
         joints,
         valleys: valleys_on(run, &leg, end),
         wedge_unkept,
+        held: tracer.held_walls(&run.held),
         ..run.clone()
     }))
 }

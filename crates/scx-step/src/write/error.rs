@@ -13,9 +13,11 @@ use super::attributes::AttributePlace;
 
 use super::ids::Target;
 
+use super::cubic::CubicCause;
 use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
 use super::nets::{NetPlace, NewItem, Unnamed};
+use super::scan::ScanCause;
 use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
 
 /// A curve or surface kind that has no form in the file.
@@ -72,6 +74,20 @@ pub enum BodyCause {
     Density,
 }
 
+/// Why a tolerance frame went out without its filtration specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FilterLoss {
+    /// A filter was removed, or its source records were not supplied.
+    Missing,
+    /// An unsupported type, an empty parameter list or an unread measure.
+    Unread,
+    /// A reader limit left the list incomplete.
+    Truncated,
+    /// No edition before the fourth has the words for a type of filter.
+    Edition,
+}
+
 /// Why a part's semantic PMI does not write ([`crate::pmi`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -126,6 +142,26 @@ pub enum PmiCause {
         /// The modifier's word.
         word: String,
     },
+    /// The frame would lose its filtration specification.
+    Filter {
+        /// The top frame or which of its lower frames.
+        frame: crate::nets::PmiEntity,
+        /// Why the specification cannot be written.
+        reason: FilterLoss,
+    },
+    /// A filter on a tolerance whose modifiers do not say what is measured from or which height
+    /// is (`gps_filter` WR1). It is written all the same
+    /// ([`Omitted::Rule`](super::Omitted::Rule)).
+    FilterRule {
+        /// The top frame or which of its lower frames.
+        frame: crate::nets::PmiEntity,
+    },
+    /// More definitions of a tolerance's zone (projections, runouts and that it is not uniform,
+    /// together), or more planes it lies by, than the reader takes of one zone: 64 of each.
+    TooManyZoneDefinitions {
+        /// How many the tolerance has.
+        count: usize,
+    },
     /// More than three datum references.
     TooManyDatums,
     /// A kind with datum references given none.
@@ -162,7 +198,7 @@ pub enum PmiCause {
     PatternTooSmall,
     /// A datum on a dimension that is not a size of one feature.
     DatumNotOnASize,
-    /// A datum system compartment with no datum, or one datum twice.
+    /// A compartment with no datum, a repeated datum or a modifier of its own on a single datum.
     Compartment,
     /// A datum target with no number, or a number the datum already has.
     TargetId {
@@ -220,6 +256,9 @@ pub enum PmiCause {
     },
     /// A path of an angle: only a length is measured along one.
     PathOfAnAngle,
+    /// A dimension between components of an assembly ([`Placements`](crate::pmi::Placements)), which
+    /// is read and not written.
+    Placements,
     /// A number format of a deviation the dimension does not have, one in a unit of another
     /// kind, or the two deviations' in two units.
     Format,
@@ -251,6 +290,8 @@ pub enum PmiCause {
     NoteRecord,
     /// A text note on a record that was left out.
     RecordLeftOut,
+    /// No public mapping for writing surface texture or hardness.
+    SurfaceMapping,
     /// A general tolerance with no standard, class or value.
     GeneralEmpty,
     /// A value of a general tolerance whose sizes or deviations are not finite and in order, or
@@ -291,6 +332,9 @@ impl PmiCause {
             Self::Contradiction(c) => c.name(),
             Self::ModifierRule { .. } => "step_pmi_modifier_rule",
             Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
+            Self::Filter { .. } => "step_pmi_filter",
+            Self::FilterRule { .. } => "step_pmi_filter_rule",
+            Self::TooManyZoneDefinitions { .. } => "step_pmi_too_many_zone_definitions",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
             Self::TakesNoDatum => "step_pmi_takes_no_datum",
@@ -315,6 +359,7 @@ impl PmiCause {
             Self::NoValue => "step_pmi_no_value",
             Self::Range { .. } => "step_pmi_range",
             Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Placements => "step_pmi_placements",
             Self::Format => "step_pmi_format",
             Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
             Self::ValueInUnit { .. } => "step_pmi_value_in_unit",
@@ -322,6 +367,7 @@ impl PmiCause {
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
             Self::RecordLeftOut => "step_pmi_record_left_out",
+            Self::SurfaceMapping => "step_pmi_surface_mapping",
             Self::GeneralEmpty => "step_pmi_general_empty",
             Self::GeneralCell => "step_pmi_general_cell",
             Self::OverallItems => "step_pmi_overall_items",
@@ -379,6 +425,29 @@ impl fmt::Display for PmiCause {
             Self::UnknownModifier { word } => {
                 write!(f, "no edition of AP242 has the modifier {word}")
             }
+            Self::Filter { frame, reason } => {
+                if let crate::nets::PmiEntity::Lower(n) = frame {
+                    write!(f, "lower frame {n}: ")?;
+                }
+                f.write_str(match reason {
+                    FilterLoss::Missing => "its filter was not supplied",
+                    FilterLoss::Unread => "its filter has an unread type or measure",
+                    FilterLoss::Truncated => "its filter list was truncated",
+                    FilterLoss::Edition => "its filter needs edition 4 of AP242",
+                })
+            }
+            Self::FilterRule { frame } => {
+                if let crate::nets::PmiEntity::Lower(n) = frame {
+                    write!(f, "lower frame {n}: ")?;
+                }
+                f.write_str(
+                    "a filter beside modifiers needs one for its reference feature or its height",
+                )
+            }
+            Self::TooManyZoneDefinitions { count } => write!(
+                f,
+                "{count} projections and runouts of one zone, or planes it lies by, are more than 64"
+            ),
             Self::TooManyDatums => f.write_str("more than three datums"),
             Self::NeedsDatum => f.write_str("its kind needs a datum"),
             Self::TakesNoDatum => f.write_str("its kind takes no datum"),
@@ -397,7 +466,7 @@ impl fmt::Display for PmiCause {
             Self::NotAFit { class } => write!(f, "`{class}` is not an ISO 286 class"),
             Self::PatternTooSmall => f.write_str("a pattern needs two features or more"),
             Self::DatumNotOnASize => f.write_str("only a size's feature establishes a datum"),
-            Self::Compartment => f.write_str("a compartment needs its datums, each once"),
+            Self::Compartment => f.write_str("a compartment needs distinct datums and only a common datum takes separate modifiers"),
             Self::TargetId { datum, id } => write!(
                 f,
                 "datum target `{id}` of datum `{datum}` is empty or already written"
@@ -424,6 +493,7 @@ impl fmt::Display for PmiCause {
             Self::NoteText => f.write_str("a note has no text"),
             Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
             Self::RecordLeftOut => f.write_str("the record the note is on was left out"),
+            Self::SurfaceMapping => f.write_str("no mapping for writing surface requirements"),
             Self::GeneralEmpty => f.write_str("a general tolerance says nothing"),
             Self::GeneralCell => {
                 f.write_str("a general tolerance's sizes or deviations are not a range")
@@ -460,6 +530,7 @@ impl fmt::Display for PmiCause {
                 (None, None) => f.write_str("a range has no limit"),
             },
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Placements => f.write_str("it is between components of an assembly"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
             Self::ValueInUnit { value, unit } => {
                 let unit = unit.name();
@@ -925,6 +996,18 @@ pub enum NetCause {
         /// The record.
         record: u64,
     },
+    /// The net depends on an old filtration specification of an edited tolerance.
+    ReplacedFilter {
+        /// The original specification.
+        specification: u64,
+    },
+    /// The net has a filtration specification of a tolerance that asks for those of its own file
+    /// and frame ([`Filtration::FromFile`](crate::pmi::Filtration::FromFile)), and this is none of
+    /// them: it is of another file or frame, or it is handed in a second time.
+    OtherFilter {
+        /// The specification, by its entity id in the file of the net.
+        specification: u64,
+    },
     /// No edition of AP242 has the entity types of all its records: one is of another schema or of
     /// the sender's own ([`Net::edition`](crate::nets::Net::edition)).
     NoEdition,
@@ -960,6 +1043,8 @@ impl NetCause {
             Self::List { .. } => "step_net_list",
             Self::Missing { .. } => "step_net_missing",
             Self::NoForm { .. } => "step_net_no_form",
+            Self::ReplacedFilter { .. } => "step_net_replaced_filter",
+            Self::OtherFilter { .. } => "step_net_other_filter",
             Self::NoEdition => "step_net_no_edition",
             Self::Edition { .. } => "step_net_edition",
         }
@@ -995,6 +1080,19 @@ impl fmt::Display for NetCause {
             Self::NoForm { record } => {
                 write!(f, "its record #{record} has a value with no part-21 form")
             }
+            Self::ReplacedFilter { specification } => {
+                write!(
+                    f,
+                    "its filtration specification #{specification} was replaced"
+                )
+            }
+            Self::OtherFilter { specification } => {
+                write!(
+                    f,
+                    "its filtration specification #{specification} is not one that the tolerance \
+                     asks for, or comes a second time"
+                )
+            }
             Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
             Self::Edition {
                 first,
@@ -1016,7 +1114,43 @@ impl std::error::Error for NetCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WriteError {
-    /// No part, a root that is not one, or no body with a face in the parts the root reaches.
+    /// A look that cannot be written for just the requested occurrence.
+    OccurrenceStyle {
+        /// Its index in the options.
+        at: usize,
+        /// Child indices from the root, as handed in.
+        path: Vec<usize>,
+        /// Why the assignment could not be written.
+        cause: super::StyleFault,
+    },
+    /// A set of free curves or one of its members cannot be written.
+    Curve {
+        /// The part.
+        part: usize,
+        /// The set in the part.
+        set: usize,
+        /// The member in the set, or `None` for the whole set.
+        curve: Option<usize>,
+        /// Why.
+        cause: super::CurveCause,
+    },
+    /// An instance of a construction item could not be written.
+    Construction {
+        /// The part.
+        part: usize,
+        /// The item's index in the part.
+        item: usize,
+        /// The exchange structure's reason.
+        error: Box<P21Error>,
+    },
+    /// The first construction item past [`crate::MAX_CONSTRUCTION`].
+    ConstructionLimit {
+        /// The part.
+        part: usize,
+        /// The index in the part, counting the items written for PMI after its own.
+        item: usize,
+    },
+    /// No part, a root that is not one, or no geometry to write in the parts it reaches.
     Nothing,
     /// A child that is not one of the parts.
     BadReference {
@@ -1043,12 +1177,23 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// The points file would have an invalid name or the model's own name.
+    PointFileName,
     /// The name of a file of [`write_files`](crate::write::write_files) is missing, is another
     /// file's too, or is no plain path below the structure file's folder
     /// ([`Location::Marked`](crate::external::Location::Marked)).
     FileName {
         /// The part whose file it is; `None` for the structure file.
         part: Option<usize>,
+    },
+    /// A standalone cubic face that does not write.
+    Cubic(CubicCause),
+    /// A scan that does not write.
+    Scan {
+        /// Its index in [the scans](crate::write::WriteOptions::scans).
+        scan: usize,
+        /// Why.
+        cause: ScanCause,
     },
     /// A mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)) that does not
     /// write; nothing of the file is written.
@@ -1173,22 +1318,28 @@ impl WriteError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Nothing
+            | Self::ConstructionLimit { .. }
+            | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::DrawnPart { .. }
+            | Self::PointFileName
             | Self::FileName { .. }
             | Self::Unnamed(_)
             | Self::Attribute { .. }
             | Self::Standard { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Drawn { cause, .. } => cause.kind(),
+            Self::Curve { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
             Self::Net { cause, .. } => cause.kind(),
             Self::Composite { cause } => cause.kind(),
-            Self::Exchange(e) => e.kind(),
+            Self::Exchange(e) | Self::Construction { error: e, .. } => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
+            Self::Cubic(cause) => cause.kind(),
+            Self::Scan { cause, .. } => cause.kind(),
             Self::Cancelled => ErrorKind::Cancelled,
         }
     }
@@ -1198,15 +1349,22 @@ impl WriteError {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "step_write_nothing",
+            Self::Construction { .. } => "step_write_construction",
+            Self::ConstructionLimit { .. } => "step_write_construction_limit",
+            Self::OccurrenceStyle { .. } => "step_write_occurrence_style",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
             Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
+            Self::PointFileName => "step_write_point_file_name",
             Self::FileName { .. } => "step_write_file_name",
             Self::Standard { .. } => "step_write_standard",
+            Self::Curve { cause, .. } => cause.name(),
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
+            Self::Cubic(cause) => cause.name(),
+            Self::Scan { cause, .. } => cause.name(),
             Self::Attribute { cause, .. } => cause.name(),
             Self::Cancelled => "step_write_cancelled",
             Self::Pmi { cause, .. } => cause.name(),
@@ -1281,6 +1439,7 @@ const fn record_words(record: Record) -> (&'static str, usize) {
         Record::Target(k) => ("datum target", k),
         Record::Note(k) => ("note", k),
         Record::General(k) => ("general tolerance", k),
+        Record::Surface(k) => ("surface requirement", k),
         Record::Overall(k) => ("tolerance of the whole part", k),
         Record::Unspecified(k) => ("tolerance unless otherwise specified", k),
     }
@@ -1290,6 +1449,26 @@ impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
+            Self::Curve {
+                part,
+                set,
+                curve,
+                cause,
+            } => {
+                write!(f, "part {part}, curve set {set}")?;
+                if let Some(i) = curve {
+                    write!(f, ", curve {i}")?;
+                }
+                write!(f, ": {cause}")
+            }
+            Self::Construction { part, item, error } => {
+                write!(f, "part {part}, construction item {item}: {error}")
+            }
+            Self::ConstructionLimit { part, item } => write!(
+                f,
+                "part {part}, construction item {item} exceeds the file limit of {}",
+                crate::MAX_CONSTRUCTION
+            ),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
             Self::ChildDensity { part, child } => write!(
                 f,
@@ -1304,6 +1483,9 @@ impl fmt::Display for WriteError {
                 "STEP has no agreed text for the dimensioning standard `{}` of part {part}",
                 standard.edition().unwrap_or_else(|| standard.product())
             ),
+            Self::PointFileName => {
+                f.write_str("the points file needs a plain name distinct from the model")
+            }
             Self::FileName { part } => {
                 match part {
                     Some(part) => write!(f, "the file name of part {part}")?,
@@ -1315,6 +1497,8 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Cubic(_) => f.write_str("the cubic face does not write"),
+            Self::Scan { scan, .. } => write!(f, "scan {scan} does not write"),
             Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Attribute { part, name, .. } => {
                 write!(f, "attribute `{name}` of part {part} does not write")
@@ -1340,6 +1524,7 @@ impl fmt::Display for WriteError {
                     write!(f, "relationship {k} between identifiers does not write")
                 }
             },
+            Self::OccurrenceStyle { at, .. } => write!(f, "occurrence style {at} does not write"),
             Self::Net { at, .. } => write!(f, "{at} does not write"),
             Self::Unnamed(unnamed) => unnamed.fmt(f),
             Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
@@ -1359,11 +1544,14 @@ impl std::error::Error for BodyCause {
 impl std::error::Error for WriteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Exchange(e) => Some(e.as_ref()),
+            Self::Exchange(e) | Self::Construction { error: e, .. } => Some(e.as_ref()),
+            Self::Curve { cause, .. } => Some(cause),
             Self::Body { cause, .. } => Some(cause),
             Self::Attribute { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
+            Self::Cubic(cause) => Some(cause),
+            Self::Scan { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
             Self::Net { cause, .. } => Some(cause),
             Self::Composite { cause } => Some(cause),
@@ -1412,9 +1600,12 @@ impl scx_brep::Located for PmiCause {
             | Self::Contradiction(_)
             | Self::ModifierRule { .. }
             | Self::UnknownModifier { .. }
+            | Self::Filter { .. }
+            | Self::FilterRule { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }
+            | Self::TooManyZoneDefinitions { .. }
             | Self::TooManyDatums
             | Self::NeedsDatum
             | Self::TakesNoDatum
@@ -1433,6 +1624,7 @@ impl scx_brep::Located for PmiCause {
             | Self::NoValue
             | Self::Range { .. }
             | Self::PathOfAnAngle
+            | Self::Placements
             | Self::Format
             | Self::DimensionModifier { .. }
             | Self::ValueInUnit { .. }
@@ -1441,6 +1633,7 @@ impl scx_brep::Located for PmiCause {
             | Self::Edition { .. }
             | Self::CheckEdition { .. }
             | Self::NoteText
+            | Self::SurfaceMapping
             | Self::NoteRecord
             | Self::RecordLeftOut
             | Self::GeneralEmpty
@@ -1509,6 +1702,8 @@ impl scx_brep::Located for NetCause {
             | Self::List { .. }
             | Self::Missing { .. }
             | Self::NoForm { .. }
+            | Self::ReplacedFilter { .. }
+            | Self::OtherFilter { .. }
             | Self::NoEdition
             | Self::Edition { .. } => Vec::new(),
         }
@@ -1525,12 +1720,19 @@ impl scx_brep::Located for WriteError {
             Self::Composite { cause } => cause.loci(),
             Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
+            | Self::ConstructionLimit { .. }
+            | Self::Cubic(_)
+            | Self::Scan { .. }
+            | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::DrawnPart { .. }
             | Self::Recursive
+            | Self::PointFileName
             | Self::FileName { .. }
             | Self::Standard { .. }
+            | Self::Curve { .. }
+            | Self::Construction { .. }
             | Self::Exchange(..)
             | Self::Unnamed(_)
             | Self::Cancelled => Vec::new(),

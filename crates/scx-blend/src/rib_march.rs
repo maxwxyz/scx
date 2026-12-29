@@ -323,6 +323,52 @@ fn one_piece(s: &Surface) -> bool {
         .all(|axis| net.period(axis).is_none() && net.knot_vector(axis).span_count() == 1)
 }
 
+/// The point and first partials of `s` at `uv`.
+fn eval(s: &Surface, uv: Point2) -> Option<Eval> {
+    let j = s.jet::<1>(uv, [Approach::Above; 2]);
+    let e = Eval {
+        p: j.point().to_point(),
+        su: j.get(1, 0)?,
+        sv: j.get(0, 1)?,
+    };
+    (e.p.is_finite() && e.su.is_finite() && e.sv.is_finite()).then_some(e)
+}
+
+/// A place near `q` that a surface's frame there still has an exact move to ([`moved_to`]).
+fn place_by(q: Point3) -> Point3 {
+    let size = q.max_dimension();
+    // Whole steps of about a millionth of the largest coordinate; a coordinate a thousand
+    // times finer than that one stays, so a frame at a small one still moves exactly.
+    let step = fmath::powi(2.0, fmath::log2(size).floor() as i32 - 20);
+    let to = |x: f64| {
+        if x.abs() < size / 1024.0 {
+            0.0
+        } else {
+            (x / step).round() * step
+        }
+    };
+    Point3::new(to(q.x), to(q.y), to(q.z))
+}
+
+/// The analytic surface `s` less `place`, `None` where that is not exact, and for any other.
+fn moved_to(s: &Surface, place: Point3) -> Option<Surface> {
+    let o = match s {
+        Surface::Plane(p) => p.frame().origin(),
+        Surface::Cylinder(c) => c.frame().origin(),
+        Surface::Cone(c) => c.frame().origin(),
+        Surface::Sphere(b) => b.frame().origin(),
+        Surface::Torus(t) => t.frame().origin(),
+        _ => return None,
+    };
+    let exact = |a: f64, b: f64| two_sum(a, -b).1 == 0.0;
+    if !(exact(o.x, place.x) && exact(o.y, place.y) && exact(o.z, place.z)) {
+        return None;
+    }
+    let by = Affine::translation(Point3::ORIGIN - place);
+    let (near, map) = s.transformed(&by).ok()?;
+    (map == UvMap::IDENTITY).then_some(near)
+}
+
 /// The pair being marched.
 struct Pair<'a> {
     s: [&'a Surface; 2],
@@ -335,26 +381,33 @@ struct Pair<'a> {
 
 impl Pair<'_> {
     fn eval(&self, k: usize, uv: Point2) -> Option<Eval> {
-        let s = self.s.get(k)?;
-        let j = s.jet::<1>(uv, [Approach::Above; 2]);
-        let e = Eval {
-            p: j.point().to_point(),
-            su: j.get(1, 0)?,
-            sv: j.get(0, 1)?,
+        eval(self.s.get(k)?, uv)
+    }
+
+    /// Whether surface `k`'s domain ends along `axis`: not where the net repeats and the domain
+    /// holds its whole turn, for the net's cut is no side of it (row `PF5973`).
+    fn ends_along(&self, k: usize, axis: ParamAxis) -> bool {
+        let (Some(Surface::Nurbs(n)), Some(Some(d))) = (self.s.get(k), self.dom.get(k)) else {
+            return true;
         };
-        (e.p.is_finite() && e.su.is_finite() && e.sv.is_finite()).then_some(e)
+        let (lo, hi) = n.knot_vector(axis).ends();
+        let over = match axis {
+            ParamAxis::U => d.x_interval(),
+            ParamAxis::V => d.y_interval(),
+        };
+        n.period(axis).is_none() || over.min() > lo || over.max() < hi
     }
 
     fn inside(&self, k: usize, uv: Point2) -> bool {
         let Some(Some(d)) = self.dom.get(k) else {
             return true;
         };
-        let su = 1e-6 * (d.x_max() - d.x_min());
-        let sv = 1e-6 * (d.y_max() - d.y_min());
-        uv.x >= d.x_min() - su
-            && uv.x <= d.x_max() + su
-            && uv.y >= d.y_min() - sv
-            && uv.y <= d.y_max() + sv
+        let within = |axis, x: f64, lo: f64, hi: f64| {
+            let slack = 1e-6 * (hi - lo);
+            (x >= lo - slack && x <= hi + slack) || !self.ends_along(k, axis)
+        };
+        within(ParamAxis::U, uv.x, d.x_min(), d.x_max())
+            && within(ParamAxis::V, uv.y, d.y_min(), d.y_max())
     }
 
     /// Whether the move `by` from `st` leaves surface `k`'s bounded domain through a side `st`
@@ -367,11 +420,13 @@ impl Pair<'_> {
         ) else {
             return false;
         };
-        let out = |x: f64, dx: f64, lo: f64, hi: f64| {
+        let out = |axis, x: f64, dx: f64, lo: f64, hi: f64| {
             let slack = 1e-6 * (hi - lo);
-            (x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack)
+            ((x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack))
+                && self.ends_along(k, axis)
         };
-        out(uv.x, r.x, d.x_min(), d.x_max()) || out(uv.y, r.y, d.y_min(), d.y_max())
+        out(ParamAxis::U, uv.x, r.x, d.x_min(), d.x_max())
+            || out(ParamAxis::V, uv.y, r.y, d.y_min(), d.y_max())
     }
 
     /// Whether the step of `h` from `cur` along `t`, refused in the domains, holds without them and
@@ -408,9 +463,16 @@ impl Pair<'_> {
         let Some(Some(d)) = self.dom.get(k) else {
             return true;
         };
+        let held = |axis, x: f64, lo: f64, hi: f64| {
+            if self.ends_along(k, axis) {
+                x.clamp(lo, hi)
+            } else {
+                x
+            }
+        };
         let held = Point2::new(
-            uv.x.clamp(d.x_min(), d.x_max()),
-            uv.y.clamp(d.y_min(), d.y_max()),
+            held(ParamAxis::U, uv.x, d.x_min(), d.x_max()),
+            held(ParamAxis::V, uv.y, d.y_min(), d.y_max()),
         );
         self.eval(k, held)
             .is_some_and(|e| (e.p - p).length() <= self.tol)
@@ -454,48 +516,62 @@ impl Pair<'_> {
         self.correct_within(guess, q, t, true)
     }
 
-    /// The surfaces moved to a place near `q`, and where that place is: the frame
+    /// The surfaces beside a place near `q`, and where that place is: the frame
     /// [`Pair::correct`] works in far from the origin. Where the two normals close up the Newton
     /// step magnifies the rounding of the two points it subtracts, and past the length it stops
     /// at the steps never settle. `None` where that rounding is below it, so nothing changes near
-    /// the origin, and where a surface has no exact move: a net, or a frame's origin whose
+    /// the origin, and where an analytic surface has no exact move: a frame's origin whose
     /// difference from the place is not a float.
     ///
-    /// Exact for the two surfaces and for `q` itself. Any other point less the place can round.
-    fn beside(&self, q: Point3) -> Option<([Surface; 2], Point3)> {
-        let size = q.max_dimension();
-        if rounding_of_copies(size).mm() < STILL * self.tol {
+    /// Exact for an analytic surface, moved, and for `q` itself; any other point less the place can
+    /// round. A net has no move (`None` in its place): its points are read less the place
+    /// ([`NurbsSurface::point_less`]), of the control points about each alone, so a large net costs no
+    /// more. Those are rounded by the place's size, but the same each time: the steps settle on a net
+    /// that far off. (Two chamfers of a block on nets 5e6 mm out: whether their mitre's end settled was
+    /// up to its last bits, row `PF9581`.)
+    fn beside(&self, q: Point3) -> Option<([Option<Surface>; 2], Point3)> {
+        let rounded = rounding_of_copies(q.max_dimension()).mm();
+        if rounded < STILL * self.tol {
             return None;
         }
-        // Whole steps of about a millionth of the largest coordinate; a coordinate a thousand
-        // times finer than that one stays, so a frame at a small one still moves exactly.
-        let step = fmath::powi(2.0, fmath::log2(size).floor() as i32 - 20);
-        let to = |x: f64| {
-            if x.abs() < size / 1024.0 {
-                0.0
-            } else {
-                (x / step).round() * step
-            }
+        let place = place_by(q);
+        let near = |s: &Surface| match s {
+            Surface::Nurbs(_) => Some(None),
+            _ => moved_to(s, place).map(Some),
         };
-        let place = Point3::new(to(q.x), to(q.y), to(q.z));
-        let by = Affine::translation(Point3::ORIGIN - place);
-        let moved = |s: &Surface| {
-            let o = match s {
-                Surface::Plane(p) => p.frame().origin(),
-                Surface::Cylinder(c) => c.frame().origin(),
-                Surface::Cone(c) => c.frame().origin(),
-                Surface::Sphere(b) => b.frame().origin(),
-                Surface::Torus(t) => t.frame().origin(),
-                _ => return None,
-            };
-            let exact = |a: f64, b: f64| two_sum(a, -b).1 == 0.0;
-            if !(exact(o.x, place.x) && exact(o.y, place.y) && exact(o.z, place.z)) {
-                return None;
-            }
-            let (near, map) = s.transformed(&by).ok()?;
-            (map == UvMap::IDENTITY).then_some(near)
+        Some(([near(self.s[0])?, near(self.s[1])?], place))
+    }
+
+    /// Both surfaces moved to the place by `q` ([`Pair::beside`]), however little the rounding is
+    /// there; `None` where one is a net.
+    fn moved_beside(&self, q: Point3) -> Option<([Surface; 2], Point3)> {
+        let place = place_by(q);
+        Some((
+            [moved_to(self.s[0], place)?, moved_to(self.s[1], place)?],
+            place,
+        ))
+    }
+
+    /// Surface `k` at `uv`, its point less the place where `near` has one ([`Pair::beside`]).
+    fn read_beside(
+        &self,
+        k: usize,
+        uv: Point2,
+        near: Option<&([Option<Surface>; 2], Point3)>,
+    ) -> Option<Eval> {
+        let Some((moved, place)) = near else {
+            return self.eval(k, uv);
         };
-        Some(([moved(self.s[0])?, moved(self.s[1])?], place))
+        match (moved.get(k)?, self.s.get(k)?) {
+            (Some(s), _) => eval(s, uv),
+            (None, s @ Surface::Nurbs(n)) => {
+                // perf: the net's piece read twice, only this far out
+                let at = n.point_less([uv.x, uv.y], [Approach::Above; 2], place.to_array());
+                let p = Point3::from_array(at);
+                p.is_finite().then_some(Eval { p, ..eval(s, uv)? })
+            }
+            _ => None,
+        }
     }
 
     /// [`Pair::correct`], held inside the domains where `bounded`; else a point outside one
@@ -512,14 +588,16 @@ impl Pair<'_> {
         bounded: bool,
     ) -> Option<State> {
         let near = self.beside(q);
-        let (work, q) = match &near {
-            Some(([a, b], place)) => (Pair { s: [a, b], ..*self }, Point3::ORIGIN + (q - *place)),
-            None => (Pair { ..*self }, q),
-        };
+        let q = near
+            .as_ref()
+            .map_or(q, |(_, place)| Point3::ORIGIN + (q - *place));
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
             let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
-            let (a, b) = (work.eval(0, uv[0])?, work.eval(1, uv[1])?);
+            let (a, b) = (
+                self.read_beside(0, uv[0], near.as_ref())?,
+                self.read_beside(1, uv[1], near.as_ref())?,
+            );
             let d = a.p - b.p;
             let rhs = [-d.x, -d.y, -d.z, -(a.p - q).dot(t)];
             let m = [
@@ -685,7 +763,7 @@ impl Pair<'_> {
     fn knots_on(&self, st: [&State; 2], l: [&Rate; 2], w: f64) -> Option<Crossed> {
         let (mut knots, mut unread) = (Vec::new(), 0.0);
         for (k, s) in self.s.iter().enumerate() {
-            let Some(net) = net_of(s) else { continue };
+            let Some(net) = s.net() else { continue };
             let (a, b) = (st[0].uv.get(k)?, st[1].uv.get(k)?);
             let (ra, rb) = (l[0].uv.get(k)?, l[1].uv.get(k)?);
             let on = [[a.x, ra.x, b.x, rb.x], [a.y, ra.y, b.y, rb.y]]
@@ -789,13 +867,23 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Miss> {
-        // Far from the origin the whole walk is taken beside the end ([`Pair::beside`]): the gap
-        // there is read to the coordinates' rounding, and beside a tangency the cut goes off by
-        // the root of that. From there it can move again, where another coordinate of the end is
-        // still large ([`Pair::beside`] leaves one under a 1024th of the largest). Each move takes
-        // the largest to at most a 1024th of what it was, so they end. `cur`'s place less the
-        // end's can round; its feet are read afresh on the moved surfaces.
-        if let Some(([a, b], place)) = self.beside(end.p) {
+        let [a, b] = end.at;
+        let Some(angle) = cur.turn().map(Vec3::length) else {
+            return Ok(false);
+        };
+        // The whole walk is taken beside the end ([`Pair::moved_beside`]) where the coordinates'
+        // rounding there can move the cut by more than a tenth of the tolerance. The gap at the
+        // end is read to that rounding, and the angle falls from `angle` to none over the way left,
+        // so the cut goes off by the root of it: that is so from much nearer the origin than where
+        // a step of the march no longer settles ([`Pair::beside`], row PF9821). From there it can move
+        // again, where another coordinate of the end is still large (one under a 1024th of the
+        // largest is left). Each move takes the largest to at most a 1024th of what it was, so they
+        // end. `cur`'s place less the end's can round; its feet are read afresh on the moved surfaces.
+        let rounded = rounding_of_copies(end.p.max_dimension()).mm();
+        let way = (end.p - cur.p).length();
+        let strays = 2.0 * rounded * way > 1e-2 * self.tol * self.tol * angle;
+        let near = strays.then(|| self.moved_beside(end.p)).flatten();
+        if let Some(([a, b], place)) = near {
             let work = Pair {
                 s: [&a, &b],
                 ..*self
@@ -809,10 +897,6 @@ impl Pair<'_> {
             };
             return work.leads_to(&cur, &end, t, budget, stop);
         }
-        let [a, b] = end.at;
-        let Some(angle) = cur.turn().map(Vec3::length) else {
-            return Ok(false);
-        };
         let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
         let by = self.tol + shift.length() / angle;
         if self.runs_into((cur, end), t, still, by, shift, budget, stop)? {
@@ -886,7 +970,7 @@ impl Pair<'_> {
         let found = 1e-2 * self.tol;
         let mut at = Vec::new();
         for (k, ((s, a), b)) in self.s.iter().zip(a).zip(b).enumerate() {
-            let Some(net) = net_of(s) else { continue };
+            let Some(net) = s.net() else { continue };
             let over = [(a.x, b.x), (a.y, b.y)].map(|(a, b)| Ivl::new(a.min(b), a.max(b)));
             // one reading for both axes, made where one asks it
             let mut speeds: Option<Option<[f64; 2]>> = None;
@@ -1274,16 +1358,6 @@ fn piece_largest(d: [Vec3; 5]) -> f64 {
         most = most.max(v.dot(v));
     }
     most.sqrt() * ROOM
-}
-
-/// The net of a surface that has one; `None` for a plane, a quadric or a torus, one smooth
-/// piece everywhere.
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
 }
 
 /// The knots a span's pcurves cross ([`Pair::knots_on`]).
@@ -2683,6 +2757,29 @@ fn heading(
     })
 }
 
+/// The way the curve of `a` and `b` leaves `ends[0]` into the band of the round `a` between its
+/// rails, `round`, on its way to `ends[1]` ([`heading`], for a trace of another kind): `None` where
+/// no band is read, or an end has no state, and the chord is all there is to go by.
+pub(crate) fn way_into(
+    [a, b]: [&Surface; 2],
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    round: &Extent2d,
+) -> Option<Vec3> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+        fin: None,
+    };
+    let [(_, from), (_, to)] = ends;
+    let (from, to) = (pair.state(from)?, pair.state(to)?);
+    let (way, strip) = heading(&pair, Some(round), &from, &to, reach)?;
+    strip.map(|_| way)
+}
+
 /// The band a rib of a round keeps to (review CAA1): the round's section parameter `k`
 /// between the rails its two ends stand on, `lo` at the start's and `hi` at the far end's,
 /// unwrapped there, and the allowance across it, in parameter.
@@ -2784,9 +2881,12 @@ impl Strip {
 /// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
 /// on it `f0` and `f1` (the second on the first's turn): a cylinder's first, a torus's
 /// second, and of any other the one across which the ends lie on the two sides of `round`.
+/// An end is on a side within a millionth, and never farther off it than a quarter of the way to
+/// the other: in a direction shorter than that an end in the middle is on neither.
 pub(crate) fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
     let across = |x: f64, y: f64, lo: f64, hi: f64| {
-        let slack = 1e-6 * (hi - lo).abs().max(1.0);
+        let width = (hi - lo).abs();
+        let slack = (1e-6 * width.max(1.0)).min(0.25 * width);
         ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
             || ((x - hi).abs() <= slack && (y - lo).abs() <= slack)
     };
@@ -4655,6 +4755,23 @@ mod tests {
             Vec3::new(0.0, 1.0, 0.0)
         };
         Surface::Plane(Plane::new(Frame::new(origin, z, x).unwrap()))
+    }
+
+    /// The section runs between the rails, and in a direction shorter than the allowance of an end
+    /// on a side, an end in the middle is on neither side (review 1381T): the other direction's
+    /// band is read.
+    #[test]
+    fn a_section_is_not_read_across_a_direction_too_short_to_tell_its_sides() {
+        let flat = plane(Point3::ORIGIN, Vec3::Z);
+        let at = |u: f64, v: f64| Point2::new(u, v);
+        for width in [5e-7, 1.0] {
+            let round = Extent2d::from_bounds(0.0, 0.0, width, 1.0).unwrap();
+            let mid = 0.5 * width;
+            let along = |a, b| section_of(&flat, &round, a, b);
+            assert_eq!(along(at(mid, 0.0), at(mid, 1.0)), Some(1), "{width:e}");
+            assert_eq!(along(at(0.0, 0.5), at(width, 0.5)), Some(0), "{width:e}");
+            assert_eq!(along(at(mid, 0.5), at(mid, 0.5)), None, "{width:e}");
+        }
     }
 
     /// The pin's `certificate::Face::of`: a plane, sphere, torus or spline is enclosed, a
@@ -7562,6 +7679,34 @@ mod tests {
             }
         }
     }
+    /// Row `PF5973`: the unit cylinder as one net that repeats, its cut at `u = 0`, against a plane
+    /// that leans over it: the rib between two points either side of the cut goes the short way
+    /// across it, whichever is first.
+    #[test]
+    fn a_rib_runs_on_across_the_cut_of_a_net_that_repeats() {
+        let turn = Extent2d::from_bounds(0.0, -2.0, core::f64::consts::TAU, 2.0).unwrap();
+        let net = cylinder(1.0).to_nurbs(&turn).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        let dom = Some(net.domain());
+        let a = Surface::Nurbs(Arc::new(net));
+        let b = plane(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -0.6, 0.8));
+        let at = |t: f64| {
+            let (s, c) = fmath::sin_cos(t);
+            Point3::new(c, s, 0.75 * s)
+        };
+        let [p, q] = [-0.5, 0.3].map(|t| feet(&a, &b, at(t)));
+        for ends in [[p, q], [q, p]] {
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let m = between(&a, &b, [dom, None], ends, TOL, 1e-6, None, budget, stop)
+                .unwrap_or_else(|x| panic!("{ends:?}: {x:?}"));
+            let on = rib_points(&m);
+            for r in &on {
+                assert!(r.x > 0.87 && (r.z - 0.75 * r.y).abs() < 1e-6, "{r:?}");
+            }
+            assert!(on.iter().any(|r| r.y.abs() < 0.1), "{on:?}");
+        }
+    }
+
     /// Row `PF9315`: a curve run on has ended ([`Onward::Runs`]) only at a side of a wall's domain.
     /// Asked for 42 tolerances round a cylinder of 19 cut square, the step grows past the turn it
     /// may take and is halved under the tolerance after one span, the wall going all the way round:
@@ -7636,11 +7781,11 @@ mod tests {
             fin: None,
         };
         let pair = of([&level, &lean]);
-        let ([a, b], first) = pair.beside(q).unwrap();
+        let ([a, b], first) = pair.moved_beside(q).unwrap();
         assert_eq!(first, Point3::new(far, 0.0, 0.0));
         let left = Point3::ORIGIN + (q - first);
         let moved = of([&a, &b]);
-        let ([a, b], second) = moved.beside(left).unwrap();
+        let ([a, b], second) = moved.moved_beside(left).unwrap();
         assert_eq!(second, Point3::new(0.0, less, 0.0));
         let here = Point3::ORIGIN + (left - second);
         assert_eq!(here, Point3::ORIGIN);
@@ -7677,5 +7822,90 @@ mod tests {
                 assert_eq!(pair.beside(q).is_some(), moves, "{x}");
             }
         }
+    }
+
+    /// Row `PF9581`: a net far out is read less the place by the few control points about each foot, not
+    /// moved whole: a flat one of 32769 rows 2.6e5 mm out is marched in a few steps, and the march hears
+    /// a stop.
+    #[test]
+    fn a_dense_net_far_out_is_marched_in_few_steps() {
+        let far = fmath::powi(2.0, 18);
+        let o = Point3::new(far, 0.0, 0.0);
+        let level = plane(o, Vec3::new(0.0, 0.0, 1.0));
+        let sheet = |rows: usize| {
+            let at = |i: usize| i as f64 / (rows - 1) as f64;
+            let mut k: Vec<f64> = (0..rows).map(at).collect();
+            k.insert(0, 0.0);
+            k.push(1.0);
+            // the rows run beside the cut, the middle of a span on it
+            let pts = (0..rows).flat_map(|i| {
+                let z = 16.0 * at(i) - 8.0 + 8.0 / (rows - 1) as f64;
+                [far - 8.0, far + 8.0].map(|x| [x, 0.0, z])
+            });
+            let pts = Net::new(rows, 2, pts.collect()).unwrap();
+            let ends = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = NurbsSurface::new(KnotVector::new(1, k).unwrap(), ends, pts, None).unwrap();
+            Surface::Nurbs(Arc::new(n))
+        };
+        let dense = sheet(32769);
+        let (_, feet) = feet(&level, &dense, o);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let run = |stop: &Stop| {
+            let budget = &mut Budget::new(64);
+            onward(
+                &level,
+                &dense,
+                [None, None],
+                (o, feet),
+                x,
+                4.0,
+                5e-6,
+                budget,
+                stop,
+            )
+        };
+        let ran = run(&Stop::new());
+        assert!(matches!(ran, Ok(Onward::Runs { .. })), "{:?}", ran.err());
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(run(&stop), Err(Miss::Stopped)));
+    }
+
+    /// Row `PF9581`: two flat nets with weights, 60 degrees apart, whose cut is sought at places 5e6 mm
+    /// out, where a coordinate is rounded by twice the length a step stops at. Every place settles, on
+    /// the cut. On the nets where they stand one of them did not, by its last bits.
+    #[test]
+    fn a_cut_of_two_weighted_nets_settles_far_out() {
+        let tol = 5e-6;
+        let w = Some(vec![1.0, 0.7, 0.9, 1.3]);
+        let mut lost = Vec::new();
+        for i in 0..200 {
+            let k = f64::from(i);
+            let o = Point3::new(4.1e6 + 0.37 * k, -2.3e6 - 0.11 * k, 1.7e6 + 0.053 * k);
+            // the cut runs along `c`, each net from it along its own `a`
+            let c = unit(Vec3::new(1.0, 0.3 + 1e-3 * k, 0.2)).unwrap();
+            let x = unit(c.cross(Vec3::new(0.0, 0.0, 1.0))).unwrap();
+            let y = c.cross(x);
+            let flat = |a: Vec3| {
+                let at = |u: f64, v: f64| {
+                    let p = o + a * u + c * v;
+                    [p.x, p.y, p.z]
+                };
+                let pts = vec![at(-9.0, -9.0), at(-9.0, 9.0), at(9.0, -9.0), at(9.0, 9.0)];
+                net(2, 2, pts, w.clone())
+            };
+            let (a, b) = (flat(x), flat(x * 0.5 + y * 0.75_f64.sqrt()));
+            let pair = Pair {
+                s: [&a, &b],
+                dom: [None, None],
+                tol,
+                fin: None,
+            };
+            match pair.correct([Point2::new(0.45, 0.55); 2], o, c) {
+                Some(st) => assert!((st.p - o).length() < 1e-2 * tol, "{i}: {:?}", st.p),
+                None => lost.push(i),
+            }
+        }
+        assert!(lost.is_empty(), "{} of 200: {lost:?}", lost.len());
     }
 }

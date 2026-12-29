@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Circle, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -297,16 +297,31 @@ impl Bound<'_> {
                 (best, s) = (d, t);
             }
         }
-        for _ in 0..24 {
-            let j = self.curve.jet::<1>(s, Approach::Above);
-            let [d] = j.d;
-            let next = (s + (p - j.point).dot(d) / d.dot(d)).clamp(lo, hi);
-            if next.is_nan() || (next - s).abs() <= 1e-15 * w {
-                break;
+        let newton = |mut s: f64| {
+            for _ in 0..24 {
+                let j = self.curve.jet::<1>(s, Approach::Above);
+                let [d] = j.d;
+                let next = (s + (p - j.point).dot(d) / d.dot(d)).clamp(lo, hi);
+                if next.is_nan() || (next - s).abs() <= 1e-15 * w {
+                    break;
+                }
+                s = next;
             }
-            s = next;
+            s
+        };
+        let from = |t: f64| self.curve.point(t).distance_squared(p);
+        // a whole closed curve's two ends are one place, and the samples do not say on which side of
+        // it the nearest is (row `PF11409`)
+        let other = if s == lo { hi } else { lo };
+        if (s == lo || s == hi)
+            && lo == self.lo
+            && hi == self.hi
+            && self.ends.first() == self.ends.last()
+        {
+            let (one, two) = (newton(s), newton(other));
+            return if from(two) < from(one) { two } else { one };
         }
-        s
+        newton(s)
     }
 
     /// The direction the edge is gone along at `t`, on the side `i` of it (0: the piece that
@@ -431,12 +446,6 @@ fn skew(a: Vec3<Ivl>, b: Vec3<Ivl>) -> bool {
     clear(a.y * b.z - a.z * b.y) || clear(a.z * b.x - a.x * b.z) || clear(a.x * b.y - a.y * b.x)
 }
 
-/// What both hold; `a` when rounding leaves nothing (they enclose one value).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
-}
-
 /// Directions on the surface where two pieces meet (module doc).
 #[derive(Clone, Copy)]
 struct Frame {
@@ -539,10 +548,9 @@ impl<'a> Graph<'a> {
         // (two edges round a tube, apart along its normal, PF1541).
         let m = lo + 0.5 * (hi - lo);
         let off = Ivl::new(round_down(lo - m), round_up(hi - m));
-        let z = meet(
-            f.at(f.up, p),
-            f.at(f.up, b.curve.point_over(Ivl::from(m))) + along(f.up, d) * off,
-        );
+        let z = f
+            .at(f.up, p)
+            .narrowed(f.at(f.up, b.curve.point_over(Ivl::from(m))) + along(f.up, d) * off);
         let mut g = Self {
             curve: b.curve,
             frame: f,
@@ -563,7 +571,7 @@ impl<'a> Graph<'a> {
             let m = left.0.hull(right.0).mid();
             let (_, at) = g.read(m);
             let s = at + bend * (left.0.hull(right.0) - Ivl::from(m));
-            g.slope = meet(g.slope, s);
+            g.slope = g.slope.narrowed(s);
         }
         Some(g)
     }
@@ -590,7 +598,7 @@ impl<'a> Graph<'a> {
         let off = Ivl::from(x) - f.at(f.t, j.point);
         let y = f.at(f.n, j.point) + self.slope * off;
         let slope = self.bend.map_or(self.slope, |b| {
-            meet(self.slope, along(f.n, d) / along(f.t, d) + b * off)
+            self.slope.narrowed(along(f.n, d) / along(f.t, d) + b * off)
         });
         (y, slope)
     }
@@ -630,12 +638,12 @@ impl Window {
         let mut slope = a.slope - b.slope;
         let bend = a.bend.zip(b.bend).map(|(x, y)| x - y);
         if let Some(c) = bend {
-            slope = meet(slope, sm + c * off);
+            slope = slope.narrowed(sm + c * off);
         }
         let mut all = ym + slope * off;
         if let Some(c) = bend {
             let sq = Ivl::new(0.0, round_up(off.mag() * off.mag()));
-            all = meet(all, ym + sm * off + c * sq * Ivl::from(0.5));
+            all = all.narrowed(ym + sm * off + c * sq * Ivl::from(0.5));
         }
         let ends = |x: f64, p: (Ivl, bool), q: (Ivl, bool)| {
             // The edge whose piece stops there, if it is the edge's end.
@@ -1690,6 +1698,7 @@ impl<'a, 'b> Pair<'a, 'b> {
             (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]),
         ] {
             if let Some((length, gap)) = self.run_along(on, other, lo, hi, budget, stop)? {
+                let [from, to] = abreast(on, other, [lo, hi], [from, to], shared);
                 let joints = shared == [true; 2];
                 let ends = [(lo, from, shared[0]), (hi, to, shared[1])];
                 match self.past(on, other, ends, budget) {
@@ -2279,7 +2288,7 @@ fn two<'a>(
         }
         return Ok(());
     }
-    if matches!(lies, Lies::Off) && nested(a.curve, b.curve) {
+    if matches!(lies, Lies::Off) && (nested(a.curve, b.curve) || planes_part(a.curve, b.curve)) {
         return Ok(());
     }
     if budget.charge(2).is_err() {
@@ -2295,6 +2304,179 @@ fn two<'a>(
     Ok(())
 }
 
+/// The work [`loops_crossed`] gives one pair of edges: two edges that cross at an angle are told in
+/// some tens of units, and a pair not told in this many is left to the check.
+const CROSSED: u64 = 1 << 10;
+
+/// The sine of the turn between the normals on a closed face's two sides past which they are read as a sharp edge
+/// ([`chart_seam`]).
+const SHARP: f64 = 1e-3;
+
+/// Whether the edge `e` of `face` is only where the face's chart closes: used twice by it, at two places of its chart,
+/// and at no place read is the surface shown to turn there. It bounds nothing. A closed spline whose two sides
+/// meet at an angle has a real edge there, and so has a slit, both of whose sides lie at one place of the chart.
+///
+/// Only a turn is a proof, one place being enough. A face taken for smooth is left to [`check`](crate::check).
+fn chart_seam(e: scx_brep::Edge<'_>, face: Face<'_>) -> bool {
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        return false;
+    };
+    if e.fins().len() < 2 {
+        return false;
+    }
+    let sides: Vec<&Curve2> = e
+        .uses()
+        .filter(|u| u.face().id() == face.id())
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(curve),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let [one, other] = sides[..] else {
+        return false;
+    };
+    let surface = face.surface();
+    let normal = |uv, from| surface.normal(uv, [from; 2]).map(UnitVec3::as_vec);
+    [0.5, 0.25, 0.75, 0.0625, 0.9375].iter().all(|k| {
+        let t = interval.min() + k * (interval.max() - interval.min());
+        let [p, q] = [one, other].map(|c| c.point(t));
+        if p == q {
+            return false;
+        }
+        // at a side of the chart both limits are the one there is; at a knot within it the two are read apart
+        let ways = [Approach::Below, Approach::Above];
+        let turns = |a, b| match (normal(p, a), normal(q, b)) {
+            (Some(m), Some(n)) => m.cross(n).length() > SHARP || m.dot(n) < 0.,
+            _ => false,
+        };
+        !ways.iter().all(|&a| ways.iter().all(|&b| turns(a, b)))
+    })
+}
+
+/// Two edges of `face` with no vertex in common that are proved to cross or to lie along each other
+/// ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`]), the lower first: its loops, or one loop and
+/// itself, bound no region of the surface, whatever its kind. `None` proves nothing. Neighbours are left
+/// to [`check`](crate::check), and so is an edge where the face's chart closes smoothly ([`chart_seam`]): it bounds
+/// nothing, so a loop across it leaves the region what it is, cut open in a bad place.
+///
+/// Every edge of the face, and every pair met on the way, one passed over too, takes a unit of `budget` and
+/// polls `stop`; a pair searched takes its search as well, [`CROSSED`] units at most, and one not told in
+/// those is left to the check.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `stop` is set, [`CheckError::Exhausted`] when `budget` runs out.
+pub fn loops_crossed(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, CheckError> {
+    let step = |budget: &mut Budget, work: u64| {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        (budget.charge(work)).map_err(|e| CheckError::Exhausted { limit: e.limit })
+    };
+    for _ in face.uses() {
+        step(budget, 1)?;
+    }
+    let mut read = Read::new();
+    let Ok(edges) = bounds(body, face, &mut read) else {
+        return Ok(None);
+    };
+    // in the order they come to along x, so that an edge is met only by those that begin before it ends
+    let mut order: Vec<&Bound<'_>> = edges.iter().collect();
+    order.retain(|b| !(body.edge(b.id)).is_some_and(|e| chart_seam(e, face)));
+    order.sort_by(|a, b| a.bx.x.lo.total_cmp(&b.bx.x.lo).then(a.id.cmp(&b.id)));
+    let widest = order.iter().map(|b| b.reach).fold(0., f64::max);
+    for (i, &one) in order.iter().enumerate() {
+        let past = round_up(one.bx.x.hi + round_up(one.reach + widest));
+        for &other in order.iter().skip(i + 1) {
+            step(budget, 1)?;
+            if other.bx.x.lo > past {
+                break;
+            }
+            let (a, b) = if one.id < other.id {
+                (one, other)
+            } else {
+                (other, one)
+            };
+            let allowed = round_up(a.reach + b.reach);
+            if a.ends.iter().any(|v| b.ends.contains(v))
+                || gap(&a.bx, &b.bx) > allowed
+                || nested(a.curve, b.curve)
+            {
+                continue;
+            }
+            let pair = Pair {
+                surface: face.surface(),
+                edges: &edges,
+                a,
+                b,
+                joint: [[false; 2]; 2],
+                allowed,
+                same: a.reach.max(b.reach),
+                end: allowed,
+                slack: Some(round_up(a.stated + b.stated)),
+            };
+            let mut share = Budget::new(CROSSED.min(budget.remaining()));
+            let told = match pair.overlap(&mut share, stop) {
+                Ok(Lies::Along(run)) => !run.joints,
+                // only now: two edges may lie along each other in planes a hair apart
+                Ok(Lies::Off) if planes_part(a.curve, b.curve) => false,
+                Ok(_) => {
+                    let (crossings, _) = pair.search(&(a.whole(), b.whole()), &mut share);
+                    !crossings.is_empty()
+                }
+                Err(CheckError::Cancelled) => return Err(CheckError::Cancelled),
+                Err(_) => false,
+            };
+            // a share cut short by the caller's own limit ends here
+            step(budget, share.used())?;
+            if told {
+                return Ok(Some([a.id, b.id]));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The parameters on `other` of a run's two ends, where one is the vertex a closed `other` starts and
+/// ends at: of its two parameters there, the one the run goes to along `other` (row `PF11409`: a
+/// round's whole ring that touches a side at its own vertex). Told at the run's other end, which is
+/// one place of `other` alone, by which way the run leaves it: the run is proved along `other` all the
+/// way, and that vertex is where it ends. As given where the two directions there are not within 60
+/// degrees of one line, or that end is by the vertex too.
+fn abreast(
+    on: &Bound<'_>,
+    other: &Bound<'_>,
+    [lo, hi]: [f64; 2],
+    [from, to]: [f64; 2],
+    shared: [bool; 2],
+) -> [f64; 2] {
+    let told = [from, to];
+    if other.ends[0] != other.ends[1] || shared[0] == shared[1] {
+        return told;
+    }
+    let (side, at, onto) = if shared[0] {
+        (1, hi, to)
+    } else {
+        (0, lo, from)
+    };
+    if !(other.lo < onto && onto < other.hi) {
+        return told;
+    }
+    let (run, along) = (on.heading(at, side, false), other.heading(onto, 0, false));
+    let (dot, least) = (run.dot(along), Ivl::from(0.5) * run.norm() * along.norm());
+    let end = if dot.lo > least.hi {
+        other.hi
+    } else if dot.hi < -least.hi {
+        other.lo
+    } else {
+        return told;
+    };
+    if shared[0] { [end, to] } else { [from, end] }
+}
+
 /// Whether two circles do not meet: the points of the second are between `r2 - d` and `r2 + d`
 /// from the first's centre, `d` the centres' distance, and the first's all at `r1`. The rims of a
 /// ring 2e-5 wide at a radius of 12200 (PF7887) are parted so at once, and by no number of
@@ -2303,12 +2485,41 @@ fn nested(a: &Curve, b: &Curve) -> bool {
     let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
         return false;
     };
-    let (p, q) = (a.frame().origin(), b.frame().origin());
-    let (r1, r2) = (a.radius().mm(), b.radius().mm());
-    // a point of either is written within some ulps of its centre's coordinates and radius
-    let far = [p, q].map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
-    let slack = 16.0 * f64::EPSILON * (far[0].max(far[1]) + r1.max(r2));
-    (r1 - r2).abs() > p.distance(q) + slack
+    let apart = (a.radius().mm() - b.radius().mm()).abs();
+    apart > a.frame().origin().distance(b.frame().origin()) + written(a, b)
+}
+
+/// How far a point of either circle may be from where its centre's coordinates and radius put it:
+/// some ulps of them.
+fn written(a: &Circle, b: &Circle) -> f64 {
+    let far = [a, b]
+        .map(|c| c.frame().origin())
+        .map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
+    16.0 * f64::EPSILON * (far[0].max(far[1]) + a.radius().mm().max(b.radius().mm()))
+}
+
+/// Whether a plane across the axis of either of two circles has the whole of one on each side, clear by more
+/// than they are [`written`] to: they do not cross. Close parallels seen obliquely overlap in every
+/// coordinate box (#825). They may still lie along each other, which [`Pair::overlap`] tells and is asked first.
+fn planes_part(a: &Curve, b: &Curve) -> bool {
+    let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
+        return false;
+    };
+    let slack = written(a, b);
+    let centres = b.frame().origin().map(Ivl::from) - a.frame().origin().map(Ivl::from);
+    let wave = Ivl::new(-1.0, 1.0);
+    let apart = |n: Vec3| {
+        // both radial terms, even of the circle whose axis it is: a stored frame need not be exactly square
+        let span = |c: &Circle| {
+            let f = c.frame();
+            let x = along(n, f.x().as_vec().map(Ivl::from));
+            let y = along(n, f.y().as_vec().map(Ivl::from));
+            (wave * x + wave * y).times_point(c.radius().mm())
+        };
+        let gap = along(n, centres) + span(b) - span(a);
+        gap.is_finite() && (gap.lo > slack || gap.hi < -slack)
+    };
+    apart(*a.frame().z()) || apart(*b.frame().z())
 }
 
 fn starved(f: Face<'_>, a: &Bound<'_>, b: &Bound<'_>, allowed: Length) -> Undecided {

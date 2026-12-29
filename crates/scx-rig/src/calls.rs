@@ -14,7 +14,7 @@
 //! - `op`, `options` (the arguments as values) and `options_debug` (their `Debug` when
 //!   captured: each rebuilt argument must print the same, so an argument read wrongly is an
 //!   [`InputError`], never a silently different call), `settings` and `resolution`;
-//! - `operands`: each a `role` and a `file` relative to the root;
+//! - `operands`: each a unique `role` and a `file` relative to the root. Roles may share a file;
 //! - `expect`: `outcome` `ok` or `refused`; `result_passes_full_check` (the body passes
 //!   [`crate::check::verdict`]: clean or warned; a finding kind an operand already fails with
 //!   is reported `operand-dirty`, not failed); `verdict_passes` (a check's own findings read
@@ -27,6 +27,7 @@
 //! changes for the better (or equally well) passes too.
 
 use core::fmt;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use scx_boolean::{BooleanOp, Membership};
@@ -194,7 +195,11 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", mixed_chamfers: FillFirst"),
     ("opts", ", chamfers_meet: Ridge"),
     ("opts", ", small_turns: Bend"),
+    ("opts", ", past_side: Fills"),
+    ("opts", ", opened: []"),
     ("opts", ", edge_extensions: []"),
+    ("opts", ", ends: AsBefore, end_at: []"),
+    ("opts", ", max_scan_points: None"),
 ];
 
 /// How a case's replay landed.
@@ -567,7 +572,7 @@ impl Loaded {
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
             BlendAsk, BlendOptions, Chamfer, ChamferCorner, ChamfersMeet, EdgeOverflow, EdgeTurn,
-            MixedChamfers, Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
+            EndAt, EndStyle, MixedChamfers, Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
         };
         use scx_surface::blend::{NetFit, Rho, Section};
         let mut asks = Vec::new();
@@ -700,6 +705,25 @@ impl Loaded {
             )?;
         }
         self.same_debug("asks", &asks)?;
+        let style = |v: &Value| {
+            by_debug(
+                word(v, "ends")?,
+                &[EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn],
+                "ends",
+            )
+        };
+        // a call captured before a blend's ends had a style (row PF7967) states none: the rule it was
+        // built by, which is the default
+        if !is_null(get(p, "ends")) {
+            opts.ends = style(get(p, "ends"))?;
+        }
+        for x in get(p, "end_at").as_array().unwrap_or_default() {
+            opts.end_at.push(EndAt {
+                edge: EdgeId::from_raw(id(get(x, "edge"), "edge")?),
+                vertex: VertexId::from_raw(id(get(x, "vertex"), "vertex")?),
+                style: style(get(x, "style"))?,
+            });
+        }
         self.same_debug("opts", &opts)?;
         Ok((asks, opts))
     }
@@ -1241,7 +1265,7 @@ fn inside(file: &str) -> Read<&str> {
 ///
 /// # Errors
 ///
-/// [`InputError`] where the case or an operand cannot be read.
+/// [`InputError`] where the case or an operand cannot be read, or an operand role repeats.
 pub fn load(root: &Path, rel: &str) -> Read<Loaded> {
     let text =
         std::fs::read_to_string(root.join(inside(rel)?)).map_err(|e| format!("{rel}: {e}"))?;
@@ -1266,14 +1290,19 @@ pub fn load(root: &Path, rel: &str) -> Read<Loaded> {
             Resolution::new(Length::from_mm(r)).ok_or("resolution: not a resolution")?,
         ),
     };
+    let mut roles = BTreeMap::new();
     let mut bodies = Vec::new();
     let mut texts = Vec::new();
     for o in get(&case, "operands")
         .as_array()
         .ok_or("operands: not a list")?
     {
-        let role = word(get(o, "role"), "role")?.to_owned();
+        let role = word(get(o, "role"), "role")?;
         let file = inside(word(get(o, "file"), "file")?)?;
+        if let Some(first) = roles.insert(role, file) {
+            return Err(format!("duplicate operand role {role}: {first}, then {file}").into());
+        }
+        let role = role.to_owned();
         let bytes = std::fs::read(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
         if has_ext(file, "scxb") {
             let b = scx_record::decode(&bytes, &doc, scx_record::Limits::default())
@@ -1364,6 +1393,38 @@ mod tests {
         for d in Derived::ALL {
             assert_eq!(Derived::named(d.name()), Some(d));
         }
+    }
+
+    /// A recorded blend states the style of its ends (row PF7967); one captured before there was one was
+    /// built by the rule before it.
+    #[test]
+    fn a_recorded_blend_states_the_style_of_its_ends() {
+        let read = |extra: &str| {
+            let text = format!(
+                r#"{{"asks":[],"opts":{{"setbacks":[],"fit":"exact","chamfer_corner":"Mitre","turn":"Mitre","edge_turns":[],"order2_fill":"Planar","taken_whole":"Carry"{extra}}}}}"#
+            );
+            let case = Loaded {
+                name: String::new(),
+                op: Op::BlendWith,
+                case: json::parse("{}").unwrap(),
+                doc: Document::default(),
+                settings: Settings::new(),
+                bodies: Vec::new(),
+                texts: Vec::new(),
+            };
+            case.blend_args(&json::parse(&text).unwrap())
+                .map(|(_, o)| o)
+        };
+        let opts = read("").unwrap();
+        assert_eq!(opts.ends, scx_blend::EndStyle::AsBefore);
+        assert!(opts.end_at.is_empty());
+        let on = r#","ends":"Square","end_at":[{"edge":3,"vertex":2,"style":"RunOn"}]"#;
+        let opts = read(on).unwrap();
+        assert_eq!(opts.ends, scx_blend::EndStyle::Square);
+        assert_eq!(opts.end_at.len(), 1);
+        assert_eq!(opts.end_at[0].edge, EdgeId::from_raw(3));
+        assert_eq!(opts.end_at[0].vertex, VertexId::from_raw(2));
+        assert_eq!(opts.end_at[0].style, scx_blend::EndStyle::RunOn);
     }
 
     #[test]

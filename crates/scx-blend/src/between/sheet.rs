@@ -841,10 +841,7 @@ pub(super) fn sheet(
     }
     let net = blend
         .to_nurbs(over, tol, NetFit::Exact, shop.budget, shop.stop)
-        .map_err(|e| match e {
-            NetError::Stopped => BetweenError::Stopped,
-            e => BetweenError::Net(Box::new(e)),
-        })?
+        .map_err(BetweenError::net)?
         // its certificate asks for far shorter spans than the shape does
         .coarsened(0.0);
     let Some(bound) = net.bound() else {

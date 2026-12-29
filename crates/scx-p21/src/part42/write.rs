@@ -357,6 +357,7 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
                 items.push(r(match a {
                     Associated::Pcurve(pc) => pcurve(w, pc)?,
                     Associated::Surface(sf) => surface(w, sf)?,
+                    Associated::Unread(_) => return refuse(NoPart42Form::UnreadGeometry),
                 }));
             }
             let name = match kind {
@@ -438,10 +439,20 @@ fn trims(w: &mut Writer, t: &[Trim], sp: Space) -> Result<Param> {
 }
 
 fn bspline_curve(w: &mut Writer, b: &BSplineCurve, sp: Space) -> Result<u64> {
-    let mut ctrl = Vec::new();
+    let mut ctrl = Vec::with_capacity(b.points.len());
     for p in &b.points {
-        ctrl.push(r(point_in(w, *p, sp)?));
+        ctrl.push(point_in(w, *p, sp)?);
     }
+    bspline_curve_on(w, b, ctrl)
+}
+
+/// The B-spline curve `b` on the `CARTESIAN_POINT`s `points`, those of `b.points` in their order:
+/// for a caller that writes the points itself, a few at a time. [`curve`] writes the same.
+///
+/// # Errors
+/// As [`curve`].
+pub fn bspline_curve_on(w: &mut Writer, b: &BSplineCurve, points: Vec<u64>) -> Result<u64> {
+    let ctrl = points.into_iter().map(r).collect();
     let common = vec![
         Param::Int(b.degree as i64),
         list(ctrl),

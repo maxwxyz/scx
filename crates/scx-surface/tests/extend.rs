@@ -34,8 +34,9 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_ruling, extend_short_of_itself,
-    extend_sides, extend_sides_over, extend_sides_over_by, extended_within, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_ruled_by_margin, extend_ruling,
+    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, extended_within,
+    grown_to_hold, ruled_short_of_crossing,
 };
 
 fn frame() -> Frame {
@@ -1105,11 +1106,122 @@ fn a_flank_turned_round_reaches_the_margin_at_its_inner_radius() {
         let s = Surface::Nurbs(Arc::new(n));
         let fb = boxed(0.0, 0.0, f64::from(steps), 1.0);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let (x, to, _) = scx_surface::extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
+        let (x, to, _) = extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
         for (near, far) in [(0.0, to.x_min()), (f64::from(steps), to.x_max())] {
             let at = |u: f64| x.point(Point2::new(u, 0.0));
             let across = at(near).distance(at(far));
             assert!(across >= 0.5 * (1.0 - 1e-9), "{quarters} {far}: {across}");
+        }
+    }
+}
+
+/// A strip of `rows.len()` stations at the knots `knots` (degree 3), each from its point by its
+/// step, straight across: `u` across, `v` along, both weights 1 or a station's own.
+fn strip(rows: &[([f64; 3], [f64; 3])], knots: Vec<f64>, weights: Option<&[f64]>) -> Surface {
+    let near = rows.iter().map(|r| r.0);
+    let far = rows
+        .iter()
+        .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(3, knots).unwrap(),
+        Net::new(2, rows.len(), near.chain(far).collect()).unwrap(),
+        weights.map(|w| Net::new(2, rows.len(), [w, w].concat()).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The least and the greatest reach past the two `u` sides of `fb`, over 2000 stations.
+fn across_u(x: &Surface, fb: Extent2d, to: Extent2d) -> (f64, f64) {
+    let (u, tu, v) = (fb.x_interval(), to.x_interval(), fb.y_interval());
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for i in 0..=2000 {
+        let at = v.min() + (v.max() - v.min()) * f64::from(i) / 2000.0;
+        for (near, far) in [(u.min(), tu.min()), (u.max(), tu.max())] {
+            let d = x
+                .point(Point2::new(near, at))
+                .distance(x.point(Point2::new(far, at)));
+            (least, most) = (least.min(d), most.max(d));
+        }
+    }
+    (least, most)
+}
+
+/// A wall that turns 1.5 times round, 4.47 across everywhere, leaning so that its steps along
+/// their one mean direction come to a sixteenth of their length (row PF9008, a coil's wall):
+/// continued by 2 it reaches 2 everywhere and passes it by less than a quarter (it reached 29).
+#[test]
+fn a_margin_past_a_side_that_turns_round_is_not_overshot() {
+    use scx_num::fmath::{cos, sin};
+    let spans = 60_u32;
+    let rows: Vec<_> = (0..spans + 3)
+        .map(|i| {
+            let a = 3.0 * core::f64::consts::PI * f64::from(i) / f64::from(spans + 2);
+            let (c, s) = (cos(a), sin(a));
+            ([20.0 * c, 20.0 * s, 2.4 * a], [4.0 * c, 4.0 * s, 2.0])
+        })
+        .collect();
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=spans).map(|i| f64::from(i) / f64::from(spans)));
+    knots.extend([1.0; 3]);
+    let weights: Vec<f64> = (0..spans + 3)
+        .map(|i| 1.0 + 0.2 * f64::from(i % 3))
+        .collect();
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let sides = SideMargins {
+        u_min: 2.0,
+        u_max: 2.0,
+        ..SideMargins::default()
+    };
+    for w in [None, Some(weights.as_slice())] {
+        let s = strip(&rows, knots.clone(), w);
+        let (natural, to) = extend_by_side_margins(&s, fb, sides);
+        let (ruled, over, _) =
+            extend_ruled_by_margin(&s, fb, 2.0, &mut Budget::unlimited(), &Stop::new());
+        for (x, to) in [(natural, to), (ruled, over)] {
+            let (least, most) = across_u(&x, fb, to);
+            assert!(least >= 2.0 * (1.0 - 1e-9), "{least}");
+            assert!(most <= 2.5, "{most}");
+        }
+    }
+}
+
+/// A side of one long span and twenty short ones, its rows 0.5 to 9 across and the parameter
+/// running a hundred times faster on the long span than on the short: every station of the
+/// side still reaches what was asked, Natural and Ruled, plain and rational.
+#[test]
+fn a_margin_is_reached_past_a_steep_side_of_uneven_spans() {
+    let short = 20_u32;
+    let rows: Vec<_> = (0..short + 4)
+        .map(|i| {
+            let k = f64::from(i);
+            let x = if i < 2 { 30.0 * k } else { 60.0 + 0.3 * k };
+            // the width falls from 9 to 0.5 over a few short spans and comes back
+            let y = 0.5 + 8.5 * fmath::powi((k - 9.0) / 9.0, 2).min(1.0);
+            ([x, 0.0, 0.2 * k * k], [0.6 * y, 0.8 * y, 0.0])
+        })
+        .collect();
+    let mut knots = vec![0.0; 4];
+    knots.extend((0..=short).map(|i| 0.8 + 0.2 * f64::from(i) / f64::from(short)));
+    knots.extend([1.0; 3]);
+    let weights: Vec<f64> = (0..short + 4)
+        .map(|i| 1.0 + 0.5 * f64::from(i % 2))
+        .collect();
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let sides = SideMargins {
+        u_min: 1.5,
+        u_max: 1.5,
+        ..SideMargins::default()
+    };
+    for w in [None, Some(weights.as_slice())] {
+        let s = strip(&rows, knots.clone(), w);
+        let (natural, to) = extend_by_side_margins(&s, fb, sides);
+        let (ruled, over, _) =
+            extend_ruled_by_margin(&s, fb, 1.5, &mut Budget::unlimited(), &Stop::new());
+        for (x, to) in [(natural, to), (ruled, over)] {
+            let (least, _) = across_u(&x, fb, to);
+            assert!(least >= 1.5 * (1.0 - 1e-9), "{least}");
         }
     }
 }
@@ -2982,6 +3094,62 @@ fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
     assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
 }
 
+/// A face's box asked a second time to grow comes to its net's own end but for the roundings of
+/// the estimate it is asked by, and stops there: the net gains no knot span a rounding wide. So
+/// far from the origin and on a small part, where a fixed share of the growth would be under those
+/// roundings. An ask a thousandth more goes past the end.
+#[test]
+fn a_box_grown_onto_its_nets_end_adds_no_sliver_span() {
+    // The net ends at `end`; the face's box ends `g` below it.
+    for (end, g) in [
+        (10.0, 4.0),
+        (1e6, 1e-3),
+        (1e6, 4.0),
+        (-1e6, 1e-3),
+        (0.01, 0.004),
+        (0.0, 1e-3),
+    ] {
+        let low = end - 100.0 * g;
+        // x = u, y = v, bent so that it is no plane
+        let points = [[0.0, 0.0], [0.5 * g, 0.2 * g], [g, 0.0]]
+            .iter()
+            .flat_map(|&[x, z]| [[x, low, z], [x, end, z]])
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![low, low, end, end]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let own = n.knots(ParamAxis::V).to_vec();
+        let s = Surface::Nurbs(Arc::new(n));
+        let fb = boxed(0.0, end - 3.0 * g, 1.0, end - g);
+        // Half of `g` past the upper side and `g` past the lower: both are asked again at twice.
+        let grown = || {
+            let sides = SideMargins {
+                v_min: g,
+                v_max: 0.5 * g,
+                ..SideMargins::default()
+            };
+            let (x, to) = extend_by_side_margins(&s, fb, sides);
+            let Surface::Nurbs(x) = x else { panic!() };
+            (to, x.knots(ParamAxis::V).to_vec(), x.domain())
+        };
+        let (to, knots, net) = grown();
+        assert!((to.y_max() - end).abs() <= 1e-4 * g, "{end} {g}: {to:?}");
+        assert!(to.y_max() <= end, "{end} {g}: {:e} past", to.y_max() - end);
+        assert_eq!(knots, own, "{end} {g}");
+        assert!(to.y_max() <= net.y_max(), "the box stated is there");
+        let more = SideMargins {
+            v_max: 1.001 * g,
+            ..SideMargins::default()
+        };
+        let past = extend_by_side_margins(&s, fb, more).1.y_max() - end;
+        assert!((past / g - 0.001).abs() < 1e-4, "{end} {g}: {past:e}");
+    }
+}
+
 /// The zone, as an accuracy.
 fn zone() -> Accuracy {
     Accuracy::new(mm(1e-6)).unwrap()
@@ -3137,6 +3305,160 @@ fn a_torus_s_net_is_not_continued_round_over_itself() {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
         assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
+    }
+}
+
+/// How far `s` goes round a tube of radius `r` on the line `u` over the heights of `over`, in radians,
+/// by chords.
+fn round_the_tube(s: &Surface, u: f64, over: Extent2d, r: f64) -> f64 {
+    let steps = 4000;
+    let at = |i: i32| {
+        let v = over.y_min() + (over.y_max() - over.y_min()) * f64::from(i) / f64::from(steps);
+        s.point(Point2::new(u, v))
+    };
+    (0..steps).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / r
+}
+
+/// Row PF9549: a torus's net 200 degrees round its tube, asked for a margin of twice the tube's
+/// radius at both sides: it goes round the tube no more than once. So does one that repeats round
+/// the axis, wherever its face's box stands on it: the line through the middle of the box is read a
+/// period away from the net's own knots.
+#[test]
+fn a_torus_s_net_is_not_continued_round_its_tube_over_itself() {
+    use core::f64::consts::TAU;
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Torus(torus);
+    let turn = known.domain().u.period().unwrap();
+    let tube = known.domain().v.period().unwrap();
+    for (part, shifts) in [(0.25, &[0.0][..]), (1.0, &[0.0, 1.0, -1.0])] {
+        let fb = boxed(0.0, 0.0, part * turn, tube * 200.0 / 360.0);
+        let mut n = torus.to_nurbs(&fb).unwrap();
+        if part == 1.0 {
+            n = n.with_period(ParamAxis::U).unwrap();
+        }
+        let d = n.domain();
+        let s = Surface::Nurbs(Arc::new(n));
+        for shift in shifts {
+            let by = shift * d.x_interval().length();
+            let fb = boxed(d.x_min() + by, d.y_min(), d.x_max() + by, d.y_max());
+            let (grown, to) = extend_short_of_itself(&s, fb, 4.0, &known, zone());
+            assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max());
+            let round = round_the_tube(&grown, d.mid().x, to, 2.0);
+            // both sides are stopped, each at half of what was open, a thousandth of a radian short
+            assert!(round < TAU + 1e-6 && round > TAU - 5e-3, "{shift}: {round}");
+        }
+    }
+}
+
+/// Row PF9549: a face on a part of its net. The net goes on past the face on one side, so what is
+/// grown past its other end comes round onto that part of it: a cylinder's 300 degrees with a face
+/// of 100, a torus's 300 round its tube with one of 100.
+#[test]
+fn a_net_is_not_continued_over_the_part_its_face_leaves() {
+    use core::f64::consts::TAU;
+    let cylinder = Cylinder::new(frame(), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Cylinder(cylinder);
+    let turn = known.domain().u.period().unwrap();
+    let n = cylinder
+        .to_nurbs(&boxed(0.0, 0.0, turn * 300.0 / 360.0, 1.0))
+        .unwrap();
+    let (d, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+    let fb = boxed(
+        d.x_min(),
+        d.y_min(),
+        d.x_interval().length() / 3.0,
+        d.y_max(),
+    );
+    let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    let Surface::Nurbs(g) = &grown else { panic!() };
+    let g = g.domain();
+    assert!(to.x_min() < fb.x_min() && g.x_max() == d.x_max(), "{to:?}");
+    let at = |i: i32| {
+        let u = g.x_min() + g.x_interval().length() * f64::from(i) / 4000.0;
+        grown.point(Point2::new(u, d.y_min()))
+    };
+    let round = (0..4000).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / 2.0;
+    assert!((round - TAU * 330.0 / 360.0).abs() < 1e-2, "{round}");
+
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Torus(torus);
+    let tube = known.domain().v.period().unwrap();
+    let n = torus
+        .to_nurbs(&boxed(0.0, 0.0, 0.25, tube * 300.0 / 360.0))
+        .unwrap();
+    let (d, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+    let fb = boxed(
+        d.x_min(),
+        d.y_min(),
+        d.x_max(),
+        d.y_interval().length() / 3.0,
+    );
+    let (grown, _) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    let Surface::Nurbs(g) = &grown else { panic!() };
+    let round = round_the_tube(&grown, d.mid().x, g.domain(), 2.0);
+    assert!((round - TAU * 330.0 / 360.0).abs() < 1e-2, "{round}");
+}
+
+/// Row PF9549: a cone's net going on Ruled past its apex, 15 below it, is cut back a little above it,
+/// also where the face stops short of that side and asked for no more than the net has.
+#[test]
+fn a_cone_s_net_going_on_ruled_stops_short_of_its_apex() {
+    let net = |z: [f64; 2]| {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let grid: Vec<[f64; 3]> = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .into_iter()
+            .flat_map(|[x, y]| z.map(|z| [x * (3.0 + 0.2 * z), y * (3.0 + 0.2 * z), z]))
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
+            Net::new(3, 2, grid).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap()
+    };
+    let own = boxed(0.0, 0.0, 1.0, 7.0);
+    let s = Surface::Nurbs(Arc::new(net([0.0, 7.0])));
+    for from in [0.0, 1.0] {
+        let fb = boxed(0.0, from, 1.0, 7.0);
+        let (grown, to, _) =
+            extend_ruled_by_margin(&s, fb, 20.0, &mut Budget::unlimited(), &Stop::new());
+        let Surface::Nurbs(grown) = grown else {
+            panic!()
+        };
+        // the net goes on through the apex, whatever the face asked for
+        assert!(grown.domain().y_min() < -20.0, "{from}: {to:?}");
+        let cut = ruled_short_of_crossing(grown, own).unwrap();
+        let low = cut.domain().y_min();
+        assert!((low + 15.0 * 0.999).abs() < 1e-9, "{from}: {low}");
+        let end = Surface::Nurbs(cut).point(Point2::new(0.0, low));
+        assert!(end.x > 0.0, "{end:?}");
+    }
+    // nothing comes together above: left as it is
+    let n = Arc::new(net([-10.0, 7.0]));
+    assert!(Arc::ptr_eq(
+        &ruled_short_of_crossing(Arc::clone(&n), own).unwrap(),
+        &n
+    ));
+}
+
+/// Row PF9549: a net that repeats, its face's box a period away or over the cut: the box it is
+/// continued over holds the face.
+#[test]
+fn a_repeating_net_goes_on_for_a_face_off_its_own_parameters() {
+    let cylinder = Cylinder::new(frame(), mm(2.0), Sense::Forward).unwrap();
+    let s = Surface::Cylinder(cylinder);
+    let turn = s.domain().u.period().unwrap();
+    let n = cylinder.to_nurbs(&boxed(0.0, 0.0, turn, 1.0)).unwrap();
+    let n = n.with_period(ParamAxis::U).unwrap();
+    let s = Surface::Nurbs(Arc::new(n));
+    for (a, b) in [(0.0, 1.0), (1.0, 2.0), (-1.0, 0.0), (0.8, 1.2)] {
+        let (a, b) = (a * turn, b * turn);
+        let fb = boxed(a, 0.0, b, 1.0);
+        let (_, to, _) =
+            extend_ruled_by_margin(&s, fb, 0.5, &mut Budget::unlimited(), &Stop::new());
+        assert!(to.x_min() <= a && to.x_max() >= b, "{a} {b}: {to:?}");
+        assert!(to.y_min() <= -0.49 && to.y_max() >= 1.49, "{a} {b}: {to:?}");
     }
 }
 

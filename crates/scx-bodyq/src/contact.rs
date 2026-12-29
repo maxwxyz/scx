@@ -91,8 +91,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
-use scx_surface::{Aim, Bracket, Definition, Motion, RadialLaw, Short, Surface};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Aim, Bracket, Definition, Motion, PastSteps, RadialLaw, Short, Surface};
 
 use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -108,7 +108,14 @@ mod profile;
 mod ruled;
 mod sampled;
 mod trim;
+mod tube;
 
+// a search of its own, for every nearest place
+mod places;
+pub use places::{
+    GapRate, NearestPlaces, Place, RateBracket, Run, RunSide, SmallMotion, SomePlaces, Spread,
+    nearest_places,
+};
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
 // a search of its own, over a whole motion
@@ -1664,7 +1671,16 @@ fn axis_reach(b: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
 /// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side); with a lower
 /// bound known for it (its parent's), the nearest pair so far and its axis. The bound it was
 /// queued at, `None` where it was dropped or set aside.
-type PushFn<'a, 'f> = dyn FnMut(&mut Queue<'a>, &mut [bool; 2], Part<'a>, Part<'a>, f64, &Best, &mut Axis) -> Option<f64>
+type PushFn<'a, 'f> = dyn FnMut(
+        &mut Queue<'a>,
+        &mut [bool; 2],
+        Part<'a>,
+        Part<'a>,
+        f64,
+        &Best,
+        &mut Axis,
+        &mut Budget,
+    ) -> Result<Option<f64>, BodyqError>
     + 'f;
 
 /// Whether no point of cell `c` inside its face can be nearest to a point in `other`: the
@@ -1680,21 +1696,23 @@ type PushFn<'a, 'f> = dyn FnMut(&mut Queue<'a>, &mut [bool; 2], Part<'a>, Part<'
 /// and a `Near` one is where the edge would otherwise be found only by cells shrinking to
 /// the required width along it. A cell on a bounded end of its surface's domain (a
 /// sphere's pole, a cone's apex) is not: that end is no edge, and the least may sit on it
-/// with the partials nonzero.
+/// with the partials nonzero. A cell that ends on a crease is read past it ([`past_steps`]): a
+/// ridge is nearest with no partial vanishing, each side's of one sign (PF10912).
 fn no_inner_least(c: &Cell<'_>, other: &Extent3d) -> bool {
     if c.side != UvSide::Near || on_domain_end(c) {
         return false;
     }
     let s = c.face.surface();
+    let over = past_steps(c);
     let (Some(x), Some(y), Some(z)) = (
-        s.along(Vec3::X, c.uv),
-        s.along(Vec3::Y, c.uv),
-        s.along(Vec3::Z, c.uv),
+        s.along(Vec3::X, over.uv),
+        s.along(Vec3::Y, over.uv),
+        s.along(Vec3::Z, over.uv),
     ) else {
         return false;
     };
-    let du = [x.du, y.du, z.du];
-    let dv = [x.dv, y.dv, z.dv];
+    let du = [x.du, y.du, z.du].map(|d| over.told(ParamAxis::U, d));
+    let dv = [x.dv, y.dv, z.dv].map(|d| over.told(ParamAxis::V, d));
     let (p, q) = ((c.bx.min(), c.bx.max()), (other.min(), other.max()));
     let d = [
         Ivl::new(p.0.x, p.1.x) - Ivl::new(q.0.x, q.1.x),
@@ -1719,7 +1737,15 @@ fn no_inner_least(c: &Cell<'_>, other: &Extent3d) -> bool {
     };
     let (a, b) = (part(du), part(dv));
     let mix = |u: Ivl, v: Ivl| a * u + b * v;
-    sign(g([mix(x.du, x.dv), mix(y.du, y.dv), mix(z.du, z.dv)]))
+    let ([ux, uy, uz], [vx, vy, vz]) = (du, dv);
+    sign(g([mix(ux, vx), mix(uy, vy), mix(uz, vz)]))
+}
+
+/// The box a cell's partials are read over: past a side on a line where one may step
+/// ([`Surface::past_steps`]), so that of the cells meeting there one holds both sides' partials.
+fn past_steps(c: &Cell<'_>) -> PastSteps {
+    let region = c.face.uv_box().unwrap_or(c.uv);
+    c.face.surface().past_steps(c.uv, region)
 }
 
 /// Whether cell `c` reaches a bounded end of its surface's domain.
@@ -2414,8 +2440,9 @@ fn search_within<'a>(
                     pb: Part<'a>,
                     floor: f64,
                     best: &Best,
-                    axis: &mut Axis|
-     -> Option<f64> {
+                    axis: &mut Axis,
+                    budget: &mut Budget|
+     -> Result<Option<f64>, BodyqError> {
         let seq = heap.queued;
         // perf: boxes further apart than the aim asks settle a pair the search starts from, and
         // boxes no nearer than the best pair settle any other, before the other bounds are read
@@ -2433,12 +2460,12 @@ fn search_within<'a>(
                     if let Some(f) = aside.get_mut(i) {
                         *f = true;
                     }
-                    return None;
+                    return Ok(None);
                 }
             }
         }
         if lo >= best.upper {
-            return None;
+            return Ok(None);
         }
         // two cylinders' cells of which one lies astride its face's edges, where the faces are nearest at an edge
         // of one or the other: the edges of both stand for them ([`ruled`], row PF8277)
@@ -2450,18 +2477,33 @@ fn search_within<'a>(
             && rims_b().is_some()
         {
             *aside = [true; 2];
-            return None;
+            return Ok(None);
         }
         let inner = inner_gap(heap, &pa, &pb);
         if inner > lo {
             *aside = [true; 2];
             if inner >= best.upper {
-                return None;
+                return Ok(None);
             }
             lo = inner;
         }
         if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
+            // a sphere's or ring torus's points all at its radius from a point or circle: closes in one read
+            // what cells close only one by one, such as two linked rings ([`tube`])
+            if lo < best.upper
+                && let Some(g) = heap.tubes.gap(&pa, &pb, budget, stop)?
+            {
+                let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
+                lo = lo.max(g * (1.0 - ROUND) - round);
+            }
+            if lo <= enough
+                && lo < best.upper
+                && let Some(g) = heap.discs.gap(&pa, &pb, budget, stop)?
+            {
+                let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
+                lo = lo.max(g * (1.0 - ROUND) - round);
+            }
             if lo < best.upper {
                 let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
                 lo = lo.max(along.unwrap_or(0.0));
@@ -2480,17 +2522,24 @@ fn search_within<'a>(
             b: pb,
         });
         heap.queued += 1;
-        Some(lo)
+        Ok(Some(lo))
     };
     let mut best = Best {
         upper: f64::INFINITY,
         witness: None,
     };
     let mut axis = Axis::default();
-    for &pa in tops_a {
-        for &pb in tops_b {
-            push(&mut heap, &mut aside, pa, pb, 0.0, &best, &mut axis);
-        }
+    // the pairs not queued yet bound nothing where the budget or the stop ends it here
+    let started_all = tops_a.iter().try_for_each(|&pa| {
+        tops_b.iter().try_for_each(|&pb| {
+            push(&mut heap, &mut aside, pa, pb, 0.0, &best, &mut axis, budget).map(|_| ())
+        })
+    });
+    if let Err(e) = started_all {
+        let gap = Bracket::new(0.0, f64::INFINITY).ok_or(ContactError::Query(
+            BodyqError::Defect(BodyqDefect::NoBoundary),
+        ))?;
+        return Err(cut(e, Found { gap, witness: None }));
     }
     // once a pair is set aside on a body's side, that body's edges stand for its faces'
     // boundaries: each against the other body's tops and, once both sides are, the other
@@ -2537,9 +2586,9 @@ fn search_within<'a>(
                 let others = tops.iter().chain(theirs);
                 for &o in others {
                     if first {
-                        push(heap, aside, e, o, 0.0, best, axis);
+                        push(heap, aside, e, o, 0.0, best, axis, budget)?;
                     } else {
-                        push(heap, aside, o, e, 0.0, best, axis);
+                        push(heap, aside, o, e, 0.0, best, axis, budget)?;
                     }
                 }
             }
@@ -2695,8 +2744,8 @@ fn search_within<'a>(
             // a pair queued before the search asked where its faces come nearest goes back at that bound, uncut
             if inner_gap(&mut heap, &top.a, &top.b) > top.lower {
                 push(
-                    &mut heap, &mut aside, top.a, top.b, top.lower, &best, &mut axis,
-                );
+                    &mut heap, &mut aside, top.a, top.b, top.lower, &best, &mut axis, budget,
+                )?;
                 return Ok(());
             }
             // looks for a witness, unless it is one to pass over (`Turns`) and `last` is not said:
@@ -2748,7 +2797,9 @@ fn search_within<'a>(
                 let mut open = false;
                 for k in kids {
                     let (ka, kb) = if split_a { (k, top.b) } else { (top.a, k) };
-                    let lower = push(&mut heap, &mut aside, ka, kb, top.lower, &best, &mut axis);
+                    let lower = push(
+                        &mut heap, &mut aside, ka, kb, top.lower, &best, &mut axis, budget,
+                    )?;
                     open |= lower.is_some_and(|lo| lo <= enough);
                 }
                 // perf: a pair whose parts are all proved past the allowance, dropped or set
@@ -2784,6 +2835,10 @@ struct Queue<'a> {
     queued: u64,
     /// How near the faces of the pairs come away from their edges, asked once many are made ([`NESTED_AFTER`]).
     nested: nested::Nested,
+    /// The tube bounds of the faces and edges of the pairs ([`tube`]).
+    tubes: tube::Tubes,
+    /// The discs of their plane faces, for a cap beside another plane face.
+    discs: profile::Discs,
 }
 
 impl<'a> Queue<'a> {
@@ -2794,6 +2849,8 @@ impl<'a> Queue<'a> {
             spilled: f64::INFINITY,
             queued: 0,
             nested: nested::Nested::default(),
+            tubes: tube::Tubes::default(),
+            discs: profile::Discs::default(),
         }
     }
 

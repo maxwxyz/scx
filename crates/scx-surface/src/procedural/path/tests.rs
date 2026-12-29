@@ -5,8 +5,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use std::sync::Arc;
+
 use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -15,13 +18,13 @@ use scx_num::rational::scale_by_pow2;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
 use super::{Carry, PathMotion};
 use crate::frames::{Path, Piece, Rotation, Stop, frames};
 use crate::procedural::{Definition, Motion, NetProof, Procedural, ProceduralError, Sweep};
-use crate::{SurfaceError, approximate::Ended};
+use crate::{Surface, SurfaceError, approximate::Ended, one_sweep};
 
 const RADIUS: f64 = 0.75;
 
@@ -1049,7 +1052,7 @@ fn a_known_rebuild_answers_as_a_fresh_build() {
 /// `s` carried over `[u0, u1]` in `u` (its profile within its own range, a whole turn), by
 /// [`Procedural::extended`].
 fn carried(s: &Procedural, u0: f64, u1: f64) -> Result<Procedural, SurfaceError> {
-    let to = scx_num::extent2d::Extent2d::from_bounds(u0, 1.0, u1, 2.0).unwrap();
+    let to = Extent2d::from_bounds(u0, 1.0, u1, 2.0).unwrap();
     s.extended(to).map(|x| x.unwrap().0)
 }
 
@@ -1160,4 +1163,97 @@ fn a_net_stated_under_its_proof_is_read_certified_within_its_aim() {
     let read =
         Procedural::path_written(&sweep, Affine::IDENTITY, net, stated, Ended::Within).unwrap();
     assert_eq!(read.proof(), NetProof::Certified { bound });
+}
+
+/// A path sweep run on over a wider range, either way round, is one sweep with it, whatever its
+/// generator; the sweep of another generator or by another motion is not.
+#[test]
+fn a_sweep_run_on_is_one_sweep_with_itself() {
+    let bent = path(&[arc(
+        p(0.0, -9.0, 0.0),
+        Point3::ORIGIN,
+        p(0.0, -3.0, 45.0_f64.sqrt()),
+    )]);
+    let moved = |twist: f64| PathMotion::new(bent.clone(), twist, 1.0, res()).unwrap();
+    let wall = |c: &Curve, over: [f64; 2], twist: f64| {
+        let over = Extent1d::new(over[0], over[1]).unwrap();
+        let s = Sweep::new(c, over, moved(twist)).unwrap();
+        Surface::from(Procedural::new(Definition::Sweep(s)).unwrap())
+    };
+    let straight = Curve::Line(Line::through(p(1.0, -1.0, 0.0), p(1.0, 1.0, 0.0)).unwrap());
+    let round = ring(&bent);
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0]];
+    let free = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()));
+    for (c, over) in [
+        (&straight, [0.0, 2.0]),
+        (&round, [0.3, 1.1]),
+        (&free, [0.0, 1.0]),
+    ] {
+        let own = wall(c, over, 0.0);
+        let Surface::Procedural(s) = &own else {
+            panic!()
+        };
+        let d = s.net().domain();
+        let on = |past: [f64; 4]| {
+            let to = Extent2d::from_bounds(
+                d.x_min() - past[0],
+                d.y_min() - past[1],
+                d.x_max() + past[2],
+                d.y_max() + past[3],
+            )
+            .unwrap();
+            crate::extend(&own, to).unwrap().surface
+        };
+        let (low, high) = (on([0.5, 0.05, 0.0, 0.0]), on([0.0, 0.0, 0.5, 0.05]));
+        assert!(low != own && high != own && low != high);
+        assert!(one_sweep(&own, &low) && one_sweep(&high, &own));
+        assert!(!one_sweep(&own, &wall(c, over, 0.25)));
+    }
+    assert!(!one_sweep(
+        &wall(&straight, [0.0, 2.0], 0.0),
+        &wall(&round, [0.3, 1.1], 0.0)
+    ));
+}
+
+/// A range of `u` reads the legs it meets and no others: it is the join of its parts between the
+/// joints, whichever way the motion runs, and past the path's ends the end legs run on.
+#[test]
+fn a_range_reads_the_legs_it_meets() {
+    let legs: Vec<Piece> = (0..40)
+        .map(|i| Piece::Line {
+            from: p(0.0, 0.0, f64::from(i)),
+            to: p(0.0, 0.0, f64::from(i + 1)),
+        })
+        .collect();
+    let forth = PathMotion::new(Path::new(&legs, res()).unwrap(), 0.9, 1.5, res()).unwrap();
+    let back = forth.reversed();
+    let g = p(1.0, 2.0, 0.0).map(Ivl::from);
+    for (m, sign) in [(&forth, 1.0), (&back, -1.0)] {
+        for (lo, hi, met) in [
+            (3.25, 3.5, 1),
+            (3.0, 4.0, 1),
+            (2.5, 4.0, 2),
+            (3.0, 7.5, 5),
+            (-2.0, 0.0, 1),
+            (-2.0, 1.5, 2),
+            (38.5, 44.0, 2),
+            (40.0, 44.0, 1),
+            (-1.0, 41.0, 40),
+            (7.0, 7.0, 1),
+        ] {
+            let ends =
+                |a: f64, b: f64| Ivl::new((sign * a).min(sign * b), (sign * a).max(sign * b));
+            let u = ends(lo, hi);
+            assert_eq!(m.legs_over(u.lo, u.hi), met, "{lo} {hi}");
+            let mut cuts = vec![lo];
+            cuts.extend((1..40).map(f64::from).filter(|&c| lo < c && c < hi));
+            cuts.push(hi);
+            let parts = (cuts.windows(2)).map(|w| m.eval(ends(w[0], w[1]), g, Approach::Above));
+            let whole = parts
+                .reduce(|a, b| Point3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z)))
+                .unwrap();
+            assert_eq!(m.eval(u, g, Approach::Above), whole, "{lo} {hi}");
+        }
+    }
 }

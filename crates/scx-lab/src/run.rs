@@ -134,7 +134,8 @@ pub struct NotMade {
 pub struct Outcome {
     /// 0 (not made) to 4 (clean).
     pub rank: u8,
-    /// "clean", "warned", "differs", "invalid" or the error's name.
+    /// "clean", "warned", "differs", `stands_otherwise` ([`crate::apart::CONTRARY`]), "invalid" or
+    /// the error's name.
     pub name: String,
 }
 
@@ -933,6 +934,28 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             .live())
         }
         Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Stitched(all)) => {
+            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
+            let breps: Vec<&Brep> = parts.iter().map(|m| &m.body).collect();
+            let done = crate::sheet::stitched(&breps, i, cx)?;
+            let (owed, warnings) = debt_of(&done.report.warnings);
+            Ok(Made {
+                owed,
+                warnings,
+                ..Made::new(done.body, i, &[])
+            })
+        }
+        Some(Node::Thickened(t)) => {
+            let m = get(t.body)?;
+            let done = crate::sheet::thickened(t, &m.body, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            Ok(Made::edited(
+                done.body,
+                &done.changes,
+                &done.report.warnings,
+                m,
+            ))
+        }
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
             crate::sheet::trim(&a.body, &b.body, keep, i, cx).map(|done| Made::cut(done, a, b))
@@ -1670,12 +1693,7 @@ fn volume_unmet(got: Option<(f64, f64)>, want: f64, tol: f64) -> Option<String> 
 
 /// The nodes a mode must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
-    let mut todo: Vec<usize> = case
-        .expects
-        .iter()
-        .map(|e| e.node)
-        .chain(case.shown())
-        .collect();
+    let mut todo: Vec<usize> = case.expected().chain(case.shown()).collect();
     let mut out = BTreeSet::new();
     while let Some(n) = todo.pop() {
         if !out.insert(n) {
@@ -1689,7 +1707,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
             Some(Node::Moved(m)) => todo.push(m.body),
-            Some(Node::Bodies(all)) => todo.extend(all),
+            Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
+            Some(Node::Thickened(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),
@@ -1726,10 +1745,6 @@ fn to_nurbs(m: &Made, node: usize) -> Result<(Made, Converted), String> {
             scx_bodyq::Kept::NoBox => c.inexact.push((
                 f.to_string(),
                 "kept: the face has no bounded uv box".to_string(),
-            )),
-            scx_bodyq::Kept::PastTurn => c.inexact.push((
-                f.to_string(),
-                "kept: the face's uv box runs past one turn".to_string(),
             )),
         }
     }
@@ -2195,6 +2210,7 @@ fn report_on(
         }
     }
     let mut invalid = !report.findings.is_empty() || report.undecided > 0;
+    let mut contrary = false;
     for e in &case.expects {
         let n = e.node;
         let Some(m) = made(n) else { continue };
@@ -2229,6 +2245,15 @@ fn report_on(
             };
             if let Some(why) = volume_unmet(got, want, tol) {
                 report.unmet.push(format!("{n}: {why}"));
+            }
+        }
+        if let Some(a) = &e.apart
+            && let Some(other) = made(a.to)
+        {
+            let seen = crate::apart::seen(&m.body, &other.body, &a.stand, stop);
+            contrary |= crate::apart::contrary(&a.stand, &seen);
+            if let Some(why) = crate::apart::unmet(&a.stand, &seen) {
+                report.unmet.push(format!("{n} and {}: {why}", a.to));
             }
         }
         if let Some(why) = e.seams.and_then(|w| seams::unmet(&m.body, w, stop)) {
@@ -2269,7 +2294,12 @@ fn report_on(
     } else if !report.unmet.is_empty() {
         Outcome {
             rank: 2,
-            name: "differs".to_string(),
+            name: if contrary {
+                crate::apart::CONTRARY
+            } else {
+                "differs"
+            }
+            .to_string(),
         }
     } else if !report.owed.is_empty() || !report.warnings.is_empty() {
         Outcome {

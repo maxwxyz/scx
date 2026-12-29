@@ -306,6 +306,22 @@ pub(super) struct Raw {
     pub(super) contact: Contact,
     pub(super) sides: Vec<Side>,
     branches: Vec<f64>,
+    /// What the section does to a cone's tip.
+    pub(super) tip: Tip,
+}
+
+/// What a plane's section does to the tip of a cone's face that runs to its apex.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tip {
+    /// Nothing known: no such face, the plane within the tolerance of the apex, or a section
+    /// that is not all on the face.
+    #[default]
+    None,
+    /// It cuts the tip off, farther than the tolerance from the apex.
+    Past,
+    /// As `Past`, and no edge can carry it ([`super::IntersectionPoint::narrow`]): its pieces
+    /// are points.
+    Narrow,
 }
 
 impl Raw {
@@ -315,6 +331,7 @@ impl Raw {
             contact,
             sides: Vec::new(),
             branches: Vec::new(),
+            tip: Tip::None,
         }
     }
 
@@ -751,6 +768,25 @@ impl<'a> Part<'a> {
         })
     }
 
+    /// The part with a ring torus's extent `by` wider in space all round, narrower where `by` is
+    /// below zero; any other as it is.
+    pub(super) fn widened(mut self, by: f64) -> Self {
+        if let Region::Revolved {
+            kind: Revolved::Torus { big, small },
+            u,
+            v,
+            ..
+        } = &mut self.region
+        {
+            for ([lo, hi], r) in [(u, *big), (v, *small)] {
+                if *hi - *lo < FULL_TURN {
+                    (*lo, *hi) = (*lo - by / r, *hi + by / r);
+                }
+            }
+        }
+        self
+    }
+
     /// The surface's normal at its point `p`, `None` where it has none (a cone's apex).
     fn normal(&self, p: Point3) -> Option<Vec3> {
         let surface = match self.normal {
@@ -825,6 +861,10 @@ pub(super) struct Clip<'a> {
     tol: f64,
     /// Where each surface goes on over a seam of its face ([`super::Beyond`]).
     beyond: [Over<'a>; 2],
+    /// How walls a rounding off their touch are read.
+    places: super::Places,
+    /// The document's own tolerance, without what the faces' recorded accuracy adds to `tol`.
+    zone: f64,
 }
 
 impl<'a> Clip<'a> {
@@ -834,7 +874,43 @@ impl<'a> Clip<'a> {
             b,
             tol,
             beyond: [Over::of(&()), Over::of(&())],
+            places: super::Places::AsStored,
+            zone: 0.0,
         }
+    }
+
+    /// The same pair, its places read as `places` says in a document of the tolerance `zone`.
+    pub(super) fn placed(self, places: super::Places, zone: f64) -> Self {
+        Self {
+            places,
+            zone,
+            ..self
+        }
+    }
+
+    /// Whether walls no more than their coordinates' rounding off a touch are read as touching.
+    pub(super) fn rounded(&self) -> bool {
+        self.capture().is_some()
+    }
+
+    /// The caller's capture distance, in mm, where it asks for that.
+    pub(super) fn capture(&self) -> Option<f64> {
+        match self.places {
+            super::Places::Rounded { capture } => Some(capture.mm()),
+            _ => None,
+        }
+    }
+
+    /// Whether a section proved near the touch's curves is given as those, past the rounding of the
+    /// ball's radius too.
+    pub(super) fn stated(&self) -> bool {
+        self.places == super::Places::Stated
+    }
+
+    /// The most a caller that does not ask for walls read as touching may be told a section stands
+    /// from the touch's curves: half the document's own tolerance, however coarse the faces' accuracy is.
+    pub(super) fn ceiling(&self) -> f64 {
+        0.5 * self.zone
     }
 
     /// The same pair, each surface going on over `beyond` past the seams of its own extent: read
@@ -1113,6 +1189,28 @@ impl<'a> Clip<'a> {
             let turned = raw.contact == Contact::Transversal && backwards(*first);
             let (forward, reversed) = (raw.shape, raw.shape.reversed());
             let mut curve: [Option<Curve>; 2] = [None, None];
+            if raw.tip == Tip::Narrow {
+                // Along each piece, no two within the tolerance: a face that holds one end of a
+                // long piece need not hold the other.
+                let first = points.len();
+                for [t0, t1] in spans {
+                    for f in [0.5, 0.0, 0.25, 0.75, 1.0] {
+                        let p = raw.shape.at(t0 + (t1 - t0) * f);
+                        if points
+                            .iter()
+                            .skip(first)
+                            .all(|q| q.point.distance(p) > self.tol)
+                        {
+                            points.push(IntersectionPoint {
+                                point: p,
+                                contact: raw.contact,
+                                narrow: true,
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             for span in spans {
                 let back = if raw.contact == Contact::Transversal && !raw.branches.is_empty() {
                     backwards(span)
@@ -1128,9 +1226,12 @@ impl<'a> Clip<'a> {
                 let (p0, p1) = (shape.at(t0), shape.at(t1));
                 let tol = self.tol;
                 if p0.distance(mid) <= tol && p1.distance(mid) <= tol && p0.distance(p1) <= tol {
+                    // A whole turn round a tip that stands past the plane is no point, whatever
+                    // the rounding here makes of its width: with no edge the tip would stay on.
                     points.push(IntersectionPoint {
                         point: mid,
                         contact: raw.contact,
+                        narrow: raw.tip == Tip::Past && t1 - t0 >= FULL_TURN,
                     });
                 } else {
                     let slot = curve.get_mut(usize::from(back))?;
@@ -1151,7 +1252,11 @@ impl<'a> Clip<'a> {
     /// Keeps `p` when it lies in both extents.
     pub(super) fn point(&self, p: Point3, contact: Contact, points: &mut Vec<IntersectionPoint>) {
         if self.contains(p) {
-            points.push(IntersectionPoint { point: p, contact });
+            points.push(IntersectionPoint {
+                point: p,
+                contact,
+                narrow: false,
+            });
         }
     }
 

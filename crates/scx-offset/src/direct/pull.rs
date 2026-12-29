@@ -49,6 +49,7 @@ use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Reques
 use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, Face};
 use scx_curve::{Curve, Line};
+use scx_local::Meter;
 use scx_local::blend::Recognised;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -125,9 +126,7 @@ pub(super) fn foot(
             .filter(|(_, z)| *z > from + zone)
             .min_by(|x, y| x.1.total_cmp(&y.1));
         let Some((g, to)) = tread else { continue };
-        if let Recognised::Found(_) =
-            scx_local::blend::identify(b, id, cx).map_err(OffsetError::Local)?
-        {
+        if let Recognised::Found(_) = crate::blends::identified(b, id, cx)? {
             rounds.push(Round { face: id, from, to });
             treads.insert(g);
         }
@@ -409,7 +408,7 @@ fn order(
 /// `body` with its NURBS faces read as the analytic surfaces they are,
 /// where one of them is an end or two faces from it; `None` where none is
 /// or none may be.
-pub(super) fn read(
+pub(crate) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
@@ -641,7 +640,9 @@ pub(crate) fn past_flush(
 /// than one piece and came past no face that faces as the end does: a
 /// slot's floor through the underside, a lid through the roof of a channel
 /// under it. One that passes such a face, a shelf beside the lid, is a
-/// post's, and gives the pieces.
+/// post's, and gives the pieces; but not where it passes a wall beside it
+/// whole and what hung on that wall is left loose, as a rib on a block's
+/// side does (row PF11257).
 ///
 /// perf: a net near an end is read again as its plane, only where the lump
 /// came apart.
@@ -649,16 +650,16 @@ pub(crate) fn past_flush(
 /// # Errors
 ///
 /// That reading's.
-pub(super) fn parted(
+pub(crate) fn parted<C>(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    made: &Done<Moved>,
+    made: &Done<C>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let zone = body.resolution().zone().mm();
     // An end stands on one lump, and each piece keeps a face of it.
     let apart: Vec<_> = asks
         .iter()
+        .copied()
         .filter(|(id, _)| {
             body.face(*id).is_some_and(|end| {
                 lumps(&made.body, &carried(made, &own_faces(body, end))).len() > 1
@@ -670,20 +671,131 @@ pub(super) fn parted(
     }
     let analytic = read(body, asks, cx)?;
     let b = analytic.as_ref().unwrap_or(body);
+    let mut budget = cx.budget();
+    let loose = hung(b, asks, made, &mut Meter::new(&mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used());
+    let loose = loose?;
+    let past = past_none(b, &apart);
+    Ok(apart
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| loose.contains(id) || past.contains(id))
+        .collect())
+}
+
+/// Those of `asks`, ends whose lump of `body` their pull left in more than one piece, that came past no face that
+/// faces as the end does ([`parted`]).
+///
+/// # Errors
+///
+/// That of the reading of the nets.
+pub(crate) fn parting(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let analytic = read(body, asks, cx)?;
+    Ok(past_none(analytic.as_ref().unwrap_or(body), asks))
+}
+
+/// Those of `asks`, on `b`, that come past no face that faces as the end does.
+fn past_none(b: &Brep, asks: &[(FaceId, Length)]) -> Vec<FaceId> {
+    let zone = b.resolution().zone().mm();
     let passes = |&&(id, d): &&(FaceId, Length)| {
         b.face(id)
             .and_then(|end| level(end, b, -1.))
             .is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()))
     };
-    Ok(apart
-        .into_iter()
+    asks.iter()
         .filter(|ask| !passes(ask))
         .map(|&(id, _)| id)
-        .collect())
+        .collect()
+}
+
+/// The ends of `asks` on `b` that pass a wall beside them whole and leave what
+/// hung on it loose: the level face behind that wall is, in `made`, on a piece
+/// that holds no part of a moved face, and no other end of `asks` comes to it.
+/// So these give their pieces: stock between two strips of one pull, which both
+/// come to (row PF8425); a post or a rib whose wall goes on beside it (ruling
+/// D129); a shelf that stays on the stock under the lid.
+fn hung<C>(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    made: &Done<C>,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut by: std::collections::BTreeMap<FaceId, Vec<FaceId>> = std::collections::BTreeMap::new();
+    for &(id, d) in asks {
+        let turned = scx_local::walls_turned(b, id, d, meter).map_err(OffsetError::of_move)?;
+        let levels: BTreeSet<FaceId> = turned.into_values().flatten().collect();
+        for g in levels {
+            by.entry(g).or_default().push(id);
+        }
+    }
+    if by.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    // Where each face went, the records read once.
+    let index = made.changes.faces.kept_index(|n| meter.spend(n));
+    let index = index.map_err(OffsetError::of_move)?;
+    let mut on = |f: FaceId| {
+        meter.spend(1).map_err(OffsetError::of_move)?;
+        let mut kept = BTreeSet::new();
+        for to in index.of(f) {
+            meter.spend(1).map_err(OffsetError::of_move)?;
+            kept.insert(to);
+        }
+        Ok::<_, OffsetError>(lumps(&made.body, &kept))
+    };
+    let mut moved = BTreeSet::new();
+    for ask in asks {
+        moved.extend(on(ask.0)?);
+    }
+    let mut loose = BTreeSet::new();
+    for (g, ends) in by {
+        if let [end] = ends[..]
+            && !on(g)?.is_subset(&moved)
+        {
+            loose.insert(end);
+        }
+    }
+    Ok(loose)
+}
+
+/// [`parted`] for the face offset, which gives the pieces of every other pull:
+/// only the ends that leave what hung on a wall beside them loose ([`hung`]).
+/// What the reading cost, for the caller's report.
+///
+/// # Errors
+///
+/// [`MoveRefusal::Separates`] naming them.
+pub(crate) fn none_hung_loose(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    made: &Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<u64, OffsetError> {
+    if made.body.lumps().count() <= body.lumps().count() {
+        return Ok(0);
+    }
+    let analytic = read(body, asks, cx)?;
+    let b = analytic.as_ref().unwrap_or(body);
+    let mut budget = cx.budget();
+    let loose = hung(b, asks, made, &mut Meter::new(&mut budget, cx.stop));
+    if let Ok(loose) = &loose
+        && loose.is_empty()
+    {
+        return Ok(budget.used());
+    }
+    cx.scratch.note_unreported(budget.used());
+    let faces = loose?.into_iter().collect();
+    Err(OffsetError::Local(
+        scx_local::LocalRefusal::Move(scx_local::MoveRefusal::Separates { faces }).into(),
+    ))
 }
 
 /// The faces that `made` leaves of `stock`.
-pub(super) fn carried(made: &Done<Moved>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+pub(super) fn carried<C>(made: &Done<C>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     let kept = |&f: &FaceId| made.changes.faces.kept(f);
     stock.iter().flat_map(kept).collect()
 }
@@ -777,6 +889,44 @@ pub(super) fn leans(b: &Brep, asks: &[(FaceId, Length)]) -> bool {
     past
 }
 
+/// Whether ends of a body of planes, all moved into the stock, run on past the end of a face
+/// beside them ([`scx_local::only_a_lip`], row `PF10599`): the slope of a pocket sunk past the
+/// floor beside it. Where the end has other ways on, as at a corner of
+/// four sloping faces, the move is left as it was. The local edit has no place for the lip it cuts there, and the space it
+/// sweeps would leave the stock behind that corner standing. The winding route cuts it.
+///
+/// perf: every move of flat faces into the stock reads the corners of the faces moved. The rest of the
+/// body is read only where one of them has no way on but a lip.
+pub(super) fn runs_past(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let zone = b.resolution().zone().mm();
+    let mut budget = cx.budget();
+    let mut meter = Meter::new(&mut budget, cx.stop);
+    let past = runs_past_on(b, asks, zone, &mut meter);
+    cx.scratch.note_charged(budget.used());
+    past.map_err(OffsetError::of_read)
+}
+
+fn runs_past_on(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, scx_local::LocalError> {
+    let mut goes = Vec::new();
+    for &(f, d) in asks {
+        meter.spend(1)?;
+        if d.mm() >= -zone {
+            return Ok(false);
+        }
+        goes.push((f, scx_local::Goes::Out(d.mm())));
+    }
+    Ok(scx_local::only_a_lip(b, &goes, meter)? && crate::planar::all_flat(b, meter)?)
+}
+
 /// `travel`, or the level within the zone of it that the end lands on: a
 /// face it becomes flush with, or the far end of its walls.
 pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> f64 {
@@ -796,4 +946,67 @@ pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> 
         .filter(|z| (z - travel).abs() <= zone)
         .min_by(|x, y| (x - travel).abs().total_cmp(&(y - travel).abs()))
         .unwrap_or(travel)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::error::ErrorKind;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::*;
+
+    /// A block's underside in past the rib along its side, and the rib cut in 21 at once: its pieces hang on
+    /// nothing. Each piece is paid for as it is taken, so a grant of any size ends the read at the unit after it.
+    #[test]
+    fn the_pieces_of_a_split_are_paid_for_one_by_one() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&f, size.map(Length::from_mm), &mut own.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let stock = block([0.0; 3], [42.0, 18.0, 12.0]);
+        let rib = block([0.0, 18.0, 5.0], [42.0, 6.0, 4.0]);
+        let mut cut = block([-1.0, -1.0, -1.0], [44.0, 19.0, 11.0]);
+        let slots: Vec<Brep> = (1..21)
+            .map(|i| block([2.0 * f64::from(i) - 0.5, 17.0, 4.0], [0.5, 8.0, 6.0]))
+            .collect();
+        let mut run = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut own.cx(&doc)).unwrap();
+        for slot in &slots {
+            cut = run(&cut, slot, BooleanOp::Union).body;
+        }
+        let body = run(&stock, &rib, BooleanOp::Union).body;
+        let under = |f: &Face<'_>| f.uses().all(|u| u.start().point().z < 1e-9);
+        let under = body.faces().find(under).unwrap().id();
+        let split = run(&body, &cut, BooleanOp::Subtract);
+        assert_eq!(split.body.lumps().count(), 22);
+        let made: Done<Moved> = Done::new(split.body, split.changes, split.report.kind());
+        let asks = [(under, Length::from_mm(-10.0))];
+        let read = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let loose = hung(&body, &asks, &made, &mut Meter::new(&mut budget, stop));
+            (budget.used(), loose)
+        };
+        let stop = Stop::new();
+        let (all, loose) = read(u64::MAX, &stop);
+        assert_eq!(loose.unwrap(), BTreeSet::from([under]));
+        assert!(all > 21, "{all}");
+        for grant in 0..all {
+            let (used, loose) = read(grant, &stop);
+            assert!(loose.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
+            assert_eq!(used, grant + 1);
+        }
+        stop.set();
+        let (used, loose) = read(u64::MAX, &stop);
+        assert!(used == 0 && loose.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+    }
 }

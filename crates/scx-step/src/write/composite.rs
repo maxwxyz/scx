@@ -35,7 +35,9 @@ use super::{r, refs, s};
 use crate::composite::shape::CARRIERS;
 use crate::composite::tally::{Entry, Tally, tally};
 use crate::composite::validation::{NAME, Quantity, surface_rank};
-use crate::composite::{Basis, Outline, PlyKind, ShapeKind, TableKind, no_material};
+use crate::composite::{
+    Basis, OrientationKind, Outline, PlyKind, ShapeKind, TableKind, no_material,
+};
 
 /// The practice's identification, for `FILE_DESCRIPTION` (its section 2).
 pub(super) const PRACTICE: &str = "CAx-IF Rec.Pracs.---Composite Materials---4.4---2025-12-03";
@@ -133,6 +135,8 @@ impl<'a> Ply<'a> {
 /// A fibre angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Angle<'a> {
+    /// How the angle was supplied. Use [`OrientationKind::Unspecified`] when not stated.
+    pub kind: OrientationKind,
     /// The angle (radians), right-handed about the direction from the base surface outwards.
     pub radians: f64,
     /// Its name, such as `45`.
@@ -1365,10 +1369,7 @@ impl Writing<'_, '_> {
                 vec![s(""), refs(&[item]), r(ctx)],
             )?;
             self.represented("orientation", d, rep)?;
-            self.simple(
-                "PLY_ORIENTATION_ANGLE",
-                vec![s(""), s(""), r(basis), r(rep)],
-            )?;
+            self.simple(a.kind.entity(), vec![s(""), s(""), r(basis), r(rep)])?;
         }
         if laminate.is_some() {
             return Ok(d);
@@ -1519,6 +1520,8 @@ impl Writing<'_, '_> {
             }
             .into(),
             Fault::Exchange(e) => WriteError::from(e),
+            // Only the trial of a sweep's face ends so, and it writes no body.
+            Fault::Ended => WriteError::Cancelled,
         })?;
         let edges = written.edges.iter().map(|e| (e.1, e.2));
         let vertices = written.vertices.iter().map(|v| (v.1, v.2));
@@ -1528,8 +1531,9 @@ impl Writing<'_, '_> {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }
         }
+        let by_face = super::first_of_each(&written.faces, !written.loose.is_empty());
         for &(f, gap) in &written.loose {
-            let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
+            let entity = by_face.get(&f).copied();
             if let (Some(entity), Some(accuracy)) = (entity, gap) {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }

@@ -167,6 +167,17 @@ fn blossom<const K: usize>(
             if !(w.lo > 0.0) {
                 return None;
             }
+            // A point argument at a knot selects one control exactly.
+            // A nontrivial interval touching that knot still needs both.
+            if x.lo == x.hi {
+                if x.lo == u1 {
+                    continue;
+                }
+                if x.lo == u0 {
+                    *d.get_mut(i)? = *d.get(i - 1)?;
+                    continue;
+                }
+            }
             let al = (x - Ivl::from(u0)) / w;
             let be = one() - al;
             let prev = *d.get(i - 1)?;
@@ -210,7 +221,7 @@ fn hull(x: &[Ivl]) -> (f64, f64) {
 
 /// The span of a NURBS curve over `[a, b]`, an end span continued past the domain; `None`
 /// where a knot lies strictly inside.
-fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
+pub(super) fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
     let (s, e) = spans(knots, p, a, b)?;
     (s == e).then_some(s)
 }

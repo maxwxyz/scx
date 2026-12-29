@@ -48,7 +48,11 @@ pub(crate) fn first(pmi: &Pmi<On>, record: Record) -> Ap242Edition {
         Record::Tolerance(k) => return of(&pmi.tolerances, k),
         Record::Overall(k) => return of(&pmi.overall, k),
         Record::Unspecified(k) => return of(&pmi.unspecified, k),
-        Record::Datum(_) | Record::Dimension(_) | Record::Target(_) | Record::General(_) => {
+        Record::Datum(_)
+        | Record::Dimension(_)
+        | Record::Target(_)
+        | Record::General(_)
+        | Record::Surface(_) => {
             return Ap242Edition::First;
         }
         Record::Note(k) => k,
@@ -77,11 +81,13 @@ pub(crate) fn needs(
     for record in records.all() {
         needs.add(Element::Pmi { part, record }, first(pmi, record));
     }
+    records.filter_needs(part, needs);
 }
 
 /// Records of a part's PMI, each with its index in its list there.
 #[derive(Default)]
 pub(crate) struct Records<'p> {
+    pub filters: bool,
     pub standard: Option<&'p Standard>,
     pub datums: Vec<(usize, &'p Datum<On>)>,
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
@@ -146,6 +152,7 @@ impl<'p> Records<'p> {
             Record::Tolerance(k) => self.tolerances.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::Note(k) => self.notes.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::General(k) => self.general.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Surface(_) => false,
             Record::Overall(k) => self.overall.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::Unspecified(k) => self.unspecified.binary_search_by_key(&k, |r| r.0).is_ok(),
         }
@@ -201,6 +208,9 @@ pub(crate) struct Held<'p> {
     /// Why each of the others is left out, in the order found: the first is one that goes on its
     /// own account, not because of another.
     pub left: Vec<(Record, PmiCause)>,
+    pub filter_losses: Vec<(Record, PmiCause)>,
+    /// The filters that are written and do not keep the schema's rule for them.
+    pub filter_rules: Vec<(Record, PmiCause)>,
 }
 
 /// The datums the records left out take with them.
@@ -256,7 +266,10 @@ impl<'p> Held<'p> {
     /// Every record of `pmi`.
     pub fn all(pmi: &'p Pmi<On>) -> Self {
         Self {
+            filter_losses: Vec::new(),
+            filter_rules: Vec::new(),
             records: Records {
+                filters: false,
                 standard: pmi.standard.as_ref(),
                 datums: pmi.datums.iter().enumerate().collect(),
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
@@ -268,7 +281,10 @@ impl<'p> Held<'p> {
                 general: pmi.general.iter().enumerate().collect(),
                 notes: pmi.notes.iter().enumerate().collect(),
             },
-            left: Vec::new(),
+            // The schema names the containers, but we have no public field mapping to write.
+            left: (0..pmi.surfaces.len())
+                .map(|k| (Record::Surface(k), PmiCause::SurfaceMapping))
+                .collect(),
         }
     }
 
@@ -292,7 +308,7 @@ impl<'p> Held<'p> {
     /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets,
     /// tolerances and the notes on them.
     pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p, '_>) -> Check) {
-        let Self { records, left } = self;
+        let Self { records, left, .. } = self;
         let mut lost = Lost::default();
         pass(&mut records.datums, left, Record::Datum, |record, d| {
             own(record, One::Datum(d)).inspect_err(|_| {
@@ -337,7 +353,7 @@ impl<'p> Held<'p> {
         lost.datums.extend(bare);
         let datums = |t: &Tolerance<On>| -> Check {
             let frames = t.frames().into_iter();
-            let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.0));
+            let mut datums = frames.flat_map(|t| t.compartments().flat_map(|c| &c.references));
             datums.try_for_each(|d| lost.whole(&d.letters))
         };
         pass(
@@ -399,6 +415,7 @@ impl<'p> Held<'p> {
             Record::Unspecified(k) => (5, k),
             Record::General(k) => (6, k),
             Record::Note(k) => (7, k),
+            Record::Surface(k) => (8, k),
         });
         out.extend(
             left.into_iter()
@@ -424,6 +441,7 @@ impl<'p> Held<'p> {
         );
         out.extend(
             self.unruly()
+                .chain(self.filter_rules.iter().cloned())
                 .map(|(record, cause)| Omitted::Rule { record, cause }),
         );
         for (record, datum, word) in self.modifiers_left_out() {
@@ -433,13 +451,19 @@ impl<'p> Held<'p> {
                 word: word.to_owned(),
             });
         }
+        for (record, cause) in &self.filter_losses {
+            out.push(Omitted::Filter {
+                record: *record,
+                cause: cause.clone(),
+            });
+        }
         out.extend(self.standard_left_out().cloned().map(Omitted::Standard));
         out
     }
 
     /// The modifiers of the records that write which are not written with them: a dimension's past
     /// those the reader takes, and a tolerance's that no edition of AP242 has, with the letters of
-    /// the datum reference it is of.
+    /// the datum reference it is of (empty for a common datum's own modifier).
     pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
         let of_dimensions = self.records.dimensions.iter().flat_map(|&(k, d)| {
             let (_, left) = super::dimensions::written_modifiers(d);

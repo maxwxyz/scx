@@ -39,12 +39,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chain, Size, TraceEnd, blend, trace};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -55,7 +56,7 @@ use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// The arc's radius the pin's answers are for.
-const RC: f64 = 10.0;
+pub(crate) const RC: f64 = 10.0;
 /// The plate's height.
 const TOP: f64 = 2.0;
 
@@ -80,7 +81,7 @@ fn frames() -> [Frame; 2] {
 
 /// The plate in `f`, its arc of radius `rc` about `(20, 10 + rc)` and its wall past `J1`
 /// kinked by `eps`.
-fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
+pub(crate) fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
     let doc = Document::default();
     let y1 = 10.0 + 20.0 * fmath::tan(eps);
     let x2 = 20.0 - rc;
@@ -105,7 +106,7 @@ fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
 }
 
 /// The arc's top edge, the plate in `f` with the arc of radius `rc`.
-fn arc_top(b: &Brep, f: &Frame, rc: f64) -> EdgeId {
+pub(crate) fn arc_top(b: &Brep, f: &Frame, rc: f64) -> EdgeId {
     let h = rc * core::f64::consts::FRAC_1_SQRT_2;
     let at = f.to_world(Point3::new(20.0 - h, 10.0 + rc - h, TOP));
     let gap = |e: &scx_brep::Edge<'_>| {
@@ -372,46 +373,111 @@ fn the_truths_hold_the_pin_s_answers() {
 /// A wall turned into the part leaves nothing across the run-on, which takes away the section
 /// wherever it is in the plate. The run-on's cut bends beside `J1` with radius about
 /// `r |eps|`, tighter than the curve check's tolerance over the whole cut: that bend is its
-/// own edge on its own parameter (row PF4052), so `r = 1` is Full-clean from `eps = -1e-5`
-/// to `-1e-4` in both frames. At `r = 0.3` from `eps = -1e-5` to `-1e-2` (but `-1e-4` and
-/// `-3e-3`) the intersector's fallback cubic turns more than a degree at its knots where the
-/// cut bends (row PF4051), in the world frame; each takes away its truth.
+/// own edge on its own parameter (row PF4052). Where the march's proof of the cut refuses
+/// there, the intersector's cubic through its traced points follows the bend too, no knot of
+/// it turning (row PF4051). Full-clean in both frames, each at its truth.
 #[test]
 fn a_wall_kinked_in_runs_on() {
-    let world = [Frame::WORLD];
+    let all = KINKED_IN.map(|eps| (eps, BOTH, true));
+    holds(RC, &all, &[Frame::WORLD]);
+}
+
+/// [`a_wall_kinked_in_runs_on`] in the far frame.
+#[test]
+fn a_wall_kinked_in_runs_on_far_out() {
+    let all = KINKED_IN.map(|eps| (eps, BOTH, true));
+    holds(RC, &all, &[frames()[1]]);
+}
+
+/// Row PF10356: thin rounds whose cut turns beside `J1` with radius `1.2e-4` to `1.5e-4`, just
+/// over the check's least. The cut touches the end of the wall's extent there, and one span of
+/// it was a chord, which read as half the radius (`TrimShape Sharp`).
+#[test]
+fn a_thin_round_s_cut_turns_at_the_wall_s_end() {
     holds(
-        RC,
-        &[
-            (-1e-6, BOTH, true),
-            (-1e-5, &[1.0], true),
-            (-3e-5, &[1.0], true),
-            (-1e-4, BOTH, true),
-            (-4e-4, &[1.0], true),
-            (-1e-3, &[1.0], true),
-            (-3e-3, BOTH, true),
-            (-1e-2, &[1.0], true),
-            (-5e-2, BOTH, true),
-        ],
-        &world,
+        5.0,
+        &[(-3e-3, &[0.04, 0.047, 0.05, 0.0505], true)],
+        &[Frame::WORLD],
     );
-    // in the far frame the same cuts are Full-clean from `eps = -1e-5` to `-1e-3` at both
-    // radii (row PF4052); at `r = 0.3` past that, the fallback cubic's knots (row PF4051)
+}
+
+/// Row PF11281: a cut whose bend of radius `1.03e-4` is within a few percent of the check's
+/// least. Its cubic on spans of 8 degrees read `9.86e-5` (`CurveShape Radius`).
+#[test]
+fn a_bend_just_over_the_least_radius_is_written_with_it() {
+    holds(
+        5.0,
+        &[(-1e-3, &[0.103_000_000_000_000_01], true)],
+        &[Frame::WORLD],
+    );
+}
+
+/// The far cuts of the same row, bends of `1.29e-4` and `1.43e-4`: a point halving a span of
+/// `1.1e-5` was left at the middle of its chord, `1.2e-7` off the curve, and the bend beside it
+/// read `4.7e-5`.
+#[test]
+fn a_far_bend_s_halves_stand_on_the_curve() {
     let far = [frames()[1]];
-    holds(
-        RC,
-        &[
-            (-1e-6, BOTH, true),
-            (-1e-5, BOTH, true),
-            (-3e-5, BOTH, true),
-            (-1e-4, BOTH, true),
-            (-4e-4, BOTH, true),
-            (-1e-3, BOTH, true),
-            (-3e-3, &[1.0], true),
-            (-1e-2, &[1.0], true),
-            (-5e-2, BOTH, true),
-        ],
-        &far,
-    );
+    holds(5.0, &[(-2e-3, &[0.0645], true)], &far);
+    holds(10.0, &[(-2e-3, &[0.0715], true)], &far);
+}
+
+/// Row PF10355: a cut that is a certified crossing, known to `2.3e-6`, with a bend of radius
+/// `1.74e-5` at its end. The check tells no true knee there from a fit's (`TrimShape Sharp`), so
+/// the bend is an edge of its own (row PF4052), as at the size a rounding below, where the cut is
+/// marched.
+#[test]
+fn a_crossing_s_bend_the_check_cannot_pass_is_its_own_edge() {
+    let sizes: &[f64] = &[0.0435, 0.043_500_000_000_000_004];
+    holds(5.0, &[(-4e-4, sizes, true)], &[Frame::WORLD]);
+}
+
+/// The kinks into the part.
+const KINKED_IN: [f64; 9] = [
+    -1e-6, -1e-5, -3e-5, -1e-4, -4e-4, -1e-3, -3e-3, -1e-2, -5e-2,
+];
+
+/// Rounds a fortieth of the plate's height and up, where the cut's vertices stand as far
+/// apart as the bend is wide (`r |eps|` down to `5e-6`): a chord there turned 35 degrees at the
+/// knot (row PF4051).
+#[test]
+fn a_small_round_s_cut_follows_its_tight_bend() {
+    let small: &[f64] = &[0.05, 0.1];
+    let kinks = [-1e-4, -1e-3, -3e-3, -1e-2];
+    let [world, far] = frames();
+    // the one left out is not cured (`Radius` at a knot 6.9e-6 before the cut's end): the cut's
+    // vertices stand 3.5e-6 apart there, on a bend of radius 1e-4, and their own error can tell
+    // in its curvature
+    let all = kinks.map(|eps| (eps, if eps == -1e-3 { &small[..1] } else { small }, true));
+    holds(RC, &all, &[world]);
+    holds(RC, &kinks.map(|eps| (eps, small, true)), &[far]);
+}
+
+/// The same cuts under the sampled rule, which the intersector's cubic writes there too: the
+/// kinks that turned 2 to 40 degrees at its knots are gone.
+#[test]
+fn the_sampled_rule_s_cut_has_no_kink() {
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    for f in &frames() {
+        for eps in [-1e-2, -3e-3] {
+            let b = plate(f, RC, eps);
+            let ask = BlendAsk {
+                edges: vec![arc_top(&b, f, RC)],
+                size: Size::Radius(mm(0.1)),
+                section: Section::Circle,
+            };
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend(&b, &[ask], &mut cx).unwrap();
+            let report = scx_check::check(&out.done.body, &mut cx, Scope::Full).unwrap();
+            assert!(report.list.is_empty(), "eps {eps}: {:?}", report.list);
+            let g = gauss();
+            let want = quarter(&g, RC, 0.1) + past(&g, RC, 0.1, 0.0) + past(&g, RC, 0.1, eps);
+            let taken = vol(&b) - vol(&out.done.body);
+            // sampled bounds: the accuracy over the cut's area, `r` tall by `r` wide
+            assert!((taken - want).abs() <= 1e-7, "eps {eps}: {taken} {want}");
+        }
+    }
 }
 
 /// A wall turned out of the part runs on while the fin it leaves is within the zone, and is
@@ -459,6 +525,77 @@ fn small_and_large_radii_step_where_the_corner_allows() {
         ],
         &frames(),
     );
+}
+
+/// Row `PF9858`: sizes whose march stopped a rounding short of the arc's end, where the wall's
+/// formula changes, and so was taken for a rail that ends before its cap (`CapShort`). Of 480
+/// rounds at this kink, two arcs and 240 radii in the far frame, 48 were refused.
+#[test]
+fn a_march_ends_at_the_arc_s_end_at_every_size() {
+    let [_, far] = frames();
+    holds(5.0, &[(5e-3, &[0.1797, 0.2307, 0.2919], false)], &[far]);
+    holds(
+        RC,
+        &[(5e-3, &[0.1457, 0.2392, 0.3174, 0.4245], false)],
+        &[far],
+    );
+}
+
+/// Row `PF9858`: a rail whose wall changes formula at the arc's end ends there, and its exit is
+/// still the measured one: from a foot on the face outward to one off it, one place to the
+/// tolerance. So at both ends of the arc, marched out from its middle.
+#[test]
+fn an_exit_at_the_arc_s_end_stays_as_measured() {
+    const TOL: f64 = 5e-6;
+    let mut at_end = [0; 2];
+    for f in &frames() {
+        for (rc, eps, r) in [
+            (5.0, 5e-3, 0.1797),
+            (5.0, -3e-3, 0.05),
+            (RC, 5e-3, 0.3174),
+            (RC, -1e-3, 0.3),
+        ] {
+            let b = plate(f, rc, eps);
+            let chain = Chain::new(&b, &[arc_top(&b, f, rc)]).unwrap();
+            let traced = trace(
+                &b,
+                &chain,
+                &Size::Radius(mm(r)),
+                Section::Circle,
+                mm(TOL),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let run = &traced.runs()[0];
+            for (j, (ends, rail)) in run.ends().iter().zip(run.rails()).enumerate() {
+                for (k, (end, to)) in ends.iter().zip(rail).enumerate() {
+                    let TraceEnd::Boundary { bracket: [on, off] } = *end else {
+                        continue;
+                    };
+                    let out = if k == 0 { -1.0 } else { 1.0 };
+                    let at = format!("rc {rc} eps {eps} r {r} rail {j} end {k}");
+                    assert!((off - on) * out > 0.0, "{at}: {on} to {off}");
+                    let seed = run
+                        .blend()
+                        .supports()
+                        .each_ref()
+                        .map(|s| s.rail().point(to));
+                    let foot = |t: f64| run.blend().station_from(t, seed).unwrap().feet()[j];
+                    let gap = (foot(off) - foot(on)).length();
+                    assert!(gap <= TOL, "{at}: {gap}");
+                    let vertex = [0.0, core::f64::consts::FRAC_PI_2][k];
+                    if to == on {
+                        assert_eq!(to, vertex, "{at}");
+                        at_end[k] += 1;
+                    } else {
+                        assert_eq!(to, off, "{at}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(at_end.iter().all(|&n| n > 0), "{at_end:?}");
 }
 
 /// Arcs of radius 5 and 7 step where their fins reach the zone (`eps = 2e-3` and `1.69e-3`)

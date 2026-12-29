@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_bodyq::{BodyqDefect, BodyqError, ContactError};
 use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId, Locus};
 use scx_curve::CurveError;
@@ -11,8 +12,8 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_surface::PcurveFitError;
 use scx_surface::blend::NetError;
+use scx_surface::{PcurveFitError, Short};
 
 use crate::region_writer::RegionError;
 
@@ -36,7 +37,8 @@ pub enum BetweenError {
         /// The face.
         face: FaceId,
     },
-    /// The two sides share an edge: [`crate::blend`] rounds it.
+    /// The two sides cross in an edge they share: [`crate::blend`] rounds it. An edge where they
+    /// only touch is no such edge.
     SharedEdge {
         /// The edge.
         edge: EdgeId,
@@ -56,8 +58,11 @@ pub enum BetweenError {
     },
     /// The point near the wanted round is not finite.
     Near,
-    /// The point near the wanted round lies on the plane through both walls' axes, as near to
-    /// the round in front as to the one behind.
+    /// The point near the wanted round does not tell which side of the gap to round: it lies
+    /// within the body's zone of the plane through both walls' axes, or through the one axis and
+    /// square to the flat wall, or so far out that the stored numbers do not tell its side, or
+    /// that the plane passes over it between the walls' ends where the axes lean by the little
+    /// that passes for parallel.
     NearBoth {
         /// The point.
         at: Point3,
@@ -74,7 +79,7 @@ pub enum BetweenError {
         ask: usize,
     },
     /// No ball touches both sides from outside, whatever its size: one wall stands within the
-    /// other's outline.
+    /// other's outline, or behind the flat one.
     NoBall,
     /// The walls stand over no common height.
     Apart,
@@ -84,9 +89,10 @@ pub enum BetweenError {
         ask: usize,
         /// The distance the ball must reach across.
         gap: Length,
-        /// A radius for this ask that fills the gap, everything else as asked: it was tried in
-        /// this body. `None` where none was found: no size stands clear of the other round,
-        /// something is in the way, or the budget ran out first.
+        /// A radius for this ask that fills this gap, everything else as asked: it was tried in
+        /// this body, after the gaps asked before it. A gap asked after it was not tried and can
+        /// still be refused. `None` where none was found: no size stands clear of the other
+        /// round, something is in the way, or the budget ran out first.
         fits: Option<Length>,
     },
     /// The ball touches both sides and rolls straight through the gap between them: the round
@@ -96,12 +102,13 @@ pub enum BetweenError {
         asks: [usize; 2],
         /// The ask of the smaller ball, or of both.
         ask: usize,
-        /// A radius for that ask that fills the gap, everything else as asked, as
+        /// A radius for that ask that fills this gap, everything else as asked, as
         /// [`Self::TooSmall`] names one.
         fits: Option<Length>,
     },
     /// The ball is too large for these walls at the body's resolution: its round is flat to
-    /// the zone, or the rounds in front and behind meet again beyond the smaller wall.
+    /// the zone, the rounds in front and behind meet again beyond the smaller wall, or
+    /// the round of a ball larger than both walls is not fitted within what its proof allows.
     TooLarge {
         /// The ask.
         ask: usize,
@@ -158,13 +165,15 @@ pub enum BetweenError {
         /// The later ask.
         ask: usize,
     },
-    /// A side that is no boss wall: another surface than a cylinder or a cone, or one with the
-    /// material outside (a bore).
+    /// A side that is neither a boss wall nor a flat wall that goes with one: another surface
+    /// than a cylinder, a cone or a plane, a cylinder or cone with the material outside (a bore),
+    /// a plane that does not run along the other side's axis, or a flat wall beside a tapered
+    /// one or, as in a groove, beside a flat one.
     Wall {
         /// The face.
         face: FaceId,
     },
-    /// The faces of one side do not lie on one cylinder or cone.
+    /// The faces of one side do not lie on one cylinder, cone or plane.
     SeveralWalls {
         /// The first face off the surface of the side's first.
         face: FaceId,
@@ -174,9 +183,12 @@ pub enum BetweenError {
         /// The angle between them, radians.
         angle: f64,
     },
-    /// The walls cross or touch, to the body's resolution, and share no edge there.
+    /// The walls cross and share no edge there; or they touch, and part from each other so slowly
+    /// that at the body's resolution they are one as far as this ball's contacts.
     WallsCross,
-    /// A wall ends, across the gap, on a face that is not a plane square to its axis.
+    /// A wall ends, across the gap, on a face whose surface does not close the gap: it spreads
+    /// from the wall, covers one wall alone, or crosses in the gap the one the other wall ends
+    /// on.
     EndNotSquare {
         /// The wall's edge there.
         edge: EdgeId,
@@ -199,6 +211,8 @@ pub enum BetweenError {
     Make(MakeError),
     /// The filling was not united with the body.
     Union(Box<BooleanError>),
+    /// Where the walls touch, how near another face lies behind one of them is not read.
+    Clearance(BodyqError),
     /// The net of a round between tapered walls was not made.
     Net(Box<NetError>),
     /// An edge of a round between tapered walls was not laid onto one of its faces.
@@ -255,19 +269,54 @@ impl BetweenError {
             Self::Curve(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Union(e) => e.kind(),
-            Self::Net(_) | Self::Edge(_) | Self::Definition | Self::NotPlaced => ErrorKind::Defect,
+            Self::Clearance(e) => e.kind(),
+            Self::Net(e) => e.kind(),
+            Self::Edge(e) => e.kind(),
             Self::Filling(e) => e.kind(),
+            Self::Definition | Self::NotPlaced => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
 
     /// `e` as the refusal it is here: a spent budget and a stop are the operation's own.
-    pub(super) const fn curve(e: CurveError) -> Self {
+    pub(super) fn curve(e: CurveError) -> Self {
         match e {
             CurveError::Exhausted(x) => Self::Exhausted(x),
-            CurveError::Stopped => Self::Stopped,
+            e if e.kind() == ErrorKind::Cancelled => Self::Stopped,
             e => Self::Curve(e),
+        }
+    }
+
+    /// As [`Self::curve`], for the making of the filling: also a stop met in one of its curves
+    /// or surfaces.
+    pub(super) fn make(e: MakeError) -> Self {
+        if e.kind() == ErrorKind::Cancelled {
+            Self::Stopped
+        } else {
+            Self::Make(e)
+        }
+    }
+
+    /// Why the search from the wall `face` is of to what lies behind it told no distance.
+    pub(super) fn clearance(e: ContactError, face: FaceId) -> Self {
+        match e {
+            ContactError::Short { why, .. } => match why {
+                Short::Exhausted(x) => Self::Exhausted(x),
+                Short::Stopped => Self::Stopped,
+                _ => Self::Clearance(BodyqError::Defect(BodyqDefect::Surface { face })),
+            },
+            ContactError::Query(e) if e.kind() == ErrorKind::Cancelled => Self::Stopped,
+            ContactError::Query(e) => Self::Clearance(e),
+        }
+    }
+
+    /// As [`Self::curve`], for the net of a round between tapered walls.
+    pub(super) fn net(e: NetError) -> Self {
+        if e.kind() == ErrorKind::Cancelled {
+            Self::Stopped
+        } else {
+            Self::Net(Box::new(e))
         }
     }
 
@@ -299,7 +348,7 @@ impl fmt::Display for BetweenError {
             Self::BothSides { .. } => write!(f, "one face is on both sides of the round"),
             Self::SharedEdge { .. } => write!(
                 f,
-                "the two sides share an edge: round that edge instead of the space between them"
+                "the two sides cross in an edge: round that edge instead of the space between them"
             ),
             Self::NotSolid { .. } => {
                 write!(f, "a face of the round's sides does not bound one solid")
@@ -311,10 +360,9 @@ impl fmt::Display for BetweenError {
                 size.mm()
             ),
             Self::Near => write!(f, "the point near the round is not finite"),
-            Self::NearBoth { .. } => write!(
-                f,
-                "the point is as near to the round in front as to the one behind"
-            ),
+            Self::NearBoth { .. } => {
+                write!(f, "the point does not tell which side of the gap to round")
+            }
             Self::AskedTwice { asks: [a, b] } => {
                 write!(f, "asks {a} and {b} want one round at two sizes")
             }
@@ -328,7 +376,9 @@ impl fmt::Display for BetweenError {
             Self::TooSmall { gap, fits, .. } => {
                 let gap = gap.mm();
                 write!(f, "the ball does not reach across the gap of {gap} mm")?;
-                fits.map_or(Ok(()), |r| write!(f, "; a radius of {} mm builds", r.mm()))
+                fits.map_or(Ok(()), |r| {
+                    write!(f, "; a radius of {} mm fills this gap", r.mm())
+                })
             }
             Self::RollsThrough { asks, ask, fits } => {
                 write!(
@@ -338,9 +388,9 @@ impl fmt::Display for BetweenError {
                 match fits {
                     None => Ok(()),
                     Some(r) if asks[0] == asks[1] => {
-                        write!(f, "; a radius of {} mm builds", r.mm())
+                        write!(f, "; a radius of {} mm fills this gap", r.mm())
                     }
-                    Some(r) => write!(f, "; ask {ask} builds at a radius of {} mm", r.mm()),
+                    Some(r) => write!(f, "; ask {ask} fills this gap at a radius of {} mm", r.mm()),
                 }
             }
             Self::TooLarge { .. } => write!(
@@ -353,7 +403,9 @@ impl fmt::Display for BetweenError {
                     "the rounds in front and behind cross over the gap, and the ridge they leave \
                      there is not built"
                 )?;
-                fits.map_or(Ok(()), |r| write!(f, "; a radius of {} mm builds", r.mm()))
+                fits.map_or(Ok(()), |r| {
+                    write!(f, "; a radius of {} mm fills this gap", r.mm())
+                })
             }
             Self::Grazes { .. } => write!(
                 f,
@@ -374,11 +426,15 @@ impl fmt::Display for BetweenError {
             Self::FillsMeet { .. } => {
                 write!(f, "the filling reaches into the one of an earlier ask")
             }
-            Self::Wall { .. } => write!(f, "a side is not the round wall of a boss"),
+            Self::Wall { .. } => write!(
+                f,
+                "a side is neither the round wall of a boss nor a flat wall along the axis of a \
+                 straight one"
+            ),
             Self::SeveralWalls { .. } => {
                 write!(
                     f,
-                    "the faces of one side do not lie on one cylinder or cone"
+                    "the faces of one side do not lie on one cylinder, cone or plane"
                 )
             }
             Self::AxesLean { angle } => write!(
@@ -386,10 +442,13 @@ impl fmt::Display for BetweenError {
                 "the axes of the two sides lean {} degrees to each other",
                 angle.to_degrees()
             ),
-            Self::WallsCross => write!(f, "the two sides cross or touch"),
+            Self::WallsCross => write!(
+                f,
+                "the two sides cross, or lie on each other as far as the ball reaches"
+            ),
             Self::EndNotSquare { .. } => write!(
                 f,
-                "a side ends, across the gap, on a face that is not flat and square to it"
+                "a side ends, across the gap, on a face whose surface does not close the gap"
             ),
             Self::SizeKind { .. } => {
                 write!(f, "a round between faces is built at one constant radius")
@@ -403,6 +462,7 @@ impl fmt::Display for BetweenError {
             Self::Net(_) => write!(f, "a round between tapered walls is not fitted"),
             Self::Edge(_) => write!(f, "an edge of a round is not laid onto its face"),
             Self::Filling(_) => write!(f, "the filling does not close"),
+            Self::Clearance(_) => write!(f, "how thick a side is where the two touch is not read"),
             Self::Definition => write!(f, "a round's definition is not made"),
             Self::NotPlaced => write!(f, "the union does not leave each round as one face"),
             Self::Exhausted(e) => write!(f, "{e}"),
@@ -417,6 +477,7 @@ impl std::error::Error for BetweenError {
             Self::Curve(e) => Some(e),
             Self::Make(e) => Some(e),
             Self::Union(e) => Some(&**e),
+            Self::Clearance(e) => Some(e),
             Self::Net(e) => Some(&**e),
             Self::Edge(e) => Some(&**e),
             Self::Filling(e) => Some(&**e),
@@ -443,6 +504,7 @@ impl scx_brep::Located for BetweenError {
             Self::Filling(e) => e.loci(),
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),
+            Self::Clearance(e) => e.loci(),
             Self::OtherDocument
             | Self::NoAsks
             | Self::NoFaces
@@ -469,5 +531,30 @@ impl scx_brep::Located for BetweenError {
             | Self::Exhausted(_)
             | Self::Stopped => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop stays a stop when a curve of the filling met it, and a spent budget keeps its kind.
+    #[test]
+    fn a_stop_inside_another_error_is_a_stop() {
+        let within = |e| MakeError::Defect(scx_make::Defect::Curve(e));
+        assert_eq!(
+            BetweenError::make(within(CurveError::Stopped)),
+            BetweenError::Stopped
+        );
+        assert_eq!(
+            BetweenError::make(MakeError::Stopped(Stopped)),
+            BetweenError::Stopped
+        );
+        assert_eq!(
+            BetweenError::curve(CurveError::Stopped),
+            BetweenError::Stopped
+        );
+        let spent = within(CurveError::Exhausted(Exhausted { limit: 7 }));
+        assert_eq!(BetweenError::make(spent).kind(), ErrorKind::Exhausted);
     }
 }

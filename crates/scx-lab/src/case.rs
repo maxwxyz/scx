@@ -425,6 +425,10 @@ pub enum Node {
         /// The point the piece kept is at.
         at: [f64; 3],
     },
+    /// Sheets stitched into one along the edges they share ([`crate::sheet::stitched`], PF7243).
+    Stitched(Vec<usize>),
+    /// A sheet made a solid of one thickness ([`crate::sheet::Thick`], PF7243).
+    Thickened(crate::sheet::Thick),
     /// A body hollowed to a wall ([`crate::hollow::Shell`], PF7686).
     Shell(crate::hollow::Shell),
     /// Faces of a body drafted ([`crate::hollow::Draft`], PF7687).
@@ -730,6 +734,8 @@ pub struct Expect {
     /// tolerances SolidCraft hides an edge by, with no crease above 1e-9 rad witnessed on them;
     /// every other one has to be proved a crease. An edge proved neither fails it.
     pub seams: Option<usize>,
+    /// How it stands to another shape ([`crate::apart`], PF9590).
+    pub apart: Option<crate::apart::Apart>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
     pub reduced: Option<String>,
@@ -811,6 +817,13 @@ pub struct Case {
 }
 
 impl Case {
+    /// The shapes its expectations name: each one's own and the other it is measured to.
+    pub fn expected(&self) -> impl Iterator<Item = usize> + '_ {
+        self.expects
+            .iter()
+            .flat_map(|e| std::iter::once(e.node).chain(e.apart.map(|a| a.to)))
+    }
+
     /// The checks the case holds a shape to in part only, each as `node: why`
     /// ([`Expect::reduced`]).
     #[must_use]
@@ -858,7 +871,8 @@ impl Case {
                 Some(Node::Blend { body, .. }) => todo.push(*body),
                 Some(Node::Turned(t)) => todo.push(t.body),
                 Some(Node::Moved(m)) => todo.push(m.body),
-                Some(Node::Bodies(all)) => todo.extend(all),
+                Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
+                Some(Node::Thickened(t)) => todo.push(t.body),
                 Some(Node::Shell(s)) => todo.push(s.body),
                 Some(Node::Draft(d)) => todo.push(d.body),
                 Some(Node::Pushed(p)) => todo.push(p.body),
@@ -936,7 +950,7 @@ impl Case {
     }
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
-    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's, a draft's or a push's body). `None` for a
+    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a stitch's all, a blend's, a shell's, a thicken's, a draft's or a push's body). `None` for a
     /// primitive, a placed copy or several bodies shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
@@ -951,6 +965,8 @@ impl Case {
             Node::Blend { body, .. } => vec![*body],
             Node::Shell(s) => vec![s.body],
             Node::Draft(d) => vec![d.body],
+            Node::Stitched(all) => all.clone(),
+            Node::Thickened(t) => vec![t.body],
             Node::Pushed(p) => vec![p.body],
             Node::Cylinder { .. }
             | Node::Sphere { .. }

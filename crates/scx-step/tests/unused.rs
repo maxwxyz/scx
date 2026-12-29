@@ -194,11 +194,10 @@ fn free_curves_beside_a_solid_are_read_where_a_part_has_them() {
 fn a_file_without_a_body_says_what_it_holds() {
     let set = "#30=POLYLINE('',(#15,#16));\n#31=GEOMETRIC_CURVE_SET('',(#30));
 #32=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#31),#14);";
-    let csg = "#30=SPHERE('',5.,#15);\n#31=SPHERE('',4.,#15);
-#32=BOOLEAN_RESULT('',.DIFFERENCE.,#30,#31);\n#33=CSG_SOLID('',#32);";
+    let tetrahedron = "#33=TETRAHEDRON('',(#15,#16,#17,#15));";
     for (items, records, group) in [
         ("#18", set, ("curves", 1, 31)),
-        ("#33", csg, ("constructed solids", 1, 33)),
+        ("#33", tetrahedron, ("constructed solids", 1, 33)),
     ] {
         let got = report(&part(items, records));
         assert!(got.warnings.contains(&ImportWarning::NoBodies));
@@ -1451,7 +1450,8 @@ fn a_qualifier_is_used_where_a_dimension_has_it() {
 
 /// A document no standard is read from is not used: one of no product, of a product that is no
 /// standard the read knows, applied to something else or to nothing, or of a context no product
-/// definition has. Nor is a second standard of one part, as the read takes the first.
+/// definition has. Nor are two standards that apply equally to one part, as the read takes none of
+/// them (#2344).
 #[test]
 fn a_document_no_standard_is_read_from_is_reported() {
     for (from, to) in [
@@ -1488,7 +1488,7 @@ fn a_document_no_standard_is_read_from_is_reported() {
 #41=PRODUCT('ASME Y14.5','','',(#3));
 #42=APPLIED_DOCUMENT_REFERENCE(#38,'',(#35));"
     );
-    assert_eq!(groups(&report(&part("#18", &two))), [("documents", 1, 38)]);
+    assert_eq!(groups(&report(&part("#18", &two))), [("documents", 2, 31)]);
 }
 
 /// The general property of an association, and the group it is in, are the attribute reader's.
