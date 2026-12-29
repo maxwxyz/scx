@@ -23,7 +23,7 @@ use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_make::loft::{Leave, loft_sheet};
 use scx_make::{
-    BlendSide, Bound, EdgeBlend, EndOrder, PatchSide, SeamGap, SheetBlendError,
+    BlendSide, Bound, EdgeBlend, EndOrder, PatchSide, SeamGap, SheetBlendError, SheetBlendRefusal,
     SheetBlendUnsupported, blend_edges, cylinder, face,
 };
 use scx_mass::{RelAccuracy, area};
@@ -267,7 +267,7 @@ fn both_tubes_moved(radii: [f64; 2], truth: f64) {
                 let e = blended([&a, &b], [ea, eb], EndOrder::G1)
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
                 let got = area_of(&e.made.body);
-                // the rims' cubics through 64 points stray from the circles by some 1e-6 mm
+                // the rims' cubics through 64 points stray from the circles by up to 6e-6 mm
                 assert!((got - truth).abs() < 1e-3, "{what}: {got} against {truth}");
                 let one = *first.get_or_insert(got);
                 assert!((got - one).abs() < 1e-7, "{what}: {got} against {one}");
@@ -395,6 +395,43 @@ fn a_leaning_tube_beside_gives_one_band_from_every_start() {
             for s in &e.seams {
                 assert!(s.angle_at_stations < 1e-6, "{what}: {s:?}");
             }
+        }
+    }
+}
+
+/// Round a square bend, where the rims stand at right angles and their areas do not say which way
+/// round they go together: from every start and either way one band, the same on both sides of the
+/// plane the bend lies in.
+#[test]
+fn a_square_bend_is_paired_though_the_rims_ways_round_do_not_say() {
+    let aside = Stand {
+        at: p(0.0, 0.0, 60.0),
+        axis: Vec3::X,
+        zero: Vec3::Y,
+    };
+    let low = tube(UPRIGHT, 10.0, [0.0, 20.0], 0.0, false);
+    let from = rim(&low, p(0.0, 0.0, 20.0), Vec3::Z);
+    let mut first = None;
+    for turn in TURNS {
+        for back in [false, true] {
+            let what = format!("turned {turn}, back {back}");
+            let side = tube(aside, 10.0, [40.0, 60.0], turn, back);
+            let to = rim(&side, p(40.0, 0.0, 60.0), Vec3::X);
+            let e = blended([&low, &side], [from, to], EndOrder::G1).unwrap();
+            holds_round(&e, &what);
+            for k in 0..97 {
+                let v = f64::from(k) / 97.0;
+                let [q0, q1] = [0.0, 1.0].map(|u| jet(&e, u, v, Approach::Above)[0]);
+                // across the bend's plane alike, and the inside of the bend to its inside
+                assert!((q0.y - q1.y).abs() < 1e-5, "{what}: {q0:?} to {q1:?}");
+                assert!(
+                    (q0.x - (60.0 - q1.z)).abs() < 1e-5,
+                    "{what}: {q0:?} to {q1:?}"
+                );
+            }
+            let got = area_of(&e.made.body);
+            let one = *first.get_or_insert(got);
+            assert!((got - one).abs() < 1e-5, "{what}: {got} against {one}");
         }
     }
 }
@@ -586,5 +623,87 @@ fn a_closed_rim_with_a_corner_at_its_end_is_refused_by_name() {
             SheetBlendError::Unsupported(SheetBlendUnsupported::ClosedCorner { section })
         );
         assert_eq!(e.name(), "sheet_blend_closed_corner");
+    }
+}
+
+/// Each end holds its own order, whichever of the two rims starts elsewhere.
+#[test]
+fn the_ends_may_hold_different_orders() {
+    let mut first = None;
+    for (turn, back) in [(0.0, false), (37.0, true)] {
+        let [(a, ea), (b, eb)] = issue([15.0, 22.0], 1, turn, back);
+        let doc = Document::default();
+        let side = |body, edge, order| BlendSide { body, edge, order };
+        let e = blend_edges(
+            side(&a, ea, EndOrder::G2),
+            side(&b, eb, EndOrder::G0),
+            STATIONS,
+            [0.5, 0.0],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        holds_round(&e, "mixed");
+        assert!(e.seams[0].angle_at_stations < 1e-6, "{:?}", e.seams);
+        assert!(e.seams[1].angle_at_stations > 0.1, "{:?}", e.seams);
+        let got = area_of(&e.made.body);
+        let one = *first.get_or_insert(got);
+        assert!((got - one).abs() < 1e-7, "{got} against {one}");
+    }
+}
+
+/// A rim read at a few stations: never a wrong band given as a right one. What is built says how
+/// far it is from the rims, and what cannot be is refused.
+#[test]
+fn few_stations_are_told_by_the_gap_or_refused() {
+    let [(a, ea), (b, eb)] = issue([15.0, 22.0], 1, 37.0, true);
+    let doc = Document::default();
+    let side = |body, edge| BlendSide {
+        body,
+        edge,
+        order: EndOrder::G1,
+    };
+    let mut gaps = Vec::new();
+    for n in [0, 1, 2, 3, 4, 5, 9, 17, 33] {
+        let cx = &mut PlainCx::new();
+        match blend_edges(side(&a, ea), side(&b, eb), n, [0.0; 2], &mut cx.cx(&doc)) {
+            Ok(e) => {
+                let SeamGap::Proved(gap) = e.seams[1].gap else {
+                    panic!("{n} stations: {:?}", e.seams);
+                };
+                // the band's rim is nowhere farther from the circle than the bound says
+                let strays = (0..500).map(|k| {
+                    let q = jet(&e, 1.0, f64::from(k) / 500.0, Approach::Above)[0];
+                    (fmath::hypot(q.x, q.y) - 22.0).abs()
+                });
+                let most = strays.fold(0.0, f64::max);
+                assert!(most <= gap.mm(), "{n} stations: {most} beyond {gap:?}");
+                gaps.push(gap.mm());
+            }
+            // three stations, the last the first again, are two points: a line there and back
+            Err(e) => {
+                assert!(n < 4, "{n} stations: {e}");
+                let count = SheetBlendRefusal::RingStations { count: n };
+                assert_eq!(e, SheetBlendError::Refused(count));
+            }
+        }
+    }
+    assert!(gaps.windows(2).all(|w| w[1] < w[0]), "{gaps:?}");
+}
+
+/// A rim blended to itself, and one beside an edge its body does not have: refused, as what they
+/// are.
+#[test]
+fn a_rim_with_itself_or_with_no_edge_is_refused() {
+    let [(a, ea), (b, _)] = issue([20.0, 20.0], 1, 0.0, false);
+    assert!(blended([&a, &a], [ea, ea], EndOrder::G1).is_err());
+    let none = (0..)
+        .map(EdgeId::from_raw)
+        .find(|&e| b.edge(e).is_none())
+        .unwrap();
+    for (bodies, rims) in [([&a, &b], [ea, none]), ([&b, &a], [none, ea])] {
+        assert_eq!(
+            blended(bodies, rims, EndOrder::G1).unwrap_err(),
+            SheetBlendError::Refused(SheetBlendRefusal::NotEdge(none))
+        );
     }
 }
