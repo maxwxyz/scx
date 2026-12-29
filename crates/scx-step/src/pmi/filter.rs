@@ -1,7 +1,7 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! The filters of a frame, in the order of the two lists in AP242 edition 4.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::Param;
 
@@ -16,23 +16,31 @@ pub enum Filtration {
     /// A new requirement without filtration.
     #[default]
     None,
-    /// [`on_bodies`](super::on_bodies) found a specification on this source frame. Its records
-    /// can go back unchanged through [`nets`](crate::nets). Without them the writer
-    /// reports a loss. The typed values are in [`FrameIds::filters`].
-    FromFile(u64),
+    /// [`on_bodies`](super::on_bodies) found specifications on this source frame. Its records
+    /// can go back unchanged through [`nets`](crate::nets). The writer reports a loss
+    /// if any specification in [`FrameIds::filters`] is missing.
+    FromFile {
+        /// The tolerance frame in the source file.
+        entity: u64,
+        /// The distinct `GPS_FILTRATION_SPECIFICATION` ids in [`FrameIds::filters`].
+        specifications: BTreeSet<u64>,
+    },
     /// The complete ordered list for this frame. An empty list explicitly removes
     /// filtration and reports the loss. An unread or truncated list cannot be written
     /// in part.
     Filters(Vec<GpsFilter>),
 }
 
-/// Keep just the source identity on the bound frame. The two lists have already
-/// dropped the same records. The caller may have supplied typed values before binding.
+/// Keep just the source identities on the bound frame. Several filters can share
+/// a specification. The caller may have supplied typed values before binding.
 pub(super) fn mark_sources(frames: &mut [Tolerance<On>], ids: &[FrameIds]) {
     let mut open: Vec<_> = frames.iter_mut().zip(ids).collect();
     while let Some((frame, source)) = open.pop() {
         if !source.filters.is_empty() && frame.filtration == Filtration::None {
-            frame.filtration = Filtration::FromFile(source.entity);
+            frame.filtration = Filtration::FromFile {
+                entity: source.entity,
+                specifications: source.filters.iter().map(|f| f.specification).collect(),
+            };
         }
         open.extend(frame.lower.iter_mut().zip(&source.lower));
     }

@@ -1109,9 +1109,11 @@ A filter or a measure that many name is read once for the file.
 
 **Writing the filters of a frame (issue 937).** Set `Tolerance::filtration` on each frame.
 For a new requirement the default is `Filtration::None`. After `on_bodies`, a frame with
-a specification has `Filtration::FromFile` with its original entity number. An unchanged
-specification can travel in a net mapped to that frame. Without those records the writer
-reports which tolerance lost its filter.
+filters has `Filtration::FromFile` with its entity number and the distinct specification
+ids in `FrameIds::filters`. Several filters in one specification count only once.
+An unchanged specification can travel in a net mapped to that frame. If even one is
+missing, for instance after `KeptNets::only`, the writer reports the loss on that frame.
+The other nets still write unless strict export refuses the file.
 
 For an edit, take the corresponding `FrameIds::filters`, change the ordered parameters and
 supply the whole list as `Filtration::Filters`. For example, replace the length at the

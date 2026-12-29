@@ -508,7 +508,7 @@ pub(super) fn share<'a>(
     (structure, files)
 }
 
-type Frame = (usize, Record, PmiEntity);
+pub(super) type Frame = (usize, Record, PmiEntity);
 
 /// The first and the last edition that has something.
 type Editions = (Ap242Edition, Ap242Edition);
@@ -675,17 +675,17 @@ impl<'a> Held<'a> {
         self
     }
 
-    /// Frames whose original specification survived both the anchor and edition checks.
-    pub fn filters(&self) -> BTreeSet<Frame> {
-        let mut frames = BTreeSet::new();
+    /// The original specifications that survived both the anchor and edition checks.
+    pub fn filters(&self) -> BTreeSet<(Frame, u64)> {
+        let mut preserved = BTreeSet::new();
         for set in &self.sets {
-            for (_, e) in &set.records {
+            for &(id, e) in &set.records {
                 if let Some((frame, _)) = set.kept.filter_frame(e, &self.here) {
-                    frames.insert(frame);
+                    preserved.insert((frame, id));
                 }
             }
         }
-        frames
+        preserved
     }
 
     /// Adds to `named` the edges and vertices of body `body` of part `part` that are anchors, so
@@ -975,7 +975,8 @@ fn look(
         if let Some((frame, source)) = record.and_then(|e| kept.filter_frame(e, here))
             && let Some(filtration) = filters.get(&frame)
         {
-            let original = matches!(filtration, Filtration::FromFile(id) if *id == source);
+            let original =
+                matches!(filtration, Filtration::FromFile { entity, .. } if *entity == source);
             if original || matches!(filtration, Filtration::None) {
                 offered.insert(frame);
             }

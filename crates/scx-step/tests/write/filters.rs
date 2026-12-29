@@ -347,6 +347,77 @@ fn gps_filters_missing_after_import_are_listed_by_tolerance() {
 }
 
 #[test]
+fn keeping_only_one_specification_loses_a_filter_on_that_frame() {
+    let b = block([0.0; 3], SIZE);
+    let mut part = three(&b);
+    part.pmi.tolerances.truncate(1);
+    let top = &mut part.pmi.tolerances[0];
+    let mut lower = top.clone();
+    lower.name = "lower".into();
+    // Two filters in the first specification, one in the second.
+    let mut last = gaussian(2.5);
+    last.specification = 1;
+    top.filtration = Filtration::Filters(vec![gaussian(0.8), gaussian(1.0), last]);
+    lower.filtration = top.filtration.clone();
+    top.lower.push(lower);
+    let was = Was::new(parse(&text(&part, &options())).unwrap().exchange);
+    let next = was.part();
+    let read = read_pmi(&was.ex);
+    let frame = &read.parts[0].ids.tolerances[0];
+    let both = [0.8, 1.0, 2.5];
+    for (owner, source) in [
+        (PmiEntity::Own, frame),
+        (PmiEntity::Lower(0), &frame.lower[0]),
+    ] {
+        let [a, b, c] = source.filters.as_slice() else {
+            panic!("{source:?}");
+        };
+        assert_eq!(a.specification, b.specification);
+        assert_ne!(a.specification, c.specification);
+        for (first, second, want) in [
+            (true, true, &both[..]),
+            (true, false, &both[..2]),
+            (false, true, &both[2..]),
+            (false, false, &both[..0]),
+        ] {
+            let opts = keeping(was.kept().only(|net| match net.root() {
+                id if id == a.specification => first,
+                id if id == c.specification => second,
+                _ => true,
+            }));
+            let ex = if first && second {
+                let strict = opts.clone().refusing_unwritable();
+                let parts = std::slice::from_ref(&next);
+                assert!(
+                    run(|cx| plan(parts, 0, &strict, cx))
+                        .unwrap()
+                        .omitted
+                        .is_empty()
+                );
+                parse(&text(&next, &opts)).unwrap().exchange
+            } else {
+                let record = Record::Tolerance(0);
+                let cause = PmiCause::Filter {
+                    frame: owner,
+                    reason: FilterLoss::Missing,
+                };
+                loss(&next, &opts, &[(0, Omitted::Filter { record, cause })])
+            };
+            let read = read_pmi(&ex);
+            let top = &read.parts[0].ids.tolerances[0];
+            for (at, frame) in [(PmiEntity::Own, top), (PmiEntity::Lower(0), &top.lower[0])] {
+                let expected = if at == owner { want } else { &both[..] };
+                let values = frame.filters.iter().map(|f| match f.parameters.as_slice() {
+                    [FilterParameter::Length(l)] => l.mm(),
+                    _ => panic!("{f:?}"),
+                });
+                assert_eq!(values.collect::<Vec<_>>(), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn gps_filters_on_a_lower_frame_have_their_own_owner_and_loss() {
     let b = block([0.0; 3], SIZE);
     let mut part = three(&b);

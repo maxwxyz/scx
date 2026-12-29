@@ -8,6 +8,7 @@ use scx_p21::exchange::Param;
 use scx_p21::protocol::Ap242Edition;
 
 use super::super::edition::{Element, Needs, Taken};
+use super::super::nets::Frame;
 use super::super::{FilterLoss, r, refs};
 use super::{Held, Out, PmiCause, R, Records};
 use crate::nets::PmiEntity;
@@ -81,8 +82,8 @@ impl Held<'_> {
     pub(crate) fn check_filters(
         &mut self,
         part: usize,
-        preserved: &BTreeSet<(usize, Record, PmiEntity)>,
-        offered: &BTreeSet<(usize, Record, PmiEntity)>,
+        preserved: &BTreeSet<(Frame, u64)>,
+        offered: &BTreeSet<Frame>,
         taken: &Taken,
     ) {
         self.records.filters = taken.holds(FIRST);
@@ -90,11 +91,18 @@ impl Held<'_> {
             let key = (part, record, frame);
             let reason = match filtration {
                 Filtration::None if !offered.contains(&key) => continue,
-                Filtration::FromFile(_) if preserved.contains(&key) => continue,
-                Filtration::FromFile(_) if !self.records.filters && offered.contains(&key) => {
+                Filtration::FromFile { specifications, .. }
+                    if !specifications.is_empty()
+                        && specifications
+                            .iter()
+                            .all(|&id| preserved.contains(&(key, id))) =>
+                {
+                    continue;
+                }
+                Filtration::FromFile { .. } if !self.records.filters && offered.contains(&key) => {
                     FilterLoss::Edition
                 }
-                Filtration::None | Filtration::FromFile(_) => FilterLoss::Missing,
+                Filtration::None | Filtration::FromFile { .. } => FilterLoss::Missing,
                 Filtration::Filters(filters) => match check(filters) {
                     Err(reason) => reason,
                     Ok(()) if self.records.filters => continue,

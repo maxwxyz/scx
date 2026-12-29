@@ -1738,7 +1738,12 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             Unsaid::ToleranceModifier,
         ),
         (
-            with(&|t| t.filtration = Filtration::FromFile(46)),
+            with(&|t| {
+                t.filtration = Filtration::FromFile {
+                    entity: 46,
+                    specifications: [61].into(),
+                };
+            }),
             Unsaid::Filtration,
         ),
         (
