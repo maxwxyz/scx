@@ -20,7 +20,7 @@
 //! Nothing but what the blend took in front of the walls leaves the part, so what stands behind
 //! a wall or on the floor is the part's, untouched. **Proved** at the end ([`Taken::holds`]): every
 //! face the cut made is the blend's or lies on a wall carried on, and every new edge is the
-//! blend's or is between two such walls. A blend that ran on under a wall not carried on, or a
+//! blend's or is such a wall's and not on the floor. A blend that ran on under a wall not carried on, or a
 //! wall carried on past the end of its foot, leaves a face of the floor's or a step in the floor;
 //! it is not built here and the refusal stands.
 //!
@@ -87,15 +87,41 @@ pub(crate) fn blend_beside_net_walls(
     let Some(each) = picks(asks) else {
         return Ok(None);
     };
-    let Some(floor) = floor(body, &each, cx)? else {
+    let floors = floors(body, &each, cx)?;
+    if floors.is_empty() {
         return Ok(None);
-    };
+    }
     for p in &each {
         if bends_in(body, p.edge, p.reach, cx)? != Some(false) {
             return Ok(None);
         }
     }
-    let Some(taken) = taken(body, asks, opts, &each, &floor, cx)? else {
+    for floor in &floors {
+        let made = blend_on(floor, body, asks, opts, &each, cx)?;
+        if made.is_some() {
+            return Ok(made);
+        }
+        // (what a floor that gave nothing noted goes with it)
+        cx.scratch.take_owed(mark);
+    }
+    Ok(None)
+}
+
+/// [`blend_beside_net_walls`] on one of its floors.
+///
+/// # Errors
+///
+/// As there.
+fn blend_on(
+    floor: &Floor,
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    each: &[Pick],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
+    let Some(taken) = taken(body, asks, opts, each, floor, cx)? else {
         return Ok(None);
     };
     let Some(part) = on_surfaces(body, &taken.walls, cx) else {
@@ -115,7 +141,7 @@ pub(crate) fn blend_beside_net_walls(
     if left == 0
         || left > crate::crease::solids(body)
         || !each.iter().all(|p| made.iter().any(|m| m.edge == p.edge))
-        || !taken.holds(&cut.body, &cut.changes, &made)
+        || !taken.holds(&cut.body, &cut.changes, &made, floor.face)
     {
         return Ok(None);
     }
@@ -147,16 +173,17 @@ fn bends_in(
     concave
 }
 
-/// The NURBS face beside an edge of `each` with a wall's foot nearest that edge: the first in the
-/// order of the faces of equally near ones, whatever the order of the picks. Only a foot whose box
-/// is within the blend's own box of the edge's counts: twice its size, which holds a contact line
-/// at an edge of 53 degrees or more, as [`crate::round_into_wall::REACH`] says.
+/// The NURBS faces beside the edges of `each` with a wall's foot near those edges, the nearest
+/// first (equally near ones in the order of the faces, whatever the order of the picks): the side
+/// of a hole or a pocket is one too, its own floor or its next side the wall, and gives nothing.
+/// Only a foot whose box is within the blend's own box of the edge's counts: twice its size, which
+/// holds a contact line at an edge of 53 degrees or more, as [`crate::round_into_wall::REACH`] says.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn floor(body: &Brep, each: &[Pick], cx: &mut Cx<'_>) -> Result<Option<Floor>, InsertError> {
-    let mut found: Option<(f64, Floor)> = None;
+fn floors(body: &Brep, each: &[Pick], cx: &mut Cx<'_>) -> Result<Vec<Floor>, InsertError> {
+    let mut found: Vec<(f64, Floor)> = Vec::new();
     let size = each.iter().map(|p| p.reach).fold(0.0, f64::max);
     let mut sides: Vec<FaceId> = each.iter().flat_map(|p| faces_of(body, p.edge)).collect();
     sides.sort_unstable();
@@ -200,11 +227,12 @@ fn floor(body: &Brep, each: &[Pick], cx: &mut Cx<'_>) -> Result<Option<Floor>, I
             walls.push((g, wall));
             near = near.min(gap);
         }
-        if !walls.is_empty() && found.as_ref().is_none_or(|(at, _)| near < *at) {
-            found = Some((near, Floor { face, under, walls }));
+        if !walls.is_empty() {
+            found.push((near, Floor { face, under, walls }));
         }
     }
-    Ok(found.map(|(_, floor)| floor))
+    found.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    Ok(found.into_iter().map(|(_, floor)| floor).collect())
 }
 
 /// What the blend takes from the part under `floor`, in front of its walls (the module docs, 1 to
@@ -321,8 +349,10 @@ fn taken(
 impl Taken {
     /// Whether `out`, the part less this by the edit `changes`, is the blend cut off by the walls
     /// and nothing else: every face that came of this is one of `made` or on a wall carried on, and
-    /// every edge the cut made has one of `made` beside it or two such walls.
-    fn holds(&self, out: &Brep, changes: &Changes, made: &[MadeFace]) -> bool {
+    /// every edge the cut made has one of `made` beside it or such a wall and no part of `floor`.
+    /// (A wall that leans away from the edge comes back under it, and ends below on the edge's
+    /// other face.)
+    fn holds(&self, out: &Brep, changes: &Changes, made: &[MadeFace], floor: FaceId) -> bool {
         let tool = Operand::from_raw(1);
         let cut = |o: &Origin| {
             let on = |c: &FaceId| *o == Origin::Operand(tool, Entity::Face(*c));
@@ -333,6 +363,7 @@ impl Taken {
         for (w, _) in &self.walls {
             walls.extend(changes.faces.kept(*w));
         }
+        let floor = changes.faces.kept(floor);
         for (f, from) in &changes.faces.created {
             if from.iter().any(cut) {
                 walls.push(*f);
@@ -347,7 +378,9 @@ impl Taken {
                 return true;
             }
             let beside = faces_of(out, *e);
-            beside.iter().any(|f| is_made(*f)) || beside.iter().all(|f| walls.contains(f))
+            beside.iter().any(|f| is_made(*f))
+                || beside.iter().any(|f| walls.contains(f))
+                    && !beside.iter().any(|f| floor.contains(f))
         })
     }
 }
