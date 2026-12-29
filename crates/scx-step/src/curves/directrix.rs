@@ -35,6 +35,8 @@ use crate::skeleton::{fail, get, wrong};
 use crate::units::Resolved;
 use at::At;
 
+pub(crate) mod cubic;
+
 /// A piece of a curve, between two corners of it where that is made of lines.
 pub(crate) struct Stretch {
     /// The curve it is a piece of, one that is made of no other (entity id).
@@ -63,6 +65,11 @@ impl Stretch {
     /// alone that is asked.
     fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
+        if self.even
+            && let Some(path) = cubic::Cubic::of(&self.piece)
+        {
+            return path.reach(part, radius);
+        }
         let of = r.length() * part;
         if let Some(pace) = pace(&self.piece, radius).filter(|_| self.even) {
             return Some(of * pace);
@@ -629,6 +636,14 @@ fn cut(
             s.piece.range = range;
         }
         out.push(s);
+    }
+    // A fitted cubic needs a distance even for cuts inside the curve.
+    if let [s] = out.as_slice()
+        && cubic::Cubic::of(&s.piece).is_some()
+    {
+        let cuts = is_ends.into_iter().zip(moved).zip(doubt);
+        let by = cuts.map(|((end, snap), inside)| if end { snap } else { inside });
+        return Ok((out, by.fold(0.0, f64::max)));
     }
     if out.is_empty() {
         return fault(id, DirectrixFault::Outside);
