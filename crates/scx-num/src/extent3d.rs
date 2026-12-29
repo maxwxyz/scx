@@ -224,8 +224,8 @@ impl FromIterator<Point3> for Hull3d {
 }
 
 /// A large coordinate along another axis must not widen this face's tolerance.
-fn in_slab(min: f64, max: f64, q: f64) -> bool {
-    let tol = EFF_ZERO * (1.0 + q.abs());
+fn in_slab(min: f64, max: f64, q: f64, roundoff: f64) -> bool {
+    let tol = EFF_ZERO * (1.0 + q.abs()) + roundoff;
     q.is_finite() && q >= min - tol && q <= max + tol
 }
 
@@ -233,7 +233,7 @@ fn in_slab(min: f64, max: f64, q: f64) -> bool {
 /// nonzero component can cross a face within the span of the other two slabs.
 fn slab(min: f64, max: f64, p: f64, v: f64) -> Option<(f64, f64)> {
     if v == 0.0 {
-        return in_slab(min, max, p).then_some((f64::NEG_INFINITY, f64::INFINITY));
+        return in_slab(min, max, p, 0.0).then_some((f64::NEG_INFINITY, f64::INFINITY));
     }
     let crossing = |end: f64| {
         let gap = end - p;
@@ -910,7 +910,8 @@ impl Extent3d {
     /// Clips the line `point + t * dir` against the box (`IntersectLine`).
     /// The returned parameters count in units of the original `dir`.
     /// Parallel faces and grazing points use the same tolerance on each axis,
-    /// `EFF_ZERO * (1 + |coordinate|)`. Translating along a face cannot widen it.
+    /// `EFF_ZERO * (1 + |coordinate|)`, plus rounding in reconstructing that
+    /// coordinate. Translating along a face cannot widen it.
     ///
     /// Fails when `dir` is shorter than `EFF_ZERO`, when `point` or `dir` is not
     /// finite, or when a hit parameter overflows in the caller's units.
@@ -961,19 +962,25 @@ impl Extent3d {
         // checked too when the midpoint is outside.
         let middle = d_min.midpoint(d_max);
         let inside = |t: f64| {
-            let at = |p: f64, v: f64| {
+            let inside_axis = |min: f64, max: f64, p: f64, v: f64| {
                 let step = t * v;
-                if step.is_finite() {
+                let q = if step.is_finite() {
                     p + step
                 } else {
                     // Opposite signs can bring an overflowing product back into range.
                     crate::eft::fma(t, v, p)
-                }
+                };
+                // The gap, division, midpoint, product and sum can each round.
+                // Cancellation can leave q near zero even for a long step.
+                // Bound the step by |p| + |q|, scaling before adding to avoid overflow.
+                let g = crate::certified::gamma(5);
+                let roundoff = g * p.abs() + g * q.abs();
+                in_slab(min, max, q, roundoff)
             };
             t.is_finite()
-                && in_slab(self.min.x, self.max.x, at(point.x, dir.x))
-                && in_slab(self.min.y, self.max.y, at(point.y, dir.y))
-                && in_slab(self.min.z, self.max.z, at(point.z, dir.z))
+                && inside_axis(self.min.x, self.max.x, point.x, dir.x)
+                && inside_axis(self.min.y, self.max.y, point.y, dir.y)
+                && inside_axis(self.min.z, self.max.z, point.z, dir.z)
         };
         if inside(middle) {
             // Measure the graze in the box's units along the dominant axis.
@@ -1327,6 +1334,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_point_hit_survives_rounding_only_on_the_axis_that_cancelled() {
+        let b = Extent3d::from_point(p(1.0, 0.0, 0.0)).unwrap();
+        let start = p(0.0, -10_000.0, 0.0);
+        // At speed 117 the rounded parameter and product leave y about 1.82e-12.
+        for speed in [1.0, 117.0, -117.0, 234.0] {
+            let dir = v(speed, speed * 10_000.0, 0.0);
+            assert_eq!(
+                b.intersect_line(start, dir).unwrap(),
+                LineHit::Touch { t: 1.0 / speed }
+            );
+        }
+        // The small z miss must not inherit the rounding of the long y step.
+        assert_eq!(
+            b.intersect_line(start, v(117.0, 1_170_000.0, 4e-10))
+                .unwrap(),
+            LineHit::Miss
+        );
+        assert_eq!(
+            b.intersect_line(p(0.0, -10_000.0 + 1e-7, 0.0), v(117.0, 1_170_000.0, 0.0))
+                .unwrap(),
+            LineHit::Miss
+        );
     }
 
     #[test]
