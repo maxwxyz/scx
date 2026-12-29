@@ -50,6 +50,11 @@
 //! radii. Two complete coaxial cylindrical walls about a flat annulus give a torus of
 //! constant section.
 //!
+//! **Split middle.** In a single ask with one face per wall the middle may be split
+//! into patches of one plane. Only the named patches are joined. They must make one
+//! face, and all of it must go. The history starts at the original patches and each
+//! round names the patch at its original wall edge.
+//!
 //! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
 //! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
@@ -58,7 +63,7 @@
 //! whatever its neighbour has below it.
 //!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
-//! ([`FullError::NotFlat`]) and several faces outside that case
+//! ([`FullError::NotFlat`]) and several faces outside those cases
 //! ([`FullError::SeveralFaces`]) are unsupported.
 
 use std::borrow::Cow;
@@ -86,6 +91,7 @@ use crate::{
 };
 
 mod error;
+mod middle;
 mod split;
 
 pub use error::FullError;
@@ -127,7 +133,7 @@ const SMOOTH: f64 = 0.008_726_535_498_373_935;
 pub struct FullAsk {
     /// The faces of side A and of side B: the walls the round runs on into.
     pub sides: [Vec<FaceId>; 2],
-    /// The face between them. All of it goes.
+    /// The face between them, or the patches of a split middle. All of them go.
     pub middle: Vec<FaceId>,
 }
 
@@ -218,7 +224,7 @@ impl MadeFull {
 ///   middle does not lie between, a step, a middle too narrow to round, a wall too short for
 ///   the ball;
 /// - unsupported: wedges and rings outside the cases above, other curved faces, several
-///   faces outside the split-wall case above;
+///   faces outside the split cases above;
 /// - a failed trace of a split wall ([`FullError::Trace`]);
 /// - what [`blend`] answers for the two edge rounds ([`FullError::Blend`]);
 /// - a spent budget, a stop, or a defect.
@@ -233,6 +239,9 @@ pub fn blend_full(
     cx.own_budget(
         |budget, cx| match (asks, named(body, asks, budget, cx.stop)) {
             (_, Ok(faces)) => rounded(body, &faces, budget, cx),
+            ([ask], Err(e @ FullError::SeveralFaces { .. })) if ask.middle.len() > 1 => {
+                middle::round(body, ask, e, budget, cx)
+            }
             ([ask], Err(e @ FullError::SeveralFaces { .. })) => {
                 let round = split::read(body, ask, e, budget, cx.stop)?;
                 build(body, vec![round], budget, cx)
@@ -351,7 +360,7 @@ fn rounded(
     let mut rounds = Vec::with_capacity(named.len());
     for faces in named {
         cx.stop.check()?;
-        rounds.push(Full::read(body, *faces, budget, cx.stop)?);
+        rounds.push(Full::read(body, *faces, None, budget, cx.stop)?);
     }
     shared_walls(body, &rounds, budget, cx.stop)?;
     build(body, rounds, budget, cx)
@@ -360,7 +369,18 @@ fn rounded(
 /// Build the edge rounds once, after all wall checks.
 fn build(
     body: &Brep,
+    rounds: Vec<Full>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<BlendedFull, FullError> {
+    build_on(body, rounds, None, budget, cx)
+}
+
+/// When the middle was joined, keep the input faces for the records and refusals.
+fn build_on(
+    body: &Brep,
     mut rounds: Vec<Full>,
+    panels: Option<&middle::Panels<'_>>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
@@ -383,10 +403,14 @@ fn build(
     let blended = cx
         .metered(budget, |cx| blend_with(body, &edges, &past, cx))
         .map_err(FullError::blend)?;
-    if let Some(left) = rounds.iter().find(|r| stays(&blended, r.faces.middle)) {
-        return Err(FullError::MiddleStays {
-            face: left.faces.middle,
-        });
+    for round in &rounds {
+        if let Some(left) = remainder(&blended, round.faces.middle) {
+            let face = match panels {
+                Some(parts) => parts.owner(&blended.done.body, left, budget, cx.stop)?,
+                None => round.faces.middle,
+            };
+            return Err(FullError::MiddleStays { face });
+        }
     }
     let Blended { mut done, made, .. } = blended;
     done.report.work += read;
@@ -406,11 +430,15 @@ fn build(
             .edge(m.edge)
             .and_then(|e| across(&e, round.faces.middle))
             .ok_or(FullError::NotPlaced)?;
+        let middle = match panels {
+            Some(parts) => parts.at(wall, m.edge)?,
+            None => round.faces.middle,
+        };
         by_side.push((
             side,
             MadeFull {
                 face: m.face,
-                between: [wall, round.faces.middle],
+                between: [wall, middle],
                 ask,
                 blend: m.blend,
             },
@@ -425,16 +453,16 @@ fn build(
     })
 }
 
-/// Whether a part of the flat face `middle` of the body asked is left in the blended one: a flat
+/// A part of the flat face `middle` of the body asked left in the blended one: a flat
 /// face that comes from it and is none the blend made.
-fn stays(blended: &Blended, middle: FaceId) -> bool {
+fn remainder(blended: &Blended, middle: FaceId) -> Option<FaceId> {
     let flat = |f: FaceId| {
         let left = blended.done.body.face(f);
         left.is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
     let made = |f: FaceId| blended.made.iter().any(|m| m.face == f);
     let kept = blended.done.changes.faces.kept(middle);
-    kept.into_iter().any(|f| !made(f) && flat(f))
+    kept.into_iter().find(|&f| !made(f) && flat(f))
 }
 
 /// A round between three faces as it is asked of [`blend`]: the edges the middle face has with
@@ -460,6 +488,7 @@ impl Full {
     fn read(
         body: &Brep,
         faces: Named,
+        panels: Option<&middle::Panels<'_>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, FullError> {
@@ -527,6 +556,11 @@ impl Full {
         let place = |p: Point3| (p - a.at).dot(across);
         let [near, far] = extent(body, middle, place);
         if near < -zone || far > width + zone || width <= zone {
+            if let Some(parts) = panels
+                && let Some(face) = parts.outside(place, width)
+            {
+                return Err(FullError::MiddleStays { face });
+            }
             return Err(FullError::NotBetween { face: middle });
         }
         if let Some(face) = beside(body, middle, [&a, &b], (along, across), zone) {
