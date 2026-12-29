@@ -309,7 +309,7 @@ impl Net {
     /// The lowest edition of AP242 that has the entity type of every one of its records; `None`
     /// where none has all: a type of another schema or of the sender's own, or one that was taken
     /// out before another came. Whether each attribute allows its value in that edition is not
-    /// looked at.
+    /// looked at, but for the type of a `GPS_FILTER`, whose words are of edition 4.
     #[must_use]
     pub fn edition(&self) -> Option<Ap242Edition> {
         self.edition
@@ -436,6 +436,10 @@ pub enum PmiEntity {
 
 /// The records of `ex` that [`read`](crate::read()) with `opts` does not use, as nets.
 ///
+/// This includes placement styles, even those resolved by [`crate::Import::presentation`].
+/// A caller can keep a mesh override this way. When supplying a body or face override to
+/// the writer directly, omit the corresponding net to avoid writing it twice.
+///
 /// The anchors are those of an [`import`](crate::import()) with default settings. One with others
 /// can lack some, as a curve that a smaller budget did not make: who pairs the nets with such an
 /// import looks whether each item is there, and keeps the file or says so where it is not. A write
@@ -443,7 +447,7 @@ pub enum PmiEntity {
 ///
 /// The work grows with the file and with `limits`, whatever the records refer to.
 pub fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, StepError> {
-    let whole = read_with(ex, opts, None)?;
+    let whole = read_with(ex, opts, None, BTreeSet::new())?;
     let mut kinds = Kinds::new(ex, &whole.taken);
     let used = kinds.used();
     let unused = kinds.unused(&used);

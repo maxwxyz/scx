@@ -36,6 +36,7 @@ use super::{
     meet_at_end, meet_within,
     revolve::Writer,
 };
+use crate::one_to_one::Halted;
 use crate::sweep_along::SMOOTH_ANGLE;
 use crate::{Cylinder, Plane, Surface};
 
@@ -492,7 +493,10 @@ fn a_knot_beside_a_narrow_end_steps_into_the_run_and_stays_in_it() {
     let step = 1e-5;
     let of = |over: [f64; 2], narrows: [bool; 2]| {
         let line = Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-        let mut b = square(1.0, Section::Circle, Curve::Line(line)).narrowing_to(narrows);
+        let mut b = square(1.0, Section::Chord, Curve::Line(line));
+        // of all sizes only a chamfer's two distances narrow
+        b.size = Size::Chords([mm(1.0); 2]);
+        b = b.narrowing_to(narrows);
         b.opens.over = over;
         b
     };
@@ -1202,6 +1206,169 @@ fn bent_wall() -> NurbsSurface<3> {
     NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
 }
 
+/// A ball of `r` on [`bent_wall`] and against the upright plane square to `n`, its centre at
+/// `(1/2, r, r)`, over the wall's knot line, at 0 of its spine along `way`.
+fn over_the_bend(wall: NurbsSurface<3>, r: f64, n: Vec3, way: Vec3) -> Blend {
+    let line = Line::new(Point3::new(0.5, r, r), way).unwrap();
+    over_the_bend_along(Curve::Line(line), wall, r, n, way)
+}
+
+/// [`over_the_bend`] along a `spine` that runs as its line does.
+fn over_the_bend_along(spine: Curve, wall: NurbsSurface<3>, r: f64, n: Vec3, way: Vec3) -> Blend {
+    let c = Point3::new(0.5, r, r);
+    let foot = Line2::new(
+        Point2::new(0.5, (1.0 + r) / 3.0),
+        Vec2::new(way.x, way.y / 3.0),
+    );
+    let plane = Plane::new(Frame::new(c - n * r, n, way).unwrap());
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                Curve2::Line(foot.unwrap()),
+            ),
+            Support::new(Arc::new(Surface::Plane(plane)), Side::Front, edge_rail()),
+        ],
+        spine,
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+const TURN: f64 = 1.0 - 0.998 * (1.0 - scx_curve::COSINE_TOL);
+
+/// Row PF9437: a rail that turns where its foot crosses a line of its wall is found wherever the
+/// line lies against the places the run is read at: on one, a rounding off it, or well clear.
+/// Square to the line it does not turn.
+#[test]
+fn a_rails_corner_is_found_on_a_place_read_and_beside_it() {
+    let (n, way) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.8, -0.6, 0.0));
+    let square = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    for r in [0.1, 0.3, 0.6] {
+        let turned = over_the_bend(bent_wall(), r, n, way);
+        let level = over_the_bend(bent_wall(), r, square.0, square.1);
+        for s in [0.0, 1e-10, 1e-6, 1e-4] {
+            let corners = |b: &Blend| {
+                let over = [-0.25 + s, 0.25 + s];
+                b.rail_corners(over, TURN, 5e-6, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+            };
+            let at = corners(&turned);
+            assert_eq!(at.len(), 1, "r {r} s {s}: {at:?}");
+            assert!(at[0].abs() < 1e-14, "r {r} s {s}: {at:?}");
+            assert_eq!(corners(&level), [], "r {r} s {s}");
+        }
+    }
+}
+
+/// Row PF9437: many lines passed between two of the places read are listed once, so the work grows
+/// with their number, and it ends at the budget and at the caller's stop.
+#[test]
+fn a_cluster_of_lines_is_read_in_proportion_to_its_number() {
+    // `m` knots within 1e-3 about the middle, less than an eighth of a part of the run
+    let wall = |m: usize| {
+        let mut knots = vec![0.0; 3];
+        knots.extend((0..m).map(|i| 0.5 + 1e-3 * ((i as f64 + 0.5) / m as f64 - 0.5)));
+        knots.extend([1.0; 3]);
+        let greville = |i: usize| 0.5 * (knots[i + 1] + knots[i + 2]);
+        let points = (0..m + 3)
+            .flat_map(|i| {
+                let x = greville(i);
+                [-1.0, 2.0].map(|y| [x, y, -0.2 * (x - 0.5) * (x - 0.5)])
+            })
+            .collect();
+        let ku = KnotVector::new(2, knots.clone()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(ku, kv, Net::new(m + 3, 2, points).unwrap(), None).unwrap()
+    };
+    let (n, way) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.8, -0.6, 0.0));
+    let read = |m: usize, limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let found = over_the_bend(wall(m), 0.3, n, way).rail_corners(
+            // the cluster in the middle of a part
+            [-0.246_093_75, 0.253_906_25],
+            TURN,
+            5e-6,
+            &mut budget,
+            stop,
+        );
+        (found, budget.used())
+    };
+    let work = |m: usize| {
+        let (found, used) = read(m, u64::MAX, &Stop::new());
+        assert!(found.is_ok(), "{m}: {found:?}");
+        used
+    };
+    let (few, many) = (work(100), work(800));
+    assert!(few > 100 && many < 9 * few, "{few} {many}");
+    let (found, used) = read(800, many / 2, &Stop::new());
+    assert!(matches!(found, Err(Halted::Exhausted(_))), "{found:?}");
+    assert!(used <= many / 2 + 100, "{used}");
+    let stop = Stop::new();
+    stop.set();
+    let (found, used) = read(800, u64::MAX, &stop);
+    assert_eq!(found, Err(Halted::Stopped));
+    assert!(used < 100, "{used}");
+}
+
+/// Row PF9437: a spine of many knots on a short polygon, whose unit and end speed are each a walk of
+/// all its legs. The legs are read once however many knots are compared, the budget and the caller's
+/// stop end the walk as it goes, and what is read stays in proportion to what is charged.
+#[test]
+fn a_dense_spine_is_walked_once_and_stopped_on_the_way() {
+    use super::super::walk::seen;
+
+    let dense = |n: usize| {
+        let t = |i: usize| 0.008 * i as f64 / n as f64;
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(t));
+        knots.push(t(n));
+        let points = (0..=n).map(|i| [0.5 + t(i), 0.1, 0.1]).collect();
+        let spine = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let (n, way) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        over_the_bend_along(Curve::Nurbs(Arc::new(spine)), bent_wall(), 0.1, n, way)
+    };
+    let read = |b: &Blend, limit: u64, stop: Option<(usize, Arc<Stop>)>| {
+        let mut budget = Budget::new(limit);
+        let flag = stop.as_ref().map_or_else(Arc::default, |s| s.1.clone());
+        let (found, seen) = seen::within(stop, || {
+            b.rail_corners([0.0, 0.008], TURN, 5e-6, &mut budget, &flag)
+        });
+        (found, budget.used(), seen)
+    };
+    for n in [256, 1024, 4096] {
+        let b = dense(n);
+        // every knot is a corner tried: the legs are read once and the inner knots once
+        if n <= 1024 {
+            let (found, used, seen) = read(&b, u64::MAX, None);
+            assert_eq!(found, Ok(vec![]), "{n}");
+            assert!(seen < 2 * n + 64, "{n}: {seen} read for {used}");
+        }
+        // the budget runs out: past both walks, and within the first
+        for limit in [700, 80] {
+            let (found, used, seen) = read(&b, limit, None);
+            let out = matches!(found, Err(Halted::Exhausted(_)));
+            assert!(out || (n == 256 && limit == 80), "{n} {limit}: {found:?}");
+            assert!(used <= limit + 16, "{n} {limit}: {used}");
+            assert!(seen <= 64 * used as usize, "{n} {limit}: {seen} for {used}");
+        }
+    }
+    // stopped at a leg, and at a knot
+    let b = dense(4096);
+    for at in [1000, 5000] {
+        let (found, _, seen) = read(&b, u64::MAX, Some((at, Arc::new(Stop::new()))));
+        assert_eq!(found, Err(Halted::Stopped), "{at}");
+        assert!((at..at + 64).contains(&seen), "{at}: {seen}");
+    }
+    // the lengths read at once are those read each time
+    let (spine, free) = (b.spine(), |_| Ok::<_, core::convert::Infallible>(()));
+    let Ok(scales) = spine.scales(free);
+    assert_eq!(scales.unit.to_bits(), spine.unit().to_bits());
+    assert_eq!(scales.even_end_run, spine.even_end_run());
+}
+
 /// Row PF2589: a rail that crosses a support's knot line and crosses it back (a foot that
 /// dips into a cluster of knots and out again) puts the run on the far side between the two
 /// joints and on the near side again past the second. Each region's support is cut to the
@@ -1766,6 +1933,8 @@ fn a_blend_face_answers_as_its_net() {
     let uv = Extent2d::from_bounds(lo.x, lo.y, lo.x + 0.3 * (hi.x - lo.x), hi.y).unwrap();
     let nurbs = Surface::Nurbs(Arc::new(n.net().clone()));
     let face = Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap()));
+    assert!(!face.is_analytic());
+    assert_eq!(face.exact_net(), nurbs.exact_net());
     let want = nurbs.normal_over(uv).unwrap();
     assert_eq!(face.normal_over(uv), Some(want));
     // The face's box is the net's, rounded outward (no bound added).
@@ -1986,7 +2155,15 @@ fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
             let mut memo = SectionMemo::new();
             for t in [0.01, 0.1, 0.3, 0.6, 0.9, 1., 1.05, 1.1, 1.3, 1.5, 1.56] {
                 for t in [-t, t] {
-                    let k = knot_with(&b, layout, t, &mut memo, How::Certified, Some(&frame));
+                    let k = knot_with(
+                        &b,
+                        layout,
+                        t,
+                        &mut memo,
+                        How::Certified,
+                        Some(&frame),
+                        super::Radii::Common,
+                    );
                     assert!(k.unwrap().after.exact.is_some(), "{r} {way:?} {lo} {t}");
                 }
             }
@@ -2034,13 +2211,39 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
     let tol = 5e-6;
     let mut memo = SectionMemo::new();
     let mut spans = Vec::new();
-    let mut lo = knot_with(&b, layout, -0.08, &mut memo, How::Certified, None).unwrap();
+    let mut lo = knot_with(
+        &b,
+        layout,
+        -0.08,
+        &mut memo,
+        How::Certified,
+        None,
+        super::Radii::Common,
+    )
+    .unwrap();
     for i in 1..=32 {
         let t = 0.0025 * f64::from(i - 32);
-        let hi = knot_with(&b, layout, t, &mut memo, How::Certified, None).unwrap();
+        let hi = knot_with(
+            &b,
+            layout,
+            t,
+            &mut memo,
+            How::Certified,
+            None,
+            super::Radii::Common,
+        )
+        .unwrap();
         let rows = super::coefs(&lo, &hi);
-        let Cert::Within(bound) = certify_with(&b, layout, [&lo, &hi], &rows, tol, &mut memo, None)
-        else {
+        let Cert::Within(bound) = certify_with(
+            &b,
+            layout,
+            [&lo, &hi],
+            &rows,
+            tol,
+            &mut memo,
+            None,
+            super::Radii::Common,
+        ) else {
             panic!("the stored span needs a four-foot certificate");
         };
         spans.push(Laid::of(&lo, &hi, SpanProof::Certified { bound }));
@@ -2632,6 +2835,59 @@ fn a_walls_knot_line_is_not_a_fold() {
         (on_cylinder - on_twin).abs() <= 1e-9 * on_cylinder,
         "{on_cylinder} vs {on_twin}"
     );
+}
+
+/// Row `PF6060`: the image of a whole cylinder is closed, and its knot lines between two quarters
+/// are no more a fold where a round is read on another copy of it than on its own: the corrected
+/// wall is found on the net's own chart. A round over the place one copy meets the next is
+/// not cleared: the corrected wall says nothing of it.
+#[test]
+fn a_closed_walls_knot_line_is_not_a_fold_on_any_copy() {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    let turn = Cylinder::new(
+        frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+        mm(10.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 10.0 * TAU, 10.0).unwrap();
+    let net = Surface::Cylinder(turn).to_nurbs(&over).unwrap();
+    let net = net.with_period(ParamAxis::U).unwrap();
+    let period = net.period(ParamAxis::U).unwrap();
+    let wall = Surface::Nurbs(Arc::new(net));
+    let stop = Stop::new();
+    for copy in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+        let mut b = rim_law_round(wall.clone(), &[2.0, 3.0]);
+        let [cap, side] = b.supports.clone();
+        let on = Point2::new(copy * period, 8.0);
+        let rail = Line2::new(on, Vec2::new(10.0, 0.0)).unwrap();
+        b.supports = [cap, side.with_rail(Curve2::Line(rail))];
+        // over the lines at one and two quarters
+        for along in [run(0.3, 3.3), run(FRAC_PI_2, 3.3)] {
+            let got = b.balls_fold(along, AIM, [false; 2], &stop).unwrap();
+            assert_eq!(got, Folding::Clear, "copy {copy} over {along:?}");
+        }
+        let got = b
+            .balls_fold(run(-0.3, 0.3), AIM, [false; 2], &stop)
+            .unwrap();
+        assert!(!got.is_clear(), "copy {copy}, over the seam");
+        // how far the wall may stand from the stored one, read on the copy and at home
+        let off = |copy: f64| {
+            let at = Point2::new(copy * period + 0.25 * period, 8.0);
+            let on = |x: f64| Ivl::from(x);
+            let w = side.wall(at, [Approach::Below, Approach::Above]).unwrap();
+            let j = w.apart(on(at.x), on(at.y)).ok().unwrap();
+            j.map(|j| [j.p.x, j.p.y, j.p.z].map(Ivl::mag))
+        };
+        let (here, home) = (off(copy), off(0.0));
+        assert_eq!(here.is_some(), home.is_some(), "copy {copy}");
+        for (a, b) in here.iter().flatten().zip(home.iter().flatten()) {
+            assert!(
+                (a - b).abs() <= 1e-6 * b,
+                "copy {copy}: {a:e} at home {b:e}"
+            );
+        }
+    }
 }
 
 /// Truth row (PF6407): the touch circle at a station on the wall's knot line, read from either
@@ -3561,6 +3817,41 @@ fn only_coaxial_rounds_are_revolved() {
             }
         }
     }
+}
+
+/// Row PF10176: a revolved round moved to another radius folds where its section passes the axis on
+/// the way. The centre stands 3 off the axis, the feet in the directions given.
+#[test]
+fn a_moved_section_is_told_to_pass_its_axis() {
+    use crate::blend::exact::Revolved;
+    let off = |radius: f64, dirs: [[f64; 2]; 2], to: f64| {
+        let centre = Point2::new(3.0, 1.0);
+        let r = Revolved {
+            o: Point3::ORIGIN,
+            a: Vec3::Z,
+            x: Vec3::X,
+            y: Vec3::Y,
+            centre,
+            radius,
+            feet: dirs.map(|[x, y]| centre + Vec2::new(x, y) * radius),
+            tol: 1e-12,
+            conic: None,
+        };
+        super::revolve::off_axis(&r, to)
+    };
+    // outward of the centre: a spindle's outer sheet, clear at every radius
+    let outer = [[1.0, 0.0], [0.0, 1.0]];
+    assert!(off(5.0, outer, 3.0) && off(5.0, outer, 0.1) && off(0.1, outer, 50.0));
+    assert!(!off(5.0, outer, 0.0) && !off(5.0, outer, -1.0));
+    // toward the axis by 0.6 of the radius: it stands on the axis at 5
+    let inner = [[0.0, 1.0], [-0.6, 0.8]];
+    assert!(off(4.0, inner, 4.9) && !off(4.0, inner, 5.0) && !off(4.0, inner, 6.0));
+    // already past the axis: its other sheet, or both at once
+    let past = [[-0.8, 0.6], [-0.6, 0.8]];
+    assert!(off(6.0, past, 7.0) && !off(6.0, past, 4.0) && !off(6.0, inner, 7.0));
+    // round the point nearest the axis: the feet clear it and the arc between does not
+    let round = [[-0.6, 0.8], [-0.6, -0.8]];
+    assert!(off(1.0, round, 2.9) && !off(1.0, round, 3.1) && !off(1.0, round, 4.0));
 }
 
 /// Wiring (PF1552 slice 2): the certified exact net of a round in the revolution class is
@@ -6037,4 +6328,240 @@ fn a_cut_beside_a_run_on_leaves_no_rail_standing_still() {
             }
         }
     }
+}
+
+/// On a tilted cap the rim's feet travel much further along the wall
+/// than their radius. The size of a certified net should not grow in
+/// inverse proportion to the radius. Check both support orders.
+#[test]
+fn a_small_round_on_a_sloping_cap_keeps_a_compact_certified_net() {
+    use scx_curve::{Ellipse, Ellipse2};
+    let slope = 0.05;
+    let radius = 0.01;
+
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(-slope, 0., 1.), Vec3::X).unwrap();
+    let post = Cylinder::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        mm(10.),
+        Sense::Forward,
+    )
+    .unwrap();
+    let major = mm(10. * fmath::hypot(1., slope));
+    let spine = Ellipse::new(frame, major, mm(10.), Sense::Forward).unwrap();
+    let mut supports = [
+        Support::new(
+            Arc::new(Surface::Cylinder(post)),
+            Side::Back,
+            Curve2::Line(Line2::new(Point2::new(0., 0.), Vec2::new(10., 0.)).unwrap()),
+        ),
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(frame))),
+            Side::Back,
+            Curve2::Ellipse(Ellipse2::new(Frame2::WORLD, major, mm(10.), Sense::Forward).unwrap()),
+        ),
+    ];
+
+    for _ in 0..2 {
+        let b = Blend::new(
+            supports.clone(),
+            Curve::Ellipse(spine),
+            Size::Constant(mm(radius)),
+            Section::Circle,
+        )
+        .unwrap();
+        let n = net(&b, run(0.0, 1.5), 5e-6);
+        assert!(n.spans().len() < 512, "{} spans", n.spans().len());
+        assert!(n.bound().is_some_and(|v| v <= 5e-6));
+        let mut memo = super::SectionMemo::new();
+        for s in n.spans() {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let [lo, hi] = [s.along().min(), s.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            assert!(seen <= bound, "{seen} > {bound}");
+        }
+        supports.reverse();
+    }
+}
+
+/// The round of radius `r` on the rim a lid of slope `slope` cuts on a post of radius 10, on
+/// the `sides` of post and lid.
+fn on_sloping_lid(slope: f64, r: f64, sides: [Side; 2], post_first: bool) -> Blend {
+    use scx_curve::{Ellipse, Ellipse2};
+    let lid = Frame::new(Point3::ORIGIN, Vec3::new(-slope, 0.0, 1.0), Vec3::X).unwrap();
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let post = Cylinder::new(up, mm(10.0), Sense::Forward).unwrap();
+    let major = mm(10.0 * fmath::hypot(1.0, slope));
+    let rim = Ellipse2::new(Frame2::WORLD, major, mm(10.0), Sense::Forward).unwrap();
+    let mut supports = [
+        Support::new(
+            Arc::new(Surface::Cylinder(post)),
+            sides[0],
+            Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(10.0, 0.0)).unwrap()),
+        ),
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(lid))),
+            sides[1],
+            Curve2::Ellipse(rim),
+        ),
+    ];
+    if !post_first {
+        supports.reverse();
+    }
+    Blend::new(
+        supports,
+        Curve::Ellipse(Ellipse::new(lid, major, mm(10.0), Sense::Forward).unwrap()),
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The net of `spans` equal spans over `along` as its writer laid it with the radii enclosed
+/// apart alone, each span certified by them.
+fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
+    use super::{Cert, How, Laid, Radii, SectionMemo, build, certify_with, knot_with};
+    let layout = b.layout();
+    let mut memo = SectionMemo::new();
+    let at = |i: u32| {
+        let t = along.min() + (along.max() - along.min()) * f64::from(i) / f64::from(spans);
+        t.min(along.max())
+    };
+    let knots: Vec<_> = (0..=spans)
+        .map(|i| {
+            let how = How::Certified;
+            knot_with(b, layout, at(i), &mut memo, how, None, Radii::Apart).unwrap()
+        })
+        .collect();
+    let laid: Vec<_> = knots
+        .windows(2)
+        .map(|w| {
+            let [lo, hi] = w else { unreachable!() };
+            let rows = super::coefs(lo, hi);
+            let by = Radii::Apart;
+            let cert = certify_with(b, layout, [lo, hi], &rows, tol, &mut memo, None, by);
+            let Cert::Within(bound) = cert else {
+                panic!("a span the radii apart certify");
+            };
+            Laid::of(lo, hi, SpanProof::Certified { bound })
+        })
+        .collect();
+    let (fit, how) = (NetFit::Exact, How::Certified);
+    build(
+        b,
+        along,
+        tol,
+        fit,
+        layout,
+        &laid,
+        Vec::new(),
+        how,
+        super::FRESH,
+    )
+    .unwrap()
+}
+
+/// A net certified before the normals were read is certified still, with no looser a bound:
+/// where the ball nearly fills the post its radii by the normals alone are the wider form, and
+/// refused such nets.
+#[test]
+fn a_net_certified_by_the_radii_apart_reads_back() {
+    let sides = [Side::Back, Side::Back];
+    for (slope, r) in [(0.001, 9.9), (0.0, 9.9), (0.05, 1.0), (0.25, 4.0)] {
+        for post_first in [true, false] {
+            let b = on_sloping_lid(slope, r, sides, post_first);
+            let old = laid_apart(&b, run(0.0, 0.1), 24, 5e-6);
+            let read = stored(&old).unwrap();
+            assert_eq!(read.net(), old.net());
+            for (now, then) in read.spans().iter().zip(old.spans()) {
+                let (SpanProof::Certified { bound: now }, SpanProof::Certified { bound: then }) =
+                    (now.proof(), then.proof())
+                else {
+                    panic!("not certified");
+                };
+                assert!(now <= then, "slope {slope} r {r}: {now:e} > {then:e}");
+            }
+        }
+    }
+}
+
+/// The slack a net was coarsened with is the one it is read with, though the spans are proved
+/// tighter now: another slack merges other spans, and the face is not the one that was saved.
+#[test]
+fn a_coarse_round_on_a_sloping_lid_reads_back_as_the_same_net() {
+    let mut merged = 0;
+    for (slope, r) in [(0.05, 1.0), (0.25, 4.0), (0.001, 9.9)] {
+        for post_first in [true, false] {
+            let b = on_sloping_lid(slope, r, [Side::Back, Side::Back], post_first);
+            let old = laid_apart(&b, run(0.0, 0.1), 32, 5e-6);
+            for reserve in [0.0, 1e-6] {
+                let written = old.coarsened(reserve);
+                merged += usize::from(written.net() != written.hermite());
+                let read = stored(&written).unwrap();
+                assert_eq!(read.net(), written.net());
+                assert_eq!(read.removed().to_bits(), written.removed().to_bits());
+            }
+        }
+    }
+    assert!(merged > 0, "no net was coarsened");
+}
+
+/// An edit pays for the proof its net is coarsened by, a certificate a span, a span kept from
+/// before too, and asks the stop flag before each. A grant that ends in it is no net kept fine:
+/// that is the geometry's answer alone.
+#[test]
+fn a_coarse_nets_edit_pays_for_every_span_it_proves_again() {
+    use super::Spend;
+    let b = on_sloping_lid(0.05, 1.0, [Side::Back, Side::Back], true);
+    let old = laid_apart(&b, run(0.0, 0.1), 32, 5e-6).coarsened(0.0);
+    assert_ne!(old.net(), old.hermite(), "nothing was merged");
+    // on a span end, so every span left is kept, and the edit itself has nothing to certify
+    let along = run(old.spans()[2].along().max(), 0.1);
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    let all = &mut Budget::unlimited();
+    let kept = old.edited(along, all, &go).unwrap();
+    assert_eq!(kept.spans(), &old.spans()[3..]);
+    assert_eq!(all.used(), 29);
+    assert_ne!(kept.net(), kept.hermite(), "nothing was merged");
+    assert_eq!(kept, kept.coarsened(0.0));
+    let read = stored(&kept).unwrap();
+    assert_eq!(read.net(), kept.net());
+    assert_eq!(read.removed().to_bits(), kept.removed().to_bits());
+
+    let just = &mut Budget::new(29);
+    assert_eq!(old.edited(along, just, &go).as_ref(), Ok(&kept));
+    for limit in [0, 1, 28] {
+        let short = &mut Budget::new(limit);
+        let ended = old.edited(along, short, &go);
+        assert!(matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit));
+        // the certificate that was not paid for is not made, nor any after it
+        assert_eq!(short.used(), limit + 1);
+    }
+    // a flag set once the edit's own spans are done: the proof asks it before it pays
+    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go);
+    let paid = &mut Budget::new(29);
+    let ended = fine.and_then(|n| n.coarsened_by(0.0, Some(&mut Spend::new(paid, &set))));
+    assert_eq!((ended, paid.used()), (Err(NetError::Stopped), 0));
+}
+
+/// The geometry's answer and the grant's stay apart: a net whose spans the radii apart do not
+/// certify is kept fine, the certificate that failed paid for.
+#[test]
+fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
+    use super::Spend;
+    let b = on_sloping_lid(0.25, 0.01, [Side::Back, Side::Back], true);
+    let n = net(&b, run(0.0, 0.5), 5e-6);
+    assert!(n.bound().is_some());
+    let (paid, go) = (&mut Budget::unlimited(), Stop::new());
+    let kept = n
+        .coarsened_by(0.0, Some(&mut Spend::new(paid, &go)))
+        .unwrap();
+    assert_eq!((kept.net(), kept.reserve()), (n.hermite(), Some(0.0)));
+    assert!((1..=n.spans().len() as u64).contains(&paid.used()));
+    let none = &mut Budget::new(0);
+    let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
+    assert!(matches!(ended, Err(NetError::Exhausted(_))));
 }

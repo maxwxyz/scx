@@ -13,9 +13,12 @@
 //! value, such as a bonus or the further segments of a composite tolerance. What is absent and
 //! what cannot be read never look alike.
 //!
-//! Not named is what lies outside of the results (the model, plans, resources; statistics are
-//! named), the address of another document, how many digits a value claims, and any element of
-//! another namespace. White space round a text is not kept.
+//! Device and process references are checked against this document's tables. The reader
+//! leaves out resource details, the model, plans, addresses of other documents, the number
+//! of digits a value claims and elements of other namespaces. It names statistics and keeps
+//! white space round a text only for report numbers.
+
+mod resources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +30,7 @@ use crate::time::is_date_time;
 use crate::uuid::Uuid;
 
 pub use super::units::Quantity;
+pub use resources::{DeviceId, ProcessId, ResourceError, ResourceRole};
 
 /// A part that was measured (`ActualComponent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,8 +76,31 @@ pub struct ResultSet {
     /// When the inspection started (`InspectionStart`), the document's own `xs:dateTime`. One
     /// without a zone at its end says no zone.
     pub started: Option<String>,
+    /// The plan this set names in its own `InspectionTraceability`. No plan is opened, and
+    /// whether the document named has it is not looked at. One that can't be read, or two of
+    /// them, is `None` and named in [`Results::skipped`].
+    pub plan: Option<PlanReference>,
+    /// The set's `ReportNumber`, kept as text, including any leading zeroes. Two of them are
+    /// `None` and named, as the plan is.
+    pub report_number: Option<String>,
     /// The measured characteristics, in the document's order.
     pub measurements: Vec<Measurement>,
+}
+
+/// The plan an inspection names (QIF 3.0 `InspectionTraceabilityType`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanReference {
+    /// `ReferencedQIFPlan` names the plan in [this document](Results::document), which may
+    /// have none.
+    ThisFile,
+    /// `ReferencedQIFPlanInstance` names a plan instance by persistent identifiers.
+    Instance {
+        /// The plan instance's `ItemQPId`.
+        item: Uuid,
+        /// Every `DocumentQPId` in order, one written twice twice. An empty list leaves the
+        /// document unspecified.
+        documents: Vec<Uuid>,
+    },
 }
 
 /// A measured characteristic.
@@ -112,6 +139,12 @@ pub struct Measurement {
     /// When it was measured (`TimeStamp`), the document's own `xs:dateTime`. One without a zone
     /// at its end says no zone.
     pub time: Option<String>,
+    /// The local devices this measurement says it used, in order. `None` for no list or
+    /// competing lists. A present list with no usable entries gives `Some([])`. Neither
+    /// identifies an instrument. See [`Skipped::Resource`] for unread references.
+    pub used_devices: Option<Vec<DeviceId>>,
+    /// The local manufacturing process the measurement names, if known.
+    pub manufacturing_process: Option<ProcessId>,
     /// What it answers.
     pub requirement: Requirement,
 }
@@ -145,8 +178,16 @@ pub enum Status {
 pub struct Requirement {
     /// The characteristic item measured.
     pub item: Reference,
+    /// Devices the item permits, in order, independent of [`Measurement::used_devices`].
+    /// The same list conventions apply. An external item gives no local list, and none is
+    /// given past [`ResourceError::Limit`].
+    pub permitted_devices: Option<Vec<DeviceId>>,
     /// The characteristic nominal it stands for; `None` where the item is in another document.
     pub nominal: Option<Reference>,
+    /// The assembly path on the item's `CharacteristicNominalId`, independent of the nominal's
+    /// document and of [the measured part's path](Component::path). The path is not followed.
+    /// An unreadable path is [reported](Skipped::NominalPath) and left out.
+    pub nominal_path: Option<Reference>,
     /// Its designator: the item's, or else the nominal's.
     pub designator: Option<String>,
     /// The nominal's designator, where that is another than `designator`.
@@ -180,11 +221,15 @@ pub enum Characteristic {
 #[non_exhaustive]
 pub enum Skipped {
     /// An element or attribute that this crate does not read, in what it reads otherwise.
+    ///
+    /// A set's `InspectionTraceability/ReportNumber`, `/ReferencedQIFPlan` and
+    /// `/ReferencedQIFPlanInstance` are here only where they can't be read or stand twice;
+    /// one that is read is in [`ResultSet::report_number`] or [`ResultSet::plan`].
     Part {
         /// The result set's number; `None` for what is in none.
         set: Option<u32>,
         /// Its name (`MeasuredFeatures`), after the element it is in where that is read as a
-        /// part of the same thing (`InspectionTraceability/ReportNumber`, `Value/meanError`).
+        /// part of the same thing (`InspectionTraceability/InspectionEnd`, `Value/meanError`).
         name: String,
         /// The measurements or, outside of a set, the parts measured that have it, by their
         /// numbers; none for what the set or the results have themselves.
@@ -202,6 +247,25 @@ pub enum Skipped {
     Path {
         /// The part's number.
         component: u32,
+    },
+    /// The item's nominal assembly path has an invalid number, an `asmPathXId` without
+    /// `asmPathId`, or names an unlisted document. The measurement is read without the path.
+    NominalPath {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number.
+        measurement: u32,
+    },
+    /// A device or process link that could not be read locally. The reading is kept.
+    Resource {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number, even for a link on its item.
+        measurement: u32,
+        /// Which reference and what kind of target it expects.
+        role: ResourceRole,
+        /// Why the link was left out.
+        why: ResourceError,
     },
     /// An identifier of a requirement that is no UUID. The measurement is read without it.
     Uuid {
@@ -341,11 +405,13 @@ const PASSED_OVER: [&str; 9] = [
 ];
 
 /// What is read of a measured characteristic.
-const MEASUREMENT: [&str; 7] = [
+const MEASUREMENT: [&str; 9] = [
     "Status",
     "CharacteristicItemId",
     "TimeStamp",
     "ActualComponentId",
+    "MeasurementDeviceIds",
+    "ManufacturingProcessId",
     "Value",
     "MaxValue",
     "MinValue",
@@ -360,27 +426,41 @@ const MEASUREMENT: [&str; 7] = [
 ///
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
 /// numbers, identifiers, units or structure are wrong, so that no reference in it could be
-/// trusted.
+/// trusted. A wrong or repeated number in the tables of devices and processes is no such
+/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. What is wrong
+/// with the XML there, text beside elements in a table and a limit are.
 pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let tree = Tree::read(&text, &options.limits, |parent, name| match parent {
+    let keep = |parent: &str, name: &str| match parent {
         "QIFDocument" => matches!(
             name,
             "QPId"
                 | "ExternalQIFReferences"
                 | "FileUnits"
                 | "Characteristics"
+                | "MeasurementResources"
+                | "ManufacturingProcessTraceabilities"
                 | "Results"
                 | "Statistics"
         ),
         "ExternalQIFDocument" => name == "QPId",
+        "MeasurementResources" => name == "MeasurementDevices",
+        "ManufacturingProcessTraceability" => false,
+        device if resources::is_device(device) => false,
         "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
         _ => !PASSED_OVER.contains(&parent),
-    })?;
-    read(&tree, options).map_err(|w| tree.place(w))
+    };
+    let blank = char::is_whitespace;
+    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
+    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
+    read(&tree, numbers, options).map_err(|w| tree.place(w))
 }
 
-fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
+fn read(
+    tree: &Tree<'_>,
+    numbers: resources::Numbers,
+    options: &ReadOptions,
+) -> Result<Results, Wrong> {
     let root = tree.root();
     let mut out = Results {
         document: root
@@ -393,7 +473,8 @@ fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
     };
     let mut reader = Reader {
         units: Units::read(root, options.assume_units)?,
-        by_id: tree.by_id()?,
+        by_id: tree.by_id_but(&resources::SECTIONS)?,
+        resources: resources::Tables::read(root, numbers, options.limits.work),
         others: others(root)?,
         components: BTreeSet::new(),
         work: Work::new(options.limits.work),
@@ -463,6 +544,67 @@ fn time(
         text,
     });
     None
+}
+
+/// A `QPIdFullReferenceType` carries one item and zero or more documents. Losing the
+/// only document would turn a scoped reference into an unscoped one.
+fn plan_instance(at: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
+    let mut item = None;
+    let mut documents = Vec::new();
+    for c in at.children() {
+        match c.name() {
+            "ItemQPId" if item.is_none() => item = Some(c.uuid().ok()?),
+            "ItemQPId" => return None,
+            "DocumentQPId" => documents.push(c.uuid().ok()?),
+            name => unread.add(
+                Some("InspectionTraceability/ReferencedQIFPlanInstance"),
+                name,
+                None,
+            ),
+        }
+    }
+    Some(PlanReference::Instance {
+        item: item?,
+        documents,
+    })
+}
+
+/// The one plan `trace` names. The two plan elements are alternatives, each at most once: more
+/// than one, or one that can't be read, is named, without choosing by order.
+fn plan(trace: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
+    let mut named = trace
+        .children()
+        .filter(|c| matches!(c.name(), "ReferencedQIFPlan" | "ReferencedQIFPlanInstance"));
+    let first = named.next()?;
+    let reference = if named.next().is_some() {
+        None
+    } else if first.name() == "ReferencedQIFPlanInstance" {
+        plan_instance(first, unread)
+    } else {
+        // The schema fixes the value to ThisFile even for an empty element.
+        let token = first.text().trim_matches([' ', '\t', '\r', '\n']);
+        let local = first.text().is_empty() || token == "ThisFile";
+        (local && !first.has_children() && first.given("xId").is_none())
+            .then_some(PlanReference::ThisFile)
+    };
+    if reference.is_none() {
+        for name in ["ReferencedQIFPlan", "ReferencedQIFPlanInstance"] {
+            if trace.child(name).is_some() {
+                unread.add(Some(trace.name()), name, None);
+            }
+        }
+    }
+    reference
+}
+
+/// The report number `trace` has; two, or one that is no text, are named.
+fn report_number(trace: At<'_, '_>, unread: &mut Unread) -> Option<String> {
+    let first = trace.child("ReportNumber")?;
+    let one = trace.only("ReportNumber").is_ok() && !first.has_children();
+    if !one {
+        unread.add(Some(trace.name()), first.name(), None);
+    }
+    one.then(|| first.text().to_owned())
 }
 
 /// The verdict on the set or part `of`; one that is none is named.
@@ -535,7 +677,7 @@ fn required<'t, 'a>(e: At<'t, 'a>, name: &'static str) -> Result<At<'t, 'a>, Unr
 }
 
 /// The identifiers of the documents this one refers to, by the numbers it gives them.
-fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
+pub(super) fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
     let mut out = BTreeMap::new();
     for d in root
         .only("ExternalQIFReferences")?
@@ -546,7 +688,9 @@ fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
             .only("QPId")?
             .ok_or_else(|| d.wrong(Malformed::Missing("QPId")))?
             .uuid()?;
-        out.insert(d.id()?, uuid);
+        if out.insert(d.id()?, uuid).is_some() {
+            return Err(d.wrong(Malformed::RepeatedId));
+        }
     }
     Ok(out)
 }
@@ -554,6 +698,7 @@ fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
 struct Reader<'t, 'a> {
     units: Units,
     by_id: BTreeMap<u32, At<'t, 'a>>,
+    resources: resources::Tables,
     others: BTreeMap<u32, Uuid>,
     /// The numbers of the parts measured.
     components: BTreeSet<u32>,
@@ -573,6 +718,8 @@ impl<'t, 'a> Reader<'t, 'a> {
         let set = s.id()?;
         let mut unread = Unread::default();
         let mut started = None;
+        let mut reference = None;
+        let mut report = None;
         // What the measurements lack, named after what the set does.
         let mut lost = Vec::new();
         let mut measurements = Vec::new();
@@ -581,8 +728,16 @@ impl<'t, 'a> Reader<'t, 'a> {
                 "InspectionTraceability" => {
                     s.only("InspectionTraceability")?;
                     started = part.only("InspectionStart")?;
+                    reference = plan(part, &mut unread);
+                    report = report_number(part, &mut unread);
                     for c in part.children() {
-                        if c.name() != "InspectionStart" {
+                        if !matches!(
+                            c.name(),
+                            "InspectionStart"
+                                | "ReportNumber"
+                                | "ReferencedQIFPlan"
+                                | "ReferencedQIFPlanInstance"
+                        ) {
                             unread.add(Some(part.name()), c.name(), None);
                         }
                     }
@@ -637,6 +792,8 @@ impl<'t, 'a> Reader<'t, 'a> {
             status: inspection(s.only("InspectionStatus")?, set, skipped)?,
             components,
             started: time(started, set, None, skipped),
+            plan: reference,
+            report_number: report,
             measurements,
         })
     }
@@ -674,17 +831,9 @@ impl<'t, 'a> Reader<'t, 'a> {
         let at = required(m, "CharacteristicItemId")?;
         let part = once(m, "ActualComponentId")?;
         let taken = once(m, "TimeStamp")?;
-        let mut wrong = Vec::new();
-        let (requirement, on_path) = self.requirement(at, kind, &mut wrong)?;
-
-        for (of, text) in wrong {
-            lost.push(Skipped::Uuid {
-                set,
-                measurement: id,
-                of,
-                text,
-            });
-        }
+        let requirement = self.requirement(at, kind, set, id, lost)?;
+        let used_devices = self.devices(m, ResourceRole::UsedDevice, set, id, lost);
+        let manufacturing_process = self.process(m, set, id, lost);
         let component = part.and_then(|c| {
             self.component(c)
                 .map_err(|named| {
@@ -709,9 +858,6 @@ impl<'t, 'a> Reader<'t, 'a> {
                 }
             }
         }
-        if on_path {
-            unread.add(Some("CharacteristicNominalId"), "asmPathId", Some(id));
-        }
         Ok(Measurement {
             id,
             kind: kind.to_owned(),
@@ -723,6 +869,8 @@ impl<'t, 'a> Reader<'t, 'a> {
             uncertainty,
             component,
             time: time(taken, set, Some(id), lost),
+            used_devices,
+            manufacturing_process,
             requirement,
         })
     }
@@ -752,41 +900,62 @@ impl<'t, 'a> Reader<'t, 'a> {
         Ok(Some((x, factor, v)))
     }
 
-    /// The requirement that a measurement of `kind` answers with the reference `r`, and whether
-    /// that is one in an assembly's own place. Identifiers that are none go to `wrong`.
+    /// The requirement that the measurement `measurement` of the set `set`, one of `kind`,
+    /// answers with the reference `r`. What it is read without goes to `lost`, only if it is read.
     fn requirement(
         &mut self,
         r: At<'t, 'a>,
         kind: &str,
-        wrong: &mut Vec<(Characteristic, String)>,
-    ) -> Result<(Requirement, bool), Unreadable> {
+        set: u32,
+        measurement: u32,
+        lost: &mut Vec<Skipped>,
+    ) -> Result<Requirement, Unreadable> {
         use Characteristic::{Item, Nominal};
         let named = self.reference(r).ok_or(Unreadable::Dangling(Item, None))?;
         let mut out = Requirement {
             item: named.clone(),
+            permitted_devices: None,
             nominal: None,
+            nominal_path: None,
             designator: None,
             nominal_designator: None,
             uuid: None,
             item_uuid: None,
         };
         if named.document.is_some() {
-            return Ok((out, false));
+            return Ok(out);
         }
+        let mut wrong = Vec::new();
         let item = self.element(named, Item, kind)?;
-        let of_item = self.mark(item, Item, wrong)?;
+        let of_item = self.mark(item, Item, &mut wrong)?;
         let r = required(item, "CharacteristicNominalId")?;
-        let on_path = r
-            .given("asmPathId")
-            .or_else(|| r.given("asmPathXId"))
-            .is_some();
         let named = self
             .reference(r)
             .ok_or(Unreadable::Dangling(Nominal, None))?;
         let mut of_nominal = Mark::default();
         if named.document.is_none() {
             let nominal = self.element(named.clone(), Nominal, kind)?;
-            of_nominal = self.mark(nominal, Nominal, wrong)?;
+            of_nominal = self.mark(nominal, Nominal, &mut wrong)?;
+        }
+        out.permitted_devices =
+            self.devices(item, ResourceRole::PermittedDevice, set, measurement, lost);
+        for (of, text) in wrong {
+            lost.push(Skipped::Uuid {
+                set,
+                measurement,
+                of,
+                text,
+            });
+        }
+        // QIFReferenceFullType gives the path its own pair of numbers, even for an
+        // external nominal. A lone asmPathXId cannot identify its document.
+        let path = r.given("asmPathId");
+        let external = r.given("asmPathXId");
+        if path.is_some() || external.is_some() {
+            out.nominal_path = path.and_then(|p| self.resolve(p, external));
+            if out.nominal_path.is_none() {
+                lost.push(Skipped::NominalPath { set, measurement });
+            }
         }
         out.nominal = Some(named);
         out.designator = of_item
@@ -799,7 +968,7 @@ impl<'t, 'a> Reader<'t, 'a> {
             .map(str::to_owned);
         out.uuid = of_nominal.uuid.or_else(|| of_item.uuid.clone());
         out.item_uuid = of_item.uuid.filter(|u| Some(u) != out.uuid.as_ref());
-        Ok((out, on_path))
+        Ok(out)
     }
 
     /// What `e` calls itself. An identifier that is none goes to `wrong`.
@@ -902,16 +1071,24 @@ impl<'t, 'a> Reader<'t, 'a> {
     /// What `r` refers to: the number it holds, or with an `xId` that number in the external
     /// document it holds the number of (`QIFReferenceType`).
     fn reference(&self, r: At<'t, 'a>) -> Option<Reference> {
-        let own = id(r.text())?;
-        match r.given("xId") {
+        self.resolve(r.text(), r.given("xId"))
+    }
+
+    /// A local number alone names the element. With a second number it names its document.
+    fn resolve(&self, local: &str, external: Option<&str>) -> Option<Reference> {
+        let own = id(local)?;
+        match external {
             None => Some(Reference {
                 document: None,
                 id: own,
             }),
-            Some(x) => Some(Reference {
-                document: Some(self.others.get(&own)?.clone()),
-                id: id(x)?,
-            }),
+            Some(x) => {
+                let id = id(x)?;
+                Some(Reference {
+                    document: Some(self.others.get(&own)?.clone()),
+                    id,
+                })
+            }
         }
     }
 }

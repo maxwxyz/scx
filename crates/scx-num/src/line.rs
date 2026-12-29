@@ -24,6 +24,7 @@
 //! | [`segment_point_distance`] | `smgu_SegmentPointDistance` |
 //! | [`segment_point_angle_to_perp`] | `smgu_SegmentPointAngleDegToPerp` |
 //! | [`line_point_distance_2d`], [`segment_point_distance_2d`] | none: the space forms at z = 0 |
+//! | [`triangle_point_distance_2d`] | none |
 //!
 //! Deviations:
 //! - A direction with `|v|² < SM_EFF_ZERO_SQ` has no closest point: [`line_closest_point`]
@@ -155,6 +156,64 @@ pub fn segment_point_distance(
     (length(found_pnt - test_point), param)
 }
 
+/// The point of the segment from `a` to `b` nearest `p`, and its parameter in `[0, 1]`: the foot
+/// of `p` on the line, clamped to the ends; `a` for a segment of no length.
+///
+/// The plain formula, with no care for its range, for the many callers that only compare
+/// distances. [`segment_point_distance`] scales a segment whose length squared overflows and
+/// gives NaN where there is no answer.
+#[must_use]
+#[inline]
+pub fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, f64) {
+    let along = b - a;
+    let square = along.dot(along);
+    let t = if square > 0.0 {
+        ((p - a).dot(along) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + along * t, t)
+}
+
+/// [`nearest_on_segment`] in the plane.
+#[must_use]
+#[inline]
+pub fn nearest_on_segment_2d(p: Point2, a: Point2, b: Point2) -> (Point2, f64) {
+    let along = b - a;
+    let square = along.dot(along);
+    let t = if square > 0.0 {
+        ((p - a).dot(along) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + along * t, t)
+}
+
+/// The distance from `p` to the triangle `corners` in the plane, whichever way it turns: 0 inside
+/// it and on its sides, else the distance to the nearest side ([`nearest_on_segment_2d`]).
+///
+/// A flat triangle is the segment it covers, and one of three equal corners their point.
+#[must_use]
+pub fn triangle_point_distance_2d(p: Point2, corners: [Point2; 3]) -> f64 {
+    let [a, b, c] = corners;
+    let sides = [(a, b), (b, c), (c, a)];
+    let turns = sides.map(|(from, to)| (to - from).cross(p - from));
+    // a point in line with a flat triangle is on the same side of all three, wherever it lies
+    // along it: only one within the corners' extent is inside
+    let within = |of: fn(Point2) -> f64| {
+        let [x, y, z] = corners.map(of);
+        (x.min(y).min(z)..=x.max(y).max(z)).contains(&of(p))
+    };
+    let one_side = turns.iter().all(|&t| t >= 0.0) || turns.iter().all(|&t| t <= 0.0);
+    if one_side && within(|q| q.x) && within(|q| q.y) {
+        return 0.0;
+    }
+    sides
+        .iter()
+        .map(|&(from, to)| p.distance(nearest_on_segment_2d(p, from, to).0))
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// How far `test_point` is from square to the segment where it is nearest it
 /// (`smgu_SegmentPointAngleDegToPerp`, in radians): `(|angle - π/2|, param)` with `angle`
 /// between the segment and the gap from its nearest end to the point. 0 when the point's
@@ -219,6 +278,69 @@ const fn lift(p: Point2) -> Point3 {
 mod tests {
     use super::*;
     use crate::vector2d::Vec2;
+
+    #[test]
+    fn the_nearest_of_a_segment_is_its_foot_or_an_end() {
+        let (a, b) = (Point3::new(1.0, 0.0, 0.0), Point3::new(5.0, 0.0, 0.0));
+        for (p, x, t) in [
+            (Point3::new(2.0, 3.0, 4.0), 2.0, 0.25),
+            (Point3::new(-7.0, 1.0, 0.0), 1.0, 0.0),
+            (Point3::new(9.0, 0.0, 2.0), 5.0, 1.0),
+        ] {
+            assert_eq!(nearest_on_segment(p, a, b), (Point3::new(x, 0.0, 0.0), t));
+            let (p, a, b) = (
+                Point2::new(p.x, p.y),
+                Point2::new(a.x, 0.0),
+                Point2::new(b.x, 0.0),
+            );
+            assert_eq!(nearest_on_segment_2d(p, a, b), (Point2::new(x, 0.0), t));
+        }
+        // A segment of no length is its start.
+        assert_eq!(nearest_on_segment(b, a, a), (a, 0.0));
+    }
+
+    #[test]
+    fn a_triangle_is_as_far_as_its_nearest_side_and_0_inside() {
+        let at = Point2::new;
+        let [a, b, c] = [at(0.0, 0.0), at(4.0, 0.0), at(0.0, 3.0)];
+        for corners in [[a, b, c], [c, b, a], [b, c, a]] {
+            for (p, want) in [
+                (at(1.0, 1.0), 0.0),
+                (at(2.0, 0.0), 0.0),
+                (a, 0.0),
+                (at(2.0, -1.5), 1.5),
+                (at(-3.0, -4.0), 5.0),
+                (at(7.0, -4.0), 5.0),
+                // off the long side by a unit of its normal (3, 4) / 5
+                (at(2.6, 2.3), 1.0),
+            ] {
+                let got = triangle_point_distance_2d(p, corners);
+                assert!((got - want).abs() <= 1e-15, "{p:?}: {got} against {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_flat_triangle_is_the_segment_it_covers() {
+        let at = Point2::new;
+        let along = |t: f64| at(3.0 * t, 4.0 * t);
+        for flat in [
+            [along(0.0), along(1.0), along(2.0)],
+            [along(1.0), along(0.0), along(2.0)],
+            [along(0.0), along(2.0), along(2.0)],
+        ] {
+            // in line with it: past either end, and on it
+            assert_eq!(triangle_point_distance_2d(along(3.0), flat), 5.0);
+            assert_eq!(triangle_point_distance_2d(along(-2.0), flat), 10.0);
+            assert_eq!(triangle_point_distance_2d(along(0.5), flat), 0.0);
+            // beside its middle, square to it
+            assert_eq!(triangle_point_distance_2d(at(-1.0, 7.0), flat), 5.0);
+        }
+        assert_eq!(
+            triangle_point_distance_2d(along(1.0), [Point2::ORIGIN; 3]),
+            5.0
+        );
+    }
 
     #[test]
     fn plane_forms_are_the_space_forms_at_z_zero() {

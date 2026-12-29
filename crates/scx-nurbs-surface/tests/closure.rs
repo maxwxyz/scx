@@ -23,7 +23,7 @@
 use scx_num::cert::{Basis, Owed};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::closure::join_lines;
 use scx_nurbs_surface::closure::{
     BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closed_exactly, closed_exactly_axis, closes,
@@ -234,7 +234,7 @@ fn equal_points_with_other_weights_are_not_one_curve() {
         &rows,
         Some(&w),
     );
-    let at = |u: f64| s.point([u, 0.5], [scx_nurbs::Approach::Above; 2]).unwrap();
+    let at = |u: f64| s.point([u, 0.5], [Approach::Above; 2]).unwrap();
     let (a, b) = (at(0.0), at(1.0));
     assert!(
         (a[0] - 0.5).abs() < 1e-12 && (b[0] - 0.75).abs() < 1e-12,
@@ -533,7 +533,7 @@ fn a_smooth_cut_gives_the_period_and_a_creased_one_does_not() {
 /// every parameter, in either direction; an open direction has none.
 #[test]
 fn the_copies_of_a_periodic_net_are_the_surface_past_its_cut() {
-    let side = [scx_nurbs::Approach::Above; 2];
+    let side = [Approach::Above; 2];
     let round = cylinder(2.0).with_period(ParamAxis::U).unwrap();
     for (s, axis, other) in [
         (round.clone(), ParamAxis::U, ParamAxis::V),
@@ -627,11 +627,7 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
             for whole in -1..=1 {
                 let long = s.copies_about(axis, -1..=1, whole).unwrap();
                 for k in 0..=50 {
-                    let side = if k == 50 {
-                        scx_nurbs::Approach::Below
-                    } else {
-                        Above
-                    };
+                    let side = if k == 50 { Approach::Below } else { Above };
                     let t = 4.0 * (f64::from(whole) + f64::from(k) / 50.0);
                     for c in [0.0, 0.3, 0.6, 1.0] {
                         let (uv, sides) = match axis {
@@ -808,7 +804,7 @@ fn a_corner_that_straddles_a_moved_knot_is_bounded_side_by_side() {
     for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
         let r = s.repeated(axis, 0..=1).unwrap();
         // the point, the partials along and across, and the mixed one
-        let read = |s: &NurbsSurface<3>, t: f64, side: scx_nurbs::Approach| {
+        let read = |s: &NurbsSurface<3>, t: f64, side: Approach| {
             let (uv, sides) = match axis {
                 ParamAxis::U => ([t, 0.25], [side, Above]),
                 ParamAxis::V => ([0.25, t], [Above, side]),
@@ -1101,13 +1097,91 @@ fn the_gap_at_a_cut_bounds_how_far_its_ends_are_apart() {
     let most = (0..=100)
         .map(|i| {
             let v = f64::from(i) / 100.0;
-            let [p, q] = [0.0, 1.0].map(|u| {
-                Vec3::from_array(c.point([u, v], [scx_nurbs::Approach::Above; 2]).unwrap())
-            });
+            let [p, q] = [0.0, 1.0]
+                .map(|u| Vec3::from_array(c.point([u, v], [Approach::Above; 2]).unwrap()));
             (p - q).length()
         })
         .fold(0.0_f64, f64::max);
     assert!(0.0 < most && most <= gap, "{most} {gap}");
+}
+
+/// Past an open end of the other direction the two ends of an axis part from each other as the end
+/// span's formula goes on: over a last span of the length `2^-30` whose rows are `g` apart at its end,
+/// by `2 g` as far again, along either axis. Inside the domain it is the gap at the cut.
+#[test]
+fn the_gap_at_a_cut_grows_past_an_open_end() {
+    let (g, h) = (1e-9, 1.0 / 1_073_741_824.0);
+    let points = |i: usize, j: usize| {
+        let x = [0.0, 1.0, 1.0, if j == 2 { -g } else { 0.0 }][i];
+        [x, [0.0, 0.0, 1.0, 0.0][i], [0.0, 1.0 - h, 1.0][j]]
+    };
+    let all = (0..4).flat_map(|i| (0..3).map(move |j| points(i, j)));
+    let s = NurbsSurface::new(
+        kv(1, &[0.0, 0.0, 0.3, 0.6, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0 - h, 1.0, 1.0]),
+        Net::new(4, 3, all.collect()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let t = s.swapped();
+    let over = |lo: f64, hi: f64| {
+        let gap = s.cut_gap_over(ParamAxis::U, (lo, hi)).unwrap();
+        assert_eq!(t.cut_gap_over(ParamAxis::V, (lo, hi)), Some(gap));
+        gap
+    };
+    assert_eq!(Some(over(0.0, 1.0)), s.cut_gap(ParamAxis::U));
+    assert!((g..1.000_001 * g).contains(&over(0.0, 1.0)));
+    assert!((g..1.000_001 * g).contains(&over(0.0, 1.0 + f64::EPSILON)));
+    // `1 + 2 r` for the hull of a line's two poles, of which one alone is apart here: `1 + r`.
+    let far = over(0.0, 1.0 + h);
+    assert!((2.0 * g..3.000_01 * g).contains(&far), "{far:e}");
+    assert!((g..1.01 * g).contains(&over(-1e-3, 1.0)));
+}
+
+/// The same bound of rational nets of degree 2, of equal and of unequal end weights, is no less than
+/// the ends are apart at any place out to it, and none is given where the weights allow a pole.
+#[test]
+fn the_gap_past_an_open_end_holds_for_weights() {
+    let mut read = 0;
+    for (tilt, heavy) in [(0.0, 1.0), (0.0, 1.5), (1e-3, 1.0), (1e-3, 1.5)] {
+        let row = |i: usize, j: usize| {
+            let end = if i == 3 { 1.0 } else { 0.0 };
+            let w = [1.0, heavy, 1.0][j] * (1.0 + end * tilt * [1.0, -1.0, 0.5][j]);
+            let p = [
+                [0.0, 2.0, 2.0, 0.0][i] + end * [1e-3, -1e-3, 1e-3][j],
+                [0.0, 0.0, 1.0, 0.0][i],
+                [0.0, 1.0, 1.5][j],
+            ];
+            (p, w)
+        };
+        let all: Vec<_> = (0..4)
+            .flat_map(|i| (0..3).map(move |j| (i, j)))
+            .map(|(i, j)| row(i, j))
+            .collect();
+        let s = NurbsSurface::new(
+            kv(1, &[0.0, 0.0, 0.3, 0.6, 1.0, 1.0]),
+            kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            Net::new(4, 3, all.iter().map(|a| a.0).collect()).unwrap(),
+            Some(Net::new(4, 3, all.iter().map(|a| a.1).collect()).unwrap()),
+        )
+        .unwrap();
+        for by in [0.0, 1e-3, 0.03, 0.1, 0.2] {
+            let gap = s.cut_gap_over(ParamAxis::U, (-by, 1.0 + by)).unwrap();
+            for i in 0..=200 {
+                let v = -by + (1.0 + 2.0 * by) * f64::from(i) / 200.0;
+                let [p, q] = [0.0, 1.0].map(|u| {
+                    let side = [Approach::Above; 2];
+                    Vec3::from_array(s.point([u, v], side).unwrap())
+                });
+                let apart = (p - q).length();
+                assert!(apart <= gap, "{tilt} {heavy} {by} {v}: {apart:e} {gap:e}");
+                read += 1;
+            }
+        }
+        let far = s.cut_gap_over(ParamAxis::U, (0.0, 3.0));
+        assert_eq!(far.is_none(), heavy > 1.0, "{far:?}");
+    }
+    assert_eq!(read, 4 * 5 * 201);
 }
 
 /// `2^40` and the spacing of the floats there, `2^-12`: a coordinate 2^40 mm out, stored over a
@@ -1505,4 +1579,313 @@ fn a_mirror_image_s_bound_holds_where_the_knots_only_round_to_a_mirror() {
     assert!(gap.is_none_or(|g| g >= apart), "{gap:?} under {apart}");
     let even = sheet(0.0).image_gap(&mirror).unwrap();
     assert!(even < 1e-12, "{even}");
+}
+
+/// `s` over its domain moved by `by` along u: the same net, its u knots moved.
+fn moved_u(s: &NurbsSurface<3>, by: f64) -> NurbsSurface<3> {
+    let u: Vec<f64> = s.knots(ParamAxis::U).iter().map(|k| k + by).collect();
+    let v = s.knot_vector(ParamAxis::V).clone();
+    let u = KnotVector::new(s.degree(ParamAxis::U), u).unwrap();
+    NurbsSurface::new(u, v, s.points().clone(), s.weights().cloned()).unwrap()
+}
+
+/// How far a joined net may lie from its pieces in these tests, mm.
+const ONE: f64 = 1e-8;
+
+/// A cylinder cut at two places, each piece's knots a rounding off the cut, is one closed net
+/// again (row `PF9081`): each piece is the net over its own part, and the net closes.
+#[test]
+fn pieces_of_a_cylinder_run_on_into_the_cylinder() {
+    let (u, whole) = (ParamAxis::U, cylinder(3.0));
+    let (lo, hi) = whole.knot_vector(u).ends();
+    let at = |t: f64| lo + t * (hi - lo);
+    let (a, rest) = whole.split(u, at(0.2)).unwrap();
+    let (b, c) = rest.split(u, at(0.7)).unwrap();
+    let hair = 4.0 * f64::EPSILON;
+    let (b, c) = (moved_u(&b, -hair), moved_u(&c, hair));
+    let joined = a.run_on(&b, u, ONE).unwrap().run_on(&c, u, ONE).unwrap();
+    assert!(joined.closes(u));
+    // a rounding between two pieces does not add up along the ring: it ends where the last does
+    assert_eq!(
+        joined.knot_vector(u).ends(),
+        (lo, c.knot_vector(u).ends().1)
+    );
+    for i in 0..=40 {
+        for v in [0.0, 0.3, 1.0] {
+            let t = at(f64::from(i) / 40.0);
+            let at = |s: &NurbsSurface<3>| {
+                Point3::from_array(s.point([t, v], [Approach::Above; 2]).unwrap())
+            };
+            let gap = at(&joined).distance(at(&whole));
+            assert!(gap < 1e-13, "{t} {v}: {gap}");
+        }
+    }
+    // a piece cut a little before the last one's end is the same net over what they share
+    let (_, early) = whole.split(u, at(0.19)).unwrap();
+    let over = a.run_on(&early, u, ONE).unwrap();
+    assert_eq!(over.knot_vector(u).ends(), (lo, hi));
+    assert!(over.closes(u));
+    // and one of another net there is not
+    let off = cylinder(3.0 + 1e-6).split(u, at(0.19)).unwrap().1;
+    assert!(a.run_on(&off, u, ONE).is_none());
+    // not round the other way, and not over a piece left out
+    assert!(b.run_on(&a, u, ONE).is_none());
+    assert!(a.run_on(&c, u, ONE).is_none());
+}
+
+/// Two nets that share a line and make a crease along it, or stand a hair more than the closure's
+/// scale apart, are not pieces of one.
+#[test]
+fn a_crease_or_a_step_is_not_run_over() {
+    let knots = [0.0, 0.0, 1.0, 1.0];
+    let u = ParamAxis::U;
+    let flat = strip(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], &knots);
+    let next = |z0: f64, z1: f64| {
+        let s = strip(&[(1.0, 0.0, z0), (2.0, 0.0, z1)], &knots);
+        moved_u(&s, 1.0)
+    };
+    assert!(flat.run_on(&next(0.0, 0.0), u, ONE).is_some());
+    assert!(flat.run_on(&next(0.0, 0.01), u, ONE).is_none());
+    assert!(flat.run_on(&next(1e-8, 1e-8), u, ONE).is_none());
+}
+
+/// Two overlapping nets with the same rows whose knots differ inside the overlap are 2/3 mm apart
+/// there at one parameter, in one plane: not one net. The same surface written on another knot
+/// there is.
+#[test]
+fn an_overlap_with_other_inner_knots_is_another_net() {
+    let u = ParamAxis::U;
+    let on = |knots: &[f64], x: [f64; 4]| strip(&x.map(|x| (x, 0.0, 0.0)), knots);
+    let a = on(&[0.0, 0.0, 1.0, 1.25, 2.0, 2.0], [0.0, 1.0, 2.0, 3.0]);
+    let b = on(&[1.0, 1.0, 1.75, 2.0, 3.0, 3.0], [1.0, 2.0, 3.0, 4.0]);
+    let x = |s: &NurbsSurface<3>, u: f64| s.point([u, 0.5], [Approach::Above; 2]).unwrap()[0];
+    assert!((x(&a, 1.5) - x(&b, 1.5) - 2.0 / 3.0).abs() < 1e-12);
+    assert!(a.run_on(&b, u, ONE).is_none());
+    let same = on(&[1.0, 1.0, 1.25, 2.0, 3.0, 3.0], [1.0, 2.0, 3.0, 4.0]);
+    let more = same.insert_knot(u, 1.6, 1).unwrap();
+    for next in [&same, &more] {
+        let joined = a.run_on(next, u, ONE).unwrap();
+        for (t, want) in [(0.5, x(&a, 0.5)), (1.5, x(&a, 1.5)), (2.5, x(next, 2.5))] {
+            assert!((x(&joined, t) - want).abs() < 1e-12, "{t}");
+        }
+    }
+}
+
+/// What two pieces may be apart by is a length: far out, where the closure's scale is over a
+/// millimetre, a step of a tenth is not run over, and nor is a gap in the parameters that is a
+/// rounding of them and a tenth on the surface.
+#[test]
+fn a_step_within_the_rounding_scale_is_not_run_over_far_out() {
+    let u = ParamAxis::U;
+    let far = f64::from(1_u32 << 30);
+    let part = |knots: [f64; 2], x: [f64; 2], z: f64| {
+        let [a, b] = knots;
+        strip(&x.map(|x| (x, 0.0, z)), &[a, a, b, b])
+    };
+    let flat = part([0.0, 1.0], [far, far + 1.0], 0.0);
+    let next = |z| part([1.0, 2.0], [far + 1.0, far + 2.0], z);
+    // (the bound has the rounding of numbers as large in it)
+    assert!(flat.run_on(&next(0.0), u, 1e-4).is_some());
+    assert!(flat.run_on(&next(0.1), u, 1e-4).is_none());
+    // a unit of the parameter is 1e8 mm: 1e-9 of it is a tenth of one
+    let long = |from: f64| part([from, 2.0], [1e8, 2e8], 0.0);
+    let first = part([0.0, 1.0], [0.0, 1e8], 0.0);
+    assert!(first.run_on(&long(1.0), u, 1e-4).is_some());
+    assert!(first.run_on(&long(1.0 + 1e-9), u, 1e-4).is_none());
+}
+
+/// Weights too small to compare show nothing: two rational nets over one overlap whose ratios both
+/// come out zero are not one for it.
+#[test]
+fn weights_that_vanish_in_a_ratio_show_no_common_scale() {
+    let u = ParamAxis::U;
+    let net = |knots: &[f64], x: [f64; 3], w: [f64; 3]| {
+        let rows: Vec<Vec<P>> = x
+            .iter()
+            .map(|&x| vec![[x, 0.0, 0.0], [x, 1.0, 0.0]])
+            .collect();
+        let w: Vec<Vec<f64>> = w.iter().map(|&w| vec![w, w]).collect();
+        surface(kv(1, knots), kv(1, &[0.0, 0.0, 1.0, 1.0]), &rows, Some(&w))
+    };
+    let a = net(
+        &[0.0, 0.0, 1.0, 2.0, 2.0],
+        [0.0, 1.0, 2.0],
+        [1e-200, 1e-200, 1e-200],
+    );
+    let b = net(
+        &[1.0, 1.0, 2.0, 3.0, 3.0],
+        [1.0, 2.0, 3.0],
+        [1e200, 3e200, 3e200],
+    );
+    assert!(a.run_on(&b, u, ONE).is_none());
+}
+
+/// Two nets one of which says that it repeats: past its cut it is read on its next copy, so the
+/// other is compared with that copy and not with its end piece run on.
+#[test]
+fn a_net_that_repeats_is_compared_past_its_cut_on_its_copy() {
+    let u = ParamAxis::U;
+    let open = cylinder(3.0);
+    let round = open.clone().with_period(u).unwrap();
+    let (lo, hi) = open.knot_vector(u).ends();
+    let over = |a: f64, b: f64| scx_num::extent2d::Extent2d::from_bounds(a, 0.0, b, 1.0).unwrap();
+    let inside = over(lo, hi);
+    assert!(round.apart_repeating(&open, inside).unwrap() < 1e-11);
+    let past = over(hi - 0.1, hi + 0.1);
+    assert!(round.apart_repeating(&round, past).unwrap() < 1e-11);
+    assert!(round.apart_repeating(&open, past).unwrap() > 1e-4);
+    assert!(
+        round
+            .apart_repeating(&open, over(hi, hi + 3.0 * (hi - lo)))
+            .is_none()
+    );
+}
+
+/// The bound over the cut holds past the ends the other way too: the step at the cut, 1e-9 wide on
+/// the net's own domain, is widened 20 times by the short end span run on over 1e-6.
+#[test]
+fn the_step_at_the_cut_is_bounded_past_the_other_ends() {
+    let xy = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, 0.0]];
+    let mut rows: Vec<Vec<P>> = (xy.iter())
+        .map(|p| [0.0, 0.999_999_9, 1.0].map(|z| [p[0], p[1], z]).to_vec())
+        .collect();
+    rows[4][2] = [1e-9, 0.0, 1.0];
+    let open = surface(
+        kv(1, &[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+        kv(1, &[0.0, 0.0, 0.999_999_9, 1.0, 1.0]),
+        &rows,
+        None,
+    );
+    let u = ParamAxis::U;
+    let round = open.with_period(u).unwrap();
+    let long = round.repeated(u, -1..=1).unwrap().surface;
+    let past = 1.000_001_9;
+    let point = |s: &NurbsSurface<3>, at| s.point(at, [Approach::Above; 2]).unwrap();
+    let apart = |a: &NurbsSurface<3>, b: &NurbsSurface<3>, at| {
+        let (p, q) = (point(a, at), point(b, at));
+        (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
+    };
+    assert!(apart(&round, &long, [4.0, past]) > 1.98e-8);
+    for (over, least) in [(1.0, 9.9e-10), (past, 1.98e-8)] {
+        let along = scx_num::extent2d::Extent2d::from_bounds(3.9, 0.0, 4.1, over).unwrap();
+        let across = scx_num::extent2d::Extent2d::from_bounds(0.0, 3.9, over, 4.1).unwrap();
+        for bound in [
+            round.apart_repeating(&long, along),
+            long.apart_repeating(&round, along),
+            (round.swapped()).apart_repeating(&long.swapped(), across),
+            (long.swapped()).apart_repeating(&round.swapped(), across),
+        ] {
+            // (the step, and how far the two are apart)
+            let bound = bound.unwrap();
+            assert!(bound > least && bound < 2.1 * least, "{over} {bound:e}");
+        }
+    }
+}
+
+/// The box of all the poles holds the net past its open ends too, there wider than theirs, and is
+/// theirs over the domain; with weights too, and `None` where they are too far apart for a bound.
+#[test]
+fn the_box_of_the_poles_holds_a_net_past_its_open_ends() {
+    let rows: Vec<Vec<P>> = (0..5)
+        .map(|i| {
+            (0..3)
+                .map(|j| [f64::from(i), f64::from(j), f64::from(i * j % 3)])
+                .collect()
+        })
+        .collect();
+    let w: Vec<Vec<f64>> = (0..5)
+        .map(|i| (0..3).map(|j| 1.0 + 0.1 * f64::from((i + j) % 2)).collect())
+        .collect();
+    let u = || kv(3, &[0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]);
+    let v = || kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    for w in [None, Some(&w[..])] {
+        let s = surface(u(), v(), &rows, w);
+        let mut paid = 0;
+        let poles = s.pole_box(|n| {
+            paid += n;
+            Ok::<_, ()>(())
+        });
+        let poles = poles.unwrap().unwrap();
+        assert_eq!(paid, if w.is_some() { 45 } else { 15 });
+        assert!(s.pole_box(|_| Err(())).is_err());
+        let [lo, hi] = s.box_past(&poles, (0.0, 1.0), (0.0, 1.0)).unwrap();
+        for (x, y) in [(lo, [0.0; 3]), (hi, [4.0, 2.0, 2.0])] {
+            let x = [x.x, x.y, x.z];
+            assert!((0..3).all(|k| (x[k] - y[k]).abs() < 1e-14), "{x:?}");
+        }
+        let (ru, rv) = ((-0.05, 1.05), (-0.1, 1.1));
+        let [lo, hi] = (s.box_past(&poles, ru, rv).unwrap()).map(|p| [p.x, p.y, p.z]);
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let at = |(a, b): (f64, f64), i: i32| a + (b - a) * f64::from(i) / 40.0;
+                let p = s
+                    .point([at(ru, i), at(rv, j)], [Approach::Above; 2])
+                    .unwrap();
+                assert!((0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]), "{p:?}");
+            }
+        }
+        // The net does leave its poles' box there, so the wider one is needed.
+        let far = s.point([1.05, 1.1], [Approach::Above; 2]).unwrap();
+        assert!(far[0] > 4.0 && far[1] > 2.0, "{far:?}");
+        assert_eq!(
+            s.box_past(&poles, (0.0, 50.0), (0.0, 1.0)).is_some(),
+            w.is_none()
+        );
+    }
+}
+
+/// PF11373: whether a closed net steps at its cut is known from the moment its period is, on a dense
+/// net too, whose rows no later question reads: rows equal to the bit do not step, and one late point a
+/// rounding off, or one late weight, does. A net made from it that keeps the period has its own answer.
+#[test]
+fn a_closed_net_knows_whether_it_steps_at_its_cut() {
+    let many = 5_000_u32;
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let mut across = vec![0.0];
+    across.extend((0..many).map(f64::from));
+    across.push(f64::from(many - 1));
+    let across = KnotVector::new(1, across).unwrap();
+    let at = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let closed = |off: f64, weight: Option<f64>| {
+        let points = at
+            .iter()
+            .flat_map(|&[x, y]| (0..many).map(move |j| [x, y, f64::from(j) / 1024.0]));
+        let mut points: Vec<_> = points.collect();
+        points.last_mut().unwrap()[1] += off;
+        let n = points.len();
+        let weights = weight.map(|last| {
+            let mut w = vec![1.0; n];
+            *w.last_mut().unwrap() = last;
+            Net::new(5, many as usize, w).unwrap()
+        });
+        let points = Net::new(5, many as usize, points).unwrap();
+        let net = NurbsSurface::new(u.clone(), across.clone(), points, weights).unwrap();
+        assert!(!net.steps_at_cut(ParamAxis::U));
+        net.with_period(ParamAxis::U).unwrap()
+    };
+    let one = 1.0_f64;
+    for (net, steps) in [
+        (closed(0.0, None), false),
+        (closed(1e-13, None), true),
+        (closed(0.0, Some(1.0)), false),
+        (closed(0.0, Some(one.next_up())), true),
+    ] {
+        assert_eq!(net.steps_at_cut(ParamAxis::U), steps);
+        assert!(!net.steps_at_cut(ParamAxis::V));
+        assert_eq!(net.cut_gap(ParamAxis::U) != Some(0.0), steps);
+        assert_eq!(net.clone().steps_at_cut(ParamAxis::U), steps);
+        assert_eq!(net.reversed(ParamAxis::U).steps_at_cut(ParamAxis::U), steps);
+        assert_eq!(net.reversed(ParamAxis::V).steps_at_cut(ParamAxis::U), steps);
+        let swapped = net.swapped();
+        assert_eq!(swapped.steps_at_cut(ParamAxis::V), steps);
+        assert!(!swapped.steps_at_cut(ParamAxis::U));
+        let finer = net.insert_knot(ParamAxis::U, 0.5, 1).unwrap();
+        assert_eq!(finer.steps_at_cut(ParamAxis::U), steps);
+        let open = net.clone().opened([true, false]);
+        assert!(!open.steps_at_cut(ParamAxis::U));
+    }
+    // moved far off the gap is lost in the rounding, and the ends are one row there
+    let far = closed(1e-13, None).less([0.0, 1e6, 0.0]).unwrap().0;
+    assert_eq!(far.period(ParamAxis::U), Some(4.0));
+    assert!(!far.steps_at_cut(ParamAxis::U));
 }

@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
+use scx_base::hash::FixedState;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_num::budget::Stop;
-use scx_num::hash::FixedState;
 use scx_p21::exchange::Exchange;
 use scx_p21::units::Units;
 use scx_step::pmi;
@@ -178,11 +178,15 @@ fn product_data(ex: &Exchange, seen: &mut Answer) {
         }
     }
     seen.each(&read.skipped);
-    seen.each(&pmi::counts::check(ex, &read));
+    let checked = pmi::counts::check(ex, &read);
+    seen.each(&checked.mismatches);
+    seen.each(&checked.left_out);
     let drawn = pmi::symbols::drawn(ex);
     seen.each(&drawn.symbols);
     seen.each(&drawn.skipped);
-    seen.each(&pmi::elements::stated(ex));
+    let checks = pmi::elements::stated(ex);
+    seen.each(&checks.stated);
+    seen.each(&checks.left_out);
 }
 
 /// The options that reach the most code. Each acts only where the read or build without it is
@@ -262,6 +266,10 @@ fn rewrite(ex: &Exchange, stop: &Stop, seen: &mut Answer) -> Result<(), Broken> 
 fn trap(text: &str) -> Result<(), Broken> {
     fn down(n: u64) -> u64 {
         std::hint::black_box(if n == 0 { 0 } else { down(n - 1) + n })
+    }
+    // Simulate a replay setup error, including when a cut first exposes this exact input.
+    if text == "EXIT2" {
+        std::process::exit(2);
     }
     let holds = |word: &str| text.contains(word);
     assert!(!holds("PANIC"), "asked for");

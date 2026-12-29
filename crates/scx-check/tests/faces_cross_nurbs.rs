@@ -281,11 +281,13 @@ fn valid_twins_are_clean() {
             // figure until SD278 is closed, plus 24 for PF3003's fold test (one unit per net
             // point of its NURBS faces), 1931. Every other twin keeps eight times the Import work.
             // The sphere's net raised a degree passes it by the rays that tell which way its shell
-            // faces (PF9299), on one face of many spans: bounded at the measured 6700.
+            // faces (PF9299), on one face of many spans: bounded at the measured 6746, 2 of them for the
+            // rows at its poles that the fold search reads (PF10695) and 44 for proving that a ray's
+            // contact told twice at the seam is one (PF9667).
             let bound = if name == "Prism" {
                 (8 * import).max(1931)
             } else if name == "sphere" && raise == 1 {
-                (8 * import).max(6700)
+                (8 * import).max(6746)
             } else {
                 8 * import
             };
@@ -485,7 +487,7 @@ fn a_knot_dense_check_stops_on_its_budget_and_its_stop() {
         match got {
             Err(CheckError::Exhausted { limit: l }) => assert_eq!(l, limit),
             Err(e) => panic!("{limit}: {e:?}"),
-            // a pair whose share ran out is left undecided, never decided clean
+            // a pair whose share ran out and that no proof decides is left undecided
             Ok(f) => assert!(!f.undecided.is_empty(), "{limit}: {f:?}"),
         }
     }

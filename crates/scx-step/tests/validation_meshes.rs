@@ -24,7 +24,7 @@ use scx_step::{World, attributes, pmi};
 
 mod validation_files;
 
-use validation_files::{Opened, block, file, frame, open, run};
+use validation_files::{Opened, block, described, file, frame, open, run};
 
 /// The corners of the box, and its triangles from outside.
 const CORNERS: &str =
@@ -475,6 +475,30 @@ fn values_of_one_mesh_are_its_own() {
             (On::Part(12), Kind::MeshCentre, Outcome::NotStated),
         ]
     );
+}
+
+/// A point cloud has no area to hold a stated one against: the values of an aspect that names one
+/// stay unchecked, as before clouds were read, and are no difference.
+#[test]
+fn values_of_a_point_cloud_are_not_checked() {
+    let cloud = "#70=POINT_CLOUD_DATASET('',((5.,0.,0.),(7.,0.,0.)));\n";
+    let data = [
+        solid(50),
+        cloud.to_owned(),
+        aspect(80, 70),
+        property(100, 80, 5, &BOX[1..2]),
+        property(200, 13, 5, &BOX[..1]),
+    ]
+    .concat();
+    let said = said(&report(&part("#50,#70", &data)));
+    let not = not(Why::Item { item: 70 });
+    assert!(
+        said.contains(&(On::Aspect(80), Kind::MeshArea, not)),
+        "{said:?}"
+    );
+    // Nor does it take anything from the box beside it.
+    let right = (On::Part(12), Kind::Facets, Outcome::Matches);
+    assert!(said.contains(&right), "{said:?}");
 }
 
 /// A mesh that does not read leaves the part's totals open: neither a match nor a difference.
@@ -2187,4 +2211,22 @@ fn the_values_of_the_nist_file_match() {
     let mut part = three.to_vec();
     part.push((Kind::MeshBox, Outcome::Matches));
     assert_eq!(of(On::Part(51)), part);
+}
+
+/// The values of tessellated shapes are found by the description of their property too: the answers
+/// are the same ones, and a wrong number of facets differs.
+#[test]
+fn a_meshs_values_described_as_checks_are_compared() {
+    let text = part("#50", &(solid(50) + &property(100, 13, 5, &BOX)));
+    let (other, n) = described(&text, "tessellated");
+    assert_eq!(n, 1);
+    let is = report(&other);
+    assert_eq!(is, report(&text));
+    assert_eq!(is.outcome(), Outcome::Matches);
+    let on = On::Part(12);
+    assert!(said(&is).contains(&(on, Kind::Facets, Outcome::Matches)));
+    let wrong = other.replace("('number of facets',12.)", "('number of facets',13.)");
+    let (stated, found) = (Value::Count(13), Value::Count(12));
+    let off = Outcome::Differs { stated, found };
+    assert!(said(&report(&wrong)).contains(&(on, Kind::Facets, off)));
 }

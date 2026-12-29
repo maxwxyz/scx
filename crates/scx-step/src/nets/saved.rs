@@ -43,8 +43,8 @@ use core::hash::Hasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::hash::FixedHasher;
 use scx_num::error::ErrorKind;
-use scx_num::hash::FixedHasher;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{DataSection, Exchange, Limits, P21Error, Parsed, Unwatched, Warning};
@@ -824,6 +824,7 @@ fn anchor_params(anchor: &Anchor) -> Vec<Param> {
                 pmi::Record::General(k) => ("GENERAL", k),
                 pmi::Record::Overall(k) => ("OVERALL", k),
                 pmi::Record::Unspecified(k) => ("UNSPECIFIED", k),
+                pmi::Record::Surface(k) => ("SURFACE", k),
             };
             let entity = match entity {
                 PmiEntity::Own => word("OWN"),
@@ -886,6 +887,7 @@ fn anchor_of(params: &[Param]) -> Option<Anchor> {
                 ("GENERAL", k) => pmi::Record::General(k),
                 ("OVERALL", k) => pmi::Record::Overall(k),
                 ("UNSPECIFIED", k) => pmi::Record::Unspecified(k),
+                ("SURFACE", k) => pmi::Record::Surface(k),
                 _ => return None,
             },
             entity: match entity {

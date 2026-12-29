@@ -38,6 +38,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
@@ -1255,7 +1256,7 @@ fn corner_fans(faces: &[SewFace], grid: Grid) -> Result<BTreeMap<Corner, usize>,
         }
         let mut fan_of_root: BTreeMap<usize, usize> = BTreeMap::new();
         for (k, (corner, _)) in corners.iter().enumerate() {
-            let r = root(&mut parent, k);
+            let r = union_find::root(&mut parent, k);
             let next = fan_of_root.len();
             let fan = *fan_of_root.entry(r).or_insert(next);
             if fan > 0 {
@@ -1305,7 +1306,7 @@ fn split_vertex_fans(points: &mut Vec<Point3>, edges: &mut [SplineEdge], users: 
         let mut fan_of_root: BTreeMap<usize, usize> = BTreeMap::new();
         for (e, f) in edge_face {
             let Some(f) = f else { continue };
-            let r = root(&mut local, f);
+            let r = union_find::root(&mut local, f);
             let fan = if let Some(fan) = fan_of_root.get(&r) {
                 *fan
             } else {
@@ -1378,21 +1379,9 @@ fn join_touching_loops(loops_of: &mut [Loops], edges: &[SplineEdge]) {
     }
 }
 
-/// The root of `i`'s set in a union-find forest, halving the path to it.
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i).filter(|&&p| p != i) {
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
-            *slot = up;
-        }
-        i = p;
-    }
-    i
-}
-
 /// Joins the sets of `a` and `b`.
 fn join(parent: &mut [usize], a: usize, b: usize) {
-    let (ra, rb) = (root(parent, a), root(parent, b));
+    let (ra, rb) = (union_find::root(parent, a), union_find::root(parent, b));
     if let Some(slot) = parent.get_mut(ra) {
         *slot = rb;
     }
@@ -1409,7 +1398,9 @@ fn components(faces: usize, users: &[Vec<usize>]) -> Vec<usize> {
             }
         }
     }
-    (0..faces).map(|f| root(&mut parent, f)).collect()
+    (0..faces)
+        .map(|f| union_find::root(&mut parent, f))
+        .collect()
 }
 
 /// The solid the faces close into (the [module](self) says how).

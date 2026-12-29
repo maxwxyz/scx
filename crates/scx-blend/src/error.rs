@@ -11,6 +11,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::ProceduralError;
 use scx_surface::blend::{BlendError, RailError, StationError};
 
+use crate::bend_corner::BendLimit;
 use crate::size::SizeError;
 
 /// Why [`crate::Chain::new`], [`crate::sides`] or [`crate::trace`] gives no answer.
@@ -130,6 +131,9 @@ pub enum TraceError {
         /// what is owed ([`Owed::BallNotEnclosed`]); `None` where the face's radius is its
         /// definition's (a sphere, cylinder or torus).
         sampled: Option<Owed>,
+        /// Where the edge is a rim whose bend, tighter than the round, takes a corner of its own up to
+        /// `below` ([`Owed::BendRolled`], row `PF11513`): what is in the way of a larger one.
+        bend: Option<BendLimit>,
     },
     /// The rolling ball of constant radius `radius` folds over itself along the edge: at a
     /// station of the pin's scan (`ball_is_regular`, row `PF1292`) a point of its section is
@@ -138,7 +142,9 @@ pub enum TraceError {
     /// (`None`: no smaller ball is regular there either, or the blend was built at it and
     /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`). Sampling, a round that
     /// folds inside itself alone is cut along its crease instead ([`Owed::BallsCover`], row
-    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not.
+    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not. A piece
+    /// of the round rolled on past a seam is judged likewise on the faces it rolls on (row
+    /// `PF10674`), and there `fits` is a radius regular along that piece.
     BallFolds {
         /// The edge.
         edge: EdgeId,
@@ -772,6 +778,44 @@ impl fmt::Display for TraceError {
             Self::StartsOutside { .. } => {
                 write!(f, "the first foot on the face at the edge is outside it")
             }
+            Self::TooTight {
+                offset,
+                fits,
+                below,
+                bend: Some(limit),
+                ..
+            } => {
+                let below = below.unwrap_or(*offset);
+                match limit {
+                    BendLimit::Room => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and from {below} mm on the \
+                         round's corner at the bend runs past the end of the edge, past a jump in its \
+                         curvature or into the round across from it, which is not built yet"
+                    )?,
+                    BendLimit::RoundedCorner => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and from {below} mm on the \
+                         round's corner at the bend runs into the round of the picked edge that \
+                         meets this one"
+                    )?,
+                    BendLimit::BendRadius => write!(
+                        f,
+                        "the radius {offset} is near a local bend radius of the edge, where the \
+                         round's edge would turn too sharply; a little larger may fit"
+                    )?,
+                    BendLimit::Unsettled => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and cut for the round's \
+                         corner at the bend it does not hold the corner's ends where it was cut"
+                    )?,
+                }
+                if *fits > 0.0 {
+                    write!(f, ": a radius of {fits} fits")
+                } else {
+                    write!(f, "; no size shown to build is named")
+                }
+            }
             Self::TooTight { offset, fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the face curves tighter than the offset {offset} off it at the edge: \
@@ -902,7 +946,7 @@ impl fmt::Display for TraceError {
             Self::Folds { t, .. } => write!(
                 f,
                 "along the edge the stations' planes fold at t = {t}: the ball's centre \
-                 runs back along its path"
+                 runs back along its path; a smaller size there may build"
             ),
             Self::LeavesWedge { t, .. } => write!(
                 f,
@@ -1059,6 +1103,15 @@ pub enum PlanError {
         /// The edge.
         edge: EdgeId,
     },
+    /// Whether the surface of the end face `face`, continued, holds `edge`, the other end face's
+    /// side edge, is not decided ([`SurfaceError::Undecided`](scx_surface::SurfaceError::Undecided)),
+    /// so neither is which face ends the blend (row `PF9162`).
+    HoldUndecided {
+        /// The end face.
+        face: FaceId,
+        /// The side edge.
+        edge: EdgeId,
+    },
     /// An edge (asked, or at a corner) is not read: its sides or its run into another edge.
     Read {
         /// The edge.
@@ -1115,6 +1168,7 @@ impl PlanError {
             | Self::Twice { .. }
             | Self::NoVertex { .. }
             | Self::NoBend { .. }
+            | Self::HoldUndecided { .. }
             | Self::IntoThePart { .. } => ErrorKind::Refused,
             Self::EndChoice { .. } => ErrorKind::Unsupported,
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
@@ -1135,6 +1189,7 @@ impl PlanError {
             Self::Twice { .. } => "plan_twice",
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
+            Self::HoldUndecided { .. } => "plan_hold_undecided",
             Self::IntoThePart { .. } => "plan_into_the_part",
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.name(),
             Self::Exhausted(_) => "plan_exhausted",
@@ -1199,6 +1254,11 @@ impl fmt::Display for PlanError {
                 "its rounds end by different choices, and which one this edge's round takes is not known; blend it on its own"
             ),
             Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
+            Self::HoldUndecided { .. } => write!(
+                f,
+                "whether an end face's surface holds the other end face's side edge is not \
+                 decided (row PF9162)"
+            ),
             Self::NoBend { .. } => write!(
                 f,
                 "the edge is neither convex nor concave: a face bounds no material"
@@ -1227,6 +1287,7 @@ impl scx_brep::Located for PlanError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Twice { edge } | Self::NoBend { edge } | Self::EndChoice { edge } => edge.loci(),
+            Self::HoldUndecided { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::NoVertex { vertex } => vertex.loci(),
             Self::Read { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::Trace { cause, .. } => cause.loci(),

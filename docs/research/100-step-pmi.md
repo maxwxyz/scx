@@ -209,8 +209,9 @@ A public type change: SolidCraft's frames are `vec![DatumRef.into()]` per compar
 writer writes one datum as the compartment's base, as before, and two or more as a typed
 `COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s, each on its `DATUM` with its own material
 modifier; the system's name joins them with `-` (`A(M)-B|C`). An empty compartment or one datum
-twice refuses (`step_pmi_compartment`). The reader reads the list back; a nested common datum or
-a modifier on the compartment itself still skips as `DatumReference`.
+twice refuses (`step_pmi_compartment`). This slice skipped a nested common datum or a modifier
+on the compartment itself as `DatumReference`. The latter is now supported (see “Modifiers of a
+common datum” below).
 
 The 8 `DatumReference` skips now read: ctc_05 tolerances 6 -> 9, ftc_08 31 -> 33, ftc_10 35 -> 36,
 stc_08 28 -> 29, stc_10 31 -> 32; tolerances 328 -> 336 of 362, 666 -> 674 of 727 in all. Ruling
@@ -227,10 +228,12 @@ Ruling Q4's extras, read against the ed4 long form:
 
 - **Standard reference (written).** `Pmi::standard: Option<Standard>`, one of RP 4.1 §4
   Figure 1's values: `Asme2009` (product `ASME Y14.5`, edition `ASME Y14.5-2009`), `Asme1994`
-  (`ASME Y14.5M-1994`), `Iso1101` (product `ISO 1101`, no edition). A part with records gets
-  its own `PRODUCT_DEFINITION_CONTEXT` in the application context `geometrical dimensioning and
-  tolerancing representation`, an `additional context` of its product definition (the RP says
-  this context is required whenever GD&T is present); with a standard, a `DOCUMENT` is applied
+  (`ASME Y14.5M-1994`), `Iso1101` (product `ISO 1101`, no edition). A part with records and a
+  writable standard gets its own `PRODUCT_DEFINITION_CONTEXT` in the application context
+  `geometrical dimensioning and tolerancing representation`, an `additional context` of its product
+  definition. Without a writable standard, the writer keeps the records, lists the part
+  in `pmi_without_standard` in both the plan and the write report, and leaves out the context.
+  WR11 requires a mandatory document on it (#2344). With a standard, a `DOCUMENT` is applied
   to that context (`APPLIED_DOCUMENT_REFERENCE`, `ROLE_ASSOCIATION` `mandatory`) and is a
   `DOCUMENT_PRODUCT_EQUIVALENCE` of the standard's edition (`PRODUCT_DEFINITION_FORMATION`,
   document type `configuration controlled document version`, WR3) or, for ISO, its product
@@ -239,9 +242,30 @@ Ruling Q4's extras, read against the ed4 long form:
   are two documents. The document chain is shared between parts; each part's context is its
   own, so two parts with two standards read back their own. A standard is written and read
   with the part's records; alone it writes nothing. The reader also takes an edition written
-  with a colon (`ASME Y14.5:2009`, NIST stc_07); other documents (ASME Y14.41, ISO 16792:
-  presentation standards) read as no standard. SolidCraft offers ASME Y14.5-2018, which
-  Figure 1 does not list: it has no `Standard` value until the RP names it.
+  with a colon (`ASME Y14.5:2009`, NIST stc_07); a document of ASME Y14.41 or
+  ISO 16792 only, by its product and its edition, is a presentation standard and reads as none. SolidCraft offers ASME Y14.5-2018, which
+  Figure 1 does not list. The writer reports it as `Omitted::Standard`.
+  Leaving the context out avoids an empty one; it does not meet the RP's request that a file with
+  GD&T states its standard.
+  Of several documents of one part (#2344) the reader takes one on a dimensioning context first,
+  also one Figure 1 does not list; without any, one Figure 1 lists on another context, never on
+  one of presentation. Two standards that apply equally are a conflict: the part has no standard,
+  keeps its records, and `Skip::StandardConflict` names both with their documents and contexts.
+  No order settles it, neither Figure 1, the texts nor the entity numbers, and a weaker context
+  doesn't either; an edited part is written without a standard. Two spellings of one edition
+  (a colon, blanks around it) agree, and so does the standard without its edition. A document
+  gives way on a dimensioning context only if it is known to be of another subject, by its product
+  and its edition: fits, surface texture and symbols, lines, threads, welds, materials (stc_07 has
+  ANSI B4.2 and Y14.36M beside its ASME Y14.5). Every other one competes, also one the reader
+  doesn't know: ASME Y14.5 beside JIS B 0021, or beside `ISO  1101` with two blanks, is a conflict,
+  as the reader can't tell that the unknown one has no authority. The list of subjects is not
+  complete; a gap in it costs a stated standard, never a wrong one. A known document is known by
+  all of its text: `ISO 1101 and ISO 16792` is not one of the presentation. Blanks around a text
+  are cut first. A text that is then still longer than 200 bytes is not kept and names something
+  unknown: beside another standard it is a conflict, with none for its own; alone it leaves the
+  part without a standard, also where a weaker context has one (`Skip::StandardTooLong`). Companions alone are read as
+  the file's words, two different ones as a conflict. Each document passed over is a
+  `Skip::Standard` with its context; a document of a part without records is not said.
 - **ID_ATTRIBUTE (not written).** The ed4 global rule `unique_gdt_element_id_constraint` asks,
   per `PRODUCT_DEFINITION_SHAPE`, that either every shape aspect on it has an id or none does,
   and the same of geometric tolerances; but `general_datum_reference` WR3 forbids an id on a
@@ -338,8 +362,8 @@ entities of its type; none without validation properties).
 `scx_step::pmi::counts` reads the counts a file states and checks them against what `read`
 found, as `scx_step::validation` does for volume and area. `stated(&Exchange)` gives each
 Table 22 figure of each `pmi validation property` on a `PRODUCT_DEFINITION_SHAPE`;
-`check(&Exchange, &Read)` gives a `Mismatch` for each figure that is not the number of records
-read for that part, with the number of entities of that kind the reader skipped (`accounted()`
+`check(&Exchange, &Read)` gives a `Mismatch` in `mismatches` for each figure that is not the number
+of records read for that part, with the number of entities of that kind the reader skipped (`accounted()`
 says the figure is the records read plus the skips). It does not fail and is not on the import's
 path. The writer and the reader count by one function, `Pmi::counts`, so a written file always
 checks clean. `Count::DatumFeatures` is the name older files give the datums' figure.
@@ -379,6 +403,11 @@ still written. An area whose error counts gaps that are only sampled is written,
 certified: sampled figure_gaps` line counts it (PF8739). A face integrated by scx's own retry (PF1222) is noted in `Written::pmi_owed`.
 `pmi::elements::stated(&Exchange)` reads the three figures back, in millimetres, for a caller to
 check against the bodies it built.
+
+The readers of these properties (`counts`, `elements`, `callouts::figures`, `views::counts`) share one
+walk, `pmi::property::checks`. It asks about each property once and reads a million listed items of a
+file, or as many as the file has entities; a property past that is in `left_out` (`Checks`, `counts::Checked`), so an empty list of
+mismatches with nothing left out is a file that agrees.
 
 Not written: `equivalent unicode string` and `number of PMI presentation elements`. Both
 describe the presentation of an element (the NIST files give them only with their annotation
@@ -1031,7 +1060,7 @@ editions of AP242"):
 - Ten zone names are in edition 1's `tolerance_zone_form_name_constraint`, nine more from edition 2
   on. A name of no table is in no edition's; the practice allows it (§6.9.2), so it is written and
   asks for none. `symmetrical_to` is no such name: edition 4 has it as a kind of
-  `directed_tolerance_zone`, which is only named as a loss.
+  `directed_tolerance_zone`, with its own datum system.
 - Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...), each with a type of
   its own, which asks for edition 4. In a file of a lower edition by its name the tolerance is left
   out and listed (`PmiCause::Edition`), never written without the word. RP 4.1 does not have the ten,
@@ -1073,23 +1102,132 @@ put on a face of a block in place of its own items, is written and reads back eq
 centres are not written back there; `a_centre_of_several_faces_is_written_with_its_plane_or_axis`
 does that on bodies of its own.
 
-**A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on) has what it is
+**A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on; the words
+of its filters from edition 4 on) has what it is
 of as its first attribute, a tolerance, a shape aspect or a property, and a list of `GPS_FILTER`s as
 its second; each of these has a word and a list of measures. One of a tolerance is a `Loss::Filter`
 of that tolerance, read or skipped, for each filter: the specification, the filter, the word and the
 values that are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
 reference is followed past the values, so a ring ends there. The lists count as looked at, as all
-that records share. The record does not hold the filter: the schema does not say which measures a
-word asks for, nor in which order or unit, so a filter that is made could not be checked. So the
-two kinds stay in `unused/kinds.rs`' groups, where an import still counts them and `nets.rs` takes
-them: the filter is written back with its tolerance as the file had it, in edition 2 or later, or
-listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
-group, as the file does not say that it is of the tolerance.
+that records share. The schema does not say which measures each word requires or what
+each position means. The reader keeps the original records available to `nets`. A filter of the
+feature or property is independent of one attached directly to the tolerance.
 
-Not held, and named as a loss: the offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout,
-directed and oriented zones, cylindrical and spherical unit areas (edition 2). Skipped as before:
-a common datum with a modifier of the compartment's own. Neither held nor named: a tolerance's
-description text.
+**Reading the filters of a frame (issue 937).** The
+[AP242 edition 4 EXPRESS long form](https://standards.iso.org/iso/ts/10303/-442/ed-7/tech/express/mim_lf.exp)
+(`gps_filter` and `gps_filtration_specification`) gives the two lists their order. The hand-written
+`gps_filters` fixture uses a tolerance with modifiers as the specification's first attribute.
+Its second is a list of filter references. Each filter has a type and a list of
+`measure_with_unit` references. The inverse owner adds no field to the file. The examples use
+`GPS_FILTRATION_ENUMERATION` with `GAUSSIAN` and `CUTOFF_LENGTH`. Each length takes its
+unit from its own measure. A position in the list alone gives no basis for calling that
+length a nesting index.
+
+`FrameIds::filters` belongs to the source frame, including a lower frame. An empty list
+means no specification was stated for it. A broken reference or an unrecognised type gives
+`FilterKind::Unread` on that frame. An unread parameter keeps its place. `Loss::Filter` still
+identifies the original records that need to be preserved or replaced.
+
+The limit of 64 losses per record does not limit the frame's filters. The reader allows
+`16 × (entity count + 1024)` entries across the file and as many measures separately.
+Where a measure list does not fit, the entry keeps its references and kind with
+`truncated` set. A shorter list later can still fit. Past the entry limit each
+specification keeps one such marker, for its first omitted reference, so a long list never
+hides the specification after it. `FrameIds::filters_truncated()`
+reports either limit on the affected frame, independently of `Loss::More` on the report.
+A filter or a measure that many name is read once for the file.
+
+**Writing the filters of a frame (issue 937).** Set `Tolerance::filtration` on each frame.
+For a new requirement the default is `Filtration::None`. After `on_bodies`, a frame with
+filters has `Filtration::FromFile` with the file (`FileId`, that of its nets), its entity
+number and the ids of all its specifications, also of those past the reader's limit.
+Several filters in one specification count only once.
+An unchanged specification can travel in a net mapped to that frame. If even one is
+missing, for instance after `KeptNets::only`, the writer reports the loss on that frame.
+The other nets still write unless strict export refuses the file.
+
+A frame takes the specifications it asks for and no others. The same numbers in another file
+are other records: a net of that file, one of another frame, or the same one handed in twice
+is left out and listed (`NetCause::OtherFilter`), and strict export refuses it.
+
+`FromFile` is of the frame and not of its value. A tolerance whose value alone is edited keeps
+asking for its filter, and so does a copy of a tolerance: the file's record goes to the
+frame it was on, and the copy is listed as having lost its filter. Set `Filtration::None` on the
+copy for a requirement without a filter, or `Filtration::Filters` for one of its own.
+
+For an edit, take the corresponding `FrameIds::filters`, change the ordered parameters and
+supply the whole list as `Filtration::Filters`. For example, replace the length at the
+chosen position with `FilterParameter::Length` made with `FilterLength::from_mm(1.0)`.
+Use `GpsFilter::new` to author a filter without source references. An empty replacement
+list removes the condition. The old specification no longer applies, even if its net is
+handed back. A different net that needs that specification is reported separately.
+A second frame can still keep the filter and measures it shared with the first.
+
+AP242 edition 4 takes the two types above with nonempty lists of lengths. Editions 2 and 3
+have both entities, but their `gps_filtration_type` selects a `geometric_tolerance_modifier`
+alone: `gps_filtration_enumeration` is not in their schemas (v1.101, v1.152). So a typed filter
+needs edition 4, and a net with one too (`Net::edition`). The
+writer emits one measure per parameter in millimetres, one record per filter and
+one specification per consecutive group with the same source specification on that
+frame. This preserves order within the two lists. A source number never selects the
+value to write. Each frame gets its own references, including a lower frame.
+No claim is made about a filter's application to measurement data.
+
+The filter has its own edition need. In editions 1 to 3 the tolerance can remain in the file
+without its filter. A missing, unread or truncated list also leaves the entire condition
+out, including any readable prefix. In each case `plan` and `write` give `Omitted::Filter`
+with the part, record and frame. With `refusing_unwritable` the same cause refuses the
+file before the first instance. The tests in `tests/write/filters.rs` reparse the text,
+check the owners of the three 0.020 mm requirements and look for the old 0.8 mm
+measure even among records no longer referenced.
+
+`gps_filter` WR1, the same in editions 2 to 4: on a tolerance with modifiers, one of them has
+to be a reference feature (eight words), total range, peak height, valley depth or standard
+deviation. A filter beside other modifiers alone is written and listed as
+`Omitted::Rule` (`PmiCause::FilterRule`), and strict export refuses it. The modifiers are those
+that go out, so this holds for a filter given by its values and for one that goes back in its
+net, also where only some of the frame's specifications do. The records of the net are not
+looked at.
+
+**Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
+`DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole
+list. They read and write as `Compartment::modifiers`. Each `DATUM_REFERENCE_ELEMENT` keeps
+its own modifiers on its `DatumRef` in `Compartment::references`, in list order. In the system
+name, `(A-B)(M)` puts Ⓜ on the common datum and `A-B(M)` puts it on B. A single datum still
+takes its modifiers on its reference alone. For callers, `Compartment::new(references)` replaces
+`Compartment(references)` and `DatumRef::into` still gives one compartment. A modifier of the
+whole list that cannot be kept has empty datum letters in the loss or omission report. A list of
+one element, which the schema does not allow, still reads as its one datum; with modifiers of the
+list's own beside it, or with no element at all, the tolerance is skipped as `DatumReference`.
+
+**Zone definitions and directions** (scx issue 423). ISO 10303-442 imports the geometric
+tolerance MIM (ISO 10303-1051, WG12 N11243). The attribute order and types follow the
+shape tolerance schema (ISO 10303-47, WG12 N10087 and N11259).
+
+- Each projection keeps its own optional offset in mm. The offset can be zero or negative.
+  Its unit need not be the projected length's. A bad offset is listed beside the projection.
+- A directed or oriented zone (edition 2 onward) names a datum system independently of the
+  tolerance's. The datum ids of the zone follow the frame's in `FrameIds::datums`. The directions
+  `ANGULAR` and `SYMMETRICAL_TO` need edition 4. An angular *orientation* takes an angle in
+  radians, and no other orientation takes one (WR1).
+- A runout definition has an angle in radians and may name a relationship between two features.
+  The two ends keep their roles through item mapping. An unreadable reference costs the whole
+  definition and is listed. So does one whose relationship is of one more kind. The second end is
+  no component of the first, though `composite_shape_aspect` takes every feature it relates to for
+  one: the reader keeps the relationships that orientations name apart. Both ends are aspects of the
+  tolerance's part, whichever part the zone says it is of; for another tolerance on the zone the
+  definition is a loss. For the items they lead to, through a group, a centre or a
+  representation, the reader rejects explicit conflicts under the dimension reader's ownership
+  rule: a member or a usage of another part. A representation with no owner recorded, or one
+  shared with this part, is accepted; that every face is this part's alone is not checked.
+- The reader takes 64 definitions of a zone, all kinds together, and 64 planes it lies by. A
+  tolerance with more is not written (`PmiCause::TooManyZoneDefinitions`). Boundaries still give `Loss::ZoneBoundaries`. Reading each end
+  and copying its items for each frame count against the same budget as projections.
+- Edition 1 has runout definitions and projected offsets. The existing edition check omits
+  a frame needing a later edition with its whole tolerance, or refuses the write in strict mode.
+
+Cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's
+description text is neither held nor named.
 
 ## Slice 20: what a dimension says beside its value (12-24, scx issue 424)
 
@@ -1177,6 +1315,128 @@ figure.
 
 Not read: the orientation of a distance (§5.1.3), the default decimal places of a part (§4.1) and
 the angle selection of an `ANGULAR_LOCATION`, which the writer derives from the value.
+
+### Dimensions between components of an assembly (issue 424)
+
+A distance or an angle may be between two parts of an assembly, or two placements of one part (RP 4.1
+§9.3.4). Each end is then a `COMPONENT_PATH_SHAPE_ASPECT` of the assembly: a shape aspect of the
+component's own part, and the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s down to it. Such a dimension was
+skipped as `NoItems`.
+
+- **Read** (`pmi/placements.rs`). The record is one of the assembly the ways start from. Its items
+  are those of the components' own parts, and `Dimension::placements` has the way to each end, the
+  outermost first, by the ids `Use::entity` has. The way is read by the function that reads a
+  callout's; `callouts::instances_along` finds where it leads in the product tree. An end on the
+  assembly itself has an empty way.
+- **`Skip::PlacementChain`** where a chain does not hold together: an occurrence not of a part in the
+  one before it, a part come to twice, more than `MAX_ASSEMBLY_DEPTH` occurrences, a first or last
+  one not of the part the aspect is of, or ends that start from two assemblies. So is a dimension
+  from a component to an aspect of a part placed in the assembly, and one between aspects of two
+  parts without a chain (read before as one of the first part): which placement is not said.
+- **Whose a face is.** Every item of an end without a way, of the last part of a way and of the path
+  of such a dimension has to be of that very part. The walk that collects the items asks it of each
+  aspect that supplies some, through components, centres and datums: the aspect does not say it is of
+  another part or give a way of its own, and the representation of each of its usages is not one the
+  file gives only to others (by any `SHAPE_DEFINITION_REPRESENTATION` of it, or of one that a
+  relationship without a placement puts beside it). Else the face is of a part placed further down,
+  and the cause is the same. The path has no way in the record, so it is on the assembly, and one that
+  is itself a `COMPONENT_PATH_SHAPE_ASPECT` is skipped in any dimension. A dimension with no component
+  in it is not asked the rest and reads as before: a file may give a single part's PMI to a product
+  above it.
+- **One level.** RP 4.1 §9.3.4 shows the way as a `MULTI_LEVEL_REFERENCE_DESIGNATOR`. The occurrence
+  itself in its place, for one level, is what this reader takes beside that; the schema allows it.
+- **Bounds.** The list of a chain, and what stands beside a representation, are counted in the read's
+  room, for each dimension that names it, before they are gone through.
+- **Not written.** Without its ways the dimension would be one of a part's own, so both writers leave
+  it out by name, or refuse the file on the strict option: `PmiCause::Placements`
+  (`step_pmi_placements`) and, in QIF, `Unsaid::Placements`. The STEP writer cannot say the ways
+  today: a record has them as the entity ids of the file that was read, while a written assembly has
+  `Part::children` by their place, and which child an id has become is only said for nets
+  (`NewItem::Occurrence`), not for a record; and an `On` is an item of a body of the record's own
+  part, which an assembly's end is not. It takes ways by
+  child and items by part in the record the writer is given, a shape aspect written on each component's
+  own part, and the chains (`COMPONENT_PATH_SHAPE_ASPECT`, `MULTI_LEVEL_REFERENCE_DESIGNATOR`) after
+  the occurrences: a change of its own.
+- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used. Which
+  are read it has from the read itself: one that fits the room alone may be skipped behind others.
+- **Not read:** a size, a tolerance, a datum or a datum target on a component is skipped as before
+  (`NoItems`). Each record would need a way of its own, and a tolerance a rule for the datums of
+  other parts it names by their letters.
+
+No NIST file has an assembly; the tests are small files of their own and an assembly this crate
+writes (`tests/write/placements.rs`).
+
+## Surface texture and hardness on faces
+
+[Issue 938](https://github.com/tangency-labs/scx/issues/938) covers reading the
+values beside a symbol. The [AP242 schemas](https://www.mbx-if.org/home/mbx/resources/express-schemas/)
+name the two representation types and give their items by rules of their own
+([the long form](https://github.com/usnistgov/UUID/blob/aedcd2202684429c3330e29e53d964cc54f1186e/ap242_schema/mim_lf.exp),
+`hardness_representation` WR1 to WR5, `surface_texture_representation` WR1 to WR4). Both that form
+and the small example below it are read. Neither establishes an exchange convention for writing.
+
+**The schema's form.** A texture has one description, `measuring method`, and one or more measures
+or `VALUE_RANGE`s. That a measure's name is the parameter's is not in the rules; the public
+implementation of the module has it so
+([`Surface_texture_parameter`](https://github.com/math85360/jsdai/blob/master/xim-library/xim/express/surface_conditions_xim.exp)).
+Read are the parameters that are lengths (`Ra`, `Rz`, `Rsm` and the like), each once, a measure as
+a value and a range as its two limits. A hardness has `hardness` (a measure or a range) and
+`depth`, `measuring method` and `measuring position`. It has no item for the scale: that is the
+name of the number's context dependent unit, with the load and the dwell time where they are
+written there (`HV30/20`). Everything else is named in the findings: a ratio, a parameter without
+a standard name, a machining allowance, a `measuring direction`.
+
+**The example's form.** One texture parameter, with its name and limits in items of their own.
+
+[`SURFACES` in the symbol tests](../../crates/scx-step/tests/write/symbols.rs)
+adds these records to two faces of one part. Each `surface_condition` property
+names a shape aspect. A `GEOMETRIC_ITEM_SPECIFIC_USAGE` of that aspect names the
+face in the part's shape representation.
+
+| Face | Aspect | Property | Link | Representation | Reading |
+| --- | --- | --- | --- | --- | --- |
+| A | #90001 | #90106 | #90107 | #90108 `SURFACE_TEXTURE_REPRESENTATION` | Ra, stylus, 0.4 to 0.8 µm, ISO 21920-1, 2021 |
+| B | #90003 | #90120 | #90121 | #90122 `HARDNESS_REPRESENTATION` | Rockwell, 60 HRC, depth 0.30 mm |
+
+The descriptive items name the `parameter`, `measuring method` or `method`,
+`indication standard`, `edition` and `scale`. The length items say `lower limit`,
+`upper limit`, `value` or `depth`. The reader keeps their numbers and unit ids.
+The limits in #90100 (micrometres) give 0.0004 and 0.0008 mm. The depth in
+#90101 (millimetres) gives 0.30 mm. The `hardness` number stays 60. An unfamiliar
+scale stays with the number and is flagged.
+
+**Texts and values.** The separate semantic text #90104 names A's aspect. Changing only #90109 to
+1.0 µm in the input gives 0.001 mm and leaves B alone. The indication still
+says Ra 0.8, so the reader keeps it and reports the disagreement. Text alone supplies no values.
+- A text agrees only if every line of it is understood and is one of the values. Otherwise it is
+  `NotCompared`, or `Disagreement` where a line contradicts.
+- For a unitless SRF symbol heights are compared in micrometres, and only when the stated standard
+  is ISO 21920-1 or ISO 1302. One value is the upper limit, two are both. What the symbol says
+  besides (the lay, the cut-off, the count, the allowance, the process) is not compared.
+- A hardness text is compared by number, scale, load and dwell time. One that says less than the
+  scale does can contradict, but not agree. The scale is what its name and the number's unit say
+  together (`HV` with the unit `HV30/20`). White space of any length may stand after the letters;
+  with any other it is not compared.
+- A note that agrees with one requirement of its feature is not held against another of it. A
+  descriptive item is held against every representation that has it.
+- A note on the same faces by another shape aspect is looked at too. It is added only where it
+  contradicts, and not where it agrees with any requirement on these faces: faces may carry
+  different tests at different depths. Against its own feature's requirements the rule above holds
+  alone, so a note that contradicts those is named there even if it agrees with another feature's.
+- Two requirements on the same faces, by the same method and of the same quantity (a parameter; a
+  scale at a depth and position), that give different values name each other's link. Each one is
+  compared with the 16 before it.
+- The values are read first. Texts, comparisons and relationships take what room is left, each
+  counted before it is gone through. A requirement for which that is not enough says once that it
+  is `Unfinished`.
+
+The tests also break B's face link. Its observation stays in `unbound_surfaces`
+with the reason in `skipped`, keyed by #90121. So does a requirement of the whole part, which is on
+no named face (`NotFaces`).
+
+Until a public mapping is verified, STEP export lists each omitted
+`Record::Surface` with `PmiCause::SurfaceMapping` or refuses it in strict mode.
+An independent semantic note can still be written as a note.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
+use super::filter::Filters;
 use super::held::{held_modifiers, projection_params, toleranced};
-use super::held_zone::HeldZones;
+use super::held_zone::{HeldZones, zone_system};
 use super::{
     Bound, COMPOSITES, FileLimits, Format, Principle, Qualifier, Read, Reader, Skip, Skipped,
     ToleranceKind, ToleranceModifier, Why, Zone,
@@ -209,6 +210,12 @@ const NOTES: usize = 4;
 pub(super) struct Room {
     losses: usize,
     pub(super) visits: usize,
+    /// Separate space for the filters of retained frames and their parameters. A shared
+    /// list of measures can fill the second without using up the first.
+    pub(super) filter_entries: usize,
+    pub(super) filter_values: usize,
+    /// The filters read so far, which other records may name too.
+    pub(super) known: Filters,
     /// How many aspects and items more are looked at for the records' features, and how many
     /// members of the lists of the datum systems for their references.
     pub(super) items: usize,
@@ -227,6 +234,9 @@ impl Room {
         Self {
             losses,
             visits: losses.saturating_mul(VISITS),
+            filter_entries: losses.saturating_mul(VISITS),
+            filter_values: losses.saturating_mul(VISITS),
+            known: Filters::default(),
             items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
             values: HeldValues::default(),
@@ -255,6 +265,8 @@ impl Room {
 /// The losses of one record, each once.
 struct Lost<'a> {
     list: Vec<Loss>,
+    /// The filters read so far.
+    known: &'a mut Filters,
     /// How many members of shared lists the read still looks at.
     visits: &'a mut usize,
     /// What the records hold of their zones.
@@ -509,6 +521,7 @@ impl Reader<'_> {
     fn losses(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
         let mut lost = Lost {
             list: Vec::new(),
+            known: &mut room.known,
             visits: &mut room.visits,
             zones: &room.zones,
         };
@@ -611,7 +624,7 @@ impl Reader<'_> {
             }
         }
         self.filter_losses(id, lost);
-        self.datum_losses(e, read, lost);
+        self.datum_losses(members(Self::systems(e)), read, lost);
         self.zone_losses(id, read, lost);
         let toleranced = toleranced(e);
         if let Some(aspect) = toleranced {
@@ -636,24 +649,23 @@ impl Reader<'_> {
             if !lost.visit(given.len().max(1)) {
                 return;
             }
-            let filter = |filter: Option<&Param>| {
-                let id = filter?.as_ref_id()?;
-                Some((id, self.find(id)?.record("GPS_FILTER")?))
-            };
             // Without one the specification is said all the same.
             for k in 0..given.len().max(1) {
-                let (id, filter) = filter(given.get(k)).unzip();
-                let filter = filter.unwrap_or(&[]);
+                let id = given.get(k).and_then(Param::as_ref_id);
+                let read = id.and_then(|id| self.filter(id, lost.known));
+                let filter = id.filter(|_| read.is_some());
+                let (count, word) = read.map_or((0, String::new()), |f| (f.count, f.word.clone()));
                 // Any number of specifications may name one filter.
-                let values = members(filter.get(1));
-                if !lost.visit(values.len()) {
+                if !lost.visit(count) {
                     return;
                 }
+                let values = filter.map_or(&[][..], |id| self.filter_parameters(id, lost.known));
+                let lengths_mm = values.iter().map(|p| p.mm()).collect();
                 lost.push(Loss::Filter {
                     specification,
-                    filter: id,
-                    word: clip(filter.first().and_then(word).unwrap_or("")),
-                    lengths_mm: values.iter().map(|v| self.length(Some(v))).collect(),
+                    filter,
+                    word,
+                    lengths_mm,
                 });
                 if lost.full() {
                     return;
@@ -662,10 +674,10 @@ impl Reader<'_> {
         }
     }
 
-    /// The modifiers of the datum references of the tolerance `e`.
-    fn datum_losses(&self, e: &Instance, read: bool, lost: &mut Lost) {
+    /// The modifiers of the datum references of a frame or of its zone.
+    fn datum_losses(&self, systems: &[Param], read: bool, lost: &mut Lost) {
         let entity = |r: &Param| self.find(r.as_ref_id()?);
-        for system in members(Self::systems(e)).iter().filter_map(entity) {
+        for system in systems.iter().filter_map(entity) {
             let Some(compartments) = compartments(system) else {
                 continue;
             };
@@ -699,10 +711,13 @@ impl Reader<'_> {
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
-        // A reference that is not read holds none of them.
+        // A read compartment keeps its own modifiers even when its base is a list.
+        // On a skip only a single datum's material modifier is accounted for elsewhere.
         let mut held = self.held_datum_modifiers(e);
-        let datum = self.referred(e).is_some();
-        held.retain(|m| datum && (read || m.material().is_some()));
+        if !read {
+            let datum = self.referred(e).is_some();
+            held.retain(|m| datum && m.material().is_some());
+        }
         let letters = reference
             .first()
             .and_then(Param::as_ref_id)
@@ -755,12 +770,21 @@ impl Reader<'_> {
             if !lost.visit(records.len() + definitions.len()) {
                 return;
             }
+            let directed = is_held && lost.zones.directed.contains(&id);
+            if directed && let Some(system) = self.find(zone).and_then(zone_system) {
+                self.datum_losses(core::slice::from_ref(system), true, lost);
+            }
             for r in records {
-                if !matches!(r.name.as_str(), "TOLERANCE_ZONE" | "SHAPE_ASPECT") {
-                    lost.push(Loss::Entity(clip(&r.name)));
+                match r.name.as_str() {
+                    "TOLERANCE_ZONE" | "SHAPE_ASPECT" => {}
+                    "TOLERANCE_ZONE_WITH_DATUM"
+                    | "DIRECTED_TOLERANCE_ZONE"
+                    | "ORIENTED_TOLERANCE_ZONE"
+                        if directed => {}
+                    name => lost.push(Loss::Entity(clip(name))),
                 }
             }
-            let (projections, planes) = if is_held {
+            let [projections, planes, runout] = if is_held {
                 lost.zones.of(id, zone)
             } else {
                 Default::default()
@@ -790,10 +814,14 @@ impl Reader<'_> {
                                     length_mm: self.length(length),
                                 });
                             }
-                            if r.name == PROJECTED_WITH_OFFSET {
+                            if r.name == PROJECTED_WITH_OFFSET
+                                && (!projections.contains(&definition)
+                                    || self.projection_offset(d).is_none())
+                            {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }
+                        "RUNOUT_ZONE_DEFINITION" if runout.contains(&definition) => {}
                         "NON_UNIFORM_ZONE_DEFINITION" if non_uniform => {}
                         "NON_UNIFORM_ZONE_DEFINITION" => lost.push(Loss::NonUniformZone),
                         // The kind of definition is in another record.
@@ -1048,6 +1076,15 @@ pub(super) fn defined_zone(e: &Instance) -> Option<u64> {
         .as_ref_id()
 }
 
+/// The relationship that gives the direction the runout orientation `e` is measured from. Its
+/// second feature is no component of the first, though a composite has every other one it relates
+/// to for its own.
+pub(crate) fn direction_relationship(e: &Instance) -> Option<u64> {
+    let name = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    e.has(name)
+        .then(|| attributes(e, name, 1).first()?.as_ref_id())?
+}
+
 /// Whether a `SHAPE_ASPECT_RELATIONSHIP` of the attributes `p` relates a tolerance zone or a
 /// toleranced feature to a plane it lies by (RP 4.1 §6.9.2.1): its description says so, or its
 /// name.
@@ -1220,6 +1257,7 @@ END-ISO-10303-21;
         let mut visits = usize::MAX;
         let mut lost = Lost {
             list: Vec::new(),
+            known: &mut Filters::default(),
             visits: &mut visits,
             zones: &zones,
         };
@@ -1228,6 +1266,35 @@ END-ISO-10303-21;
         assert!(!lost.visit_each([half; 4].into_iter()));
         assert_eq!(lost.list, [Loss::More]);
         assert_eq!(visits, usize::MAX - half);
+    }
+
+    /// A filter and its measures, which any number of others may name, are gone through once for
+    /// the file: what was read is given again without the file.
+    #[test]
+    fn a_shared_filter_is_gone_through_once() {
+        let ex = scx_p21::parse(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 3 1 4 }'));ENDSEC;
+DATA;
+#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#63,#5));
+#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),#5);
+ENDSEC;END-ISO-10303-21;",
+        );
+        let ex = ex.unwrap().exchange;
+        let mut known = Filters::default();
+        let whole = Reader::new(&ex);
+        assert_eq!(whole.filter(62, &mut known).unwrap().count, 2);
+        let first = whole.filter_parameters(62, &mut known).to_vec();
+        let lengths: Vec<_> = first.iter().map(|p| p.mm()).collect();
+        assert_eq!(lengths, [Some(0.8), None]);
+        assert!(whole.filter(63, &mut known).is_none());
+        let none = scx_p21::Exchange::default();
+        let nothing = Reader::new(&none);
+        assert_eq!(nothing.filter(62, &mut known).unwrap().word, "GAUSSIAN");
+        assert_eq!(nothing.filter_parameters(62, &mut known), first);
+        let again = [63, 5].map(|id| nothing.filter_parameter(&Param::Ref(id), &mut known));
+        assert_eq!(again.as_slice(), first);
     }
 
     /// Thousands of sizes, each first of one class that has a long grade in its first text, and then

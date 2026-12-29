@@ -67,6 +67,10 @@ const CLOSE: f64 = 1e-9;
 /// halves it, so ten metres come under [`WALKED`].
 const CLOSING: usize = 90;
 
+/// How many halvings bring a side of that bracket in from the first place its side of the plane is sure
+/// at towards the last it was not: those are eight times as far out as one another.
+const CLOSER: usize = 4;
+
 /// The surface read at a node's parameters: its two plane equations there, the inverse of their
 /// Jacobian, the point and the first partials.
 #[derive(Clone, Copy)]
@@ -210,17 +214,28 @@ impl<'a> Graph<'a> {
         self.settled(start, to)
     }
 
-    /// The section's rates in the parameters over the box `[u, v]`: `None` where the partials are not
-    /// enclosed there or the section may turn square to its chord.
-    fn rates(&self, cut: &Cut, [u, v]: [Ivl; 2], work: &mut Work<'_>) -> Option<[Ivl; 2]> {
+    /// The section's rates in the parameters over the box `[u, v]`, the partials read as `by` says:
+    /// `None` where they are not enclosed there or the section may turn square to its chord.
+    fn rates(
+        &self,
+        cut: &Cut,
+        [u, v]: [Ivl; 2],
+        by: Slopes,
+        work: &mut Work<'_>,
+    ) -> Option<[Ivl; 2]> {
         let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
         let [d, e] = [self.d, self.e].map(|w| w.map(Ivl::from));
         let ee = Ivl::from(self.ee);
+        let slopes = match by {
+            Slopes::Boxed => (cut.partials(self.s, over, work)?.into_iter())
+                .map(|(su, sv)| [su.dot(d), sv.dot(d), su.dot(e), sv.dot(e)])
+                .collect(),
+            Slopes::Centred => cut.centred(self.s, over, [d, e], work)?,
+        };
         let (mut out, mut sign): (Option<[Ivl; 2]>, Option<bool>) = (None, None);
         // span by span, and their hull last: the speeds of a thin span and of the wide one beside it
         // have no quotient worth reading once they are one interval (t2 1246W)
-        for (su, sv) in cut.partials(self.s, over, work)? {
-            let (a, b, cc, dd) = (su.dot(d), sv.dot(d), su.dot(e), sv.dot(e));
+        for [a, b, cc, dd] in slopes {
             let det = a * dd - b * cc;
             // one way round on every span: where two of them fold, no graph goes on past their line
             let up = det.lo > 0.0;
@@ -302,7 +317,7 @@ impl<'a> Graph<'a> {
                 (p - q).abs() + 4.0 * (rate * gap).abs() + 1e3 * f64::EPSILON * (1.0 + p.abs());
             Ivl::new(p.min(q) - room, p.max(q) + room)
         });
-        let Some(rates) = self.rates(cut, held, work) else {
+        let Some(rates) = self.rates(cut, held, Slopes::Boxed, work) else {
             return false;
         };
         let runs = rates.map(|r| r.mag() * gap);
@@ -479,6 +494,30 @@ impl<'a> Graph<'a> {
                 }
                 off *= 8.0;
             }
+            // each step out was eight times the last: a side is sure somewhere between two of them
+            // perf: up to eight more points, only where the first two did not tell
+            if !told {
+                let (mut near, mut above) = (lo, hi);
+                for up in [false, true] {
+                    let mut unsure = at;
+                    for _ in 0..CLOSER {
+                        let x = 0.5 * (unsure + if up { above } else { near });
+                        if !(near < x && x < above) {
+                            break;
+                        }
+                        match past(x) {
+                            Some(true) => near = x,
+                            Some(false) => above = x,
+                            None => unsure = x,
+                        }
+                    }
+                }
+                // only where that places the crossing: one known no better than its points' rounding
+                // is sought again in a shorter stretch while its bracket is wide ([`Met::Near`])
+                if (above - near) * speed <= WALKED {
+                    (lo, hi) = (near, above);
+                }
+            }
             w = w.clamp(lo, hi);
             // points no closer together than their rounding: no more to be had
             if !told && hi - lo > 0.5 * was {
@@ -596,25 +635,29 @@ impl Cut {
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
     /// depths a box may reach below and above it. No span is past a domain's end: its end pieces run on.
-    fn between(&self, axis: usize, lo: f64, hi: f64) -> Vec<(f64, [f64; 2])> {
+    /// `None` where they are not all told: on more than [`MOST_COPIES`] copies of a closed net, or past
+    /// [`FARTHEST_COPY`].
+    fn between(&self, axis: usize, lo: f64, hi: f64) -> Option<Vec<(f64, [f64; 2])>> {
         let mut out = Vec::new();
         let (Some(own), Some(period)) = (self.lines.get(axis), self.period.get(axis)) else {
-            return out;
+            return Some(out);
         };
         let (Some((first, _)), Some((last, _))) = (own.first(), own.last()) else {
-            return out;
+            return Some(out);
         };
         let copies = match period {
             None => vec![0.0],
             Some(p) => {
-                let (mut k, to) = (((lo - last) / p).floor(), ((hi - first) / p).ceil());
-                // the caller's box is no wider than a few turns
-                let mut all = Vec::new();
-                while k <= to && all.len() < 8 {
-                    all.push(k * p);
-                    k += 1.0;
+                let (from, to) = (((lo - last) / p).floor(), ((hi - first) / p).ceil());
+                // (written to accept: a NaN fails)
+                let told = from >= -FARTHEST_COPY && to <= FARTHEST_COPY && to - from < MOST_COPIES;
+                if !told {
+                    return None;
                 }
-                all
+                // whole numbers within `FARTHEST_COPY`
+                (from as i32..=to as i32)
+                    .map(|k| f64::from(k) * p)
+                    .collect()
             }
         };
         for by in copies {
@@ -644,7 +687,7 @@ impl Cut {
                 }
             }
         }
-        out
+        Some(out)
     }
 
     /// The box `over` cut at the lines of `s`, and at the arcs a turn or a conic generator is read by,
@@ -662,7 +705,7 @@ impl Cut {
         let (lo, hi) = (over.min(), over.max());
         let cuts = |axis: usize, lo: f64, hi: f64| {
             let mut at = vec![lo];
-            at.extend(self.between(axis, lo, hi).iter().map(|(k, _)| *k));
+            at.extend(self.between(axis, lo, hi)?.iter().map(|(k, _)| *k));
             if let Some(Some(arcs)) = arcs.get(axis) {
                 at.extend(arcs.breaks(lo, hi)?);
                 at.sort_by(f64::total_cmp);
@@ -713,6 +756,45 @@ impl Cut {
             .collect()
     }
 
+    /// `[S_u . d, S_v . d, S_u . e, S_v . e]` over the box `over` on each span it meets, by the mean
+    /// value from the span's middle. A section that runs beside a line of its surface has `S_v . d`
+    /// near zero all along (`v` along the line), which the partials enclosed first do not show.
+    fn centred(
+        &self,
+        s: &Surface,
+        over: Extent2d,
+        [d, e]: [Vec3<Ivl>; 2],
+        work: &mut Work<'_>,
+    ) -> Option<Vec<[Ivl; 4]>> {
+        if let Surface::Procedural(p) = s
+            && let Definition::Offset(_) = p.definition()
+        {
+            return None;
+        }
+        let parts = self.parts(s, over)?;
+        let s = self.net.as_ref().unwrap_or(s);
+        // the parts and the middles' own reads
+        work.charge(2 * parts.len() as u64)?;
+        (parts.into_iter())
+            .map(|(u, v)| {
+                let at = Self::inside(u, v);
+                let patch = Patch::at(s, at)?;
+                let mid = patch.jet1(Ivl::from(at.x), Ivl::from(at.y))?;
+                let j = patch.jet(u, v)?;
+                let [du, dv] = [u - Ivl::from(at.x), v - Ivl::from(at.y)];
+                let of = |x: Vec3<Ivl>, by_u: Vec3<Ivl>, by_v: Vec3<Ivl>, w: Vec3<Ivl>| {
+                    x.dot(w) + by_u.dot(w) * du + by_v.dot(w) * dv
+                };
+                Some([
+                    of(mid.su, j.suu, j.suv, d),
+                    of(mid.sv, j.suv, j.svv, d),
+                    of(mid.su, j.suu, j.suv, e),
+                    of(mid.sv, j.suv, j.svv, e),
+                ])
+            })
+            .collect()
+    }
+
     /// `S_u . d` of a surface of revolution on each of those, in their order, by what the turn does to
     /// `d` ([`crate::Revolution::turn_along`]): read coordinate by coordinate, the partial of a turned
     /// one has a part along its own axis as wide as the box. `None` for any other.
@@ -728,6 +810,14 @@ impl Cut {
         Some(parts.iter().map(read).collect())
     }
 }
+
+/// The most copies of a closed net whose lines are looked at at once: the box of a stretch is no wider
+/// than a few turns.
+const MOST_COPIES: f64 = 8.0;
+
+/// The farthest copy of a closed net whose lines are told apart from its neighbours': a shift by so
+/// many turns is exact to about 1e-10 of the period.
+const FARTHEST_COPY: f64 = 1_048_576.0;
 
 /// Whether the section runs along the line `k` of `axis` from the place `a` over the `step` of its
 /// chord behind it: it leaves the line in space by no more than [`WALKED`], how far a node may stand
@@ -925,6 +1015,17 @@ fn runs_along(
     })
 }
 
+/// How the first partials along the plane's normal and the chord are enclosed over a box.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slopes {
+    /// The partials over the box, then their products: out by the box's length times how fast the
+    /// partials turn, though the products hardly move.
+    Boxed,
+    /// The products at each span's middle, and what they change by over it from the second partials:
+    /// out by the square of the box's length ([`Cut::centred`]).
+    Centred,
+}
+
 /// A place the section is cut at: where it crosses a line of its surface's spans, or one of its ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Crossed {
@@ -962,11 +1063,11 @@ fn stretch(
         Ivl::new(p.min(q) - room, p.max(q) + room)
     });
     let back = Ivl::new(-step, 0.0);
+    let reached = |[ru, rv]: [Ivl; 2]| [Ivl::from(a.1.x) + back * ru, Ivl::from(a.1.y) + back * rv];
     let mut run = None;
     for _ in 0..2 {
-        let rates = g.rates(cut, held, work)?;
-        let from = |x: f64, rate: Ivl| Ivl::from(x) + back * rate;
-        let to = [from(a.1.x, rates[0]), from(a.1.y, rates[1])];
+        let rates = g.rates(cut, held, Slopes::Boxed, work)?;
+        let to = reached(rates);
         let inside = to
             .iter()
             .zip(&held)
@@ -982,8 +1083,43 @@ fn stretch(
         }
     }
     let (rates, to) = run?;
+    match lines_met(g, cut, [a, b], held, (rates, to), work)? {
+        Lines::Met(crossed) => Some(crossed),
+        // The box is proved to hold the section, so rates known better over it say better how far the
+        // section comes. perf: a section 1e-6 of a turn beside a line of a ball's net took 4145 units of
+        // work a reading and takes 1073; the second partials are read only here
+        Lines::Unsure => {
+            let rates = g.rates(cut, held, Slopes::Centred, work)?;
+            match lines_met(g, cut, [a, b], held, (rates, reached(rates)), work)? {
+                Lines::Met(crossed) => Some(crossed),
+                Lines::Unsure => None,
+            }
+        }
+    }
+}
+
+/// What [`lines_met`] says of a stretch.
+enum Lines {
+    /// The lines crossed, by `tau` from the stretch's upper end.
+    Met(Vec<Crossed>),
+    /// The section may reach a line it is not shown to cross once, to run along or to leave alone.
+    Unsure,
+}
+
+/// The lines crossed between the places `a` and `b` by a section proved to stay in `held`, its rates
+/// there and where they take it from `a`. `None` where a line it crosses has no meeting to be told.
+fn lines_met(
+    g: &Graph<'_>,
+    cut: &Cut,
+    [a, b]: [&Place; 2],
+    held: [Ivl; 2],
+    (rates, to): ([Ivl; 2], [Ivl; 2]),
+    work: &mut Work<'_>,
+) -> Option<Lines> {
+    let step = a.0 - b.0;
+    let ends = [[a.1.x, b.1.x], [a.1.y, b.1.y]];
     let mut crossed = Vec::new();
-    for (axis, ((rate, to), [p, q, _])) in rates.into_iter().zip(to).zip(ends).enumerate() {
+    for (axis, ((rate, to), [p, q])) in rates.into_iter().zip(to).zip(ends).enumerate() {
         if rate.lo >= 0.0 || rate.hi <= 0.0 {
             // one the stretch ends on is its own, one it starts on the last one's
             let (lo, hi) = if q < p {
@@ -991,7 +1127,7 @@ fn stretch(
             } else {
                 (p, q.next_up())
             };
-            for (k, _) in cut.between(axis, lo, hi) {
+            for (k, _) in cut.between(axis, lo, hi)? {
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
                 match g.crossing(cut, (axis, k), [a, b], held, work) {
@@ -1014,15 +1150,15 @@ fn stretch(
             }
             continue;
         }
-        for (k, [below, above]) in cut.between(axis, to.lo, to.hi) {
+        for (k, [below, above]) in cut.between(axis, to.lo, to.hi)? {
             let thin = to.hi - k <= above || k - to.lo <= below;
             if !thin && !along(g, cut, (axis, k), (a, step), held, work) {
-                return None;
+                return Some(Lines::Unsure);
             }
         }
     }
     crossed.sort_by(|x, y| y.tau.total_cmp(&x.tau));
-    Some(crossed)
+    Some(Lines::Met(crossed))
 }
 
 /// Whether the place `next` is one of its own after the last of `out`: not where the section between
@@ -1077,6 +1213,9 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
     }
     // perf: the whole section first, which a flat one passes in one box
     let mut step = 1.0;
+    // perf: a stretch twice as long is tried after `wait` good ones, twice as many each time it does
+    // not hold: beside a line 64 even stretches were each followed by a longer one in vain
+    let (mut good, mut wait, mut longer) = (0_u32, 1_u32, false);
     while now.0 > 0.0 {
         work.charge(1)?;
         let to = if now.0 - step <= 0.5 * SHORTEST_BY_POLE {
@@ -1093,7 +1232,15 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
                 }
             }
             now = b;
-            step *= 2.0;
+            if longer {
+                wait = 1;
+            }
+            good += 1;
+            longer = good >= wait;
+            if longer {
+                good = 0;
+                step *= 2.0;
+            }
             continue;
         }
         if work.ended() {
@@ -1105,6 +1252,10 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
         } else {
             SHORTEST_BY_POLE
         };
+        if longer {
+            wait = wait.saturating_mul(2);
+        }
+        (good, longer) = (0, false);
         if step > least {
             step *= 0.5;
             continue;

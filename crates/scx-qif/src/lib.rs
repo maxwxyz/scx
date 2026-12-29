@@ -6,8 +6,17 @@
 //!   surfaces, curves, vertices, edges, loops, faces, shells and bodies.
 //! - [`Requirements`]: the part's PMI ([`scx_step::pmi`]) as features, datums,
 //!   datum targets and characteristics with their designators and identifiers.
+//! - [`read::model`]: the bodies, checked by `scx-step`'s build, their identifiers and the part's
+//!   PMI from a document of any system.
 //! - [`read::results`]: measured characteristics, each with its value in mm or radians, its
-//!   verdict and the requirement it answers.
+//!   verdict and the requirement it answers. The devices permitted by the item, those
+//!   used by the reading and its manufacturing process are separate local links.
+//! - [`read::item_document`]: supply documents to [`read::Results::resolve_external_items`]
+//!   to check each external characteristic item's kind against its measurement.
+//! - [`read::plan_document`]: supply documents to [`read::PlanReference::resolve`] to check
+//!   which ones carry the plan a result set names.
+//! - [`read::plan_file`]: read the rule roles, methods and resource choices of a plan.
+//!   Change a method's fixture and write the document or select the plan's dependencies.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
 //!   The kernel makes none: the caller hands them in ([`Identified`]).
 //!

@@ -14,7 +14,9 @@
 //! straight extrusion with a planar base and planar or cylindrical walls.
 //! Every side must meet both ends. An extra shelf or a boss rules this
 //! out. A translating pocket or boss must have complete inner rims on
-//! invariant planes. A bore on a curved support needs two closed rims
+//! invariant planes, except for a round post with a full cap and
+//! an exposed underside in the plane of the stock face.
+//! A bore on a curved support needs two closed rims
 //! on one sphere (two faces in all), cylinder or cone (at most four
 //! faces, all others planar). A cylindrical notch can close again on
 //! an extrusion with just two end planes and two planar neighbours of
@@ -50,6 +52,8 @@
 //! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! The end of a blend round a cylinder, standing at the corner of a wall
 //! and moved along the blend, stops on the cylinder (`blend_end`).
+//! On a cylindrical bar with one or two conical bevels, a lateral
+//! translation can take part of a bevel off the cap and back again.
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -60,12 +64,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Brep, Entity, FaceId, Origin, Origins,
+    Brep, EdgeId, Entity, FaceId, Origin, Origins,
     op::{Closure, Cx, Done},
 };
 use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{
-    expansion::Expansion,
+    expansion::{Expansion, difference3, dot3, vec3},
     math::Affine,
     units::{Length, Resolution},
     vector3d::{Point3, Vec3},
@@ -73,19 +77,21 @@ use scx_num::{
 use scx_surface::Surface;
 
 use crate::OffsetError;
+use crate::blends::Relied;
 use crate::breakthrough::Read;
 use crate::error::something_left;
 
 pub(crate) mod along;
 pub(crate) mod blend_end;
+mod eccentric;
 mod end;
-mod feature;
+pub(crate) mod feature;
 mod lip;
 pub(crate) mod pull;
 mod return_bevel;
 mod rim;
 mod separated;
-mod shoulder;
+pub(crate) mod shoulder;
 mod slide;
 mod step_bevel;
 mod vanish;
@@ -107,7 +113,10 @@ mod window;
 ///
 /// A face used up on the way, and an end asked for that is not reached, is said once for each
 /// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
-/// where it was is said too (`LeftStanding`, row `PF8520`).
+/// where it was is said too (`LeftStanding`, row `PF8520`), and so is one whose end it ran on past
+/// (`EndRunsOn`, row `PF10599`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so. A point at which the body
+/// now touches itself alone is said last (`Pinched`, row `PF11185`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -115,14 +124,30 @@ pub fn move_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let request = Request::Motion(by);
-    let done = offset_noted(edit(body, faces, request, cx)?, body, faces, by);
-    let done = done.say_used_up(body, faces);
-    Ok(left_standing(done, body, faces, request, cx))
+    let done = offset_noted(
+        edit(body, faces, request, &mut Vec::new(), cx)?,
+        body,
+        faces,
+        by,
+    );
+    let done = crate::shells_meet::apart(body, done, cx)?;
+    let done = done.say_used_up(body, faces, || {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)
+    })?;
+    said(done, body, faces, request, cx)
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
 /// round with both its end patches is removed between the two rims.
-/// Other selections use the ordinary local face deletion.
+/// A bevel across the end arc of a round takes both of its
+/// triangular ends with it when they close on the tangent walls, and a
+/// chord chamfer there each end that closes. Each one not picked is
+/// said ([`scx_brep::op::WarningKind::FaceUsedUp`], or
+/// [`EndWentWithBlend`](scx_brep::op::WarningKind::EndWentWithBlend)
+/// where it is the chamfer's own flat end). An end not shown
+/// to be closed over whole (a hole or an edge more of its own, a part
+/// that reaches past the round) is not taken, and where the heal fails
+/// there the refusal names it.
 ///
 /// # Errors
 ///
@@ -134,7 +159,7 @@ pub fn delete_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     validate(body, faces, cx)?;
-    evaluate(cx, |cx| crate::blends::heal(body, faces, cx))
+    evaluate(cx, |cx| crate::blends::heal_picked(body, faces, cx))
 }
 
 /// Replace supports together. A hinge edit supplies the new plane through
@@ -149,6 +174,10 @@ pub fn delete_faces(
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
 ///
+/// A face that passes a second stop is refused on the operation's budget (row PF11267). The reading for
+/// `EndRunsOn` has a grant of its own, 20,000 units, which is outside the work reported; where it ends
+/// early `EndRunsOnUnread` says so.
+///
 /// # Errors
 ///
 /// As for [`move_faces`]. Repeated picks are rejected.
@@ -159,19 +188,25 @@ pub fn replace_faces(
 ) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
     let request = Request::Supports(with);
-    let done = edit(body, &ids, request, cx)?.say_used_up(body, &ids);
-    Ok(left_standing(done, body, &ids, request, cx))
+    let done =
+        crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
+    let done = done.say_used_up(body, &ids, || {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)
+    })?;
+    said(done, body, &ids, request, cx)
 }
 
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
-/// said ([`scx_local::say_left_standing`]).
-fn left_standing(
+/// said ([`scx_local::say_left_standing`]), those whose end they ran on past
+/// ([`scx_local::say_runs_on`]), and each point at which the body touches itself alone and `body`
+/// did not, as an offset and a Boolean say it ([`Done::say_pinched`], row PF11185).
+fn said(
     done: Done<Moved>,
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
     cx: &mut Cx<'_>,
-) -> Done<Moved> {
+) -> Result<Done<Moved>, OffsetError> {
     let goes = |id: FaceId| match request {
         Request::Motion(by) => body.face(id).map(|f| Goes::of(f, by)),
         Request::Supports(with) => {
@@ -180,7 +215,9 @@ fn left_standing(
         }
     };
     let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
-    scx_local::say_left_standing(done, body, &asks, cx)
+    let done = scx_local::say_left_standing(done, body, &asks, cx);
+    let done = scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)?;
+    Ok(done.say_pinched(&[body]))
 }
 
 #[derive(Clone, Copy)]
@@ -236,15 +273,29 @@ fn with_round(body: &Brep, faces: &[FaceId], by: Motion) -> Option<Vec<(FaceId, 
     faces.iter().map(to).collect()
 }
 
+/// The edit, with what the walls built were held to left in `noted` ([`Relied::hold_noted`]).
 fn edit(
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
+    noted: &mut Vec<Relied>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     validate(body, faces, cx)?;
     evaluate(cx, |cx| {
         let mut budget = cx.budget();
+        let aside = cx.metered(&mut budget, |cx| {
+            crate::blends::Aside::off(body, faces, &[], cx)
+        })?;
+        if let Some(aside) = aside {
+            return cx.metered(&mut budget, |cx| {
+                let mut inner = Vec::new();
+                let out = aside.back(body, scx_local::Offsetting::Faces, cx, |b, cx| {
+                    edit(b, faces, request, &mut inner, cx).map(Some)
+                })?;
+                aside.hold(inner, noted, out, cx)
+            });
+        }
         let corner = crate::blends::named_corner(body, faces);
         if let Some((named, rest)) = &corner {
             match request {
@@ -252,7 +303,9 @@ fn edit(
                     let targets = corner_targets(body, named, rest, by, cx, &mut budget)?;
                     let turn = cx
                         .metered(&mut budget, |cx| {
-                            crate::blends::prepare_turn(body, rest, &[], cx)
+                            let mut stays =
+                                |f: FaceId, cx: &mut Cx<'_>| stands(body, f, request, cx);
+                            crate::blends::prepare_turn(body, rest, &[], &mut stays, cx)
                         })?
                         .ok_or_else(|| {
                             named
@@ -260,8 +313,12 @@ fn edit(
                                 .copied()
                                 .map_or_else(|| topology(faces), invalid_corner)
                         })?;
+                    let relied = cx.metered(&mut budget, |cx| {
+                        all_follow(body, rest, Some(&turn), request, cx)
+                    })?;
                     let out = cx.metered(&mut budget, |cx| {
-                        turn.once(body, cx, |b, cx| bare(b, rest, request, cx))
+                        let out = turn.once(body, cx, |b, cx| bare(b, rest, request, cx))?;
+                        Relied::hold_noted(relied, noted, out, cx)
                     })?;
                     return check_targets(out, &targets, cx, &mut budget);
                 }
@@ -282,33 +339,253 @@ fn edit(
             Request::Supports(with) => Some(with),
             Request::Motion(_) => carried.as_deref(),
         };
-        if let Some(with) = with
-            && let Some(out) = cx.metered(&mut budget, |cx| {
-                replace_chain(
-                    body,
-                    with,
-                    corner.as_ref().map_or(&[], |(ids, _)| ids.as_slice()),
-                    cx,
-                )
-            })?
-        {
-            return Ok(out);
+        let mut request = request;
+        if let Some(with) = with {
+            let corner = corner.as_ref().map_or(&[][..], |(ids, _)| ids.as_slice());
+            match cx.metered(&mut budget, |cx| {
+                replace_chain(body, with, corner, noted, cx)
+            })? {
+                Chain::Built(out) => return Ok(*out),
+                Chain::Faces => request = Request::Supports(with),
+                Chain::Not => {}
+            }
         }
-        if let Some(done) = cx.metered(&mut budget, |cx| {
-            slide::slide(body, faces, request, &[], cx)
-        })? {
-            return Ok(done);
-        }
-        let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, faces, request, cx);
-
-        let turn = cx.metered(&mut budget, |cx| {
-            crate::blends::prepare_turn(body, faces, &[], cx)
-        })?;
-        cx.metered(&mut budget, |cx| match turn {
-            Some(turn) => turn.once(body, cx, step),
-            None => step(body, cx),
-        })
+        cx.metered(&mut budget, |cx| as_faces(body, faces, request, noted, cx))
     })
+}
+
+/// `faces` changed as `request` says, no run of rounds among them: the rounds beside them follow.
+fn as_faces(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let mut budget = cx.budget();
+    if let Some(done) = cx.metered(&mut budget, |cx| {
+        slide::slide(body, faces, request, &[], cx)
+    })? {
+        return Ok(done);
+    }
+    let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, faces, request, cx);
+
+    let turn = cx.metered(&mut budget, |cx| {
+        let mut stays = |f: FaceId, cx: &mut Cx<'_>| stands(body, f, request, cx);
+        let turn = crate::blends::prepare_turn(body, faces, &[], &mut stays, cx)?;
+        let relied = all_follow(body, faces, turn.as_ref(), request, cx)?;
+        Ok((turn, relied))
+    })?;
+    let (turn, relied) = turn;
+    let recut = cx.metered(&mut budget, |cx| {
+        recut(body, faces, turn.as_ref(), request, cx)
+    })?;
+    cx.metered(&mut budget, |cx| {
+        let out = match (recut, turn) {
+            (Some(recut), _) => recut.build(body, faces, cx, step)?,
+            (None, Some(turn)) => turn.once(body, cx, step)?,
+            (None, None) => step(body, cx)?,
+        };
+        Relied::hold_noted(relied, noted, out, cx)
+    })
+}
+
+/// What [`replace_chain`] made of an edit.
+enum Chain {
+    /// The run came off and went back on.
+    Built(Box<Done<Moved>>),
+    /// A run, one of whose named rounds cannot come off with it: every named face is put on its
+    /// new surface by itself, a rigid motion too (row PF9819).
+    Faces,
+    /// No run.
+    Not,
+}
+
+/// Refuse an edit of `faces` that would leave a round of one of them where it is, the round not
+/// among those of `turn` ([`crate::blends::left_behind`], row PF9819).
+fn all_follow(
+    body: &Brep,
+    faces: &[FaceId],
+    turn: Option<&crate::blends::Turn>,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Relied>, OffsetError> {
+    let left = crate::blends::left_behind(body, faces, turn, cx)?;
+    none_left(body, faces, &left, request, cx)
+}
+
+/// The same for what is already read. A face that stays in its own plane leaves its rounds where
+/// they belong, and a named round cut clear of its mitre is moved as any other face. What that rests
+/// on is for the caller to hold the built body to ([`Relied::hold`]).
+fn none_left(
+    body: &Brep,
+    faces: &[FaceId],
+    left: &crate::blends::LeftBehind,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Relied>, OffsetError> {
+    let mut budget = cx.budget();
+    let mut relied = left.relied.clone();
+    let unread = |round| Err(crate::blends::unsupported(round, crate::BlendWhy::Unread));
+    for &(round, side) in &left.pairs {
+        if !cx.metered(&mut budget, |cx| stands(body, side, request, cx))? {
+            return unread(round);
+        }
+    }
+    if left.on_edges.is_empty() && left.mitred.is_empty() {
+        return Ok(relied);
+    }
+    let asked = crate::blends::charged(cx, &mut budget, |budget, stop| {
+        picked(faces, request, budget, stop)
+    })?;
+    for (round, past) in &left.on_edges {
+        for (&side, edges) in past {
+            let holds = crate::blends::charged(cx, &mut budget, |budget, stop| {
+                crate::between::read(budget, 1, stop)?;
+                if !asked.contains_key(&side) {
+                    return Ok(true);
+                }
+                let to = target(body, side, &asked, request);
+                holds_edges(body, edges, to.as_ref(), budget, stop)
+            })?;
+            if !holds {
+                return unread(*round);
+            }
+        }
+    }
+    for m in &left.mitred {
+        let mut all = true;
+        for &side in &m.rolls {
+            all = all && cx.metered(&mut budget, |cx| stands(body, side, request, cx))?;
+        }
+        let to = |f| target(body, f, &asked, request);
+        if all {
+            continue;
+        }
+        match cx.metered(&mut budget, |cx| m.clears(body, &to, cx))? {
+            Some(on) => relied.extend(on),
+            None => return unread(m.round),
+        }
+    }
+    Ok(relied)
+}
+
+/// The faces an edit names, each with the surface it is given, if any: a unit each.
+fn picked<'a>(
+    faces: &[FaceId],
+    request: Request<'a>,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<BTreeMap<FaceId, Option<&'a Surface>>, OffsetError> {
+    let mut out = BTreeMap::new();
+    for &f in faces {
+        crate::between::read(budget, 1, stop)?;
+        out.insert(f, None);
+    }
+    if let Request::Supports(with) = request {
+        for (f, to) in with {
+            crate::between::read(budget, 1, stop)?;
+            out.entry(*f).or_insert(None).get_or_insert(to);
+        }
+    }
+    Ok(out)
+}
+
+/// What `request` puts the face `id` on, its own surface where it is none of those `asked`
+/// ([`picked`]); `None` where that is not told here.
+fn target(
+    body: &Brep,
+    id: FaceId,
+    asked: &BTreeMap<FaceId, Option<&Surface>>,
+    request: Request<'_>,
+) -> Option<Surface> {
+    let own = body.face(id)?.surface();
+    match request {
+        Request::Supports(_) => Some(asked.get(&id).copied().flatten().unwrap_or(own).clone()),
+        Request::Motion(_) if !asked.contains_key(&id) => Some(own.clone()),
+        Request::Motion(Motion::Offset(d)) => match own {
+            Surface::Plane(s) => s.offset(d).ok().map(|v| Surface::Plane(v.0)),
+            Surface::Cylinder(s) => s.offset(d).ok().map(|v| Surface::Cylinder(v.0)),
+            _ => None,
+        },
+        Request::Motion(by) => own.transformed(&by.rigid()?).ok().map(|v| v.0),
+    }
+}
+
+/// Whether `edges` lie on the plane `to`, all along ([`crate::blends::lie_on`]): a face that turns
+/// about its own edge leaves what rests on the edge where it is. No other surface is read.
+fn holds_edges(
+    body: &Brep,
+    edges: &[EdgeId],
+    to: Option<&Surface>,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, OffsetError> {
+    let Some(Surface::Plane(p)) = to else {
+        return Ok(false);
+    };
+    let at = (p.frame().origin(), p.frame().z());
+    crate::blends::lie_on(body, edges.iter().copied(), at, budget, stop)
+}
+
+/// [`stays`], charged to `cx`.
+fn stands(
+    body: &Brep,
+    id: FaceId,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let mut budget = cx.budget();
+    crate::blends::charged(cx, &mut budget, |budget, stop| {
+        stays(body, id, request, budget, stop)
+    })
+}
+
+/// Whether `request` leaves the plane face `id` on its plane: every point of it within the
+/// resolution's zone of where the plane goes. How far the plane moves is linear over the face, its
+/// gradient the change of the normal, so it is most at the boundary, all of which is read: a disc
+/// tilted about a diameter stays at the ends of that diameter alone.
+fn stays(
+    body: &Brep,
+    id: FaceId,
+    request: Request<'_>,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(id) else {
+        return Ok(false);
+    };
+    let target = match request {
+        Request::Supports(with) => with.iter().find(|(f, _)| *f == id).map(|(_, s)| s.clone()),
+        Request::Motion(by) => by
+            .rigid()
+            .and_then(|m| face.surface().transformed(&m).ok().map(|v| v.0)),
+    };
+    let (Surface::Plane(from), Some(Surface::Plane(to))) = (face.surface(), target) else {
+        return Ok(false);
+    };
+    let Some(at) = face.uses().next().map(|u| u.start().point()) else {
+        return Ok(false);
+    };
+    let zone = body.resolution().zone().mm();
+    let n = from.frame().z().as_vec();
+    let m = to.frame().z().as_vec();
+    // the same plane may be given facing the other way
+    let m = if n.dot(m) < 0. { m * -1. } else { m };
+    let here = height_over(at, to.frame().origin(), m) - height_over(at, from.frame().origin(), n);
+    let turn = m - n;
+    if turn == Vec3::ZERO {
+        return Ok(here.abs() <= zone);
+    }
+    let Some(axis) = turn.normalized() else {
+        return Ok(false);
+    };
+    let edges = face.uses().map(scx_brep::Use::edge);
+    let read = crate::blends::reach_of(edges, (at, axis), zone, budget, stop)?;
+    Ok(read.is_some_and(|ends| {
+        ends.iter()
+            .all(|r| (here + turn.length() * r).abs() <= zone)
+    }))
 }
 
 /// What the loop of a replaced plane says of a round beside it.
@@ -662,15 +939,17 @@ fn replace_chain(
     body: &Brep,
     with: &[(FaceId, Surface)],
     corner: &[FaceId],
+    noted: &mut Vec<Relied>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Moved>>, OffsetError> {
+) -> Result<Chain, OffsetError> {
     let mut fixed = BTreeSet::new();
     let rails = rail_candidates(body, with);
     if rails.is_empty() && corner.is_empty() {
-        return Ok(None);
+        return Ok(Chain::Not);
     }
     let mut budget = cx.budget();
     let mut constrained = BTreeSet::new();
+    let (mut unread, mut chained) = (Vec::new(), BTreeMap::new());
     for (id, new) in with {
         let (Some(rail), Surface::Cylinder(c)) = (rails.get(id), new) else {
             continue;
@@ -683,10 +962,10 @@ fn replace_chain(
         {
             continue;
         }
-        let scx_local::blend::Recognised::Found(chain) = cx
-            .metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
-            .map_err(OffsetError::Local)?
+        let scx_local::blend::Recognised::Found(chain) =
+            cx.metered(&mut budget, |cx| crate::blends::identified(body, *id, cx))?
         else {
+            unread.push(*id);
             continue;
         };
         let Some((_, supports)) = chain
@@ -734,7 +1013,7 @@ fn replace_chain(
             let one_plane = || supports.iter().any(|&p| run.is_subset(&ruled(body, p)));
             if supports.iter().filter(shared).count() > 1
                 && !one_plane()
-                && !crate::blends::a_round_stops(body, &run)
+                && !crate::blends::a_round_stops(body, &run, cx)?
             {
                 continue;
             }
@@ -742,12 +1021,80 @@ fn replace_chain(
                 continue;
             }
         }
+        let on = chain.supports().iter().cloned();
+        chained.extend(chain.faces().iter().copied().zip(on));
         fixed.extend(plane);
         constrained.insert(*id);
     }
+    // A named round that a face beside it cuts along its rails is read as no round, and does not
+    // come off with those it is mitred with. Where the cut reaches the mitre they would be put back
+    // past it. None of them comes off then, and each is replaced as any other face (row PF9819).
+    let mut run = Vec::new();
+    let given = if chained.is_empty() && unread.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::blends::charged(cx, &mut budget, |budget, stop| {
+            picked(&[], Request::Supports(with), budget, stop)
+        })?
+    };
+    for (&face, on) in &chained {
+        let mut on = on.iter().copied();
+        let (Some(a), Some(b), None) = (on.next(), on.next(), on.next()) else {
+            continue;
+        };
+        let to = target(body, face, &given, Request::Supports(with));
+        let radius = match to {
+            Some(Surface::Cylinder(c)) => Some(c.radius()),
+            _ => None,
+        };
+        run.push(crate::blends::Neighbour {
+            face,
+            supports: [a, b],
+            radius,
+        });
+    }
+    let planes = with
+        .iter()
+        .filter(|(_, new)| matches!(new, Surface::Plane(_)))
+        .map(|(id, _)| *id);
+    let planes: Vec<_> = planes.collect();
+    let mut relied = Vec::new();
+    for id in unread {
+        let mitred = body.face(id).is_some_and(|f| {
+            f.uses()
+                .any(|u| u.edge().fins().any(|n| chained.contains_key(&n.face)))
+        });
+        let mut rolls = false;
+        for &side in planes.iter().filter(|_| mitred) {
+            rolls = rolls
+                || cx.metered(&mut budget, |cx| {
+                    crate::blends::rolls_on(body, id, side, &mut relied, cx)
+                })?;
+        }
+        if !rolls {
+            continue;
+        }
+        let faces: Vec<_> = std::iter::once(id).chain(planes.iter().copied()).collect();
+        let read = cx.metered(&mut budget, |cx| {
+            crate::blends::cut_at_mitre(body, &faces, &run, &mut relied, cx)
+        })?;
+        let to = |f| target(body, f, &given, Request::Supports(with));
+        let clear = match &read[..] {
+            [m] => cx.metered(&mut budget, |cx| m.clears(body, &to, cx))?,
+            _ => None,
+        };
+        if let Some(on) = clear {
+            relied.extend(on);
+            continue;
+        }
+        if corner.is_empty() {
+            return Ok(Chain::Faces);
+        }
+        return Err(crate::blends::unsupported(id, crate::BlendWhy::Unread));
+    }
     constrained.extend(corner);
     let Some(&first) = constrained.first() else {
-        return Ok(None);
+        return Ok(Chain::Not);
     };
     let remaining: Vec<_> = with
         .iter()
@@ -758,23 +1105,32 @@ fn replace_chain(
     let mut collect = ids.clone();
     collect.extend(fixed);
     let invalid = |face| crate::blends::unsupported(face, crate::BlendWhy::Supports);
-    let mut turn = cx
+    let targets = || with.iter().filter(|(id, _)| constrained.contains(id));
+    let turn = cx
         .metered(&mut budget, |cx| {
-            crate::blends::prepare_turn(body, &collect, &[], cx)
+            let request = Request::Supports(&remaining);
+            // one collected for its round alone is not asked to move
+            let mut stays =
+                |f: FaceId, cx: &mut Cx<'_>| Ok(!ids.contains(&f) || stands(body, f, request, cx)?);
+            let mut turn = crate::blends::prepare_turn(body, &collect, &[], &mut stays, cx)?;
+            // the radii they go back on at, by which a mitre is told
+            for (id, s) in targets() {
+                if !corner.contains(id)
+                    && let Surface::Cylinder(c) = s
+                    && let Some(turn) = &mut turn
+                {
+                    turn.set_radius(*id, c.radius())?;
+                }
+            }
+            relied.extend(all_follow(body, &ids, turn.as_ref(), request, cx)?);
+            Ok(turn)
         })?
         .ok_or_else(|| invalid(first))?;
-    let targets = || with.iter().filter(|(id, _)| constrained.contains(id));
-    for (id, s) in targets() {
-        if !corner.contains(id)
-            && let Surface::Cylinder(c) = s
-        {
-            turn.set_radius(*id, c.radius())?;
-        }
-    }
     let mut out = cx.metered(&mut budget, |cx| {
-        turn.once(body, cx, |b, cx| {
+        let out = turn.once(body, cx, |b, cx| {
             bare(b, &ids, Request::Supports(&remaining), cx)
-        })
+        })?;
+        Relied::hold_noted(relied, noted, out, cx)
     })?;
     for (id, s) in targets() {
         if corner.contains(id) {
@@ -793,7 +1149,7 @@ fn replace_chain(
             return Err(invalid(*id));
         }
     }
-    Ok(Some(out))
+    Ok(Chain::Built(Box::new(out)))
 }
 
 /// The budget covers exactly this call, including the final crossing
@@ -810,6 +1166,10 @@ fn evaluate<K>(
     let mut made = something_left(op(cx)?)?;
     let report = &mut made.report;
     report.work = cx.scratch.charged().saturating_sub(before);
+    // A last step may go past what the steps before it left: no edit succeeds past its limit.
+    cx.budget()
+        .charge(report.work)
+        .map_err(|_| OffsetError::Exhausted)?;
     made.settle(cx.scratch, mark);
     Ok(made)
 }
@@ -844,11 +1204,18 @@ fn validate(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<(), OffsetErro
 #[derive(Debug)]
 pub struct Prepared<'a> {
     body: &'a Brep,
+    /// The blends that stopped square beside the pick, off the body: the rest is read on what is
+    /// left (row PF9234).
+    aside: Option<crate::blends::Aside>,
     faces: Vec<FaceId>,
     chamfers: Vec<FaceId>,
     /// A refusal is kept only where it [`waits`], for a pick a motion may still build as a run
-    /// of rounds ([`with_round`]), and given where it does not.
+    /// of rounds ([`with_round`]), with a cut round left where it is ([`is_cut`]) or with one a
+    /// recess cuts carried along ([`slide::may_carry`]), and given where it does not.
     turn: Result<Option<crate::blends::Turn>, OffsetError>,
+    /// The rounds that `turn` does not carry: a motion that takes a picked face of theirs out of its
+    /// plane, or a mitre over a cut, is refused.
+    left: crate::blends::LeftBehind,
     corner: Vec<FaceId>,
 }
 
@@ -862,6 +1229,17 @@ const fn waits(e: &OffsetError) -> bool {
     ) && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
+/// Whether `e` says that a cut round could not be taken off: it need not be where its faces stay.
+const fn is_cut(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Unsupported(crate::OffsetUnsupported::Blend {
+            why: crate::BlendWhy::Cut { .. },
+            ..
+        })
+    )
+}
+
 /// Read the selected faces and heal their recognised blends once. Flats picked with a cylinder
 /// may be a flat and its round out of a run, which each motion takes off again by its own route;
 /// where that route does not take the pick, the heal made here is used.
@@ -869,8 +1247,8 @@ const fn waits(e: &OffsetError) -> bool {
 /// # Errors
 ///
 /// Fails on an invalid selection, a stop, a spent allowance or a defect, and on a blend that
-/// cannot be taken off. For flats picked with a cylinder that last refusal is given by
-/// [`Prepared::apply`], where the motion cannot be built as such a run either.
+/// cannot be taken off. For a flat picked with a cylinder or beside a round cut by a
+/// spherical recess, [`Prepared::apply`] can give that refusal once the motion is known.
 pub fn prepare<'a>(
     body: &'a Brep,
     faces: &[FaceId],
@@ -895,7 +1273,15 @@ pub fn prepare_with_chamfers<'a>(
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Prepared<'a>, OffsetError> {
+    use scx_num::error::ErrorKind;
     validate(body, faces, cx)?;
+    let before = cx.scratch.overruns();
+    let mut budget = cx.budget();
+    let aside = cx.metered(&mut budget, |cx| {
+        crate::blends::Aside::off(body, faces, chamfers, cx)
+    })?;
+    let whole = body;
+    let body = aside.as_ref().map_or(body, crate::blends::Aside::body);
     let (corner, faces) = if chamfers.is_empty()
         && let Some((named, rest)) = crate::blends::named_corner(body, faces)
     {
@@ -903,40 +1289,55 @@ pub fn prepare_with_chamfers<'a>(
     } else {
         (Vec::new(), faces.to_vec())
     };
-    let before = cx.scratch.overruns();
-    let turn = crate::blends::prepare_turn(body, &faces, chamfers, cx);
+    let turn = cx.metered(&mut budget, |cx| {
+        // a motion that leaves a cut round's faces in place is given its own ([`Prepared::apply`])
+        crate::blends::prepare_turn(body, &faces, chamfers, &mut |_, _| Ok(false), cx)
+    });
+    let left = match &turn {
+        Ok(turn) => cx.metered(&mut budget, |cx| {
+            crate::blends::left_behind(body, &faces, turn.as_ref(), cx)
+        }),
+        Err(_) => Ok(crate::blends::LeftBehind::default()),
+    };
     // A rail whose proof ran out of work reads as undecided, so its round as none, or as one a
     // hair off tangent: neither is an answer about the body.
     if cx.scratch.overruns() > before {
-        let spent = |e: &OffsetError| {
-            use scx_num::error::ErrorKind;
-            matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
-        };
+        let spent =
+            |e: &OffsetError| matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled);
         return Err(turn.err().filter(spent).unwrap_or(OffsetError::Exhausted));
     }
+    let left = left?;
     if let Some(&patch) = corner.first()
         && matches!(turn, Ok(None))
     {
         return Err(invalid_corner(patch));
     }
-    let still = Motion::Translate(Vec3::ZERO);
-    if let Err(e) = &turn
-        && (!corner.is_empty()
-            || !chamfers.is_empty()
-            || !waits(e)
-            || with_round(body, &faces, still).is_none())
-    {
-        return Err(e.clone());
-    }
-    if turn.is_err() && cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
+    if let Err(e) = &turn {
+        let still = Motion::Translate(Vec3::ZERO);
+        // Read on what the refused heal left.
+        let waits = waits(e)
+            && corner.is_empty()
+            && chamfers.is_empty()
+            && (is_cut(e)
+                || with_round(body, &faces, still).is_some()
+                || cx.metered(&mut budget, |cx| slide::may_carry(body, &faces, e, cx))?);
+        // A stop and a spent allowance come before the refusal, given now or kept.
+        if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) {
+            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
+        }
+        if !waits {
+            return Err(e.clone());
+        }
     }
     Ok(Prepared {
-        body,
+        body: whole,
+        aside,
         corner,
         faces,
         chamfers: chamfers.to_vec(),
         turn,
+        left,
     })
 }
 
@@ -955,47 +1356,102 @@ impl Prepared<'_> {
         if self.body.resolution() != cx.doc.resolution() {
             return Err(OffsetError::OtherDocument);
         }
-        let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, &self.faces, Request::Motion(by), cx);
         evaluate(cx, |cx| {
-            let mut budget = cx.budget();
-            if let Some(&patch) = self.corner.first() {
-                let turn = self.turn.as_ref().map_err(Clone::clone)?;
-                let turn = turn.as_ref().ok_or_else(|| invalid_corner(patch))?;
-                let targets =
-                    corner_targets(self.body, &self.corner, &self.faces, by, cx, &mut budget)?;
-                let out = cx.metered(&mut budget, |cx| turn.apply(self.body, cx, step))?;
-                return check_targets(out, &targets, cx, &mut budget);
-            }
-            // As [`move_faces`] does. perf: the run is taken off again for each motion.
-            if self.chamfers.is_empty()
-                && let Some(with) = with_round(self.body, &self.faces, by)
-                && let Some(done) =
-                    cx.metered(&mut budget, |cx| replace_chain(self.body, &with, &[], cx))?
-            {
-                return Ok(done);
-            }
-            if let Some(done) = cx.metered(&mut budget, |cx| {
-                slide::slide(
-                    self.body,
-                    &self.faces,
-                    Request::Motion(by),
-                    &self.chamfers,
-                    cx,
-                )
-            })? {
-                return Ok(done);
-            }
-            match self.turn.as_ref().map_err(Clone::clone)? {
-                Some(turn) => turn.apply(self.body, cx, step),
-                None => step(self.body, cx),
-            }
+            let mut noted = Vec::new();
+            let Some(aside) = &self.aside else {
+                return self.moved(self.body, by, &mut noted, cx);
+            };
+            let out = aside.back(self.body, scx_local::Offsetting::Faces, cx, |b, cx| {
+                self.moved(b, by, &mut noted, cx).map(Some)
+            })?;
+            aside.hold(noted, &mut Vec::new(), out, cx)
         })
-        .map(|done| {
+        .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
+        .and_then(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
-            let done = done.say_used_up(self.body, &picked);
-            left_standing(done, self.body, &picked, Request::Motion(by), cx)
+            let done = done.say_used_up(self.body, &picked, || {
+                cx.stop.check().map_err(|_| OffsetError::Stopped)
+            })?;
+            said(done, self.body, &picked, Request::Motion(by), cx)
         })
+    }
+
+    /// The move of `body`, the prepared one without the blends that came off first, what its walls
+    /// were held to left in `noted`.
+    fn moved(
+        &self,
+        body: &Brep,
+        by: Motion,
+        noted: &mut Vec<Relied>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Moved>, OffsetError> {
+        let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, &self.faces, Request::Motion(by), cx);
+        let mut budget = cx.budget();
+        if let Some(&patch) = self.corner.first() {
+            let turn = self.turn.as_ref().map_err(Clone::clone)?;
+            let turn = turn.as_ref().ok_or_else(|| invalid_corner(patch))?;
+            let relied = none_left(body, &self.faces, &self.left, Request::Motion(by), cx)?;
+            let targets = corner_targets(body, &self.corner, &self.faces, by, cx, &mut budget)?;
+            let out = cx.metered(&mut budget, |cx| {
+                let out = turn.apply(body, cx, step)?;
+                Relied::hold_noted(relied, noted, out, cx)
+            })?;
+            return check_targets(out, &targets, cx, &mut budget);
+        }
+        // As [`move_faces`] does. perf: the run is taken off again for each motion.
+        if self.chamfers.is_empty()
+            && let Some(with) = with_round(body, &self.faces, by)
+        {
+            match cx.metered(&mut budget, |cx| replace_chain(body, &with, &[], noted, cx))? {
+                Chain::Built(done) => return Ok(*done),
+                Chain::Faces => {
+                    let request = Request::Supports(&with);
+                    return cx.metered(&mut budget, |cx| {
+                        as_faces(body, &self.faces, request, noted, cx)
+                    });
+                }
+                Chain::Not => {}
+            }
+        }
+        if let Some(done) = cx.metered(&mut budget, |cx| {
+            slide::slide(body, &self.faces, Request::Motion(by), &self.chamfers, cx)
+        })? {
+            return Ok(done);
+        }
+        // A cut round stays on faces that stay in their planes, and no other motion's does.
+        // perf: the blends are taken off again for such a motion.
+        let cut = match &self.turn {
+            Ok(turn) => turn.as_ref().is_some_and(|t| t.takes_a_cut_one(body)),
+            Err(e) => is_cut(e),
+        };
+        if cut && self.chamfers.is_empty() {
+            for &f in &self.faces {
+                let request = Request::Motion(by);
+                if cx.metered(&mut budget, |cx| stands(body, f, request, cx))? {
+                    return cx.metered(&mut budget, |cx| {
+                        as_faces(body, &self.faces, request, noted, cx)
+                    });
+                }
+            }
+        }
+        let relied = none_left(body, &self.faces, &self.left, Request::Motion(by), cx)?;
+        let turn = self.turn.as_ref().map_err(Clone::clone)?.as_ref();
+        let recut = if self.chamfers.is_empty() {
+            cx.metered(&mut budget, |cx| {
+                recut(body, &self.faces, turn, Request::Motion(by), cx)
+            })?
+        } else {
+            None
+        };
+        let out = match (recut, turn) {
+            (Some(recut), _) => {
+                cx.metered(&mut budget, |cx| recut.build(body, &self.faces, cx, step))?
+            }
+            (None, Some(turn)) => turn.apply(body, cx, step)?,
+            (None, None) => step(body, cx)?,
+        };
+        Relied::hold_noted(relied, noted, out, cx)
     }
 }
 
@@ -1062,13 +1518,45 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    // The searches below read a replacement by its place in the pick.
+    debug_assert!(
+        match request {
+            Request::Supports(with) => with.iter().map(|(id, _)| id).eq(faces),
+            Request::Motion(_) => true,
+        },
+        "the picks stand in the order of their replacements"
+    );
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Only some of the selected faces may have reached their ridges.
+    // Delete those first, then offset the survivors by the full request.
+    // Both steps must succeed, with one history and one shared budget.
     if closes.is_none()
-        && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
+        && let Some((gone, keep)) = vanish::separate(body, faces, request, cx, &mut budget)?
+        && let Some(events) = vanish::all(body, &gone, request, cx, &mut budget)?
     {
-        // Account for both searches and closing the old land once.
+        let prior = budget.used();
+        let mut healed = cx.metered(&mut budget, |cx| {
+            construct(body, &gone, request, Some(&events), cx)
+        })?;
+        healed.report = healed.report.plus_work(prior);
+        validate(&healed.body, &keep, cx)?;
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, &keep, request, None, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
+    // Decide from the input before building a replacement. A receding
+    // cap can consume either a conical land or a straight bevel.
+    let healed = if closes.is_some() {
+        None
+    } else if let Some(done) = rim::heal(body, faces, (request, false), cx, &mut budget)? {
+        Some(done)
+    } else {
+        rim::flats(body, faces, request, cx, &mut budget)?
+    };
+    if let Some(mut healed) = healed {
         healed.report = scx_brep::op::Report {
             work: budget.used(),
             ..healed.report
@@ -1103,6 +1591,116 @@ fn construct(
     if let Some(made) = made {
         return Ok(own(made));
     }
+    // Where a side of the bar is a net that is no plane, the edge it shares with the next one is
+    // read as it comes out. perf: every edit of a body with round walls reads its own edges.
+    let shared = end::corner::shared::of(body, faces, cx, &mut remaining)?;
+    let mut hairs = Vec::new();
+    let mut made = without_corners(body, faces, request, closes, &mut hairs, cx, &mut remaining)?;
+    let before = remaining.used();
+    end::corner::shared::stays(&shared, body, (faces, request), &made, cx, &mut remaining)?;
+    if !hairs.is_empty()
+        && let Some(asks) = levels(body, faces, request)
+    {
+        hairs_stand(&hairs, &asks, &made, &mut remaining, cx)?;
+    }
+    made.report = made.report.plus_work(remaining.used() - before);
+    Ok(made)
+}
+
+/// Asks whether the `hairs`, faces that the move of `asks` leaves a hair wider than nothing
+/// ([`crate::between::Closings`]), cross another face of `made`. A wedge exactly the resolution high lies on
+/// the face beside it as coincidence is read, and a body with that finding is not given. Nor is one with a
+/// corner of a hair off its planes ([`crate::between::hairs_held`]).
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] naming the hair; [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
+// perf: only where a face is left between nothing and the resolution of the move: the history of the move and
+// the faces' boxes once, each hair against the boxes, and one check of the pairs whose boxes meet.
+pub(crate) fn hairs_stand(
+    hairs: &[FaceId],
+    asks: &[(FaceId, Length)],
+    made: &Done<Moved>,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let spent = budget.used();
+    let of = crate::between::hairs_held(hairs, asks, made, budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - spent);
+    let of = of?;
+    if of.is_empty() {
+        return Ok(());
+    }
+    let mut noted = |budget: &mut scx_num::budget::Budget, n: usize| {
+        cx.scratch.note_charged(n as u64);
+        crate::between::read(budget, n, cx.stop)
+    };
+    let all = made.body.faces().len();
+    // The boxes of all faces are made with the first one asked.
+    noted(budget, all + made.body.edges().len())?;
+    let mut pairs = BTreeSet::new();
+    for f in of.keys().filter_map(|&f| made.body.face(f)) {
+        noted(budget, all)?;
+        let beside: Vec<FaceId> = match f.bounding_box() {
+            Some(b) => made.body.faces_meeting(b).map(scx_brep::Face::id).collect(),
+            None => made.body.faces().map(scx_brep::Face::id).collect(),
+        };
+        let others = beside.into_iter().filter(|&g| g != f.id());
+        pairs.extend(others.map(|g| (g.min(f.id()), g.max(f.id()))));
+    }
+    let found = cx.metered(budget, |cx| {
+        scx_check::faces_cross_of(&made.body, &pairs, cx)
+    });
+    let found = found.map_err(|e| match e {
+        scx_check::CheckError::Cancelled => OffsetError::Stopped,
+        _ => OffsetError::Exhausted,
+    })?;
+    let crossing = found.list.iter().find_map(|x| match x {
+        scx_check::Finding::FacesCross { a, b, .. } => of.get(a).or_else(|| of.get(b)).copied(),
+        _ => None,
+    });
+    if let Some(hair) = crossing {
+        return Err(crate::between::closes(Some(hair), asks));
+    }
+    // A pair the budget did not reach is not a pair that stands.
+    if found.undecided.iter().any(scx_check::Undecided::ran_short) {
+        return Err(OffsetError::Exhausted);
+    }
+    Ok(())
+}
+
+/// Whether the move of `asks` is made in the steps of `crate::between`, or closes a slit, whose walls
+/// the face offset joins. What the reading costs is
+/// charged to the scratch too, whose count the edit reports ([`evaluate`]). `hairs` takes the faces it leaves
+/// a hair wide.
+fn walked(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    hairs: &mut Vec<FaceId>,
+    remaining: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let (used, charged) = (remaining.used(), cx.scratch.charged());
+    let walked = crate::between::first(body, asks, remaining, cx.stop).and_then(|mut next| {
+        hairs.append(&mut next.hairs);
+        Ok(next.slit_alone() || next.walked(body, asks, remaining, cx)?)
+    });
+    let noted = cx.scratch.charged().saturating_sub(charged);
+    let read = remaining.used().saturating_sub(used);
+    cx.scratch.note_charged(read.saturating_sub(noted));
+    walked
+}
+
+/// [`construct`], where no two flats of a bar are known to part.
+fn without_corners(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    closes: Option<&[Closure]>,
+    hairs: &mut Vec<FaceId>,
+    cx: &mut Cx<'_>,
+    remaining: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
     if let Some(closed) = closes {
         // End panels between the bevels go with them, though only the bevels were picked.
         let mut gone = faces.to_vec();
@@ -1113,11 +1711,9 @@ fn construct(
         // offset joins it (`crate::tip`).
         if let Some(asks) = levels(body, faces, request)
             && let Some(mut made) =
-                cx.metered(&mut remaining, |cx| crate::tip::joined(body, &asks, cx))?
+                cx.metered(remaining, |cx| crate::tip::joined(body, &asks, cx))?
         {
-            cx.metered(&mut remaining, |cx| {
-                crate::join::gate_moved(&mut made.body, cx)
-            })?;
+            cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
             made.report = scx_brep::op::Report {
                 work: remaining.used(),
                 ..made.report
@@ -1126,18 +1722,16 @@ fn construct(
         }
         let mut made = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| {
-                scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
+                scx_local::delete_picks_alone(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
                     other => OffsetError::Local(other),
                 })
             },
             |d| Some(&d.report),
         )?;
-        cx.metered(&mut remaining, |cx| {
-            crate::join::gate_moved(&mut made.body, cx)
-        })?;
+        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
         // The local report counts intersections. The shared meter also
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {
@@ -1153,6 +1747,19 @@ fn construct(
         done.report = done.report.plus_work(prior);
         done
     };
+    if let Request::Supports(with) = request
+        && with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_)))
+    {
+        // perf: every edit that gives a wall another cylinder reads the bar's faces here.
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(remaining, |cx| end::resize(body, with, cx))? {
+            return Ok(include(own(made), prior));
+        }
+    }
+    let prior = remaining.used();
+    if let Some(made) = cx.metered(remaining, |cx| eccentric::trim(body, faces, request, cx))? {
+        return Ok(include(made, prior));
+    }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),
@@ -1162,36 +1769,71 @@ fn construct(
     // An end of a body of planes that passes the floor of a hole in it, or
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
+    // And so does a move that closes a flat face between others moved with it (row `PF10121`).
     if let Some(asks) = levels(body, faces, request)
-        && crate::planar::past_ends(body, &asks, &mut remaining, cx.stop)?.is_some()
+        && (walked(body, &asks, hairs, remaining, cx)?
+            || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
         .kind();
         return Ok(include(followed(made), prior));
     }
+    // The end of a notch or a rib that closes on its way goes through its own space, as the face
+    // offset has it (row `PF10599`).
+    if let Some(asks) = levels(body, faces, request)
+        && let Some(mut made) =
+            cx.metered(remaining, |cx| crate::tip::end::closed(body, &asks, cx))?
+    {
+        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
+        let mut made: Done<Moved> = made.kind();
+        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        if !parted.is_empty() {
+            return Err(OffsetError::Local(
+                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+            ));
+        }
+        made.report = scx_brep::op::Report {
+            work: remaining.used(),
+            ..made.report
+        };
+        return Ok(made);
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) =
-            cx.metered(&mut remaining, |cx| match along::along(body, &asks, cx)? {
-                None => pull::past_flush(body, &asks, cx),
-                made => Ok(made),
-            })?
+        && let Some(made) = cx.metered(remaining, |cx| match along::along(body, &asks, cx)? {
+            None => pull::past_flush(body, &asks, cx),
+            made => Ok(made),
+        })?
     {
-        let parted = cx.metered(&mut remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
         if !parted.is_empty() {
             return Err(OffsetError::Local(
                 LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
             ));
         }
         return Ok(own(made));
+    }
+    // One that runs on past the end of a face beside it (Brett's D188) is the winding route's.
+    if let Some(asks) = levels(body, faces, request)
+        && cx.metered(remaining, |cx| pull::runs_past(body, &asks, cx))?
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::wound(body, &asks, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
     }
     // One whose walls lean runs them on into the stock, as the face
     // offset does.
@@ -1201,7 +1843,7 @@ fn construct(
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
@@ -1219,14 +1861,14 @@ fn construct(
             _ => None,
         };
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
+        if let Some(made) = cx.metered(remaining, |cx| {
             step_bevel::travel(body, *id, request, target.as_ref(), cx)
         })? {
             return Ok(include(own(made), prior));
         }
         let prior = remaining.used();
         if matches!(s, Surface::Plane(_))
-            && let Some(made) = cx.metered(&mut remaining, |cx| {
+            && let Some(made) = cx.metered(remaining, |cx| {
                 shoulder::move_end(body, *id, request, target.as_ref(), cx)
             })?
         {
@@ -1234,7 +1876,7 @@ fn construct(
         }
         let prior = remaining.used();
         if matches!(s, Surface::Plane(_))
-            && let Some(made) = cx.metered(&mut remaining, |cx| {
+            && let Some(made) = cx.metered(remaining, |cx| {
                 end::recess(body, *id, request, target.as_ref(), cx)
             })?
         {
@@ -1242,38 +1884,36 @@ fn construct(
         }
         let prior = remaining.used();
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
-            && let Some(made) =
-                cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
+            && let Some(made) = cx.metered(remaining, |cx| end::trim(body, *id, new, None, cx))?
         {
             return Ok(include(own(made), prior));
         }
     }
-    if (faces.len() <= 2 && body.faces().len() == 4)
-        || ((2..=3).contains(&faces.len()) && body.faces().len() == 5)
+    if faces.len() <= 3
+        && faces.iter().any(|id| {
+            body.face(*id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Cone(_)))
+        })
     {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
-            end::taper::trim(body, faces, request, cx)
-        })? {
+        if let Some(made) =
+            cx.metered(remaining, |cx| end::taper::trim(body, faces, request, cx))?
+        {
             return Ok(include(own(made), prior));
         }
     }
-    // A pair with a face moved out; the next takes only pairs moved in.
+    // A side and an end moving together, before disjoint strokes.
     if let [a, b] = faces {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
-            end::paired(body, [*a, *b], request, cx)
-        })? {
+        if let Some(made) = cx.metered(remaining, |cx| end::paired(body, [*a, *b], request, cx))? {
             return Ok(include(own(made), prior));
         }
     }
     if faces.len() == 2 {
-        // perf: read for every pair of planes moved in. On a plain block
+        // perf: read for inward planes and opposite ends. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
-            separated::pair(body, faces, request, cx)
-        })? {
+        if let Some(made) = cx.metered(remaining, |cx| separated::pair(body, faces, request, cx))? {
             return Ok(include(made, prior));
         }
     }
@@ -1282,7 +1922,7 @@ fn construct(
     {
         let (first, second) = if a.0 < b.0 { (a, b) } else { (b, a) };
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
+        if let Some(made) = cx.metered(remaining, |cx| {
             end::trim(body, first.0, &first.1, Some(second), cx)
         })? {
             return Ok(include(own(made), prior));
@@ -1290,7 +1930,7 @@ fn construct(
     }
     if let ([a, z], Request::Motion(Motion::Translate(v))) = (faces, request) {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
+        if let Some(made) = cx.metered(remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
             return Ok(include(made, prior));
         }
     }
@@ -1298,13 +1938,12 @@ fn construct(
     if let Some(v) = shift
         && v.is_finite()
         && v.length() > 0.
-        && let Some(made) =
-            cx.metered(&mut remaining, |cx| feature::translate(body, faces, v, cx))?
+        && let Some(made) = cx.metered(remaining, |cx| feature::translate(body, faces, v, cx))?
     {
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = window::local(body, faces, request, false, cx, &mut remaining)?;
+    let mut made = window::local(body, faces, request, false, cx, remaining)?;
     made.report = scx_brep::op::Report {
         work: remaining.used() - prior,
         ..made.report
@@ -1323,7 +1962,7 @@ fn construct(
     let pairs = scx_check::pairs_since(&made.body, body);
     let mut clear = BTreeSet::new();
     if let Some(asks) = levels(body, faces, request) {
-        match cx.metered(&mut remaining, |cx| {
+        match cx.metered(remaining, |cx| {
             crate::breakthrough::read(body, &asks, &made, &pairs, cx)
         })? {
             Read::Clear(pairs) => clear = pairs,
@@ -1333,7 +1972,7 @@ fn construct(
                 let prior = remaining.used();
                 let opened = stage(
                     cx,
-                    &mut remaining,
+                    remaining,
                     |cx| crate::breakthrough::opened(body, &asks, &through, cx),
                     |d| Some(&d.report),
                 )?;
@@ -1341,7 +1980,7 @@ fn construct(
             }
         }
     }
-    cx.metered(&mut remaining, |cx| {
+    cx.metered(remaining, |cx| {
         crate::join::gate_since(body, &mut made.body, &pairs, &clear, cx)
     })?;
     let gate = remaining.used() - edited;
@@ -1380,16 +2019,34 @@ fn support_chart(
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
-    let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
+    let Request::Supports([(_, target)]) = request else {
         return Ok(made);
     };
-    let kept = made.changes.faces.kept(id);
-    if kept.is_empty() {
+    support_charts(made, &BTreeMap::from([(id, target.clone())]), cx, budget)
+}
+
+/// [`support_chart`] for the faces of `targets`, each result piece written
+/// once. Faces that share a piece are given one plane by the caller.
+fn support_charts(
+    made: Done<Moved>,
+    targets: &BTreeMap<FaceId, Surface>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let mut pieces = BTreeMap::new();
+    for (&id, target) in targets {
+        if let Surface::Plane(plane) = target {
+            let kept = made.changes.faces.kept(id);
+            pieces.extend(kept.into_iter().map(|piece| (piece, (target, plane))));
+        }
+    }
+    if pieces.is_empty() {
         return Ok(made);
     }
-    let invalid = || topology(&[id]);
+    let ids: Vec<_> = targets.keys().copied().collect();
+    let invalid = || topology(&ids);
     let mut draft = made.body.edit();
-    for piece in kept {
+    for (piece, (target, plane)) in pieces {
         // The draft only sees the document. Charge each chart rewrite
         // here so the next edit inherits the remaining allowance.
         tick(cx, budget)?;
@@ -1475,6 +2132,24 @@ fn followed(mut made: Done<Moved>) -> Done<Moved> {
     made
 }
 
+/// The bevel `request` has cut anew ([`crate::blends::Recut::plan`]). A turn is no offset of any
+/// plane, so nothing is read for one.
+fn recut(
+    body: &Brep,
+    faces: &[FaceId],
+    turn: Option<&crate::blends::Turn>,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::blends::Recut>, OffsetError> {
+    if matches!(
+        request,
+        Request::Motion(Motion::Rotate { .. } | Motion::TurnThenShift { .. })
+    ) {
+        return Ok(None);
+    }
+    crate::blends::Recut::plan(body, faces, turn, || levels(body, faces, request), cx)
+}
+
 /// The request as offsets along the faces' outward normals, or `None` where it is not one: an
 /// offset itself, or planes translated or given parallel supports.
 fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceId, Length)>> {
@@ -1498,7 +2173,10 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
                 let face = b.face(*f)?;
                 let at = face.uses().next()?.start().point();
                 let m = to.frame().z().as_vec();
-                let d = m.dot(to.frame().origin() - at) / m.dot(n);
+                // The terms can be as far apart as the origin is far, so they are summed exactly.
+                let m = vec3(m);
+                let d =
+                    dot3(&difference3(to.frame().origin(), at), &m).quotient(&dot3(&m, &vec3(n)));
                 parallel_target(b, face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
             })
             .collect(),
@@ -1561,7 +2239,7 @@ fn a_preparation_leaves_only_a_refusal_to_the_motion() {
     use scx_num::error::ErrorKind;
 
     let face = FaceId::from_raw(0);
-    let edge = scx_brep::EdgeId::from_raw(0);
+    let edge = EdgeId::from_raw(0);
     for (cause, kind) in [
         (LocalError::Stopped, ErrorKind::Cancelled),
         (LocalError::SeamProofExhausted(edge), ErrorKind::Exhausted),
@@ -1644,6 +2322,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    assert!(
+        rim::flats(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let vanishing = scan.charged();
     assert!(vanishing > recess);
     // So does the search for flats that part, ahead of every route.
@@ -1652,7 +2335,21 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
-    let prior = scan.charged();
+    // And the one for edges of a bar that may leave its wall: this body has none.
+    let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
+    assert!(shared.is_empty());
+    // And the one for a face beside it whose end it runs on past: it goes out of the stock.
+    let asks = levels(&cut, &[id], request).unwrap();
+    assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for its closing on the way, which its neighbours do not make it do.
+    let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
+    // And the search for what closes on the way.
+    let mut walk = scx_num::budget::Budget::unlimited();
+    let go = scx_num::budget::Stop::new();
+    let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
+    assert!(nothing.unwrap().shut.is_empty());
+    let prior = scan.charged() + walk.used();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
     let start = edit.charged();
@@ -1665,7 +2362,7 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // the local edit fits, even one unit below the combined spend.
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
-    let mut local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
+    let mut local = scx_local::move_faces_unread(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
     let pairs = scx_check::pairs_since(&local.body, &cut);
@@ -1724,7 +2421,7 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let id = cut.faces().find(slant).unwrap().id();
     let by = Motion::Offset(Length::from_mm(-0.3));
     let mut alone = PlainCx::new();
-    let local = scx_local::move_faces(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
+    let local = scx_local::move_faces_unread(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
     assert!(crate::polygons::convex(&local.body));
     // The searches that decline it first read the face: for a patch that vanishes, then each
     // route's own.
@@ -1736,15 +2433,184 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
             .unwrap()
             .is_none()
     );
+    assert!(
+        rim::flats(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(strip.is_none() && end.is_none() && recess.is_none());
+    // And for a face beside it whose end it runs on past.
+    let asks = levels(&cut, &[id], request).unwrap();
+    assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for its closing on the way, which its neighbours do not make it do.
+    let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
+    let mut walk = scx_num::budget::Budget::unlimited();
+    let go = scx_num::budget::Stop::new();
+    let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
+    assert!(nothing.unwrap().shut.is_empty());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         made.report,
-        local.report.plus_work(scan.charged() + discovery)
+        local
+            .report
+            .plus_work(scan.charged() + walk.used() + discovery)
     );
+}
+
+/// A disc whose loop is one whole circle, or two half ones, tilted about the diameter through its
+/// vertices: they all stay, and the rim between them does not. Slid or turned in its own plane it
+/// stays, as it does facing the other way, and lifted or tilted by less than the zone.
+#[cfg(test)]
+#[test]
+fn a_disc_stays_only_with_all_of_its_rim() {
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::{frame::Frame, units::Length, vector2d::Point2};
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let p = |x: f64| Point2::new(x, 0.0);
+    let whole = vec![Segment::circle(p(0.0), 10.0, Sense::Forward)];
+    let halves = [[10.0, -10.0], [-10.0, 10.0]];
+    let halves = halves.map(|[a, b]| Segment::arc(p(0.0), p(a), p(b), Sense::Forward));
+    for outline in [whole, halves.to_vec()] {
+        let edges = outline.len();
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::ZERO, Length::from_mm(20.0));
+        let post = scx_make::extrude(&region, &Frame::WORLD, span, cx).unwrap();
+        let high = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 19.0);
+        let lid = post.body.faces().find(high).unwrap();
+        assert_eq!(lid.uses().count(), edges);
+        assert!(lid.uses().all(|u| u.start().point().y.abs() < 1e-9));
+        let stands = |z: f64, n: Vec3| {
+            let at = Frame::new(Point3::new(3.0, 0.0, z), n, Vec3::X).unwrap();
+            let with = [(lid.id(), Surface::Plane(scx_surface::Plane::new(at)))];
+            let request = Request::Supports(&with);
+            let budget = &mut Budget::unlimited();
+            stays(&post.body, lid.id(), request, budget, &Stop::new()).unwrap()
+        };
+        assert!(stands(20.0, Vec3::Z) && stands(20.0, Vec3::Z * -1.0));
+        assert!(!stands(20.0, Vec3::new(0.0, 0.01, 1.0)));
+        assert!(!stands(20.0, Vec3::new(0.0, -2e-6, 1.0)));
+        assert!(stands(20.0, Vec3::new(0.0, 1e-8, 1.0)));
+        assert!(stands(20.0 + 1e-6, Vec3::Z) && !stands(20.0 + 2e-5, Vec3::Z));
+    }
+}
+
+/// A long list of replacements is read for a unit each, a face named twice goes on the first surface
+/// it is given, and an end comes anywhere in the list, before a last one that counts.
+#[cfg(test)]
+#[test]
+fn replacements_are_read_for_a_unit_each_and_the_first_stands() {
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::{frame::Frame, units::Length};
+    let doc = Document::default();
+    let size = [10.0; 3].map(Length::from_mm);
+    let mut plain = scx_brep::op::PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let ids: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let on = |z: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Surface::Plane(scx_surface::Plane::new(at))
+    };
+    let mut with = vec![(ids[0], on(1.0)); 300];
+    with[299].1 = on(2.0);
+    with.push((ids[1], on(3.0)));
+    let read = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        let told = picked(&[], Request::Supports(&with), &mut budget, &Stop::new());
+        (told, budget.used())
+    };
+    let (told, whole) = read(301);
+    let told = told.unwrap();
+    assert_eq!((whole, told.len()), (301, 2));
+    assert_eq!(told[&ids[0]], Some(&with[0].1));
+    assert_eq!(told[&ids[1]], Some(&with[300].1));
+    for grant in [0, 1, 150, 299, 300] {
+        assert_eq!(read(grant), (Err(OffsetError::Exhausted), grant + 1));
+    }
+}
+
+/// Row `PF11200`: a round that rests on the edges of many named faces. Each face is asked of its own
+/// pieces alone, the last as the first, and all of it is paid for once.
+#[cfg(test)]
+#[test]
+fn every_face_past_a_resting_edge_is_asked() {
+    use scx_brep::Document;
+    use scx_num::{frame::Frame, units::Length, vector2d::Point2};
+    use scx_planar::{Region, Segment};
+    const SIDES: u32 = 48;
+    let doc = Document::default();
+    let at = |i: u32| {
+        let turn = core::f64::consts::TAU * f64::from(i % SIDES) / f64::from(SIDES);
+        let (y, x) = scx_num::fmath::sin_cos(turn);
+        Point2::new(20.0 * x, 20.0 * y)
+    };
+    let sides = (0..SIDES).map(|i| Segment::line(at(i), at(i + 1)));
+    let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(10.0));
+    let mut plain = scx_brep::op::PlainCx::new();
+    let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let top = |e: &scx_brep::Edge<'_>| e.middle().is_some_and(|p| p.z > 9.9);
+    // each side turned about its own top edge
+    let mut with: Vec<(FaceId, Surface)> = Vec::new();
+    let mut past: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
+    for f in body.faces() {
+        let edges: Vec<_> = f.uses().map(scx_brep::Use::edge).filter(top).collect();
+        let ([e], Some((_, n))) = (&edges[..], f.outward_flat()) else {
+            continue;
+        };
+        let n = n + Vec3::new(0.0, 0.0, 0.1);
+        let on = Frame::new(e.middle().unwrap(), n, Vec3::Z.cross(n)).unwrap();
+        with.push((f.id(), Surface::Plane(scx_surface::Plane::new(on))));
+        past.insert(f.id(), vec![e.id()]);
+    }
+    assert_eq!((with.len(), past.len()), (SIDES as usize, SIDES as usize));
+    let round = body.faces().find(|f| !past.contains_key(&f.id())).unwrap();
+    let round = round.id();
+    let left = crate::blends::LeftBehind {
+        on_edges: vec![(round, past)],
+        ..Default::default()
+    };
+    let asked = |with: &[(FaceId, Surface)], grant: u64| {
+        let faces: Vec<_> = with.iter().map(|w| w.0).collect();
+        let mut plain = scx_brep::op::PlainCx::with_budget(grant);
+        let request = Request::Supports(with);
+        let told = none_left(&body, &faces, &left, request, &mut plain.cx(&doc));
+        (told.map(|held| held.len()), plain.charged())
+    };
+    let (told, whole) = asked(&with, u64::MAX);
+    assert_eq!(told, Ok(0));
+    // a pick and its surface, a face past the edge, and the edge there
+    assert_eq!(whole, 4 * u64::from(SIDES));
+    for grant in [0, 1, whole / 2, whole - 1] {
+        assert_eq!(
+            asked(&with, grant),
+            (Err(OffsetError::Exhausted), grant + 1)
+        );
+    }
+    assert!(asked(&with, whole).0.is_ok());
+    // the last of them goes on with its edge left behind
+    let mut late = with.clone();
+    let last = *left.on_edges[0].1.keys().next_back().unwrap();
+    let to = late.iter_mut().find(|w| w.0 == last).unwrap();
+    let off = Affine::translation(Vec3::new(0.0, 0.0, 0.01));
+    to.1 = to.1.transformed(&off).unwrap().0;
+    let refused = crate::blends::unsupported(round, crate::BlendWhy::Unread);
+    assert_eq!(asked(&late, u64::MAX), (Err(refused.clone()), whole));
+    // one that is not asked for stays, and is not held to anything
+    late.retain(|w| w.0 != last);
+    assert!(asked(&late, u64::MAX).0.is_ok());
 }

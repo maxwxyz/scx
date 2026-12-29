@@ -32,6 +32,7 @@ use std::convert::Infallible;
 use scx_algo::bernstein::{Bernstein2, Bounded, Half, RootLimits, bernstein_roots};
 use scx_algo::box_tree::BoxTree;
 use scx_algo::krawczyk::{Invert, contraction, k_operator};
+use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -701,22 +702,6 @@ pub(super) fn range(b: &Bounded) -> Ivl {
     )
 }
 
-/// `b` with its parameters exchanged (the error bound is unchanged: no arithmetic).
-pub(super) fn transpose(b: &Bounded) -> Option<Bounded> {
-    let (du, dv) = b.f.degrees();
-    let c = b.f.coefficients();
-    let mut out = Vec::with_capacity(c.len());
-    for j in 0..=dv {
-        for i in 0..=du {
-            out.push(*c.get(i * (dv + 1) + j)?);
-        }
-    }
-    Some(Bounded {
-        f: Bernstein2::new(dv, du, out).ok()?,
-        err: b.err,
-    })
-}
-
 /// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau). A vertex's bound
 /// relies on each level being one convex combination with at most three roundings
 /// (research 74 §53c).
@@ -831,7 +816,7 @@ fn quotient(g: &Bounded, k: usize) -> Option<(Vec<f64>, Bounded)> {
     let oriented = match k {
         0 | 1 => g,
         _ => {
-            turned = transpose(g)?;
+            turned = g.transpose_uv();
             &turned
         }
     };
@@ -909,11 +894,7 @@ fn in_square(h: Bounded, k: usize) -> Option<Bounded> {
     } else {
         h
     };
-    if k < 2 {
-        Some(inward)
-    } else {
-        transpose(&inward)
-    }
+    Some(if k < 2 { inward } else { inward.transpose_uv() })
 }
 
 /// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its
@@ -4372,7 +4353,7 @@ impl<R: Rules> Cell<'_, R> {
         let p = if over_s {
             q.g.clone()
         } else {
-            transpose(&q.g)?
+            q.g.transpose_uv()
         };
         let side = q.side() as f64 / SCALE;
         let origin = if over_s {
@@ -4463,12 +4444,9 @@ impl<R: Rules> Cell<'_, R> {
         let [s0, _, t0, _] = q.grid();
         let (s0, t0) = (s0 as f64 / SCALE, t0 as f64 / SCALE);
         let (p, origin) = if over_s {
-            (Some(q.g.clone()), [s0, t0])
+            (q.g.clone(), [s0, t0])
         } else {
-            (transpose(&q.g), [t0, s0])
-        };
-        let Some(p) = p else {
-            return f64::INFINITY;
+            (q.g.transpose_uv(), [t0, s0])
         };
         let Some(bend) = self.graph_bend(&p, over_s, side, origin) else {
             return f64::INFINITY;
@@ -5231,21 +5209,6 @@ pub(super) fn box_groups(boxes: &[Extent3d], tol: f64) -> Vec<Vec<usize>> {
     BoxTree::new(boxes).groups(tol)
 }
 
-/// A union-find root.
-pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
-    while let Some(&p) = parent.get(x) {
-        if p == x {
-            break;
-        }
-        let gp = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(x) {
-            *slot = gp;
-        }
-        x = p;
-    }
-    x
-}
-
 /// How many ulps (of the extent's side, at least 1) a port may lie from the extent's rim
 /// and still be on it ([`link`]).
 pub(super) const RIM_ULPS: f64 = 64.0;
@@ -5563,7 +5526,10 @@ fn pair(
     };
     let home: Vec<Option<usize>> = other
         .iter()
-        .map(|o| o.filter(|&k| is_node(k)).map(|k| root(&mut parent, k)))
+        .map(|o| {
+            o.filter(|&k| is_node(k))
+                .map(|k| union_find::root(&mut parent, k))
+        })
         .collect();
     let mut bridged = vec![false; keys.len()];
     // The ports whose arcs run inside a node, with its root.
@@ -5873,7 +5839,7 @@ fn pair(
                 let across = nodes.iter().any(|&n| {
                     info(n).is_some_and(|(kn, (pn, sn, _))| {
                         kn.cell != ki.cell && (pi.x - pn.x).abs() + (pi.y - pn.y).abs() <= sn
-                    }) && root(&mut parent, n) == own
+                    }) && union_find::root(&mut parent, n) == own
                 });
                 let alike = ends
                     .iter()
@@ -5935,10 +5901,7 @@ fn node_roots(entries: &[(PortKey, Port)]) -> Vec<usize> {
             };
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
             if kj.cell != ki.cell && d <= si + sj {
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                if let Some(p) = parent.get_mut(ri.max(rj)) {
-                    *p = ri.min(rj);
-                }
+                union_find::join(&mut parent, i, j);
             }
         }
     }
@@ -5964,7 +5927,10 @@ fn chains(
         let (Some(&i), Some(&j)) = (index.get(i), index.get(j)) else {
             continue;
         };
-        let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+        let (ri, rj) = (
+            union_find::root(&mut parent, i),
+            union_find::root(&mut parent, j),
+        );
         if let Some(slot) = parent.get_mut(rj) {
             *slot = ri;
         }
@@ -5973,7 +5939,9 @@ fn chains(
         let (Some(&i), Some(&own)) = (index.get(i), index.get(own)) else {
             continue;
         };
-        let own = root(&mut parent, own);
+        let own = union_find::root(&mut parent, own);
+        // `i` is still a set of its own: `pair` lists a port here only where no other end is
+        // within reach of it, so no pair holds it.
         if let Some(slot) = parent.get_mut(i) {
             *slot = own;
         }
@@ -5983,7 +5951,7 @@ fn chains(
     for (ai, a) in arcs.iter().enumerate() {
         for (end, k) in a.ports.iter().enumerate() {
             let Some(&i) = index.get(k) else { continue };
-            let r = root(&mut parent, i);
+            let r = union_find::root(&mut parent, i);
             incident.entry(r).or_default().push((ai, end));
         }
     }
@@ -6000,7 +5968,8 @@ fn chains(
             return Err(unresolved_at(at, 0.0));
         }
     }
-    let port_root = |parent: &mut Vec<usize>, k: &PortKey| index.get(k).map(|&i| root(parent, i));
+    let port_root =
+        |parent: &mut Vec<usize>, k: &PortKey| index.get(k).map(|&i| union_find::root(parent, i));
     let mut used = vec![false; arcs.len()];
     let mut chains = Vec::new();
     // The ends first (in port order), then the loops.

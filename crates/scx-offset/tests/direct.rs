@@ -6,7 +6,7 @@ use scx_brep::{
     Brep, Changes, Document, EdgeId, Entity, FaceId, Origin,
     op::{Cx, Done, Ended, Mm, PlainCx, Scratch, Warning, WarningKind},
 };
-use scx_local::{Motion, Moved};
+use scx_local::{Deleted, Motion, Moved};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
@@ -19,27 +19,38 @@ use scx_surface::{Surface, blend::Section};
 
 mod apex;
 mod arc;
+mod band_end;
 mod bar;
 mod blend_end;
 mod carry;
 mod end_round;
+mod far_wall;
 mod flats;
 mod lip;
 mod meet;
 mod mixed;
 mod nested;
+mod net_ball;
 mod net_end;
 mod notch;
+mod overhung;
 mod parted;
 mod parting;
 mod post;
+mod radial;
+mod reclip;
+mod resize;
+mod ridge_arc;
 mod rim;
+mod rim_net;
 mod ringed;
 mod round;
+mod steep;
 mod stops;
 mod taper;
 mod termination;
 mod unread_round;
+mod web;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -106,6 +117,17 @@ fn no_tool(changes: &Changes) {
             "{os:?}"
         );
     }
+    let (faces, edges, vertices) = (&changes.faces, &changes.edges, &changes.vertices);
+    let mut taken = (faces.merged.iter().flat_map(|m| &m.taken))
+        .chain(edges.merged.iter().flat_map(|m| &m.taken))
+        .chain(vertices.merged.iter().flat_map(|m| &m.taken));
+    assert!(
+        !taken.any(|o| matches!(o, Origin::Operand(..))),
+        "{:?} {:?} {:?}",
+        faces.merged,
+        edges.merged,
+        vertices.merged
+    );
     assert!(changes.faces.coincident.is_empty());
     assert!(changes.edges.coincident.is_empty());
     assert!(changes.vertices.coincident.is_empty());
@@ -946,6 +968,60 @@ fn a_bore_detaching_a_corner_retains_both_solids() {
 }
 
 #[test]
+fn an_overhanging_post_can_move_back_across_the_rim() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    for seam in [Vec3::X, Vec3::Y, -Vec3::X] {
+        let cone = scx_make::cone(&frame(0., 0., 3.), [mm(2.3), mm(0.)], mm(4.), cx)
+            .unwrap()
+            .body;
+        let post = |x, cx: &mut Cx<'_>| {
+            let at = Frame::new(Point3::new(x, 0., 0.), Vec3::Z, seam).unwrap();
+            let stem = scx_make::cylinder(&at, mm(2.5), mm(3.), cx).unwrap().body;
+            scx_boolean::boolean(&stem, &cone, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        };
+        // At x = 0.3 both the cone and the cylinder expose part of
+        // their base. At x = 0 and x = 0.19 only the cylinder does.
+        let b = post(0.3, cx).compact().0;
+        let side = wall(&b);
+        for x in [0., 0.19, 0.2, 0.21, 0.41] {
+            let moved = direct::move_faces(&b, &[side], Motion::Translate(Vec3::X * (x - 0.3)), cx)
+                .unwrap();
+            no_tool(&moved.changes);
+            let want = post(x, cx);
+            let new = wall(&moved.body);
+            assert_eq!(moved.changes.faces.kept(side), [new]);
+            let Surface::Cylinder(c) = moved.body.face(new).unwrap().surface() else {
+                panic!()
+            };
+            assert!((c.frame().origin().x - x).abs() < 1e-8);
+            assert_eq!(moved.body.faces().len(), want.faces().len());
+            assert!((valid(&moved.body, cx) - valid(&want, cx)).abs() < 1e-7);
+            assert!((area(&moved.body) - area(&want)).abs() < 1e-7);
+            // At internal tangency the two rims meet in one point.
+            // Re-select the wall on that body and expose the ledge again.
+            if x == 0.2 {
+                let contact = moved.body.compact().0;
+                let back = direct::move_faces(
+                    &contact,
+                    &[wall(&contact)],
+                    Motion::Translate(Vec3::X * 0.1),
+                    cx,
+                )
+                .unwrap();
+                no_tool(&back.changes);
+                assert_eq!(back.body.faces().len(), b.faces().len());
+                assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-7);
+                assert!((area(&back.body) - area(&b)).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_boss_carries_only_the_material_above_its_support() {
     let d = Document::default();
     let mut pc = PlainCx::new();
@@ -970,6 +1046,15 @@ fn a_boss_carries_only_the_material_above_its_support() {
         assert_eq!(moved.body.lumps().count(), reference.lumps().count());
         assert!((valid(&moved.body, cx) - valid(&reference, cx)).abs() < 1e-7);
         assert!((area(&moved.body) - area(&reference)).abs() < 1e-7);
+        if x < 13. {
+            let b = moved.body.compact().0;
+            let back =
+                direct::move_faces(&b, &[wall(&b)], Motion::Translate(-Vec3::X * x), cx).unwrap();
+            no_tool(&back.changes);
+            assert_eq!(back.body.faces().len(), blank.faces().len());
+            assert!((valid(&back.body, cx) - valid(&blank, cx)).abs() < 1e-7);
+            assert!((area(&back.body) - area(&blank)).abs() < 1e-7);
+        }
     }
 }
 
@@ -6430,6 +6515,93 @@ fn heal_posts_at_the_stock_rim_keeps_the_other_posts() {
                 assert_eq!(out.body.vertices().len(), base.vertices().len());
                 assert!((valid(&out.body, cx) - 8048.).abs() < 1e-6);
             }
+        }
+    }
+}
+
+// The side of a bevel stays put. As the lid drops past the end of
+// the round's generator, a short ridge gives way to a circular arc.
+// Cutting the bevel on stock of the final height is an independent
+// construction: its equal setbacks change by the lid's displacement.
+#[test]
+fn bevel_ridge_exchanges_with_round_arc_in_both_directions() {
+    fn stock(height: f64, setback: f64, cx: &mut Cx<'_>) -> Brep {
+        let block = scx_make::block(&frame(0., 0., 0.), [mm(20.), mm(20.), mm(height)], cx)
+            .unwrap()
+            .body;
+        let edge = block
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().x.abs() < 1e-8 && v.point().y.abs() < 1e-8)
+            })
+            .unwrap()
+            .id();
+        let fillet = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(2.)),
+            section: Section::Circle,
+        };
+        let round =
+            scx_blend::blend_with(&block, &[fillet], &scx_blend::BlendOptions::default(), cx)
+                .unwrap()
+                .done
+                .body;
+        let rim = round
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().x.abs() < 1e-8 && (v.point().z - height).abs() < 1e-8)
+            })
+            .unwrap()
+            .id();
+        let bevel = BlendAsk {
+            edges: vec![rim],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(setback))),
+            section: Section::Chord,
+        };
+        scx_blend::blend_with(&round, &[bevel], &scx_blend::BlendOptions::default(), cx)
+            .unwrap()
+            .done
+            .body
+    }
+    fn agrees(actual: &Brep, expected: &Brep, cx: &mut Cx<'_>) {
+        assert_eq!(actual.edges().len(), expected.edges().len());
+        assert_eq!(actual.vertices().len(), expected.vertices().len());
+        for v in expected.vertices() {
+            assert!(
+                actual
+                    .vertices()
+                    .any(|u| u.point().distance(v.point()) < expected.resolution().zone().mm()),
+                "{:?}",
+                v.point()
+            );
+        }
+        let delta = valid(actual, cx) - valid(expected, cx);
+        assert!(delta.abs() < 1e-8, "volume difference {delta}");
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (width, step) in [(2.4, -0.4), (1.6, 0.4), (2., -0.4), (2., 0.4)] {
+        let body = stock(20., width, cx);
+        let lid=body.faces().find(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().z.abs()>0.99999&&(p.frame().origin().z-20.).abs()<1e-8)).unwrap();
+        for h in [step * 0.5, step, step * 2.] {
+            let map = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN + Vec3::Z * h);
+            let surface = lid.surface().transformed(&map).unwrap().0;
+            let moved = direct::replace_faces(&body, &[(lid.id(), surface)], cx).unwrap();
+            agrees(&moved.body, &stock(20. + h, width + h, cx), cx);
+            let kept = moved.changes.faces.kept(lid.id());
+            assert_eq!(kept.len(), 1);
+            let back = direct::replace_faces(
+                &moved.body,
+                &[(*kept.first().unwrap(), lid.surface().clone())],
+                cx,
+            )
+            .unwrap();
+            agrees(&back.body, &body, cx);
         }
     }
 }

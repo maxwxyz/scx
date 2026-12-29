@@ -90,6 +90,7 @@ use core::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Licence;
 use scx_num::certified::gamma;
@@ -121,9 +122,9 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 // The certified Bézier extraction is the NURBS surface's own (it keeps the hulls made from
 // it); the inversion, the certificates and the hulls here read it.
-pub(crate) use scx_nurbs_surface::bezier::{
-    Hb, Patch, SMALL_SHARE, at, lerp, mid, patches, spans, up,
-};
+use scx_nurbs::bezier_net::halved_by;
+pub(crate) use scx_nurbs::bezier_net::{halved, split_at};
+pub(crate) use scx_nurbs_surface::bezier::{Hb, Patch, SMALL_SHARE, at, patch_on, patches, up};
 
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -320,6 +321,7 @@ fn sampled_nearest(
         enough_sq: 0.0,
         stop,
         seq: 0,
+        held: false,
     };
     let net = seed::Net::new(n);
     if n.patch_tree().nodes().is_empty() {
@@ -329,7 +331,6 @@ fn sampled_nearest(
     let guess = seed::refine_guess(&search, rough, budget)?;
     search.newton(guess, budget)?;
     if let Some(near) = near.filter(|uv| uv.x.is_finite() && uv.y.is_finite()) {
-        let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
     if seed::retry(&search, search.best_uv, tol, budget)? {
@@ -368,6 +369,18 @@ pub(crate) fn local_foot(
     foot_within(n, p, start, 0.0, budget, stop)
 }
 
+/// [`local_foot`], but the descent does not go on over the line a net repeats at: the point found
+/// is on `start`'s side of it (row `PF10413`).
+pub(crate) fn foot_on_this_side(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    start: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point2, f64)>, SurfaceError> {
+    foot(n, p, start, (0.0, true), budget, stop)
+}
+
 /// [`local_foot`] stopped once the distance or Newton's last step is within `enough`: any point
 /// that near, for a caller to whom the nearest is worth no more.
 pub(crate) fn foot_within(
@@ -375,6 +388,18 @@ pub(crate) fn foot_within(
     p: Point3,
     start: Point2,
     enough: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point2, f64)>, SurfaceError> {
+    foot(n, p, start, (enough, false), budget, stop)
+}
+
+/// [`foot_within`], or [`foot_on_this_side`] with `held`.
+fn foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    start: Point2,
+    (enough, held): (f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Point2, f64)>, SurfaceError> {
@@ -393,6 +418,7 @@ pub(crate) fn foot_within(
         enough_sq: 0.0,
         stop,
         seq: 0,
+        held,
     };
     search.newton_within(start, enough, budget)?;
     Ok(search
@@ -429,11 +455,22 @@ pub(crate) fn farther_than(
     for patch in patches {
         work.push(Piece::of_patch(patch, p)?);
     }
-    let mut tested = 0_usize;
+    all_past(work, (d, d_sq), &mut 0, budget, stop)
+}
+
+/// [`farther_than`] of the pieces in `work`, the last first: `tested` counts on, and `d_sq` is `d^2`
+/// rounded up.
+fn all_past(
+    mut work: Vec<Piece>,
+    (d, d_sq): (f64, f64),
+    tested: &mut usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, SurfaceError> {
     while let Some(piece) = work.pop() {
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         stop.check().map_err(|_| SurfaceError::Stopped)?;
-        tested += 1;
+        *tested += 1;
         if piece.lb_sq > d_sq {
             continue;
         }
@@ -441,7 +478,7 @@ pub(crate) fn farther_than(
             return Ok(Some(false));
         }
         // A piece that would collapse leaves out all it holds between its two edges.
-        if tested >= DECIDE_PIECES || piece.collapses() {
+        if *tested >= DECIDE_PIECES || piece.collapses() {
             return Ok(None);
         }
         let parts = piece.split()?;
@@ -449,6 +486,99 @@ pub(crate) fn farther_than(
             return Ok(None);
         }
         work.extend(parts);
+    }
+    Ok(Some(true))
+}
+
+/// The spans of an axis over a range, each with its part of it.
+type Spans = Vec<(usize, f64, f64)>;
+
+/// What [`clip_farther_than`] reads of a net, as it reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// A knot, in the search for a span.
+    Knot,
+    /// A patch cut from the net's points, and its first piece.
+    Patch,
+}
+
+/// [`farther_than`] of the part of `n` over `clip`: `None` also where `clip` is not in the domain or has
+/// no width, or holds more than [`DECIDE_PIECES`] patches, and no patch is begun once that many pieces
+/// are tested. `seen` is told each thing read.
+///
+/// Nothing is read unpaid: each span is found by a search and each patch cut when its turn comes, one
+/// unit and a poll of `stop` before each, and one of each a piece tested.
+// perf: the knots are not walked, and too many patches are declined before one is cut (row `PF9162`).
+pub(crate) fn clip_farther_than(
+    n: &NurbsSurface<3>,
+    clip: &Extent2d,
+    (p, d): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+    seen: &mut dyn FnMut(Read),
+) -> Result<Option<bool>, SurfaceError> {
+    let finite = [p.x, p.y, p.z, d].into_iter().all(f64::is_finite);
+    if !finite || !clip.is_contained_by(&n.domain(), 0.0) {
+        return Ok(None);
+    }
+    let pay = |budget: &mut Budget| {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        stop.check().map_err(|_| SurfaceError::Stopped)
+    };
+    // Each span with a part of `lo..hi` of some width, and that part; `None` past the most.
+    let mut parts = |axis: ParamAxis,
+                     lo: f64,
+                     hi: f64,
+                     budget: &mut Budget|
+     -> Result<Option<Spans>, SurfaceError> {
+        let t = n.knots(axis);
+        let mut found = Spans::new();
+        let mut from = lo;
+        while from < hi {
+            pay(budget)?;
+            // the last knot not past `from`, and so one below the next
+            let next = t.partition_point(|&k| {
+                seen(Read::Knot);
+                k <= from
+            });
+            let (Some(s), Some(&end)) = (next.checked_sub(1), t.get(next)) else {
+                return Ok(None);
+            };
+            if found.len() >= DECIDE_PIECES {
+                return Ok(None);
+            }
+            found.push((s, from, end.min(hi)));
+            from = end;
+        }
+        Ok(Some(found).filter(|f| !f.is_empty()))
+    };
+    let Some(us) = parts(ParamAxis::U, clip.x_min(), clip.x_max(), budget)? else {
+        return Ok(None);
+    };
+    let Some(vs) = parts(ParamAxis::V, clip.y_min(), clip.y_max(), budget)? else {
+        return Ok(None);
+    };
+    if us.len() * vs.len() > DECIDE_PIECES {
+        return Ok(None);
+    }
+    let by = (d, up(d * d));
+    let mut tested = 0;
+    for &(su, a, b) in us.iter().rev() {
+        for &(sv, c, e) in vs.iter().rev() {
+            if tested >= DECIDE_PIECES {
+                return Ok(None);
+            }
+            pay(budget)?;
+            seen(Read::Patch);
+            let Some(patch) = patch_on(n, su, sv, Point2::new(a, c), Point2::new(b, e)) else {
+                return Ok(None);
+            };
+            let first = vec![Piece::of_patch(&patch, p)?];
+            let told = all_past(first, by, &mut tested, budget, stop)?;
+            if told != Some(true) {
+                return Ok(told);
+            }
+        }
     }
     Ok(Some(true))
 }
@@ -701,6 +831,17 @@ impl Convex {
     }
 }
 
+/// The point of `c` at `t` in floating point and how far it may be from the curve's own, rounded
+/// up; `None` where no finite box holds that. A curve far down its parameter from its origin is
+/// rounded there by the size of the two, not of the point (PF9162: 9.6e-6 mm at `t = 2^37`).
+pub(crate) fn enclosed_point(c: &Curve, t: f64) -> Option<(Point3, f64)> {
+    let p = c.point(t);
+    let held = c.point_over(Ivl::from(t));
+    let off = [(held.x, p.x), (held.y, p.y), (held.z, p.z)].map(|(h, x)| (h - Ivl::from(x)).mag());
+    let off = norm3_upper(off);
+    off.is_finite().then_some((p, off))
+}
+
 /// Whether every point of `n` is proved farther than `d` from `p`: the search of [`invert`]
 /// with `d` as its incumbent, so a region is opened only where its bound is within `d`, and none
 /// any more once a point within `d` is found. `false` where one was found, a piece closed at its
@@ -733,6 +874,7 @@ pub(crate) fn all_farther_than(
         enough_sq: d_sq,
         stop,
         seq: 0,
+        held: false,
     };
     Index::new(n, tree, p).search(&mut search, 0, budget)?;
     Ok(search.best_sq >= d_sq && search.gap() <= 0.0)
@@ -773,6 +915,7 @@ fn nearest(
         enough_sq: 0.0,
         stop,
         seq: 0,
+        held: false,
     };
     // The first incumbent: the best corner of the first leaf the walk reaches, nearer box
     // first (the least squared distance, the first patch then the first corner among
@@ -789,7 +932,6 @@ fn nearest(
     let seed = search.best_uv;
     search.newton(seed, budget)?;
     if let Some(near) = near.filter(|uv| uv.x.is_finite() && uv.y.is_finite()) {
-        let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
     let Some(root) = tree.nodes().first() else {
@@ -1222,11 +1364,6 @@ fn near_mid(a: &Hb, b: &Hb, off: f64) -> Hb {
     out
 }
 
-/// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
-pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
-    halved_by(net, degrees, along_u, mid)
-}
-
 /// [`halved`], but `off` past the middle ([`off_half`]): where the piece's `uv` is halved, so
 /// that each part's net is the surface over the part's own `lo` and `hi`, its error included.
 pub(crate) fn halved_at(
@@ -1241,126 +1378,6 @@ pub(crate) fn halved_at(
     }
     // perf: dearer than a plain midpoint; 5% on 2000 searches of a bicubic net of 81 patches.
     halved_by(net, degrees, along_u, |a, b| near_mid(a, b, off))
-}
-
-/// A net split in `u` (`along_u`) or in `v`, `step` making each level's points.
-fn halved_by(
-    net: &[Hb],
-    degrees: (usize, usize),
-    along_u: bool,
-    step: impl Fn(&Hb, &Hb) -> Hb,
-) -> (Vec<Hb>, Vec<Hb>) {
-    if degrees == (3, 3)
-        && let Ok(net) = <&[Hb; 16]>::try_from(net)
-    {
-        return halved_bicubic(net, along_u, step);
-    }
-    split_net(net, degrees, along_u, step)
-}
-
-/// [`halved_by`] of a bicubic net: each line's de Casteljau levels written out, the same
-/// points as [`split_net`] makes, so the same parts bit for bit
-/// (row SD157: the patches a NURBS inversion halves are bicubic, and the general levels'
-/// buffer and lookups were most of a halving's work).
-fn halved_bicubic(
-    net: &[Hb; 16],
-    along_u: bool,
-    step: impl Fn(&Hb, &Hb) -> Hb,
-) -> (Vec<Hb>, Vec<Hb>) {
-    let (mut lower, mut upper) = (*net, *net);
-    let put = |part: &mut [Hb; 16], k: usize, x: Hb| {
-        if let Some(slot) = part.get_mut(k) {
-            *slot = x;
-        }
-    };
-    for line in 0..4 {
-        let idx = |t: usize| if along_u { t * 4 + line } else { line * 4 + t };
-        let p = |t: usize| {
-            net.get(idx(t))
-                .copied()
-                .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-        };
-        let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
-        let (a, b, c) = (step(&p0, &p1), step(&p1, &p2), step(&p2, &p3));
-        let (d, e) = (step(&a, &b), step(&b, &c));
-        let f = step(&d, &e);
-        for (k, x) in [(0, p0), (1, a), (2, d), (3, f)] {
-            put(&mut lower, idx(k), x);
-        }
-        for (k, x) in [(3, p3), (2, c), (1, e), (0, f)] {
-            put(&mut upper, idx(k), x);
-        }
-    }
-    (lower.to_vec(), upper.to_vec())
-}
-
-/// A net of degrees `(du, dv)` over `lo..hi` in `u` (`along_u`) or in `v`, split there at the
-/// parameter `t` between them: each part's net is the surface over the exact `lo..t` and
-/// `t..hi`, its error included. The step takes its fraction from the parameters ([`lerp`]),
-/// so the fraction's rounding is charged; a fraction rounded before it is not, where the
-/// step is taken from the far end (row PF8274).
-pub(crate) fn split_at(
-    net: &[Hb],
-    degrees: (usize, usize),
-    along_u: bool,
-    t: f64,
-    (lo, hi): (f64, f64),
-) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, |a, b| lerp(a, b, t, lo, hi))
-}
-
-/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by de
-/// Casteljau's levels, each level's points made by `step` from the level before. The levels
-/// are made in place in one buffer for every line (row SD157: a vector per level and per
-/// line was a tenth of a NURBS inversion's work); the parts are the first and the last point
-/// of each level, the same points as a level made whole.
-fn split_net(
-    net: &[Hb],
-    (du, dv): (usize, usize),
-    along_u: bool,
-    step: impl Fn(&Hb, &Hb) -> Hb,
-) -> (Vec<Hb>, Vec<Hb>) {
-    let (mut lower, mut upper) = (net.to_vec(), net.to_vec());
-    let (lines, len) = if along_u {
-        (dv + 1, du + 1)
-    } else {
-        (du + 1, dv + 1)
-    };
-    let mut level: Vec<Hb> = Vec::with_capacity(len);
-    for line in 0..lines {
-        let idx = |t: usize| {
-            if along_u {
-                t * (dv + 1) + line
-            } else {
-                line * (dv + 1) + t
-            }
-        };
-        level.clear();
-        level.extend((0..len).filter_map(|t| net.get(idx(t)).copied()));
-        let n = level.len();
-        for r in 0..n {
-            if r > 0 {
-                for j in 0..n - r {
-                    if let (Some(a), Some(b)) = (level.get(j), level.get(j + 1)) {
-                        let m = step(a, b);
-                        if let Some(slot) = level.get_mut(j) {
-                            *slot = m;
-                        }
-                    }
-                }
-            }
-            // Level `r` holds `n - r` points: its first is the lower part's point `r`, its
-            // last the upper part's point `n - 1 - r`.
-            let last = n - 1 - r;
-            if let (Some(&x), Some(l)) = (level.first(), lower.get_mut(idx(r))) {
-                *l = x;
-            }
-            if let (Some(&y), Some(u)) = (level.get(last), upper.get_mut(idx(last))) {
-                *u = y;
-            }
-        }
-    }
-    (lower, upper)
 }
 
 /// `min_k N_k / W_k` of `N = D . D`, `W = w^2`, each coefficient taken at the side of its
@@ -1677,6 +1694,9 @@ struct Search<'a> {
     enough_sq: f64,
     stop: &'a Stop,
     seq: u64,
+    /// Whether a descent stays at the net's ends also where the net repeats there
+    /// ([`foot_on_this_side`]).
+    held: bool,
 }
 
 impl Search<'_> {
@@ -1739,15 +1759,38 @@ impl Search<'_> {
         self.newton_within(start, 0.0, budget)
     }
 
+    /// `at` within the domain: moved by whole periods along an axis the net repeats on, clamped to
+    /// the net's ends along the others. A start on another copy clamped to the end it lies past
+    /// could be half a turn off the place it names (row `PF6060`).
+    fn homed(&self, at: Point2) -> Point2 {
+        let (lo, hi) = (self.domain.min(), self.domain.max());
+        let home = |axis, t: f64, lo: f64, hi: f64| {
+            if t < lo || t > hi {
+                self.surface.home(axis, t, Approach::Above).0
+            } else {
+                t
+            }
+        };
+        self.domain.clamp_point(Point2::new(
+            home(ParamAxis::U, at.x, lo.x, hi.x),
+            home(ParamAxis::V, at.y, lo.y, hi.y),
+        ))
+    }
+
     /// [`Self::newton`], stopped once the distance or the last step's length on the surface is
     /// within `enough` (after so short a step Newton is off by its square).
+    ///
+    /// Along an axis the net repeats on, its ends are one line inside the wall and hold nothing: a
+    /// descent out of one goes on from the other (row `PF6060`).
     fn newton_within(
         &mut self,
         start: Point2,
         enough: f64,
         budget: &mut Budget,
     ) -> Result<(), Halt> {
-        let mut uv = self.domain.clamp_point(start);
+        let mut uv = self.homed(start);
+        let repeats =
+            [ParamAxis::U, ParamAxis::V].map(|a| !self.held && self.surface.period(a).is_some());
         for _ in 0..NEWTON_STEPS {
             self.tick(budget)?;
             let Ok(j) = self.surface.jet::<2>(uv.to_array(), ABOVE) else {
@@ -1777,6 +1820,25 @@ impl Search<'_> {
             let (lo, hi) = (self.domain.min(), self.domain.max());
             let held =
                 |t: f64, g: f64, lo: f64, hi: f64| (t <= lo && g > 0.0) || (t >= hi && g < 0.0);
+            // over the line one copy meets the next at: the same point read at the other end, where
+            // the same descent points in. A foot on the line itself, no farther over it than the
+            // search is out by, stays at the end it was reached from: which way its slope points is
+            // rounding
+            let q = Vec3::new(self.q.x, self.q.y, self.q.z);
+            let near = GAP_REL * (s.length() + q.length());
+            let over = |repeats: bool, t: f64, g: f64, along: Vec3, lo: f64, hi: f64| {
+                if !repeats || !held(t, g, lo, hi) || g.abs() <= along.length() * near {
+                    t
+                } else if t <= lo {
+                    hi
+                } else {
+                    lo
+                }
+            };
+            uv = Point2::new(
+                over(repeats[0], uv.x, g0, su, lo.x, hi.x),
+                over(repeats[1], uv.y, g1, sv, lo.y, hi.y),
+            );
             let one = |h: f64, g2: f64, g: f64| {
                 if h > 0.0 {
                     Some(-g / h)
@@ -1825,7 +1887,10 @@ impl Search<'_> {
                 (next.x - uv.x).abs().max((next.y - uv.y).abs()) <= 4.0 * f64::EPSILON * size;
             let by = su * (next.x - uv.x) + sv * (next.y - uv.y);
             uv = next;
-            if small || (enough > 0.0 && by.length() <= enough) {
+            // a step cut short at the end of a copy tells nothing of the foot
+            let cut = (repeats[0] && (uv.x <= lo.x || uv.x >= hi.x))
+                || (repeats[1] && (uv.y <= lo.y || uv.y >= hi.y));
+            if !cut && (small || (enough > 0.0 && by.length() <= enough)) {
                 return Ok(());
             }
         }

@@ -91,7 +91,6 @@ use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -324,7 +323,7 @@ fn sheets(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
     };
     body.faces()
         .filter(move |f| !solid(f))
-        .map(|f| f.bounding_box().map(corners))
+        .map(|f| f.bounding_box().map(|b| b.corners()))
 }
 
 /// The corners of the boxes of the body's wires and lone vertices in space, `None` for one with
@@ -337,7 +336,7 @@ fn lines(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
     let points = space()
         .flat_map(scx_brep::Shell::lone_vertices)
         .map(scx_brep::Vertex::bounding_box);
-    wires.chain(points).map(|b| b.map(corners))
+    wires.chain(points).map(|b| b.map(|b| b.corners()))
 }
 
 /// Whether the body has a sheet, a wire or a vertex in space.
@@ -345,27 +344,11 @@ fn loose(body: &Brep) -> bool {
     sheets(body).chain(lines(body)).next().is_some()
 }
 
-fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    <[FaceId; 2]>::try_from(fs).ok()
-}
-
 /// The edges of a face of one loop.
 fn loop_edges(body: &Brep, f: FaceId) -> Option<Vec<EdgeId>> {
     let mut loops = body.face(f)?.loops();
     let edges = loops.next()?.uses().map(|u| u.edge().id()).collect();
     loops.next().is_none().then_some(edges)
-}
-
-fn corners(b: Extent3d) -> [Point3; 8] {
-    let (lo, hi) = (b.min(), b.max());
-    core::array::from_fn(|i| {
-        Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        )
-    })
 }
 
 /// `p` from the origin.
@@ -477,12 +460,12 @@ fn plain(opts: &BlendOptions) -> bool {
 fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeRim> {
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // S is beside the first pick, or the first pick is F's own and S is across the crease from F
-    let near = faces_of(body, *picked.first()?)?;
+    let near = body.edge_face_pair(*picked.first()?)?;
     let across = near.into_iter().filter_map(|f| {
         flat(body, f)?;
         let beside = loop_edges(body, f)?;
         let mut flats = beside.iter().filter_map(|&e| {
-            let g = faces_of(body, e)?.into_iter().find(|g| *g != f)?;
+            let g = body.edge_face_pair(e)?.into_iter().find(|g| *g != f)?;
             flat(body, g).map(|_| g)
         });
         let s = flats.next()?;
@@ -515,7 +498,7 @@ fn shape_on(
         return None;
     }
     let mut across = around.iter().filter_map(|&e| {
-        let g = faces_of(body, e)?.into_iter().find(|g| *g != slant)?;
+        let g = body.edge_face_pair(e)?.into_iter().find(|g| *g != slant)?;
         flat(body, g).map(|_| (e, g))
     });
     let (crease, end) = across.next()?;
@@ -546,7 +529,7 @@ fn shape_on(
     let mut walls: BTreeSet<FaceId> = BTreeSet::new();
     for (es, from) in [(&rim, slant), (&own, end)] {
         for &e in es {
-            walls.insert(faces_of(body, e)?.into_iter().find(|g| *g != from)?);
+            walls.insert(body.edge_face_pair(e)?.into_iter().find(|g| *g != from)?);
         }
     }
     let (s, f) = (flat(body, slant)?, flat(body, end)?);
@@ -816,7 +799,7 @@ impl WholeRim {
             .copied()
             .chain(loop_edges(body, self.end).unwrap_or_default())
         {
-            own.extend(faces_of(body, e).into_iter().flatten());
+            own.extend(body.edge_face_pair(e).into_iter().flatten());
         }
         let stock = self.stock.clone();
         body.faces()
@@ -826,7 +809,7 @@ impl WholeRim {
                         .iter()
                         .any(|&s| stock.contains(&f.shell(s).region().id()))
             })
-            .map(|f| (f.id(), f.bounding_box().map(corners)))
+            .map(|f| (f.id(), f.bounding_box().map(|b| b.corners())))
     }
 
     /// Whether no other face of the solid reaches into the prism.
@@ -868,7 +851,7 @@ impl WholeRim {
                 let on = FaceSide::BOTH.map(|s| f.shell(s).region());
                 on.iter().any(|r| r.is_solid()) && !on.iter().any(|r| stock.contains(&r.id()))
             })
-            .map(|f| f.bounding_box().map(corners))
+            .map(|f| f.bounding_box().map(|b| b.corners()))
     }
 
     /// The section of what the band of `F`'s own rim takes, of the chamfer `d`, in `x` from the
@@ -903,8 +886,8 @@ impl WholeRim {
 
     /// Whether the box of these corners is clear of all that [`Self::own_band`] takes: over, under,
     /// outside or within the turned section.
-    fn off_band(&self, ps: &[Point3; 8], d: f64, tol: f64) -> bool {
-        let [inner, outer, wide, _] = self.own_section(d);
+    fn off_band(&self, ps: &[Point3; 8], setback: f64, tol: f64) -> bool {
+        let [inner, outer, wide, _] = self.own_section(setback);
         let out = self.axes[1];
         let ps = ps.map(|p| {
             let v = p - self.wall.at;
@@ -916,7 +899,12 @@ impl WholeRim {
             return true;
         }
         // beyond a plane along the axis, outside the turned section
-        let sum = ps.iter().fold(Vec3::ZERO, |s, p| s + p.0);
+        // (added x first, then y, then z, not in the order of [`Extent3d::corners`]: the sum's
+        // last bit is the order's, and the plane below is held to a strict bound)
+        let [a, b, c, d, e, f, g, h] = &ps;
+        let sum = [a, c, b, d, e, g, f, h]
+            .into_iter()
+            .fold(Vec3::ZERO, |s, p| s + p.0);
         if let Some(way) = sum.normalized() {
             let way = Vec3::from(way);
             if ps.iter().all(|p| p.0.dot(way) > wide.x + tol) {
@@ -1170,6 +1158,7 @@ pub(crate) fn ring(
         done,
         mut made,
         mut corners,
+        ends: _,
     } = ring_alone(&post, asks, found, opts, cx)?;
     let joined = boolean(&done.body, &rest, BooleanOp::Union, cx)
         .map_err(|e| found.refuse(KeepError::Boolean(e)))?;
@@ -1245,6 +1234,7 @@ fn ring_alone(
         done,
         mut made,
         corners,
+        ends: _,
     } = crate::insert::step_within(&whole_body, &[whole], opts, cx)
         .map_err(|e| found.off_planes(e))?;
     work += done.report.work;
@@ -1501,6 +1491,63 @@ mod tests {
     use scx_surface::Cylinder;
 
     use super::*;
+
+    /// A box that clears the plane beyond the band by its last bit is clear of it: the plane
+    /// stands along the sum of the box's corners, and added y before x they gave a direction one
+    /// bit away, in which the nearest corner is short of the bound.
+    #[test]
+    fn a_box_on_the_edge_of_the_band_is_read_by_its_corners_x_first() {
+        let doc = scx_brep::Document::default();
+        let at = |x, y| Point2::new(x, y);
+        let segs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
+            .windows(2)
+            .map(|w| Segment::line(at(w[0].0, w[0].1), at(w[1].0, w[1].1)))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let body = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        // (whose face and edge it is, the check does not ask)
+        let face = body.faces().next().unwrap().id();
+        let edge = body.edges().next().unwrap().id();
+        let rim = WholeRim {
+            end: face,
+            slant: face,
+            stock: BTreeSet::new(),
+            aside: false,
+            rim: vec![edge],
+            asks: (0, None),
+            crease: edge,
+            own: None,
+            at: Point3::ORIGIN,
+            axes: [Vec3::Y, Vec3::Z],
+            wall: Wall {
+                at: Point3::ORIGIN,
+                radius: 2.0,
+                k: 0.0,
+                seam: Vec3::X,
+                tilt: 0.0,
+            },
+            form: Form {
+                radius: Ivl::from(2.0),
+                k: Ivl::from(0.0),
+                t: Ivl::from(0.0),
+                h: Ivl::from(1.0),
+                axis: Ivl::from(0.0),
+            },
+            band: Band::Held(1.0),
+        };
+        let near = 3.603_501_218_757_356_3;
+        let clear = |y: f64| {
+            let (lo, hi) = (Point3::new(0.2, y, -0.5), Point3::new(2.2, y + 0.5, 0.0));
+            let b = scx_num::extent3d::Extent3d::from_corners(lo, hi).unwrap();
+            rim.off_band(&b.corners(), 1.0, 5e-6)
+        };
+        assert!(clear(near));
+        // and it is the last bit: a hair nearer is not clear
+        assert!(!clear(near - 1e-12));
+    }
 
     /// A wall's frame carried along its own axis is the same wall. The cylinder's axis leans 2e-7
     /// from `F`'s normal through the origin; carried 2e6 mm, its frame's origin projected square

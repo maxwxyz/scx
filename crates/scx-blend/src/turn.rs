@@ -37,7 +37,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
-use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Recorded};
+use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -71,7 +71,7 @@ use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
 mod one_turn;
-mod rail_x;
+pub(crate) mod rail_x;
 mod sampled;
 pub(crate) mod slight;
 
@@ -347,7 +347,7 @@ fn one_surface(body: &Brep, a: [FaceId; 2], b: [FaceId; 2]) -> Option<[usize; 2]
 
 /// Whether faces `f` and `g` are proved to lie on one surface: one record, or two cylinders
 /// no further apart over both faces than the approximation tolerance.
-fn on_one(body: &Brep, f: FaceId, g: FaceId) -> bool {
+pub(crate) fn on_one(body: &Brep, f: FaceId, g: FaceId) -> bool {
     let (Some(f), Some(g)) = (body.face(f), body.face(g)) else {
         return false;
     };
@@ -794,12 +794,40 @@ fn toward_end(d: &Extent2d, k: usize, share: f64) -> Option<Extent2d> {
     Some(Extent2d::from_intervals(u, d.y_interval()))
 }
 
+/// The run `over` of a circle or ellipse taken on past its end `k` by `by` radians, or by as much
+/// as keeps what is stored to at most half a turn more and one turn in all: far from 0 the new
+/// end is rounded by more than the sum is, so it is stepped back until both hold. `over` itself
+/// where nothing is left to add, never less.
+fn round_itself(over: Extent1d, k: usize, by: f64) -> Option<Extent1d> {
+    use core::f64::consts::PI;
+    let (start, end) = if k == 0 {
+        (over.max(), over.min())
+    } else {
+        (over.min(), over.max())
+    };
+    let way = if k == 0 { -1.0 } else { 1.0 };
+    let d = by.min(PI).min(TAU - over.length());
+    // the differences below are rounded too: strictly under, so the true ones are at most the turn
+    let fits = |to: f64| (to - end) * way < PI && (to - start) * way < TAU;
+    let ulp = f64::EPSILON * start.abs().max(end.abs()).max(TAU);
+    let to = (0..8)
+        .map(|n| end + way * (d - f64::from(n) * ulp))
+        .find(|to| fits(*to))
+        .filter(|to| (to - end) * way > 0.0);
+    match to {
+        None => Some(over),
+        Some(to) if k == 0 => Extent1d::new(to, start),
+        Some(to) => Extent1d::new(start, to),
+    }
+}
+
 /// Side rail `rail` run on past its end `k` by about the arc length `by` (the pin meets the
 /// rounds' whole surfaces, and its side surface is continued, row `PF1631`), with its run: a
 /// NURBS curve past its knots at that end, as its end piece's polynomial; a line along itself
 /// by `by` exactly (the pin's plane widened as a plane, `extend_concave_side_surface`, #31415:
 /// a side rail on a plane is a line, and the side plane continued holds it continued; row
-/// `PF4327`); otherwise as it is.
+/// `PF4327`); a circle or ellipse round itself, the cut of an analytic round or chamfer on
+/// that plane (row `PF10810`); otherwise as it is.
 ///
 /// # Errors
 ///
@@ -815,6 +843,18 @@ fn run_on_side(rail: &FaceRail, k: usize, by: f64) -> Result<(Curve, Extent1d), 
             Extent1d::new(rail.over.min(), rail.over.max() + d)
         }
         .ok_or(CornerError::Shape)?;
+        return Ok((rail.curve.clone(), over));
+    }
+    // a circle or ellipse goes on round itself, at most half a turn (past that it comes back
+    // toward the corner from behind) and never over its own start
+    if matches!(&rail.curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+        let end = if k == 0 {
+            rail.over.min()
+        } else {
+            rail.over.max()
+        };
+        let speed = rail.curve.jet::<1>(end, Approach::Above).d[0].length();
+        let over = round_itself(rail.over, k, by / speed).ok_or(CornerError::Shape)?;
         return Ok((rail.curve.clone(), over));
     }
     let Curve::Nurbs(n) = &rail.curve else {
@@ -2616,6 +2656,29 @@ struct Nets<'a> {
     edges: [EdgeId; 2],
 }
 
+impl Nets<'_> {
+    /// The band of the first net a rib from `ends[0]` to `ends[1]` runs in, where those stand on
+    /// its side rail and on its shared one, each within `reach`: `None` where they do not, or the
+    /// side rail is no row of the net.
+    ///
+    /// The rib leaves the side point into this band, and not always the way the chord to the
+    /// shared rails' crossing points: two rounds of the curves a box cuts on a torus meet in a rib
+    /// that starts along the upright, up toward the torus, and comes down past the side point's
+    /// height again before it ends (row PF11522: every size whose crossing is the lower of the two).
+    fn band(&self, ends: &MitreEnds, reach: f64) -> Option<Extent2d> {
+        let ([[_, side], _], [d, _], [s, _]) = (self.rails, self.d, self.s);
+        let [(_, [x, _]), (_, [c, _])] = ends;
+        let on = |foot: &Point2, row: f64| {
+            let there = Point2::new(foot.x, row);
+            s.point(*foot).distance(s.point(there)) <= reach
+        };
+        if !(on(x, row(side)?) && on(c, self.row_a)) {
+            return None;
+        }
+        Extent2d::from_bounds(d.x_min(), x.y.min(c.y), d.x_max(), x.y.max(c.y))
+    }
+}
+
 /// A mitre's rib traced between its ends ([`sampled::mitre_between`]): its curve, its pcurves
 /// and the samples' largest deviation, in mm.
 type Retraced = (NurbsCurve<3>, [Curve2; 2], f64);
@@ -3037,6 +3100,7 @@ fn marched_mitre(
         return Ok(None);
     };
     let tol = res.approx().mm();
+    let band = n.band(&ends, reach);
     let m = match crate::rib_march::between(
         n.s[0],
         n.s[1],
@@ -3044,7 +3108,7 @@ fn marched_mitre(
         ends,
         tol,
         reach,
-        None,
+        band.as_ref(),
         budget,
         stop,
     ) {
@@ -5213,16 +5277,17 @@ fn near_box(
     Ok(near.and_then(|(u, v)| Extent2d::from_intervals(u, v).intersect(d)))
 }
 
-/// [`traced_rounds`]'s rib: the curve, its run, its pcurves on the two rounds, and its
-/// record where it is taken on the sampled check.
-type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
+/// [`traced_rounds`]'s rib: the curve, its run, its pcurves on the two rounds, its record (the
+/// certificate's bound, or the sampled check's) and how far the pcurves stand from it
+/// ([`Rib::stands`]).
+pub(crate) type Traced = (Curve, Extent1d, [Curve2; 2], Arc<Recorded>, Option<Length>);
 
 /// The rib of rounds `f` by the general intersector (the pin's second method in
 /// `srf_srf_intersection`, [`exact_side_turn`]'s retry): the branch of their surfaces'
 /// section over the faces' boxes with both `ends` (the side point and the shared rails' crossing)
 /// within `reach`, its arc between them, certified to the resolution's approximation
-/// tolerance, or, into a tangent end where the certificate is wider, sampled within it
-/// (owing [`Owed::RibTangentEnd`]). `None` where the intersector declines, finds no such branch, or answers only
+/// tolerance, or, where the certificate is wider, sampled within it and owing `owed`:
+/// [`Owed::RibTangentEnd`] into a tangent end, else [`Owed::RibTrace`]. `None` where the intersector declines, finds no such branch, or answers only
 /// through its own retry (PF1216), which would go unrecorded here.
 ///
 /// # Errors
@@ -5230,9 +5295,10 @@ type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
 /// [`CornerError::Trace`] where the branch is neither certified nor sampled within the
 /// tolerance;
 /// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
-fn traced_rounds(
+pub(crate) fn traced_rounds(
     f: [&BlendFace; 2],
     ends: [Point3; 2],
+    owed: Owed,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
@@ -5287,13 +5353,20 @@ fn traced_rounds(
                 .iter()
                 .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
         {
-            return Ok(Some((curve, over, branch.pcurves, None)));
+            // a fitted curve: recording no bound would claim it exact (row PF1568)
+            let rec = Arc::new(Recorded {
+                acc: Accuracy::new(cert.curve.to_surfaces()).ok_or(CornerError::Shape)?,
+                basis: Basis::Certified(cert.curve.cert(Reads::NONE)),
+            });
+            let stands = crate::geom::traced_stands([&fa.surface, &fb.surface], cert);
+            return Ok(Some((curve, over, branch.pcurves, rec, Some(stands))));
         }
         // a branch into a tangent end, where the rounds touch on their shared support, is
         // not certified to the tolerance there (its enclosure widens as the surfaces turn
         // together): it is taken on the pin's own sampled check, as the march's chord into
         // that end is ([`Owed::RibTangentEnd`]), its pcurves within the tolerance of the
-        // curve at every station, else refused
+        // curve at every station, else refused; so is a branch no certificate holds elsewhere
+        // ([`Owed::RibTrace`])
         let tol = within.mm();
         let mut gap = 0.0_f64;
         for (surface, pc) in [&fa.surface, &fb.surface].into_iter().zip(&branch.pcurves) {
@@ -5303,11 +5376,9 @@ fn traced_rounds(
         }
         let rec = Arc::new(Recorded {
             acc: Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))).ok_or(CornerError::Shape)?,
-            basis: Basis::Sampled {
-                owed: Owed::RibTangentEnd,
-            },
+            basis: Basis::Sampled { owed },
         });
-        return Ok(Some((curve, over, branch.pcurves, Some(rec))));
+        return Ok(Some((curve, over, branch.pcurves, rec, None)));
     }
     Ok(None)
 }
@@ -5492,6 +5563,72 @@ pub(crate) fn march_rounds(
         budget,
         stop,
     )
+}
+
+/// [`march_rounds`] of a mixed corner's ridge ([`mixed_apex`]): each analytic face's box is grown
+/// to hold both ends of the ridge, with a quarter of its size past them. A chamfer of size `d` in
+/// a flat wall runs on half its width past its rail, just what [`face_box`] adds, and further
+/// where a support bends (row `PF10809`). A net was run on already, and its box with it.
+fn march_to_apex(
+    f: [&BlendFace; 2],
+    ends: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(crate::rib_march::Marched, Arc<Recorded>), CornerError> {
+    let mut on = Vec::with_capacity(2);
+    for face in f {
+        let (s, d) = queried(face)?;
+        let d = match d {
+            Some(d) if face.exact.is_some() => Some(box_with(&s, d, ends, budget, stop)?),
+            d => d,
+        };
+        on.push((own_net(face, &s, d)?, s, d));
+    }
+    let [(fa, sa, da), (fb, sb, db)] = on.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    march_on(
+        [(sa, *da), (sb, *db)],
+        [fa, fb],
+        ends,
+        reach,
+        res,
+        budget,
+        stop,
+    )
+}
+
+/// The box `d` of `surface`'s parameters; where `ends`' feet leave it, grown to hold them and a
+/// quarter of its size past them. Each foot is taken on the turn nearest the box's middle.
+fn box_with(
+    surface: &Surface,
+    d: Extent2d,
+    ends: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extent2d, CornerError> {
+    let sides = [d.x_interval(), d.y_interval()];
+    let mid = Point2::new(sides[0].mid(), sides[1].mid());
+    let mut out = sides;
+    for p in ends {
+        let (foot, _, _) = foot_on(&(surface.clone(), None), p, budget, stop)?;
+        let foot = nearest_turn(surface, mid, foot, None);
+        for ((o, side), x) in out.iter_mut().zip(sides).zip([foot.x, foot.y]) {
+            let room = 0.25 * side.length();
+            let (mut lo, mut hi) = (o.min(), o.max());
+            if x < side.min() {
+                lo = lo.min(x - room);
+            }
+            if x > side.max() {
+                hi = hi.max(x + room);
+            }
+            *o = Extent1d::new(lo, hi).ok_or(CornerError::Shape)?;
+        }
+    }
+    let [u, v] = out;
+    Ok(Extent2d::from_intervals(u, v))
 }
 
 /// `on`, face `f`'s surface, a net cut to its own part `d` ([`own_part`]) on the same parameters:
@@ -6271,6 +6408,7 @@ fn exact_side_turn(
     stop: &Stop,
 ) -> Result<Option<Owed>, CornerError> {
     let mut retried = None;
+    let mut stands = None;
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let [xa, xb] = ends;
     let apart = CornerError::Apart {
@@ -6430,11 +6568,19 @@ fn exact_side_turn(
             // the intersector's branch from the side point to the crossing
             // ([`traced_rounds`]), with its pcurves on each round
             Err(CornerError::Trace(cause)) => {
-                let (curve, over, on, sampled) =
-                    traced_rounds([fs, fd], [fv, c], reach, res, budget, stop)?
-                        .ok_or(CornerError::Trace(cause))?;
+                let (curve, over, on, record, off) = traced_rounds(
+                    [fs, fd],
+                    [fv, c],
+                    Owed::RibTangentEnd,
+                    reach,
+                    res,
+                    budget,
+                    stop,
+                )?
+                .ok_or(CornerError::Trace(cause))?;
                 retried = Some(Owed::PinRetry);
-                (curve, over, on, sampled)
+                stands = off;
+                (curve, over, on, Some(record))
             }
             Err(e) => return Err(e),
         }
@@ -6480,7 +6626,7 @@ fn exact_side_turn(
         on_blend: on_s,
         on_face: None,
         sampled: sampled.clone(),
-        stands: None,
+        stands,
         standoff: None,
         corner: None,
     };
@@ -6513,7 +6659,7 @@ fn exact_side_turn(
         on_blend: on_d,
         on_face: None,
         sampled,
-        stands: None,
+        stands,
         standoff: None,
         corner: None,
     };
@@ -7184,7 +7330,24 @@ pub(crate) fn curved_apex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
-    let &[x0, x1, x2] = crate::corner::ends_at(all, v).as_slice() else {
+    let at = crate::corner::ends_at(all, v);
+    curved_apex_of_ends(body, plan, all, v, &at, reach, res, budget, stop)
+}
+
+/// [`curved_apex`] of the ends `at` at `v`, found already.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn curved_apex_of_ends(
+    body: &Brep,
+    plan: &Plan,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let &[x0, x1, x2] = at else {
         return Err(CornerError::Faces);
     };
     let at = [x0, x1, x2];
@@ -7252,7 +7415,13 @@ pub(crate) fn curved_apex(
         curves.push(if let Some((curve, over)) = closed {
             (curve, over, None)
         } else {
-            let (m, rec) = march_rounds([fa, fb], ends, reach, res, budget, stop)?;
+            // the pair's faces run on past their rails to the apex, further than a face's box
+            // is widened for (row `PF10809`)
+            let (m, rec) = if odd.is_some() {
+                march_to_apex([fa, fb], ends, reach, res, budget, stop)?
+            } else {
+                march_rounds([fa, fb], ends, reach, res, budget, stop)?
+            };
             (m.curve, m.over, Some((m.on, rec)))
         });
     }
@@ -9236,12 +9405,14 @@ mod side_turn_tests {
     use std::sync::Arc;
 
     use scx_brep::FaceId;
-    use scx_curve::{Curve, Curve2, Line2};
+    use scx_curve::{Circle, Curve, Curve2, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
-    use scx_num::vector3d::Point3;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::{FaceRail, rail_foot, row_crossing, run_on_side, toward_end};
@@ -9302,11 +9473,8 @@ mod side_turn_tests {
     fn a_straight_side_rail_runs_on_along_its_line() {
         // row PF4327: the pin widens a plane side face as a plane (#31415), so a line rail
         // on it runs on by the distance asked, at either end
-        let line = scx_curve::Line::new(
-            Point3::new(1.0, 2.0, 3.0),
-            scx_num::vector3d::Vec3::new(0.0, 0.0, 2.0),
-        )
-        .unwrap();
+        let line =
+            scx_curve::Line::new(Point3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 0.0, 2.0)).unwrap();
         let mut rail = quarter(0.0);
         rail.curve = Curve::Line(line);
         rail.over = Extent1d::new(0.25, 1.0).unwrap();
@@ -9321,6 +9489,57 @@ mod side_turn_tests {
             (over.min() - 0.0).abs() < 1e-15 && over.max() == 1.0,
             "{over:?}"
         );
+    }
+
+    #[test]
+    fn a_circle_side_rail_runs_on_round_its_circle_at_most_half_a_turn() {
+        // row PF10810: a chamfer's or round's rim on a flat side face, of radius 2 here
+        use core::f64::consts::{PI, TAU};
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let on = |from: f64, to: f64| {
+            let mut rail = quarter(0.0);
+            rail.curve = Curve::Circle(circle);
+            rail.over = Extent1d::new(from, to).unwrap();
+            rail
+        };
+        // half a unit of arc is a quarter radian at radius 2, at either end
+        let (curve, over) = run_on_side(&on(0.0, 1.0), 1, 0.5).unwrap();
+        assert!(
+            over.min() == 0.0 && (over.max() - 1.25).abs() < 1e-15,
+            "{over:?}"
+        );
+        let p = curve.point(over.max());
+        assert!(
+            (scx_num::fmath::hypot(p.x, p.y) - 2.0).abs() < 1e-14,
+            "{p:?}"
+        );
+        let (_, over) = run_on_side(&on(0.0, 1.0), 0, 0.5).unwrap();
+        assert!(
+            (over.min() + 0.25).abs() < 1e-15 && over.max() == 1.0,
+            "{over:?}"
+        );
+        // an arc of 100 asked: half a turn, no farther
+        let (_, over) = run_on_side(&on(0.0, 1.0), 1, 100.0).unwrap();
+        assert!((over.max() - (1.0 + PI)).abs() < 1e-14, "{over:?}");
+        // a rail most of the way round stops at its own start
+        let (_, over) = run_on_side(&on(0.0, 5.0), 1, 100.0).unwrap();
+        assert!((over.length() - TAU).abs() < 1e-14, "{over:?}");
+        // a whole circle has nowhere to run on to
+        let (_, over) = run_on_side(&on(0.0, TAU), 1, 0.5).unwrap();
+        assert!(over.min() == 0.0 && over.max() == TAU, "{over:?}");
+        // far from 0, where the ends are 7.6e-6 apart at the nearest: the stored run keeps to both
+        let a = 34_359_738_368.0; // 2^35
+        for (from, to) in [(a, a + 1.0), (a, a + 5.0), (a, a + 6.0)] {
+            for (rail, k) in [(on(from, to), 1), (on(-to, -from), 0)] {
+                let (_, over) = run_on_side(&rail, k, 100.0).unwrap();
+                let more = over.length() - (to - from);
+                assert!(more > 0.0 && more <= PI, "{over:?}");
+                assert!(over.length() <= TAU, "{over:?}");
+                assert!(over.min() <= rail.over.min() && over.max() >= rail.over.max());
+            }
+        }
     }
 
     #[test]

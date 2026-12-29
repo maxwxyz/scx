@@ -53,6 +53,19 @@
 //!   torus within the body's allowance is built as that quadric, and the proved deviation is
 //!   recorded ([`Recognition`], [`Note::Recognized`]); one that is not stays pending.
 //!
+//! - **Local spline surfaces** on faces (AP242 editions 2–4) are read for open,
+//!   continuous patches of degree one in both axes or two in both axes.
+//!   For quadratics, exact knot insertion retains double interior knots.
+//!   The build expands explicit `LR_B_SPLINE` or `HIERARCHICAL_B_SPLINE`
+//!   terms on the same parameters,
+//!   with positive weights and exact unity of the scaled basis. It reports
+//!   [loss of the local basis](Note::LocalRefinementLost) before recognition.
+//!   The grid is limited to 4096 nodes and 65,536 node-term pairs per face.
+//!   Conversion requires a simple instance used directly by a face. Complex
+//!   instances still count in the unused surface report and the AP242
+//!   edition 1 warning. [Refusals](BuildError::LocalSpline) name the form
+//!   and face. Locally refined curves and volumes remain unread.
+//!
 //! - **The finishing step** ([`assemble`]) is the build's second half with nothing of the file
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
 //!   from the file's entities; `scx-cadir` feeds it from its neutral model (86 §9 Q7).
@@ -74,12 +87,13 @@
 //! - **Alternative shapes** of a part ([`PartShape`]), such as a coarser `LOD_1`, are kept
 //!   apart from its main shape: [`ProductTree::placed`] has the main shape's bodies only.
 //!
-//! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
+//! The build records accuracy raises separately from the edge changes made by
+//! gap closing and accepted heals ([`Built::edge_repairs`]). Raises to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
 //! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
-//! open is built a sheet per face and sewn within the file's allowance, and what stays open
-//! past it is a typed [`BuildError::Stitch`]. A body that closes without it is built exactly
-//! as without the option.
+//! open is built a sheet per face and sewn within the file's allowance. A solid left open
+//! gives [`BuildError::Stitch`]. A sheet may retain open edges. A body that closes without
+//! stitching is built exactly as without the option.
 //!
 //! - **Proof accuracy** ([`ProvedTo`], [`ReadOptions::proving_to`]): how tight the build
 //!   proves each edge's gap to its faces. [`ProvedTo::Document`] (the default) proves every
@@ -113,9 +127,11 @@ pub mod pmi;
 pub mod presentation;
 mod products;
 mod read;
+mod repair;
 mod report;
 mod shapes;
 mod skeleton;
+mod solids;
 pub mod tessellated;
 mod turned;
 pub mod units;
@@ -131,19 +147,21 @@ pub use curves::{
 };
 pub use error::StepError;
 pub use import::{
-    Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
-    Waits,
+    Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, Curveless, DirectrixFault, GeomCause,
+    Import, LocalSplineFault, Note, Recognition, SourceSolid, TreeFault, Unbuilt, Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,
     OldPlaces, Part, PlacedBody, ProductTree, Unplaced, Use, UseFault, World,
 };
 pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
+pub use repair::{EdgeReference, EdgeRepair, RepairStage, edge_deviation};
 pub use report::{
     AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,
 };
 pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
+pub use solids::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 pub use tessellated::{ImportedMesh, ListedMesh, PlacedMesh};
 pub use units::{MissingUnits, Resolved, Uncertainty};
 pub use unused::MAX_UNUSED;

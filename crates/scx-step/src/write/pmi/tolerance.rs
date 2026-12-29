@@ -10,19 +10,32 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Param, Record as P21Record};
 use scx_p21::protocol::Ap242Edition;
 
-use super::super::{axis_item, geometry, p42, r, refs, s};
+use super::super::{axis_item, construction, geometry, p42, r, refs, s};
 use super::records::Check;
 use super::{E, Out, PmiCause, R, centre, logical, real};
 use crate::pmi::{
     AffectedPlane, Compartment, DatumModifier, DatumRef, On, Record, Tolerance, ToleranceModifier,
-    Zone,
+    Zone, ZoneDirection,
 };
 
-/// A datum reference in a datum system's name: its letters and each modifier in parentheses,
-/// `A(M)`. A name says every modifier.
-pub(super) fn reference_name(d: &DatumRef) -> String {
-    let mut name = d.letters.clone();
-    for m in &d.modifiers {
+/// Keep the modifier of `(A-B)(M)` distinct from that of `A-B(M)`.
+pub(super) fn compartment_name(c: &Compartment) -> String {
+    let name = c
+        .references
+        .iter()
+        .map(|d| with_modifiers(d.letters.clone(), &d.modifiers))
+        .collect::<Vec<_>>()
+        .join("-");
+    if c.modifiers.is_empty() {
+        name
+    } else {
+        with_modifiers(format!("({name})"), &c.modifiers)
+    }
+}
+
+/// Append the modifiers of one reference in parentheses.
+fn with_modifiers(mut name: String, modifiers: &[DatumModifier]) -> String {
+    for m in modifiers {
         let word = match m {
             DatumModifier::MaximumMaterial => "M".to_owned(),
             DatumModifier::LeastMaterial => "L".to_owned(),
@@ -91,7 +104,12 @@ pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
         | Zone::BetweenNonEquidistantPlanes => Second,
         _ => First,
     };
-    modifiers.fold(zone, Ord::max)
+    let direction = match t.zone_with_datum.as_ref().map(|z| z.direction) {
+        Some(ZoneDirection::DirectedAngular | ZoneDirection::SymmetricalTo) => Fourth,
+        Some(_) => Second,
+        None => First,
+    };
+    modifiers.fold(zone.max(direction), Ord::max)
 }
 
 /// The modifiers of `t` and the frames below it that no edition of AP242 has a word for, each with
@@ -102,9 +120,13 @@ pub(super) fn unwritten(t: &Tolerance<On>) -> Vec<(Option<&str>, &str)> {
     for t in t.frames() {
         let own = t.modifiers.iter().filter(|m| !m.in_an_edition());
         out.extend(own.map(|m| (None, m.word())));
-        for d in t.datums.iter().flat_map(|c| &c.0) {
-            let of_datum = d.modifiers.iter().filter(|m| !m.in_an_edition());
-            out.extend(of_datum.map(|m| (Some(d.letters.as_str()), m.word())));
+        for c in t.compartments() {
+            let common = c.modifiers.iter().filter(|m| !m.in_an_edition());
+            out.extend(common.map(|m| (Some(""), m.word())));
+            for d in &c.references {
+                let of_datum = d.modifiers.iter().filter(|m| !m.in_an_edition());
+                out.extend(of_datum.map(|m| (Some(d.letters.as_str()), m.word())));
+            }
         }
     }
     out
@@ -113,12 +135,17 @@ pub(super) fn unwritten(t: &Tolerance<On>) -> Vec<(Option<&str>, &str)> {
 /// The references `all` with the modifiers an edition has.
 pub(super) fn as_written(all: &[Compartment]) -> Cow<'_, [Compartment]> {
     let known = |d: &DatumRef| d.modifiers.iter().all(DatumModifier::in_an_edition);
-    if all.iter().flat_map(|c| &c.0).all(known) {
+    if all.iter().all(|c| {
+        c.modifiers.iter().all(DatumModifier::in_an_edition) && c.references.iter().all(known)
+    }) {
         return Cow::Borrowed(all);
     }
     let mut all = all.to_vec();
-    for d in all.iter_mut().flat_map(|c| &mut c.0) {
-        d.modifiers.retain(DatumModifier::in_an_edition);
+    for c in &mut all {
+        c.modifiers.retain(DatumModifier::in_an_edition);
+        for d in &mut c.references {
+            d.modifiers.retain(DatumModifier::in_an_edition);
+        }
     }
     Cow::Owned(all)
 }
@@ -308,7 +335,13 @@ impl Out<'_, '_, '_> {
         let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;
         let mut p = self.four("", false);
         p.extend([refs(&[tolerance]), r(form)]);
-        let zone = self.add("TOLERANCE_ZONE", p)?;
+        let kind = if let Some(z) = &t.zone_with_datum {
+            p.push(r(self.system(rec, &z.datums)?));
+            self.zone_direction(z.direction, &mut p)?
+        } else {
+            "TOLERANCE_ZONE"
+        };
+        let zone = self.add(kind, p)?;
         for projection in &t.projected {
             let from = if projection.from.is_empty() {
                 let p = self.four("", false);
@@ -317,9 +350,33 @@ impl Out<'_, '_, '_> {
                 self.aspect(rec, &projection.from)?
             };
             let length = self.length(projection.length_mm)?;
+            let mut p = vec![r(zone), refs(&[]), r(from), r(length)];
+            let kind = if let Some(offset) = projection.offset_mm {
+                p.push(r(self.length(offset)?));
+                "PROJECTED_ZONE_DEFINITION_WITH_OFFSET"
+            } else {
+                "PROJECTED_ZONE_DEFINITION"
+            };
+            self.add(kind, p)?;
+        }
+        for runout in &t.runout {
+            let angle = self.zone_angle(runout.angle_rad)?;
+            let orientation = if let Some(d) = &runout.reference {
+                let from = self.aspect(rec, &d.relating)?;
+                let to = self.aspect(rec, &d.related)?;
+                let description = d.description.as_deref().map_or(Param::Unset, s);
+                let p = vec![s(&d.name), description, r(from), r(to)];
+                let relation = self.add("SHAPE_ASPECT_RELATIONSHIP", p)?;
+                self.add(
+                    "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION",
+                    vec![r(angle), r(relation)],
+                )?
+            } else {
+                self.add("RUNOUT_ZONE_ORIENTATION", vec![r(angle)])?
+            };
             self.add(
-                "PROJECTED_ZONE_DEFINITION",
-                vec![r(zone), refs(&[]), r(from), r(length)],
+                "RUNOUT_ZONE_DEFINITION",
+                vec![r(zone), refs(&[]), r(orientation)],
             )?;
         }
         if t.non_uniform {
@@ -329,6 +386,34 @@ impl Out<'_, '_, '_> {
             self.affected_plane(rec, zone, plane)?;
         }
         Ok(())
+    }
+
+    /// A plane angle in radians.
+    fn zone_angle(&mut self, radians: f64) -> R<u64> {
+        let angle = Param::typed("PLANE_ANGLE_MEASURE", real(radians));
+        self.add("PLANE_ANGLE_MEASURE_WITH_UNIT", vec![angle, r(self.at.rad)])
+    }
+
+    /// The attributes following the zone's datum system in a simple instance.
+    fn zone_direction(&mut self, direction: ZoneDirection, p: &mut Vec<Param>) -> R<&'static str> {
+        use ZoneDirection as D;
+        let (name, angle) = match direction {
+            D::DirectedParallel => ("PARALLEL", None),
+            D::DirectedPerpendicular => ("PERPENDICULAR", None),
+            D::Including => ("INCLUDING", None),
+            D::SymmetricalTo => ("SYMMETRICAL_TO", None),
+            D::DirectedAngular => ("ANGULAR", None),
+            D::OrientedParallel => ("PARALLEL", Some(Param::Unset)),
+            D::OrientedPerpendicular => ("PERPENDICULAR", Some(Param::Unset)),
+            D::OrientedAngular(v) => ("ANGULAR", Some(r(self.zone_angle(v)?))),
+        };
+        p.push(word(name));
+        if let Some(angle) = angle {
+            p.push(angle);
+            Ok("ORIENTED_TOLERANCE_ZONE")
+        } else {
+            Ok("DIRECTED_TOLERANCE_ZONE")
+        }
     }
 
     /// A plane `zone` lies by (§6.9.2.1, Figures 53 and 54): a shape aspect of the plane's
@@ -370,15 +455,8 @@ impl Out<'_, '_, '_> {
     /// `item` as supplemental geometry beside the representation `shape`, and identified with
     /// `aspect` (RP 4.1 §5.1.4, §6.8).
     pub(super) fn supplemental(&mut self, shape: u64, aspect: u64, item: u64) -> R<()> {
-        let context = self.at.ctx;
-        let supplemental = self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
-            vec![s("supplemental geometry"), refs(&[item]), r(context)],
-        )?;
-        self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
-            vec![s("supplemental geometry"), s(""), r(shape), r(supplemental)],
-        )?;
+        let supplemental = construction::supplemental(self.w, shape, self.at.ctx, &[item])?;
+        self.done.supplemental += 1;
         self.add(
             "GEOMETRIC_ITEM_SPECIFIC_USAGE",
             vec![s(""), Param::Unset, r(aspect), r(supplemental), r(item)],

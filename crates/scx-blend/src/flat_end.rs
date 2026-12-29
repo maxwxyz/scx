@@ -24,11 +24,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
+use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, VertexId};
+use scx_curve::CurveError;
 use scx_local::blend::Recognised;
-use scx_local::{LocalError, TANGENT_ANGLE};
-use scx_num::budget::{Budget, Stop};
+use scx_local::{LocalDefect, LocalError, TANGENT_ANGLE};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
@@ -76,7 +77,9 @@ pub fn flat_ends(
     Ok(out)
 }
 
-/// `faces` with the flat ends of the rounds among them: what comes off `body` when those rounds do.
+/// `faces` with the flat ends of the rounds and the square ends of the blends among them
+/// ([`crate::square_ends_of`]): what comes off `body` when those blends do. [`say_ends_gone`] tells
+/// the caller which they were.
 /// A face is read as a round only where a flat could go on from a curved face beside it
 /// ([`may_end_flat`]), and then by [`scx_local::blend::identify`], which names its supports.
 ///
@@ -87,13 +90,192 @@ pub fn flat_ends(
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`] alone. A round or an end that is not read adds nothing.
+/// [`LocalError::Stopped`]; [`Ambiguous`](scx_local::DeleteUnsupported::Ambiguous) for a gap that one
+/// band alone could close, left by a blend whose support passes for its end but for the smooth way
+/// between them; a spent budget in the read of the square ends and of that gap, as without it nothing
+/// tells whether such a blend is there. A round or a flat end that is not read adds nothing.
 pub fn with_flat_ends(
     body: &Brep,
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
+    with_ends_that(body, faces, |_| true, cx)
+}
+
+/// [`with_flat_ends`] of a person's pick: a chord chamfer's own end goes with it only where both faces
+/// beside the chamfer are proved to cover it whole ([`scx_local::chord_ends`], rows `PF9761` and
+/// `PF9234`). One that is not stays, and the deletion that then fails names it. A chord chamfer that
+/// is a plain net has no such proof, so its ends stay too ([`cut_straight`]).
+///
+/// With them the ends that stay, each with its blend. Where there is one no body may be made of the
+/// pick, whatever closure is found: [`name_ends_left`] names it, or [`ends_stay`].
+///
+/// # Errors
+///
+/// Those of [`with_flat_ends`], and a spent budget in the read of a pick's chord chamfers.
+pub fn with_flat_ends_covered(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<FaceId>, BTreeMap<FaceId, FaceId>), LocalError> {
+    let chords = chords_of(body, faces, cx)?;
+    let tol = cx.doc.resolution().zone().mm();
+    let mut left = BTreeMap::new();
+    let goes = |end: &crate::SquareEnd| {
+        let goes = proved(body, end, (faces, &chords), tol);
+        if !goes {
+            left.insert(end.face, end.blend);
+        }
+        goes
+    };
+    let gone = with_ends_that(body, faces, goes, cx)?;
+    Ok((gone, left))
+}
+
+/// The refusal of a pick with the ends `left` ([`with_flat_ends_covered`]) whose gaps all close: the
+/// first of those ends and its blend, by name. `None` without one.
+#[must_use]
+pub fn ends_stay(left: &BTreeMap<FaceId, FaceId>) -> Option<LocalError> {
+    let (&face, &by) = left.iter().next()?;
+    Some(scx_local::DeleteUnsupported::BevelEndStays { face, by }.into())
+}
+
+/// Whether the square end `end` may go with the pick `faces`: any but a chord chamfer's, and of that
+/// one proved covered.
+fn proved(
+    body: &Brep,
+    end: &crate::SquareEnd,
+    (faces, chords): (&[FaceId], &scx_local::ChordEnds),
+    tol: f64,
+) -> bool {
+    let chord = chords.chamfers.contains(&end.blend) || cut_straight(body, end, tol);
+    !chord || faces.contains(&end.face) || chords.covered.contains(&end.face)
+}
+
+/// [`scx_local::chord_ends`] of the pick `faces` with the last pieces of its chamfers
+/// ([`crate::SquareEnd::over`]): such a piece is the chamfer's own, not an end of it, and the ends are
+/// covered by the faces beside the whole chamfer.
+fn chords_of(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<scx_local::ChordEnds, LocalError> {
+    let picked = scx_local::chord_ends(body, faces, cx)?;
+    if picked.chamfers.is_empty() {
+        return Ok(picked);
+    }
+    let ends = match crate::square_ends_of(body, faces, &mut cx.budget(), cx.stop) {
+        Ok(ends) => ends,
+        Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+        Err(_) => return Ok(picked),
+    };
+    let mut whole = faces.to_vec();
+    whole.extend(ends.iter().filter_map(|end| end.over));
+    whole.sort_unstable();
+    whole.dedup();
+    if whole.iter().all(|f| faces.contains(f)) {
+        return Ok(picked);
+    }
+    scx_local::chord_ends(body, &whole, cx)
+}
+
+/// `refused`, the refusal of deleting `gone`, the pick `picked` with its ends
+/// ([`with_flat_ends_covered`]), or where the gap that failed is that of a chamfer an end of which was
+/// not proved covered and stayed, the refusal that names the two
+/// ([`BevelEndStays`](scx_local::DeleteUnsupported::BevelEndStays)). The ends are read again, on a
+/// refusal alone; nothing is deleted.
+#[must_use]
+pub fn name_ends_left(
+    body: &Brep,
+    picked: &[FaceId],
+    gone: &[FaceId],
+    refused: LocalError,
+    cx: &mut Cx<'_>,
+) -> LocalError {
+    if refused.spent() {
+        return refused;
+    }
+    let ends = match crate::square_ends_of(body, picked, &mut cx.budget(), cx.stop) {
+        Ok(ends) if !ends.is_empty() => ends,
+        Err(BodyqError::Cancelled) => return LocalError::Stopped,
+        Ok(_) | Err(_) => return refused,
+    };
+    let chords = match chords_of(body, picked, cx) {
+        Ok(chords) => chords,
+        Err(e) => return e,
+    };
+    let tol = cx.doc.resolution().zone().mm();
+    let left = ends
+        .iter()
+        .filter(|end| !proved(body, end, (picked, &chords), tol));
+    let staying = left.map(|end| (end.face, end.blend)).collect();
+    scx_local::name_ends_left(body, gone, staying, refused, cx)
+}
+
+/// Whether the blend of `end` is a chamfer that no closed form gives: neither plane nor cone, and
+/// cut by its end in straight edges. A round's is an arc there.
+fn cut_straight(body: &Brep, end: &crate::SquareEnd, tol: f64) -> bool {
+    let Some(blend) = body.face(end.blend) else {
+        return false;
+    };
+    let last = end.over.unwrap_or(end.blend);
+    let mut cuts = body
+        .face(end.face)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .map(scx_brep::Use::edge)
+        .filter(|e| e.fins().any(|n| n.face == last));
+    !blend.surface().is_analytic()
+        && plane_of(blend.surface(), tol).is_none()
+        && cuts.all(|e| crate::side_trim::straight(body, e.id(), tol))
+}
+
+/// [`with_flat_ends`], of the square ends those that `goes` tells.
+///
+/// A blend that only the smooth way it leaves its flat support tells from one that ends there keeps the
+/// support. Where a single band could close its gap then, nothing tells a right one from a false one,
+/// and it is refused (row `PF11365`, until `PF11418` tells them apart). That is no promise for every
+/// radius: where the blend's two last arcs lean to different sides of the support, or one to neither, the
+/// read ends before it asks how smoothly they leave it, and the gap is not looked at here.
+fn with_ends_that(
+    body: &Brep,
+    faces: &[FaceId],
+    mut goes: impl FnMut(&crate::SquareEnd) -> bool,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    // the blends are read and their gaps looked at on one balance
+    let mut budget = cx.budget();
+    let read = crate::square_end::ends_and_supports_of(body, faces, &mut budget, cx.stop);
+    let read = read.map_err(|e| match e {
+        BodyqError::Cancelled => LocalError::Stopped,
+        BodyqError::Exhausted { limit } => CurveError::Exhausted(Exhausted { limit }).into(),
+        // the two errors of that read are above
+        _ => LocalDefect::Boundary.into(),
+    });
+    let out = read.and_then(|(ends, on_supports)| {
+        let out = ends_read(body, faces, ends.iter().filter(|e| goes(e)), cx)?;
+        match scx_local::one_band_alone(body, &out, &on_supports, &mut budget, cx.stop)? {
+            Some(faces) => Err(scx_local::DeleteUnsupported::Ambiguous { faces }.into()),
+            None => Ok(out),
+        }
+    });
+    cx.scratch.note_charged(budget.used());
+    out
+}
+
+/// `faces` with the square ends `ends` and with their own flat ends.
+fn ends_read<'a>(
+    body: &Brep,
+    faces: &[FaceId],
+    ends: impl Iterator<Item = &'a crate::SquareEnd>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
     let mut out = faces.to_vec();
+    for face in ends.flat_map(crate::SquareEnd::faces) {
+        if !out.contains(&face) {
+            out.push(face);
+        }
+    }
     let mut budget = cx.budget();
     for &f in faces {
         match may_end_flat(body, f, &mut budget, cx.stop) {
@@ -125,6 +307,34 @@ pub fn with_flat_ends(
         }
     }
     Ok(out)
+}
+
+/// `done`, the deletion of `picked` from `body` with the ends `gone` holds besides
+/// ([`with_flat_ends`]), saying each such end and the picked blend it went with.
+#[must_use]
+pub fn say_ends_gone<K>(
+    mut done: Done<K>,
+    body: &Brep,
+    picked: &[FaceId],
+    gone: &[FaceId],
+) -> Done<K> {
+    for &end in gone.iter().filter(|f| !picked.contains(f)) {
+        // the flat behind a blend's last piece touches that piece alone
+        let beside = about(body, end).find(|f| picked.contains(f)).or_else(|| {
+            about(body, end)
+                .filter(|f| gone.contains(f))
+                .find_map(|last| about(body, last).find(|f| picked.contains(f)))
+        });
+        let Some(blend) = beside else {
+            continue;
+        };
+        done.report.warnings.push(Warning {
+            entity: Entity::Face(end),
+            kind: WarningKind::EndWentWithBlend { blend },
+        });
+    }
+    done.report.warnings.sort();
+    done
 }
 
 /// Whether a flat could go on from a curved face at an end of `blend`, whatever its supports: at a
@@ -290,7 +500,7 @@ fn goes_on_from(body: &Brep, blend: FaceId, (wall, curved): (FaceId, FaceId), e:
 }
 
 /// The faces across `f`'s edges.
-fn about(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> + '_ {
+pub(crate) fn about(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> + '_ {
     body.face(f)
         .into_iter()
         .flat_map(scx_brep::Face::uses)
@@ -313,7 +523,7 @@ fn in_plane_of(body: &Brep, f: FaceId, g: FaceId, e: EdgeId) -> bool {
 }
 
 /// A point and the unit normal of the plane `s` is, or, a net, lies within `tol` of all over.
-fn plane_of(s: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
+pub(crate) fn plane_of(s: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
     match s {
         Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
         Surface::Nurbs(net) => {

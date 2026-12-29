@@ -63,7 +63,7 @@ use crate::error::SsiError;
 
 use super::cover::{Chart, chart_box};
 use super::loops::Judged;
-use super::march::PIN_ON_CURVE;
+use super::march::{FIT, PIN_ON_CURVE, THETA_MAX};
 use super::sampled::{Turn, turn};
 
 mod corner;
@@ -91,6 +91,43 @@ pub(crate) struct Bend {
     pub(crate) radius: f64,
 }
 
+/// The radius, in coincidences, under which a neck is a corner to the resolution ([`Bend::is_corner`]).
+///
+/// On a bend of radius `r` a step of the march is `h = THETA_MAX r` long, for it turns the tangent by
+/// [`THETA_MAX`]. The trace may lie [`FIT`] of a coincidence off the curve on either side ([`FIT`] is the
+/// room a step's span is sized for), so a step's own direction is known to `2 FIT tol / h` only. Where that
+/// is more than the step turns, the trace does not say how the branch bends, nor which way it goes on:
+/// `2 FIT tol / (THETA_MAX r) > THETA_MAX`, so `r < 2 FIT / THETA_MAX^2` coincidences, 69 of them.
+///
+/// That is derived for the shape of the branches alone. On such necks the survey's solves may also end
+/// undecided at the resolution, and the touch, kept as an end, answers for the squares by it: for those
+/// the bound is only measured to be enough (docs/research/88, row PF9974).
+const CORNER: f64 = 2.0 * FIT / (THETA_MAX * THETA_MAX);
+
+impl Bend {
+    /// Whether the march cannot tell the bend at the coincidence `tol` ([`CORNER`]): the two curves of
+    /// the neck are then read as meeting at the point.
+    pub(crate) fn is_corner(self, tol: f64) -> bool {
+        self.radius < CORNER * tol
+    }
+}
+
+/// What the height between two walls at a point is known to, `scale` the point's largest coordinate: a
+/// touch's gap is proved past this much only.
+#[must_use]
+pub fn height_rounding(scale: f64) -> f64 {
+    1024.0 * f64::EPSILON * scale
+}
+
+/// Whether two surfaces that stand `height` apart over a point where they are parallel, the first over
+/// the second along the normal, go by each other there on a bend that is a corner at `tol`
+/// (row `PF9974`): the tracer then ends their curves in one node, and a caller that knows of crossings
+/// beside it reads them as that node. `form` is the first surface's second fundamental form less the
+/// second's (`xx`, `xy`, `yy` in the tangent plane), indefinite.
+pub fn neck_is_corner(height: f64, form: [f64; 3], tol: f64) -> bool {
+    bend(height, form.map(Ivl::from)).is_corner(tol)
+}
+
 /// A proved common tangency of the two surfaces, a crossing node the march's branches
 /// arrive at.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +151,11 @@ pub(crate) struct TouchEnd {
     /// extents crosses it but those the end stands on, and every end the curves have on these is
     /// counted: a square of the survey over them may be left to the end ([`Self::takes`]).
     pub(crate) chart: Option<[Extent2d; 2]>,
+    /// The uv boxes of the two sheets the end is proved on: they hold every point of those within
+    /// `held` and within the end's reach ([`super::march::NEAR`]) of it, whatever sides cross there,
+    /// with room for a curve's own error, and none of another sheet that near: each is a chart
+    /// ([`Chart::over`]). Only at a stated node, `None` elsewhere.
+    pub(crate) sheets: Option<[Extent2d; 2]>,
     /// That count ([`sides::ends`]), 0 where there is no chart.
     pub(crate) crossed: usize,
     /// Whether a square was: the march then finds each of the end's arms, or refuses
@@ -144,6 +186,29 @@ impl TouchEnd {
         })
     }
 
+    /// Whether two crossings the caller has proved stand by the point, so that no branch ends there
+    /// whatever its bend (row `PF9974`): the curves pass it off the coincidence `tol`, and two of the
+    /// places `met`, each on both surfaces, are within the touch's own reach (or twice as far as the
+    /// curves pass) and more than `tol` apart. Joined at the point, the branches would lose both. Not so
+    /// at a corner ([`Bend::is_corner`]), unless the caller has decided that they part there (the flag
+    /// beside each place, [`super::RimCrossing`]).
+    pub(crate) fn is_between(&self, met: &[(Point3, bool)], tol: f64) -> bool {
+        self.bend.is_some_and(|by| {
+            let reach = self.err.max(2.0 * by.off);
+            let corner = by.is_corner(tol);
+            let by_it: Vec<Point3> = met
+                .iter()
+                .filter(|(p, parted)| (*parted || !corner) && (*p - self.point).length() <= reach)
+                .map(|(p, _)| *p)
+                .collect();
+            by.off > tol
+                && by_it
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| by_it.iter().skip(i + 1).any(|q| (*q - *p).length() > tol))
+        })
+    }
+
     /// The same end for the surfaces the other way round.
     pub(crate) const fn swapped(self) -> Self {
         Self {
@@ -152,8 +217,20 @@ impl TouchEnd {
                 Some([a, b]) => Some([b, a]),
                 None => None,
             },
+            sheets: match self.sheets {
+                Some([a, b]) => Some([b, a]),
+                None => None,
+            },
             ..self
         }
+    }
+
+    /// Whether `p`, the point of both surfaces at `uv`, is as near this end as what is the end's own
+    /// and yet none of it: on another sheet than the end is proved on. A curve through it there is
+    /// none of the end's, so no nearness to the end answers for it. Never so of an end the caller
+    /// did not state, which has no sheets proved.
+    pub(crate) fn is_beside(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
+        (p - self.point).length() <= self.reach() && !self.is_over(surfaces, uv)
     }
 
     /// Whether `p`, the point of both surfaces at `uv`, lies in this end's proved disc on the sheets
@@ -161,6 +238,31 @@ impl TouchEnd {
     pub(crate) fn holds(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
         (p - self.point).length() <= self.held
             && (self.chart.as_ref()).is_some_and(|c| in_charts(surfaces, c, uv))
+    }
+
+    /// Whether the pieces over `uv` meet none of the sheets a stated end is proved on, on one surface or
+    /// the other, whole periods allowed: no point of theirs is the end's, however near it stands.
+    pub(crate) fn is_off(&self, [a, b]: [&Surface; 2], [ua, ub]: [Extent2d; 2]) -> bool {
+        let apart = |s: &Surface, sheet: &Extent2d, piece: &Extent2d| {
+            let by = nearest(s, sheet, piece.mid()) - piece.mid();
+            let (lo, hi) = (piece.min() + by, piece.max() + by);
+            hi.x < sheet.x_min()
+                || lo.x > sheet.x_max()
+                || hi.y < sheet.y_min()
+                || lo.y > sheet.y_max()
+        };
+        (self.sheets.as_ref()).is_some_and(|[sa, sb]| apart(a, sa, &ua) || apart(b, sb, &ub))
+    }
+
+    /// How near the end a point is the end's own, on its sheets.
+    pub(crate) fn reach(&self) -> f64 {
+        self.held.max(super::march::NEAR * self.err)
+    }
+
+    /// Whether a point at `uv` lies over the sheets the end is proved on; so it is taken to at an end
+    /// the caller did not state.
+    pub(crate) fn is_over(&self, surfaces: [&Surface; 2], uv: [Point2; 2]) -> bool {
+        (self.sheets.as_ref()).is_none_or(|sheets| in_charts(surfaces, sheets, uv))
     }
 
     /// Whether this end answers for the undecided square of middle `at` and size `size` in the pair
@@ -201,6 +303,17 @@ impl TouchEnd {
     }
 }
 
+/// Whether no stated end of `ends` tells the points `p` and `q`, each with its parameters, apart: one
+/// beside it on another sheet ([`TouchEnd::is_beside`]) and the other not.
+pub(crate) fn on_one_sheet(
+    surfaces: [&Surface; 2],
+    ends: &[TouchEnd],
+    (p, up): (Point3, [Point2; 2]),
+    (q, uq): (Point3, [Point2; 2]),
+) -> bool {
+    (ends.iter()).all(|t| t.is_beside(surfaces, up, p) == t.is_beside(surfaces, uq, q))
+}
+
 /// Whether the point at `uv` lies in both of `charts`, on each surface as it is or whole periods on.
 fn in_charts([a, b]: [&Surface; 2], [ca, cb]: &[Extent2d; 2], [ua, ub]: [Point2; 2]) -> bool {
     in_extent(a, ca, ua).is_some() && in_extent(b, cb, ub).is_some()
@@ -223,11 +336,13 @@ pub(crate) struct AtRim {
     out: Vec3,
     /// How far from that the crossing is at most.
     near: f64,
+    /// The curve's parameter about it.
+    pub(crate) t: f64,
 }
 
 impl AtRim {
     /// The crossing on a piece of a curve whose control points, from the end, are `points`: in their
-    /// hull, so in any ball that holds them all.
+    /// hull, so in any ball that holds them all. Its parameter is the caller's to say.
     pub(crate) fn within(points: &[[Ivl; 3]]) -> Option<Self> {
         let (first, last) = (points.first()?, points.last()?);
         let mid = |p: &[Ivl; 3]| Vec3::from(p.map(Ivl::mid));
@@ -239,7 +354,12 @@ impl AtRim {
                 (d[0] + d[1] + d[2]).sqrt().hi
             })
             .fold(0.0, f64::max);
-        Some(Self { out, near })
+        Some(Self { out, near, t: 0.0 })
+    }
+
+    /// The same crossing, about the curve's parameter `t`.
+    pub(crate) const fn at(self, t: f64) -> Self {
+        Self { t, ..self }
     }
 
     /// The direction of `dirs` nearest the crossing, wherever within its reach it is; `None` where a
@@ -393,8 +513,17 @@ pub(crate) fn stated_node(
     };
     // How the curves pass it is proved here, and the caller's edges end at it: no curve goes by.
     let end = TouchEnd { bend: None, ..end };
-    Ok(passes(s, &t, end.point, res).map(|over| {
+    Ok(passes(s, &t, end.point, res, budget, stop)?.map(|over| {
+        // The disc's own boxes, or those over the end's reach where that is wider.
+        // perf: one more box a surface only there.
+        let near = super::march::NEAR * end.err;
+        let wide = |s: &Surface, uv: Point2| chart_box(s, uv, near, over.frame).map(|c| c.over);
+        let sheets = (near > over.held)
+            .then(|| Some([wide(s[0], end.uv[0])?, wide(s[1], end.uv[1])?]))
+            .flatten()
+            .unwrap_or_else(|| over.charts.map(|c| c.over));
         let end = TouchEnd {
+            sheets: Some(sheets),
             by: end.err.max(over.by),
             held: over.held,
             ..end
@@ -438,6 +567,8 @@ struct Over {
     held: f64,
     /// The parameters of both over that disc.
     charts: [Chart; 2],
+    /// The tangent plane's axes and its normal, which the charts are over.
+    frame: [Vec3; 3],
     /// The difference of their heights over it.
     disc: sides::Disc,
 }
@@ -463,7 +594,38 @@ struct Over {
 /// Each form is enclosed over the disc in pieces ([`pieces`]) and hulled: over the whole of it at
 /// once the partials' turn alone, 0.055 either way on a round of radius 0.25, widens a curvature
 /// of 4 by 0.7, where the two surfaces' differ by 0.54 and the form itself moves by 1e-3.
-fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<Over> {
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`].
+fn passes(
+    s: [&Surface; 2],
+    t: &TouchEnd,
+    at: Point3,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Over>, SsiError> {
+    let mut ended = None;
+    let over = passes_by(s, t, at, res, &mut || {
+        budget
+            .charge(1)
+            .map_err(SsiError::from)
+            .and_then(|()| stop.check().map_err(SsiError::from))
+            .map_err(|e| ended = Some(e))
+            .ok()
+    });
+    ended.map_or(Ok(over), Err)
+}
+
+/// [`passes`], `go` asked before each disc is tried: `None` from it ends the search with none.
+fn passes_by(
+    [a, b]: [&Surface; 2],
+    t: &TouchEnd,
+    at: Point3,
+    res: f64,
+    go: &mut dyn FnMut() -> Option<()>,
+) -> Option<Over> {
     let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
     let e1 = Vec3::from(ta.su.normalized()?);
     let frame = [e1, ta.n.cross(e1), ta.n];
@@ -506,8 +668,37 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<O
     // Where to enclose them: a quarter past what the forms at the tangency give, a guess that
     // the enclosure there then proves or does not.
     let (ha, hb, h) = forms(&charts(off.hi)?, [[1; 2]; 2])?;
-    let (least, by) = turned(h, slope + most(hb) * gap)?;
-    let d = off.hi.max(1.25 * by);
+    // Over the disc of `d` about the tangency, by the form `h` and the slope `m` there: whether the
+    // rim about `at` of what of it lies about `at` is crossed four times. About `at`, `off` from
+    // where the terms are read; the rim's points, on the surfaces, stand over the plane's between
+    // 0.98 of its size and that.
+    let crossed = |d: f64, h: [Ivl; 3], slope: Ivl| {
+        let held = (Ivl::from(d) - off).lo.max(0.0);
+        let m = slope + most(h) * off;
+        let g = gap * (one + slope) + m * off;
+        four_ways(h, g, m, 0.98 * held).then_some(held)
+    };
+    // The most the heights differ by over it.
+    let part = |d: f64, h: [Ivl; 3], slope: Ivl| {
+        let wide = Ivl::from(d);
+        gap * (one + slope) + slope * wide + most(h) * wide * wide / two
+    };
+    let tilt = slope + most(hb) * gap;
+    let (least, by) = turned(h, tilt)?;
+    // The least doubling of what the curve passes within that is crossed so. A point stated off the
+    // tangency is on the rim of that itself: so is one between two tangencies the nets have where
+    // the surfaces have one (row PF9740: 1.1e-4 to either side of it, for nets 4e-11 apart).
+    // perf: up to the logarithm of the resolution's disc over it, of a test of 256 directions.
+    let first = off.hi.max(1.25 * by);
+    let (mut d, mut wide) = (first, first);
+    while part(wide, h, tilt).hi <= res {
+        go()?;
+        if crossed(wide, h, tilt).is_some() {
+            d = wide;
+            break;
+        }
+        wide *= 2.0;
+    }
     // Half as wide as `pieces` makes them for a sign alone: at a disc a tenth past where the curve
     // passes, four_ways has to tell a sign of `f` from none within a tenth of `least`.
     // perf: up to `PIECES` enclosures a parameter of each surface per stated node: 20 or so of a
@@ -521,21 +712,11 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<O
     let slope = slope + most(other) * gap;
     let (_, by) = turned(h, slope).filter(|(_, by)| *by <= d)?;
     let (wide, x) = (Ivl::from(d), Ivl::from(by));
-    let part = gap * (one + slope) + slope * wide + most(h) * wide * wide / two;
+    let part = part(d, h, slope);
     // from `at` to the curve's point: across the plane, and up `a` over it
     let far = off + x + most(own) * x * x / two;
-    // the disc is about the tangency: what of it lies about `at`
-    let held = (wide - off).lo.max(0.0);
-    // about `at`, `off` from where the terms are read; the rim's points, on the surfaces, stand
-    // over the plane's between 0.98 of `held` and `held`
-    let m = slope + most(h) * off;
-    let g = gap * (one + slope) + m * off;
     let low = (slope + most(own) * wide).hi <= 0.19;
-    let held = if low && four_ways(h, g, m, 0.98 * held) {
-        held
-    } else {
-        0.0
-    };
+    let held = crossed(d, h, slope).filter(|_| low).unwrap_or(0.0);
     if part.hi > res || part.hi.is_nan() {
         return None;
     }
@@ -544,6 +725,7 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<O
         by: far.hi,
         held,
         charts: over,
+        frame,
         disc,
     })
 }
@@ -705,7 +887,7 @@ fn contact_at(
         .iter()
         .map(|q| q.x.abs().max(q.y.abs()).max(q.z.abs()))
         .fold(0.0_f64, f64::max);
-    let rounding = 1024.0 * f64::EPSILON * scale;
+    let rounding = height_rounding(scale);
     // Contact only where the gap's enclosure lies within the resolution.
     let gap_hi = (pa - pb).length() + rounding;
     // The node covers the whole square, wherever in it the tangency lies.
@@ -728,6 +910,7 @@ fn contact_at(
         by: reach,
         held: 0.0,
         chart: None,
+        sheets: None,
         crossed: 0,
         owes: false,
         bend: form.filter(|_| gap > 0.0).map(|(m, n)| {
@@ -783,6 +966,7 @@ fn corner_at(
         by: reach,
         held: 0.0,
         chart: None,
+        sheets: None,
         crossed: 0,
         owes: false,
         bend: None,
@@ -948,7 +1132,7 @@ fn relative_form([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<([Ivl; 3], Ve
     let ta = turn(a, uv[0])?;
     let e1 = ta.su.normalized().map(Vec3::from)?;
     let (n, e2) = (ta.n, ta.n.cross(e1));
-    let [ba, bb] = proved_tangency([a, b], uv)?;
+    let [ba, bb] = proved_tangency([a, b], uv, &[e1, e2, n])?;
     let ha = height_hessian_over(a, ba, [e1, e2, n])?;
     let hb = height_hessian_over(b, bb, [e1, e2, n])?;
     Some(([ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]], n))
@@ -1058,8 +1242,14 @@ pub(super) fn alone(
 /// the feet's difference along the common normal (the gap) and the normals parallel. The
 /// system is regular there exactly where the relative second fundamental form is (a crossing
 /// or a point contact); `None` where the test proves no box (a semi-definite contact, or a
-/// jet that cannot be enclosed).
-fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 2]> {
+/// jet that cannot be enclosed). The jets are read along `frame`, the tangent plane's at the feet
+/// ([`Surface::jet_over_along`], row PF9740): the seam of a cylinder at the contact, turned out of the
+/// axes, else widens the Jacobian past any proof.
+fn proved_tangency(
+    [a, b]: [&Surface; 2],
+    uv: [Point2; 2],
+    frame: &[Vec3; 3],
+) -> Option<[Extent2d; 2]> {
     let boxes = |y: &[Ivl; 4]| {
         Some([
             Extent2d::from_bounds(y[0].lo, y[1].lo, y[0].hi, y[1].hi)?,
@@ -1068,7 +1258,7 @@ fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 
     };
     let jets = |y: [Ivl; 4]| {
         let [ba, bb] = boxes(&y)?;
-        Some((a.jet_over(ba)?, b.jet_over(bb)?))
+        Some((a.jet_over_along(ba, frame)?, b.jet_over_along(bb, frame)?))
     };
     let system = |y: [Ivl; 4]| {
         let (ja, jb) = jets(y)?;
@@ -1399,7 +1589,8 @@ pub fn height_hessian(s: &Surface, uv: Point2, reach: f64, frame: [Vec3; 3]) -> 
 /// them, and it keeps the enclosure off parameters outside a patch's domain.
 #[must_use]
 pub fn height_hessian_over(s: &Surface, bx: Extent2d, frame: [Vec3; 3]) -> Option<[Ivl; 3]> {
-    height_hessian_of(&s.jet_over(bx)?, frame)
+    // read along the frame, and the form then along its axes
+    height_hessian_of(&s.jet_over_along(bx, &frame)?, [Vec3::X, Vec3::Y, Vec3::Z])
 }
 
 /// A vector as intervals.
@@ -1558,6 +1749,7 @@ mod tests {
             by: RES,
             held: 0.0,
             chart: None,
+            sheets: None,
             crossed: 0,
             owes: false,
             bend: None,
@@ -1607,6 +1799,7 @@ mod tests {
             by: RES,
             held: 0.0,
             chart: None,
+            sheets: None,
             crossed: 0,
             owes: false,
             bend: None,
@@ -1896,6 +2089,7 @@ mod tests {
             by: RES,
             held: 0.0,
             chart: None,
+            sheets: None,
             crossed: 0,
             owes: false,
             bend: None,
@@ -1977,6 +2171,7 @@ mod tests {
             by: RES,
             held: 0.0,
             chart: None,
+            sheets: None,
             crossed: 0,
             owes: false,
             bend: None,

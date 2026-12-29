@@ -87,30 +87,32 @@ pub(crate) struct Point {
     pub(crate) crossed: f64,
 }
 
+impl Point {
+    /// The operands' faces, edges and corners it was found on.
+    pub(crate) fn entities(&self) -> impl Iterator<Item = (Side, Entity)> + '_ {
+        (Side::BOTH.into_iter().zip(&self.on)).flat_map(|(side, on)| {
+            on.iter().map(move |on| {
+                let what = match *on {
+                    On::Vertex(v) => Entity::Vertex(v),
+                    On::Edge { edge, .. } => Entity::Edge(edge),
+                    On::Face { face, .. } => Entity::Face(face),
+                };
+                (side, what)
+            })
+        })
+    }
+}
+
 /// A union-find over contact indices; the root of a set is its lowest index.
 struct Sets(Vec<usize>);
 
 impl Sets {
-    fn find(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            if p == i {
-                break;
-            }
-            let gp = self.0.get(p).copied().unwrap_or(p);
-            if let Some(slot) = self.0.get_mut(i) {
-                *slot = gp;
-            }
-            i = p;
-        }
-        i
+    fn find(&mut self, i: usize) -> usize {
+        scx_base::union_find::root(&mut self.0, i)
     }
 
     fn join(&mut self, i: usize, j: usize) {
-        let (ri, rj) = (self.find(i), self.find(j));
-        let (lo, hi) = (ri.min(rj), ri.max(rj));
-        if let Some(slot) = self.0.get_mut(hi) {
-            *slot = lo;
-        }
+        scx_base::union_find::join(&mut self.0, i, j);
     }
 }
 
@@ -120,6 +122,14 @@ impl Sets {
 /// each other than the resolution where the lens is no thicker; made one, they pinch it.
 fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -> bool {
     let apart = touched.apart();
+    // Two seams that cross each other's walls at one place are at one place there.
+    let one_place = |e: EdgeId, c: &Contact, d: &Contact, side: Side| {
+        let (own, theirs) = (member(c, side), member(d, side.other()));
+        let On::Edge { edge: x, .. } = theirs.on else {
+            return false;
+        };
+        apart.cross_at_one(ops, side, [e, x], own.point, c.reach.min(d.reach))
+    };
     let one = |c: &Contact, d: &Contact, side: Side| {
         let body = ops.of(side.other());
         let bounds = |e: EdgeId| {
@@ -141,7 +151,9 @@ fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -
         };
         match member(c, side).on {
             On::Vertex(v) => apart.vertex(side, v, walls()),
-            On::Edge { edge, .. } => apart.edge(side, edge, walls()),
+            On::Edge { edge, .. } => {
+                apart.edge(side, edge, walls()) && !one_place(edge, c, d, side)
+            }
             On::Face { .. } => false,
         }
     };

@@ -55,6 +55,13 @@ fn mv(b: &Brep, faces: &[FaceId], by: Motion) -> Result<Done<Moved>, LocalError>
 }
 
 /// Moves, then holds the result to the check, its volume and a second run's bytes.
+/// Whether `body` owes the answer of a search left undecided, `CrossingUndecided`.
+fn owes_a_crossing(body: &Brep) -> bool {
+    let owed = scx_num::cert::Owed::CrossingUndecided;
+    let owing = scx_num::cert::Basis::Sampled { owed };
+    body.noted().contains(&owing)
+}
+
 fn moved(b: &Brep, faces: &[FaceId], by: Motion, want: f64) -> Done<Moved> {
     let done = mv(b, faces, by).unwrap();
     close(vol(&done.body), want);
@@ -1739,11 +1746,44 @@ fn a_sparse_crossing_still_proves_the_shifted_flat_on_a_nurbs_wall() {
     for distance in [1.49, 1.499] {
         let expected = cut_rod(17., -9.5 - distance);
         let result = moved(&part, &[flat], Motion::Offset(mm(distance)), vol(&expected));
+        // whether an edge closes on the way is not decided (PF9162), and nothing else is open
+        assert!(owes_a_crossing(&result.body));
+        assert_eq!(result.body.noted().len(), 1, "{:?}", result.body.noted());
         assert_eq!(result.changes.faces.kept(flat).len(), 1);
         assert_eq!(result.body.faces().len(), expected.faces().len());
         assert_eq!(result.body.edges().len(), expected.edges().len());
         assert_eq!(result.body.vertices().len(), expected.vertices().len());
     }
+}
+
+/// A replacement settles what it owes on its own result, inside the move. A caller that settles
+/// the notes since its own start again, as an operation about this one does, adds nothing: the
+/// debt is on the body once and warned of once.
+#[test]
+fn a_debt_of_the_replacement_is_settled_once() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::cert::{Basis, Owed};
+
+    let (part, flat) = far_rod_on_nets(17., 0.23, Vec3::ZERO);
+    let (d, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+    let settings = Settings::new();
+    let mark = scratch.owed_mark();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut done = move_faces(&part, &[flat], Motion::Offset(mm(1.49)), &mut cx).unwrap();
+    let owed = Owed::CrossingUndecided;
+    let count = |done: &Done<Moved>| {
+        let noted = done.body.noted().iter();
+        let warned = done.report.warnings.iter();
+        (
+            noted.filter(|n| **n == Basis::Sampled { owed }).count(),
+            warned
+                .filter(|w| w.kind == WarningKind::Sampled { owed })
+                .count(),
+        )
+    };
+    assert_eq!(count(&done), (1, 1), "{:?}", done.report.warnings);
+    done.settle(&mut scratch, mark);
+    assert_eq!(count(&done), (1, 1), "{:?}", done.report.warnings);
 }
 
 /// The same crossing on walls up to a hundred times longer, at home and far out, in both
@@ -1767,6 +1807,10 @@ fn a_long_net_wall_proves_the_shifted_flat_as_a_short_one_does() {
                     let done = move_faces(&part, &[flat], by, &mut cx)
                         .unwrap_or_else(|e| panic!("{len} {distance} {proofs:?}: {e:?}"));
                     close(vol(&done.body), vol(&expected));
+                    assert!(owes_a_crossing(&done.body));
+                    if proofs == Proofs::Prove {
+                        assert_eq!(done.body.noted().len(), 1, "{:?}", done.body.noted());
+                    }
                     assert_eq!(class(&done.body), Class::Solid);
                     assert_eq!(done.body.faces().len(), expected.faces().len());
                     assert_eq!(done.body.edges().len(), expected.edges().len());
@@ -1864,4 +1908,51 @@ fn both_carried_sections_of_a_wall_across_a_ring_grow() {
         close(vol(&back), whole);
         assert_eq!(class(&back), Class::Solid);
     }
+}
+
+/// The notch of #1014, its bevel in the inside corner x + y = 20.25: a wall and an end, both walls,
+/// or all three, moved to where the bevel closes or past it. This entry has no step in between. It
+/// refuses some of these moves by the gap that does not close, and for a wall and an end that turns
+/// on the order they are given in. `scx_offset::direct::move_faces` builds them all (scx-offset
+/// `closes_on_the_way`).
+#[test]
+fn an_inside_bevel_closing_between_moved_faces_is_refused_here() {
+    let section = [
+        (0., 0.),
+        (20., 0.),
+        (20., 10.),
+        (10.25, 10.),
+        (10., 10.25),
+        (10., 20.),
+        (0., 20.),
+    ];
+    let points: Vec<Point3> = [0., 20.]
+        .iter()
+        .flat_map(|&z| section.map(|(x, y)| Point3::new(x, y, z)))
+        .collect();
+    let mut loops = vec![(0..7).rev().collect(), (7..14).collect()];
+    loops.extend((0..7).map(|i| vec![i, (i + 1) % 7, (i + 1) % 7 + 7, i + 7]));
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &loops, cx).unwrap().body);
+    let at = |i| b.faces().nth(i).unwrap().id();
+    let (wall, other, end) = (at(6), at(4), at(0));
+    for (picks, d) in [
+        (vec![wall, end], 0.5),
+        (vec![wall, other], 0.125),
+        (vec![wall, other, end], 0.5),
+    ] {
+        let got = mv(&b, &picks, Motion::Offset(mm(d)));
+        assert!(
+            matches!(
+                got,
+                Err(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::GapDoesNotClose { .. }
+                )))
+            ),
+            "{picks:?}: {:?}",
+            got.err()
+        );
+    }
+    let by = Motion::Offset(mm(0.5));
+    moved(&b, &[end, wall], by, (400. - 9.5 * 10.) * 20.5);
+    moved(&b, &[wall, other], by, (400. - 9.5 * 9.5) * 20.);
 }

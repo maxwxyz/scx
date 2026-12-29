@@ -13,12 +13,12 @@ use scx_p21::exchange::Exchange;
 use scx_p21::part42::geom::{P3, Surface};
 
 use super::graph::{
-    Categories, Graph, Role, Usage, any_table, definition, items, plain, product_of,
+    Categories, Graph, Property, Role, Usage, any_table, definition, items, plain, product_of,
     representation, role, text,
 };
 use super::orientation::{self, Guides, Orientation, item_name};
 use super::parts::{Border, border};
-use super::shape::{Geometry, Links, Unsaid, normalised};
+use super::shape::{Consumed, Geometry, Links, Unsaid, normalised};
 use super::unit::{NoValue, Stated, angle, length, one_of, ratio};
 use super::{
     BaseSurface, Composites, Fault, LaminateTable, MAX_LINKS, Material, Ply, PlyKind, Sequence,
@@ -58,6 +58,16 @@ pub(super) fn taken(ex: &Exchange, graph: &Graph<'_>, border: Border) -> BTreeSe
     let mut r = Reading::new(ex, graph, &normal, border, &opts, true);
     r.walk();
     r.taken()
+}
+
+/// The values [`read`] gives, by the same walk: the thickness, the share and the angles of each
+/// ply, and the lengths and angles of the shapes. What it looks at and does not give, for its name
+/// or because another disagrees, is not among them.
+pub(super) fn values(ex: &Exchange, graph: &Graph<'_>, border: Border) -> BTreeSet<Consumed> {
+    let (normal, opts) = (Exchange::default(), ReadOptions::default());
+    let mut r = Reading::new(ex, graph, &normal, border, &opts, true);
+    r.walk();
+    r.unread.consumed
 }
 
 /// The parts table `#id` may describe, once each: the definitions made from it, else the other
@@ -124,8 +134,9 @@ const THICKNESS: [&str; 4] = [
 ];
 const SHARE: [&str; 2] = ["percentage", "percent"];
 
-/// A measure item, the names of the item, its representation and its property, and its value.
-type Measured = (u64, [String; 3], Result<f64, NoValue>);
+/// A measure: where the file states it, the names of the item, its representation and its
+/// property, and its value.
+type Measured = (Consumed, [String; 3], Result<f64, NoValue>);
 
 struct Reading<'a> {
     ex: &'a Exchange,
@@ -486,7 +497,8 @@ impl<'a> Reading<'a> {
     fn shapes(&mut self, d: u64) -> Vec<Shape> {
         let graph = self.graph;
         let mut out = Vec::new();
-        for (aspect, rep) in graph.shapes_of(d) {
+        for (aspect, property) in graph.shapes_of(d) {
+            let rep = property.representation;
             // A shape is often a frame, its bodies in a representation related to it, however
             // many others stand between: all that are no part's and no shape of their own.
             let mut of = vec![rep];
@@ -515,12 +527,34 @@ impl<'a> Reading<'a> {
                 }
             }
             let more = of.get(1..).unwrap_or_default();
-            out.extend(
-                self.geometry
-                    .shape(aspect, rep, more, &mut self.items, &mut self.unread),
-            );
+            let shape = self
+                .geometry
+                .shape(aspect, rep, more, &mut self.items, &mut self.unread);
+            if let Some(shape) = &shape {
+                self.measured(property, shape);
+            }
+            out.extend(shape);
         }
         out
+    }
+
+    /// Takes note of the measures in the representation of `property` that `shape`, which it gives,
+    /// has.
+    fn measured(&mut self, property: Property<'_>, shape: &Shape) {
+        if self.unread.taken.is_none() || (shape.length.is_none() && shape.angle.is_none()) {
+            return;
+        }
+        let (ex, rep) = (self.ex, property.representation);
+        // The shape has read them all: each was counted.
+        for id in ex.get(rep).into_iter().flat_map(items) {
+            let has = |e: &scx_p21::Instance| {
+                let has = |stated: Stated<f64>, own: Option<f64>| matches!((stated, own), (Some(Ok(v)), Some(own)) if v == own);
+                has(length(ex, e), shape.length) || has(angle(ex, e), shape.angle)
+            };
+            if ex.get(id).is_some_and(has) {
+                self.unread.consumes((property.entity, rep, id));
+            }
+        }
     }
 
     /// The index of basis `#id`, read once; `None` for a representation that is none.
@@ -568,7 +602,7 @@ impl<'a> Reading<'a> {
                 if !self.steps.one() {
                     // What is left may be the value: there is none, rather than another's.
                     self.unread.say(d, UnreadKind::TooMany);
-                    return vec![(d, Default::default(), Err(NoValue))];
+                    return vec![((d, d, d), Default::default(), Err(NoValue))];
                 }
                 if !met.insert(id) {
                     continue;
@@ -580,7 +614,8 @@ impl<'a> Reading<'a> {
                     }
                     self.unread.takes(p.representation);
                     self.unread.takes(id);
-                    found.push((id, [item_name(item), named, p.name].map(plain), v));
+                    let at = (p.entity, p.representation, id);
+                    found.push((at, [item_name(item), named, p.name].map(plain), v));
                 }
             }
         }
@@ -603,11 +638,29 @@ impl<'a> Reading<'a> {
         let (own, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| is(&f.1));
         if own.is_empty() {
             for other in others {
-                self.unread.say(other.0, UnreadKind::OtherMeasure);
+                self.unread.say(other.0.2, UnreadKind::OtherMeasure);
             }
         }
-        let own: Vec<_> = own.into_iter().map(|f| (String::new(), f.2)).collect();
-        one_of(&own, "")
+        let values: Vec<_> = own.iter().map(|f| (String::new(), f.2)).collect();
+        let value = one_of(&values, "")?;
+        if value.is_ok() {
+            // A property of another name says the same of something else: beside one that has the
+            // name, or beside the first where none has, it is not given here.
+            let known = |f: &Measured| own_names.contains(&f.1[2].as_str());
+            let any = own.iter().any(known);
+            let first = own.first().map(|f| &f.1[2]);
+            let gives = |f: &Measured| {
+                if any {
+                    known(f)
+                } else {
+                    Some(&f.1[2]) == first
+                }
+            };
+            for f in own.iter().filter(|f| gives(f)) {
+                self.unread.consumes(f.0);
+            }
+        }
+        Some(value)
     }
 
     /// The thickness definition `#d` states (mm); `Err` where it states one that is none.
@@ -746,12 +799,14 @@ impl<'a> Reading<'a> {
         at
     }
 
-    /// The angles of definition `#d`, one for each basis its angle representations are related
-    /// to.
+    /// The angles of definition `#d`, one per representation, kind and basis. None of them where a
+    /// limit ends the reading: those read by then would pass for all there are.
     fn orientations(&mut self, d: u64) -> Vec<Orientation> {
         let graph = self.graph;
         let mut out = Vec::new();
         let mut said = BTreeSet::new();
+        // Taken and consumed once all is read.
+        let (mut takes, mut consumes) = (Vec::new(), Vec::new());
         for p in graph.properties_of(d) {
             let id = p.representation;
             let Some(rep) = self
@@ -763,12 +818,12 @@ impl<'a> Reading<'a> {
             };
             let mut read: Option<(&str, f64)> = None;
             let mut met = BTreeSet::new();
+            let mut stating = Vec::new();
             let mut one = true;
             for i in items(rep) {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
-                    one = false;
-                    break;
+                    return Vec::new();
                 }
                 if !met.insert(i) {
                     continue;
@@ -776,8 +831,8 @@ impl<'a> Reading<'a> {
                 let Some(e) = self.ex.get(i) else { continue };
                 let stated = angle(self.ex, e);
                 if stated.is_some() {
-                    self.unread.takes(id);
-                    self.unread.takes(i);
+                    takes.extend([id, i]);
+                    stating.push(i);
                 }
                 match stated {
                     Some(Ok(a)) if read.is_none_or(|(_, first)| first == a) => {
@@ -804,29 +859,43 @@ impl<'a> Reading<'a> {
             };
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
             let mut own = Vec::new();
-            for &(basis, link) in bases {
+            for link in bases {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
-                    break;
+                    return Vec::new();
                 }
-                if let Some(rosette) = self.rosette(basis) {
-                    self.unread.takes(link);
-                    own.push(Some(rosette));
+                let rosette = link.basis.and_then(|basis| self.rosette(basis));
+                if rosette.is_some() {
+                    takes.push(link.entity);
                 }
+                own.extend(link.kinds.into_iter().flatten().map(|kind| (kind, rosette)));
             }
             if own.is_empty() {
-                own.push(None);
+                own.push((orientation::OrientationKind::default(), None));
             }
-            for rosette in own {
-                if said.insert((id, rosette)) {
+            let mut given = false;
+            for (kind, rosette) in own {
+                if said.insert((id, kind, rosette)) {
+                    given = true;
                     out.push(Orientation {
                         entity: id,
+                        kind,
                         name: self.geometry.copied(id, name),
                         angle,
                         rosette,
                     });
                 }
             }
+            // Another property of the ply that gives the same representation adds nothing here.
+            if given {
+                consumes.extend(stating.into_iter().map(|i| (p.entity, id, i)));
+            }
+        }
+        for id in takes {
+            self.unread.takes(id);
+        }
+        for of in consumes {
+            self.unread.consumes(of);
         }
         out
     }

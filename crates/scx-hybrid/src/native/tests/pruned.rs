@@ -57,7 +57,11 @@ fn a_far_query_answers_as_the_full_scan() -> Result<(), Error> {
 /// Three cubes of side 2. A corner of the first, (0, 2, 2), stands `corner` out along x, past
 /// that cube's face boxes. Its edges' lines are moved 9e-6 along x. The second cube's near side
 /// is at `second`, between the box's end and the corner.
-fn loose_corner(corner: f64, second: f64, record: Option<f64>) -> Result<BrepSolid, Error> {
+pub(super) fn loose_corner(
+    corner: f64,
+    second: f64,
+    record: Option<f64>,
+) -> Result<BrepSolid, Error> {
     let doc = Document::default();
     let cube = |x: f64, y: f64| {
         let frame = Frame::from_axes(Point3::new(x, y, 0.), Axis::X, Axis::Z)
@@ -224,5 +228,55 @@ fn a_piece_of_a_closed_net_is_not_held_by_its_own_controls() -> Result<(), Error
     let near = surface.jet1_over(at).ok_or(Error::Defect)?.p;
     assert!(near.y.lo > 5. && near.x.mag() < 1e-9, "{near:?}");
     assert!(!beyond(&piece)?);
+    Ok(())
+}
+
+#[test]
+fn a_shortlisted_cone_tip_needs_its_own_domain_proof() -> Result<(), Error> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let mut cx = plain.cx(&doc);
+    let cone = scx_make::cone(
+        &Frame::WORLD,
+        [Length::ZERO, Length::from_mm(3.)],
+        Length::from_mm(6.),
+        &mut cx,
+    )
+    .map_err(|_| Error::Invalid)?;
+    let joined = scx_boolean::boolean(
+        &blocks(100.)?.body,
+        &cone.body,
+        scx_boolean::BooleanOp::Union,
+        &mut cx,
+    )
+    .map_err(|_| Error::Defect)?;
+    let mut solid = BrepSolid::metered_only(joined.body)?;
+    let p = Point3::new(0.25, 0., -1.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let search = solid.nearest(p, &mut work, &stop)?;
+    assert!(!search.hit.exact);
+    assert_eq!(search.hit.point, Point3::ORIGIN);
+    let Entity::Face(id) = search.hit.member else {
+        return Err(Error::Defect);
+    };
+    let pos = solid.faces.binary_search(&id).map_err(|_| Error::Defect)?;
+    let zone = solid.body.resolution().zone().mm();
+    let kept = search
+        .verification_faces(support::upper(p, &search.hit, zone, 0.))
+        .ok_or(Error::Defect)?;
+    let place = kept.iter().position(|&k| k == id).ok_or(Error::Defect)?;
+    assert_ne!(place, pos);
+    // Only the cone's own domain proof can admit its collapsed rim.
+    for proved in [false, true] {
+        solid.round_domains.fill(!proved);
+        *solid.round_domains.get_mut(pos).ok_or(Error::Defect)? = proved;
+        assert_eq!(solid.closest_with(p, &mut work, &stop)?.exact, proved);
+    }
+    solid.round_domains.truncate(pos);
+    assert_eq!(
+        solid.unresolved_face(p, &search, &mut work, &stop),
+        Err(Error::Defect)
+    );
     Ok(())
 }

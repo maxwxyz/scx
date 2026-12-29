@@ -40,7 +40,7 @@
 //! is the round run on past the arc's end up to the wall, which is where the round ends, and
 //! at the wall's own direction it meets nothing: a run that stops at an arc not picked stops
 //! there, in the air. Where `m <= d` it takes the edge. Any other face changed is refused by
-//! [`strayed`].
+//! [`stray_ok`].
 //!
 //! **No pick is lost in silence.** Two circles' rounds can take the whole of a third's between
 //! them. The body is then the same law's, the third round adding nothing, and its arc is named
@@ -327,7 +327,7 @@ pub(crate) fn rings(
         }
         rounds.push(r);
     }
-    let tools = tools_of(&rounds, regions, Vec::new(), tol, cx)?;
+    let tools = tools_of(&rounds, (regions, Vec::new()), Vec::new(), tol, budget, cx)?;
     let ready = Ready {
         overflow,
         rounds,
@@ -335,6 +335,7 @@ pub(crate) fn rings(
         cuts_of: Vec::new(),
         cliffs_of: Vec::new(),
         besides_of: Vec::new(),
+        touches_of: Vec::new(),
         net_ends: Vec::new(),
         ledges_of: Vec::new(),
         flats: Flats::default(),
@@ -342,6 +343,7 @@ pub(crate) fn rings(
         fill: false,
         walls_of: Vec::new(),
         tips: Vec::new(),
+        pairs: BTreeMap::new(),
     };
     // where circles touch, the Boolean's refusal is named for the touch: the body is the rounds
     // cut where they meet, and it is their crossing there that is not made (row PF6453: small

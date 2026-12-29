@@ -31,6 +31,8 @@
 //! right at every corner, and is refused before anything is built
 //! ([`crate::InsertError::MixedOrder`]).
 
+use std::collections::BTreeSet;
+
 use scx_brep::{EdgeId, VertexId};
 use scx_surface::blend::Section;
 
@@ -79,6 +81,11 @@ impl Order {
     /// with no edge in the pass is left out. An arc the plan bridges is on no chain (row
     /// `PF102`): it goes with the rounds beside it.
     pub(crate) fn asks_in(&self, plan: &Plan, asks: &[BlendAsk], pass: usize) -> Vec<BlendAsk> {
+        // the bridged edges of the pass
+        let bridged: Vec<EdgeId> = (plan.bridges().iter())
+            .filter(|b| self.pass_of(plan, b.flanks[0]) == Some(pass))
+            .flat_map(|b| b.edges.iter().copied())
+            .collect();
         asks.iter()
             .enumerate()
             .filter_map(|(i, ask)| {
@@ -89,12 +96,10 @@ impl Order {
                     .filter(|(c, p)| c.ask() == i && **p == pass)
                     .flat_map(|(c, _)| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
                     .collect();
-                edges.extend(
-                    (plan.bridges().iter())
-                        .filter(|b| ask.edges.contains(&b.edge))
-                        .filter(|b| self.pass_of(plan, b.flanks[0]) == Some(pass))
-                        .map(|b| b.edge),
-                );
+                if !bridged.is_empty() {
+                    let asked: BTreeSet<EdgeId> = ask.edges.iter().copied().collect();
+                    edges.extend(bridged.iter().filter(|e| asked.contains(e)));
+                }
                 (!edges.is_empty()).then(|| BlendAsk {
                     edges,
                     size: ask.size.clone(),
@@ -133,14 +138,14 @@ pub(crate) fn groups(plan: &Plan) -> Vec<Vec<EdgeId>> {
 }
 
 /// Sets of `0..n`, each named by its least member.
-struct Sets(Vec<usize>);
+pub(crate) struct Sets(Vec<usize>);
 
 impl Sets {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self((0..n).collect())
     }
 
-    fn of(&self, mut i: usize) -> usize {
+    pub(crate) fn of(&self, mut i: usize) -> usize {
         while let Some(&up) = self.0.get(i)
             && up != i
         {
@@ -149,7 +154,7 @@ impl Sets {
         i
     }
 
-    fn join(&mut self, a: usize, b: usize) {
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
         let (a, b) = (self.of(a), self.of(b));
         if let Some(slot) = self.0.get_mut(a.max(b)) {
             *slot = a.min(b);
@@ -285,13 +290,16 @@ pub(crate) fn order(
     let count = pass.iter().flatten().max().map_or(1, |m| m + 1);
     let pass: Vec<usize> = pass.into_iter().map(|p| p.unwrap_or(count - 1)).collect();
     // every arc the plan bridges has its ask and one pass, or its corner would stay sharp
+    let asked: BTreeSet<EdgeId> = if plan.bridges().is_empty() {
+        BTreeSet::new()
+    } else {
+        asks.iter().flat_map(|a| a.edges.iter().copied()).collect()
+    };
     let kept = |b: &crate::tight::Bridge| {
         let beside = b
             .flanks
             .map(|e| chain_of(plan, e).and_then(|c| pass.get(c)));
-        beside[0].is_some()
-            && beside[0] == beside[1]
-            && asks.iter().any(|a| a.edges.contains(&b.edge))
+        beside[0].is_some() && beside[0] == beside[1] && b.edges.iter().all(|e| asked.contains(e))
     };
     if let Some(b) = plan.bridges().iter().find(|b| !kept(b)) {
         return Err(b.vertices[0]);

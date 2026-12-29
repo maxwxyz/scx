@@ -168,14 +168,16 @@ fn summed_in(n: u32, (a, b): (f64, f64), f: impl Fn(f64) -> f64) -> f64 {
 /// the ledge past it and the block add 1600, 300 and 4096. Each of the block's four uprights, 16
 /// long, takes `(1 - pi/4) 25` a unit of length, and so does the ledge's edge over its 5. The
 /// fin's edge, 15 long above the ledge, is trimmed at its crease with x = -10: it takes 20 less
-/// the integral of `sqrt(25 - t^2)` from 1 to 5, a unit of length.
+/// the integral of `sqrt(25 - t^2)` from 1 to 5, a unit of length. That round is wider than the fin's end,
+/// 4, and keeps its far edge beside the other picks as alone (PF7336), where solidcore rolls past it: the ball
+/// stands `sqrt(24)` along the other face, not 5, and takes `4 (5 - sqrt(24))` less.
 #[test]
 fn a_full_round_with_overflowing_uprights_rounds_every_edge() {
     let under = |u: f64| u / 2.0 * (25.0 - u * u).sqrt() + 12.5 * fmath::asin(u / 5.0);
     let square = (1.0 - FRAC_PI_4) * 25.0;
     let whole = 35_000.0 + 9500.0 * PI / 3.0 + 1600.0 + 300.0 + 4096.0;
     let on_block = 4.0 * 16.0 * square;
-    let fin = 15.0 * (20.0 - (under(5.0) - under(1.0)));
+    let fin = 15.0 * (4.0 * 24.0_f64.sqrt() - (under(5.0) - under(1.0)));
     let posts =
         [[-40.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-40.0, 30.0]].map(|[x, y]| [x, y, 5.0]);
     let mut rims = Vec::new();
@@ -554,7 +556,9 @@ fn both_rounds_of_a_low_step_are_whole_beside_a_hole() {
 /// solidcore's #37358: the rounds of two upright edges that share no face, on a block `length` x
 /// `width` x 20, each running past its faces. Each leaves, at `y` from the front, the block up to
 /// its own circle; past the radius where the two circles meet inside the block, what is left is
-/// what both leave. solidcore refuses those.
+/// what both leave. solidcore refuses those. A round wider than the faces `width` wide alone keeps their far
+/// edge (PF7336, where solidcore rolls past): its ball stands `sqrt(r^2 - (r - width)^2)` in along `length`. Where
+/// that is past the block too, no ball holds an edge and it rolls past both.
 #[test]
 fn rounds_of_opposite_edges_that_run_into_each_other_are_right_or_refused() {
     let mut wrong = Wrong::default();
@@ -571,9 +575,11 @@ fn rounds_of_opposite_edges_that_run_into_each_other_are_right_or_refused() {
         let edges = edges_at(&b, &[[length, 0.0, 10.0], [0.0, width, 10.0]]);
         for &r in radii {
             // how far from its own side a corner's circle stands at `t` from the corner's end
+            let kept = (r * r - (r - width.min(r)) * (r - width.min(r))).sqrt();
+            let deep = if kept <= length { kept } else { r };
             let reach = |t: f64| {
                 if t < r {
-                    r - (r * r - (r - t) * (r - t)).sqrt()
+                    (deep - (r * r - (r - t) * (r - t)).sqrt()).max(0.0)
                 } else {
                     0.0
                 }
@@ -1295,8 +1301,18 @@ fn a_round_as_wide_as_the_bar_takes_the_holes_of_its_end() {
     wrong.done();
 }
 
+/// The bar of radius 12 and height 24 with a boss `foot` wide and 3 high on its axis, its rim rounded
+/// by the bar's own radius: the ball touches the wall and passes through the boss's foot where that is
+/// `kept` (the owner's D134, row `PF9277`), or rolls past it, the boss on its walls carried down. With
+/// `s^2 = 144 - foot^2` the kept ball stands `12 - s` lower along the bar.
+fn as_wide_with_boss(foot: f64, kept: bool) -> f64 {
+    let s = (144.0 - foot * foot).sqrt();
+    let past = PI * (3456.0 + 3.0 * foot * foot) - (12.0 * PI * s * s - 2.0 * PI / 3.0 * s * s * s);
+    past + if kept { (12.0 - s) * PI * s * s } else { 0.0 }
+}
+
 /// The same bar with a boss on its end in place of the hole: under the round as wide as the bar the
-/// boss stands on its walls carried down to it.
+/// boss stands on its walls carried down to it, but on the axis, where the round ends at its foot.
 #[test]
 fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
     let mut wrong = Wrong::default();
@@ -1306,8 +1322,13 @@ fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
             &cylinder([off, 0.0, 22.0], [0.0, 0.0, 1.0], 1.0, 5.0),
         );
         let low = |rho: f64| round_height(12.0, rho);
-        let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
+        let past = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
             + over_disc(off, 1.0, |rho| 3.0 + low(rho));
+        let want = if off > 0.0 {
+            past
+        } else {
+            as_wide_with_boss(1.0, true)
+        };
         for proofs in MODES {
             let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], 12.0, proofs);
             wrong.volume(&format!("boss at {off}, {proofs:?}"), &got, want, 2e-4);
@@ -1316,12 +1337,13 @@ fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
     wrong.done();
 }
 
-/// The far edge of the end face is there the boss's foot, where it goes round the axis: the round
-/// rolls past it. Asked to keep that edge, as by default (the owner's D134), the answer names the
-/// pick; asked to roll past, it is the same body with nothing to say. Beside the axis the foot is
-/// no far edge: the boss stands in the round's band.
+/// The far edge of the end face is there the boss's foot, where it goes round the axis. On the axis the
+/// round ends at it, as by default (the owner's D134, row `PF9277`), with nothing to say, or rolls past
+/// it where asked to. Round the axis but beside it no one section ends at the foot: the round rolls
+/// past, and asked to keep the edge the answer names the pick. A foot beside the axis is no far edge:
+/// the boss stands in the round's band.
 #[test]
-fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
+fn a_round_as_wide_as_the_bar_ends_at_a_boss_s_foot_or_says_that_it_rolls_past() {
     let mut wrong = Wrong::default();
     for (off, foot) in [(0.0, 1.0), (0.0, 3.0), (0.5, 1.0), (5.0, 1.0)] {
         let b = union(
@@ -1329,10 +1351,13 @@ fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
             &cylinder([off, 0.0, 22.0], [0.0, 0.0, 1.0], foot, 5.0),
         );
         let low = |rho: f64| round_height(12.0, rho);
-        let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
+        let past = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
             + over_disc(off, foot, |rho| 3.0 + low(rho));
-        if (off, foot) == (0.0, 1.0) {
-            assert!((want - 9057.277).abs() < 1e-3, "{want}");
+        if off == 0.0 {
+            assert!(
+                (past - as_wide_with_boss(foot, false)).abs() < 1e-3,
+                "{past}"
+            );
         }
         let rim = edge_at(&b, [-12.0, 0.0, 24.0]);
         for edge_overflow in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
@@ -1360,8 +1385,13 @@ fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
                     })
                     .map(|w| w.entity)
                     .collect();
-                let past = off < foot && edge_overflow == EdgeOverflow::KeepEdges;
-                let names = if past {
+                let keeps = edge_overflow == EdgeOverflow::KeepEdges;
+                let want = if off == 0.0 {
+                    as_wide_with_boss(foot, keeps)
+                } else {
+                    past
+                };
+                let names = if keeps && off > 0.0 && off < foot {
                     vec![Entity::Edge(rim)]
                 } else {
                     vec![]
@@ -1370,6 +1400,43 @@ fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
                     wrong.say(format!("{what}: names {said:?}"));
                 }
                 wrong.volume(&what, &got.map(|d| d.body), want, 2e-4);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// Row `PF9277`: the round that ends at the boss's foot is one answer up to the bar's own radius and
+/// at it: within the resolution of it the ball is the one on the axis. The foot anywhere under the round,
+/// the bar turned, half a bar, and a hole in the wall far below.
+#[test]
+fn a_round_near_the_bar_s_own_radius_ends_at_the_foot_of_its_boss() {
+    let mut wrong = Wrong::default();
+    let up = [0.0, 0.0, 1.0];
+    let turn =
+        Affine::rotation(Point3::new(7.0, -3.0, 2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let rim = [0.0, 12.0, 24.0];
+    let bar = cylinder([0.0; 3], up, 12.0, 24.0);
+    for foot in [0.24, 3.0, 10.0] {
+        let b = union(&bar, &cylinder([0.0, 0.0, 21.0], up, foot, 6.0));
+        let half = cut(&b, &block([-20.0, -20.0, -5.0], [40.0, 20.0, 50.0]));
+        let low = cut(&b, &cylinder([0.0, -20.0, 5.0], [0.0, 1.0, 0.0], 1.0, 9.0));
+        let turned = moved(&b, &turn);
+        let there = turn.apply(p3(rim));
+        for r in [12.0 - 1e-6, 12.0] {
+            let want = as_wide_with_boss(foot, true);
+            for proofs in MODES {
+                let what = format!("foot {foot}, {r}, {proofs:?}");
+                let got = round(&b, &[edge_at(&b, rim)], r, proofs);
+                wrong.volume(&what, &got, want, 1e-4);
+                let e = edge_at(&turned, [there.x, there.y, there.z]);
+                let got = round(&turned, &[e], r, proofs);
+                wrong.volume(&format!("{what}, turned"), &got, want, 1e-4);
+                let got = round(&half, &[edge_at(&half, rim)], r, proofs);
+                wrong.volume(&format!("{what}, half"), &got, 0.5 * want, 1e-4);
+                let got = round(&low, &[edge_at(&low, rim)], r, proofs);
+                let less = vol(&b) - vol(&low);
+                wrong.volume(&format!("{what}, holed"), &got, want - less, 1e-4);
             }
         }
     }
@@ -1806,7 +1873,8 @@ fn rounds_as_wide_as_a_square_part_leave_the_lens() {
 /// solidcore's #37296, a size table (row `PF9074`): a plate `2 r` thick, all its edges and a fin's
 /// upright rounded `r`, the fin 4 thick, so that past 4 its round runs over the fin's thickness.
 /// The plate is its mid-plane's rectangle swelled by `r`; the fin's round takes 15 times the
-/// corner outside its circle, cut off at the fin's far side.
+/// corner outside its circle, cut off at the fin's far side. Past 4 it keeps that far edge beside the other
+/// picks as alone (PF7336), where solidcore rolls past it: the ball's depth is `sqrt(r^2 - (r - 4)^2)`, not `r`.
 #[test]
 fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
     let mut wrong = Wrong::default();
@@ -1822,7 +1890,11 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
         let (l, w) = (80.0 - t, 60.0 - t);
         let plate = l * w * t + (l + w) * PI * r * r + 4.0 / 3.0 * PI * r * r * r;
         let wide = r.min(4.0);
-        let fin = 15.0 * summed(0.0, wide, |x| r - (r * r - (r - x) * (r - x)).sqrt());
+        let fin = 15.0
+            * summed(0.0, wide, |x| {
+                let deep = (r * r - (r - wide) * (r - wide)).sqrt();
+                deep - (r * r - (r - x) * (r - x)).sqrt()
+            });
         let want = plate + 1600.0 + 300.0 - fin;
         let mut picks = vec![[-6.0, 10.0, t + 12.0]];
         for (x, y) in [(-40.0, -30.0), (40.0, -30.0), (40.0, 30.0), (-40.0, 30.0)] {
@@ -1850,4 +1922,249 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
         }
     }
     wrong.done();
+}
+
+/// Check the actual polyline indices independently of the volume and closure
+/// checks. At an offset seam the distance *along* the side can exceed the
+/// resolution even though the gap across it is much smaller (#644). The side is
+/// one edge, or two that meet: at the contact where the seam is further from it, or at
+/// the seam's own vertex, which is then one node of both (PF11009).
+fn check_rim_node(mesh: &scx_tess::Mesh, seam: Point3, side: [Point3; 2], zone: f64, what: &str) {
+    let point = |i: u32| mesh.positions[i as usize];
+    let lies = |p: Point3| (p.x - side[0].x).abs() <= zone && (p.z - side[0].z).abs() <= zone;
+    let lines: Vec<_> = mesh
+        .edges
+        .iter()
+        .filter(|e| {
+            let ends = [e.points[0], *e.points.last().unwrap()].map(point);
+            ends.iter().all(|&p| lies(p))
+                && ends
+                    .iter()
+                    .any(|&p| side.iter().any(|&c| (c - p).length() <= zone))
+        })
+        .collect();
+    assert!((1..=2).contains(&lines.len()), "{what}: plate edge");
+    let shared: Vec<_> = lines
+        .iter()
+        .flat_map(|l| l.points.iter().map(move |&i| (*l, i)))
+        .filter(|&(_, i)| (point(i) - seam).length() <= zone)
+        .collect();
+    if seam.x - side[0].x > zone {
+        assert!(shared.is_empty(), "{what}: bridged clearance");
+        return;
+    }
+    assert!(!shared.is_empty(), "{what}: plate edge at {seam:?}");
+    let v = shared[0].1;
+    let one = shared.iter().all(|&(_, i)| i == v);
+    let ended = shared.iter().all(|(l, _)| {
+        let ends = [l.points[0], *l.points.last().unwrap()];
+        ends.iter().filter(|&&i| i == v).count() == 1
+    });
+    assert!(
+        one && (shared.len() == 1 || shared.len() == lines.len() && ended),
+        "{what}: plate edge at {seam:?}: {:?}",
+        shared.iter().map(|(l, i)| (l.edge, *i)).collect::<Vec<_>>()
+    );
+    assert!(
+        mesh.edges
+            .iter()
+            .any(|e| lines.iter().all(|l| l.edge != e.edge) && e.points.contains(&v)),
+        "{what}: unshared seam {v}"
+    );
+    let gap = (point(v).x - side[0].x).abs();
+    for (line, _) in shared {
+        // a line's chord is charged for a vertex inside it, not for its own end's place
+        let charged = line.chord.mm();
+        assert!(
+            if ended {
+                gap <= zone && charged == 0.0
+            } else {
+                gap <= charged && charged <= zone
+            },
+            "{what}: gap {gap}, charged {:?}",
+            line.chord
+        );
+    }
+}
+
+/// A quarter-round reaches the side exactly. Its annular volume is the
+/// revolution of a square less a quarter disc about the post axis (#644).
+#[test]
+fn the_rounded_foot_or_bore_meshes_at_the_plates_side() {
+    use scx_num::budget::Budget;
+    use scx_tess::{TessSpec, tessellate};
+    let check = |r: f64, hole: bool, degrees: f64, scale: f64, clearance: f64| {
+        let (s, c) = match degrees {
+            90. => (1., 0.),
+            180. => (0., -1.),
+            _ => fmath::sin_cos(degrees.to_radians()),
+        };
+        let plate = block(
+            [
+                -(5. + r + clearance) * scale,
+                -10. * scale,
+                if hole { 0. } else { -10. * scale },
+            ],
+            [20. * scale, 20. * scale, 10. * scale],
+        );
+        let base = frame(
+            [0., 0., if hole { -scale } else { 0. }],
+            [0., 0., 1.],
+            [c, s, 0.],
+        );
+        let post = with_cx(|cx| {
+            scx_make::cylinder(
+                &base,
+                mm(5. * scale),
+                mm(if hole { 12. * scale } else { 8. * scale }),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        let b = if hole {
+            cut(&plate, &post)
+        } else {
+            union(&plate, &post)
+        };
+        let edge = edge_at(&b, [0., 5. * scale, if hole { 10. * scale } else { 0. }]);
+        let ring = 2. * PI * r * r * (5. * (1. - FRAC_PI_4) + r * (5. / 6. - FRAC_PI_4));
+        let want = (if hole {
+            4000. - 250. * PI - ring
+        } else {
+            4000. + 200. * PI + ring
+        }) * scale
+            * scale
+            * scale;
+        for proofs in MODES {
+            let what = format!(
+                "r {r}, hole {hole}, seam {degrees}, scale {scale}, clearance {clearance}, {proofs:?}"
+            );
+            let part =
+                round(&b, &[edge], r * scale, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+            sound(&what, &part);
+            assert!((vol(&part) - want).abs() < want * 1e-9, "{what}");
+            let surface = area(&part);
+            for chord in [0.5 * scale, 0.05 * scale, 0.001 * scale] {
+                let spec = TessSpec::new(mm(chord), part.resolution()).unwrap();
+                let mesh = tessellate(&part, &spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap_or_else(|e| panic!("{what}, chord {chord}: {e:?}"));
+                let radius = (5. + r) * scale;
+                let zone = part.resolution().zone().mm();
+                if (1. + c) * radius <= zone {
+                    let x = -radius - clearance * scale;
+                    let z = if hole { 10. * scale } else { 0. };
+                    check_rim_node(
+                        &mesh,
+                        Point3::new(radius * c, radius * s, z),
+                        [
+                            Point3::new(x, -10. * scale, z),
+                            Point3::new(x, 10. * scale, z),
+                        ],
+                        zone,
+                        &format!("{what}, chord {chord}"),
+                    );
+                }
+                let skin = mesh.faceted();
+                assert!(skin.is_closed(), "{what}, chord {chord}");
+                let got = skin.volume_mm3();
+                assert!(
+                    got > 0. && (got - want).abs() <= chord * surface,
+                    "{what}, chord {chord}: {got} vs {want}"
+                );
+            }
+        }
+    };
+    for seam in [0., 37., 90., 179., 179.999, 179.99999, 180., 180.001] {
+        check(1., false, seam, 1., 0.);
+        check(2., false, seam, 1., 0.);
+        check(1., true, seam, 1., 0.);
+    }
+    check(1., false, 180., 10., 0.);
+    check(1., false, 180., 1., 1e-4);
+}
+
+/// A plate `lo` to `hi`, 10 thick below z 0, with a post of radius 5 on it at each `at`, its
+/// seam at so many degrees, and every foot rounded by 1: its body and volume. Each foot adds
+/// `2 pi (5 (1 - pi/4) + 5/6 - pi/4)` (Pappus).
+fn posts_at_the_side(lo: [f64; 2], hi: [f64; 2], at: &[([f64; 2], f64)]) -> (Brep, f64) {
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    let mut b = block([lo[0], lo[1], -10.], [size[0], size[1], 10.]);
+    let mut want = size[0] * size[1] * 10.;
+    for &([x, y], degrees) in at {
+        let (s, c) = match degrees {
+            180. => (0., -1.),
+            _ => fmath::sin_cos(degrees.to_radians()),
+        };
+        let post = with_cx(|cx| {
+            let base = frame([x, y, 0.], [0., 0., 1.], [c, s, 0.]);
+            scx_make::cylinder(&base, mm(5.), mm(8.), cx).unwrap().body
+        });
+        b = union(&b, &post);
+        want += 200. * PI + 2. * PI * (5. * (1. - FRAC_PI_4) + 5. / 6. - FRAC_PI_4);
+    }
+    let edges: Vec<_> = at
+        .iter()
+        .map(|&([x, y], _)| edge_at(&b, [x + 3., y + 4., 0.]))
+        .collect();
+    (round(&b, &edges, 1., MODES[0]).unwrap(), want)
+}
+
+/// Meshes `b` at three chords: closed, its volume within the chord over its skin, and no
+/// triangle of a plane turned over.
+fn meshes_soundly(what: &str, b: &Brep, want: f64) {
+    use scx_num::budget::Budget;
+    use scx_tess::{TessSpec, tessellate};
+    let surface = area(b);
+    for chord in [0.5, 0.05, 0.001] {
+        let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let mesh = tessellate(b, &spec, &mut Budget::unlimited(), &Stop::new())
+            .unwrap_or_else(|e| panic!("{what}, chord {chord}: {e:?}"));
+        let skin = mesh.faceted();
+        assert!(skin.is_closed(), "{what}, chord {chord}");
+        let got = skin.volume_mm3();
+        assert!(
+            (got - want).abs() <= chord * surface,
+            "{what}, chord {chord}: {got} vs {want}"
+        );
+        for (t, n) in mesh.triangles.iter().zip(&mesh.normals) {
+            if n[0] == n[1] && n[1] == n[2] {
+                let [p, q, r] = t.map(|i| mesh.positions[i as usize]);
+                let turned = (q - p).cross(r - p).dot(n[0]);
+                assert!(turned > 0., "{what}, chord {chord}: {t:?} turned over");
+            }
+        }
+    }
+}
+
+/// A seam far enough from the contact for the blend to split the rail and the side there: rim
+/// and side are one loop, and the rail between contact and seam runs along the side with a
+/// sample of its own (#644). Near 0.005 degrees only that sample leaves a triangle no height.
+/// Then the same with two feet at one side, and with one foot at two sides, whose contacts cut
+/// the rim open.
+#[test]
+fn a_foots_seam_beside_its_contact_with_the_side_meshes() {
+    for off in [0.0005, 0.001, 0.003, 0.005, 0.006, 0.01] {
+        for seam in [180. - off, 180. + off] {
+            let (b, want) = posts_at_the_side([-6., -10.], [14., 10.], &[([0., 0.], seam)]);
+            assert!((vol(&b) - want).abs() < want * 1e-9, "seam {seam}");
+            meshes_soundly(&format!("seam {seam}"), &b, want);
+        }
+    }
+    for [one, other] in [[180., 180.], [180., 180.001], [179.999, 180.001]] {
+        let at = [([0., -8.], one), ([0., 8.], other)];
+        let (b, want) = posts_at_the_side([-6., -20.], [14., 20.], &at);
+        meshes_soundly(&format!("two feet, seams {one} {other}"), &b, want);
+    }
+    for seam in [180., 180.001, 179.999] {
+        for hi in [[6., 20.], [14., 6.]] {
+            let lo = if hi[1] == 6. {
+                [-6., -14.]
+            } else {
+                [-6., -20.]
+            };
+            let (b, want) = posts_at_the_side(lo, hi, &[([0., 0.], seam)]);
+            meshes_soundly(&format!("two sides {hi:?}, seam {seam}"), &b, want);
+        }
+    }
 }

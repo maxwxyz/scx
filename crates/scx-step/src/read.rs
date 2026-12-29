@@ -6,19 +6,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_p21::error::EntityCause;
-use scx_p21::product::{self, BodyKind, ItemKind};
+use scx_p21::product::{self, ItemKind};
 use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
+use crate::complete::{WITH_DISC, WITH_OPERATION, is_new, turn};
 use crate::composite;
 use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
 use crate::error::StepError;
 use crate::external;
-use crate::products::{self, Lengths, ProductTree, Related, is_face_based};
+use crate::products::{self, Lengths, ProductTree, Related, is_new_body};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
+use crate::solids;
 use crate::tessellated::{self, Contexts, ListedMesh, Reads};
 use crate::units::{self, Resolved, UnitsFault};
 use crate::unused;
@@ -55,6 +57,9 @@ pub struct ReadOptions {
     pub proved_to: ProvedTo,
     /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
     pub closed_models: ClosedModels,
+    /// Optional lower limit on the total samples imported from point clouds in one file.
+    /// The default is [the reader's limit](tessellated::MAX_CLOUD_POINTS).
+    pub max_scan_points: Option<usize>,
 }
 
 /// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where
@@ -109,6 +114,14 @@ pub enum ProvedTo {
 }
 
 impl ReadOptions {
+    /// Limit [import](crate::import) to `max_points` across all clouds. One that
+    /// does not fit gives [`TooMany`](tessellated::TessellatedError::TooMany).
+    #[must_use]
+    pub const fn limiting_scan_points(mut self, max_points: usize) -> Self {
+        self.max_scan_points = Some(max_points);
+        self
+    }
+
     /// These options, assuming `units` where a context names none.
     #[must_use]
     pub const fn assuming_units(mut self, units: Units) -> Self {
@@ -155,7 +168,8 @@ impl ReadOptions {
 /// Whether a body is a solid or a sheet (01: `scx-step` reads both).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolidOrSheet {
-    /// `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`.
+    /// `MANIFOLD_SOLID_BREP`, `BREP_WITH_VOIDS`, `FACETED_BREP` or a solid by construction
+    /// (`BLOCK`, ...).
     Solid,
     /// `SHELL_BASED_SURFACE_MODEL` or `FACE_BASED_SURFACE_MODEL`.
     Sheet,
@@ -183,7 +197,8 @@ pub struct ImportedBody {
     pub representation: Option<u64>,
     /// The units and uncertainty of that representation's context.
     pub context: Resolved,
-    /// Its shells: a solid's outer shell first, then its voids.
+    /// Its shells: a solid's outer shell first, then its voids; none for a solid the file gives by
+    /// its construction (`BLOCK`, ...), which is read again from `entity` where it is built.
     pub shells: Vec<ShellPlan>,
     /// How tight its build proves its gaps: the read's [`ReadOptions::proved_to`].
     pub proved_to: ProvedTo,
@@ -243,12 +258,15 @@ impl Imported {
 
 /// Read the solids and sheets of an exchange.
 ///
+/// This read leaves placement styles in the unused report for [`crate::nets::read`].
+/// [`crate::import()`] returns the resolved assignments in [`crate::Import::presentation`].
+///
 /// A file whose representation context names no length unit or plane angle unit is refused
 /// unless [`ReadOptions::assume_units`] supplies them; the units used are in
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
-    Ok(read_with(ex, opts, None)?.read)
+    Ok(read_with(ex, opts, None, BTreeSet::new())?.read)
 }
 
 /// What [`read_with`] finds.
@@ -269,6 +287,7 @@ pub(crate) fn read_with(
     ex: &Exchange,
     opts: &ReadOptions,
     reads: Option<&mut Reads<'_>>,
+    looks: BTreeSet<u64>,
 ) -> Result<Whole, StepError> {
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
@@ -440,13 +459,13 @@ pub(crate) fn read_with(
     // Whether a representation the products reach lists something read as a body: a body,
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
-    // A FACE_BASED_SURFACE_MODEL does not count: it was not read once, and what was read of a
-    // file then is still read.
+    // A body of a kind that was not read once (`complete::is_new`) does not count: what was read
+    // of a file then is still read.
     let mut lists_any = false;
     let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
-        // Nor do the units of a face-based model refuse a file: it is skipped for them.
-        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !is_face_based(i);
+        // Nor do the units of such a body refuse a file: it is skipped for them.
+        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !is_new_body(i);
         if rep.items.iter().any(lists) {
             let context = resolve(Some(rep.entity), rep.context)
                 .map_err(|fault| refused(Some(rep.entity), rep.context, fault))?;
@@ -454,11 +473,15 @@ pub(crate) fn read_with(
         }
     }
     let mut seen = BTreeSet::new();
-    let mut face_based = BTreeSet::new();
+    let mut turns = BTreeMap::new();
+    let mut met = solids::Met::default();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
-            ItemKind::Body(k) => *k != BodyKind::FaceBasedSurfaceModel,
-            ItemKind::Other(name) => tessellated::is_name(name),
+            ItemKind::Body(k) => !is_new(*k),
+            // A scan beside a body no representation lists leaves that body to be read.
+            ItemKind::Other(name) => {
+                tessellated::is_name(name) && !ex.get(i.entity).is_some_and(tessellated::is_scan)
+            }
             _ => false,
         });
         let listed: Vec<_> = rep
@@ -470,10 +493,11 @@ pub(crate) fn read_with(
             })
             .collect();
         for (item, kind) in listed {
-            if kind == BodyKind::FaceBasedSurfaceModel {
-                face_based.insert(item.entity);
+            if solids::has_operation(ex, item.entity) {
+                turns.insert(item.entity, WITH_OPERATION);
+            } else if is_new(kind) {
+                turns.insert(item.entity, turn(kind));
             }
-            let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
             let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
             let (r, of) = match (own, layer) {
                 (Some(&own), _) => (own, Of::Part),
@@ -491,6 +515,18 @@ pub(crate) fn read_with(
                 .or_insert_with(|| resolve(representation, by.context));
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
+            let planned = match &context {
+                Ok(c) if kind.is_constructed() => {
+                    let read = solids::plan(ex, item.entity, c, &mut met);
+                    read.map(|(planned, has_disc)| {
+                        if has_disc {
+                            turns.insert(item.entity, WITH_DISC);
+                        }
+                        planned
+                    })
+                }
+                _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
+            };
             plan(
                 item.entity,
                 &item.name,
@@ -566,7 +602,7 @@ pub(crate) fn read_with(
             }
         }
     }
-    number_last([&mut bodies, &mut layers, &mut construction], &face_based);
+    number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     let mut contexts = Contexts::new(ex, opts);
@@ -587,8 +623,8 @@ pub(crate) fn read_with(
     // is said.
     let origins: BTreeSet<usize> = whole.maps.iter().map(|m| m.representation).collect();
     let of_parts: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
-    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !is_face_based(i);
-    let other = |i: &product::Item| set_by.contains_key(&i.entity) || is_face_based(i);
+    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !is_new_body(i);
+    let other = |i: &product::Item| set_by.contains_key(&i.entity) || is_new_body(i);
     let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
     let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
     let both = whole.representations.iter().zip(&products.representations);
@@ -769,6 +805,20 @@ pub(crate) fn read_with(
         mapped.extend(i.mapped_by.iter().copied());
     }
     let read = bodies.iter().chain(&layers).chain(&construction);
+    // Protocol declarations do not change the geometry read. Report a local
+    // surface outside the declared edition once, with its first face.
+    if declared.protocol == protocol::Protocol::Ap242(Some(protocol::Ap242Edition::First)) {
+        let mut faces = read.clone().flat_map(|b| &b.shells).flat_map(|s| &s.faces);
+        if let Some(f) = faces.find(|f| {
+            ex.get(f.surface)
+                .is_some_and(crate::geom::refined::is_local)
+        }) {
+            warnings.push(ImportWarning::LocalSplineInFirstEdition {
+                face: f.entity,
+                surface: f.surface,
+            });
+        }
+    }
     let read = read.map(|b| b.entity);
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
     let mut taken = unused::Taken {
@@ -778,6 +828,7 @@ pub(crate) fn read_with(
         layers: without.map_or_default(|w| w.taken),
         listed,
         mapped,
+        looks,
     };
     taken.meshes.extend(marks);
     warnings.extend(unused::warnings(ex, &taken));
@@ -804,14 +855,15 @@ pub(crate) fn read_with(
     })
 }
 
-/// Numbers the bodies of the entities `last` after all others, in all of `lists`, and puts each list
-/// in the order of the numbers: these were not read once, and the others keep their numbers.
-fn number_last(mut lists: [&mut Vec<ImportedBody>; 3], last: &BTreeSet<u64>) {
-    if last.is_empty() {
+/// Numbers the bodies in all of `lists` by the turn in which their kind came to be read ([`turn`]),
+/// and puts each list in the order of the numbers, so that those of earlier turns keep theirs.
+/// `turns` has the entities whose turn is not the first.
+fn number_by_turn(mut lists: [&mut Vec<ImportedBody>; 3], turns: &BTreeMap<u64, u8>) {
+    if turns.is_empty() {
         return;
     }
     let mut all: Vec<&mut ImportedBody> = lists.iter_mut().flat_map(|l| l.iter_mut()).collect();
-    all.sort_by_key(|b| (last.contains(&b.entity), b.number));
+    all.sort_by_key(|b| (turns.get(&b.entity).copied().unwrap_or_default(), b.number));
     for (number, b) in all.into_iter().enumerate() {
         b.number = number;
     }
@@ -890,9 +942,8 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
             .is_some_and(|items| {
                 items.iter().filter_map(Param::as_ref_id).any(|i| {
                     ex.get(i).is_some_and(|ie| {
-                        product::body_kind(ie.name())
-                            .is_some_and(|k| k != BodyKind::FaceBasedSurfaceModel)
-                            || tessellated::is_item(ie)
+                        product::body_kind(ie.name()).is_some_and(|k| !is_new(k))
+                            || (tessellated::is_item(ie) && !tessellated::is_scan(ie))
                     })
                 })
             })
