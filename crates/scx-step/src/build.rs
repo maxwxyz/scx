@@ -176,8 +176,12 @@ fn on_one_budget(
     f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> Result<Built>,
 ) -> Result<Built> {
     let mut work = cx.budget();
+    let before = cx.scratch.charged();
     let made = f(cx, &mut work);
-    cx.scratch.note_charged(work.used());
+    // Cx::metered counts the work its steps noted on the scratch in `work` too.
+    // Only the work charged directly to the build is left to note.
+    let noted = cx.scratch.charged().saturating_sub(before);
+    cx.scratch.note_charged(work.used().saturating_sub(noted));
     match made {
         Err(e) if cx.stop.is_set() || e.kind() == ErrorKind::Cancelled => {
             Err(BuildError::Cancelled)

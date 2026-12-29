@@ -565,14 +565,19 @@ fn a_build_that_does_not_end() {
     let (whole, all) = build(u64::MAX, false);
     whole.unwrap();
     assert_eq!(build(u64::MAX, true).0.unwrap_err(), BuildError::Cancelled);
-    assert_eq!(build(all, false).0.unwrap().findings.undecided, []);
+    let (exact, charged) = build(all, false);
+    assert_eq!(exact.unwrap().findings.undecided, []);
+    assert!(charged <= all);
     let (mut nodes, mut open) = (Vec::new(), Vec::new());
     for part in 0..80 {
-        let why = match build(all * part / 80, false).0 {
+        let limit = all * part / 80;
+        let (made, charged) = build(limit, false);
+        let why = match made {
             Err(why) => why,
             // The tree is done, all of it, and the check of the body has what is left: where that is
             // too little, it says what it has not decided.
             Ok(b) => {
+                assert!(charged <= limit, "{charged} on {limit}");
                 let volume = 2000.0 - 4.5 * PI;
                 near(measure(&b.body).volume, volume, volume, "volume");
                 assert_eq!(b.findings.list, []);
