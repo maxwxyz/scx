@@ -2516,8 +2516,10 @@ mod tests {
                     at,
                     normal: Vec3::new(0.0, 0.0, side),
                 },
-                cones: [wall, wall],
-                square: Vec3::new(0.0, 1.0, 0.0),
+                alike: Alike::Mirrored {
+                    cones: [wall, wall],
+                    square: Vec3::new(0.0, 1.0, 0.0),
+                },
             };
             let spine = Curve::Line(Line::new(at, along).unwrap());
             let on = m.station(&spine, 7e-6, 1e-6).unwrap();
@@ -2544,8 +2546,10 @@ mod tests {
                     at,
                     normal: Vec3::new(0.0, 0.0, side),
                 },
-                cones: [wall, wall],
-                square: Vec3::new(0.0, 1.0, 0.0),
+                alike: Alike::Mirrored {
+                    cones: [wall, wall],
+                    square: Vec3::new(0.0, 1.0, 0.0),
+                },
             };
             let from = Point3::new(7.5 - h / 8.0, 0.0, z);
             let spine = Curve::Line(Line::new(from, Vec3::new(0.125, 0.0, side)).unwrap());
