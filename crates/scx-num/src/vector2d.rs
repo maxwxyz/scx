@@ -435,8 +435,9 @@ impl Vec2 {
         let b = self.max_dimension();
         let mut scaled_zero = EFF_ZERO * (1.0 + a.max(b));
         let mut cross = self.cross(o);
-        if cross.is_nan() {
-            // Both products overflowed. Scale the snap threshold with them.
+        if cross.is_nan() || (cross == 0.0 && ang > 0.0 && ang < PI) {
+            // Both products overflowed, or a nonzero sine survived a cross
+            // rounded to zero. Scale the snap threshold with the products.
             let (s, t) = (crate::dense::unit_scale(b), crate::dense::unit_scale(a));
             cross = (self * s).cross(o * t);
             scaled_zero = scaled_zero * s * t;
@@ -807,6 +808,17 @@ mod tests {
         assert_eq!(x.ccw_angle_between(Vec2::new(-1.0, -1e-13)).unwrap(), PI);
         assert!(x.angle_between(Vec2::ZERO).is_err());
         assert!(Vec2::ZERO.ccw_angle_between(x).is_err());
+    }
+
+    #[test]
+    fn a_clockwise_gap_still_snaps_when_its_cross_rounds_to_zero() {
+        let a = Vec2::new(1e-10, 0.0);
+        let b = Vec2::new(1e-10, -1e-314);
+        assert_eq!(a.cross(b), 0.0);
+        let gap = a.angle_between(b).unwrap();
+        assert!(gap > 0.0);
+        assert_eq!(a.ccw_angle_between(b).unwrap(), 0.0);
+        assert_eq!(b.ccw_angle_between(a).unwrap(), gap);
     }
 
     #[test]

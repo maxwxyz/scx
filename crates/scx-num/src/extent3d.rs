@@ -223,11 +223,12 @@ impl FromIterator<Point3> for Hull3d {
     }
 }
 
-/// Slab parameters along one axis of a direction scaled to max component one.
+/// Only an exactly parallel line leaves this slab unconstrained. Even a very
+/// small component can cross a slab within the span of the other two.
 fn slab(min: f64, max: f64, p: f64, v: f64) -> (f64, f64) {
-    if v > EFF_ZERO {
+    if v > 0.0 {
         ((min - p) / v, (max - p) / v)
-    } else if v < -EFF_ZERO {
+    } else if v < 0.0 {
         ((max - p) / v, (min - p) / v)
     } else {
         (f64::NEG_INFINITY, f64::INFINITY)
@@ -906,10 +907,15 @@ impl Extent3d {
                 reason: Invalid::UndefinedLine,
             });
         }
-        // Slab parallelism and the length of a graze must not depend on
-        // the size of the direction. At least one component is now ±1.
-        let scale = dir.max_dimension();
-        let dir = dir / scale;
+        // A power of two preserves the ratios at a point contact. Keep the
+        // original units if scaling down would round a tiny component.
+        let scale = crate::dense::unit_scale(dir.max_dimension());
+        let scaled = dir * scale;
+        let (dir, scale) = if scale < 1.0 && scaled / scale != dir {
+            (dir, 1.0)
+        } else {
+            (scaled, scale)
+        };
         let (tmin_x, tmax_x) = slab(self.min.x, self.max.x, point.x, dir.x);
         let (tmin_y, tmax_y) = slab(self.min.y, self.max.y, point.y, dir.y);
         let (tmin_z, tmax_z) = slab(self.min.z, self.max.z, point.z, dir.z);
@@ -924,23 +930,24 @@ impl Extent3d {
         let tol = EFF_ZERO * (1.0 + mid.max_dimension());
 
         if self.contains_point(mid, tol) {
-            if (d_min - d_max).abs() < EFF_ZERO {
+            // Measure the graze in the box's units along the dominant axis.
+            if (d_min - d_max).abs() * dir.max_dimension() < EFF_ZERO {
                 // Average so the interval is exactly degenerate and never inverted.
-                return Ok(LineHit::Touch { t: middle / scale });
+                return Ok(LineHit::Touch { t: middle * scale });
             }
             if d_min < d_max {
                 return Ok(LineHit::Through {
-                    enter: d_min / scale,
-                    exit: d_max / scale,
+                    enter: d_min * scale,
+                    exit: d_max * scale,
                 });
             }
             return Ok(LineHit::Miss);
         }
         if self.contains_point(point + d_min * dir, tol) {
-            return Ok(LineHit::Touch { t: d_min / scale });
+            return Ok(LineHit::Touch { t: d_min * scale });
         }
         if self.contains_point(point + d_max * dir, tol) {
-            return Ok(LineHit::Touch { t: d_max / scale });
+            return Ok(LineHit::Touch { t: d_max * scale });
         }
         Ok(LineHit::Miss)
     }
@@ -983,6 +990,11 @@ impl Extent3d {
             (origin.y, dir.y, self.min.y, self.max.y),
             (origin.z, dir.z, self.min.z, self.max.z),
         ] {
+            // Compare before subtraction: opposite, finite coordinates may
+            // have an infinite difference and leave the interval unbounded.
+            if (dd > 0.0 && max < oo) || (dd < 0.0 && min > oo) {
+                return None;
+            }
             if dd == 0.0 {
                 if oo < min || oo > max {
                     return None;
@@ -1228,6 +1240,39 @@ mod tests {
                 exit: 2.0 / EFF_ZERO
             }
         );
+    }
+
+    #[test]
+    fn line_scaling_keeps_point_contacts_and_shallow_crossings() {
+        let point = Extent3d::from_point(Point3::ORIGIN).unwrap();
+        let d = v(100_000.0, 4_900_000.0, 0.0);
+        assert_eq!(
+            point.intersect_line(Point3::ORIGIN - d, d).unwrap(),
+            LineHit::Touch { t: 1.0 }
+        );
+        let b = bx(-1e13, 0.0, 0.0, 1e13, 0.1, 1.0);
+        let start = p(0.0, 0.75, 0.5);
+        for s in [0.5, 1.0, 2.0] {
+            assert_eq!(
+                b.intersect_line(start, v(1e13 * s, s, 0.0)).unwrap(),
+                LineHit::Through {
+                    enter: -0.75 / s,
+                    exit: -0.65 / s
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_finite_box_behind_the_ray_is_out_even_if_the_difference_overflows() {
+        for x in [-1e308, 1e308] {
+            let b = Extent3d::from_point(p(-x, 0.0, 0.0)).unwrap();
+            let o = p(x, 0.0, 0.0);
+            let d = Vec3::X * x.signum();
+            assert!(!b.can_meet_ray(o, d));
+            assert!(!b.meets_ray(o, d, 0.0));
+            assert_eq!(b.ray_entry(o, d, 0.0), None);
+        }
     }
 
     #[test]

@@ -47,13 +47,12 @@ use crate::vector2d::Point2;
 use crate::vector3d::{Point3, Vec3};
 
 /// `d · v / |v|²`: how many `v`s `d` reaches along `v`; `None` when `v` has no direction
-/// (`|v|² < SM_EFF_ZERO_SQ`, or a component not finite). A `|v|²` past `f64`'s range is
-/// taken at `v / max |v_i|`.
+/// (`|v|² < SM_EFF_ZERO_SQ`, or a component not finite). If either product overflows,
+/// take the projection at `v / max |v_i|`.
 #[inline]
 fn param_along(d: Vec3, v: Vec3) -> Option<f64> {
     let len_sq = v.length_squared();
-    // the common case first: a length in range and a finite answer (the
-    // same answer as the general path below, which takes everything else)
+    // Keep the direct quotient whenever both it and the square fit.
     let t = d.dot(v) / len_sq;
     if (EFF_ZERO_SQ..f64::INFINITY).contains(&len_sq) && t.is_finite() {
         return Some(t);
@@ -69,15 +68,19 @@ fn param_along_general(d: Vec3, v: Vec3, len_sq: f64) -> Option<f64> {
     if len_sq.is_nan() || len_sq < EFF_ZERO_SQ {
         return None;
     }
-    let t = if len_sq.is_finite() {
-        d.dot(v) / len_sq
+    // The caller already tried the direct quotient. A finite square
+    // does not imply a finite numerator when the point is much farther away.
+    if !v.is_finite() || !d.is_finite() {
+        return None;
+    }
+    let scale = v.max_dimension();
+    let w = v / scale;
+    let dot = d.dot(w);
+    let t = if dot.is_finite() {
+        dot / w.length_squared() / scale
     } else {
-        let scale = v.max_dimension();
-        if !scale.is_finite() {
-            return None;
-        }
-        let w = v / scale;
-        d.dot(w) / w.length_squared() / scale
+        // Each component of w is at most one. Leave room for three terms.
+        (d * 0.25).dot(w) / w.length_squared() / scale * 4.0
     };
     t.is_finite().then_some(t)
 }
@@ -282,6 +285,21 @@ mod tests {
                 "{s} {angle}"
             );
         }
+    }
+
+    #[test]
+    fn a_finite_segment_square_can_still_have_an_overflowing_projection() {
+        let a = Point3::ORIGIN;
+        let b = Point3::new(1e150, 0.0, 0.0);
+        let q = Point3::new(1e159, 1e159, 0.0);
+        let (angle, t) = segment_point_angle_to_perp(a, b, q);
+        assert_eq!(t, 1.0);
+        // The gap is measured from the far endpoint, not the origin.
+        let want = crate::fmath::atan2(q.x - b.x, q.y);
+        assert!((angle - want).abs() <= 2.0 * f64::EPSILON);
+        let diagonal = Vec3::new(1e150, 1e150, 0.0);
+        let far = Point3::new(1e308, 1e308, 0.0);
+        assert_eq!(line_closest_point(a, diagonal, far), Some(1e308 / 1e150));
     }
 
     #[test]
