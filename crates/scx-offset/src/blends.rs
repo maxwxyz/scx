@@ -564,6 +564,10 @@ fn found_each(
             {
                 continue;
             }
+            // two rounds moved in place that run smoothly on into each other (issue 907)
+            if (out.iter().find(|o| o.face == n.face)).is_some_and(|o| pieces::run_on(body, c, o)) {
+                continue;
+            }
             let mut mitred = false;
             if picks == Picks::Read && round(c) && !c.supports.contains(&n.face) {
                 step()?;
@@ -1050,8 +1054,8 @@ enum InPlace {
     /// A stored constant circle that meets another such round ([`meets_round`]) or runs over a
     /// crease of a support's offset ([`crosses_crease`]): moved along its normals onto a fitted
     /// net ([`crate::moved_round`]), its rails the moved edges, as a round with no closed form
-    /// is. So is one alone whose wall is in pieces ([`in_pieces`]), on the round of the moved walls
-    /// itself. Any other is remade exactly at `r'` instead.
+    /// is. So is one alone whose wall is in pieces ([`pieces`]), on the round of the moved walls.
+    /// Any other is remade exactly at `r'` instead.
     Moved {
         supports: [FaceId; 2],
         size: AskSize,
@@ -1101,17 +1105,15 @@ fn in_place(
                     // Alone on smooth walls, the exact route remakes it at `r'`; one that
                     // meets another round (a corner of a chain), runs over a crease of a
                     // wall's offset, or rolls on more than its wall, is moved in place.
-                    // So is one alone whose wall is in pieces: they meet at points of its rail,
-                    // which move with them, and taken off it would leave the pieces no edge to
-                    // end on (issue 907).
+                    // So is one alone whose wall is in pieces (issue 907).
                     let Some(walls) = beside(body, own, (f, b), &mut |_| Ok(()))? else {
                         return Ok(None);
                     };
                     let on = |g: FaceId| walls.iter().any(|w| w.contains_key(&g));
-                    let alike = walls.iter().flat_map(BTreeMap::keys).all(|&g| at_d(g));
-                    let pieces =
-                        in_pieces(&walls).filter(|_| alike && !meets_round(body, f, on, at_d));
-                    let to = match pieces {
+                    let alike = pieces::every(&walls, at_d);
+                    let whole = pieces::walls(b, &walls)
+                        .filter(|_| alike && !meets_round(body, f, on, at_d));
+                    let to = match whole {
                         Some(first) => Some(first),
                         None => one_each(f, &walls)?
                             .filter(|_| alike)
@@ -1778,15 +1780,6 @@ fn one_each(f: FaceId, [a, b]: &Walls) -> Result<Option<[(FaceId, On); 2]>, Offs
         return Err(unsupported(f, BlendWhy::Supports));
     }
     Ok(Some([(s1, on1), (s2, on2)]))
-}
-
-/// The first wall on each support of a round, where a support is in several faces and none of them is
-/// on both: a wall cut where the round reaches across it to its far side (issue 907). `None` where each
-/// is one face, or has none.
-fn in_pieces([a, b]: &Walls) -> Option<[FaceId; 2]> {
-    let first = [*a.first_key_value()?.0, *b.first_key_value()?.0];
-    let apart = a.keys().all(|g| !b.contains_key(g));
-    (a.len() + b.len() > 2 && apart).then_some(first)
 }
 
 /// What reading a surface's record costs: its control points, or its net's, one for a closed form.
@@ -3716,6 +3709,7 @@ mod mitre;
 mod mitred;
 mod nets;
 mod onward;
+mod pieces;
 mod relied;
 mod resting;
 mod turn;
