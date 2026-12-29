@@ -268,7 +268,12 @@ fn rounds_of_two_sizes_that_touch_are_the_same_every_way() {
 /// Two circles of unequal radius: a ball of radius 10 cut at 8 and at 6 touches at `(0, 6, 8)`.
 #[test]
 fn unequal_rims_that_touch_are_rounded_the_same_every_way() {
-    for (name, [pole, seam]) in seams() {
+    let touch = Vec3::new(0.0, 0.6, 0.8);
+    let at_the_touch = [
+        ("the seam through their touch", [Vec3::X, touch]),
+        ("the pole at their touch", [touch, Vec3::X]),
+    ];
+    for (name, [pole, seam]) in seams().into_iter().chain(at_the_touch) {
         let part = Part {
             radius: 10.0,
             y: 6.0,
