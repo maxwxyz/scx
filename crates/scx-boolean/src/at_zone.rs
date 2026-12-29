@@ -8,14 +8,17 @@
 //! prove thinner.
 //!
 //! The answer cannot turn at one site: a corner on a face, an edge along another and the pair
-//! itself have to agree. So the whole operation is asked with the resolution a rounding finer
-//! ([`Finer`]): every stage then reads the flats as two, and nothing else reads otherwise but
-//! what lies that rounding under the resolution, which is as drawn at it too
-//! ([`least_apart_along`]). The body is finished under the document's own resolution.
-//!
-//! Where the operation cannot be built so, it is asked as it is without this, and that answer is
-//! given: today a slab of the resolution has edges that long, which the finish refuses
+//! itself have to agree. So an operation refused for that slab is asked again with the resolution a
+//! rounding finer ([`Finer`]): every stage then reads the flats as two, and nothing else reads
+//! otherwise but what lies that rounding under the resolution, which is as drawn at it too
+//! ([`least_apart_along`]). The body is finished under the document's own resolution. Where that is
+//! refused, the first refusal stands: today the finish refuses the edges across such a slab, as long
+//! as the resolution, all but where they measure a rounding over it
 //! ([`GeometryCause::EdgeTooShort`](scx_brep::GeometryCause::EdgeTooShort)).
+//! [`interference`](crate::interference) asks only whether something is shared, and finishes nothing
+//! under the document's resolution.
+//!
+//! An operation that is built as it is stays so. A cut there leaves the overlap standing.
 //!
 //! Only flats that face each other, the material of both bodies between them. A floor or a wall a
 //! cut leaves of one body is not asked about here.
@@ -30,7 +33,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
 use crate::boolean::NoItems;
-use crate::error::BooleanError;
+use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Operands;
 
 /// How far two facing flats may lean and be asked about: past it they part by more than rounding
@@ -49,8 +52,8 @@ pub(crate) struct Finer {
 impl Finer {
     /// `None` where no two flats of `ops` overlap by the resolution as drawn, or rounding does not
     /// let it be told.
-    // perf: one test of two normals for each two planar faces near the common box; bodies are
-    // finished again only where two flats are found.
+    // perf: one test of two normals for each two planar faces near the common box, asked only of an
+    // operation refused or a contact not told; the bodies are finished again where two flats are found.
     pub(crate) fn of(ops: Operands<'_>) -> Option<Self> {
         let least = least_overlap(ops)?;
         let finer = least - 2.0 * rounding_of_copies(ops.size()).mm();
@@ -78,23 +81,27 @@ impl Finer {
     }
 }
 
-/// `run` on `a` and `b` with an overlap of the resolution read as one, its body finished under
-/// `cx`'s document; `None` where there is none, or it is not built so.
+/// `run` on `a` and `b` again, where it was `refused` for what two flats that overlap by the
+/// resolution share, with that overlap read as one; its body is finished under `cx`'s document.
 ///
 /// # Errors
 ///
-/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`]: the caller does not ask again.
-pub(crate) fn told(
+/// `refused` where that was not why, or it is refused so too. [`BooleanError::Cancelled`].
+pub(crate) fn again(
     a: &Brep,
     b: &Brep,
+    refused: BooleanError,
     cx: &mut Cx<'_>,
     run: impl FnOnce(&Brep, &Brep, &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>,
-) -> Result<Option<Done<NoItems>>, BooleanError> {
-    if a.resolution() != b.resolution() || a.resolution() != cx.doc.resolution() {
-        return Ok(None);
+) -> Result<Done<NoItems>, BooleanError> {
+    if !matches!(
+        refused,
+        BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+    ) {
+        return Err(refused);
     }
     let Some(finer) = Finer::of(Operands { a, b }) else {
-        return Ok(None);
+        return Err(refused);
     };
     let mark = cx.scratch.owed_mark();
     let made = run(
@@ -102,22 +109,21 @@ pub(crate) fn told(
         &finer.b,
         &mut Cx::new(&finer.doc, cx.settings, cx.scratch, cx.stop, cx.trace),
     );
-    let mut done = match made {
-        Ok(done) => done,
-        Err(e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled)) => return Err(e),
-        Err(_) => {
-            // what it noted goes with it
-            let _ = cx.scratch.take_owed(mark);
-            return Ok(None);
+    match made {
+        Ok(mut done) => {
+            let own = done.body.edit();
+            if let Ok((body, _)) = own.finish_sides_carried(cx.doc, &[&done.body]) {
+                done.body = body;
+                return Ok(done);
+            }
+            cx.scratch.note_unreported(done.report.work);
         }
-    };
-    if let Ok((body, _)) = done.body.edit().finish_sides_carried(cx.doc, &[&done.body]) {
-        done.body = body;
-        return Ok(Some(done));
+        Err(BooleanError::Cancelled) => return Err(BooleanError::Cancelled),
+        Err(_) => {}
     }
+    // what it noted goes with it
     let _ = cx.scratch.take_owed(mark);
-    cx.scratch.note_unreported(done.report.work);
-    Ok(None)
+    Err(refused)
 }
 
 /// A planar face with material on one side: its plane, the unit normal into that material, and its
@@ -188,7 +194,7 @@ fn least_overlap(ops: Operands<'_>) -> Option<f64> {
     if theirs.is_empty() {
         return None;
     }
-    let mut out: Option<f64> = None;
+    let mut out = f64::INFINITY;
     for mine in flats(ops.a) {
         for other in &theirs {
             if mine.into.dot(other.into) > LEAN - 1.0 || mine.over.are_disjoint(&other.over, most) {
@@ -197,13 +203,14 @@ fn least_overlap(ops: Operands<'_>) -> Option<f64> {
             let Some(least) = least_apart_along(res, mine.into, at) else {
                 continue;
             };
-            let within = [least.mm(), most];
+            let least = least.mm();
+            let within = [least, most];
             if mine.holds(other, within) && other.holds(&mine, within) {
-                out = Some(out.map_or(least.mm(), |o| o.min(least.mm())));
+                out = out.min(least);
             }
         }
     }
-    out
+    out.is_finite().then_some(out)
 }
 
 fn flats_near(body: &Brep, near: Extent3d) -> Vec<Flat<'_>> {
