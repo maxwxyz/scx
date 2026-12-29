@@ -177,7 +177,12 @@ fn on_one_budget(
 ) -> Result<Built> {
     let mut work = cx.budget();
     let before = cx.scratch.charged();
-    let made = f(cx, &mut work);
+    let made = f(cx, &mut work).and_then(|built| {
+        // Cx::metered records what the last step spent without checking that it fit.
+        // A check can return undecided findings even if it ran past its budget.
+        work.charge(0).map_err(BuildError::Exhausted)?;
+        Ok(built)
+    });
     // Cx::metered counts the work its steps noted on the scratch in `work` too.
     // Only the work charged directly to the build is left to note.
     let noted = cx.scratch.charged().saturating_sub(before);

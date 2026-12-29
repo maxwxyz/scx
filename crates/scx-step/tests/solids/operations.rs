@@ -568,6 +568,15 @@ fn a_build_that_does_not_end() {
     let (exact, charged) = build(all, false);
     assert_eq!(exact.unwrap().findings.undecided, []);
     assert!(charged <= all);
+    // The last check returns findings after spending one unit too many. The build
+    // must refuse the body and still tell the caller about that last unit.
+    let limit = 813;
+    let (past, charged) = build(limit, false);
+    assert_eq!(
+        past.unwrap_err(),
+        BuildError::Exhausted(Exhausted { limit })
+    );
+    assert_eq!(charged, limit + 1);
     let (mut nodes, mut open) = (Vec::new(), Vec::new());
     for part in 0..80 {
         let limit = all * part / 80;
