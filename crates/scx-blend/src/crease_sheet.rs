@@ -42,6 +42,7 @@
 //! `PieceOnBoundaryAwayFromCreases` does. Where a rail of a plane/cone round passes
 //! an end corner, the two walls at that corner cut by their surfaces continued
 //! ([`corner`]). Their cuts are parted at the crossing and read against the original trims.
+//! A cylinder bounding the other end likewise cuts once, by its continued surface.
 //!
 //! **The chain's ends.** Before it trims, the pin bounds a chain's open ends by their end
 //! faces' surfaces continued (`bound_open_fillet_ends`): past its end the sheet may run on
@@ -475,6 +476,9 @@ impl CreaseSheet {
         // instead: the cuts meet one another on the sheet, clear of that boundary.
         if let Some(c) = self.across {
             held.extend([c.wall, c.plane]);
+            // Both rail ends meet the free boundary of the opposite cylinder
+            // too. Its continued surface is already among the end tools.
+            held.extend(c.opposite);
         }
         held.sort_unstable();
         held.dedup();
@@ -1134,7 +1138,7 @@ impl Inside {
                     .map_or_else(|| vec![e], |s| s.pieces.clone())
             })
             .collect();
-        let Some(imprint) = self.imprinted(&cut, &chain, cx)? else {
+        let Some(imprint) = self.imprinted(&cut, &chain, sheet.across, cx)? else {
             return Ok(None);
         };
         let openings = match &sheet.spent {
@@ -1239,6 +1243,7 @@ impl Inside {
         &self,
         cut: &Sectioned,
         chain: &[EdgeId],
+        across: Option<corner::Across>,
         cx: &mut Cx<'_>,
     ) -> Result<Option<Imprint>, InsertError> {
         let body = &cut.body;
@@ -1301,7 +1306,15 @@ impl Inside {
                 None => by_face.push((f, vec![leg])),
             }
         }
-        by_face.sort_by_key(|(f, _)| *f);
+        // Imprint the rails before the groove. A cut coincident with the
+        // rim then has an edge of its own to stop the take-off at.
+        let groove = across.filter(|c| {
+            matches!(
+                body.face(c.wall).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(_))
+            )
+        });
+        by_face.sort_by_key(|(f, _)| (groove.is_some_and(|c| c.wall == *f), *f));
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
@@ -1319,6 +1332,15 @@ impl Inside {
         }
         for (f, cuts) in by_face {
             cx.stop.check()?;
+            if let Some(c) = groove
+                && f == c.wall
+                && let [one] = cuts.as_slice()
+                && let Some(ch) = &changes
+                && let Some(rim) = c.on_rim(&out, ch, one, &mut budget, cx)?
+            {
+                edges.push(rim);
+                continue;
+            }
             let done = match imprint_curves(&out, f, &cuts, cx) {
                 Ok(d) => d.done,
                 Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
@@ -2426,7 +2448,7 @@ pub(crate) fn sheet_of(
             && let Some((c, end, cut)) = corner::at_end(body, plan, run)
         {
             across = Some(c);
-            corner::run_on(body, run, (end, &cut), piece, tol, budget, cx.stop)?
+            corner::run_on(body, run, (c, end, cut), piece, tol, budget, cx.stop)?
         } else {
             None
         };
@@ -2575,7 +2597,11 @@ pub(crate) fn sheet_of(
             sheet.curved.push(end);
         }
     }
-    sheet.across = across.filter(|c| sheet.ends.iter().any(|(by, _)| *by == EndBy::Face(c.plane)));
+    sheet.across = across.filter(|c| {
+        sheet.ends.iter().any(|(by, _)| *by == EndBy::Face(c.plane))
+            && c.opposite
+                .is_none_or(|g| sheet.curved.iter().any(|end| end.face == g))
+    });
     Ok(Some(sheet))
 }
 
